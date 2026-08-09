@@ -236,6 +236,249 @@ def test_reply_current_exits_nonzero_on_gc_outbound_delivered_false(
 
 
 # --------------------------------------------------------------------------
+# Thread inheritance from the latest inbound (gp-i62).
+# --------------------------------------------------------------------------
+
+
+def _inbound_conv(conversation_id: str) -> dict[str, str]:
+    return {
+        "scope_id": "test-city",
+        "provider": "slack",
+        "account_id": "T0TESTWS",
+        "conversation_id": conversation_id,
+        "kind": "room",
+    }
+
+
+def test_threaded_inbound_inherits_thread_ts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """gp-i62 repro: threaded inbound + explicit --conversation-id.
+
+    Twice on 2026-08-09 an inbound carrying thread context ('in thread
+    <its root ts>') was answered with reply-current --conversation-id,
+    and the reply landed at CHANNEL level. The reply must inherit the
+    inbound's thread root by default.
+    """
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"Receipt": {"Delivered": True}}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    monkeypatch.setattr(
+        common, "find_latest_inbound_thread_for_session",
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0GASTOWN")))
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+    ])
+    assert exit_code == 0
+    assert captured["body"]["reply_to_message_id"] == "1700000100.000100"
+
+
+def test_unthreaded_inbound_stays_channel_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plain (unthreaded) inbound keeps the channel-level reply."""
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"Receipt": {"Delivered": True}}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    monkeypatch.setattr(
+        common, "find_latest_inbound_thread_for_session",
+        lambda _sid: ("1700000200.000200", "", _inbound_conv("C0GASTOWN")))
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+    ])
+    assert exit_code == 0
+    assert "reply_to_message_id" not in captured["body"]
+
+
+def test_thread_not_inherited_across_conversations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An explicit --conversation-id naming a DIFFERENT conversation than the
+    latest inbound must not borrow that inbound's thread anchor — a foreign
+    thread_ts would strand the reply."""
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"Receipt": {"Delivered": True}}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    monkeypatch.setattr(
+        common, "find_latest_inbound_thread_for_session",
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0ELSEWHERE")))
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+    ])
+    assert exit_code == 0
+    assert "reply_to_message_id" not in captured["body"]
+
+
+def test_no_thread_flag_forces_channel_level(monkeypatch: pytest.MonkeyPatch) -> None:
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"Receipt": {"Delivered": True}}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    monkeypatch.setattr(
+        common, "find_latest_inbound_thread_for_session",
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0GASTOWN")))
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+        "--no-thread",
+    ])
+    assert exit_code == 0
+    assert "reply_to_message_id" not in captured["body"]
+
+
+def test_no_thread_rejects_reply_to_combination(monkeypatch: pytest.MonkeyPatch) -> None:
+    rc, common = _import_modules()
+    monkeypatch.setattr(common, "find_latest_inbound_for_session", lambda _sid: None)
+    monkeypatch.setattr(common, "look_up_binding", lambda _sid: None)
+    with pytest.raises(SystemExit, match="--no-thread cannot be combined"):
+        rc.main([
+            "--session", "gc-test-session",
+            "--conversation-id", "C0GASTOWN",
+            "--body", "x",
+            "--reply-to", "1700000.000100",
+            "--no-thread",
+        ])
+
+
+def test_explicit_reply_to_wins_over_inherited_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"Receipt": {"Delivered": True}}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+
+    def fail_lookup(_sid: str):
+        raise AssertionError("--reply-to must not trigger the inheritance lookup")
+
+    monkeypatch.setattr(common, "find_latest_inbound_thread_for_session", fail_lookup)
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+        "--reply-to", "1700000.000100",
+    ])
+    assert exit_code == 0
+    assert captured["body"]["reply_to_message_id"] == "1700000.000100"
+
+
+def test_thread_current_anchors_at_thread_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """--thread-current on a thread-reply inbound anchors at the ROOT ts.
+
+    Slack threads hang off the parent message; thread_ts pointing at a
+    child message strands the reply. Before gp-i62 this used the child's
+    own ts."""
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"Receipt": {"Delivered": True}}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    monkeypatch.setattr(
+        common, "find_latest_inbound_thread_for_session",
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0GASTOWN")))
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+        "--thread-current",
+    ])
+    assert exit_code == 0
+    assert captured["body"]["reply_to_message_id"] == "1700000100.000100"
+
+
+def test_thread_current_unthreaded_uses_own_ts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """--thread-current on a plain inbound threads under that message itself."""
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"Receipt": {"Delivered": True}}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    monkeypatch.setattr(
+        common, "find_latest_inbound_thread_for_session",
+        lambda _sid: ("1700000200.000200", "", _inbound_conv("C0GASTOWN")))
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+        "--thread-current",
+    ])
+    assert exit_code == 0
+    assert captured["body"]["reply_to_message_id"] == "1700000200.000200"
+
+
+def test_inheritance_lookup_failure_degrades_to_channel_level(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """A gc outage during the best-effort inheritance lookup must not sink
+    the reply (--via adapter works without gc) — warn and post unthreaded."""
+    rc, common = _import_modules()
+    captured: dict[str, Any] = {}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        captured["body"] = body
+        return {"delivered": True}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+
+    def failing_lookup(_sid: str):
+        raise common.GCAPIError("GET /events failed: connection refused")
+
+    monkeypatch.setattr(common, "find_latest_inbound_thread_for_session", failing_lookup)
+
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "C0GASTOWN",
+        "--body", "reply",
+        "--via", "adapter",
+    ])
+    assert exit_code == 0
+    assert "reply_to_message_id" not in captured["body"]
+    assert "thread-inheritance lookup failed" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------
 # Company-context awareness (company rooms 2b) — additive to the legacy path.
 # --------------------------------------------------------------------------
 
@@ -822,7 +1065,7 @@ def test_kind_room_does_not_hijack_non_company_session(
 # Accidental-mrkdwn guard (gp-o42) — tilde pairs must not strike through.
 # --------------------------------------------------------------------------
 
-_RUNWAY_LINE = "• Total out: ~$58.5k → *~$16.5k left on Sep 30* from a $75k start."
+_TILDE_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
 
 def test_body_tildes_are_guarded_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -842,13 +1085,13 @@ def test_body_tildes_are_guarded_by_default(monkeypatch: pytest.MonkeyPatch) -> 
 
     exit_code = rc.main([
         "--session", "gc-test-session",
-        "--conversation-id", "C0BEZ3CQK5X",
-        "--body", _RUNWAY_LINE,
+        "--conversation-id", "C0EXAMPLE6",
+        "--body", _TILDE_LINE,
     ])
     assert exit_code == 0
     text = captured["body"]["text"]
     assert "~" not in text  # no pairable ASCII tildes reach Slack
-    assert text == _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+    assert text == _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_raw_flag_skips_the_mrkdwn_guard(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -867,18 +1110,18 @@ def test_raw_flag_skips_the_mrkdwn_guard(monkeypatch: pytest.MonkeyPatch) -> Non
 
     exit_code = rc.main([
         "--session", "gc-test-session",
-        "--conversation-id", "C0BEZ3CQK5X",
-        "--body", _RUNWAY_LINE,
+        "--conversation-id", "C0EXAMPLE6",
+        "--body", _TILDE_LINE,
         "--raw",
     ])
     assert exit_code == 0
-    assert captured["body"]["text"] == _RUNWAY_LINE
+    assert captured["body"]["text"] == _TILDE_LINE
 
 
 def test_company_path_guards_tildes_too(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     # Acceptance case: the mayor's reply-current diverts into the company
-    # path; the exact runway body must land with zero pairable tildes and
+    # path; the exact body must land with zero pairable tildes and
     # intentional *bold* intact — no caller changes.
     rc, _common = _import_modules()
     import slack_mrkdwn
@@ -895,7 +1138,7 @@ def test_company_path_guards_tildes_too(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", _RUNWAY_LINE])
+    rc_code = rc.main(["--body", _TILDE_LINE])
     assert rc_code == 0
     text = captured[0]["payload"]["text"]
     assert "~" not in text
@@ -919,6 +1162,6 @@ def test_company_path_raw_flag_passes_tildes(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", _RUNWAY_LINE, "--raw"])
+    rc_code = rc.main(["--body", _TILDE_LINE, "--raw"])
     assert rc_code == 0
-    assert captured[0]["payload"]["text"] == _RUNWAY_LINE
+    assert captured[0]["payload"]["text"] == _TILDE_LINE

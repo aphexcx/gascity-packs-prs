@@ -8,13 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `gc slack reply-current` now inherits the thread from the latest
+  inbound (gp-i62): a thread-reply inbound's transcript entry carries
+  the Slack `thread_ts` in `ReplyToMessageID`, and the reply anchors
+  there by default — including when `--conversation-id` names the same
+  conversation explicitly, which previously always posted at channel
+  level (live burns 2026-08-09, #gastown + #fundraising). An unthreaded
+  inbound keeps the channel-level reply; an explicit target naming a
+  *different* conversation never borrows the inbound's thread anchor;
+  a failed lookup degrades to channel level with a stderr warning
+  (`--via adapter` must survive a gc outage). New `--no-thread` flag
+  forces a channel-level post. `--thread-current` now anchors at the
+  thread ROOT when the latest inbound was itself a thread reply —
+  Slack threads hang off the parent ts, so anchoring at the child
+  stranded the reply. Retires the fleet-memory workaround of routing
+  threaded replies through `publish-to-channel --thread-ts`.
+
 ### Added
 
 - Accidental-mrkdwn guard on the send path (gp-o42): `gc slack
   reply-current` (legacy and company paths), `publish`,
   `publish-to-channel`, `upload --initial-comment`, and `delegate` now
   neutralize tildes that would pair into unintended Slack strikethrough
-  ("~$58.5k … ~$16.5k" rendered half a runway summary struck through).
+  ("~$40.5k … ~$12.5k" rendered half a runway summary struck through).
   Slack mrkdwn has no escape sequence, so accidental delimiter tildes
   are substituted with the visually identical U+223C TILDE OPERATOR —
   but only on lines where a pair could actually form: lone tildes keep
@@ -33,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deliberately out of scope: its milestone summary, field values, and
   rollup items are rendered as mrkdwn by the Go Block Kit renderer,
   downstream of this Python guard, so a payload carrying
-  "~$58.5k … ~$16.5k" still strikes through (titles are `plain_text`
+  "~$40.5k … ~$12.5k" still strikes through (titles are `plain_text`
   and unaffected). That surface predates this change and guarding it
   would need a second implementation of the heuristic in Go plus a
   `gc-slack-cli` rebuild; tracked as gp-x5bdy.
