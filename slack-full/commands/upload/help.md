@@ -96,10 +96,17 @@ explanatory text — that reply will carry the per-session identity.
 
 ```bash
 # PL session: upload a generated plot threaded under the human's request
-gc slack upload --file out/snr_plot.png \
-                --initial-comment "snr vs t for 50 inj/rec runs" \
+gc slack upload --file out/example_plot.png \
+                --initial-comment "the example plot" \
                 --thread-current
 
 # cos session: post a status digest with attached CSV
 gc slack upload --file /tmp/digest.csv --title "overnight digest"
 ```
+
+Formatting guard: tildes that would accidentally pair into Slack
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
+neutralized by default with a visually identical substitute (U+223C).
+Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
+tildes, and every other formatting character pass through untouched.
+Pass --raw to send --initial-comment byte-for-byte verbatim.
