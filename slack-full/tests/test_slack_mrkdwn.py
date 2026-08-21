@@ -1,8 +1,8 @@
 """Tests for the accidental-mrkdwn guard (gp-o42).
 
-The repro: the mayor's runway summary in C0BEZ3CQK5X (ts=1787203992.825369)
-contained "~$58.5k → *~$16.5k …*" — tildes meaning "approximately" — and
-Slack's mrkdwn paired them into strikethrough across half the message.
+The repro: a summary post contained "~$40.5k → *~$12.5k …*" (the sums are
+made up) — tildes meaning "approximately" — and Slack's mrkdwn paired them
+into strikethrough across half the message.
 Slack has no escape sequence for formatting characters, so the guard
 substitutes U+223C TILDE OPERATOR for any tilde that could pair
 accidentally, while leaving deliberate ~word~ strikethrough, code spans,
@@ -24,20 +24,20 @@ guard = slack_mrkdwn.escape_accidental_mrkdwn
 SUB = slack_mrkdwn.TILDE_SUBSTITUTE
 
 
-# The line that actually struck through in the wild (verbatim).
-REPRO_LINE = "• Total out: ~$58.5k → *~$16.5k left on Sep 30* from a $75k start."
+# The shape of the line that struck through in the wild, with made-up sums.
+REPRO_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
-# A fuller reconstruction of the affected message body.
+# A longer body of the same shape. Its words and sums are made up.
 REPRO_BODY = "\n".join([
-    "Math first (Aug 20 → Sep 30 = 41 days ≈ 1.35 months):",
-    "• Founders $15k/mo + Anthropic $5k/mo + JP WeWork $1.1k/mo = $21.1k/mo × 1.35 ≈ $28.5k",
-    "• China team: $30k one-time (covers them to 9/30)",
+    "Example sums (May 1 → Jun 30 = 61 days ≈ 2 months):",
+    "• Rent $4k/mo + Tools $3k/mo + Snacks $1.1k/mo = $8.1k/mo × 2 ≈ $16.2k",
+    "• Example team: $20k one-time (covers them to 6/30)",
     REPRO_LINE,
     "",
-    "If your $75k doesn't already include that wire, landing it puts you at *~$93.5k on Sep 30*.",
-    "1. *Your final $30k draw* — the no-wire branch goes NEGATIVE (~-$13.5k).",
-    "4. Small: 1Password needs a card by ~9/2; Shenzhen trip hotels.",
-    "The China team needs re-funding (~$22k/mo at the current rate), so all-in run-rate becomes ~$43k/mo.",
+    "If your $53k doesn't already include that grant, landing it puts you at *~$62.5k on Jun 30*.",
+    "1. *Your final $10k step* — the no-grant branch goes NEGATIVE (~-$2.5k).",
+    "4. Small: the example tool needs renewing by ~6/2; two example trips.",
+    "The example team needs more (~$11k/mo at the example rate), so the whole rate becomes ~$19k/mo.",
 ])
 
 
@@ -46,7 +46,7 @@ def test_repro_line_has_no_pairable_tildes() -> None:
     assert "~" not in out  # both approximately-tildes neutralized
     assert out == REPRO_LINE.replace("~", SUB)
     # Intentional bold on the same line is untouched.
-    assert "*~$16.5k left on Sep 30*".replace("~", SUB) in out
+    assert "*~$12.5k left on Jun 30*".replace("~", SUB) in out
 
 
 def test_repro_body_no_line_can_strike() -> None:
@@ -59,10 +59,10 @@ def test_repro_body_no_line_can_strike() -> None:
 
 def test_lone_tilde_lines_keep_their_ascii_byte() -> None:
     for text in (
-        "the no-wire branch goes NEGATIVE (~-$13.5k). This is the number.",
-        "1Password needs a card by ~9/2 at the latest",
+        "the no-grant branch goes NEGATIVE (~-$2.5k). This is the number.",
+        "the example tool needs renewing by ~6/2 at the latest",
         "cd ~/repo and run make",
-        "runway ends ~October",
+        "the example ends ~June",
     ):
         assert guard(text) == text
 
@@ -77,9 +77,9 @@ def test_deliberate_strikethrough_is_preserved() -> None:
 def test_approximately_tilde_never_opens_a_pair() -> None:
     # Currency, signed, decimal, and plain-digit forms (two per line so
     # pairing is possible and the guard must engage).
-    assert guard("~$58.5k out, ~$16.5k left") == \
-        f"{SUB}$58.5k out, {SUB}$16.5k left"
-    assert guard("~-$13.5k versus ~+$2k") == f"{SUB}-$13.5k versus {SUB}+$2k"
+    assert guard("~$40.5k out, ~$12.5k left") == \
+        f"{SUB}$40.5k out, {SUB}$12.5k left"
+    assert guard("~-$2.5k versus ~+$2k") == f"{SUB}-$2.5k versus {SUB}+$2k"
     assert guard("~.5 days or ~2 weeks") == f"{SUB}.5 days or {SUB}2 weeks"
     assert guard("~5k€ and ~£3k") == f"{SUB}5k€ and {SUB}£3k"
 
@@ -93,9 +93,9 @@ def test_accidental_pair_with_deliberate_neighbor() -> None:
 def test_code_spans_are_untouched() -> None:
     inline = "run `diff ~/a ~/b` then `x ~ y`"
     assert guard(inline) == inline
-    fenced = "before ~$1 and ~$2\n```\n~$58.5k ~$16.5k\ncd ~/repo\n```\nafter"
+    fenced = "before ~$1 and ~$2\n```\n~$40.5k ~$12.5k\ncd ~/repo\n```\nafter"
     out = guard(fenced)
-    assert "```\n~$58.5k ~$16.5k\ncd ~/repo\n```" in out
+    assert "```\n~$40.5k ~$12.5k\ncd ~/repo\n```" in out
     assert out.startswith(f"before {SUB}$1 and {SUB}$2")
 
 
@@ -134,7 +134,7 @@ def test_stray_midline_fence_suspends_the_guard() -> None:
     anchoring the alternative to a line-start fence has to be a
     deliberate change rather than a silent one.
     """
-    stray = "type ``` then code, runway ~$58.5k to ~$16.5k"
+    stray = "type ``` then code, budget ~$40.5k to ~$12.5k"
     assert guard(stray) == stray
 
     # Control: the identical line without the stray fence IS guarded.
@@ -211,3 +211,38 @@ def test_tilde_substitute_is_exactly_one_codepoint() -> None:
     # in place and restores them by offset, which needs a 1:1 substitution.
     assert SUB == "∼"
     assert len(SUB) == 1
+
+
+# --- gp-ios (pc_7fe644e666a6): CJK + curly-quote bodies -----------------------
+#
+# A reply-current send failed once with non-JSON output right after the
+# gp-o42 guard rolled, on a body carrying CJK and curly quotes. The guard
+# was suspected; these pin that it handles such bodies without raising,
+# idempotently, and without touching non-ASCII tilde lookalikes.
+
+def test_cjk_and_curly_quotes_pass_through_unharmed() -> None:
+    text = "项目进展顺利，“预算约~$40.5k” 和 ‘约~$12.5k’ 的估算已经更新。"
+    out = guard(text)
+    # Approximately-tildes before currency are neutralized; every CJK
+    # and curly-quote codepoint survives byte-for-byte.
+    assert out == text.replace("~", SUB)
+    assert guard(out) == out
+
+
+def test_fullwidth_tilde_and_wave_dash_are_never_touched() -> None:
+    # U+FF5E FULLWIDTH TILDE and U+301C WAVE DASH are common in CJK text
+    # and are NOT Slack mrkdwn delimiters — the guard must leave them.
+    text = "大概～五点〜六点之间，范围～很宽〜。"
+    assert guard(text) is text
+
+
+def test_mixed_cjk_deliberate_strikethrough_survives() -> None:
+    text = "旧计划 ~已取消~ 新计划照常。"
+    assert guard(text) == text
+
+
+def test_long_cjk_body_with_scattered_tildes_does_not_raise() -> None:
+    line = "预算~50k，进度“正常”，备注〜～ ~x~ 结束。"
+    body = "\n".join(line for _ in range(500))
+    out = guard(body)
+    assert guard(out) == out
