@@ -57,8 +57,36 @@ def test_publish_to_channel_success_returns_zero(
     assert rc == 0
     assert captured["conversation_id"] == "C0CHAN01"
     assert captured["text"] == "ok"
+    # Terse receipt by default (gp-9e7 item 4): no result envelope echo.
     out = json.loads(capsys.readouterr().out)
-    assert out["conversation_id"] == "C0CHAN01"
+    assert out == {
+        "delivered": True,
+        "message_id": "1700.001",
+        "conversation_id": "C0CHAN01",
+    }
+
+
+def test_publish_to_channel_verbose_restores_full_envelope(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    pub, common = _import_modules()
+
+    def fake_publish(**_kwargs):
+        return {"delivered": True, "message_id": "1700.001"}
+
+    monkeypatch.setattr(common, "publish_to_channel_via_adapter", fake_publish)
+
+    rc = pub.main([
+        "--conversation-id", "C0CHAN01",
+        "--session", "gc-1",
+        "--thread-ts", "1690.5",
+        "--body", "ok",
+        "--verbose",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["session_id"] == "gc-1"
+    assert out["thread_ts"] == "1690.5"
+    assert out["result"] == {"delivered": True, "message_id": "1700.001"}
 
 
 def test_publish_to_channel_exits_nonzero_on_delivered_false(
@@ -152,11 +180,11 @@ def test_publish_to_channel_guards_tildes_by_default(
     rc = pub.main([
         "--conversation-id", "C0CHAN01",
         "--session", "gc-1",
-        "--body", "~$58.5k out, ~$16.5k left",
+        "--body", "~$40.5k out, ~$12.5k left",
     ])
     assert rc == 0
     assert captured["text"] == \
-        "~$58.5k out, ~$16.5k left".replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+        "~$40.5k out, ~$12.5k left".replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_publish_to_channel_raw_flag_skips_guard(
@@ -173,8 +201,8 @@ def test_publish_to_channel_raw_flag_skips_guard(
     rc = pub.main([
         "--conversation-id", "C0CHAN01",
         "--session", "gc-1",
-        "--body", "~$58.5k out, ~$16.5k left",
+        "--body", "~$40.5k out, ~$12.5k left",
         "--raw",
     ])
     assert rc == 0
-    assert captured["text"] == "~$58.5k out, ~$16.5k left"
+    assert captured["text"] == "~$40.5k out, ~$12.5k left"

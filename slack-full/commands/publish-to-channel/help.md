@@ -40,7 +40,7 @@ gc slack publish-to-channel --conversation-id <chan-id> \
 After receiving a system reminder like:
 
 ```
-Slack address-by-handle: @mayor addressed you from channel C0B1NSK4N3T (Slack ts 1234.5678) by user U0B1N5KD6HF.
+Slack address-by-handle: @mayor addressed you from channel C0EXAMPLE3 (Slack ts 1234.5678) by user U0EXAMPLE3.
 ```
 
 Reply with:
@@ -50,7 +50,7 @@ tmpfile=$(mktemp); cat > "$tmpfile" <<EOF
 ack — looking now
 EOF
 gc slack publish-to-channel \
-  --conversation-id C0B1NSK4N3T \
+  --conversation-id C0EXAMPLE3 \
   --thread-ts 1234.5678 \
   --body-file "$tmpfile"
 ```
@@ -59,10 +59,18 @@ The reply threads under the human's message and posts as your
 registered Slack identity.
 
 Formatting guard: tildes that would accidentally pair into Slack
-strikethrough (e.g. "~$58.5k … ~$16.5k" — tilde as "approximately") are
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
 neutralized by default with a visually identical substitute (U+223C).
 Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
 tildes, and every other formatting character pass through untouched.
 "Lone" counts per line, though: two home-relative paths on one line
 (`rsync ~/a ~/b`) can pair, so both are substituted — put twin paths in
 a code span, or pass --raw to send the body byte-for-byte verbatim.
+
+Receipt: on success the command prints a terse JSON receipt — delivered
+flag, message_id, conversation_id, and thread_ts when threaded (gp-9e7).
+A delivered=false receipt adds failure_kind, plus an error message when
+the failing layer supplied one (direct-chat failure receipts often
+carry only failure_kind). Pass
+--verbose to print the full result envelope (the raw receipt, including
+gc's transcript entry) instead.
