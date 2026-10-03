@@ -47,7 +47,12 @@ gc slack upload --file /tmp/raw.csv --filename results.csv --title "Run 42 metri
 - `--thread-ts TS` — Slack message ts to thread under. Mutually
   exclusive with `--thread-current`.
 - `--thread-current` — thread under the latest inbound for this
-  session, same logic as `gc slack reply-current`.
+  session, at that inbound's thread root when it was itself a thread
+  reply — same logic as `gc slack reply-current`. That anchor is the
+  conversation's newest inbound, not provably the message being
+  answered: in a busy shared channel someone else's threaded message
+  can arrive first and become the anchor. Pass `--thread-ts <ts>` when
+  the anchor has to be exact.
 - `--idempotency-key KEY` — caller-supplied idempotency key for
   retries.
 - `--via {gc,adapter}` — routing path. `gc` (default) records the
@@ -96,10 +101,20 @@ explanatory text — that reply will carry the per-session identity.
 
 ```bash
 # PL session: upload a generated plot threaded under the human's request
-gc slack upload --file out/snr_plot.png \
-                --initial-comment "snr vs t for 50 inj/rec runs" \
+gc slack upload --file out/example_plot.png \
+                --initial-comment "the example plot" \
                 --thread-current
 
 # cos session: post a status digest with attached CSV
 gc slack upload --file /tmp/digest.csv --title "overnight digest"
 ```
+
+Formatting guard: tildes that would accidentally pair into Slack
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
+neutralized by default with a visually identical substitute (U+223C).
+Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
+tildes, and every other formatting character pass through untouched.
+"Lone" counts per line, though: two home-relative paths on one line
+(`rsync ~/a ~/b`) can pair, so both are substituted — put twin paths in
+a code span, or pass --raw to send --initial-comment byte-for-byte
+verbatim.
