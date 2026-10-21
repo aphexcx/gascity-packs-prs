@@ -122,12 +122,12 @@
   {
     "name": "jwt-overlapping-prefix",
     "text": "settings.jwt.eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjEf56",
-    "want": "[REDACTED:jwt:...Ef56]"
+    "want": "settings.jwt.[REDACTED:jwt:...Ef56]"
   },
   {
     "name": "jwt-overlapping-chain",
     "text": "settings.settings.eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmaXh0dXJlIn0.jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjEf56",
-    "want": "[REDACTED:jwt:...Ef56]"
+    "want": "settings.settings.[REDACTED:jwt:...Ef56]"
   },
   {
     "name": "aws-overlapping-prefix",
@@ -143,5 +143,40 @@
     "name": "bearer-overlapping-chain",
     "text": "漢Bearer bEaReR Bearer short.token-42",
     "want": "漢[REDACTED:bearer:...n-42]"
+  },
+  {
+    "name": "ordinary-launchd-label",
+    "text": "com.exampleorg.citadel.tunnel-100x1",
+    "want": "com.exampleorg.citadel.tunnel-100x1"
+  },
+  {
+    "name": "ordinary-python-module",
+    "text": "application.services.credentials",
+    "want": "application.services.credentials"
+  },
+  {
+    "name": "ordinary-local-hostname",
+    "text": "sample100x1s-mac-studio.local",
+    "want": "sample100x1s-mac-studio.local"
+  },
+  {
+    "name": "ordinary-internal-hostname",
+    "text": "services.internal.exampleorg",
+    "want": "services.internal.exampleorg"
+  },
+  {
+    "name": "ordinary-slack-permalink",
+    "text": "https://example.slack.com/archives/C01234567/p1700000000000100",
+    "want": "https://example.slack.[REDACTED:base64:...1379]"
+  },
+  {
+    "name": "ordinary-short-slack-permalink",
+    "text": "https://example.slack.com/archives/C123/p1700000000000100",
+    "want": "https://example.slack.com/archives/C123/p1700000000000100"
+  },
+  {
+    "name": "ordinary-semver-suffix",
+    "text": "1.2.3-release.candidate.20261021",
+    "want": "1.2.3-release.candidate.20261021"
   }
 ]
