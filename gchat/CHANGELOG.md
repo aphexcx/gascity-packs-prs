@@ -15,11 +15,10 @@
   and no owner code is taken there. With `ACK_REACTION=jev`, a one-time code
   in a text, alone, inside a sentence or between formatting marks, is cut
   out before the reaction provider reads it, in the shapes the README lists.
-  Not every code is found: one split into pieces that are not fours, or
-  written with letters that only Unicode normalization maps to the code's
-  alphabet, can still reach the provider, and one glued to the end of a
-  secret-shaped token can leave its last four characters in the redaction's
-  mark.
+  Not every code is found. The README names the shapes known to pass, among
+  them a code split into pieces that are not fours, which can reach the
+  provider whole, and a code glued to the end of a secret-shaped token,
+  whose last four characters the redaction's mark can keep.
   While the adapter cannot confirm which account it signs in as (its
   sign-in names no account and no Chat answer has shown it yet), a
   code-shaped message is not handed to the door: its turn says the box

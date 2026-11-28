@@ -93,8 +93,11 @@ func TestChatOwnerCancelledLookupKeepsTheTurn(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			go func() {
-				<-directory.asked
-				cancel()
+				select {
+				case <-directory.asked:
+					cancel()
+				case <-ctx.Done():
+				}
 			}()
 			err := rf.p.Poll(ctx)
 			cancel()
@@ -117,6 +120,9 @@ func TestChatOwnerCancelledLookupKeepsTheTurn(t *testing.T) {
 					after.Status, after.Attempts, after.Reason, before.Attempts, before.Reason)
 			}
 
+			// The next pass need not ask the directory at all (the resolver
+			// keeps a failed lookup for a while). The owner label holds
+			// because root's copy names the owner by Chat id.
 			directory.answer.Store(true)
 			rf.poll(t)
 			got := rf.gc.Inbound()
