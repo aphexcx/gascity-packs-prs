@@ -26,10 +26,14 @@ var claimLines = map[string]string{
 // created, never an edit (a catch-up snapshot edited after its creation is
 // an edit), alone (no attachment), in a direct chat, from a human who is not
 // the identity, not a bot and not a deleted user, and only where root's
-// directory is present. Every other message is untouched. While Chat has shown
-// an account other than the identity (a conflict the app rebuilds after), the
-// adapter cannot vouch that a sender is not its own account: no knock.
-func (p *Processor) ownerCode(c puller.Change, m *api.Message, kind, local string, edited bool) (string, bool) {
+// directory is present. Every other message is untouched (ok false). While
+// Chat has shown an account other than the identity (a conflict the app
+// rebuilds after), the adapter cannot vouch that a sender is not its own
+// account: no knock. refused: a code-shaped message the adapter cannot vouch
+// for at the time of the take because it cannot yet tell which account is
+// its own (takeIdentity): it is not handed to the door either, and its turn
+// says the box could not check it.
+func (p *Processor) ownerCode(c puller.Change, m *api.Message, kind, local string, edited bool) (code string, refused, ok bool) {
 	identity := p.identity()
 	observed, conflicted := p.opts.Chat.ObservedIdentityUserID()
 	u := m.Sender
@@ -37,13 +41,34 @@ func (p *Processor) ownerCode(c puller.Change, m *api.Message, kind, local strin
 		u == nil || u.Type != "HUMAN" || u.IsAnonymous || identity == "" || u.Name == identity ||
 		conflicted || u.Name == observed ||
 		!owners.ChatUserID.MatchString(u.Name) || !owners.ValidMessage(m.Name) {
-		return "", false
+		return "", false, false
 	}
-	code, ok := owners.CodeShaped(m.Text)
-	if !ok || !p.opts.Principals.Book().Present() {
-		return "", false
+	code, shaped := owners.CodeShaped(m.Text)
+	if !shaped || !p.opts.Principals.Book().Present() {
+		return "", false, false
 	}
-	return code, true
+	if own, known := p.takeIdentity(); !known || u.Name == own {
+		return "", true, true
+	}
+	return code, false, true
+}
+
+// takeIdentity is who the adapter is at the time of a take: the identity its
+// options name, or the one its Chat client vouches is its own credential's
+// (chat.Client.ConfirmedIdentityUserID). known is false while neither does.
+func (p *Processor) takeIdentity() (string, bool) {
+	if p.opts.IdentityUserID != "" {
+		return p.opts.IdentityUserID, true
+	}
+	return p.opts.Chat.ConfirmedIdentityUserID()
+}
+
+// refuseTake records a code-shaped message that is not handed to the door
+// because the adapter cannot tell, at the time of the take, that its sender
+// is not the mayor's own account. It returns the turn's fixed last line.
+func (p *Processor) refuseTake(m *api.Message) string {
+	p.opts.Logger.Info("gchat owner claim", "at", p.opts.Now().UTC(), "result", "no_answer", "sender", m.Sender.Name, "message", m.Name, "refused", "identity_unconfirmed")
+	return claimLines["no_answer"]
 }
 
 // knock hands the code, the sender's Chat id and the message's name to the

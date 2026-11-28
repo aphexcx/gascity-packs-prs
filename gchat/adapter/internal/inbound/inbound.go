@@ -1054,9 +1054,13 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	// handed to the mayor. A message already recorded never comes here again
 	// (the resume and recorded-revision returns above), so it knocks once.
 	claimLine, claimEvent := "", func(*ledger.Ledger) {}
-	if code, ok := p.ownerCode(c, m, s.Kind, local, editedSnapshot); ok {
+	if code, refused, ok := p.ownerCode(c, m, s.Kind, local, editedSnapshot); ok {
 		var event func(*ledger.Ledger)
-		claimLine, event = p.knock(ctx, code, m)
+		if refused {
+			claimLine = p.refuseTake(m)
+		} else {
+			claimLine, event = p.knock(ctx, code, m)
+		}
 		claimEvent = func(l *ledger.Ledger) {
 			if event != nil {
 				event(l)

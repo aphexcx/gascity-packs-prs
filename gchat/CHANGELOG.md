@@ -14,6 +14,10 @@
   mints a code. A city that is not a box keeps the owners its settings name,
   and no owner code is taken there. With `ACK_REACTION=jev`, a text that
   reads as a one-time code is no longer sent to the reaction provider.
+  While the adapter cannot confirm which account it signs in as (its
+  sign-in names no account and no Chat answer has shown it yet), a
+  code-shaped message is not handed to the door: its turn says the box
+  could not check it, and one log line records the refusal.
   Tested against a stand-in door only.
 
 - Never-silent observations and operator resolution follow every enrolled member of merged turns; body headers are quoted across the full Unicode invisible and blank class without changing their bytes.
