@@ -1225,7 +1225,7 @@ func (p *Processor) record(c puller.Change, id string, w wire.InboundMessage, st
 		if local != "" {
 			status = "committed"
 		}
-		l.Changes[id] = &ledger.ChangeState{ID: id, Space: c.Space, Message: name, Kind: c.Kind, Status: status, Created: p.opts.Now().UTC(), Event: string(data), Reason: local, CatchUp: catchUp}
+		l.Changes[id] = &ledger.ChangeState{ID: id, Space: c.Space, Message: name, Kind: c.Kind, Status: status, Created: p.opts.Now().UTC(), Event: string(data), Reason: local, CatchUp: catchUp, HistoryAt: c.ActTime().UTC()}
 		l.Changes[id].ProvenanceFramed = w.ProviderMessageID != ""
 		p.hold(l, c, id, w)
 		if learnedDomain != "" {
@@ -1374,7 +1374,7 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 			if repost && ctx.Err() != nil {
 				return p.unresolved(id, "POST response unavailable; delivery unknown")
 			}
-			attempted, err := p.saveAttempt(id, c.Created)
+			attempted, err := p.saveAttempt(id, c.Created, c.ActsRevision)
 			if err != nil || !attempted {
 				return err
 			}
@@ -1468,11 +1468,13 @@ func stoppedCity(err *gcclient.HTTPError) bool {
 
 // saveAttempt makes a crash after either POST ambiguous. Only the same
 // active call, holding fresh proof, may immediately cross that boundary again.
-func (p *Processor) saveAttempt(id string, life time.Time) (bool, error) {
+// The pass POSTs the text it read: a new life, or a history bound that took
+// acts away from the turn since (ActsRevision), stops it.
+func (p *Processor) saveAttempt(id string, life time.Time, acts int) (bool, error) {
 	attempted := false
 	err := p.update(func(l *ledger.Ledger) {
 		c := l.Changes[id]
-		if c == nil || c.Status != "intent" || !c.Created.Equal(life) {
+		if c == nil || c.Status != "intent" || !c.Created.Equal(life) || c.ActsRevision != acts {
 			return
 		}
 		c.Attempts++

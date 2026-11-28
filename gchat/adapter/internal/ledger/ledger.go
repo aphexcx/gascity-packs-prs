@@ -174,6 +174,11 @@ type ChangeState struct {
 	// readers ignore it and deliver the retained single turn through intent.
 	HeldUntil time.Time `json:"held_until,omitzero"`
 	ActAt     time.Time `json:"act_at,omitzero"`
+	// HistoryAt is Chat's time for the act as the history judge read it when
+	// the act was recorded: what HistorySkipCause compares (the resource time,
+	// else the event time). Catch-up's queue saves its own reading over it on
+	// a member of an undelivered turn. Records written before it lack it.
+	HistoryAt time.Time `json:"history_at,omitzero"`
 	// A frozen turn owns one existing delivery ID. Other members are committed
 	// to that owner atomically, so older readers cannot send them twice.
 	Members  []string `json:"members,omitempty"`
@@ -181,14 +186,15 @@ type ChangeState struct {
 	// The owner retains its own original message for history and attribution.
 	MemberEvent string `json:"member_event,omitempty"`
 	MemberKind  string `json:"member_kind,omitempty"`
-	// MemberCreated is when the owner's own act was recorded. The turn's
-	// Created is then its first act's. Older records lack it (see
-	// OriginalCreated).
-	MemberCreated time.Time `json:"member_created,omitzero"`
 	// MemberRevision identifies the effective text saved when a failed merged
 	// delivery is refreshed after an edit. Older readers ignore this field and
 	// send the already-refreshed Event under the existing delivery key.
 	MemberRevision time.Time `json:"member_revision,omitzero"`
+	// ActsRevision counts the times a history bound took acts away from this
+	// turn. The POST's save compares it with the count its pass read, so a
+	// pass that read the turn before cannot POST the old text. Older readers
+	// ignore it.
+	ActsRevision int `json:"acts_revision,omitempty"`
 	// NextAttempt is the earliest time of the next POST of a change that gc
 	// answered "not delivered" four or more times.
 	NextAttempt time.Time `json:"next_attempt,omitzero"`
@@ -229,20 +235,6 @@ func (c *ChangeState) OriginalKind() string {
 		return c.MemberKind
 	}
 	return c.Kind
-}
-
-// OriginalCreated is when this act itself was recorded, not its turn. The
-// owner of a turn written before MemberCreated existed reads as recorded at
-// the later of the turn's Created and its own act's time (ActAt). Both are at
-// or before its recording.
-func (c *ChangeState) OriginalCreated() time.Time {
-	if !c.MemberCreated.IsZero() {
-		return c.MemberCreated
-	}
-	if len(c.Members) > 0 && c.ActAt.After(c.Created) {
-		return c.ActAt
-	}
-	return c.Created
 }
 
 // Delivery follows folded revisions and merged members to their one obligation.
