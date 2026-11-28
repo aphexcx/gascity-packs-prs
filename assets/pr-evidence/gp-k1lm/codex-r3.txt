@@ -1,0 +1,75 @@
+# codex-gate review: base ef21d6aab4cd009700b2e4cba6f6d156ea37fb54 (merge base of --base ef21d6aab4cd009700b2e4cba6f6d156ea37fb54 = ef21d6aab4cd009700b2e4cba6f6d156ea37fb54 and the head) head fd6ad2db1292a848b1b5e422337ee617e601bf9f; 37 file(s) (4 under assets/pr-evidence/, outside the --max-files cap; 33 counted); class DEEP from the bead gp-k1lm; model gpt-6.2-astra; 2026-11-28T18:27:12Z
+# codex route: the hub (CODEX_HOME <local path> the hub rotates its Codex seats)
+# reviewed in a pristine detached worktree at the head (HEAD of <local path> 0 untracked entr(ies) there ignored)
+# verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
+# review rules: REVIEW.md from main 926f17912914d9470b4ef477cc65e9fb70792b56 (11755 bytes; the base branch, never the head)
+#  assets/pr-evidence/gp-srhp/c1-red-a1.txt                 |   8 +-
+#  assets/pr-evidence/gp-srhp/codex-r1-outcomes.md          |  10 +-
+#  assets/pr-evidence/gp-srhp/codex-r2-outcomes.md          |   2 +-
+#  assets/pr-evidence/gp-srhp/self-review-r1.md             |  14 +--
+#  gchat/CHANGELOG.md                                       |  13 ++-
+#  gchat/README.md                                          |  14 ++-
+#  gchat/adapter/internal/app/bind_identity_test.go         |  41 ++++++++
+#  gchat/adapter/internal/app/workers.go                    |  23 ++++-
+#  gchat/adapter/internal/chat/chat.go                      |  37 +++++++
+#  gchat/adapter/internal/chat/confirmed_identity_test.go   |  71 ++++++++++++++
+#  gchat/adapter/internal/config/config.go                  |  11 ++-
+#  gchat/adapter/internal/config/owner_code_test.go         |  68 ++++++++++++-
+#  gchat/adapter/internal/config/round2_test.go             |  12 ++-
+#  gchat/adapter/internal/fakes/codecut/codecut.go          |  79 +++++++++++++++
+#  gchat/adapter/internal/fakes/codecut/rows.json           |  33 +++++++
+#  gchat/adapter/internal/fakes/fakedoor/fakedoor.go        |  23 ++++-
+#  gchat/adapter/internal/inbound/inbound.go                |  10 +-
+#  gchat/adapter/internal/inbound/owner_claim.go            |  43 ++++++--
+#  gchat/adapter/internal/inbound/owner_claim_test.go       |  42 +++++---
+#  gchat/adapter/internal/inbound/owner_cut_test.go         | 100 +++++++++++++++++++
+#  gchat/adapter/internal/inbound/owner_frames.go           |  52 ++++++++++
+#  gchat/adapter/internal/inbound/owner_frames_test.go      | 293 +++++++++++++++++++++++++++++++++++++++++++++++++++++++
+#  gchat/adapter/internal/inbound/owner_own_account_test.go | 103 +++++++++++++++++++
+#  gchat/adapter/internal/owners/cut.go                     | 157 +++++++++++++++++++++++++++++
+#  gchat/adapter/internal/owners/cut_test.go                |  46 +++++++++
+#  gchat/adapter/internal/owners/door.go                    |  46 ---------
+#  gchat/adapter/internal/owners/owners_test.go             |   6 +-
+#  gchat/adapter/internal/principal/principal.go            |  20 ++++
+#  gchat/adapter/internal/principal/reclass_test.go         |  42 ++++++++
+#  gchat/adapter/internal/provenance/provenance.go          |  29 ++++++
+#  gchat/adapter/internal/provenance/reclass_test.go        |  42 ++++++++
+#  gchat/adapter/internal/server/join_edges_test.go         |   4 +-
+#  gchat/adapter/internal/server/join_test.go               |   8 +-
+#  gchat/adapter/internal/server/owners_test.go             |  14 +--
+#  gchat/adapter/internal/server/server_test.go             |   2 +-
+#  gchat/adapter/internal/server/shown_test.go              |  58 +++++++++++
+#  gchat/skills/google-chat/SKILL.md                        |   8 +-
+#  37 files changed, 1454 insertions(+), 130 deletions(-)
+
+1. **CRITICAL · UNKNOWN — An immediate re-post can deliver a revoked sender’s message as `owner`.** **Class:** The authorization check runs once before the POST loop. **Sequence:** In the existing unanswered-POST fixture, establish a prior receipt, drop the next POST before gc claims it, remove the sender from the owners file during the uptime probe, and let the re-post succeed. The only delivered copy still says `owner`. The new retry test covers an explicit “not delivered” response, which takes a different loop. Reclassify the original stored frames immediately before each POST, including the re-post. **Base status:** Stale delivery existed at base. The new check fixes ordinary retries but misses this one. `gchat/adapter/internal/inbound/inbound.go:1405`, `gchat/adapter/internal/inbound/inbound.go:1485`, `gchat/adapter/internal/inbound/unanswered_test.go:133`
+
+2. **CRITICAL · UNKNOWN — A one-time code can still reach the reaction provider.** **Class:** The redactor misses valid code groupings and can lose track of a code when another redactor replaces part of it. **Sequence:** Extend the fake-provider table with a sentence containing the existing twelve-character fixture split 6+6, and another containing a ten-character join or removal fixture split 5+5. Both groups reach the provider’s `state` because neither run length is divisible by four. In a separate row, put `Bearer ` before the contiguous fixture and end the sentence with a period. The raw cut finds the code, but `AckRedact` discards that result and cuts the Slack-redacted text, whose marker retains the last four characters. Apply both protections to the original spans and assert the actual provider payload. **Base status:** Both disclosures existed at base and survive the replacement guard. **PRECONDITION:** The city uses `ACK_REACTION=jev` with a usable key. `gchat/adapter/internal/owners/cut.go:147`, `gchat/adapter/internal/config/config.go:552`, `gchat/adapter/internal/redact/redact.go:179`, `gchat/adapter/internal/ack/choice.go:211`
+
+3. **CRITICAL · UNKNOWN — A replacement credential can still submit a claim for the adapter’s own account.** **Class:** Identity confirmation is attached to the Chat client while its HTTP transport obtains credentials from a mutable token source. **Sequence:** Have the fake key holder identify account A, then recover from a mint refusal with a credential for B using the same `Source`. `learnIdentity` returns immediately because A is cached. The rebuilt client marks A confirmed. Before a normal message or reaction create observes B, deliver a code-shaped DM from B. The door receives a `take` for the adapter’s current account. A desktop credential replacement also installs the new credential before signaling the old generation to stop. A successful `CreateNotice` response naming B does not invalidate A either, because that create path discards the sender. Bind confirmation to the credential generation and feed notice responses through the existing identity observer. **Base status:** The unsafe take existed at base. The new confirmation API still vouches for A in these cases. `gchat/adapter/internal/app/workers.go:486`, `gchat/adapter/internal/token/keyholder.go:303`, `gchat/adapter/internal/token/keyholder.go:321`, `gchat/adapter/internal/token/token.go:435`, `gchat/adapter/internal/chat/chat.go:252`
+
+4. **CRITICAL · UNKNOWN — Rendered frame text can identify the wrong owner.** **Class:** `framesNow` reconstructs sender identity from display text. Three cases need coverage.
+
+   - **Merged reactions:** Give two stored reactions distinct actor IDs but the same rendered name and address, as can happen after an address is reassigned. Reaction frames carry no item ID. Remove the first actor, keep the second as owner, and flush the window with the second member last. Its map entry overwrites the first, so both reactions retain `owner`. Reversing the order can strip both labels.
+   - **Legacy replay:** Replay a stored event with `ProvenanceFramed=false` whose sender-written first line quotes an owner frame. In a settings-based city, the quoted address can satisfy `Book.Owner` for a different actor. The ledger already has the flag needed to distinguish these bytes from adapter-authored metadata.
+   - **Address-based ownership:** Record a turn while the sender holds a configured owner email, reassign that address, restart the resolver, and replay. The old sender retains `owner` because `Reclass` supplies the historical address to `Book.Owner`.
+
+   Use each member’s stored actor ID and provenance flag. For email-based grants, verify the current address for that ID. **Base status:** Replay already carried stale labels. The display-text map, use of legacy body text in authorization, and collisions between members are new. `gchat/adapter/internal/inbound/owner_frames.go:24`, `gchat/adapter/internal/inbound/owner_frames.go:38`, `gchat/adapter/internal/inbound/inbound.go:1172`, `gchat/adapter/internal/ledger/ledger.go:177`, `gchat/adapter/internal/principal/principal.go:131`
+
+5. **MAJOR · UNKNOWN — A legitimate DM from the previously configured account is silently consumed.** **Class:** The adapter uses an unconfirmed identity to suppress a message before the new refusal path can handle it. **Sequence:** Carry A in the ledger, start with an unnamed credential for B, and deliver a fresh code-shaped DM from A before a create response establishes B. `state.Mine` becomes true, the change is committed as `own`, and neither the documented refusal turn nor its log is produced. Establish B and redeliver the same event. Deduplication keeps the message lost. Hold this ambiguous case until the adapter can distinguish its previous account from its current one. **Base status:** The silent loss existed at base. The new credential-change handling and its tests miss the previous account as sender. `gchat/adapter/internal/inbound/inbound.go:999`, `gchat/adapter/internal/inbound/owner_claim.go:40`, `gchat/CHANGELOG.md:19`
+
+6. **MINOR — Revocation loses verified Workspace organization membership.** With desktop credentials, `Speaker` can establish organization membership from `User.DomainId` alone. Hold a message from such an owner and revoke ownership before delivery. The held message says `external`, while a fresh message from the same sender says `organization`. Preserve the verified fallback class when recording new turns so a revocation can remove just the owner privilege. `gchat/adapter/internal/principal/principal.go:113`, `gchat/adapter/internal/principal/principal.go:133`
+
+7. **MINOR — Reclassification can exceed the 32,000-byte merged-turn limit.** Two held messages whose rendered turn totals exactly 32,000 bytes pass the size check. If one `owner` frame becomes `organization` before delivery, the posted turn is 32,007 bytes. Account for possible frame growth when choosing the batch, or size it using the final frames. `gchat/adapter/internal/inbound/coalesce.go:199`, `gchat/adapter/internal/inbound/inbound.go:1405`
+
+8. **MINOR — Two test failure paths still print code fixtures.** The removal test table converts `adapterAnswer` back to `map[string]any`, so an unexpected `requested` response prints its generated code. The fake door also stores malformed requests verbatim under `unparsed`, which its new formatter prints. Preserve `adapterAnswer` through the table and report only the byte count for malformed door input. `gchat/adapter/internal/server/owners_test.go:187`, `gchat/adapter/internal/server/owners_test.go:290`, `gchat/adapter/internal/fakes/fakedoor/fakedoor.go:92`, `gchat/adapter/internal/fakes/fakedoor/fakedoor.go:126`
+
+9. **MINOR — The agent skill promises an owner label that replay can now remove.** A successful claim can be recorded, the owner removed, and the turn replayed. Its historical `taken` footer survives while its current frame says `external` or `organization`. Update the skill’s “the from line already says owner” instruction to distinguish the recorded claim result from current authority. `gchat/skills/google-chat/SKILL.md:168`, `gchat/adapter/internal/inbound/inbound.go:1405`
+
+10. **NOTE — The provider integration tests pass if every sentence containing a code is dropped.** Both tests iterate over captured requests, so zero requests passes even for rows that specify words to keep. For those rows, require one request and assert that its `state` contains the surrounding words. `gchat/adapter/internal/config/owner_code_test.go:100`, `gchat/adapter/internal/inbound/owner_cut_test.go:82`
+
+**Deployment applicability is UNKNOWN** for the blocking findings. The repository does not identify which cities import this Google Chat pack with the owner store, credential mode, or reaction setting specified in each finding.
+
+**Tests:** Not run (sandbox). No test evidence was found for the pinned head `fd6ad2db`. The worker transcripts at the head cover the earlier `2563f6dc`: 136 focused tests passed both normally and under `-race`. Its full Go run recorded 50,627 passed, one failed, and two skipped. The timing test that failed also failed at that worker’s starting revision and passed in isolation. `assets/pr-evidence/gp-srhp/c1-green.txt:1`, `assets/pr-evidence/gp-srhp/c4-race.txt:1`, `assets/pr-evidence/gp-srhp/c3-whole-module.txt:10`
+
+VERDICT: BLOCK
