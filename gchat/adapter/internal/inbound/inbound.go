@@ -1413,13 +1413,13 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 			if life, seen := p.unanswered[id]; seen && life.Equal(c.Created) && !repost {
 				return p.unresolved(id, "interrupted POST; delivery unknown")
 			}
-			if repost && ctx.Err() != nil {
-				return p.unresolved(id, "POST response unavailable; delivery unknown")
-			}
-			// framesNow can wait on the directory. A pass cancelled in that
-			// wait has recorded and sent nothing of this POST, so the turn
-			// stays waiting as it was found, for the next pass.
 			if err := ctx.Err(); err != nil {
+				if repost {
+					return p.unresolved(id, "POST response unavailable; delivery unknown")
+				}
+				// framesNow can wait on the directory. A first POST cancelled
+				// in that wait has recorded and sent nothing, so the turn
+				// stays waiting as it was found, for the next pass.
 				return err
 			}
 			attempted, err := p.saveAttempt(id, c.Created)

@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"gchat-adapter/internal/fakes/fakedoor"
+	"gchat-adapter/internal/fakes/fakegc"
 	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/principal"
 	"gchat-adapter/internal/wire"
@@ -45,9 +47,10 @@ func coldPrincipals(dir string) (*principal.Resolver, *coldLookup) {
 // TestChatOwnerCancelledLookupKeepsTheTurn: a recovery pass asks the
 // directory who a stored frame's sender is now before it posts the turn. A
 // pass cancelled during that wait (a shutdown) has sent nothing, so it
-// leaves the turn waiting as it found it, and the next pass sends it. Two
-// turns a recovery pass posts: an operator's replay, and a retry after four
-// "not delivered" answers.
+// leaves the turn waiting as it found it, and the next pass sends it and it
+// lands. Two turns a recovery pass posts: an operator's replay of a turn gc
+// refused before it claimed it, and a retry after four "not delivered"
+// answers.
 func TestChatOwnerCancelledLookupKeepsTheTurn(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -56,15 +59,12 @@ func TestChatOwnerCancelledLookupKeepsTheTurn(t *testing.T) {
 		ready func(t *testing.T, rf *retryFixture) int
 	}{
 		{"an operator's replay", func(t *testing.T, rf *retryFixture) int {
+			// gc refuses the first POST before it claims the message, so
+			// the turn is unresolved and gc holds no delivery of it.
+			rf.gc.Configure(func(s *fakegc.Server) { s.Posts = []fakegc.PostStep{{HTTPStatus: 400}} })
 			m := message()
 			m.CreateTime = retryStart.Format(time.RFC3339Nano)
 			handle(t, rf.fixture, event("c1", "message.created", m))
-			rf.opts.LedgerMu.Lock()
-			c := rf.l.Changes[messageName]
-			c.Status, c.Reason = "unresolved", "operator test"
-			rf.l.Unresolved[messageName] = c
-			delete(rf.l.Changes, messageName)
-			rf.opts.LedgerMu.Unlock()
 			replay(t, rf, messageName)
 			return 1
 		}},
@@ -96,8 +96,11 @@ func TestChatOwnerCancelledLookupKeepsTheTurn(t *testing.T) {
 				<-directory.asked
 				cancel()
 			}()
-			_ = rf.p.Poll(ctx)
+			err := rf.p.Poll(ctx)
 			cancel()
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("the pass did not end with its cancellation: %v", err)
+			}
 
 			if got := len(rf.gc.Inbound()); got != posts {
 				t.Fatalf("the cancelled pass reached gc: posts=%d, want %d", got, posts)
@@ -122,6 +125,9 @@ func TestChatOwnerCancelledLookupKeepsTheTurn(t *testing.T) {
 			}
 			if !saysOwner(got[posts]) {
 				t.Fatalf("the owner's turn lost its label: %q", got[posts].Text)
+			}
+			if c := rf.change(t, messageName); c.Status != "committed" || c.Reason != "delivered" {
+				t.Fatalf("the sent turn did not land: %s %q", c.Status, c.Reason)
 			}
 		})
 	}
