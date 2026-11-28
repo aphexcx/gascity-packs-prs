@@ -23,7 +23,7 @@ func TestChatOwnerConfirmedIdentity(t *testing.T) {
 	}{
 		{"no identity", func(*testing.T, *Client) {}, ""},
 		{"carried over from the state", func(t *testing.T, c *Client) { must(t, c.SetIdentityUserID(carried)) }, ""},
-		{"named by the credential", func(t *testing.T, c *Client) { must(t, c.SetCredentialIdentityUserID(carried)) }, carried},
+		{"named by the credential", func(t *testing.T, c *Client) { must(t, c.SetCredentialIdentityUserID(carried, nil)) }, carried},
 		{"carried over, then a create shows the same account", func(t *testing.T, c *Client) {
 			must(t, c.SetIdentityUserID(fakegoogle.UserID))
 			create(t, c)
@@ -33,10 +33,19 @@ func TestChatOwnerConfirmedIdentity(t *testing.T) {
 			create(t, c)
 		}, ""},
 		{"named by the credential, then a create shows another account", func(t *testing.T, c *Client) {
-			must(t, c.SetCredentialIdentityUserID(carried))
+			must(t, c.SetCredentialIdentityUserID(carried, nil))
 			create(t, c)
 		}, ""},
 		{"nothing set, then a create shows the account", func(t *testing.T, c *Client) { create(t, c) }, fakegoogle.UserID},
+		{"named by a credential that is no longer the one in use", func(t *testing.T, c *Client) {
+			must(t, c.SetCredentialIdentityUserID(carried, func() bool { return false }))
+		}, ""},
+		{"named by the credential, then a notice shows another account", func(t *testing.T, c *Client) {
+			must(t, c.SetCredentialIdentityUserID(carried, nil))
+			if _, _, err := c.CreateNotice(context.Background(), "spaces/room", "a notice", "", false); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := fakegoogle.New(t, nil)

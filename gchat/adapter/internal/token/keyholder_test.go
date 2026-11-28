@@ -22,7 +22,7 @@ type fakeKeyholder struct {
 	status  atomic.Int32 // 0: mint succeeds
 	code    atomic.Value // error code for a failing mint
 	mints   atomic.Int32
-	subject string
+	subject atomic.Value // the account the key holder mints for
 	now     func() time.Time
 }
 
@@ -33,7 +33,8 @@ func newFakeKeyholder(t *testing.T) *fakeKeyholder {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	k := &fakeKeyholder{socket: filepath.Join(dir, "kh.sock"), subject: "agent1@example.com", now: time.Now}
+	k := &fakeKeyholder{socket: filepath.Join(dir, "kh.sock"), now: time.Now}
+	k.subject.Store("agent1@example.com")
 	k.code.Store("")
 	ln, err := net.Listen("unix", k.socket)
 	if err != nil {
@@ -65,7 +66,7 @@ func newFakeKeyholder(t *testing.T) *fakeKeyholder {
 	})
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"subject": k.subject, "scopes": Scopes})
+		_ = json.NewEncoder(w).Encode(map[string]any{"subject": k.subject.Load().(string), "scopes": Scopes})
 	})
 	srv := &http.Server{Handler: mux}
 	go func() { _ = srv.Serve(ln) }()
