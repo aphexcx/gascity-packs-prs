@@ -718,14 +718,19 @@ removes from it only the acts that happened before the bound, going by the
 time Chat gave each act when it arrived. The rest stay one turn under the same
 delivery, with its attempts and mails. A turn recorded by an adapter before
 this version has no saved time, so the whole turn is ended as before. A turn
-whose POST may have reached gc is ended whole as before. One case can still
-post an old message. A message or an edit can arrive live without its own
-time (its creation time, or the edit's update time). It is then judged by its
-event time. If that falls after the bound, the act stays in its turn and is
-posted. This happens even when the first read's listing later gives it an
-earlier time that falls before the bound. It takes a live act with no time of
-its own, in a merged turn that is still waiting when the room's first read
-sets the bound between those two times.
+whose POST may have reached gc is ended whole as before. Some cases can still
+go wrong when a room's first read sets a bound inside such a waiting turn.
+An act can arrive live without a time of its own: a message without its
+creation time, an edit without its update time, or a reaction or deletion
+without its event time. It is then judged by the time it fell back on. If
+that time is after the bound, the act is posted, even when the first read
+later dates it before the bound. When the turn's first act is the one
+removed, the kept acts go out under another act's ID. gc's transcript can
+then hold them under both IDs, and a waiting mail whose sending was not
+confirmed can go out again. When the act removed is an edit that arrived
+before its message's creation, the next edit of that message can be read as
+withdrawn and never posted. An earlier edit folded into a kept edit keeps its
+text in the state file.
 
 A space first encountered without a cursor or observed join starts at the
 previous completed spaces inventory. On a running adapter this includes at

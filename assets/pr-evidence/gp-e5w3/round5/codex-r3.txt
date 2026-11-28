@@ -1,0 +1,58 @@
+# codex-gate review: base 926f17912914d9470b4ef477cc65e9fb70792b56 (merge base of --base 926f17912914d9470b4ef477cc65e9fb70792b56 = 926f17912914d9470b4ef477cc65e9fb70792b56 and the head) head 8b2cdaaa986383a00bb7e84f9e9b901b0906ff37; 34 file(s) (24 under assets/pr-evidence/, outside the --max-files cap; 10 counted); class STANDARD; model gpt-6.2-astra; 2026-11-28T19:04:17Z
+# codex route: the hub
+# reviewed in a pristine detached worktree at the head (--head 8b2cdaaa986383a00bb7e84f9e9b901b0906ff37; the working tree of <lane worktree> not consulted)
+# verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
+# review rules: REVIEW.md from main 926f17912914d9470b4ef477cc65e9fb70792b56 (11755 bytes; the base branch, never the head)
+#  assets/pr-evidence/gp-e5w3/README.md                           | 132 +++++++++
+#  assets/pr-evidence/gp-e5w3/base-failures-alone.txt             |  11 +
+#  assets/pr-evidence/gp-e5w3/codex-r1.md                         |  18 ++
+#  assets/pr-evidence/gp-e5w3/codex-r1.txt                        |  43 +++
+#  assets/pr-evidence/gp-e5w3/codex-r2.md                         |  20 ++
+#  assets/pr-evidence/gp-e5w3/codex-r2.txt                        |  41 +++
+#  assets/pr-evidence/gp-e5w3/green.txt                           |  47 ++++
+#  assets/pr-evidence/gp-e5w3/head-failure-alone.txt              |  91 +++++++
+#  assets/pr-evidence/gp-e5w3/module.md                           |  29 ++
+#  assets/pr-evidence/gp-e5w3/mutants-diff.txt                    |  98 +++++++
+#  assets/pr-evidence/gp-e5w3/mutants.txt                         | 555 ++++++++++++++++++++++++++++++++++++++
+#  assets/pr-evidence/gp-e5w3/red.txt                             |  84 ++++++
+#  assets/pr-evidence/gp-e5w3/review-r1.md                        |  15 ++
+#  assets/pr-evidence/gp-e5w3/review-r2.md                        |  18 ++
+#  assets/pr-evidence/gp-e5w3/round5/7984024b-failures-alone.txt  | 168 ++++++++++++
+#  assets/pr-evidence/gp-e5w3/round5/bec278a4-failures-alone.txt  |  49 ++++
+#  assets/pr-evidence/gp-e5w3/round5/e756360d-failures-alone.txt  |  49 ++++
+#  assets/pr-evidence/gp-e5w3/round5/green.txt                    |  77 ++++++
+#  assets/pr-evidence/gp-e5w3/round5/module.md                    |  47 ++++
+#  assets/pr-evidence/gp-e5w3/round5/mutants-diff.txt             | 136 ++++++++++
+#  assets/pr-evidence/gp-e5w3/round5/mutants.txt                  | 640 +++++++++++++++++++++++++++++++++++++++++++
+#  assets/pr-evidence/gp-e5w3/round5/red.txt                      | 164 +++++++++++
+#  assets/pr-evidence/gp-e5w3/round5/review-r3-report.md          | 464 ++++++++++++++++++++++++++++++++
+#  assets/pr-evidence/gp-e5w3/round5/review-r3.md                 |  30 +++
+#  gchat/CHANGELOG.md                                             |   7 +
+#  gchat/README.md                                                |  15 ++
+#  gchat/adapter/internal/app/sender_credential_test.go           |   7 +-
+#  gchat/adapter/internal/catchup/refused_turn_first_read_test.go | 110 ++++++++
+#  gchat/adapter/internal/inbound/coalesce.go                     |  14 +-
+#  gchat/adapter/internal/inbound/coalesce_refused_bound_test.go  | 718 +++++++++++++++++++++++++++++++++++++++++++++++++
+#  gchat/adapter/internal/inbound/history.go                      | 140 +++++++++-
+#  gchat/adapter/internal/inbound/inbound.go                      |  10 +-
+#  gchat/adapter/internal/inbound/raise.go                        |  38 +--
+#  gchat/adapter/internal/ledger/ledger.go                        |  10 +
+#  34 files changed, 4073 insertions(+), 22 deletions(-)
+
+1. **CRITICAL · UNKNOWN · NEW — A retry can send pre-join content that the first read excluded.** **Class.** `HistoryAt` stores a timestamp without recording whether it came from the resource, event, or publication. **Sequence.** In a room with wake policy `all`, record A at second 1 and B at second 3. Give B no live `CreateTime`, an event time of 3, and an actual Chat creation time of 1. Refuse their merged POST. Install the join bound at second 2, let the first read discard B as a pre-join non-mention, then allow the retry. Head posts B’s body. Base retired the turn. Edits have the same event-time fallback. Deletions and reactions can use publish time when event time is absent. Retain the timestamp source and reconcile fallback-only members before retrying. A related bypass is **present at base** and now asserted by a new test: when every act was recorded after the bound, even a known pre-bound resource time is ignored. [History decision](gchat/adapter/internal/inbound/history.go:260) · [First-read filter](gchat/adapter/internal/catchup/catchup.go:411) · [Timestamp fallbacks](gchat/adapter/internal/puller/puller.go:49) · [New test](gchat/adapter/internal/inbound/coalesce_refused_bound_test.go:431)
+
+2. **MAJOR · UNKNOWN · NEW — Retiring an update can cause a later, valid edit to be withdrawn.** **Class.** Forced retirement frees a message’s primary ID while newer revision-specific records still exist. **Sequence.** Record creation A at second 1. At second 3 receive the first observed edit of message M, which Chat dates at second 1. Record creation C at second 4 and refuse the merged turn owned by C. Receive a newer edit of M, then install a bound at second 2 and let the retries finish. Head moves M’s first edit to a history key. Send one more edit of M and flush it alone. It takes the now-free primary ID, and `superseded` treats the preceding revision-specific edit as proof that this newest edit was withdrawn. Its body never posts. Base kept the late-recorded member at M’s primary ID. Preserve a redacted primary record or allocate subsequent edits by revision whenever revision history exists. [Forced retirement](gchat/adapter/internal/inbound/history.go:212) · [History key](gchat/adapter/internal/inbound/history.go:232) · [Edit ID selection](gchat/adapter/internal/inbound/inbound.go:948) · [Withdrawal check](gchat/adapter/internal/inbound/inbound.go:1575)
+
+3. **MAJOR · UNKNOWN — Folded edits inherit another act’s history decision.** **Class.** Following `MemberOf` bypasses the folded revision’s own timestamp. **Sequence, NEW.** In one window, record an unrelated creation at second 1 and two successive edits of an already-known message at seconds 2 and 4. Refuse the turn and install a bound at second 3. The first edit points to the second, so `carried` exempts it from redaction. Its superseded body remains in the saved ledger and backups. Base redacted that revision. **Sequence, present at base.** Hold a creation at second 1, fold its edit at second 4, merge it with another creation at second 5, and install the same bound after refusal. The later edit is absent from `owner.Members` and never posts. Judge folded revisions individually and preserve only the eligible payload. [Fold links](gchat/adapter/internal/inbound/coalesce.go:100) · [Member selection](gchat/adapter/internal/inbound/history.go:280) · [Redaction bypass](gchat/adapter/internal/inbound/history.go:360)
+
+4. **MAJOR · UNKNOWN · NEW for history-bound owner changes — Changing the owner changes external deduplication keys.** **Class.** The surviving act inherits attempts and mail marks, but its ID becomes both the POST identity and part of the mail key. **Sequence.** Merge creation A with a later edit B of another message, so A owns the turn. Have gc record the transcript and refuse the POST. Install a bound between A and B, then accept the retry. B’s text now appears in transcript rows keyed by both A and B. For the mail case, let gc accept A’s waiting mail but lose the acknowledgement or fail the subsequent session nudge. Install the same bound and call `RaiseDue` while B waits. The unmarked mail is sent again under B’s key. Base retired the turn at this bound. Preserve a stable external delivery identity across owner changes, including the existing withdrawal-refresh path. [Owner transfer](gchat/adapter/internal/inbound/history.go:313) · [Transcript behavior](gchat/adapter/internal/inbound/coalesce_edges_test.go:135) · [Mail key](gchat/adapter/internal/inbound/inbound.go:127) · [Post-send nudge](gchat/adapter/internal/app/operations.go:279)
+
+5. **MINOR — Owner transfer loses the last receipt from status.** A refused POST can return a `ReceiptID`. Promotion copies its attempt count and POST time, omits the receipt, and retirement clears the old owner’s copy. Preserve the concluded receipt for diagnostics so `status` can still identify the response associated with those attempts. [Transfer](gchat/adapter/internal/inbound/history.go:317) · [Receipt clearing](gchat/adapter/internal/inbound/history.go:237) · [Status output](gchat/adapter/internal/server/server.go:1753)
+
+6. **NOTE — The evidence index lists two absent files.** Neither `codex-r3.txt` nor `codex-r3.md` exists at the reviewed head. Mark the round pending or point to its committed transcript. [Evidence index](assets/pr-evidence/gp-e5w3/README.md:62)
+
+Deployment is **UNKNOWN** for the runtime findings. The fact that would settle it is whether a city imports Google Chat with room coalescing enabled.
+
+**Tests not run (sandbox).** At the last code commit, the worker recorded all 26 focused table rows and the first-read, stale-POST, and waiting-mail tests passing. All 19 mutants were detected and `go vet` passed. The full adapter run recorded six top-level timing failures at head and two at base. [Focused transcript](assets/pr-evidence/gp-e5w3/round5/green.txt:32) · [Module results](assets/pr-evidence/gp-e5w3/round5/module.md:9)
+
+VERDICT: BLOCK
