@@ -75,7 +75,7 @@ def test_blocked_wait_close_performs_remaining_escalation_without_notifying_twic
 # The words `gc bd close` accepts for gc.work_outcome (gascity
 # internal/workrecord ValidOutcome, in this order in its warning text). The
 # pack's recorder (gascity/assets/scripts/worker_provenance.py OUTCOMES) takes
-# four of them and has no artifact form; the Close section must say both.
+# all five, with a ran form and an artifact form; the Close section must say so.
 GATE_OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned")
 
 
@@ -99,8 +99,8 @@ def test_close_shipped_names_the_commit_keys_and_the_artifact_path() -> None:
     assert ("For a commit, set `gc.work_commit` to its full 40-character SHA and "
             "`gc.work_branch` to a branch containing it") in close
     # A lane is reset at its next start, so a path inside it does not identify
-    # what was delivered; a durable uncommitted file elsewhere (a report under
-    # the rig root) does.
+    # what was delivered; a durable uncommitted file elsewhere does, outside a
+    # Git work tree or ignored inside one.
     assert ("An artifact, a file the bead asked for that is not committed, at a durable "
             "absolute path outside your lane worktree (never a temporary directory), sets "
             "`gc.work_commit` to that path instead (no `gc.work_branch` is needed); say so in "
@@ -122,36 +122,38 @@ def test_close_maps_a_bead_word_outside_the_five_to_one_of_them() -> None:
             "committed is a shipped artifact; a result that lives only in the close reason is `ran`.") in close
 
 
-def test_close_says_the_recorder_takes_four_words_and_no_artifact_form_today() -> None:
+def test_close_says_the_recorder_takes_all_five_words() -> None:
     close = flat(close_section())
-    assert ("It records four of the five words today: `shipped` with a commit, `no-op`, "
-            "`blocked`, and `abandoned`. It has no `ran` and no form for a shipped artifact path") in close
-    assert "Before any close write for one of the four it records, discover its binding once." in close
+    assert ("It records all five words: `shipped` with a commit or an artifact, `ran`, `no-op`, "
+            "`blocked`, and `abandoned`.") in close
+    assert "Before any close write for one of the five, discover its binding once." in close
     assert "all four outcomes" not in close
-    # Words only: nothing promises recorder flags the code does not take yet.
-    assert not re.search(r"--artifact\b(?!-)|--sha256\b", fragment())
+    assert "It has no `ran`" not in close
+    # The words hold only while the recorder's own list has all five.
+    assert set(re.findall(r'"([a-z-]+)"', re.search(r"OUTCOMES = \(([^)]*)\)",
+               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES)
 
 
 def test_every_flag_on_a_provenance_record_line_is_one_the_recorder_takes() -> None:
-    takes = set(re.findall(r'add_argument\("(--[a-z][a-z-]*)"', RECORDER.read_text(encoding="utf-8")))
+    takes = set(re.findall(r'add_argument\("(--[a-z][a-z0-9-]*)"', RECORDER.read_text(encoding="utf-8")))
     assert {"--outcome", "--commit", "--pr", "--reviews", "--evidence-dir"} <= takes
     joined = fragment().replace("\\\n", " ")
     lines = re.findall(r"provenance record [^`\n]*", joined)
     assert len(lines) >= 2
-    used = {flag for line in lines for flag in re.findall(r"(?<![\w-])--[a-z][a-z-]*", line)}
+    used = {flag for line in lines for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", line)}
     assert "--outcome" in used
     assert used <= takes, used - takes
 
 
-def metadata_only_close() -> str:
+def ran_and_artifact_close() -> str:
     close = flat(close_section())
     start = close.index("If `gc help bd` does not list `ran`")
     return close[start:close.index("For blocked or abandoned work", start)]
 
 
-# One path for every close the recorder cannot write (codex QUICK r1 and r2):
-# each row is a requirement of that path, in the order a worker meets it.
-METADATA_ONLY_CLOSE = (
+# One path for the ran and artifact closes: each row is a requirement of that
+# path, in the order a worker meets it.
+RAN_AND_ARTIFACT_CLOSE = (
     # The effective word is chosen first. Upstream gc (v1.5.1 and main) takes
     # four words; there a run or an artifact is a recorded no-op, so its typed
     # record and compatibility keys are the recorder's.
@@ -159,45 +161,44 @@ METADATA_ONLY_CLOSE = (
     "needs a commit and a branch for `shipped`: close a run or an artifact by the `no-op` "
     "close above instead, with `gc.outcome` as the bead's result contract asks, and name the "
     "result or the file in the close reason.",
-    # The recorder refuses both, and the shipped recipe is not reused.
-    "Otherwise, for a `ran` close, or a shipped artifact, the recorder refuses both: skip its "
-    "discovery and record, and do not run the shipped recipe. Instead:",
+    # Otherwise both closes go through the recorder, after the binding guard.
+    "Otherwise, record a `ran` close or a shipped artifact with the same command: first run "
+    "the same non-empty binding guard, then run one of these forms (add known "
+    "PR/review/evidence flags).",
+    # The ran form, in the words of the recorder's help.
+    "Use `ran` for a completed run with no deliverable: "
+    '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.',
+    # The artifact form and its conditions, in the words of the recorder's help.
+    "A shipped artifact requires an absolute path to a regular file and the SHA-256 of its "
+    "contents in 64 lowercase hex digits. For a staged directory, supply its manifest file. "
+    "Files inside a Git work tree must be ignored to use this form: "
+    '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
+    '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
+    "The recorder stores the verified path in `gc.work_commit`.",
     # The step result follows the bead's result contract, never a fixed pass.
-    '1. Run one `gc bd update "$CLAIMED_BEAD_ID"` that sets `gc.outcome` as the bead\'s '
-    "result contract asks (`pass` when the run met it) and "
+    "Then, on the update instead, set `gc.outcome` as the bead's result contract asks and use "
     "`--set-metadata 'gc.work_outcome=ran'`, or `--set-metadata 'gc.work_outcome=shipped'` with "
-    '`--set-metadata "gc.work_commit=$ARTIFACT_PATH"` (`ARTIFACT_PATH` holds the file\'s '
-    "absolute path, starting with `/`).",
-    # Stale keys from an earlier close are set or cleared on every such close.
-    "The same update sets `gc.pr` to the PR this close names, or unsets it "
-    "(`--unset-metadata gc.pr`) when it names none, and for `ran` unsets `gc.work_commit`.",
-    # No detach in a directory that holds no branch (or is not a git checkout).
-    '2. Release a branch only when you hold one in your lane (`git -C "$GC_DIR" branch '
-    "--show-current` prints a name): detach and verify the release as the shipped recipe does.",
-    # The typed summary cannot be corrected without the recorder: say so.
-    "3. Close with a reason that gives the run's result or names the file, says the recorder "
-    "has no form for it, and, when `provenance summary` still shows an earlier close, says "
-    "that close is superseded.",
+    '`--set-metadata "gc.work_commit=$ARTIFACT_PATH"` and no `gc.work_branch`.',
 )
 
 
-def test_close_one_metadata_only_path_for_ran_and_artifact_closes() -> None:
-    path = metadata_only_close()
+def test_close_records_ran_and_artifact_closes_with_the_recorder_forms() -> None:
+    path = ran_and_artifact_close()
     at = 0
-    for row in METADATA_ONLY_CLOSE:
+    for row in RAN_AND_ARTIFACT_CLOSE:
         assert row in path, row
         assert path.index(row) >= at, row
         at = path.index(row)
+    assert "skip its discovery and record" not in path
     assert "In the shipped recipe, skip" not in path
     assert "--set-metadata 'gc.outcome=pass'" not in path
     assert "<absolute artifact path>" not in path
 
 
-def test_close_metadata_alone_is_named_only_for_the_metadata_only_path() -> None:
+def test_close_never_closes_on_metadata_alone() -> None:
     close = flat(close_section())
     assert "Do not silently close with metadata alone." in close
-    assert "Only the `ran` and artifact closes below close on metadata alone" in close
-    assert close.index("Only the `ran` and artifact closes below") < close.index("for a `ran` close, or a shipped artifact")
+    assert "close on metadata alone" not in close
     assert "If an earlier close of this bead wrote a typed record" not in close
     assert close.count("If `gc help bd` does not list `ran`") == 1
 
