@@ -6,6 +6,8 @@ Usage:
   gc <binding> provenance record BEAD --outcome ran|no-op|blocked|abandoned [--pr URL] [--reviews FILE] [--evidence-dir DIR]
   gc <binding> provenance summary BEAD
 
+The close gate (gc bd close) accepts ran only in a gc build whose gc help bd lists ran.
+
 Use the binding the worker close discovery selects (README, Worker close provenance).
 Optional --city PATH / --city=PATH and --rig NAME / --rig=NAME go before
 record or summary and are preserved for every nested gc bd call.
@@ -36,4 +38,6 @@ For a read ticket with no commit, the summary names the reviewed SHA and the
 latest gate and read verdicts. Multiple reviewed SHAs are reported as conflicting.
 Older commitless records show their historical verdicts with the PR association
 marked unknown. A new record uses reviews explicitly scoped to its PR.
+Summary prints one plain-text line, not JSON.
+A bead with no typed outcome prints PR unknown at unknown, gate unknown, read unknown.
 See the pack README, Worker close provenance, for the schema and close recipe.

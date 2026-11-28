@@ -730,3 +730,19 @@ def test_reader_rejects_forked_outcomes_and_conflicting_same_round_reviews(fixtu
     outcome = next(e for e in events if json.loads(e['payload'])['fact'] == 'outcome')
     with pytest.raises(ValueError, match='ambiguous'):
         module.summary(events + [{**outcome, 'id': 'a-different-root'}])
+
+
+HELP = PACK / "commands/provenance/help.md"
+
+
+def test_help_usage_lists_exactly_the_outcomes_the_recorder_accepts():
+    usage = [line for line in HELP.read_text(encoding="utf-8").splitlines()
+             if " provenance record " in line and "--outcome " in line]
+    words = {word for line in usage for word in line.split("--outcome ", 1)[1].split()[0].split("|")}
+    assert words == set(module.OUTCOMES)
+
+
+def test_help_names_the_summary_output_as_one_plain_text_line():
+    text = " ".join(HELP.read_text(encoding="utf-8").split())
+    assert "Summary prints one plain-text line, not JSON." in text
+    assert module.summary([]) == "PR unknown at unknown, gate unknown, read unknown"
