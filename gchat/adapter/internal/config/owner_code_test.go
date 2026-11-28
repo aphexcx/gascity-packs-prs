@@ -2,13 +2,19 @@ package config
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"gchat-adapter/internal/ack"
+	"gchat-adapter/internal/fakes/codecut"
+	"gchat-adapter/internal/redact"
 )
 
 // TestChatOwnerCodesNeverReachTheReactionProvider: a message whose text reads
@@ -38,5 +44,62 @@ func TestChatOwnerCodesNeverReachTheReactionProvider(t *testing.T) {
 	choice.Choose(context.Background(), "status of the order?", time.Now())
 	if asked.Load() != before+1 {
 		t.Fatal("ordinary text did not reach the provider: the fake proves nothing")
+	}
+}
+
+// TestChatOwnerCodeInATextNeverReachesTheReactionProviderFromTheSetting: with
+// ACK_REACTION=jev in the settings, the provider Load wires reads no four
+// characters of a one-time code in a row, whether the code is alone, inside
+// a sentence or split by formatting marks; a text with no code reaches it as
+// the secret redaction leaves it. Each failure names its row, never the code.
+func TestChatOwnerCodeInATextNeverReachesTheReactionProviderFromTheSetting(t *testing.T) {
+	var mu sync.Mutex
+	var states []string
+	jev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ State string }
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &request)
+		mu.Lock()
+		states = append(states, request.State)
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"answers":{"ack":{"choice":"option_001"}}}`)
+	}))
+	t.Cleanup(jev.Close)
+	env, _, dir := configFixture(t)
+	for _, key := range []string{"ACK_REACTION", "ACK_SCOPE", "JEV_API_KEY", "JEV_API_BASE_URL", "JEV_MODEL"} {
+		t.Setenv(key, "")
+	}
+	body, err := os.ReadFile(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, env, string(body)+"ACK_REACTION=jev\nJEV_API_KEY=test-credential\nJEV_API_BASE_URL="+jev.URL+"\n")
+	c, err := Load(env, "", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice, err := ack.New(c.Acknowledgement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range codecut.Rows(t) {
+		mu.Lock()
+		states = nil
+		mu.Unlock()
+		choice.Choose(context.Background(), row.Text, time.Now())
+		mu.Lock()
+		got := append([]string(nil), states...)
+		mu.Unlock()
+		if row.Code == "" {
+			if len(got) != 1 || got[0] != redact.Text(row.Text) {
+				t.Errorf("%s: %d requests, and the provider did not read the text as the secret redaction leaves it", row.Name, len(got))
+			}
+			continue
+		}
+		for _, state := range got {
+			if codecut.Carries(state, row.Code) {
+				t.Errorf("%s: the reaction provider read %s", row.Name, codecut.How(state, row.Code))
+			}
+		}
 	}
 }
