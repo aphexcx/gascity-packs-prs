@@ -604,50 +604,79 @@ func TestHistoryBoundStopsAPassThatReadTheTurnBefore(t *testing.T) {
 	}
 }
 
-// A waiting mail for the turn is in flight when the bound takes its owner away
-// and moves the delivery to the later act. The mark the sent mail leaves goes
-// to that act as well: no second waiting mail for the one delivery.
+// A waiting mail for the turn is in flight when its delivery moves to another
+// act. The mark the sent mail leaves goes to that act as well: no second
+// waiting mail for the one delivery. Rows:
+//
+//	carrier_still_waiting: the bound takes the owner away.
+//	carrier_pending: the same, and a pass POSTs the carrier's turn, which gc
+//	  answers "pending", before the mail returns.
+//	refresh_moves_the_turn: no bound; the owner's message is deleted and the
+//	  refresh moves the turn to the act before it.
 func TestHistoryBoundDuringAWaitingMail(t *testing.T) {
-	f, acts := refusedTurn(t, "message_then_edit", false)
-	f.gc.Script = make([]wire.Delivery, 40)
-	for i := range f.gc.Script {
-		f.gc.Script[i] = wire.Delivery{Status: "failed"}
-	}
-	bounded := false
-	f.opts.Raise = func(_ context.Context, r Raise) error {
-		f.mails = append(f.mails, r)
-		if !bounded && r.ID == acts[0].id && !r.Ended {
-			bounded = true
-			installBound(f, acts[1].at)
-		}
-		return nil
-	}
-	var err error
-	if f.p, err = New(f.opts); err != nil {
-		t.Fatal(err)
-	}
-	f.now = f.now.Add(3 * time.Minute)
-	_ = f.p.Poll(context.Background())
-	f.p.RaiseDue(context.Background())
-	if !bounded {
-		t.Fatalf("no waiting mail for the refused turn before the bound: mails=%d", len(f.mails))
-	}
-	for pass := 0; pass < 3; pass++ {
-		f.now = f.now.Add(3 * time.Minute)
-		_ = f.p.Poll(context.Background())
-		f.p.RaiseDue(context.Background())
-	}
-	var waiting []string
-	for _, r := range f.mails {
-		if !r.Ended {
-			waiting = append(waiting, r.ID)
-		}
-	}
-	if d := f.l.Changes[acts[1].id]; d == nil || len(d.Members) == 0 || d.Raised.IsZero() {
-		t.Errorf("the act that carries the delivery has no waiting mark: %+v", d)
-	}
-	if len(waiting) != 1 {
-		t.Errorf("waiting mails for the one delivery=%d, want 1: %v", len(waiting), waiting)
+	for _, name := range []string{"carrier_still_waiting", "carrier_pending", "refresh_moves_the_turn"} {
+		t.Run(name, func(t *testing.T) {
+			layout, owner, carrier := "message_then_edit", 0, 1
+			if name == "refresh_moves_the_turn" {
+				layout, owner, carrier = "three_messages", 2, 1
+			}
+			f, acts := refusedTurn(t, layout, false)
+			f.gc.Script = make([]wire.Delivery, 40)
+			for i := range f.gc.Script {
+				f.gc.Script[i] = wire.Delivery{Status: "failed"}
+			}
+			moved := false
+			f.opts.Raise = func(ctx context.Context, r Raise) error {
+				f.mails = append(f.mails, r)
+				if moved || r.ID != acts[owner].id || r.Ended {
+					return nil
+				}
+				moved = true
+				switch name {
+				case "refresh_moves_the_turn":
+					f.now = f.now.Add(time.Second)
+					f.handle(t, event("deleted", "message.deleted", acts[owner].m))
+				case "carrier_pending":
+					installBound(f, acts[carrier].at)
+					f.gc.Script, f.gc.NextDelivery = nil, "pending"
+					f.now = f.now.Add(time.Second)
+					_ = f.p.Pass(ctx)
+					if d := f.l.Changes[acts[carrier].id]; d == nil || d.Status != "pending" {
+						t.Fatalf("the carrier's turn is not pending inside the mail: %+v", d)
+					}
+				default:
+					installBound(f, acts[carrier].at)
+				}
+				return nil
+			}
+			var err error
+			if f.p, err = New(f.opts); err != nil {
+				t.Fatal(err)
+			}
+			f.now = f.now.Add(3 * time.Minute)
+			_ = f.p.Poll(context.Background())
+			f.p.RaiseDue(context.Background())
+			if !moved {
+				t.Fatalf("no waiting mail for the refused turn before it moved: mails=%d", len(f.mails))
+			}
+			for pass := 0; pass < 3; pass++ {
+				f.now = f.now.Add(3 * time.Minute)
+				_ = f.p.Poll(context.Background())
+				f.p.RaiseDue(context.Background())
+			}
+			var waiting []string
+			for _, r := range f.mails {
+				if !r.Ended {
+					waiting = append(waiting, r.ID)
+				}
+			}
+			if d := f.l.Changes[acts[carrier].id]; d == nil || len(d.Members) == 0 || d.Raised.IsZero() {
+				t.Errorf("the act that carries the delivery has no waiting mark: %+v", d)
+			}
+			if len(waiting) != 1 {
+				t.Errorf("waiting mails for the one delivery=%d, want 1: %v", len(waiting), waiting)
+			}
+		})
 	}
 }
 
