@@ -381,8 +381,9 @@ manifest file. Files inside a Git work tree must be ignored to use this form:
 verified path in `gc.work_commit`. Then, on the update instead, set
 `gc.outcome` as the bead's result contract asks and use
 `--set-metadata 'gc.work_outcome=ran'`, or
-`--set-metadata 'gc.work_outcome=shipped'` with
-`--set-metadata "gc.work_commit=$ARTIFACT_PATH"` and no `gc.work_branch`.
+`--set-metadata 'gc.work_outcome=shipped'` and no `gc.work_branch`. Never set
+`gc.work_commit` on that update; it would write over the path the recorder
+verified.
 
 For blocked or abandoned work, first run that same non-empty binding guard,
 then record the outcome with the same command and known facts before its

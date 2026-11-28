@@ -177,8 +177,11 @@ RAN_AND_ARTIFACT_CLOSE = (
     "The recorder stores the verified path in `gc.work_commit`.",
     # The step result follows the bead's result contract, never a fixed pass.
     "Then, on the update instead, set `gc.outcome` as the bead's result contract asks and use "
-    "`--set-metadata 'gc.work_outcome=ran'`, or `--set-metadata 'gc.work_outcome=shipped'` with "
-    '`--set-metadata "gc.work_commit=$ARTIFACT_PATH"` and no `gc.work_branch`.',
+    "`--set-metadata 'gc.work_outcome=ran'`, or `--set-metadata 'gc.work_outcome=shipped'` and "
+    "no `gc.work_branch`.",
+    # The recorder owns the path; the update never writes it.
+    "Never set `gc.work_commit` on that update; it would write over the path the recorder "
+    "verified.",
 )
 
 
@@ -193,6 +196,17 @@ def test_close_records_ran_and_artifact_closes_with_the_recorder_forms() -> None
     assert "In the shipped recipe, skip" not in path
     assert "--set-metadata 'gc.outcome=pass'" not in path
     assert "<absolute artifact path>" not in path
+
+
+def test_artifact_update_never_writes_over_the_path_the_recorder_verified() -> None:
+    # The recorder writes gc.work_commit from --artifact once it has verified
+    # the file and the typed trail. An update that wrote the key again from a
+    # shell variable would write an empty value over that path in a fresh shell
+    # where the variable is unset.
+    path = ran_and_artifact_close()
+    assert ("Never set `gc.work_commit` on that update; it would write over the path the "
+            "recorder verified.") in path
+    assert "gc.work_commit=" not in path
 
 
 def test_close_never_closes_on_metadata_alone() -> None:
