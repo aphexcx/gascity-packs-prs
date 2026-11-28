@@ -103,13 +103,13 @@ func setupJoin(t *testing.T) *joinFixture {
 	return f
 }
 
-func (f *joinFixture) join(t *testing.T, input map[string]any) map[string]any {
+func (f *joinFixture) join(t *testing.T, input map[string]any) adapterAnswer {
 	t.Helper()
 	status, b, _ := f.call(t, "/join", input)
 	if status != 200 {
-		t.Fatalf("join status %d: %s", status, b)
+		t.Fatalf("join status %d: %s", status, shownBody(b))
 	}
-	return decode[map[string]any](t, b)
+	return adapterAnswer(decode[map[string]any](t, b))
 }
 
 func (f *joinFixture) request(t *testing.T, space string) string {
@@ -235,7 +235,7 @@ func TestJoinMakesOneWriteForOneRoom(t *testing.T) {
 	} {
 		status, b, _ := f.call(t, "/join", input)
 		if status != 400 {
-			t.Fatalf("bad input: status=%d %s", status, b)
+			t.Fatalf("bad input: status=%d %s", status, shownBody(b))
 		}
 	}
 	if len(f.writes()) != 0 {

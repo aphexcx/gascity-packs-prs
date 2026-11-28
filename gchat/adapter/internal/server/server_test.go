@@ -126,7 +126,7 @@ func decode[T any](t *testing.T, data []byte) T {
 	t.Helper()
 	var v T
 	if err := json.Unmarshal(data, &v); err != nil {
-		t.Fatalf("%s: %v", data, err)
+		t.Fatalf("an answer of %d bytes does not decode: %v", len(data), err)
 	}
 	return v
 }

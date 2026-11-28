@@ -74,10 +74,10 @@ func (f *ownersFixture) publish(t *testing.T, ids ...string) {
 	fakedoor.WriteCopy(t, f.door.Dir, records)
 }
 
-func (f *ownersFixture) owners(t *testing.T, input map[string]any) (int, map[string]any) {
+func (f *ownersFixture) owners(t *testing.T, input map[string]any) (int, adapterAnswer) {
 	t.Helper()
 	status, b, _ := f.call(t, "/owners", input)
-	return status, decode[map[string]any](t, b)
+	return status, adapterAnswer(decode[map[string]any](t, b))
 }
 
 func (f *ownersFixture) requestRemoval(t *testing.T, target string) string {
@@ -300,7 +300,7 @@ func TestChatOwnerOwnersRemove(t *testing.T) {
 				}
 			}
 			if logs := f.logs.String(); strings.Contains(logs, "@example.com") {
-				t.Fatalf("an address in the log: %s", logs)
+				t.Fatal("an address in the log")
 			}
 		})
 	}
@@ -330,7 +330,7 @@ func TestChatOwnerOwnersLogLines(t *testing.T) {
 		t.Fatalf("owners lines = %v", got)
 	}
 	if logs := strings.ToLower(f.logs.String()); strings.Contains(logs, strings.ToLower(code)) || strings.Contains(logs, "@example.com") {
-		t.Fatalf("a log line carries the code or an address: %s", logs)
+		t.Fatal("a log line carries the code or an address")
 	}
 }
 
@@ -391,7 +391,7 @@ func TestChatOwnerOwnersInvalid(t *testing.T) {
 		w := httptest.NewRecorder()
 		f.s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/owners", strings.NewReader(body)))
 		if w.Code != 400 || !strings.Contains(w.Body.String(), `"invalid_request"`) {
-			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+			t.Fatalf("%s: %d %s", body, w.Code, shownBody(w.Body.Bytes()))
 		}
 	}
 	snapshot, _ := f.s.snapshot(t.Context())
@@ -577,7 +577,7 @@ func TestChatOwnerRestoreResetBackup(t *testing.T) {
 		f.s.SetHealth(Health{State: "recovery-required"})
 		status, b, _ := f.call(t, "/state", body)
 		if status != 200 {
-			t.Fatalf("%s: %d %s", body["action"], status, b)
+			t.Fatalf("%s: %d %s", body["action"], status, shownBody(b))
 		}
 		f.s.SetHealth(Health{State: "ready"})
 		if after := f.s.opts.Owners.List(); !reflect.DeepEqual(after, before) || f.s.ownerBook(f.s.configuration()).Owner("users/999", "") {
@@ -627,7 +627,7 @@ func TestChatOwnerHistoryLeavesOutTheFixedLine(t *testing.T) {
 			l.Changes[m.Name] = &ledger.ChangeState{ID: m.Name, Message: m.Name, Kind: "message.created", Status: "committed", Event: string(data), ProvenanceFramed: true, FixedLine: tc.fixed}
 			got, ok := historyContent(l, m)
 			if !ok || got.Text != tc.want {
-				t.Fatalf("history = %v %q", ok, got.Text)
+				t.Fatalf("history = %v, and its text is not the message without the fixed line", ok)
 			}
 		})
 	}

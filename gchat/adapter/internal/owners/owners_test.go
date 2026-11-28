@@ -362,7 +362,7 @@ func TestChatOwnerDoorLines(t *testing.T) {
 		{"request": "remove", "owner": "users/1001", "message": "spaces/AAA/messages/CCC"},
 		{"request": "here"},
 	}
-	if got := door.Requests(); !reflect.DeepEqual(got, want) {
+	if got := door.Requests(); !reflect.DeepEqual([]map[string]string(got), want) {
 		t.Fatalf("lines = %v", got)
 	}
 	// Fields of another shape are never sent.
@@ -412,7 +412,7 @@ func TestChatOwnerDoorLines(t *testing.T) {
 // case, exactly 12 characters of the code's alphabet. Anything else is not
 // code-shaped (C4); a newline or a tab stays a character.
 func TestChatOwnerCodeShape(t *testing.T) {
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		text, want string
 		ok         bool
 	}{
@@ -433,7 +433,7 @@ func TestChatOwnerCodeShape(t *testing.T) {
 	} {
 		got, ok := owners.CodeShaped(tc.text)
 		if got != tc.want || ok != tc.ok {
-			t.Errorf("CodeShaped(%q) = %q, %v", tc.text, got, ok)
+			t.Errorf("row %d: CodeShaped answered ok=%v, want %v, or not the row's 12 characters", i, ok, tc.ok)
 		}
 	}
 }
