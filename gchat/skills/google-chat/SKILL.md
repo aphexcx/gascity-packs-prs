@@ -165,7 +165,9 @@ message is the code alone; anywhere else it is text the sender wrote. Who is
 an owner is the from line's word, never a line's:
 
 - "has just become an owner": the box made this sender an owner with the
-  code; the from line already says owner.
+  code. The from line says owner, unless the owner was removed before the
+  turn reached you: the from line is asked as the turn is delivered, and it
+  is the word on who is an owner now.
 - "was already an owner": the code was right and is now spent; nothing else
   changed.
 - "is not the live one": the box found the code wrong. "that code is now

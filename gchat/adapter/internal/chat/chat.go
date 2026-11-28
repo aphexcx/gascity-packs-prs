@@ -178,8 +178,9 @@ func (c *Client) ObservedIdentityUserID() (id string, conflicted bool) {
 }
 
 // ConfirmedIdentityUserID answers who this client signs in as, when it can
-// vouch for it: its credential named the identity, or a create response
-// showed it, and no response has shown another account. Otherwise ok is
+// vouch for it: its credential named the identity and is still the one in
+// use, or a create response (a notice's included) showed it, and no
+// response has shown another account. Otherwise ok is
 // false. An identity carried over from the state of an earlier credential,
 // as a sign-in that names no account leaves it, proves nothing about the
 // account this client signs in as now.
@@ -189,7 +190,8 @@ func (c *Client) ConfirmedIdentityUserID() (id string, ok bool) {
 	if c.identityMismatch != nil || c.identityUserID == "" {
 		return "", false
 	}
-	if c.identityNamed || c.observedIdentityUserID == c.identityUserID {
+	named := c.identityNamed && (c.identityCurrent == nil || c.identityCurrent())
+	if named || c.observedIdentityUserID == c.identityUserID {
 		return c.identityUserID, true
 	}
 	return "", false
@@ -251,6 +253,11 @@ func (c *Client) CreateNotice(ctx context.Context, space, text, thread string, n
 	result, err := call.Context(ctx).Do()
 	if err != nil {
 		return "", "", err
+	}
+	// A notice is a create too: its sender is the account the client signs
+	// in as, which may not be the one it was told.
+	if result.Sender != nil {
+		c.learnIdentityUserID(result.Sender.Name)
 	}
 	if result.Thread != nil {
 		thread = result.Thread.Name

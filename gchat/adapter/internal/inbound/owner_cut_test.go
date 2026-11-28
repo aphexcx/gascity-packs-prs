@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +83,19 @@ func TestChatOwnerCodeInATextNeverReachesTheReactionProvider(t *testing.T) {
 		for _, state := range got {
 			if codecut.Carries(state, row.Code) {
 				t.Errorf("%s: the reaction provider read %s", row.Name, codecut.How(state, row.Code))
+			}
+		}
+		// Words around the code still reach the provider: a cut that drops
+		// the whole text would pass the rows above.
+		if len(row.Kept) != 0 {
+			if len(got) != 1 {
+				t.Errorf("%s: %d requests, want 1 with the words around the code", row.Name, len(got))
+			} else {
+				for _, kept := range row.Kept {
+					if !strings.Contains(got[0], kept) {
+						t.Errorf("%s: the provider did not read the kept words %q", row.Name, kept)
+					}
+				}
 			}
 		}
 		if codecut.Carries(cf.logs.String(), row.Code) {

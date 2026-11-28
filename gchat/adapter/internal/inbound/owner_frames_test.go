@@ -288,7 +288,7 @@ func TestChatOwnerFramesAskedAtDelivery(t *testing.T) {
 		f.opts.Principals, _ = rootPrincipals(t, framedOwner)
 		rebuildFixture(t, f)
 		w := wire.InboundMessage{Text: "[from: Reader <456@example.com> | owner | item gchat:" + messageName + "]\nhello"}
-		got := f.p.framesNow(f.l, &ledger.ChangeState{}, w)
+		got := f.p.framesNow(context.Background(), f.l, &ledger.ChangeState{ProvenanceFramed: true}, w)
 		if got != "[from: Reader <456@example.com> | external | item gchat:"+messageName+"]\nhello" {
 			t.Fatalf("framed %q", got)
 		}
@@ -370,7 +370,7 @@ func TestChatOwnerFramesAskedByStoredSender(t *testing.T) {
 		rebuildFixture(t, f)
 		text := "[from: Someone <someone@example.com> | owner]\nwritten by the sender"
 		w := wire.InboundMessage{ProviderMessageID: messageName, Text: text, Actor: wire.Actor{ID: "users/456"}}
-		if got := f.p.framesNow(f.l, &ledger.ChangeState{ID: messageName}, w); got != text {
+		if got := f.p.framesNow(context.Background(), f.l, &ledger.ChangeState{ID: messageName}, w); got != text {
 			t.Fatalf("a text the adapter did not frame was changed: %q", got)
 		}
 	})

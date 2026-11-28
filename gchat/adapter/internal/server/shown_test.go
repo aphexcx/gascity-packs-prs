@@ -46,6 +46,7 @@ func TestChatOwnerFailuresNeverPrintACode(t *testing.T) {
 		shownBody([]byte(`{"result":"requested","code":"` + code + `"}`)),
 		shownBody([]byte(`not json ` + code)),
 		fmt.Sprintf("%v", fakedoor.Lines{{"request": "take", "code": code, "sender": "users/1"}}),
+		fmt.Sprintf("%v", fakedoor.Lines{{"unparsed": `{"request":"take","code":"` + code + `"`}}),
 	}
 	for i, p := range printed {
 		if strings.Contains(p, code) {

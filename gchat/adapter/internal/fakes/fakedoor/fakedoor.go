@@ -112,7 +112,8 @@ func (d *Door) Answer(f func(request map[string]string) string) {
 }
 
 // Lines are request lines the door received. A failure that prints them
-// never prints a one-time code's value: a take's "code" prints as [code].
+// never prints a one-time code's value: a take's "code" prints as [code],
+// and a line that did not parse prints as its length.
 type Lines []map[string]string
 
 func (l Lines) String() string {
@@ -120,8 +121,11 @@ func (l Lines) String() string {
 	for i, line := range l {
 		shown[i] = make(map[string]string, len(line))
 		for key, value := range line {
-			if key == "code" {
+			switch key {
+			case "code":
 				value = "[code]"
+			case "unparsed":
+				value = fmt.Sprintf("[%d bytes]", len(value))
 			}
 			shown[i][key] = value
 		}
