@@ -719,13 +719,13 @@ time Chat gave each act when it arrived. The rest stay one turn under the same
 delivery, with its attempts and mails. A turn recorded by an adapter before
 this version has no saved time, so the whole turn is ended as before. A turn
 whose POST may have reached gc is ended whole as before. One case can still
-post an old message. A message can arrive live without its own creation time.
-It is then judged by its event time. If that falls after the bound, the
-message stays in its turn and is posted. This happens even when the first
-read's listing later gives the message an earlier creation time that falls
-before the bound. It takes a live message with no creation time, in a merged
-turn that is still waiting when the room's first read sets the bound between
-those two times.
+post an old message. A message or an edit can arrive live without its own
+time (its creation time, or the edit's update time). It is then judged by its
+event time. If that falls after the bound, the act stays in its turn and is
+posted. This happens even when the first read's listing later gives it an
+earlier time that falls before the bound. It takes a live act with no time of
+its own, in a merged turn that is still waiting when the room's first read
+sets the bound between those two times.
 
 A space first encountered without a cursor or observed join starts at the
 previous completed spaces inventory. On a running adapter this includes at
