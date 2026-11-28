@@ -119,6 +119,14 @@ func (s *Source) State() State {
 
 // IdentityUserID is the canonical Chat user learned during consent. An empty
 // value denotes a legacy credential; refreshing an access token preserves it.
+// Generation counts the credentials this source has installed: it moves on
+// when a credential is replaced, never at an ordinary refresh.
+func (s *Source) Generation() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.generation
+}
+
 func (s *Source) IdentityUserID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

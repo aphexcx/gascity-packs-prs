@@ -2,10 +2,14 @@ package inbound
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/fakes/fakegoogle"
+	"gchat-adapter/internal/puller"
 	api "google.golang.org/api/chat/v1"
 )
 
@@ -33,7 +37,7 @@ func TestChatOwnerOwnAccountAfterACredentialChange(t *testing.T) {
 			must(t, cf.opts.Chat.SetIdentityUserID(identity))
 		}, false},
 		{"another person, identity named by the credential", claimSender, func(t *testing.T, cf *claimFixture) {
-			must(t, cf.opts.Chat.SetCredentialIdentityUserID(fakegoogle.UserID))
+			must(t, cf.opts.Chat.SetCredentialIdentityUserID(fakegoogle.UserID, nil))
 		}, true},
 		{"another person, identity shown by a create response", claimSender, func(t *testing.T, cf *claimFixture) {
 			must(t, cf.opts.Chat.SetIdentityUserID(fakegoogle.UserID))
@@ -100,4 +104,53 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestChatOwnerCarriedAccountCodeWaits: the state carries account A and the
+// sign-in names no account, so A may be the mayor's own account still, or
+// the account of the earlier credential. A code-shaped direct message from
+// A is then neither taken as the mayor's own nor knocked: it waits (the
+// event is not acknowledged and nothing is recorded). Once the rebuilt
+// client vouches for another account, the same event knocks for A.
+func TestChatOwnerCarriedAccountCodeWaits(t *testing.T) {
+	cf := setupClaim(t, nil, false)
+	cf.door.Answer(func(map[string]string) string { return `{"result":"taken","claim":"` + claimID + `"}` })
+	cf.opts.IdentityUserID = ""
+	must(t, cf.opts.Chat.SetIdentityUserID(identity))
+	p, err := New(cf.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf.p = p
+	m := dmMessage("prev1", claimText)
+	m.Sender.Name = identity
+	ev := func() *puller.Event {
+		return &puller.Event{PubSubID: "prev1", Changes: []puller.Change{{Kind: "message.created", Message: m, Space: dmSpace, PublishTime: time.Now()}}}
+	}
+	if out, err := cf.p.Handle(context.Background(), ev()); out == puller.Ack || err == nil {
+		t.Fatal("a code from the carried account was taken while the account is not vouched for")
+	}
+	if c := cf.l.Changes[m.Name]; c != nil {
+		t.Fatalf("it was recorded (reason %q)", c.Reason)
+	}
+	if n := len(cf.door.Requests()); n != 0 {
+		t.Fatalf("knocks = %d", n)
+	}
+	// The app rebuilds with a credential that names another account.
+	c, err := chat.New(context.Background(), http.DefaultClient, cf.opts.Config.Endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, c.SetCredentialIdentityUserID(fakegoogle.UserID, nil))
+	cf.opts.Chat = c
+	if cf.p, err = New(cf.opts); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := cf.p.Handle(context.Background(), ev()); out != puller.Ack || err != nil {
+		t.Fatalf("redelivery = %v, %v", out, err)
+	}
+	if got := cf.door.Requests(); len(got) != 1 || got[0]["sender"] != identity {
+		t.Fatalf("door lines = %v", got)
+	}
+	cf.turn(t, "prev1")
 }

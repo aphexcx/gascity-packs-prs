@@ -48,14 +48,13 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 		return err
 	}
 	arrival.Wire(c, a.arrival, a.watch)
-	named := source.IdentityUserID()
-	if err = a.seedIdentity(named); err != nil {
+	if err = a.seedIdentity(source.IdentityUserID()); err != nil {
 		return err
 	}
 	a.mu.Lock()
 	id := a.l.IdentityUserID
 	a.mu.Unlock()
-	if err = bindIdentity(c, id, named); err != nil {
+	if err = bindIdentity(c, id, source); err != nil {
 		return err
 	}
 	a.chatClient.Store(c)
@@ -474,18 +473,28 @@ func safeReason(reason string, err error) string {
 // ownerBook is the app's one answer to who is an owner with the current
 // settings. An application built without RunWithOptions reads the fixed
 // directory with no log.
+// credential is what bindIdentity reads of the sign-in: the account it
+// names, if any, and its generation, which a replacement moves on.
+type credential interface {
+	IdentityUserID() string
+	Generation() uint64
+}
+
 // bindIdentity gives a new client the identity the state holds. An identity
-// the credential names (named) is the client's own; one the state carried
-// over from an earlier credential is not proven until a create response
-// shows it, and owner codes wait for that proof.
-func bindIdentity(c *chat.Client, id, named string) error {
-	switch {
-	case id == "":
+// the credential names is the client's own for as long as that credential
+// is the one in use; one the state carried over from an earlier credential
+// is not proven until a create response shows it, and owner codes wait for
+// that proof. The generation is read first, so a replacement between the
+// two reads leaves the identity unproven, never proven for the wrong one.
+func bindIdentity(c *chat.Client, id string, cred credential) error {
+	if id == "" {
 		return nil
-	case id == named:
-		return c.SetCredentialIdentityUserID(id)
 	}
-	return c.SetIdentityUserID(id)
+	generation := cred.Generation()
+	if cred.IdentityUserID() != id {
+		return c.SetIdentityUserID(id)
+	}
+	return c.SetCredentialIdentityUserID(id, func() bool { return cred.Generation() == generation && cred.IdentityUserID() == id })
 }
 
 func (a *application) ownerBook() *owners.Book {

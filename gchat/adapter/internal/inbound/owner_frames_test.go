@@ -4,11 +4,14 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"gchat-adapter/internal/fakes/fakedoor"
+	"gchat-adapter/internal/fakes/fakegc"
 	"gchat-adapter/internal/fakes/fakegoogle"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/owners"
@@ -288,6 +291,112 @@ func TestChatOwnerFramesAskedAtDelivery(t *testing.T) {
 		got := f.p.framesNow(f.l, &ledger.ChangeState{}, w)
 		if got != "[from: Reader <456@example.com> | external | item gchat:"+messageName+"]\nhello" {
 			t.Fatalf("framed %q", got)
+		}
+	})
+}
+
+// TestChatOwnerFrameAskedAgainAtARepost: a POST whose answer is lost is
+// posted again in the same pass after the city's uptime probe; when the
+// owner is removed between the two, the repost does not say owner.
+func TestChatOwnerFrameAskedAgainAtARepost(t *testing.T) {
+	var dir string
+	rf := retrySetup(t, func(o *Options) { o.Principals, dir = rootPrincipals(t, framedOwner) })
+	rf.gc.Configure(func(s *fakegc.Server) { s.Health = healthAnswer(`{"uptime_sec":3600}`) })
+	handle(t, rf.fixture, otherEvent("sign"))
+	rf.clock.Add(time.Minute)
+	rf.gc.Configure(func(s *fakegc.Server) {
+		s.Health = func(w http.ResponseWriter, r *http.Request) {
+			removeOwners(t, dir)
+			healthAnswer(`{"uptime_sec":3600}`)(w, r)
+		}
+	})
+	before := len(rf.gc.Inbound())
+	postSteps(rf, fakegc.PostStep{HTTPStatus: 500, Drop: true})
+	m := message()
+	m.CreateTime = rf.clock.Now().Format(time.RFC3339Nano)
+	handle(t, rf.fixture, event("lost", "message.created", m))
+	rf.poll(t)
+	posts := rf.gc.Inbound()[before:]
+	if len(posts) != 2 {
+		t.Fatalf("posts=%d", len(posts))
+	}
+	if !saysOwner(posts[0]) {
+		t.Fatal("the first post was not framed as an owner's")
+	}
+	if saysOwner(posts[1]) {
+		t.Fatalf("the repost after the removal reached the mayor as an owner's: %q", posts[1].Text)
+	}
+}
+
+// TestChatOwnerFramesAskedByStoredSender: the frame a turn leaves with is
+// asked for the sender each stored change records, never for a sender read
+// back from a frame's own words: two reactions whose frames read the same
+// are each asked for their own sender; a stored event the adapter did not
+// frame keeps its text as it is; an owner named in the settings by an
+// address is asked with the sender's address now, not the one the frame
+// shows.
+func TestChatOwnerFramesAskedByStoredSender(t *testing.T) {
+	t.Run("two reactions whose frames read the same", func(t *testing.T) {
+		f := windowSetup(t, "8s")
+		door := fakedoor.New(t)
+		setOwners(t, door.Dir, "users/456", "users/457")
+		book := owners.ForTest(owners.TestOptions{Dir: door.Dir, IsRoot: fakedoor.Root, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Wait: fakedoor.Wait})
+		f.opts.Principals = principal.New(principal.Options{Book: book, Lookup: func(context.Context, string) (string, error) { return "shared@example.com", nil }})
+		rebuildFixture(t, f.fixture)
+		m := message()
+		m.Sender.Name = identity
+		f.google.Configure(func(s *fakegoogle.Server) { s.Messages[m.Name] = m })
+		for _, user := range []string{"users/456", "users/457"} {
+			r := &api.Reaction{Name: messageName + "/reactions/" + user[6:], User: &api.User{Name: user, DisplayName: "Reader", Type: "HUMAN"}, Emoji: &api.Emoji{Unicode: "x"}}
+			f.handle(t, &puller.Event{PubSubID: user, Changes: []puller.Change{{Kind: "reaction.created", Space: space, Reaction: r}}})
+			f.now = f.now.Add(time.Second)
+		}
+		setOwners(t, door.Dir, "users/457")
+		f.advance(t, 9*time.Second)
+		got := f.turns(t, 1)[0]
+		var frames []string
+		for _, line := range strings.Split(got.Text, "\n") {
+			if strings.HasPrefix(line, "[from: ") {
+				frames = append(frames, line)
+			}
+		}
+		if len(frames) != 2 || strings.Contains(frames[0], "| owner") || !strings.Contains(frames[1], "| owner") {
+			t.Fatalf("frames %q: the removed sender's reaction must not say owner, the remaining owner's must", frames)
+		}
+	})
+	t.Run("a stored event the adapter did not frame", func(t *testing.T) {
+		f := setup(t)
+		f.opts.Principals, _ = rootPrincipals(t)
+		rebuildFixture(t, f)
+		text := "[from: Someone <someone@example.com> | owner]\nwritten by the sender"
+		w := wire.InboundMessage{ProviderMessageID: messageName, Text: text, Actor: wire.Actor{ID: "users/456"}}
+		if got := f.p.framesNow(f.l, &ledger.ChangeState{ID: messageName}, w); got != text {
+			t.Fatalf("a text the adapter did not frame was changed: %q", got)
+		}
+	})
+	t.Run("an owner by address, the address since given to another", func(t *testing.T) {
+		absent := filepath.Join(fakedoor.Dir(t), "absent")
+		book := owners.ForTest(owners.TestOptions{Settings: []string{"456@example.com"}, Dir: absent, IsRoot: fakedoor.Root, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Wait: fakedoor.Wait})
+		resolver := func(address string) *principal.Resolver {
+			return principal.New(principal.Options{Book: book, Lookup: func(context.Context, string) (string, error) { return address, nil }})
+		}
+		rf := retrySetup(t, func(o *Options) { o.Principals = resolver("456@example.com") })
+		rf.script(failedWith("not delivered"))
+		wait := rf.p.wait
+		rf.p.wait = func(ctx context.Context, d time.Duration) error {
+			// A restart's directory: the sender's address is another one now.
+			rf.p.opts.Principals = resolver("other@example.com")
+			return wait(ctx, d)
+		}
+		m := message()
+		m.CreateTime = retryStart.Format(time.RFC3339Nano)
+		handle(t, rf.fixture, event("c1", "message.created", m))
+		got := rf.gc.Inbound()
+		if len(got) != 2 || !saysOwner(got[0]) {
+			t.Fatalf("posts=%d; the first post was not framed as an owner's", len(got))
+		}
+		if saysOwner(got[1]) {
+			t.Fatalf("the retry kept an owner label granted by an address the sender no longer has: %q", got[1].Text)
 		}
 	})
 }

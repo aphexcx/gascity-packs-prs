@@ -67,8 +67,10 @@ type Client struct {
 	observedIdentityUserID string
 	identityMismatch       error
 	// identityNamed: the credential this client signs in with named
-	// identityUserID itself (SetCredentialIdentityUserID).
-	identityNamed bool
+	// identityUserID itself (SetCredentialIdentityUserID), while
+	// identityCurrent says that credential is still the one in use.
+	identityNamed   bool
+	identityCurrent func() bool
 }
 
 func New(ctx context.Context, httpClient *http.Client, ep config.Endpoints) (*Client, error) {
@@ -100,8 +102,9 @@ func (c *Client) SetIdentityUserID(id string) error {
 
 // SetCredentialIdentityUserID is SetIdentityUserID for the identity the
 // client's own credential names. ConfirmedIdentityUserID vouches for it
-// before any create response shows it.
-func (c *Client) SetCredentialIdentityUserID(id string) error {
+// before any create response shows it, for as long as current (nil: always)
+// says that credential is still the one the client signs in with.
+func (c *Client) SetCredentialIdentityUserID(id string, current func() bool) error {
 	if !validUserID.MatchString(id) {
 		return localError{errors.New("chat: canonical identity user ID required")}
 	}
@@ -110,7 +113,7 @@ func (c *Client) SetCredentialIdentityUserID(id string) error {
 	if err := c.setIdentityUserID(id); err != nil {
 		return err
 	}
-	c.identityNamed = true
+	c.identityNamed, c.identityCurrent = true, current
 	return nil
 }
 
