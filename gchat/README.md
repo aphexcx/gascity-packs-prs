@@ -8,16 +8,22 @@ secret redaction as Slack's,
 using `JEV_API_KEY`; no sender, room, IDs or attachment bytes are sent. Jev
 chooses from the arrival rows of `reactions.json`; absent credentials, unusable
 catalogs, timeouts and unusable answers use the fixed eyes reaction. Before a
-text is sent, every place in it that could carry a one-time code (an owner
-code, or a join or removal approval code) is cut out, alone or inside a
-sentence: the code as the owner page shows it, pasted as one run, in groups of
+text is sent, a one-time code in it (an owner code, or a join or removal
+approval code) is cut out, alone or inside a sentence, when it has one of these
+shapes: the code as the owner page shows it, pasted as one run, in groups of
 four, or split by Chat's formatting marks or invisible marks. A message that is
 all code is not sent at all and gets the eyes reaction. Ordinary words can have
 a code's shape and are cut the same way: a message made only of words with no
 I, O, 0 or 1, ten letters or more in all, is not sent, and a single such word of
 ten letters or more, or a run of such four-letter words, is cut from a longer
-text. A code inside a sentence that is split by spaces or punctuation into
-pieces that are not groups of four is not found.
+text. Some codes still reach the provider. A code that its writer splits by
+spaces or punctuation into pieces that are not groups of four, inside a
+sentence or alone beside one punctuation mark or emoji, is not found and is
+sent whole, and so can be a code written with letters that only Unicode
+compatibility folds to the code's alphabet (mathematical bold, circled letters,
+the Kelvin sign). A code glued to the end of a secret-shaped token, or written after the
+word "Bearer", leaves its last four characters in the secret redaction's mark,
+as every token does.
 
 A fixed arrival row's `slack_name` also works in every adapter. Claim rows,
 `auto`, `model`, and unknown names are rejected at startup. With an unusable

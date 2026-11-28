@@ -1,6 +1,6 @@
 # gp-k1lm: round 2 of the Google Chat adapter's owner part
 
-Round 2 fixes five things a review of round 1 found. A one-time code no longer reaches the arrival reaction's provider. The mayor's own account is not knocked as a sender after a credential change. A removed owner's later acts lose the owner label. No test prints a code's value. And the public self-review names no internal record.
+Round 2 fixes five things a review of round 1 found. A one-time code in the shapes the cut finds no longer reaches the arrival reaction's provider; the shapes it does not find are named in the pack's README and under Open in the pull request. The mayor's own account is not knocked as a sender after a credential change. A removed owner's later acts lose the owner label. No test prints a code's value. And the public self-review names no internal record.
 
 - Round base: `ef21d6aab4cd009700b2e4cba6f6d156ea37fb54` (round 1's head). Main is `926f17912914d9470b4ef477cc65e9fb70792b56` and has not moved, so nothing was merged in.
 - Code head: `2b406cd6739ee4610e7407196604b148b1711e38`. The next commit adds this folder only.
