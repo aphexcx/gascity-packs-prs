@@ -11,6 +11,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FRAGMENT = REPO_ROOT / "gascity" / "template-fragments" / "gc-role-worker.template.md"
+RECORDER = REPO_ROOT / "gascity" / "assets" / "scripts" / "worker_provenance.py"
 README = REPO_ROOT / "gascity" / "README.md"
 
 
@@ -69,6 +70,197 @@ def test_blocked_wait_close_performs_remaining_escalation_without_notifying_twic
     assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
     assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
     assert "include any failed notification recorded by that paragraph in the close reason" in close
+
+
+# The words `gc bd close` accepts for gc.work_outcome (gascity
+# internal/workrecord ValidOutcome, in this order in its warning text). The
+# pack's recorder (gascity/assets/scripts/worker_provenance.py OUTCOMES) takes
+# all five, with a ran form and an artifact form; the Close section must say so.
+GATE_OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned")
+
+
+def close_section() -> str:
+    return fragment().split("## Close", 1)[1].split("## Continue", 1)[0]
+
+
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def test_close_lists_the_five_work_outcome_words_the_close_gate_accepts() -> None:
+    bullets = re.findall(r"^- `([a-z-]+)`(?: or `([a-z-]+)`)?:", close_section(), re.M)
+    assert [word for pair in bullets for word in pair if word] == list(GATE_OUTCOMES)
+    assert "one of the five words `gc bd close` accepts" in flat(close_section())
+    assert "shipped|no-op|blocked|abandoned" not in fragment()
+
+
+def test_close_shipped_names_the_commit_keys_and_the_artifact_path() -> None:
+    close = flat(close_section())
+    assert ("For a commit, set `gc.work_commit` to its full 40-character SHA and "
+            "`gc.work_branch` to a branch containing it") in close
+    # A lane is reset at its next start, so a path inside it does not identify
+    # what was delivered; a durable uncommitted file elsewhere does, outside a
+    # Git work tree or ignored inside one.
+    assert ("An artifact, a file the bead asked for that is not committed, at a durable "
+            "absolute path outside your lane worktree (never a temporary directory), sets "
+            "`gc.work_commit` to that path instead (no `gc.work_branch` is needed); say so in "
+            "the close reason.") in close
+
+
+def test_close_ran_no_op_blocked_and_abandoned_carry_their_result_in_the_close_reason() -> None:
+    close = flat(close_section())
+    assert "`ran`: a completed run with no deliverable; its result goes in the close reason." in close
+    assert "`no-op`: no change was needed (already satisfied or duplicate); say why in the close reason." in close
+    assert "name the blocker (`blocked`) or the reason (`abandoned`) in the close reason" in close
+
+
+def test_close_maps_a_bead_word_outside_the_five_to_one_of_them() -> None:
+    close = flat(close_section())
+    assert ("A bead that names any other `gc.work_outcome` word (for example `investigated`) "
+            "sets `gc.work_outcome` to the one of these five that fits and follows that word's "
+            "close below; say so in the close reason. A file the bead asked for that is not "
+            "committed is a shipped artifact; a result that lives only in the close reason is `ran`.") in close
+
+
+def test_close_says_the_recorder_takes_all_five_words() -> None:
+    close = flat(close_section())
+    assert ("It records all five words: `shipped` with a commit or an artifact, `ran`, `no-op`, "
+            "`blocked`, and `abandoned`.") in close
+    assert "Before any close write for one of the five, discover its binding once." in close
+    assert "all four outcomes" not in close
+    assert "It has no `ran`" not in close
+    # The words hold only while the recorder's own list has all five.
+    assert set(re.findall(r'"([a-z-]+)"', re.search(r"OUTCOMES = \(([^)]*)\)",
+               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES)
+
+
+def test_every_flag_on_a_provenance_record_line_is_one_the_recorder_takes() -> None:
+    takes = set(re.findall(r'add_argument\("(--[a-z][a-z0-9-]*)"', RECORDER.read_text(encoding="utf-8")))
+    assert {"--outcome", "--commit", "--pr", "--reviews", "--evidence-dir"} <= takes
+    joined = fragment().replace("\\\n", " ")
+    lines = re.findall(r"provenance record [^`\n]*", joined)
+    assert len(lines) >= 2
+    used = {flag for line in lines for flag in re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", line)}
+    assert "--outcome" in used
+    assert used <= takes, used - takes
+
+
+def ran_and_artifact_close() -> str:
+    close = flat(close_section())
+    start = close.index("If `gc help bd` does not list `ran`")
+    return close[start:close.index("For blocked or abandoned work", start)]
+
+
+# One path for the ran and artifact closes: each row is a requirement of that
+# path, in the order a worker meets it.
+RAN_AND_ARTIFACT_CLOSE = (
+    # The effective word is chosen first. Upstream gc (v1.5.1 and main) takes
+    # four words; there a run or an artifact is a recorded no-op, so its typed
+    # record and compatibility keys are the recorder's.
+    "If `gc help bd` does not list `ran`, your gc build's gate takes the other four words and "
+    "needs a commit and a branch for `shipped`: close a run or an artifact by the `no-op` "
+    "close above instead, with `gc.outcome` as the bead's result contract asks, and name the "
+    "result or the file in the close reason.",
+    # Otherwise both closes go through the recorder, after the binding guard.
+    "Otherwise, record a `ran` close or a shipped artifact with the same command: first run "
+    "the same non-empty binding guard, then run one of these forms (add known "
+    "PR/review/evidence flags).",
+    # The ran form, in the words of the recorder's help.
+    "Use `ran` for a completed run with no deliverable: "
+    '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.',
+    # The artifact form and its conditions, in the words of the recorder's help.
+    "A shipped artifact requires an absolute path to a regular file and the SHA-256 of its "
+    "contents in 64 lowercase hex digits. For a staged directory, supply its manifest file. "
+    "Files inside a Git work tree must be ignored to use this form: "
+    '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
+    '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
+    "The recorder stores the verified path in `gc.work_commit`.",
+    # The step result follows the bead's result contract, never a fixed pass.
+    "Then, on the update instead, set `gc.outcome` as the bead's result contract asks and use "
+    "`--set-metadata 'gc.work_outcome=ran'`, or `--set-metadata 'gc.work_outcome=shipped'` and "
+    "no `gc.work_branch`.",
+    # The recorder owns the path; the update never writes it.
+    "Never set `gc.work_commit` on that update; it would write over the path the recorder "
+    "verified.",
+)
+
+
+def test_close_records_ran_and_artifact_closes_with_the_recorder_forms() -> None:
+    path = ran_and_artifact_close()
+    at = 0
+    for row in RAN_AND_ARTIFACT_CLOSE:
+        assert row in path, row
+        assert path.index(row) >= at, row
+        at = path.index(row)
+    assert "skip its discovery and record" not in path
+    assert "In the shipped recipe, skip" not in path
+    assert "--set-metadata 'gc.outcome=pass'" not in path
+    assert "<absolute artifact path>" not in path
+
+
+def test_artifact_update_never_writes_over_the_path_the_recorder_verified() -> None:
+    # The recorder writes gc.work_commit from --artifact once it has verified
+    # the file and the typed trail. An update that wrote the key again from a
+    # shell variable would write an empty value over that path in a fresh shell
+    # where the variable is unset.
+    path = ran_and_artifact_close()
+    assert ("Never set `gc.work_commit` on that update; it would write over the path the "
+            "recorder verified.") in path
+    assert "gc.work_commit=" not in path
+
+
+def test_close_never_closes_on_metadata_alone() -> None:
+    close = flat(close_section())
+    assert "Do not silently close with metadata alone." in close
+    assert "close on metadata alone" not in close
+    assert "If an earlier close of this bead wrote a typed record" not in close
+    assert close.count("If `gc help bd` does not list `ran`") == 1
+
+
+def holding_paragraph() -> str:
+    claim = flat(fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0])
+    start = claim.index("While you hold the bead")
+    return claim[start:claim.index("A successful claim is authorization", start)]
+
+
+def test_lease_verb_is_named_where_the_lease_is_first_mentioned() -> None:
+    text = flat(fragment())
+    first = re.search(r"\blease\b", text).start()
+    sentence = text[text.rindex(". ", 0, first) + 2:text.index(". ", first) + 1]
+    assert sentence == ("While you hold the bead, keep its 5-minute claim lease alive with "
+                        '`gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes.')
+    assert first < text.index("BOUNDED WAIT")
+
+
+def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> None:
+    held = holding_paragraph()
+    assert "The bead's comments are part of its spec (amendments and rulings arrive as comments)" in held
+    assert '`--json` alone omits them: read them with `gc bd show "$CLAIMED_BEAD_ID" --json --include-comments`' in held
+    assert ("carry what they change into every review brief you write (state the requirement; never "
+            "copy a comment's text into a file a pull request carries)") in held
+    # A classed review is never swapped for an unclassed prompt-file run.
+    assert "prompt-file form" not in held
+    assert ('add your own with `gc bd comment "$CLAIMED_BEAD_ID" --file /abs/path` '
+            "(or the text as one quoted argument)") in held
+    # A city can serve workflow beads from a store that refuses the comment verbs;
+    # a refused heartbeat is never a reason to go on (the claim may have moved).
+    # Only a verb the store does not serve is skipped; a failed read or write
+    # the bead requires follows the bead's failure contract (codex QUICK r4).
+    assert ("When gc refuses the comment read or `gc bd comment` because the bead's store does "
+            "not serve it (a city may serve workflow beads from such a store), go on without it, "
+            "say so in your close reason, and put a comment the bead requires there instead; any "
+            "other failure of a read or write the bead requires follows its failure contract. "
+            "A refused heartbeat is not that case: re-read the bead's status and assignee, "
+            "and stop by the reassignment rule of the bounded wait below when it is no longer yours.") in held
+    assert "refuses one of these verbs" not in held
+
+
+def test_bead_paths_are_absolute_or_rig_relative_and_a_missing_one_is_reported() -> None:
+    held = holding_paragraph()
+    assert ("Unless the bead or its formula says where a path is rooted, resolve a path in a bead "
+            "as written when it is absolute, and against the rig the bead "
+            "names when it is relative (for your own rig, your lane worktree); if it does not exist "
+            "there, name it in your READY or close reason and never guess another.") in held
 
 
 def test_blocked_wait_ruling_resumes_work_before_expiry() -> None:
