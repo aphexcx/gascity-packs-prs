@@ -543,11 +543,14 @@ func splitList(value string) []string {
 }
 
 // AckRedact is what the arrival reaction's provider may read of a message:
-// nothing of a text that reads as a one-time code (an owner code or an
-// approval code), and the rest after the secret redaction.
+// the text after the secret redaction, with every place that could carry a
+// one-time code (an owner code, a join's or a removal's approval) cut out by
+// the same reading of a code's characters as the knock's (owners.Cut). A
+// text that the cut takes whole goes whole before the redaction reads it,
+// since a redaction mark keeps a token's last four characters.
 func AckRedact(text string) string {
-	if owners.OneTimeCode(text) {
+	if owners.Cut(text) == "" {
 		return ""
 	}
-	return redact.Text(text)
+	return owners.Cut(redact.Text(text))
 }
