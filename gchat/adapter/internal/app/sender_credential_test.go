@@ -216,7 +216,12 @@ func (f *credentialFixture) change(t *testing.T, source, label, user string) {
 	if got.Created.Before(turn.ReceivedAt) || got.Posted.Before(got.Created) || got.NoticeAt.Before(got.Posted) {
 		t.Fatal("change timestamps out of order")
 	}
-	want.Created, want.Posted, want.NoticeAt = got.Created, got.Posted, got.NoticeAt
+	// A reaction without an event time is judged by its publish time, which
+	// the fake Pub/Sub gave the live delivery after the replay built c.
+	if got.HistoryAt.Before(want.HistoryAt) || !want.HistoryAt.Equal(c.ActTime().UTC()) {
+		t.Fatal("history times out of order")
+	}
+	want.Created, want.Posted, want.NoticeAt, want.HistoryAt = got.Created, got.Posted, got.NoticeAt, got.HistoryAt
 	if !reflect.DeepEqual(*got, *want) {
 		t.Fatalf("fallback differs from the no-fill control: got %+v want %+v", got, want)
 	}

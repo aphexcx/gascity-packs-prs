@@ -264,6 +264,11 @@ func (p *Processor) flushSpace(ctx context.Context, space string, catchUp, force
 }
 
 func (p *Processor) merged(input []*ledger.ChangeState, anchor string) (wire.InboundMessage, string, error) {
+	acts := byActTime(input)
+	return mergeActs(acts, anchor, p.opts.Now().Sub(acts[0].ActAt) <= time.Minute)
+}
+
+func byActTime(input []*ledger.ChangeState) []*ledger.ChangeState {
 	acts := append([]*ledger.ChangeState(nil), input...)
 	sort.Slice(acts, func(i, j int) bool {
 		if acts[i].ActAt.Equal(acts[j].ActAt) {
@@ -271,6 +276,13 @@ func (p *Processor) merged(input []*ledger.ChangeState, anchor string) (wire.Inb
 		}
 		return acts[i].ActAt.Before(acts[j].ActAt)
 	})
+	return acts
+}
+
+// mergeActs writes one turn's text. Unless its oldest act is recent, its
+// header names the first and last act's minute.
+func mergeActs(input []*ledger.ChangeState, anchor string, recent bool) (wire.InboundMessage, string, error) {
+	acts := byActTime(input)
 	owner := acts[len(acts)-1]
 	for _, c := range acts {
 		if c.OriginalKind() == "message.created" {
@@ -292,7 +304,7 @@ func (p *Processor) merged(input []*ledger.ChangeState, anchor string) (wire.Inb
 	}
 	var text strings.Builder
 	oldest, newest := acts[0].ActAt, acts[len(acts)-1].ActAt
-	if owner.CatchUp || p.opts.Now().Sub(oldest) > time.Minute {
+	if owner.CatchUp || !recent {
 		prefix := ""
 		if owner.CatchUp {
 			prefix = "catch-up: "
