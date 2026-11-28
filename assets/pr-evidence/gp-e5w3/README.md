@@ -2,7 +2,9 @@
 
 A merged room turn's Created is its first act's recorded time. When gc refused such a turn and a history bound fell between its acts, RetireSpaceHistory judged the whole turn by that first time and retired every act. The later acts were never posted. The Fable read of packs pull request 135 found it, as its finding 10 (probe P9), the same at main `926f17912914d9470b4ef477cc65e9fb70792b56`. A room's first read installs such a bound, in the same save as the retirement (catchup.go:183-194).
 
-The code is round 5, at `7984024b9d404a76d8b8d99e4f5c7ce602f0df6e`. It was built under the mayor's rulings on the lane's two BLOCKED mails. The files of round 5 are in `round5/`. The files at this folder's top level are rounds 1 to 4, kept as the record of the design that was replaced.
+The code is round 5, at `7984024b9d404a76d8b8d99e4f5c7ce602f0df6e`. It was built under the mayor's rulings on the lane's two BLOCKED mails.
+
+**Parked.** The lane's Codex round 3 ended BLOCK on findings that are NEW and sit in the two ruled decisions (round5/codex-r3.md). The ruling bounds this work to one round, so the lane stopped there: the pull request stays a draft, and any further step starts with a design note that the mayor orders. The files of round 5 are in `round5/`. The files at this folder's top level are rounds 1 to 4, kept as the record of the design that was replaced.
 
 ## The rulings
 
@@ -59,7 +61,7 @@ Going the other way, the reviewer's rollback probe found that main's adapter, re
 | module.md | Vet and the whole gchat/adapter module at the head and at main, with counts before and after. None removed. |
 | bec278a4-failures-alone.txt, e756360d-failures-alone.txt, 7984024b-failures-alone.txt | The timing failures of each round 5 module run, alone: three times at that head and three at the base. |
 | review-r3-report.md, review-r3.md | The lane's review round 3 (fresh reviewer) and its delta review, with each finding's outcome. At bec278a4: BLOCK on one test-only MAJOR outside the two decisions, fixed in e756360d. At e756360d: CLEAN, and its MINOR is fixed in 7984024b. |
-| codex-r3.txt, codex-r3.md | The lane's Codex round 3. |
+| codex-r3.txt, codex-r3.md | The lane's Codex round 3 at 8b2cdaaa: BLOCK, CRITICAL 1 / MAJOR 3 / MINOR 1 / NOTE 1, with each finding's decision and status. The stop. |
 
 ## The rows
 
@@ -107,8 +109,12 @@ Three more tests:
 
 **Fixed:** a bound between the acts of a refused or never-POSTed merged turn, by a first read or a start, keeps the acts that Chat dates at or after it. They stay one turn under the old delivery, and its attempts, fragment mark, Created and waiting mail stay.
 
-**Not fixed:**
-- **The residual in gchat/README.md ("Catch-up and restart recovery").** A message or an edit that came live without its own time is judged by its event time. If that is at or after the bound, the act is kept and posted, even when the first read's listing later dates it before the bound. It takes a live act with no resource time, in a merged turn still waiting when a room's first read sets the bound between those two times.
+**Not fixed** (the Codex round 3 findings are in round5/codex-r3.md; gchat/README.md's catch-up section names them for an operator):
+- **An act with no time of its own** (Codex r3 finding 1, CRITICAL; ruling 2's named residual for a creation or an edit). A message or an edit that came live without its own time is judged by its event time, and a reaction or deletion without an event time by its publish time. If that time is at or after the bound, the act is kept and posted, even when the first read later dates it before the bound. It takes such a live act, in a merged turn still waiting when a room's first read sets the bound between those two times.
+- **A later edit read as withdrawn** (Codex r3 finding 2, MAJOR). Taking away an edit that holds its message's own ID frees the ID. The message's next edit takes it, and `superseded` reads the newer revision-keyed edit as proof that it was withdrawn, so it is never posted.
+- **An earlier folded edit kept unredacted** (Codex r3 finding 3, MAJOR). `carried` follows a folded edit to a kept act, so an earlier edit folded into a later kept edit keeps its text in the state file.
+- **Outside keys change with the owner** (Codex r3 finding 4, MAJOR). Beyond the waiting mail, gc's transcript can hold the kept text under both IDs, and a waiting mail whose acknowledgement was lost goes again under the carrier's ID.
+- **The carrier does not take the last ReceiptID** (Codex r3 finding 5, MINOR), so `status` cannot name that receipt.
 - **A turn whose owner is taken away is posted under the carrier's ID.** A waiting mail sent before the bound named the old ID (review-r3 finding 7). It is as refreshMerged does.
 - **refreshMerged's own move of a turn, after a waiting mail has returned, drops the mark.** This is at main (review-r3 finding 2). The move while the mail is in flight is covered by `carriedOn`.
 - **The queue's saved reading reaches no path of today's ledgers** (review-r3 finding 4). RetireQueuedHistory runs only for a space with no cursor, join or history start.
