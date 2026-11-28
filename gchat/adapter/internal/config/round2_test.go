@@ -101,7 +101,7 @@ func TestJevStateIsRedactedLikeSlack(t *testing.T) {
 			text = strings.Join(tc.TextParts, "")
 		}
 		// Then the code cut (owners.Cut): a text it takes whole goes
-		// whole, and the rest loses each place that could carry a code.
+		// whole, and the rest loses each place the cut reads as a code.
 		cut := owners.Cut(tc.Want)
 		if owners.Cut(text) == "" {
 			cut = ""

@@ -548,8 +548,8 @@ func splitList(value string) []string {
 // the same reading of a code's characters as the knock's. A text that the
 // cut takes whole goes whole before the redaction reads it, since a
 // redaction mark keeps a token's last four characters. A code glued to the
-// end of a secret-shaped token in a longer text still leaves those four in
-// the mark, and owners.Cut says which codes it does not find.
+// end of a secret-shaped token in a longer text can still leave those four
+// in the mark, and owners.Cut says which codes it can miss.
 func AckRedact(text string) string {
 	if owners.Cut(text) == "" {
 		return ""
