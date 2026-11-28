@@ -265,11 +265,10 @@ record unrecoverable failure as `gc.outcome=fail` plus concise
 `gc.failure_class` and reason.
 
 Before closing a normal work bead, record every known fact using the pack's
-`provenance record` command (Beads 1.3.1 or later). It records four of the
-five words today: `shipped` with a commit, `no-op`, `blocked`, and
-`abandoned`. It has no `ran` and no form for a shipped artifact path; those
-two closes skip it, as below. Before any close write for one of the four it
-records, discover its binding once. Try direct `/gascity` imports first, then
+`provenance record` command (Beads 1.3.1 or later). It records all five
+words: `shipped` with a commit or an artifact, `ran`, `no-op`, `blocked`, and
+`abandoned`. Before any close write for one of the five, discover its
+binding once. Try direct `/gascity` imports first, then
 `gc`, the nested binding used by derived packs. Transitive rows have no usable
 alias, and
 `/gascity/roles` imports supply roles, not commands. Select by help content:
@@ -301,9 +300,7 @@ The command writes one typed record per commit, PR, review, evidence directory,
 and work outcome.
 It also writes compatibility metadata and never closes the bead. A recording
 failure stops the close; retry safely after resolving it, or record the
-bead's failure contract. Do not silently close with metadata alone. Only the
-`ran` and artifact closes below close on metadata alone, and their close
-reason says so.
+bead's failure contract. Do not silently close with metadata alone.
 
 For code delivery, set `PR_URL` to the canonical PR URL when one exists (empty
 otherwise), `EVIDENCE_DIR` to the absolute evidence directory when available,
@@ -370,24 +367,22 @@ If `gc help bd` does not list `ran`, your gc build's gate takes the other four
 words and needs a commit and a branch for `shipped`: close a run or an
 artifact by the `no-op` close above instead, with `gc.outcome` as the bead's
 result contract asks, and name the result or the file in the close reason.
-Otherwise, for a `ran` close, or a shipped artifact, the recorder refuses
-both: skip its discovery and record, and do not run the shipped recipe.
-Instead:
-
-1. Run one `gc bd update "$CLAIMED_BEAD_ID"` that sets `gc.outcome` as the
-   bead's result contract asks (`pass` when the run met it) and
-   `--set-metadata 'gc.work_outcome=ran'`, or
-   `--set-metadata 'gc.work_outcome=shipped'` with
-   `--set-metadata "gc.work_commit=$ARTIFACT_PATH"` (`ARTIFACT_PATH` holds the
-   file's absolute path, starting with `/`). The same update sets `gc.pr` to
-   the PR this close names, or unsets it (`--unset-metadata gc.pr`) when it
-   names none, and for `ran` unsets `gc.work_commit`.
-2. Release a branch only when you hold one in your lane
-   (`git -C "$GC_DIR" branch --show-current` prints a name): detach and verify
-   the release as the shipped recipe does.
-3. Close with a reason that gives the run's result or names the file, says
-   the recorder has no form for it, and, when `provenance summary` still
-   shows an earlier close, says that close is superseded.
+Otherwise, record a `ran` close or a shipped artifact with the same command:
+first run the same non-empty binding guard, then run one of these forms (add
+known PR/review/evidence flags). Use `ran` for a completed run with no
+deliverable:
+`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.
+A shipped artifact requires an absolute path to a regular file and the SHA-256
+of its contents in 64 lowercase hex digits. For a staged directory, supply its
+manifest file. Files inside a Git work tree must be ignored to use this form:
+`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`
+(`ARTIFACT_PATH` holds the file's absolute path, starting with `/`, and
+`ARTIFACT_SHA256` the SHA-256 of its contents). The recorder stores the
+verified path in `gc.work_commit`. Then, on the update instead, set
+`gc.outcome` as the bead's result contract asks and use
+`--set-metadata 'gc.work_outcome=ran'`, or
+`--set-metadata 'gc.work_outcome=shipped'` with
+`--set-metadata "gc.work_commit=$ARTIFACT_PATH"` and no `gc.work_branch`.
 
 For blocked or abandoned work, first run that same non-empty binding guard,
 then record the outcome with the same command and known facts before its

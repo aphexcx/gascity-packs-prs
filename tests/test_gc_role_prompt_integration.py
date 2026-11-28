@@ -248,13 +248,13 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
     assert "include any failed notification recorded by that paragraph in the close reason" in close
     # The five gc.work_outcome words the close gate accepts, one bullet each
-    # (blocked and abandoned share one), and what the recorder takes today.
+    # (blocked and abandoned share one), and the recorder's ran and artifact forms.
     for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
         assert prompt.count(bullet) == 1, bullet
     assert "shipped|no-op|blocked|abandoned" not in prompt
     assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
-    assert "do not run the shipped recipe" in close
-    assert "It has no `ran` and no form for a shipped artifact path" in close
+    assert "It records all five words" in close
+    assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
     assert "(for example `investigated`)" in close
     held = " ".join(prompt.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0].split())
     assert 'keep its 5-minute claim lease alive with `gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes' in held
