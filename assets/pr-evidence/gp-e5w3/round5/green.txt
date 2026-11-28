@@ -1,0 +1,77 @@
+# head: 7984024b9d404a76d8b8d99e4f5c7ce602f0df6e (changed files: 2)
+# start: 2026-11-28T18:34:17Z  load: 9.86 8.78 8.82
+$ verify -C gchat/adapter go test -count=1 -v -run '^(TestHistoryBound.*|TestFirstReadBoundBetweenTheActsOfARefusedTurn)$' ./internal/inbound ./internal/catchup
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/before_the_first_act
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/at_the_first_act
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/between_the_acts
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/at_the_second_act
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/after_the_last_act
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/owner_before_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/owner_before_the_bound_two_kept
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/restart_between_the_refusal_and_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/state_file_written_by_main
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/two_acts_after_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/refreshed_to_a_later_owner
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/owner_chat_dates_before_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/refreshed_to_an_owner_chat_dates_before_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/owner_chat_dates_after_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/refreshed_to_an_owner_chat_dates_after_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/first_act_deleted_after_the_refusal
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/edit_of_the_first_act_after_the_refusal
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/kept_owner_carries_its_fold
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/kept_member_carries_its_fold
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/fragment_in_a_terminal
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/frozen_turn_never_posted
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/post_may_have_landed
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/late_member_recorded_after_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/whole_turn_after_the_bound_with_a_late_act
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/kept_owner_with_a_fold_recorded_before_the_bound
+=== RUN   TestHistoryBoundAcrossARefusedMergedTurn/queue_reading_supersedes_the_live_one
+--- PASS: TestHistoryBoundAcrossARefusedMergedTurn (1.29s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/before_the_first_act (0.05s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/at_the_first_act (0.04s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/between_the_acts (0.03s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/at_the_second_act (0.03s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/after_the_last_act (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/owner_before_the_bound (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/owner_before_the_bound_two_kept (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/restart_between_the_refusal_and_the_bound (0.73s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/state_file_written_by_main (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/two_acts_after_the_bound (0.01s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/refreshed_to_a_later_owner (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/owner_chat_dates_before_the_bound (0.03s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/refreshed_to_an_owner_chat_dates_before_the_bound (0.01s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/owner_chat_dates_after_the_bound (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/refreshed_to_an_owner_chat_dates_after_the_bound (0.03s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/first_act_deleted_after_the_refusal (0.03s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/edit_of_the_first_act_after_the_refusal (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/kept_owner_carries_its_fold (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/kept_member_carries_its_fold (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/fragment_in_a_terminal (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/frozen_turn_never_posted (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/post_may_have_landed (0.01s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/late_member_recorded_after_the_bound (0.02s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/whole_turn_after_the_bound_with_a_late_act (0.01s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/kept_owner_with_a_fold_recorded_before_the_bound (0.01s)
+    --- PASS: TestHistoryBoundAcrossARefusedMergedTurn/queue_reading_supersedes_the_live_one (0.03s)
+=== RUN   TestHistoryBoundStopsAPassThatReadTheTurnBefore
+--- PASS: TestHistoryBoundStopsAPassThatReadTheTurnBefore (0.02s)
+=== RUN   TestHistoryBoundDuringAWaitingMail
+=== RUN   TestHistoryBoundDuringAWaitingMail/carrier_still_waiting
+=== RUN   TestHistoryBoundDuringAWaitingMail/carrier_pending
+=== RUN   TestHistoryBoundDuringAWaitingMail/refresh_moves_the_turn
+--- PASS: TestHistoryBoundDuringAWaitingMail (0.07s)
+    --- PASS: TestHistoryBoundDuringAWaitingMail/carrier_still_waiting (0.02s)
+    --- PASS: TestHistoryBoundDuringAWaitingMail/carrier_pending (0.01s)
+    --- PASS: TestHistoryBoundDuringAWaitingMail/refresh_moves_the_turn (0.04s)
+=== RUN   TestHistoryBoundKeepsTheTurnsWaitingMail
+--- PASS: TestHistoryBoundKeepsTheTurnsWaitingMail (0.01s)
+PASS
+ok  	gchat-adapter/internal/inbound	1.584s
+=== RUN   TestFirstReadBoundBetweenTheActsOfARefusedTurn
+--- PASS: TestFirstReadBoundBetweenTheActsOfARefusedTurn (0.90s)
+PASS
+ok  	gchat-adapter/internal/catchup	1.081s
+exit=0
+# end: 2026-11-28T18:34:25Z  load: 11.15 9.08 8.92
