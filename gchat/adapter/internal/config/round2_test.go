@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"gchat-adapter/internal/ack"
+	"gchat-adapter/internal/owners"
 )
 
 // With ACK_REACTION unset the adapter starts as at the PR's base, which reads
@@ -50,7 +51,8 @@ func TestScopeUncheckedWhileOff(t *testing.T) {
 }
 
 // With the switch on, the text the Jev API receives passes Slack's secret
-// redaction first, then the 1,000-character cut, for every shared case.
+// redaction first, then the code cut, then the 1,000-character cut, for
+// every shared case.
 func TestJevStateIsRedactedLikeSlack(t *testing.T) {
 	data, err := os.ReadFile("../redact/testdata/cases.json")
 	if err != nil {
@@ -98,7 +100,13 @@ func TestJevStateIsRedactedLikeSlack(t *testing.T) {
 		if tc.TextParts != nil {
 			text = strings.Join(tc.TextParts, "")
 		}
-		want := []rune(tc.Want)
+		// Then the code cut (owners.Cut): a text it takes whole goes
+		// whole, and the rest loses each place that could carry a code.
+		cut := owners.Cut(tc.Want)
+		if owners.Cut(text) == "" {
+			cut = ""
+		}
+		want := []rune(cut)
 		if len(want) > 1000 {
 			want = want[:1000]
 		}
