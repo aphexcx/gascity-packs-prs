@@ -1,0 +1,49 @@
+# head: bec278a40f2dae82d475a976ba27dfc4fdea0f2e (changed files: 1); base: main 926f1791 through <scratch>/base/base5.json
+## ^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$, head, run 1, start 17:45:09Z, load 8.81 8.08 8.08
+$ verify -C gchat/adapter go test -count=1  -run '^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$' ./internal/app
+ok  	gchat-adapter/internal/app	2.378s
+exit=0
+## ^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$, head, run 2, start 17:45:48Z, load 9.34 8.24 8.13
+$ verify -C gchat/adapter go test -count=1  -run '^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$' ./internal/app
+ok  	gchat-adapter/internal/app	2.386s
+exit=0
+## ^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$, head, run 3, start 17:46:03Z, load 9.13 8.27 8.15
+$ verify -C gchat/adapter go test -count=1  -run '^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$' ./internal/app
+ok  	gchat-adapter/internal/app	2.400s
+exit=0
+## ^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$, base, run 1, start 17:46:12Z, load 11.90 8.88 8.36
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base5.json -run '^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$' ./internal/app
+ok  	gchat-adapter/internal/app	2.369s
+exit=0
+## ^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$, base, run 2, start 17:46:28Z, load 11.30 8.88 8.37
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base5.json -run '^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$' ./internal/app
+ok  	gchat-adapter/internal/app	2.446s
+exit=0
+## ^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$, base, run 3, start 17:46:39Z, load 11.03 8.94 8.40
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base5.json -run '^TestLegacyIdentityDiscoveryKeepsPublishingAvailable$' ./internal/app
+ok  	gchat-adapter/internal/app	3.656s
+exit=0
+## ^TestNeverSilentGateLockLoss$, head, run 1, start 17:47:01Z, load 9.23 8.65 8.31
+$ verify -C gchat/adapter go test -count=1  -run '^TestNeverSilentGateLockLoss$' ./internal/app
+ok  	gchat-adapter/internal/app	72.538s
+exit=0
+## ^TestNeverSilentGateLockLoss$, head, run 2, start 17:48:22Z, load 9.10 8.73 8.37
+$ verify -C gchat/adapter go test -count=1  -run '^TestNeverSilentGateLockLoss$' ./internal/app
+ok  	gchat-adapter/internal/app	72.636s
+exit=0
+## ^TestNeverSilentGateLockLoss$, head, run 3, start 17:49:41Z, load 13.83 10.09 8.90
+$ verify -C gchat/adapter go test -count=1  -run '^TestNeverSilentGateLockLoss$' ./internal/app
+ok  	gchat-adapter/internal/app	75.353s
+exit=0
+## ^TestNeverSilentGateLockLoss$, base, run 1, start 17:51:11Z, load 14.63 11.39 9.53
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base5.json -run '^TestNeverSilentGateLockLoss$' ./internal/app
+ok  	gchat-adapter/internal/app	76.688s
+exit=0
+## ^TestNeverSilentGateLockLoss$, base, run 2, start 17:52:37Z, load 10.57 11.41 9.75
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base5.json -run '^TestNeverSilentGateLockLoss$' ./internal/app
+ok  	gchat-adapter/internal/app	77.802s
+exit=0
+## ^TestNeverSilentGateLockLoss$, base, run 3, start 17:54:06Z, load 11.40 11.29 9.85
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base5.json -run '^TestNeverSilentGateLockLoss$' ./internal/app
+ok  	gchat-adapter/internal/app	71.225s
+exit=0

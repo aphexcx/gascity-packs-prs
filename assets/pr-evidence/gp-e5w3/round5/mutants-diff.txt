@@ -1,0 +1,136 @@
+== m1: the proof is the recorded time, not Chat's (inbound/history.go)
+--- head/inbound/history.go
++++ m1/inbound/history.go
+@@ -260 +260 @@
+-	return !c.HistoryAt.Before(bound)
++	return !c.Created.Before(bound)
+
+== m2: Chat's time at the bound counts as before it (inbound/history.go)
+--- head/inbound/history.go
++++ m2/inbound/history.go
+@@ -260 +260 @@
+-	return !c.HistoryAt.Before(bound)
++	return c.HistoryAt.After(bound)
+
+== m3: Chat's time is not saved when an act is recorded (inbound/inbound.go)
+--- head/inbound/inbound.go
++++ m3/inbound/inbound.go
+@@ -1228 +1228 @@
+-		l.Changes[id] = &ledger.ChangeState{ID: id, Space: c.Space, Message: name, Kind: c.Kind, Status: status, Created: p.opts.Now().UTC(), Event: string(data), Reason: local, CatchUp: catchUp, HistoryAt: c.ActTime().UTC()}
++		l.Changes[id] = &ledger.ChangeState{ID: id, Space: c.Space, Message: name, Kind: c.Kind, Status: status, Created: p.opts.Now().UTC(), Event: string(data), Reason: local, CatchUp: catchUp}
+
+== m4: the queue's reading is not saved on a member (inbound/history.go)
+--- head/inbound/history.go
++++ m4/inbound/history.go
+@@ -111 +111 @@
+-		old.HistoryAt = c.ActTime().UTC()
++		_ = old
+
+== m5: a delivery that may have landed is looked into (inbound/history.go)
+--- head/inbound/history.go
++++ m5/inbound/history.go
+@@ -375 +375 @@
+-	return c.Status == "intent" && (c.Attempts == 0 || c.Reason == reasonRetry)
++	return c.Status == "intent"
+
+== m6: a turn first recorded at or after the bound is looked into too (inbound/history.go)
+--- head/inbound/history.go
++++ m6/inbound/history.go
+@@ -276 +276 @@
+-	if len(owner.Members) == 0 || kept[owner.ID] || !rewritable(owner) || !owner.Created.Before(bound) {
++	if len(owner.Members) == 0 || kept[owner.ID] || !rewritable(owner) {
+
+== m7: the delivery stays with an owner that is taken away (inbound/history.go)
+--- head/inbound/history.go
++++ m7/inbound/history.go
+@@ -303,3 +303 @@
+-		if current(owner, bound) {
+-			anchor = owner.ID
+-		}
++		anchor = owner.ID
+
+== m8: the act that carries the delivery on starts with no attempts or retry state (inbound/history.go)
+--- head/inbound/history.go
++++ m8/inbound/history.go
+@@ -317,3 +316,0 @@
+-			c.Attempts, c.Fragment = delivery.Attempts, delivery.Fragment
+-			c.Reason, c.Cause = delivery.Reason, delivery.Cause
+-			c.NextAttempt, c.Posted = delivery.NextAttempt, delivery.Posted
+
+== m9: the act that carries the delivery on keeps its own Created (inbound/history.go)
+--- head/inbound/history.go
++++ m9/inbound/history.go
+@@ -316 +316 @@
+-			c.Kind, c.MemberOf, c.Status, c.Created = "coalesced", "", "intent", delivery.Created
++			c.Kind, c.MemberOf, c.Status = "coalesced", "", "intent"
+
+== m10: the raise marks are not carried on (inbound/history.go)
+--- head/inbound/history.go
++++ m10/inbound/history.go
+@@ -320 +319,0 @@
+-			c.Raised, c.RaisedEnd = delivery.Raised, delivery.RaisedEnd
+
+== m11: the revision does not rise (inbound/history.go)
+--- head/inbound/history.go
++++ m11/inbound/history.go
+@@ -322 +322 @@
+-		c.Event, c.ActsRevision, c.Members = string(raw), delivery.ActsRevision+1, nil
++		c.Event, c.Members = string(raw), nil
+
+== m12: the POST's save does not compare the revision (inbound/inbound.go)
+--- head/inbound/inbound.go
++++ m12/inbound/inbound.go
+@@ -1477 +1477 @@
+-		if c == nil || c.Status != "intent" || !c.Created.Equal(life) || c.ActsRevision != acts {
++		if c == nil || c.Status != "intent" || !c.Created.Equal(life) {
+
+== m13: the turn's text is not written again (inbound/history.go)
+--- head/inbound/history.go
++++ m13/inbound/history.go
+@@ -322 +322 @@
+-		c.Event, c.ActsRevision, c.Members = string(raw), delivery.ActsRevision+1, nil
++		c.Event, c.ActsRevision, c.Members = c.Event+string(raw[:0]), delivery.ActsRevision+1, nil
+
+== m14: an act taken away is not retired when recorded at or after the bound (inbound/history.go)
+--- head/inbound/history.go
++++ m14/inbound/history.go
+@@ -212 +212 @@
+-			(!gone[old.ID] && (l.Delivery(old).Status == "committed" || (!old.Created.IsZero() && !old.Created.Before(bound)))) ||
++			((l.Delivery(old).Status == "committed" || (!old.Created.IsZero() && !old.Created.Before(bound)))) ||
+
+== m15: an act taken away counts as carried by the turn (inbound/history.go)
+--- head/inbound/history.go
++++ m15/inbound/history.go
+@@ -357,3 +356,0 @@
+-		if gone[c.ID] {
+-			return false
+-		}
+
+== m16: an edit folded into a kept act is not carried with it (inbound/history.go)
+--- head/inbound/history.go
++++ m16/inbound/history.go
+@@ -366 +366 @@
+-		c = l.Changes[c.MemberOf]
++		return false
+
+== m17: the kept members keep pointing at an owner taken away (inbound/history.go)
+--- head/inbound/history.go
++++ m17/inbound/history.go
+@@ -325,3 +324,0 @@
+-			if m != c {
+-				m.MemberOf = anchor
+-			}
+
+== m18: a waiting mail in flight when the delivery moves does not mark the act that carries the turn on (inbound/raise.go)
+--- head/inbound/raise.go
++++ m18/inbound/raise.go
+@@ -88 +88 @@
+-				ids = append(ids, id)
++				_ = id
+
+== m19: a frozen turn never POSTed is not looked into (inbound/history.go)
+--- head/inbound/history.go
++++ m19/inbound/history.go
+@@ -375 +375 @@
+-	return c.Status == "intent" && (c.Attempts == 0 || c.Reason == reasonRetry)
++	return c.Status == "intent" && c.Reason == reasonRetry

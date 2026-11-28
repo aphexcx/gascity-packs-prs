@@ -1,0 +1,168 @@
+# head: 7984024b9d404a76d8b8d99e4f5c7ce602f0df6e (changed files: 2, both evidence files outside gchat/); base: main 926f1791 through <scratch>/base/base6.json
+## ^TestLookupHoldCarriesCredentialKind$, head, run 1, start 18:56:02Z, load 10.31 10.13 9.13
+$ verify -C gchat/adapter go test -count=1  -run '^TestLookupHoldCarriesCredentialKind$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.771s
+exit=0
+## ^TestLookupHoldCarriesCredentialKind$, head, run 2, start 18:56:18Z, load 11.28 10.34 9.23
+$ verify -C gchat/adapter go test -count=1  -run '^TestLookupHoldCarriesCredentialKind$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	1.171s
+exit=0
+## ^TestLookupHoldCarriesCredentialKind$, head, run 3, start 18:56:25Z, load 11.02 10.30 9.22
+$ verify -C gchat/adapter go test -count=1  -run '^TestLookupHoldCarriesCredentialKind$' ./internal/inbound
+FAIL	gchat-adapter/internal/inbound	5.556s
+FAIL
+exit=1
+## ^TestLookupHoldCarriesCredentialKind$, base, run 1, start 18:56:37Z, load 9.75 10.06 9.15
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestLookupHoldCarriesCredentialKind$' ./internal/inbound
+FAIL	gchat-adapter/internal/inbound	1.026s
+FAIL
+exit=1
+## ^TestLookupHoldCarriesCredentialKind$, base, run 2, start 18:56:44Z, load 10.01 10.11 9.17
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestLookupHoldCarriesCredentialKind$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.966s
+exit=0
+## ^TestLookupHoldCarriesCredentialKind$, base, run 3, start 18:56:51Z, load 9.85 10.07 9.16
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestLookupHoldCarriesCredentialKind$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.840s
+exit=0
+## ^TestLookupHoldPreservesTokenError$, head, run 1, start 18:56:57Z, load 9.65 10.02 9.16
+$ verify -C gchat/adapter go test -count=1  -run '^TestLookupHoldPreservesTokenError$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.275s
+exit=0
+## ^TestLookupHoldPreservesTokenError$, head, run 2, start 18:57:03Z, load 9.44 9.97 9.14
+$ verify -C gchat/adapter go test -count=1  -run '^TestLookupHoldPreservesTokenError$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.298s
+exit=0
+## ^TestLookupHoldPreservesTokenError$, head, run 3, start 18:57:09Z, load 9.33 9.94 9.14
+$ verify -C gchat/adapter go test -count=1  -run '^TestLookupHoldPreservesTokenError$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.289s
+exit=0
+## ^TestLookupHoldPreservesTokenError$, base, run 1, start 18:57:15Z, load 9.06 9.87 9.12
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestLookupHoldPreservesTokenError$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.275s
+exit=0
+## ^TestLookupHoldPreservesTokenError$, base, run 2, start 18:57:25Z, load 8.95 9.83 9.11
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestLookupHoldPreservesTokenError$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.315s
+exit=0
+## ^TestLookupHoldPreservesTokenError$, base, run 3, start 18:57:31Z, load 8.95 9.81 9.11
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestLookupHoldPreservesTokenError$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.273s
+exit=0
+## ^TestCancellationDuringPOSTAndWaitingPoll$, head, run 1, start 18:57:37Z, load 8.35 9.65 9.06
+$ verify -C gchat/adapter go test -count=1  -run '^TestCancellationDuringPOSTAndWaitingPoll$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.293s
+exit=0
+## ^TestCancellationDuringPOSTAndWaitingPoll$, head, run 2, start 18:57:42Z, load 8.08 9.58 9.04
+$ verify -C gchat/adapter go test -count=1  -run '^TestCancellationDuringPOSTAndWaitingPoll$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.310s
+exit=0
+## ^TestCancellationDuringPOSTAndWaitingPoll$, head, run 3, start 18:57:48Z, load 8.08 9.55 9.03
+$ verify -C gchat/adapter go test -count=1  -run '^TestCancellationDuringPOSTAndWaitingPoll$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.304s
+exit=0
+## ^TestCancellationDuringPOSTAndWaitingPoll$, base, run 1, start 18:57:55Z, load 8.31 9.57 9.04
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestCancellationDuringPOSTAndWaitingPoll$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.531s
+exit=0
+## ^TestCancellationDuringPOSTAndWaitingPoll$, base, run 2, start 18:58:01Z, load 8.12 9.51 9.02
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestCancellationDuringPOSTAndWaitingPoll$' ./internal/inbound
+FAIL	gchat-adapter/internal/inbound	4.489s
+FAIL
+exit=1
+## ^TestCancellationDuringPOSTAndWaitingPoll$, base, run 3, start 18:58:12Z, load 10.44 9.97 9.20
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestCancellationDuringPOSTAndWaitingPoll$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	0.332s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, head, run 1, start 18:58:18Z, load 11.36 10.17 9.27
+$ verify -C gchat/adapter go test -count=1  -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.831s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, head, run 2, start 18:58:26Z, load 11.33 10.19 9.28
+$ verify -C gchat/adapter go test -count=1  -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.612s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, head, run 3, start 18:58:34Z, load 10.43 10.03 9.24
+$ verify -C gchat/adapter go test -count=1  -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.249s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, base, run 1, start 18:58:42Z, load 9.91 9.93 9.21
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.643s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, base, run 2, start 18:58:51Z, load 11.03 10.16 9.30
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.470s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, base, run 3, start 18:59:00Z, load 10.74 10.13 9.29
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.445s
+exit=0
+## ^TestMissingTokenReplacementResumes$, head, run 1, start 18:59:08Z, load 9.69 9.92 9.23
+$ verify -C gchat/adapter go test -count=1  -run '^TestMissingTokenReplacementResumes$' ./internal/app
+ok  	gchat-adapter/internal/app	3.625s
+exit=0
+## ^TestMissingTokenReplacementResumes$, head, run 2, start 18:59:17Z, load 9.28 9.83 9.20
+$ verify -C gchat/adapter go test -count=1  -run '^TestMissingTokenReplacementResumes$' ./internal/app
+ok  	gchat-adapter/internal/app	3.457s
+exit=0
+## ^TestMissingTokenReplacementResumes$, head, run 3, start 18:59:26Z, load 9.82 9.93 9.24
+$ verify -C gchat/adapter go test -count=1  -run '^TestMissingTokenReplacementResumes$' ./internal/app
+ok  	gchat-adapter/internal/app	3.511s
+exit=0
+## ^TestMissingTokenReplacementResumes$, base, run 1, start 18:59:35Z, load 9.09 9.77 9.19
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestMissingTokenReplacementResumes$' ./internal/app
+FAIL	gchat-adapter/internal/app	5.619s
+FAIL
+exit=1
+## ^TestMissingTokenReplacementResumes$, base, run 2, start 18:59:47Z, load 8.67 9.63 9.16
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestMissingTokenReplacementResumes$' ./internal/app
+ok  	gchat-adapter/internal/app	3.536s
+exit=0
+## ^TestMissingTokenReplacementResumes$, base, run 3, start 18:59:56Z, load 10.77 10.05 9.31
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestMissingTokenReplacementResumes$' ./internal/app
+ok  	gchat-adapter/internal/app	3.958s
+exit=0
+## ^TestFirstStartHistoryIsReadableAndNeverATurn$, head, run 1, start 19:00:07Z, load 12.76 10.52 9.49
+$ verify -C gchat/adapter go test -count=1  -run '^TestFirstStartHistoryIsReadableAndNeverATurn$' ./internal/app
+ok  	gchat-adapter/internal/app	2.345s
+exit=0
+## ^TestFirstStartHistoryIsReadableAndNeverATurn$, head, run 2, start 19:00:16Z, load 12.06 10.45 9.48
+$ verify -C gchat/adapter go test -count=1  -run '^TestFirstStartHistoryIsReadableAndNeverATurn$' ./internal/app
+ok  	gchat-adapter/internal/app	1.696s
+exit=0
+## ^TestFirstStartHistoryIsReadableAndNeverATurn$, head, run 3, start 19:00:24Z, load 14.46 10.98 9.67
+$ verify -C gchat/adapter go test -count=1  -run '^TestFirstStartHistoryIsReadableAndNeverATurn$' ./internal/app
+ok  	gchat-adapter/internal/app	1.656s
+exit=0
+## ^TestFirstStartHistoryIsReadableAndNeverATurn$, base, run 1, start 19:00:32Z, load 12.85 10.75 9.60
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestFirstStartHistoryIsReadableAndNeverATurn$' ./internal/app
+ok  	gchat-adapter/internal/app	1.509s
+exit=0
+## ^TestFirstStartHistoryIsReadableAndNeverATurn$, base, run 2, start 19:00:40Z, load 12.06 10.62 9.56
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestFirstStartHistoryIsReadableAndNeverATurn$' ./internal/app
+ok  	gchat-adapter/internal/app	1.418s
+exit=0
+## ^TestFirstStartHistoryIsReadableAndNeverATurn$, base, run 3, start 19:00:47Z, load 11.48 10.55 9.55
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestFirstStartHistoryIsReadableAndNeverATurn$' ./internal/app
+ok  	gchat-adapter/internal/app	1.487s
+exit=0
+
+# TestLookupHoldCarriesCredentialKind failed once alone at each tree above. More runs:
+# head: 7984024b9d404a76d8b8d99e4f5c7ce602f0df6e; base: main 926f1791 through <scratch>/base/base6.json
+## head, run 1, start 19:01:18Z, load 8.92 10.02 9.39: FAIL
+## head, run 2, start 19:01:25Z, load 9.01 10.02 9.39: FAIL
+## head, run 3, start 19:01:38Z, load 10.92 10.39 9.54: ok  	gchat-adapter/internal/inbound	0.698s
+## head, run 4, start 19:01:44Z, load 10.85 10.38 9.54: ok  	gchat-adapter/internal/inbound	0.596s
+## head, run 5, start 19:01:50Z, load 10.54 10.33 9.52: ok  	gchat-adapter/internal/inbound	0.499s
+## base, run 1, start 19:01:56Z, load 10.26 10.27 9.51: ok  	gchat-adapter/internal/inbound	0.548s
+## base, run 2, start 19:02:02Z, load 9.62 10.13 9.47: ok  	gchat-adapter/internal/inbound	0.490s
+## base, run 3, start 19:02:08Z, load 9.33 10.06 9.45: ok  	gchat-adapter/internal/inbound	0.520s
+## base, run 4, start 19:02:14Z, load 9.06 9.99 9.42: ok  	gchat-adapter/internal/inbound	0.515s
+## base, run 5, start 19:02:19Z, load 8.57 9.88 9.39: ok  	gchat-adapter/internal/inbound	0.560s
+
+# The same test twenty times in one process at each tree (go test -count=20), load about 8:
+$ verify -C gchat/adapter go test -count=20 -run '^TestLookupHoldCarriesCredentialKind$' -v ./internal/inbound
+head 7984024b: 20 PASS
+$ verify -C gchat/adapter go test -count=20 -overlay <scratch>/base/base6.json -run '^TestLookupHoldCarriesCredentialKind$' -v ./internal/inbound
+base 926f1791: 18 PASS, 2 FAIL

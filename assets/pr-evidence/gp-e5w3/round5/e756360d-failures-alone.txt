@@ -1,0 +1,49 @@
+# head: e756360dc1ae5af1e90d6bc0f0e876b7bfa4c695 (changed files: 2, both evidence files outside gchat/); base: main 926f1791 through <scratch>/base/base6.json
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, head, run 1, start 18:22:14Z, load 12.56 9.59 9.17
+$ verify -C gchat/adapter go test -count=1  -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.294s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, head, run 2, start 18:22:28Z, load 10.75 9.33 9.09
+$ verify -C gchat/adapter go test -count=1  -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.213s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, head, run 3, start 18:22:36Z, load 10.52 9.33 9.09
+$ verify -C gchat/adapter go test -count=1  -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.189s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, base, run 1, start 18:22:43Z, load 10.08 9.26 9.06
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.345s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, base, run 2, start 18:22:52Z, load 9.46 9.15 9.03
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	3.027s
+exit=0
+## ^TestNineArrivalsDeliverWhileJevIsHeld$, base, run 3, start 18:23:04Z, load 8.94 9.05 8.99
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestNineArrivalsDeliverWhileJevIsHeld$' ./internal/inbound
+ok  	gchat-adapter/internal/inbound	2.692s
+exit=0
+## ^TestSettingsReloadUpdatesWakePolicy$, head, run 1, start 18:23:13Z, load 8.70 9.00 8.98
+$ verify -C gchat/adapter go test -count=1  -run '^TestSettingsReloadUpdatesWakePolicy$' ./internal/app
+ok  	gchat-adapter/internal/app	1.858s
+exit=0
+## ^TestSettingsReloadUpdatesWakePolicy$, head, run 2, start 18:23:26Z, load 8.28 8.90 8.94
+$ verify -C gchat/adapter go test -count=1  -run '^TestSettingsReloadUpdatesWakePolicy$' ./internal/app
+ok  	gchat-adapter/internal/app	1.728s
+exit=0
+## ^TestSettingsReloadUpdatesWakePolicy$, head, run 3, start 18:23:37Z, load 10.07 9.27 9.07
+$ verify -C gchat/adapter go test -count=1  -run '^TestSettingsReloadUpdatesWakePolicy$' ./internal/app
+ok  	gchat-adapter/internal/app	5.192s
+exit=0
+## ^TestSettingsReloadUpdatesWakePolicy$, base, run 1, start 18:23:49Z, load 9.20 9.12 9.02
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestSettingsReloadUpdatesWakePolicy$' ./internal/app
+ok  	gchat-adapter/internal/app	1.713s
+exit=0
+## ^TestSettingsReloadUpdatesWakePolicy$, base, run 2, start 18:23:56Z, load 8.91 9.06 9.00
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestSettingsReloadUpdatesWakePolicy$' ./internal/app
+ok  	gchat-adapter/internal/app	1.643s
+exit=0
+## ^TestSettingsReloadUpdatesWakePolicy$, base, run 3, start 18:24:05Z, load 10.66 9.42 9.13
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/base/base6.json -run '^TestSettingsReloadUpdatesWakePolicy$' ./internal/app
+ok  	gchat-adapter/internal/app	1.677s
+exit=0
