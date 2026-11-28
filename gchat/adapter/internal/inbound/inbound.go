@@ -1416,6 +1416,12 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 			if repost && ctx.Err() != nil {
 				return p.unresolved(id, "POST response unavailable; delivery unknown")
 			}
+			// framesNow can wait on the directory. A pass cancelled in that
+			// wait has recorded and sent nothing of this POST, so the turn
+			// stays waiting as it was found, for the next pass.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			attempted, err := p.saveAttempt(id, c.Created)
 			if err != nil || !attempted {
 				return err
