@@ -116,6 +116,27 @@ func (r *Resolver) Speaker(ctx context.Context, u *api.User, identityDomain stri
 	return s
 }
 
+// Reclass is a frame's class asked again when the frame is delivered: the
+// one owner function decides owner for the sender's Chat id and the frame's
+// address. A class it no longer gives falls to organization when the
+// address shows the organization's mail domain, and to external otherwise:
+// what the frame said of the Workspace domain id is not kept, so the fall is
+// to the safe side. A bot's class, and any class but owner that the function
+// does not raise to owner, stand as they were decided.
+func (r *Resolver) Reclass(id, address string, class provenance.Class, bot bool) provenance.Class {
+	switch {
+	case bot:
+		return class
+	case id != "" && r.book.Owner(id, address):
+		return provenance.Owner
+	case class != provenance.Owner:
+		return class
+	case address != "" && r.domain != "" && strings.HasSuffix(strings.ToLower(address), "@"+r.domain):
+		return provenance.Organization
+	}
+	return provenance.External
+}
+
 type cacheTimeKey struct{}
 
 // BeforeFill captures the directory-cache decision time for this speaker.
