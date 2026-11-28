@@ -21,9 +21,10 @@ import (
 // TestChatOwnerCodeInATextNeverReachesTheReactionProvider: with the arrival
 // reaction on, and its provider fed through the adapter's own setting
 // (config.AckRedact, as config.Load wires it), a direct chat's text that
-// carries a one-time code, alone, inside a sentence or split by formatting
-// marks, reaches the provider with no four characters of the code in a row,
-// and no log line carries it. Inside a sentence the door gets no knock, so
+// carries a one-time code in a shape the cut finds (the table's rows: alone,
+// inside a sentence, or split by formatting marks) reaches the provider with
+// no four characters of the code in a row, and no log line carries it. The
+// shapes the cut does not find, which owners.Cut names, have no row. Inside a sentence the door gets no knock, so
 // such a code would stay live. A text with no code reaches the provider as
 // the secret redaction leaves it. Each failure names its row, never the code.
 func TestChatOwnerCodeInATextNeverReachesTheReactionProvider(t *testing.T) {

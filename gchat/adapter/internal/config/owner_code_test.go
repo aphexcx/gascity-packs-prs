@@ -50,9 +50,10 @@ func TestChatOwnerCodesNeverReachTheReactionProvider(t *testing.T) {
 
 // TestChatOwnerCodeInATextNeverReachesTheReactionProviderFromTheSetting: with
 // ACK_REACTION=jev in the settings, the provider Load wires reads no four
-// characters of a one-time code in a row, whether the code is alone, inside
-// a sentence or split by formatting marks; a text with no code reaches it as
-// the secret redaction leaves it. Each failure names its row, never the code.
+// characters in a row of a one-time code in a shape the cut finds, whether
+// the code is alone, inside a sentence or split by formatting marks (the
+// table's rows; the shapes owners.Cut does not find have none); a text with
+// no code reaches it as the secret redaction leaves it. Each failure names its row, never the code.
 func TestChatOwnerCodeInATextNeverReachesTheReactionProviderFromTheSetting(t *testing.T) {
 	var mu sync.Mutex
 	var states []string

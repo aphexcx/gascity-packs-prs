@@ -12,10 +12,14 @@
   a new owner comes by a code from the owner page alone. New:
   `gc-gchat-adapter owner-claim-check`, which the box's helper asks before it
   mints a code. A city that is not a box keeps the owners its settings name,
-  and no owner code is taken there. With `ACK_REACTION=jev`, every place in
-  a text that could carry a one-time code, alone, inside a sentence or
-  between formatting marks, is cut out before the reaction provider reads
-  it.
+  and no owner code is taken there. With `ACK_REACTION=jev`, a one-time code
+  in a text, alone, inside a sentence or between formatting marks, is cut
+  out before the reaction provider reads it, in the shapes the README lists.
+  Not every code is found: one split into pieces that are not fours, or
+  written with letters that only Unicode compatibility folds to the code's
+  alphabet, can still reach the provider, and one glued to the end of a
+  secret-shaped token leaves its last four characters in the redaction's
+  mark.
   While the adapter cannot confirm which account it signs in as (its
   sign-in names no account and no Chat answer has shown it yet), a
   code-shaped message is not handed to the door: its turn says the box

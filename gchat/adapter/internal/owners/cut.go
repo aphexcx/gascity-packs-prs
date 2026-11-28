@@ -70,10 +70,10 @@ func breaker(r rune) bool {
 }
 
 // Cut is what a text keeps when it leaves the adapter for an outside service:
-// every place that could carry a one-time code (the owner page's 12
-// characters, a join's or a removal's 10) is taken out, whole and in part,
-// each replaced by one space. It reads by codeRune, as the knock does, and
-// reads wider than the knock:
+// each place it reads as a one-time code (the owner page's 12 characters, a
+// join's or a removal's 10) is taken out, whole and in part, each replaced by
+// one space. It reads by codeRune, as the knock does, and reads wider than
+// the knock:
 //
 //   - A text made only of code characters, white space and joiners, with 10
 //     or more code characters, is cut whole, to the empty text. The knock
@@ -84,7 +84,12 @@ func breaker(r rune) bool {
 //     (the page shows a code as three groups of four) that nothing but white
 //     space or other separators parts, when the chain holds 10 or more.
 //
-// A text with no such place is returned as it is.
+// A text with no such place is returned as it is. Some codes are not found:
+// one that its writer split into pieces that are neither four nor eight long
+// in a text with more than code characters, white space and joiners, and
+// one written with letters that only Unicode compatibility folds to the
+// alphabet, when they part it into such pieces. Finding every one takes a check against the live code, which
+// only root's door holds.
 func Cut(text string) string {
 	spans, whole := places(text)
 	if whole {
