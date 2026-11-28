@@ -66,6 +66,9 @@ type Client struct {
 	identityUserID         string
 	observedIdentityUserID string
 	identityMismatch       error
+	// identityNamed: the credential this client signs in with named
+	// identityUserID itself (SetCredentialIdentityUserID).
+	identityNamed bool
 }
 
 func New(ctx context.Context, httpClient *http.Client, ep config.Endpoints) (*Client, error) {
@@ -93,6 +96,22 @@ func (c *Client) SetIdentityUserID(id string) error {
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
 	return c.setIdentityUserID(id)
+}
+
+// SetCredentialIdentityUserID is SetIdentityUserID for the identity the
+// client's own credential names. ConfirmedIdentityUserID vouches for it
+// before any create response shows it.
+func (c *Client) SetCredentialIdentityUserID(id string) error {
+	if !validUserID.MatchString(id) {
+		return localError{errors.New("chat: canonical identity user ID required")}
+	}
+	c.identityMu.Lock()
+	defer c.identityMu.Unlock()
+	if err := c.setIdentityUserID(id); err != nil {
+		return err
+	}
+	c.identityNamed = true
+	return nil
 }
 
 // setIdentityUserID requires identityMu; observation and conflict detection
@@ -153,6 +172,24 @@ func (c *Client) ObservedIdentityUserID() (id string, conflicted bool) {
 		id = c.identityUserID
 	}
 	return id, c.identityMismatch != nil
+}
+
+// ConfirmedIdentityUserID answers who this client signs in as, when it can
+// vouch for it: its credential named the identity, or a create response
+// showed it, and no response has shown another account. Otherwise ok is
+// false. An identity carried over from the state of an earlier credential,
+// as a sign-in that names no account leaves it, proves nothing about the
+// account this client signs in as now.
+func (c *Client) ConfirmedIdentityUserID() (id string, ok bool) {
+	c.identityMu.RLock()
+	defer c.identityMu.RUnlock()
+	if c.identityMismatch != nil || c.identityUserID == "" {
+		return "", false
+	}
+	if c.identityNamed || c.observedIdentityUserID == c.identityUserID {
+		return c.identityUserID, true
+	}
+	return "", false
 }
 
 func (c *Client) ListSpaces(ctx context.Context) ([]Space, error) {

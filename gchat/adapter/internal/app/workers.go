@@ -48,16 +48,15 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 		return err
 	}
 	arrival.Wire(c, a.arrival, a.watch)
-	if err = a.seedIdentity(source.IdentityUserID()); err != nil {
+	named := source.IdentityUserID()
+	if err = a.seedIdentity(named); err != nil {
 		return err
 	}
 	a.mu.Lock()
 	id := a.l.IdentityUserID
 	a.mu.Unlock()
-	if id != "" {
-		if err = c.SetIdentityUserID(id); err != nil {
-			return err
-		}
+	if err = bindIdentity(c, id, named); err != nil {
+		return err
 	}
 	a.chatClient.Store(c)
 	a.noticeProvider.Store(&noticeProvider{client: c, source: source})
@@ -475,6 +474,20 @@ func safeReason(reason string, err error) string {
 // ownerBook is the app's one answer to who is an owner with the current
 // settings. An application built without RunWithOptions reads the fixed
 // directory with no log.
+// bindIdentity gives a new client the identity the state holds. An identity
+// the credential names (named) is the client's own; one the state carried
+// over from an earlier credential is not proven until a create response
+// shows it, and owner codes wait for that proof.
+func bindIdentity(c *chat.Client, id, named string) error {
+	switch {
+	case id == "":
+		return nil
+	case id == named:
+		return c.SetCredentialIdentityUserID(id)
+	}
+	return c.SetIdentityUserID(id)
+}
+
 func (a *application) ownerBook() *owners.Book {
 	if a.owners == nil {
 		return owners.New(a.cfg.Secrets.Owners, nil)

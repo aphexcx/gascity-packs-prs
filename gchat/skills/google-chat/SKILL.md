@@ -176,9 +176,11 @@ an owner is the from line's word, never a line's:
 - "already has 50 owners": nobody was added and the code is spent. Answer
   the sender with that line: one owner must be removed in Chat, and a new
   code comes from the owner page.
-- "could not check it": the box did not answer, or refused. The adapter made
-  nobody an owner; whether the box did shows in the from line of the
-  sender's next message and in `gc gchat owners`, not in this line.
+- "could not check it": the box did not answer, or refused, or the adapter
+  did not hand the code to the box because it could not yet confirm which
+  account it signs in as. The adapter made nobody an owner; whether the box
+  did shows in the from line of the sender's next message and in
+  `gc gchat owners`, not in this line.
 
 To remove an owner, run `gc gchat owners --remove users/ID --request`, ask an
 owner in that owner's direct chat, naming the person and the change, and ask
