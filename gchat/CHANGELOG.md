@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A history bound that falls inside a merged room turn still waiting after
+  gc refused it now ends only the acts Chat dates before the bound. The later
+  acts stay one turn under the same delivery, with its attempts and mails, and
+  are posted. Before, the turn was judged by its first act's time, and the
+  later acts were never posted. Each act now keeps the time Chat gave it when
+  it arrived. Turns recorded by an older adapter end whole, as before.
+
 - Never-silent observations and operator resolution follow every enrolled member of merged turns; body headers are quoted across the full Unicode invisible and blank class without changing their bytes.
 
 - Owner changes preserve delivery uncertainty, fragment limits and retry state; withdrawals clear every pending or unresolved merged/folded payload, and merged body headers are quoted as they display through Unicode format characters and spaces.

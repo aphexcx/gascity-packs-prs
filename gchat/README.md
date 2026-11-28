@@ -712,6 +712,21 @@ a bound keep the released behavior: a missing edit time is quarantined, and a
 timeless create is a turn.
 Other acts keep their publish-time fallback when event time is missing.
 
+A merged room turn can still be waiting when a bound arrives, for example
+after gc refused it and the room's first read then sets the bound. The bound
+removes from it only the acts that happened before the bound, going by the
+time Chat gave each act when it arrived. The rest stay one turn under the same
+delivery, with its attempts and mails. A turn recorded by an adapter before
+this version has no saved time, so the whole turn is ended as before. A turn
+whose POST may have reached gc is ended whole as before. One case can still
+post an old message. A message can arrive live without its own creation time.
+It is then judged by its event time. If that falls after the bound, the
+message stays in its turn and is posted. This happens even when the first
+read's listing later gives the message an earlier creation time that falls
+before the bound. It takes a live message with no creation time, in a merged
+turn that is still waiting when the room's first read sets the bound between
+those two times.
+
 A space first encountered without a cursor or observed join starts at the
 previous completed spaces inventory. On a running adapter this includes at
 most the preceding hourly sweep. A direct message opened during an outage

@@ -83,6 +83,8 @@ func historyUser(c puller.Change) *api.User {
 // load-time migration retains its frame-only skip. A handled queue row can
 // still have an intent, receipt or unresolved record that Poll would resume.
 // Never erase an already committed delivery or another revision of the item.
+// A member of an undelivered merged turn keeps its record: the queue's reading
+// of Chat's time is saved on it instead, and the space's retirement reads it.
 func RetireQueuedHistory(l *ledger.Ledger, cfg *config.Config, c puller.Change) {
 	if HistorySkipCause(l, c) == "" {
 		return
@@ -104,6 +106,9 @@ func RetireQueuedHistory(l *ledger.Ledger, cfg *config.Config, c puller.Change) 
 		}
 	} else if c.Reaction != nil {
 		id = c.Reaction.Name + "#" + strings.TrimPrefix(c.Kind, "reaction.")
+	}
+	if old := l.Changes[id]; old != nil && old.OriginalKind() == c.Kind && old.Status == "committed" && old.MemberOf != "" && l.Delivery(old).Status != "committed" {
+		old.HistoryAt = c.ActTime().UTC()
 	}
 	if old := l.Changes[id]; old != nil && old.OriginalKind() == c.Kind && old.Status != "committed" {
 		if !preserveHistoryNotice(l, cfg, old) {
@@ -184,17 +189,18 @@ func redactedHistoryEvent(l *ledger.Ledger, cfg *config.Config, old *ledger.Chan
 // An attempt recorded before a newly installed bound necessarily predates it;
 // its Created time is an upper bound on the act, not a replacement event time.
 // Existing cursors never call this migration, and committed deliveries survive.
-// A merged turn is judged by its Created, its first act's time. When that time
-// is before the bound and an act of the turn shows that it came at or after
-// it, the turn is first split back into its acts (dividedAt, unmerge).
+// A merged turn's Created is its first act's, which bounds none of its later
+// acts: an undelivered turn first keeps the acts that Chat dates at or after
+// the bound (keepCurrent).
 func RetireSpaceHistory(l *ledger.Ledger, cfg *config.Config, space string, log puller.Logger) []string {
 	bound := ledger.HistoryBound(l.Spaces[space], l.HistoryFloor)
 	if bound.IsZero() {
 		return nil
 	}
+	kept, gone := map[string]bool{}, map[string]bool{}
 	for _, owner := range l.Changes {
-		if owner.Space == space && dividedAt(l, owner, bound) {
-			unmerge(l, owner, bound)
+		if owner.Space == space {
+			keepCurrent(l, owner, bound, kept, gone)
 		}
 	}
 	var retired []string
@@ -202,7 +208,8 @@ func RetireSpaceHistory(l *ledger.Ledger, cfg *config.Config, space string, log 
 	// coalesced turn are still undelivered acts, independent of map order.
 	var retiring []*ledger.ChangeState
 	for _, old := range l.Changes {
-		if old.Space != space || l.Delivery(old).Status == "committed" || !beforeBound(old.Created, bound) ||
+		if old.Space != space || carried(l, old, kept, gone) ||
+			(!gone[old.ID] && (l.Delivery(old).Status == "committed" || (!old.Created.IsZero() && !old.Created.Before(bound)))) ||
 			(!strings.HasPrefix(old.OriginalKind(), "message.") && !strings.HasPrefix(old.OriginalKind(), "reaction.")) {
 			continue
 		}
@@ -220,7 +227,7 @@ func RetireSpaceHistory(l *ledger.Ledger, cfg *config.Config, space string, log 
 		}
 		retained := *old
 		retained.Kind = kind
-		retained.MemberEvent, retained.MemberKind, retained.MemberOf, retained.Members, retained.MemberCreated = "", "", "", nil, time.Time{}
+		retained.MemberEvent, retained.MemberKind, retained.MemberOf, retained.Members = "", "", "", nil
 		retained.MemberRevision, retained.HeldUntil = time.Time{}, time.Time{}
 		if kind != "message.created" {
 			retained.ID += "#history#" + kind + "#" + old.Created.UTC().Format(time.RFC3339Nano)
@@ -245,10 +252,105 @@ func RetireSpaceHistory(l *ledger.Ledger, cfg *config.Config, space string, log 
 	return retired
 }
 
-// beforeBound is the one comparison of a recorded time with a history bound.
-// A record with no recorded time counts as before it.
-func beforeBound(at, bound time.Time) bool {
-	return at.IsZero() || at.Before(bound)
+// current is the one proof that an act came at or after the bound: Chat's
+// time for it, saved when it was recorded or by catch-up's queue since
+// (HistoryAt). An act without that time has no proof: the zero time is before
+// any bound.
+func current(c *ledger.ChangeState, bound time.Time) bool {
+	return !c.HistoryAt.Before(bound)
+}
+
+// keepCurrent looks into a merged turn whose Created is before the bound and
+// that refreshMerged could still rewrite: never POSTed, or every POST answered
+// "not delivered". Any other may already be in front of the agent, and stays
+// as it is. The acts that are current stay one turn under the turn's delivery.
+// The others are taken away from it (gone) and retired with the history.
+//
+// The delivery keeps its Created, attempts, retry state, fragment mark and raise
+// marks. When the act that carried it is taken away, the latest current act
+// carries it on, as refreshMerged does. The turn's text is written again from
+// the current acts, and ActsRevision rises, so a pass that read the old text
+// cannot POST it (saveAttempt). A turn with no current act is retired whole,
+// as before.
+func keepCurrent(l *ledger.Ledger, owner *ledger.ChangeState, bound time.Time, kept, gone map[string]bool) {
+	if len(owner.Members) == 0 || kept[owner.ID] || !rewritable(owner) || !owner.Created.Before(bound) {
+		return
+	}
+	var keep, drop []*ledger.ChangeState
+	for _, id := range owner.Members {
+		m := l.Changes[id]
+		if m == nil || (m != owner && m.MemberOf != owner.ID) {
+			return
+		}
+		if current(m, bound) {
+			keep = append(keep, m)
+		} else {
+			drop = append(drop, m)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	if len(drop) > 0 {
+		acts := make([]*ledger.ChangeState, 0, len(keep))
+		for _, m := range keep {
+			copy := *m
+			copy.Event, copy.Kind = m.OriginalEvent(), m.OriginalKind()
+			copy.MemberEvent, copy.MemberKind, copy.MemberOf, copy.Members = "", "", "", nil
+			acts = append(acts, &copy)
+		}
+		anchor := byActTime(acts)[len(acts)-1].ID
+		if current(owner, bound) {
+			anchor = owner.ID
+		}
+		w, _, err := mergeActs(acts, anchor, false)
+		if err != nil {
+			// A malformed turn is retired whole, as before.
+			return
+		}
+		raw, _ := json.Marshal(w)
+		delivery := *owner
+		c := l.Changes[anchor]
+		if c != owner {
+			c.MemberEvent, c.MemberKind = c.OriginalEvent(), c.OriginalKind()
+			c.Kind, c.MemberOf, c.Status, c.Created = "coalesced", "", "intent", delivery.Created
+			c.Attempts, c.Fragment = delivery.Attempts, delivery.Fragment
+			c.Reason, c.Cause = delivery.Reason, delivery.Cause
+			c.NextAttempt, c.Posted = delivery.NextAttempt, delivery.Posted
+			c.Raised, c.RaisedEnd = delivery.Raised, delivery.RaisedEnd
+		}
+		c.Event, c.ActsRevision, c.Members = string(raw), delivery.ActsRevision+1, nil
+		for _, m := range keep {
+			c.Members = append(c.Members, m.ID)
+			if m != c {
+				m.MemberOf = anchor
+			}
+		}
+	}
+	for _, m := range keep {
+		kept[m.ID] = true
+	}
+	for _, m := range drop {
+		gone[m.ID] = true
+	}
+}
+
+// carried reports a record that a kept act carries: the act itself, or an
+// edit folded into it. An edit folded into an act taken away goes with it.
+func carried(l *ledger.Ledger, c *ledger.ChangeState, kept, gone map[string]bool) bool {
+	for n := 0; c != nil && n <= len(l.Changes); n++ {
+		if gone[c.ID] {
+			return false
+		}
+		if kept[c.ID] {
+			return true
+		}
+		if c.MemberOf == "" {
+			return false
+		}
+		c = l.Changes[c.MemberOf]
+	}
+	return false
 }
 
 // rewritable is the delivery state in which refreshMerged may rewrite a turn:
@@ -256,78 +358,6 @@ func beforeBound(at, bound time.Time) bool {
 // state may have landed, so posting its acts again could post them twice.
 func rewritable(c *ledger.ChangeState) bool {
 	return c.Status == "intent" && (c.Attempts == 0 || c.Reason == reasonRetry)
-}
-
-// afterBound is the proof that an act came at or after the bound. It was
-// recorded then, and an act recorded before the bound necessarily predates
-// it. Chat also dates it then, when Chat gave it a time: an act is judged by
-// when it happened (gchat/README.md, "Catch-up and restart recovery"), and an
-// event that came late is recorded after its act.
-func afterBound(c *ledger.ChangeState, bound time.Time) bool {
-	return !beforeBound(c.OriginalCreated(), bound) && (c.ActAt.IsZero() || !c.ActAt.Before(bound))
-}
-
-// dividedAt reports a frozen turn whose Created is before the bound and one of
-// whose acts came at or after it. The Created is its first act's, or after a
-// refresh the time of an act that has left it. Only a turn that refreshMerged
-// could rewrite and that has no fragment in a terminal is split: any other may
-// already be in front of the agent, whole or in part, and stays whole. So does
-// a turn whose Created is at or after the bound, as a single act does: an
-// operator's replay records it anew.
-func dividedAt(l *ledger.Ledger, owner *ledger.ChangeState, bound time.Time) bool {
-	if len(owner.Members) == 0 || !rewritable(owner) || owner.Fragment || !beforeBound(owner.Created, bound) {
-		return false
-	}
-	later := false
-	for _, id := range owner.Members {
-		m := l.Changes[id]
-		if m == nil || (m != owner && m.MemberOf != owner.ID) {
-			return false
-		}
-		later = later || afterBound(m, bound)
-	}
-	return later
-}
-
-// unmerge undoes the window flush's merge: each act is again a single intent
-// with its own text and kind. An act that came at or after the bound takes
-// back its own recorded time. Every other act keeps the turn's, so the
-// retirement below takes it as it took the whole turn. The owner keeps the
-// attempts gc refused, and the old turn's text is gone in the same save. A
-// creation that carries a folded edit's text keeps hold's kind for it.
-func unmerge(l *ledger.Ledger, owner *ledger.ChangeState, bound time.Time) {
-	turn := owner.Created
-	acts := make([]*ledger.ChangeState, 0, len(owner.Members))
-	for _, id := range owner.Members {
-		acts = append(acts, l.Changes[id])
-	}
-	for _, m := range acts {
-		created, kind := turn, m.OriginalKind()
-		if afterBound(m, bound) {
-			created = m.OriginalCreated()
-		}
-		if m == owner {
-			m.Event = m.OriginalEvent()
-			m.MemberEvent, m.MemberCreated, m.Members = "", time.Time{}, nil
-		} else {
-			m.Status, m.Reason, m.MemberOf = "intent", "", ""
-		}
-		m.Created, m.Kind, m.MemberKind = created, kind, ""
-		for _, edit := range l.Changes {
-			if foldedInto(edit, m) {
-				m.Kind, m.MemberKind = "coalesced", kind
-				break
-			}
-		}
-	}
-}
-
-// foldedInto reports an edit that hold folded into its message's creation c:
-// c's record carries the edit's text, and the edit's own record is committed
-// under c.
-func foldedInto(edit, c *ledger.ChangeState) bool {
-	return edit.MemberOf == c.ID && edit.Status == "committed" && edit.Reason == "coalesced" && edit.OriginalKind() == "message.updated" &&
-		edit.Message == c.Message && c.OriginalKind() == "message.created"
 }
 
 // RetainHistorySkip is also used while migrating a saved queue, before network
