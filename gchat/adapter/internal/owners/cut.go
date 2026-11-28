@@ -85,12 +85,14 @@ func breaker(r rune) bool {
 //     (the page shows a code as three groups of four) that nothing but white
 //     space or other separators parts, when the chain holds 10 or more.
 //
-// A text with no such place is returned as it is. Some codes can go unfound:
-// one that its writer split into pieces that are neither four nor eight long
-// in a text with more than code characters, white space and joiners, and one
-// written with letters that only Unicode normalization maps to the alphabet,
-// when they part it into such pieces. Finding every one takes a check
-// against the live codes; the owner page's is held only by root's door.
+// A text with no such place is returned as it is. Some codes can go
+// unfound, among them: one that its writer split into pieces that are
+// neither four nor eight long in a text with more than code characters,
+// white space and joiners; one whose last group runs into the next word;
+// and one written with letters the cut does not read as a code's, such as
+// those that only Unicode normalization maps to the alphabet, or look-alikes
+// from another script. Finding every one takes a check against the live
+// codes; the owner page's is held only by root's door.
 func Cut(text string) string {
 	spans, whole := places(text)
 	if whole {
