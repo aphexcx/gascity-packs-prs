@@ -287,7 +287,7 @@ func TestChatOwnerOwnersRemove(t *testing.T) {
 			f := setupOwners(t, tc.owners...)
 			v := tc.run(t, f)
 			if v["result"] != tc.result {
-				t.Fatalf("result: %v", v)
+				t.Fatalf("result: %v", adapterAnswer(v))
 			}
 			if n := len(f.removes()); n != tc.sent {
 				t.Fatalf("remove lines = %d: %v", n, f.door.Requests())

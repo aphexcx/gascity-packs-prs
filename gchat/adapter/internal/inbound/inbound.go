@@ -1054,9 +1054,13 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	// handed to the mayor. A message already recorded never comes here again
 	// (the resume and recorded-revision returns above), so it knocks once.
 	claimLine, claimEvent := "", func(*ledger.Ledger) {}
-	if code, refused, ok := p.ownerCode(c, m, s.Kind, local, editedSnapshot); ok {
+	code, verdict := p.ownerCode(c, m, s.Kind, local, editedSnapshot)
+	if verdict == takeWait {
+		return errCarriedAccount
+	}
+	if verdict == takeKnock || verdict == takeRefuse {
 		var event func(*ledger.Ledger)
-		if refused {
+		if verdict == takeRefuse {
 			claimLine = p.refuseTake(m)
 		} else {
 			claimLine, event = p.knock(ctx, code, m)
@@ -1401,9 +1405,11 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 		if json.Unmarshal([]byte(c.Event), &w) != nil || w.ProviderMessageID != id {
 			return p.unresolved(id, "stored turn is malformed")
 		}
-		// Who is an owner is asked as the turn leaves, not as it was stored.
-		w.Text = p.framesNow(l, c, w)
+		// Who is an owner is asked as the turn leaves, not as it was stored:
+		// before each POST, a repost's included.
+		stored := w
 		for repost := false; ; repost = true {
+			w.Text = p.framesNow(ctx, l, c, stored)
 			if life, seen := p.unanswered[id]; seen && life.Equal(c.Created) && !repost {
 				return p.unresolved(id, "interrupted POST; delivery unknown")
 			}

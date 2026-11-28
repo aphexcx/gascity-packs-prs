@@ -118,16 +118,23 @@ func (r *Resolver) Speaker(ctx context.Context, u *api.User, identityDomain stri
 
 // Reclass is a frame's class asked again when the frame is delivered: an
 // owner label stands only while the one owner function still gives it for
-// the sender's Chat id and the frame's address. A label it no longer gives
-// falls to organization when the address shows the organization's mail
-// domain, and to external otherwise: what the frame said of the Workspace
-// domain id is not kept, so the fall is to the safe side. Reclass never
-// raises a frame to owner: Speaker decided the other classes with what the
-// frame does not keep (a deleted user, a bot), so they stand as decided.
-func (r *Resolver) Reclass(id, address string, class provenance.Class, bot bool) provenance.Class {
-	switch {
-	case class != provenance.Owner || bot:
+// the sender's Chat id and the sender's address now (the directory's, as
+// Speaker reads it; never the address the frame shows, which may since
+// belong to someone else). A label it no longer gives falls to organization
+// when that address shows the organization's mail domain, and to external
+// otherwise: what the frame said of the Workspace domain id is not kept, so
+// the fall is to the safe side. Reclass never raises a frame to owner:
+// Speaker decided the other classes with what the frame does not keep (a
+// deleted user, a bot), so they stand as decided.
+func (r *Resolver) Reclass(ctx context.Context, id string, class provenance.Class, bot bool) provenance.Class {
+	if class != provenance.Owner || bot {
 		return class
+	}
+	address := ""
+	if id != "" {
+		address = r.resolve(ctx, id)
+	}
+	switch {
 	case id != "" && r.book.Owner(id, address):
 		return provenance.Owner
 	case address != "" && r.domain != "" && strings.HasSuffix(strings.ToLower(address), "@"+r.domain):
