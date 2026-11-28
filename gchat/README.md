@@ -7,9 +7,14 @@ message's text to TypeSafe, cut to 1,000 Unicode characters after the same
 secret redaction as Slack's,
 using `JEV_API_KEY`; no sender, room, IDs or attachment bytes are sent. Jev
 chooses from the arrival rows of `reactions.json`; absent credentials, unusable
-catalogs, timeouts and unusable answers use the fixed eyes reaction. A message
-whose whole text reads as a one-time code (an owner code or a join or removal
-approval code) is never sent: it gets the eyes reaction.
+catalogs, timeouts and unusable answers use the fixed eyes reaction. Before a
+text is sent, every place in it that could carry a one-time code (an owner
+code, or a join or removal approval code) is cut out, alone or inside a
+sentence: the code as the owner page shows it, pasted as one run, in groups of
+four, or split by Chat's formatting marks or invisible marks. A message that is
+all code is not sent at all and gets the eyes reaction. A code inside a
+sentence that is split by spaces or punctuation into pieces that are not
+groups of four is not found.
 
 A fixed arrival row's `slack_name` also works in every adapter. Claim rows,
 `auto`, `model`, and unknown names are rejected at startup. With an unusable
