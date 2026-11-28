@@ -81,8 +81,9 @@ func (p *Processor) raise(ctx context.Context) {
 		marked := false
 		err = p.update(func(l *ledger.Ledger) {
 			// resolve copies the Unresolved record back into Changes: mark both.
-			for _, records := range []map[string]*ledger.ChangeState{l.Changes, l.Unresolved} {
-				record := records[c.ID]
+			// A history bound that moved the turn on while the mail was in
+			// flight leaves the mail's delivery with another act: mark it too.
+			for _, record := range []*ledger.ChangeState{l.Changes[c.ID], l.Unresolved[c.ID], carriedOn(l, c)} {
 				// Only the life the mail was written for. A replay while the
 				// mail was in flight gave the record a fresh recorded time: a
 				// mark there would read as a mail of the replay's life and

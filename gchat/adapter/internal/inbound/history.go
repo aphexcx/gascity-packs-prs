@@ -335,6 +335,21 @@ func keepCurrent(l *ledger.Ledger, owner *ledger.ChangeState, bound time.Time, k
 	}
 }
 
+// carriedOn finds the act that carries c's turn on after a history bound took
+// c's own act away (keepCurrent): c's record is now a retirement of history,
+// and the carrier is one of c's acts, still waiting, with c's Created.
+func carriedOn(l *ledger.Ledger, c *ledger.ChangeState) *ledger.ChangeState {
+	if old := l.Changes[c.ID]; old == nil || old.Status != "committed" || old.Cause != "before_history_floor" {
+		return nil
+	}
+	for _, id := range c.Members {
+		if d := l.Changes[id]; d != nil && d.ID != c.ID && d.Status == "intent" && len(d.Members) > 0 && d.Created.Equal(c.Created) {
+			return d
+		}
+	}
+	return nil
+}
+
 // carried reports a record that a kept act carries: the act itself, or an
 // edit folded into it. An edit folded into an act taken away goes with it.
 func carried(l *ledger.Ledger, c *ledger.ChangeState, kept, gone map[string]bool) bool {

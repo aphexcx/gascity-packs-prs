@@ -392,6 +392,15 @@ func TestHistoryBoundAcrossARefusedMergedTurn(t *testing.T) {
 				owner := boundOwner(f.l)
 				owner.Fragment, owner.Attempts = true, 1
 			}},
+		// The turn was frozen but not POSTed yet (as one waiting behind an
+		// earlier message of the room). It is looked into as a refused turn
+		// is: no POST of it could have landed.
+		{name: "frozen_turn_never_posted", layout: "two_messages", bound: at(1, 0), retired: []int{0}, posted: []int{1}, turns: 1, carrier: 1,
+			before: func(t *testing.T, f *windowFixture, _ []boundAct) {
+				owner := boundOwner(f.l)
+				owner.Attempts, owner.Reason, owner.Cause = 0, "", ""
+				owner.NextAttempt, owner.Posted = time.Time{}, time.Time{}
+			}},
 		// A POST of the turn may have landed: its answer never came. The
 		// turn is not looked into. It is retired as before, into an
 		// operator's notice, and none of its text is posted or kept for a
@@ -592,6 +601,53 @@ func TestHistoryBoundStopsAPassThatReadTheTurnBefore(t *testing.T) {
 	}
 	if old != 0 || kept != 1 || len(turns) != 1 {
 		t.Errorf("after the bound: %q posted %d times (want 0), %q %d times (want 1): %v", acts[0].text, old, acts[1].text, kept, lines)
+	}
+}
+
+// A waiting mail for the turn is in flight when the bound takes its owner away
+// and moves the delivery to the later act. The mark the sent mail leaves goes
+// to that act as well: no second waiting mail for the one delivery.
+func TestHistoryBoundDuringAWaitingMail(t *testing.T) {
+	f, acts := refusedTurn(t, "message_then_edit", false)
+	f.gc.Script = make([]wire.Delivery, 40)
+	for i := range f.gc.Script {
+		f.gc.Script[i] = wire.Delivery{Status: "failed"}
+	}
+	bounded := false
+	f.opts.Raise = func(_ context.Context, r Raise) error {
+		f.mails = append(f.mails, r)
+		if !bounded && r.ID == acts[0].id && !r.Ended {
+			bounded = true
+			installBound(f, acts[1].at)
+		}
+		return nil
+	}
+	var err error
+	if f.p, err = New(f.opts); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(3 * time.Minute)
+	_ = f.p.Poll(context.Background())
+	f.p.RaiseDue(context.Background())
+	if !bounded {
+		t.Fatalf("no waiting mail for the refused turn before the bound: mails=%d", len(f.mails))
+	}
+	for pass := 0; pass < 3; pass++ {
+		f.now = f.now.Add(3 * time.Minute)
+		_ = f.p.Poll(context.Background())
+		f.p.RaiseDue(context.Background())
+	}
+	var waiting []string
+	for _, r := range f.mails {
+		if !r.Ended {
+			waiting = append(waiting, r.ID)
+		}
+	}
+	if d := f.l.Changes[acts[1].id]; d == nil || len(d.Members) == 0 || d.Raised.IsZero() {
+		t.Errorf("the act that carries the delivery has no waiting mark: %+v", d)
+	}
+	if len(waiting) != 1 {
+		t.Errorf("waiting mails for the one delivery=%d, want 1: %v", len(waiting), waiting)
 	}
 }
 
