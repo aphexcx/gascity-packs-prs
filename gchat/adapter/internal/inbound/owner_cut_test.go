@@ -73,8 +73,9 @@ func TestChatOwnerCodeInATextNeverReachesTheReactionProvider(t *testing.T) {
 		got := append([]string(nil), states...)
 		mu.Unlock()
 		if row.Code == "" {
-			if len(got) != 1 || got[0] != redact.Text(row.Text) {
-				t.Errorf("%s: %d requests, and the provider did not read the text as the secret redaction leaves it", row.Name, len(got))
+			whole := len(got) == 1 && got[0] == redact.Text(row.Text)
+			if whole == row.Cut {
+				t.Errorf("%s: %d requests; the provider read the text whole=%v, want %v", row.Name, len(got), whole, !row.Cut)
 			}
 			continue
 		}

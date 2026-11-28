@@ -16,8 +16,8 @@ func TestChatOwnerCodeCut(t *testing.T) {
 	for _, row := range rows {
 		got := Cut(row.Text)
 		if row.Code == "" {
-			if got != row.Text {
-				t.Errorf("%s: the text was changed", row.Name)
+			if changed := got != row.Text; changed != row.Cut {
+				t.Errorf("%s: changed=%v, want %v", row.Name, changed, row.Cut)
 			}
 			continue
 		}

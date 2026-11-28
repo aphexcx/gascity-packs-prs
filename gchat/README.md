@@ -12,9 +12,12 @@ text is sent, every place in it that could carry a one-time code (an owner
 code, or a join or removal approval code) is cut out, alone or inside a
 sentence: the code as the owner page shows it, pasted as one run, in groups of
 four, or split by Chat's formatting marks or invisible marks. A message that is
-all code is not sent at all and gets the eyes reaction. A code inside a
-sentence that is split by spaces or punctuation into pieces that are not
-groups of four is not found.
+all code is not sent at all and gets the eyes reaction. Ordinary words can have
+a code's shape and are cut the same way: a message made only of words with no
+I, O, 0 or 1, ten letters or more in all, is not sent, and a single such word of
+ten letters or more, or a run of such four-letter words, is cut from a longer
+text. A code inside a sentence that is split by spaces or punctuation into
+pieces that are not groups of four is not found.
 
 A fixed arrival row's `slack_name` also works in every adapter. Claim rows,
 `auto`, `model`, and unknown names are rejected at startup. With an unusable

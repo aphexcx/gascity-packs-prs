@@ -10,9 +10,10 @@ import (
 	"gchat-adapter/internal/provenance"
 )
 
-// TestChatOwnerReclass: the one owner function decides owner when a frame is
-// delivered; a label it no longer gives falls to organization by the mail
-// domain, else to external; other classes and bots stand.
+// TestChatOwnerReclass: an owner label stands while the one owner function
+// still gives it when the frame is delivered; a label it no longer gives
+// falls to organization by the mail domain, else to external; no class is
+// raised to owner; other classes and bots stand.
 func TestChatOwnerReclass(t *testing.T) {
 	door := fakedoor.New(t)
 	fakedoor.WriteCopy(t, door.Dir, map[string]owners.Record{"users/1": fakedoor.Record("cccccccccccccccccccccccccccccccc")})
@@ -28,7 +29,8 @@ func TestChatOwnerReclass(t *testing.T) {
 		{"removed, outside it", "users/2", "two@elsewhere.example", provenance.Owner, provenance.External, false},
 		{"removed, no address", "users/2", "", provenance.Owner, provenance.External, false},
 		{"no sender id", "", "one@example.com", provenance.Owner, provenance.Organization, false},
-		{"an owner since", "users/1", "one@example.com", provenance.External, provenance.Owner, false},
+		{"an owner since is not raised", "users/1", "one@example.com", provenance.External, provenance.External, false},
+		{"a deleted user's frame is not raised", "users/1", "users/1", provenance.External, provenance.External, false},
 		{"organization stands", "users/3", "three@example.com", provenance.Organization, provenance.Organization, false},
 		{"external stands", "users/3", "three@elsewhere.example", provenance.External, provenance.External, false},
 		{"a bot stands", "users/1", "", provenance.External, provenance.External, true},
