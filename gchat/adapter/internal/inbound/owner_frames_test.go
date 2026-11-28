@@ -10,6 +10,7 @@ import (
 
 	"gchat-adapter/internal/fakes/fakedoor"
 	"gchat-adapter/internal/fakes/fakegoogle"
+	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/principal"
 	"gchat-adapter/internal/puller"
@@ -22,11 +23,12 @@ import (
 const framedOwner = "users/456"
 
 // rootPrincipals frames with a book over a stand-in root copy that names
-// owner, in a directory of the test's own. It answers the copy's directory.
-func rootPrincipals(t *testing.T, owner string) (*principal.Resolver, string) {
+// the owners given, in a directory of the test's own. It answers the copy's
+// directory.
+func rootPrincipals(t *testing.T, ids ...string) (*principal.Resolver, string) {
 	t.Helper()
 	door := fakedoor.New(t)
-	fakedoor.WriteCopy(t, door.Dir, map[string]owners.Record{owner: fakedoor.Record(claimID)})
+	setOwners(t, door.Dir, ids...)
 	book := owners.ForTest(owners.TestOptions{Dir: door.Dir, IsRoot: fakedoor.Root, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Wait: fakedoor.Wait})
 	return principal.New(principal.Options{Book: book, Lookup: func(_ context.Context, id string) (string, error) {
 		return strings.TrimPrefix(id, "users/") + "@example.com", nil
@@ -37,7 +39,30 @@ func rootPrincipals(t *testing.T, owner string) (*principal.Resolver, string) {
 // after a removal.
 func removeOwners(t *testing.T, dir string) {
 	t.Helper()
-	fakedoor.WriteCopy(t, dir, map[string]owners.Record{})
+	setOwners(t, dir)
+}
+
+// setOwners writes root's copy with exactly the owners given.
+func setOwners(t *testing.T, dir string, ids ...string) {
+	t.Helper()
+	records := map[string]owners.Record{}
+	for _, id := range ids {
+		records[id] = fakedoor.Record(claimID)
+	}
+	fakedoor.WriteCopy(t, dir, records)
+}
+
+// frameOf is the sender's frame line in a turn: the first "[from: " line
+// whose item names message.
+func frameOf(t *testing.T, w wire.InboundMessage, message string) string {
+	t.Helper()
+	for _, line := range strings.Split(w.Text, "\n") {
+		if strings.HasPrefix(line, "[from: ") && strings.Contains(line, "item gchat:"+message+"]") {
+			return line
+		}
+	}
+	t.Fatalf("no frame for %s in the turn", message)
+	return ""
 }
 
 // saysOwner reports whether any frame line of a turn, the adapter's own
@@ -179,4 +204,90 @@ func rebuildFixture(t *testing.T, f *fixture) {
 		t.Fatal(err)
 	}
 	f.p = p
+}
+
+// TestChatOwnerFramesAskedAtDelivery: the frame a turn leaves with is the
+// one owner function's answer then, and only the class word changes. A
+// label the function no longer gives falls to external here (this resolver
+// knows no organization); an owner who is still one keeps the label; in a
+// merged turn each member's frame is asked for its own sender; a sender who
+// has become an owner since is framed as one; a frame whose sender is not
+// known keeps no owner label.
+func TestChatOwnerFramesAskedAtDelivery(t *testing.T) {
+	t.Run("the removed owner's retry: only the class word changes", func(t *testing.T) {
+		var dir string
+		rf := retrySetup(t, func(o *Options) { o.Principals, dir = rootPrincipals(t, framedOwner) })
+		rf.script(failedWith("not delivered"))
+		wait := rf.p.wait
+		rf.p.wait = func(ctx context.Context, d time.Duration) error {
+			removeOwners(t, dir)
+			return wait(ctx, d)
+		}
+		m := message()
+		m.CreateTime = retryStart.Format(time.RFC3339Nano)
+		handle(t, rf.fixture, event("c1", "message.created", m))
+		got := rf.gc.Inbound()
+		if len(got) != 2 {
+			t.Fatalf("posts=%d", len(got))
+		}
+		want := strings.Replace(got[0].Text, " | owner | ", " | external | ", 1)
+		if want == got[0].Text || got[1].Text != want {
+			t.Fatalf("retry = %q, want %q", got[1].Text, want)
+		}
+	})
+	t.Run("an owner who is still one keeps the label on a retry", func(t *testing.T) {
+		rf := retrySetup(t, func(o *Options) { o.Principals, _ = rootPrincipals(t, framedOwner) })
+		rf.script(failedWith("not delivered"))
+		m := message()
+		m.CreateTime = retryStart.Format(time.RFC3339Nano)
+		handle(t, rf.fixture, event("c1", "message.created", m))
+		got := rf.gc.Inbound()
+		if len(got) != 2 || !saysOwner(got[1]) || got[1].Text != got[0].Text {
+			t.Fatalf("posts=%d; the retry is not the first post with its owner label", len(got))
+		}
+	})
+	t.Run("a merged turn asks each member's frame for its own sender", func(t *testing.T) {
+		f := windowSetup(t, "8s")
+		var dir string
+		f.opts.Principals, dir = rootPrincipals(t, framedOwner, "users/789")
+		rebuildFixture(t, f.fixture)
+		first := f.send(t, 1, "message.created", nil)
+		second := f.send(t, 2, "message.created", func(m *api.Message) { m.Sender.Name = "users/789" })
+		setOwners(t, dir, "users/789")
+		f.advance(t, 9*time.Second)
+		got := f.turns(t, 1)[0]
+		if line := frameOf(t, got, first.Name); !strings.Contains(line, " | external | ") {
+			t.Fatalf("the removed owner's member frame: %q", line)
+		}
+		if line := frameOf(t, got, second.Name); !strings.Contains(line, " | owner | ") {
+			t.Fatalf("the remaining owner's member frame: %q", line)
+		}
+	})
+	t.Run("a sender who has become an owner since is framed as one", func(t *testing.T) {
+		var dir string
+		rf := retrySetup(t, func(o *Options) { o.Principals, dir = rootPrincipals(t) })
+		rf.script(failedWith("not delivered"))
+		wait := rf.p.wait
+		rf.p.wait = func(ctx context.Context, d time.Duration) error {
+			setOwners(t, dir, framedOwner)
+			return wait(ctx, d)
+		}
+		m := message()
+		m.CreateTime = retryStart.Format(time.RFC3339Nano)
+		handle(t, rf.fixture, event("c1", "message.created", m))
+		got := rf.gc.Inbound()
+		if len(got) != 2 || saysOwner(got[0]) || !saysOwner(got[1]) {
+			t.Fatalf("posts=%d; the retry does not frame the new owner as one", len(got))
+		}
+	})
+	t.Run("a frame whose sender is not known keeps no owner label", func(t *testing.T) {
+		f := setup(t)
+		f.opts.Principals, _ = rootPrincipals(t, framedOwner)
+		rebuildFixture(t, f)
+		w := wire.InboundMessage{Text: "[from: Reader <456@example.com> | owner | item gchat:" + messageName + "]\nhello"}
+		got := f.p.framesNow(f.l, &ledger.ChangeState{}, w)
+		if got != "[from: Reader <456@example.com> | external | item gchat:"+messageName+"]\nhello" {
+			t.Fatalf("framed %q", got)
+		}
+	})
 }

@@ -17,7 +17,10 @@
   While the adapter cannot confirm which account it signs in as (its
   sign-in names no account and no Chat answer has shown it yet), a
   code-shaped message is not handed to the door: its turn says the box
-  could not check it, and one log line records the refusal.
+  could not check it, and one log line records the refusal. A turn's from
+  line asks who is an owner as the turn is delivered, so a retry, a replay,
+  a held room message, or a deletion that carries its original's from line
+  no longer labels an owner removed since as an owner.
   Tested against a stand-in door only.
 
 - Never-silent observations and operator resolution follow every enrolled member of merged turns; body headers are quoted across the full Unicode invisible and blank class without changing their bytes.

@@ -1401,6 +1401,8 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 		if json.Unmarshal([]byte(c.Event), &w) != nil || w.ProviderMessageID != id {
 			return p.unresolved(id, "stored turn is malformed")
 		}
+		// Who is an owner is asked as the turn leaves, not as it was stored.
+		w.Text = p.framesNow(l, c, w)
 		for repost := false; ; repost = true {
 			if life, seen := p.unanswered[id]; seen && life.Equal(c.Created) && !repost {
 				return p.unresolved(id, "interrupted POST; delivery unknown")
