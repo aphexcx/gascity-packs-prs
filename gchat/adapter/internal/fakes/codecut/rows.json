@@ -27,5 +27,7 @@
   {"name": "join code split by bold marks", "text": "it is *QRSTU*VWX23 ok", "code": "QRSTUVWX23", "kept": ["it is", "ok"]},
   {"name": "an ordinary question stays whole", "text": "Can you check the status of my order?"},
   {"name": "short words stay whole", "text": "yes, that is fine, see you at six"},
-  {"name": "a secret's redaction mark stays whole", "text": "[REDACTED:openai:...Q9z7] please keep private."}
+  {"name": "a secret's redaction mark stays whole", "text": "[REDACTED:openai:...Q9z7] please keep private."},
+  {"name": "ordinary words with a code's shape, the whole message: it is not sent", "text": "please send that back", "cut": true},
+  {"name": "ordinary four-letter words with a code's shape, inside a sentence: they are cut", "text": "I need that data back", "cut": true}
 ]

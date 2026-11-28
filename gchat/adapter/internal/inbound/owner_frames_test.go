@@ -210,9 +210,9 @@ func rebuildFixture(t *testing.T, f *fixture) {
 // one owner function's answer then, and only the class word changes. A
 // label the function no longer gives falls to external here (this resolver
 // knows no organization); an owner who is still one keeps the label; in a
-// merged turn each member's frame is asked for its own sender; a sender who
-// has become an owner since is framed as one; a frame whose sender is not
-// known keeps no owner label.
+// merged turn each member's frame is asked for its own sender; a frame is
+// never raised to owner at delivery (the class it was framed with stands);
+// a frame whose sender is not known keeps no owner label.
 func TestChatOwnerFramesAskedAtDelivery(t *testing.T) {
 	t.Run("the removed owner's retry: only the class word changes", func(t *testing.T) {
 		var dir string
@@ -263,7 +263,7 @@ func TestChatOwnerFramesAskedAtDelivery(t *testing.T) {
 			t.Fatalf("the remaining owner's member frame: %q", line)
 		}
 	})
-	t.Run("a sender who has become an owner since is framed as one", func(t *testing.T) {
+	t.Run("a sender who has become an owner since keeps the class it was framed with", func(t *testing.T) {
 		var dir string
 		rf := retrySetup(t, func(o *Options) { o.Principals, dir = rootPrincipals(t) })
 		rf.script(failedWith("not delivered"))
@@ -276,8 +276,8 @@ func TestChatOwnerFramesAskedAtDelivery(t *testing.T) {
 		m.CreateTime = retryStart.Format(time.RFC3339Nano)
 		handle(t, rf.fixture, event("c1", "message.created", m))
 		got := rf.gc.Inbound()
-		if len(got) != 2 || saysOwner(got[0]) || !saysOwner(got[1]) {
-			t.Fatalf("posts=%d; the retry does not frame the new owner as one", len(got))
+		if len(got) != 2 || saysOwner(got[0]) || got[1].Text != got[0].Text {
+			t.Fatalf("posts=%d; the retry changed a frame that did not say owner", len(got))
 		}
 	})
 	t.Run("a frame whose sender is not known keeps no owner label", func(t *testing.T) {

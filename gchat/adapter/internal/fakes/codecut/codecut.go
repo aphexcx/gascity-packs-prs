@@ -16,11 +16,14 @@ import (
 var rows []byte
 
 // Row is one text. Code is the code it carries, as its upper-case
-// characters, or empty for a text that carries none and must stay as it is.
-// Kept are words around the code that the cut must leave.
+// characters, or empty for a text that carries none. A text with no code
+// stays as it is, unless Cut says the cut takes it anyway: ordinary words
+// can have a code's shape, and the cut cannot tell them from one. Kept are
+// words around the code that the cut must leave.
 type Row struct {
 	Name, Text, Code string
 	Kept             []string
+	Cut              bool
 }
 
 // Rows reads the table.
