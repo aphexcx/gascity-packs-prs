@@ -76,11 +76,11 @@ func TestChatOwnerOwnAccountAfterACredentialChange(t *testing.T) {
 			}
 			if tc.knock {
 				if last != claimLines["taken"] || logs[0]["refused"] != nil {
-					t.Fatalf("a take that knocked: last line %q, log %v", last, logs[0])
+					t.Fatalf("a take that knocked: last line %q, log %v", shown(last), logs[0])
 				}
 			} else {
 				if last != claimLines["no_answer"] {
-					t.Fatalf("a refused take: last line %q", last)
+					t.Fatalf("a refused take: last line %q", shown(last))
 				}
 				if logs[0]["result"] != "no_answer" || logs[0]["refused"] != "identity_unconfirmed" || logs[0]["sender"] != tc.sender || logs[0]["message"] != dmSpace+"/messages/own1" {
 					t.Fatalf("a refused take is not recorded: %v", logs[0])

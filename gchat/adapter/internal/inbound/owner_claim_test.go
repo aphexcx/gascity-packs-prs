@@ -110,7 +110,7 @@ func (cf *claimFixture) turn(t *testing.T, id string) []string {
 		}
 	}
 	if lines == nil {
-		t.Fatalf("no turn for %s in %+v", id, cf.gc.Inbound())
+		t.Fatalf("no turn for %s among %d turns", id, len(cf.gc.Inbound()))
 	}
 	return lines
 }
@@ -147,9 +147,9 @@ func (cf *claimFixture) noOwnerInState(t *testing.T) {
 			t.Fatalf("state key %q", key)
 		}
 		if key == "owner_events" || key == "owner_requests" {
-			for _, secret := range []string{claimCode, strings.ToUpper(claimText), claimText, claimName, claimAddr, "code_sha256", `"tries"`, `"messages"`} {
+			for i, secret := range []string{claimCode, strings.ToUpper(claimText), claimText, claimName, claimAddr, "code_sha256", `"tries"`, `"messages"`} {
 				if bytes.Contains(raw, []byte(secret)) {
-					t.Fatalf("state key %s carries %q: %s", key, secret, raw)
+					t.Fatalf("state key %s carries secret %d of the list (the code, its text, a name, an address or a claim's key)", key, i)
 				}
 			}
 		}
@@ -161,11 +161,21 @@ func (cf *claimFixture) noOwnerInState(t *testing.T) {
 func (cf *claimFixture) noSecretsLogged(t *testing.T) {
 	t.Helper()
 	logs := cf.logs.String()
-	for _, secret := range []string{claimCode, claimText, claimName, claimAddr, "@example.com"} {
+	for i, secret := range []string{claimCode, claimText, claimName, claimAddr, "@example.com"} {
 		if strings.Contains(logs, secret) {
-			t.Fatalf("a log line carries %q: %s", secret, logs)
+			t.Fatalf("a log line carries secret %d of the list (the code, its text, a name or an address)", i)
 		}
 	}
+}
+
+// shown is a turn's text, or its lines, as a failure may print it: the
+// fixture's code, in each form a row writes it, prints as [code].
+func shown(lines ...string) string {
+	text := strings.Join(lines, "\n")
+	for _, form := range []string{claimText, strings.ToUpper(claimText), claimCode, "ABCDEFGHJK"} {
+		text = strings.ReplaceAll(text, form, "[code]")
+	}
+	return text
 }
 
 func (cf *claimFixture) claimLogs(t *testing.T) []map[string]any {
@@ -237,7 +247,7 @@ func TestChatOwnerTakeRows(t *testing.T) {
 			})
 			cf.deliver(t, "m1", "message.created", dmMessage("m1", claimText))
 			want := []map[string]string{{"request": "take", "code": claimCode, "sender": claimSender, "message": dmSpace + "/messages/m1"}}
-			if got := cf.door.Requests(); !reflect.DeepEqual(got, want) {
+			if got := cf.door.Requests(); !reflect.DeepEqual([]map[string]string(got), want) {
 				t.Fatalf("door lines = %v", got)
 			}
 			if n := handedBefore.Load(); n != 0 {
@@ -245,10 +255,10 @@ func TestChatOwnerTakeRows(t *testing.T) {
 			}
 			lines := cf.turn(t, "m1")
 			if last := lines[len(lines)-1]; last != tc.line {
-				t.Fatalf("last line = %q", last)
+				t.Fatalf("last line = %q", shown(last))
 			}
 			if lines[1] != claimText {
-				t.Fatalf("the message's text did not reach the mayor: %q", lines)
+				t.Fatalf("the message's text did not reach the mayor: %q", shown(lines...))
 			}
 			if got := strings.Contains(lines[0], "| owner"); got != tc.owner {
 				t.Fatalf("first line %q, owner %v", lines[0], tc.owner)
@@ -315,7 +325,7 @@ func TestChatOwnerTakenReadsTheCopyAgain(t *testing.T) {
 	cf.deliver(t, "m1", "message.created", dmMessage("m1", claimText))
 	lines := cf.turn(t, "m1")
 	if !strings.Contains(lines[0], "| owner") || lines[len(lines)-1] != claimLines["taken"] {
-		t.Fatalf("turn = %q", lines)
+		t.Fatalf("turn = %q", shown(lines...))
 	}
 }
 
@@ -415,7 +425,7 @@ func TestChatOwnerUntouchedMessages(t *testing.T) {
 			for _, w := range cf.gc.Inbound() {
 				for _, line := range claimLines {
 					if strings.Contains(w.Text, line) {
-						t.Fatalf("an untouched turn has a fixed line: %q", w.Text)
+						t.Fatalf("an untouched turn has a fixed line: %q", shown(w.Text))
 					}
 				}
 			}
@@ -481,13 +491,13 @@ func TestChatOwnerCatchUpClaimTurnIsItsOwn(t *testing.T) {
 			if line == claimLines["not_live"] {
 				found = true
 				if i != len(lines)-1 {
-					t.Fatalf("the fixed line is not the last line of its turn: %q", lines)
+					t.Fatalf("the fixed line is not the last line of its turn: %q", shown(lines...))
 				}
 			}
 		}
 	}
 	if !found {
-		t.Fatalf("no turn carries the fixed line: %+v", cf.gc.Inbound())
+		t.Fatalf("no turn carries the fixed line among %d turns", len(cf.gc.Inbound()))
 	}
 }
 
@@ -526,7 +536,7 @@ func TestChatOwnerCatchUpClaimKeepsItsPlace(t *testing.T) {
 		}
 	}
 	if len(at) != 3 || !(at["first"] < at[claimLines["not_live"]] && at[claimLines["not_live"]] < at["last"]) {
-		t.Fatalf("delivery order %v: %+v", at, cf.gc.Inbound())
+		t.Fatalf("delivery order %v among %d turns", at, len(cf.gc.Inbound()))
 	}
 }
 
@@ -544,10 +554,10 @@ func TestChatOwnerCatchUpCreationKnocks(t *testing.T) {
 	}
 	lines := cf.turn(t, "c2")
 	if lines[0] != "[catch-up]" || lines[len(lines)-1] != claimLines["not_live"] {
-		t.Fatalf("turn = %q", lines)
+		t.Fatalf("turn = %q", shown(lines...))
 	}
 	if c := cf.l.Changes[dmSpace+"/messages/c2"]; c == nil || !c.FixedLine {
-		t.Fatalf("the turn is not marked as carrying the fixed line: %+v", c)
+		t.Fatalf("the turn is not marked as carrying the fixed line (recorded: %v)", c != nil)
 	}
 }
 
@@ -600,7 +610,7 @@ func TestChatOwnerDeliveredTwice(t *testing.T) {
 		}
 		lines := cf.turn(t, "m1")
 		if !strings.Contains(lines[0], "| owner") || lines[len(lines)-1] != claimLines["not_live"] {
-			t.Fatalf("turn = %q", lines)
+			t.Fatalf("turn = %q", shown(lines...))
 		}
 		n := 0
 		for _, line := range lines {

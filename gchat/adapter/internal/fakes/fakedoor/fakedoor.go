@@ -8,6 +8,7 @@ package fakedoor
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -110,11 +111,29 @@ func (d *Door) Answer(f func(request map[string]string) string) {
 	d.answer = f
 }
 
+// Lines are request lines the door received. A failure that prints them
+// never prints a one-time code's value: a take's "code" prints as [code].
+type Lines []map[string]string
+
+func (l Lines) String() string {
+	shown := make([]map[string]string, len(l))
+	for i, line := range l {
+		shown[i] = make(map[string]string, len(line))
+		for key, value := range line {
+			if key == "code" {
+				value = "[code]"
+			}
+			shown[i][key] = value
+		}
+	}
+	return fmt.Sprint(shown)
+}
+
 // Requests are the lines the door received, in order.
-func (d *Door) Requests() []map[string]string {
+func (d *Door) Requests() Lines {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	out := make([]map[string]string, len(d.requests))
+	out := make(Lines, len(d.requests))
 	copy(out, d.requests)
 	return out
 }

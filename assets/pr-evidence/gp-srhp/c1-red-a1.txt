@@ -83,9 +83,9 @@ FAIL internal/owners TestChatOwnerPathIsFixed
 FAIL internal/owners TestChatOwnerDoorLines
        owners_test.go:313: take = {Result: Claim:}
 FAIL internal/owners TestChatOwnerCodeShape
-       owners_test.go:397: CodeShaped("ABCD-EFGH-JKLM") = "", false
-       owners_test.go:397: CodeShaped("abcd efgh jklm") = "", false
-       owners_test.go:397: CodeShaped(" AbCd-EfGh-JkLm ") = "", false
+       owners_test.go:397: CodeShaped("[blanked]") = "", false
+       owners_test.go:397: CodeShaped("[blanked]") = "", false
+       owners_test.go:397: CodeShaped("[blanked]") = "", false
 FAIL internal/inbound TestChatOwnerTakeRows/already_owner
        owner_claim_test.go:240: door lines = []
 FAIL internal/server TestChatOwnerOwnersList
@@ -149,7 +149,7 @@ FAIL internal/inbound TestChatOwnerTakeRows/not_live
 FAIL internal/server TestChatOwnerJoinAsksTheOneFunction/the_copy_stops_naming_the_owner
        owners_test.go:371: join: map[message:Joined Example. People in this room can now write to this identity. recorded:true result:joined]
 FAIL internal/server TestChatOwnerJoinAsksTheOneFunction/an_owner_named_only_in_the_settings
-       owners_test.go:381: join: map[code:2LL96QNCZH expires_at:2026-11-29T11:18:59.766121Z message:Ask the owner in a direct message about room "Example" (spaces/room). To say yes, reply with this room's code alone, nothing else, before it expires in 24 hours. recorded:true result:requested]
+       owners_test.go:381: join: map[code:[blanked] expires_at:2026-11-29T11:18:59.766121Z message:Ask the owner in a direct message about room "Example" (spaces/room). To say yes, reply with this room's code alone, nothing else, before it expires in 24 hours. recorded:true result:requested]
 FAIL internal/server TestChatOwnerJoinAsksTheOneFunction
 FAIL internal/inbound TestChatOwnerTakeRows/no_answer_in_time
        owner_claim_test.go:240: door lines = []

@@ -34,10 +34,10 @@ func TestChatOwnerCodesNeverReachTheReactionProvider(t *testing.T) {
 	}
 	// The join's check makes letters upper case by Unicode, so a letter whose
 	// upper case is one of the alphabet's reads as it does there.
-	for _, text := range []string{"ABCD-EFGH-JKLM", "abcd efgh jklm", " ABCDEFGHJKLM\n", "ABCDEFGHJK", "abcdefghjk", "abcdefghj\u017f"} {
+	for i, text := range []string{"ABCD-EFGH-JKLM", "abcd efgh jklm", " ABCDEFGHJKLM\n", "ABCDEFGHJK", "abcdefghjk", "abcdefghj\u017f"} {
 		before := asked.Load()
 		if row, _ := choice.Choose(context.Background(), text, time.Now()); row != ack.Default || asked.Load() != before {
-			t.Fatalf("%q reached the provider (row %v)", text, row)
+			t.Fatalf("row %d reached the provider (reaction %v)", i, row)
 		}
 	}
 	before := asked.Load()
