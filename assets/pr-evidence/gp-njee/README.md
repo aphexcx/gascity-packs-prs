@@ -2,8 +2,8 @@
 
 Round 2b makes two changes. A recovery pass cancelled while it asks the directory no longer loses a turn. And the record says which one-time codes the reaction provider's cut finds, and that some can still pass.
 
-- Round base: `91cdfd16e9e10675b7a3df2f784ffd85f5acc142` (round 2's head). Main is `926f17912914d9470b4ef477cc65e9fb70792b56` and has not moved, so nothing was merged in.
-- Code head: `80072f8017297f7dcf4aed0c948fcffb3818b8f0`. The next commit adds this folder only.
+- Round base: `91cdfd16e9e10675b7a3df2f784ffd85f5acc142` (round 2's head). Main was `926f17912914d9470b4ef477cc65e9fb70792b56` at the claim.
+- Code head: `80072f8017297f7dcf4aed0c948fcffb3818b8f0`. The next commit, `e332334b`, adds this folder. Main then moved, and `75b9334a` merges it in (see the last section).
 - `go version go1.27.3 darwin/arm64`. Python 3.12.13 for the pack's tests.
 
 ## Commits
@@ -58,3 +58,18 @@ No test was removed and no existing assertion changed.
 
 - [The self-review](self-review-r2b.md), by a fresh reviewer on the lane's model at `dc1c115b`: 0 BLOCKER, 0 MAJOR, 3 MINOR, 3 NIT, each fixed.
 - [The lane's Codex round](codex-r1-outcomes.md), on this round's diff only, with findings outside the two points listed and not graded ([codex-r1-prompt.md](codex-r1-prompt.md)): CLEAN, 0 CRITICAL, 0 MAJOR, 5 MINOR, 2 NOTE. Four MINORs and both NOTEs are fixed. One MINOR is left to the mayor: the resolver keeps a lookup that a cancelled pass broke off as a directory failure for ten minutes. The answer as given is in [codex-r1.txt](codex-r1.txt).
+
+## After the merge of main
+
+Main moved during the round, to `36899bc9c6baaeb60d4099bbdab0f12fd1930dd7`, by one change (#135, the retirement race guards) that also edits `inbound.go` and `coalesce.go`. It is merged in at `75b9334aeaaba68ecbae28a204ba822228221577` with a merge commit, cleanly. Its guard sits before `resume`'s merged-turn refresh, and this round's check sits after `framesNow`, before the attempt is recorded. The commit after the merge adds only the lines below and the merge's transcripts. Every suite ran again at the merge:
+
+| Check | At the merge |
+|---|---|
+| C-1 | 187 passed, 0 failed ([merge-green.txt](merge-green.txt)) |
+| C-2 | exit 0 |
+| C-3 | 50684 passed, 2 failed, 2 skipped: the failure is one subtest, `TestNeverSilentGateLockLoss/credentials-running/replaced`, and its parent, on a five-second wait for health; the subtest passes 5 of 5 alone at the merge ([c3-timing.md](c3-timing.md)). Every test name of round 2's run is there, and 10 are new: this round's test and its two rows, and main's two tests with their rows ([merge-c3-whole-module.txt](merge-c3-whole-module.txt)) |
+| C-4 | 187 passed, 0 failed ([merge-c4-race.txt](merge-c4-race.txt)) |
+| C-5 | prints nothing |
+| C-6 | 60 passed, 113 subtests passed |
+
+The self-review and the lane's Codex round read the round's diff before the merge, at `dc1c115b`. Main's change had its own review.
