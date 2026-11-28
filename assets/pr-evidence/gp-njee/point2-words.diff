@@ -1,0 +1,150 @@
+diff --git a/assets/pr-evidence/gp-k1lm/README.md b/assets/pr-evidence/gp-k1lm/README.md
+index 605f699c..9b1d4266 100644
+--- a/assets/pr-evidence/gp-k1lm/README.md
++++ b/assets/pr-evidence/gp-k1lm/README.md
+@@ -3 +3 @@
+-Round 2 fixes five things a review of round 1 found. A one-time code no longer reaches the arrival reaction's provider. The mayor's own account is not knocked as a sender after a credential change. A removed owner's later acts lose the owner label. No test prints a code's value. And the public self-review names no internal record.
++Round 2 fixes five things a review of round 1 found. A one-time code in the shapes the cut finds no longer reaches the arrival reaction's provider; the pack's README and Open in the pull request name the shapes known to pass. The mayor's own account is not knocked as a sender after a credential change. A removed owner's later acts lose the owner label. No test prints a code's value. And the public self-review names no internal record.
+diff --git a/gchat/CHANGELOG.md b/gchat/CHANGELOG.md
+index 6e07de38..5c10b385 100644
+--- a/gchat/CHANGELOG.md
++++ b/gchat/CHANGELOG.md
+@@ -15,4 +15,7 @@
+-  and no owner code is taken there. With `ACK_REACTION=jev`, every place in
+-  a text that could carry a one-time code, alone, inside a sentence or
+-  between formatting marks, is cut out before the reaction provider reads
+-  it.
++  and no owner code is taken there. With `ACK_REACTION=jev`, a one-time code
++  in a text, alone, inside a sentence or between formatting marks, is cut
++  out before the reaction provider reads it, in the shapes the README lists.
++  Not every code is found. The README names the shapes known to pass, among
++  them a code split into pieces that are not fours, which can reach the
++  provider whole, and a code glued to the end of a secret-shaped token,
++  whose last four characters the redaction's mark can keep.
+diff --git a/gchat/README.md b/gchat/README.md
+index c540bea6..f809b8c4 100644
+--- a/gchat/README.md
++++ b/gchat/README.md
+@@ -11,3 +11,3 @@ catalogs, timeouts and unusable answers use the fixed eyes reaction. Before a
+-text is sent, every place in it that could carry a one-time code (an owner
+-code, or a join or removal approval code) is cut out, alone or inside a
+-sentence: the code as the owner page shows it, pasted as one run, in groups of
++text is sent, a one-time code in it (an owner code, or a join or removal
++approval code) is cut out, alone or inside a sentence, when it has one of these
++shapes: the code as the owner page shows it, pasted as one run, in groups of
+@@ -19,2 +19,11 @@ ten letters or more, or a run of such four-letter words, is cut from a longer
+-text. A code inside a sentence that is split by spaces or punctuation into
+-pieces that are not groups of four is not found.
++text. Some codes can still reach the provider; these are the known cases, not
++a proof that no other shape passes. A code that its writer splits by spaces or
++punctuation into pieces that are not groups of four, inside a sentence or alone
++beside one punctuation mark or emoji, can go unfound and be sent whole, and so
++can a code written with letters that only Unicode normalization maps to the
++code's alphabet (mathematical bold, circled letters, the Kelvin sign). A code
++whose last group of four runs into the next word, or with some letters typed
++as look-alikes from another script, can leave most of its characters in the
++text. A code glued to the end of a secret-shaped token, or written after the
++word "Bearer", in a longer text can leave its last four characters in the
++secret redaction's mark, as every token does.
+diff --git a/gchat/adapter/internal/config/config.go b/gchat/adapter/internal/config/config.go
+index b087f5db..97fb3bd1 100644
+--- a/gchat/adapter/internal/config/config.go
++++ b/gchat/adapter/internal/config/config.go
+@@ -546,5 +546,7 @@ func splitList(value string) []string {
+-// the text after the secret redaction, with every place that could carry a
+-// one-time code (an owner code, a join's or a removal's approval) cut out by
+-// the same reading of a code's characters as the knock's (owners.Cut). A
+-// text that the cut takes whole goes whole before the redaction reads it,
+-// since a redaction mark keeps a token's last four characters.
++// the text after the secret redaction, with each one-time code (an owner
++// code, a join's or a removal's approval) that owners.Cut finds cut out, by
++// the same reading of a code's characters as the knock's. A text that the
++// cut takes whole goes whole before the redaction reads it, since a
++// redaction mark keeps a token's last four characters. A code glued to the
++// end of a secret-shaped token in a longer text can still leave those four
++// in the mark, and owners.Cut says which codes it can miss.
+diff --git a/gchat/adapter/internal/config/owner_code_test.go b/gchat/adapter/internal/config/owner_code_test.go
+index da653007..f09e4285 100644
+--- a/gchat/adapter/internal/config/owner_code_test.go
++++ b/gchat/adapter/internal/config/owner_code_test.go
+@@ -53,3 +53,7 @@ func TestChatOwnerCodesNeverReachTheReactionProvider(t *testing.T) {
+-// characters of a one-time code in a row, whether the code is alone, inside
+-// a sentence or split by formatting marks; a text with no code reaches it as
+-// the secret redaction leaves it. Each failure names its row, never the code.
++// characters in a row of a one-time code in a shape the cut finds, whether
++// the code is alone, inside a sentence or split by formatting marks (the
++// table's rows; the shapes owners.Cut can miss, and a code glued to a
++// secret-shaped token, which config.AckRedact names, have none). A row with no
++// code reaches it as the secret redaction leaves it, unless the row says
++// the cut takes it anyway (ordinary words with a code's shape). Each
++// failure names its row, never the code.
+diff --git a/gchat/adapter/internal/config/round2_test.go b/gchat/adapter/internal/config/round2_test.go
+index 63baeafb..63cbd2eb 100644
+--- a/gchat/adapter/internal/config/round2_test.go
++++ b/gchat/adapter/internal/config/round2_test.go
+@@ -104 +104 @@ func TestJevStateIsRedactedLikeSlack(t *testing.T) {
+-		// whole, and the rest loses each place that could carry a code.
++		// whole, and the rest loses each place the cut reads as a code.
+diff --git a/gchat/adapter/internal/inbound/owner_cut_test.go b/gchat/adapter/internal/inbound/owner_cut_test.go
+index c7661143..f2fd38ed 100644
+--- a/gchat/adapter/internal/inbound/owner_cut_test.go
++++ b/gchat/adapter/internal/inbound/owner_cut_test.go
+@@ -24,5 +24,9 @@ import (
+-// carries a one-time code, alone, inside a sentence or split by formatting
+-// marks, reaches the provider with no four characters of the code in a row,
+-// and no log line carries it. Inside a sentence the door gets no knock, so
+-// such a code would stay live. A text with no code reaches the provider as
+-// the secret redaction leaves it. Each failure names its row, never the code.
++// carries a one-time code in a shape the cut finds (the table's rows: alone,
++// inside a sentence, or split by formatting marks) reaches the provider with
++// no four characters of the code in a row, and no log line carries it. The
++// shapes the cut can miss, which owners.Cut names, and a code glued to a
++// secret-shaped token, which config.AckRedact names, have no row. Inside a
++// sentence the door gets no knock, so such a code would stay live. A row
++// with no code reaches the provider as the secret redaction leaves it,
++// unless the row says the cut takes it anyway (ordinary words with a code's
++// shape). Each failure names its row, never the code.
+diff --git a/gchat/adapter/internal/owners/cut.go b/gchat/adapter/internal/owners/cut.go
+index 9302f21d..e66861b1 100644
+--- a/gchat/adapter/internal/owners/cut.go
++++ b/gchat/adapter/internal/owners/cut.go
+@@ -11,2 +11,3 @@ import (
+-// the cut takes every one-time code out of a text before it leaves the
+-// adapter for an outside service (Cut). Both read a character by codeRune.
++// the cut takes the one-time codes it finds out of a text before it leaves
++// the adapter for an outside service (Cut). Both read a character by
++// codeRune.
+@@ -73,4 +74,4 @@ func breaker(r rune) bool {
+-// every place that could carry a one-time code (the owner page's 12
+-// characters, a join's or a removal's 10) is taken out, whole and in part,
+-// each replaced by one space. It reads by codeRune, as the knock does, and
+-// reads wider than the knock:
++// each place it reads as a one-time code (the owner page's 12 characters, a
++// join's or a removal's 10) is taken out, whole and in part, each replaced by
++// one space. It reads by codeRune, as the knock does, and reads wider than
++// the knock:
+@@ -87 +88,8 @@ func breaker(r rune) bool {
+-// A text with no such place is returned as it is.
++// A text with no such place is returned as it is. Some codes can go
++// unfound, among them: one that its writer split into pieces that are
++// neither four nor eight long in a text with more than code characters,
++// white space and joiners; one whose last group runs into the next word;
++// and one written with letters the cut does not read as a code's, such as
++// those that only Unicode normalization maps to the alphabet, or look-alikes
++// from another script. Finding every one takes a check against the live
++// codes; the owner page's is held only by root's door.
+diff --git a/gchat/adapter/internal/owners/cut_test.go b/gchat/adapter/internal/owners/cut_test.go
+index 968fb573..77314131 100644
+--- a/gchat/adapter/internal/owners/cut_test.go
++++ b/gchat/adapter/internal/owners/cut_test.go
+@@ -10,4 +10,6 @@ import (
+-// TestChatOwnerCodeCut: the cut takes every one-time code out of a text,
+-// whole and in part, alone, inside a sentence and split by formatting marks,
+-// and leaves the words around it. A text with no code stays as it was. Each
+-// failure names its row, never the code.
++// TestChatOwnerCodeCut: the cut takes the one-time code of each of the
++// table's rows out of its text, whole and in part, alone, inside a sentence
++// and split by formatting marks, and leaves the words around it. A row with
++// no code stays as it was, unless the row says the cut takes it anyway
++// (ordinary words with a code's shape). Each failure names its row, never
++// the code.

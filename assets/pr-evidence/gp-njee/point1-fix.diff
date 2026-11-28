@@ -1,0 +1,15 @@
+diff --git a/gchat/adapter/internal/inbound/inbound.go b/gchat/adapter/internal/inbound/inbound.go
+index f413a65c..926d030f 100644
+--- a/gchat/adapter/internal/inbound/inbound.go
++++ b/gchat/adapter/internal/inbound/inbound.go
+@@ -1416,2 +1416,8 @@ func (p *Processor) resume(ctx context.Context, id string) error {
+-			if repost && ctx.Err() != nil {
+-				return p.unresolved(id, "POST response unavailable; delivery unknown")
++			if err := ctx.Err(); err != nil {
++				if repost {
++					return p.unresolved(id, "POST response unavailable; delivery unknown")
++				}
++				// framesNow can wait on the directory. A first POST cancelled
++				// in that wait has recorded and sent nothing, so the turn
++				// stays waiting as it was found, for the next pass.
++				return err
