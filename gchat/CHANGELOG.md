@@ -16,9 +16,9 @@
   in a text, alone, inside a sentence or between formatting marks, is cut
   out before the reaction provider reads it, in the shapes the README lists.
   Not every code is found: one split into pieces that are not fours, or
-  written with letters that only Unicode compatibility folds to the code's
+  written with letters that only Unicode normalization maps to the code's
   alphabet, can still reach the provider, and one glued to the end of a
-  secret-shaped token leaves its last four characters in the redaction's
+  secret-shaped token can leave its last four characters in the redaction's
   mark.
   While the adapter cannot confirm which account it signs in as (its
   sign-in names no account and no Chat answer has shown it yet), a

@@ -7,10 +7,12 @@ import (
 	"gchat-adapter/internal/fakes/codecut"
 )
 
-// TestChatOwnerCodeCut: the cut takes every one-time code out of a text,
-// whole and in part, alone, inside a sentence and split by formatting marks,
-// and leaves the words around it. A text with no code stays as it was. Each
-// failure names its row, never the code.
+// TestChatOwnerCodeCut: the cut takes the one-time code of each of the
+// table's rows out of its text, whole and in part, alone, inside a sentence
+// and split by formatting marks, and leaves the words around it. A row with
+// no code stays as it was, unless the row says the cut takes it anyway
+// (ordinary words with a code's shape). Each failure names its row, never
+// the code.
 func TestChatOwnerCodeCut(t *testing.T) {
 	rows := codecut.Rows(t)
 	for _, row := range rows {

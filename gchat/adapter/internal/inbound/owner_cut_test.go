@@ -24,9 +24,11 @@ import (
 // carries a one-time code in a shape the cut finds (the table's rows: alone,
 // inside a sentence, or split by formatting marks) reaches the provider with
 // no four characters of the code in a row, and no log line carries it. The
-// shapes the cut does not find, which owners.Cut names, have no row. Inside a sentence the door gets no knock, so
-// such a code would stay live. A text with no code reaches the provider as
-// the secret redaction leaves it. Each failure names its row, never the code.
+// shapes the cut can miss, which owners.Cut names, have no row. Inside a
+// sentence the door gets no knock, so such a code would stay live. A row
+// with no code reaches the provider as the secret redaction leaves it,
+// unless the row says the cut takes it anyway (ordinary words with a code's
+// shape). Each failure names its row, never the code.
 func TestChatOwnerCodeInATextNeverReachesTheReactionProvider(t *testing.T) {
 	var mu sync.Mutex
 	var states []string

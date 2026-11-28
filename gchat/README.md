@@ -16,14 +16,14 @@ all code is not sent at all and gets the eyes reaction. Ordinary words can have
 a code's shape and are cut the same way: a message made only of words with no
 I, O, 0 or 1, ten letters or more in all, is not sent, and a single such word of
 ten letters or more, or a run of such four-letter words, is cut from a longer
-text. Some codes still reach the provider. A code that its writer splits by
-spaces or punctuation into pieces that are not groups of four, inside a
-sentence or alone beside one punctuation mark or emoji, is not found and is
-sent whole, and so can be a code written with letters that only Unicode
-compatibility folds to the code's alphabet (mathematical bold, circled letters,
-the Kelvin sign). A code glued to the end of a secret-shaped token, or written after the
-word "Bearer", leaves its last four characters in the secret redaction's mark,
-as every token does.
+text. Some codes can still reach the provider. A code that its writer splits
+by spaces or punctuation into pieces that are not groups of four, inside a
+sentence or alone beside one punctuation mark or emoji, can go unfound and be
+sent whole, and so can a code written with letters that only Unicode
+normalization maps to the code's alphabet (mathematical bold, circled letters,
+the Kelvin sign). A code glued to the end of a secret-shaped token, or written
+after the word "Bearer", in a longer text can leave its last four characters
+in the secret redaction's mark, as every token does.
 
 A fixed arrival row's `slack_name` also works in every adapter. Claim rows,
 `auto`, `model`, and unknown names are rejected at startup. With an unusable

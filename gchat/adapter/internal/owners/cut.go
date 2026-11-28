@@ -8,8 +8,9 @@ import (
 
 // ONE READING OF A CODE'S CHARACTERS, for the knock and for the cut. The
 // knock reads a whole text as one owner code (CodeShaped, the contract's C4);
-// the cut takes every one-time code out of a text before it leaves the
-// adapter for an outside service (Cut). Both read a character by codeRune.
+// the cut takes the one-time codes it finds out of a text before it leaves
+// the adapter for an outside service (Cut). Both read a character by
+// codeRune.
 
 // codeRune reads one character as a code's: a letter or digit whose upper
 // case, by Unicode as the join's check makes letters upper case, is one of
@@ -84,12 +85,12 @@ func breaker(r rune) bool {
 //     (the page shows a code as three groups of four) that nothing but white
 //     space or other separators parts, when the chain holds 10 or more.
 //
-// A text with no such place is returned as it is. Some codes are not found:
+// A text with no such place is returned as it is. Some codes can go unfound:
 // one that its writer split into pieces that are neither four nor eight long
-// in a text with more than code characters, white space and joiners, and
-// one written with letters that only Unicode compatibility folds to the
-// alphabet, when they part it into such pieces. Finding every one takes a check against the live code, which
-// only root's door holds.
+// in a text with more than code characters, white space and joiners, and one
+// written with letters that only Unicode normalization maps to the alphabet,
+// when they part it into such pieces. Finding every one takes a check
+// against the live codes; the owner page's is held only by root's door.
 func Cut(text string) string {
 	spans, whole := places(text)
 	if whole {
