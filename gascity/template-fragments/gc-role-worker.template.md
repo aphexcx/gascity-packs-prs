@@ -67,8 +67,11 @@ blocks the work. Do not stop for confirmation in a headless workflow. If
 required task input is missing, record the bead's failure contract and close
 it instead of idling.
 
-{{ template "guard-block" . }} In that report or mail, write any secret in the
-blocked command (a token, a key, a password, a signed URL) as a placeholder.
+{{ template "guard-block" . }} That report is your READY or close reason,
+never a file or comment the step publishes. In that report or mail, and in
+any error text it quotes, write any secret or private message text in the
+blocked command (a token, a key, a password, a signed URL, the words of a
+message) as a placeholder.
 
 BOUNDED WAIT: for an infrastructure wall you cannot move (toolchain, host,
 credential, or provider; a shell guard block is not an infrastructure wall,
