@@ -1,0 +1,15 @@
+tree: fac3ad70482895ae6760841850edaedcb87c99ee + the round-2 change (tests, worker sentence, changelog), uncommitted
+$ python -m pytest gascity/tests/test_guard_block_fragment.py -q -p no:cacheprovider -rA
+........                                                                 [100%]
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED gascity/tests/test_guard_block_fragment.py::test_fragment_is_the_mayors_words_and_nothing_else
+PASSED gascity/tests/test_guard_block_fragment.py::test_define_name_is_unique_across_every_pack_fragment
+PASSED gascity/tests/test_guard_block_fragment.py::test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait
+PASSED gascity/tests/test_guard_block_fragment.py::test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall
+PASSED gascity/tests/test_guard_block_fragment.py::test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_its_one_mail
+PASSED gascity/tests/test_guard_block_fragment.py::test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason
+PASSED gascity/tests/test_guard_block_fragment.py::test_every_other_agent_prompt_template_is_named_with_its_reason
+PASSED gascity/tests/test_guard_block_fragment.py::test_changelog_says_what_was_added
+8 passed in 0.09s
+exit 0

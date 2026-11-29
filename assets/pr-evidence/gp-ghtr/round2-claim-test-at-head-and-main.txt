@@ -1,0 +1,18 @@
+== tree: fac3ad70 (the PR head, no round change) fac3ad70
+$ GC_TEST_BIN=<gc> python -m pytest tests/test_gc_role_prompt_integration.py -q -p no:cacheprovider -k test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json
+E       AssertionError: CLAIM_REJECTED route mismatch for bd-123
+E         CLAIM_REJECTED verification failed for bd-123 after 1 attempts
+E        +  where 1 = CompletedProcess(args=['[home]/go/bin/gc', 'gc', 'claim'], returncode=1, stdout='', stderr='CLAIM_REJECTED route mismatch for bd-123\nCLAIM_REJECTED verification failed for bd-123 after 1 attempts\n').returncode
+1 failed, 94 deselected in 3.67s
+== tree: dc563d77 (main) dc563d77
+$ GC_TEST_BIN=<gc> python -m pytest tests/test_gc_role_prompt_integration.py -q -p no:cacheprovider -k test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json
+E       AssertionError: CLAIM_REJECTED route mismatch for bd-123
+E         CLAIM_REJECTED verification failed for bd-123 after 1 attempts
+E        +  where 1 = CompletedProcess(args=['[home]/go/bin/gc', 'gc', 'claim'], returncode=1, stdout='', stderr='CLAIM_REJECTED route mismatch for bd-123\nCLAIM_REJECTED verification failed for bd-123 after 1 attempts\n').returncode
+1 failed, 94 deselected in 0.65s
+== tree: round-2 tree fac3ad70
+$ GC_TEST_BIN=<gc> python -m pytest tests/test_gc_role_prompt_integration.py -q -p no:cacheprovider -k test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json
+E       AssertionError: CLAIM_REJECTED route mismatch for bd-123
+E         CLAIM_REJECTED verification failed for bd-123 after 1 attempts
+E        +  where 1 = CompletedProcess(args=['[home]/go/bin/gc', 'gc', 'claim'], returncode=1, stdout='', stderr='CLAIM_REJECTED route mismatch for bd-123\nCLAIM_REJECTED verification failed for bd-123 after 1 attempts\n').returncode
+1 failed, 94 deselected in 0.61s
