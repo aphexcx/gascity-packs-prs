@@ -1,0 +1,53 @@
+tree: 0753905793ed9048c33f990108f5ce0cebe9e865 + the Codex r1 fold tests only
+$ python -m pytest gascity/tests/test_guard_block_fragment.py -q -p no:cacheprovider -rA
+..F.F...                                                                 [100%]
+=================================== FAILURES ===================================
+_ test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait _
+
+    def test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait() -> None:
+        body = role_worker_body()
+        assert body.count(GUARD_CALL) == 1
+        claim = body.split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+        assert GUARD_CALL in claim
+        before, after = claim.split(GUARD_CALL, 1)
+        assert before.endswith("\n\n")
+        assert flat(before).endswith(
+            "Do not stop for confirmation in a headless workflow. If required task "
+            "input is missing, record the bead's failure contract and close it instead of idling."
+        )
+        # The rest of the paragraph is the redaction sentence; BOUNDED WAIT opens the next.
+        paragraph, rest = after.split("\n\n", 1)
+>       assert flat(paragraph) == REDACT
+E       AssertionError: assert '' == 'In that repo... placeholder.'
+E         
+E         - In that report or mail, write any secret in the blocked command (a token, a key, a password, a signed URL) as a placeholder.
+
+gascity/tests/test_guard_block_fragment.py:172: AssertionError
+_ test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_its_one_mail _
+
+    def test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_its_one_mail() -> None:
+        """For one block a worker reports or mails, never both: after the mail to
+        the mayor it closes `blocked` with no wait, and the close reason (and any
+        report the step still writes) cites the mail instead of naming the block
+        again. A send that fails twice leaves the close reason as the report."""
+        body = role_worker_body()
+        close = flat(body.split("## Close", 1)[1].split("## Continue", 1)[0])
+        bullet = close.split("- `blocked` or `abandoned`:", 1)[1].split(" A bead that names", 1)[0]
+>       assert bullet.endswith(CLOSE_CLAUSE)
+E       AssertionError: assert False
+E        +  where False = <built-in method endswith of str object at 0x79d11a4300>('A shell guard block the ticket cannot finish without closes `blocked` once its mail to the mayor is sent, with no wai... retry once; if the retry fails too, close `blocked` the same way, with the block and both errors in the close reason.')
+E        +    where <built-in method endswith of str object at 0x79d11a4300> = ' work could not be completed; name the blocker (`blocked`) or the reason (`abandoned`) in the close reason, and perfo...e its mail to the mayor is sent, with no wait, and the close reason cites that mail instead of naming the block again.'.endswith
+
+gascity/tests/test_guard_block_fragment.py:195: AssertionError
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED gascity/tests/test_guard_block_fragment.py::test_fragment_is_the_mayors_words_and_nothing_else
+PASSED gascity/tests/test_guard_block_fragment.py::test_define_name_is_unique_across_every_pack_fragment
+PASSED gascity/tests/test_guard_block_fragment.py::test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall
+PASSED gascity/tests/test_guard_block_fragment.py::test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason
+PASSED gascity/tests/test_guard_block_fragment.py::test_every_other_agent_prompt_template_is_named_with_its_reason
+PASSED gascity/tests/test_guard_block_fragment.py::test_changelog_says_what_was_added
+FAILED gascity/tests/test_guard_block_fragment.py::test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait
+FAILED gascity/tests/test_guard_block_fragment.py::test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_its_one_mail
+2 failed, 6 passed in 0.13s
+exit=1

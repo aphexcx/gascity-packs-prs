@@ -1,0 +1,31 @@
+head 0753905793ed9048c33f990108f5ce0cebe9e865 base 4479855bdad372b7d87eff4d1aba0293f7a47f6d
+OpenAI Codex v0.170.0
+--------
+model: gpt-6.2-astra
+provider: hub
+approval: never
+sandbox: read-only
+reasoning effort: xhigh
+reasoning summaries: none
+user: changes against 'origin/main' (codex review --base origin/main -c 'sandbox_workspace_write.network_access=true', through the hub launcher)
+--------
+final review message:
+The worker can still stall on a terminal guard block if notification fails. The reporting instructions also leave the destination ambiguous and can expose sensitive command arguments.
+
+Full review comments:
+
+- [P2] Close the blocked ticket even if the mayor notification fails — [checkout]/gascity/template-fragments/gc-role-worker.template.md:258-260
+  If `gc mail send` fails while the bead store is still available, the worker cannot satisfy “once its mail to the mayor is sent.” The bounded-wait paragraph explicitly excludes guard blocks, so its send-failure fallback does not apply. Specify that after one failed send, the worker records the blocker and delivery error in the close reason and closes `blocked` without waiting or claiming the mail was delivered.
+
+- [P2] Redact sensitive arguments when reporting a blocked command — [checkout]/gascity/template-fragments/guard-block.template.md:2-2
+  A blocked command can contain a literal credential, authorization header, or signed URL. Asking the worker to put “the command” in its report can copy that value into a durable artifact even though the command never ran. Tell the worker to preserve the command name and relevant flags but replace sensitive values with placeholders in both reports and mail.
+
+- [P2] Make the mayor mail the report for a terminal guard block — [checkout]/gascity/template-fragments/guard-block.template.md:2-2
+  The fragment requires a report whenever no safer alternative exists, then adds a mail when the ticket cannot finish. For a task with a separate report artifact, such as `review/write-report`, citing the mail in the close reason does not prevent reporting the same block twice. Make the destinations explicit: put the command, rule, and failed alternatives in the ordinary report for a skipped step, or in the single mayor mail for a terminal block.
+
+- [P3] Verify the import condition used to exempt a role — [checkout]/gascity/tests/test_guard_block_fragment.py:111-113
+  The `LEFT_OUT` reasons say the pack imports no pack, but this helper only checks for a direct local import of `gascity`. If an exempt pack imports `bmad`, for example, it gains the Gas City fragments transitively while the exemption test still passes. Check that the exempt pack's imports are actually empty, or resolve transitive imports if fragment availability is the intended condition.
+
+- [P3] Let the guard-block changelog entry move into a release — [checkout]/gascity/tests/test_guard_block_fragment.py:220-222
+  When the pack is released and this entry moves from `Unreleased` into a versioned section, the test will fail even though the entry and feature are intact. Check for the historical entry across the changelog rather than requiring it to remain unreleased.
+exit=0
