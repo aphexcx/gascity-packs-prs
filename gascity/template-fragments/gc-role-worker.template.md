@@ -67,7 +67,8 @@ blocks the work. Do not stop for confirmation in a headless workflow. If
 required task input is missing, record the bead's failure contract and close
 it instead of idling.
 
-{{ template "guard-block" . }}
+{{ template "guard-block" . }} In that report or mail, write any secret in the
+blocked command (a token, a key, a password, a signed URL) as a placeholder.
 
 BOUNDED WAIT: for an infrastructure wall you cannot move (toolchain, host,
 credential, or provider; a shell guard block is not an infrastructure wall,
@@ -257,7 +258,10 @@ work beads, one of the five words `gc bd close` accepts:
   at close, and include any failed notification recorded by that paragraph in
   the close reason. A shell guard block the ticket cannot finish without
   closes `blocked` once its mail to the mayor is sent, with no wait, and the
-  close reason cites that mail instead of naming the block again.
+  close reason (and any report the step still writes) cites that mail instead
+  of naming the block again. If that send fails, pause 5 seconds and retry
+  once; if the retry fails too, close `blocked` the same way, with the block
+  and both errors in the close reason.
 
 A bead that names any other `gc.work_outcome` word (for example
 `investigated`) sets `gc.work_outcome` to the one of these five that fits and

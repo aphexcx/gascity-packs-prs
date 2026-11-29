@@ -32,6 +32,20 @@ WORDS = (
     "if the ticket cannot finish without it."
 )
 BOUNDED_WAIT_CLAUSE = "a shell guard block is not an infrastructure wall, and this wait does not apply to it"
+# gc-role-worker's own sentence after the call, outside the mayor's words: a
+# blocked command can hold a secret, and the report and the mail are durable.
+REDACT = (
+    "In that report or mail, write any secret in the blocked command (a token, "
+    "a key, a password, a signed URL) as a placeholder."
+)
+# The Close section's rule for one block: reported or mailed, never both.
+CLOSE_CLAUSE = (
+    "A shell guard block the ticket cannot finish without closes `blocked` once its "
+    "mail to the mayor is sent, with no wait, and the close reason (and any report "
+    "the step still writes) cites that mail instead of naming the block again. If "
+    "that send fails, pause 5 seconds and retry once; if the retry fails too, close "
+    "`blocked` the same way, with the block and both errors in the close reason."
+)
 TEMPLATE_CALL = re.compile(r'\{\{-?\s*(?:template\s+"([^"]+)"|templateFirst\s+\.\s+"([^"]+)")')
 DEFINE = re.compile(r'\{\{-?\s*define\s+"([^"]+)"')
 
@@ -102,6 +116,13 @@ def pack_root(prompt: Path) -> Path:
     raise AssertionError(f"no pack.toml above {prompt}")
 
 
+def pack_imports(pack: Path) -> dict:
+    """The pack's [imports] table: empty means no pack's fragments reach it
+    through the pack itself, directly or transitively."""
+    manifest = tomllib.loads((pack / "pack.toml").read_text(encoding="utf-8"))
+    return manifest.get("imports", {})
+
+
 def reads_gascity_fragments(pack: Path) -> bool:
     """True when the pack is the Gas City pack or imports it by local path:
     then the fragments of gascity/template-fragments share its prompts'
@@ -138,15 +159,18 @@ def test_define_name_is_unique_across_every_pack_fragment() -> None:
 def test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait() -> None:
     body = role_worker_body()
     assert body.count(GUARD_CALL) == 1
-    assert f"\n\n{GUARD_CALL}\n\n" in body
     claim = body.split("## Claim", 1)[1].split("## Codex gates", 1)[0]
     assert GUARD_CALL in claim
     before, after = claim.split(GUARD_CALL, 1)
+    assert before.endswith("\n\n")
     assert flat(before).endswith(
         "Do not stop for confirmation in a headless workflow. If required task "
         "input is missing, record the bead's failure contract and close it instead of idling."
     )
-    assert after.lstrip("\n").startswith("BOUNDED WAIT:")
+    # The rest of the paragraph is the redaction sentence; BOUNDED WAIT opens the next.
+    paragraph, rest = after.split("\n\n", 1)
+    assert flat(paragraph) == REDACT
+    assert rest.startswith("BOUNDED WAIT:")
 
 
 def test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall() -> None:
@@ -162,16 +186,13 @@ def test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall() -> None
 
 def test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_its_one_mail() -> None:
     """For one block a worker reports or mails, never both: after the mail to
-    the mayor it closes `blocked` with no wait, and the close reason cites the
-    mail instead of naming the block again."""
+    the mayor it closes `blocked` with no wait, and the close reason (and any
+    report the step still writes) cites the mail instead of naming the block
+    again. A send that fails twice leaves the close reason as the report."""
     body = role_worker_body()
     close = flat(body.split("## Close", 1)[1].split("## Continue", 1)[0])
     bullet = close.split("- `blocked` or `abandoned`:", 1)[1].split(" A bead that names", 1)[0]
-    assert bullet.endswith(
-        "A shell guard block the ticket cannot finish without closes `blocked` once its "
-        "mail to the mayor is sent, with no wait, and the close reason cites that mail "
-        "instead of naming the block again."
-    )
+    assert bullet.endswith(CLOSE_CLAUSE)
 
 
 def test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason() -> None:
@@ -198,8 +219,8 @@ def test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason()
         assert not {"gc-role-worker", "guard-block"} & set(names), (
             f"{path} now composes the fragment: move it out of LEFT_OUT"
         )
-        assert not reads_gascity_fragments(pack_root(prompt)), (
-            f"{path}: its pack now imports the Gas City pack; the reason no longer holds: {reason}"
+        assert not pack_imports(pack_root(prompt)), (
+            f"{path}: its pack now imports a pack; the reason no longer holds: {reason}"
         )
 
 
@@ -213,12 +234,13 @@ def test_every_other_agent_prompt_template_is_named_with_its_reason() -> None:
     for path in OTHER_AGENT_TEMPLATES:
         prompt = REPO_ROOT / path
         assert not {"gc-role-worker", "guard-block"} & set(calls(prompt.read_text(encoding="utf-8")))
-        assert not reads_gascity_fragments(pack_root(prompt))
+        assert not pack_imports(pack_root(prompt))
 
 
 def test_changelog_says_what_was_added() -> None:
-    unreleased = CHANGELOG.read_text(encoding="utf-8").split("## Unreleased", 1)[1].split("\n## ", 1)[0]
-    entries = [line for line in unreleased.splitlines() if "`guard-block`" in line]
+    """One entry anywhere in the changelog, so a release can move it."""
+    changelog = CHANGELOG.read_text(encoding="utf-8")
+    entries = [line for line in changelog.splitlines() if "`guard-block`" in line]
     assert len(entries) == 1
     assert "template-fragments/guard-block.template.md" in entries[0]
     assert "`gc-role-worker`" in entries[0]
