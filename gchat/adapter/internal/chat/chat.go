@@ -66,6 +66,11 @@ type Client struct {
 	identityUserID         string
 	observedIdentityUserID string
 	identityMismatch       error
+	// identityNamed: the credential this client signs in with named
+	// identityUserID itself (SetCredentialIdentityUserID), while
+	// identityCurrent says that credential is still the one in use.
+	identityNamed   bool
+	identityCurrent func() bool
 }
 
 func New(ctx context.Context, httpClient *http.Client, ep config.Endpoints) (*Client, error) {
@@ -93,6 +98,23 @@ func (c *Client) SetIdentityUserID(id string) error {
 	c.identityMu.Lock()
 	defer c.identityMu.Unlock()
 	return c.setIdentityUserID(id)
+}
+
+// SetCredentialIdentityUserID is SetIdentityUserID for the identity the
+// client's own credential names. ConfirmedIdentityUserID vouches for it
+// before any create response shows it, for as long as current (nil: always)
+// says that credential is still the one the client signs in with.
+func (c *Client) SetCredentialIdentityUserID(id string, current func() bool) error {
+	if !validUserID.MatchString(id) {
+		return localError{errors.New("chat: canonical identity user ID required")}
+	}
+	c.identityMu.Lock()
+	defer c.identityMu.Unlock()
+	if err := c.setIdentityUserID(id); err != nil {
+		return err
+	}
+	c.identityNamed, c.identityCurrent = true, current
+	return nil
 }
 
 // setIdentityUserID requires identityMu; observation and conflict detection
@@ -155,6 +177,26 @@ func (c *Client) ObservedIdentityUserID() (id string, conflicted bool) {
 	return id, c.identityMismatch != nil
 }
 
+// ConfirmedIdentityUserID answers who this client signs in as, when it can
+// vouch for it: its credential named the identity and is still the one in
+// use, or a create response (a notice's included) showed it, and no
+// response has shown another account. Otherwise ok is
+// false. An identity carried over from the state of an earlier credential,
+// as a sign-in that names no account leaves it, proves nothing about the
+// account this client signs in as now.
+func (c *Client) ConfirmedIdentityUserID() (id string, ok bool) {
+	c.identityMu.RLock()
+	defer c.identityMu.RUnlock()
+	if c.identityMismatch != nil || c.identityUserID == "" {
+		return "", false
+	}
+	named := c.identityNamed && (c.identityCurrent == nil || c.identityCurrent())
+	if named || c.observedIdentityUserID == c.identityUserID {
+		return c.identityUserID, true
+	}
+	return "", false
+}
+
 func (c *Client) ListSpaces(ctx context.Context) ([]Space, error) {
 	var spaces []Space
 	call := c.api.Spaces.List().PageSize(1000)
@@ -211,6 +253,11 @@ func (c *Client) CreateNotice(ctx context.Context, space, text, thread string, n
 	result, err := call.Context(ctx).Do()
 	if err != nil {
 		return "", "", err
+	}
+	// A notice is a create too: its sender is the account the client signs
+	// in as, which may not be the one it was told.
+	if result.Sender != nil {
+		c.learnIdentityUserID(result.Sender.Name)
 	}
 	if result.Thread != nil {
 		thread = result.Thread.Name

@@ -1,0 +1,205 @@
+$ verify -C gchat/adapter go test -count=1 -json -run 'ChatOwner|JoinTeammate' ./...   (at fed7f9b7, the red commit of point 2)
+exit 1
+tests: 137 passed, 3 failed, 0 skipped
+failed packages: internal/config, internal/inbound, internal/owners
+
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheck/here
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheck/no_door
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheck/silent
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheck/refused
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheck/unavailable
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheck/outside_the_line_form
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheck
+PASS cmd/gc-gchat-adapter TestChatOwnerClaimCheckPathIsFixed
+PASS internal/config TestChatOwnerCodesNeverReachTheReactionProvider
+FAIL internal/config TestChatOwnerCodeInATextNeverReachesTheReactionProviderFromTheSetting
+       owner_code_test.go:101: page code inside a sentence: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, without hyphens: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, in groups of four: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, lower case groups: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, groups of four and eight: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, one group per line: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, no-break spaces: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, dashes between spaces: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, full-width letters: the reaction provider read the whole code
+       owner_code_test.go:101: page code inside a sentence, more code characters on each side: the reaction provider read the whole code
+       owner_code_test.go:101: join code inside a sentence: the reaction provider read the whole code
+       owner_code_test.go:101: removal code inside a sentence, lower case: the reaction provider read the whole code
+       owner_code_test.go:101: page code split by bold marks around a group: the reaction provider read the whole code
+       owner_code_test.go:101: page code split by bold marks around it: the reaction provider read the whole code
+       owner_code_test.go:101: page code split by italic, strike and monospace marks: the reaction provider read the whole code
+       owner_code_test.go:101: page code in a monospace span: the reaction provider read the whole code
+       owner_code_test.go:101: page code split by bold marks inside groups: the reaction provider read the whole code
+       owner_code_test.go:101: page code split by zero-width spaces: the reaction provider read the whole code
+       owner_code_test.go:101: page code split by soft hyphens: the reaction provider read the whole code
+       owner_code_test.go:101: join code split by bold marks: the reaction provider read the whole code
+FAIL internal/owners TestChatOwnerCodeCut
+       cut_test.go:25: page code inside a sentence: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, without hyphens: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, in groups of four: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, lower case groups: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, groups of four and eight: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, one group per line: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, no-break spaces: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, dashes between spaces: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, full-width letters: the cut leaves the whole code
+       cut_test.go:25: page code inside a sentence, more code characters on each side: the cut leaves the whole code
+       cut_test.go:25: join code inside a sentence: the cut leaves the whole code
+       cut_test.go:25: removal code inside a sentence, lower case: the cut leaves the whole code
+       cut_test.go:25: page code split by bold marks around a group: the cut leaves the whole code
+       cut_test.go:25: page code split by bold marks around it: the cut leaves the whole code
+       cut_test.go:25: page code split by italic, strike and monospace marks: the cut leaves the whole code
+       cut_test.go:25: page code in a monospace span: the cut leaves the whole code
+       cut_test.go:25: page code split by bold marks inside groups: the cut leaves the whole code
+       cut_test.go:25: page code split by zero-width spaces: the cut leaves the whole code
+       cut_test.go:25: page code split by soft hyphens: the cut leaves the whole code
+       cut_test.go:25: join code split by bold marks: the cut leaves the whole code
+PASS internal/owners TestChatOwnerCodeCutTakesWhatTheKnockReads
+PASS internal/owners TestChatOwnerCopyTrustRule/trusted
+PASS internal/owners TestChatOwnerCopyTrustRule/file_is_a_link
+PASS internal/owners TestChatOwnerCopyTrustRule/file_not_owned_by_root
+PASS internal/owners TestChatOwnerCopyTrustRule/group_may_write_the_file
+PASS internal/owners TestChatOwnerCopyTrustRule/others_may_write_the_file
+PASS internal/ledger TestChatOwnerStateKeys
+PASS internal/ledger TestChatOwnerEventsKeepTheNewest
+PASS internal/owners TestChatOwnerCopyTrustRule/file_is_not_regular
+PASS internal/server TestChatOwnerOwnersList
+PASS internal/owners TestChatOwnerCopyTrustRule/directory_is_a_link
+PASS internal/owners TestChatOwnerCopyTrustRule/directory_not_owned_by_root
+PASS internal/server TestChatOwnerOwnersAdd
+PASS internal/owners TestChatOwnerCopyTrustRule/group_may_write_the_directory
+PASS internal/inbound TestChatOwnerTakeRows/taken
+PASS internal/owners TestChatOwnerCopyTrustRule/others_may_write_the_directory
+PASS internal/owners TestChatOwnerCopyTrustRule/16385_bytes
+PASS internal/owners TestChatOwnerCopyTrustRule/a_third_key
+PASS internal/owners TestChatOwnerCopyTrustRule/a_missing_key
+PASS internal/owners TestChatOwnerCopyTrustRule/a_missing_key_in_place_of_another
+PASS internal/server TestChatOwnerOwnersRemove/a_good_yes
+PASS internal/owners TestChatOwnerCopyTrustRule/version_2
+PASS internal/owners TestChatOwnerCopyTrustRule/not_JSON
+PASS internal/owners TestChatOwnerCopyTrustRule/a_repeated_key
+PASS internal/inbound TestChatOwnerTakeRows/already_owner
+PASS internal/owners TestChatOwnerCopyTrustRule/51_owners
+PASS internal/owners TestChatOwnerCopyTrustRule/an_owner_id_of_another_shape
+PASS internal/owners TestChatOwnerCopyTrustRule/a_record_without_since
+PASS internal/owners TestChatOwnerCopyTrustRule/a_record_with_another_key_in_place_of_since
+PASS internal/owners TestChatOwnerCopyTrustRule/a_record_with_a_name
+PASS internal/server TestChatOwnerOwnersRemove/an_owner_removes_themself,_the_last_owner
+PASS internal/owners TestChatOwnerCopyTrustRule/a_record_by_another_way
+PASS internal/inbound TestChatOwnerTakeRows/full
+PASS internal/owners TestChatOwnerCopyTrustRule/a_record_with_a_short_claim
+PASS internal/owners TestChatOwnerCopyTrustRule/a_record_with_a_time_of_another_form
+PASS internal/owners TestChatOwnerCopyTrustRule/a_record_that_is_not_an_object
+PASS internal/server TestChatOwnerOwnersRemove/a_yes_from_a_sender_who_is_not_an_owner
+PASS internal/owners TestChatOwnerCopyTrustRule/no_stand-in_at_all
+PASS internal/owners TestChatOwnerCopyTrustRule
+PASS internal/owners TestChatOwnerCopyNotTrustedLogsOncePerMinute
+PASS internal/server TestChatOwnerOwnersRemove/a_yes_written_before_the_request
+PASS internal/inbound TestChatOwnerTakeRows/wrong
+PASS internal/owners TestChatOwnerCopyReadAgainWhenChanged
+PASS internal/owners TestChatOwnerReadsAnUnchangedLookingCopy
+PASS internal/owners TestChatOwnerWhereRootIsPresentOrAbsent/absent
+PASS internal/server TestChatOwnerOwnersRemove/a_yes_in_a_room
+PASS internal/owners TestChatOwnerWhereRootIsPresentOrAbsent/present
+PASS internal/owners TestChatOwnerWhereRootIsPresentOrAbsent/present_without_a_copy
+PASS internal/owners TestChatOwnerWhereRootIsPresentOrAbsent/present_as_something_that_is_not_a_directory
+PASS internal/owners TestChatOwnerWhereRootIsPresentOrAbsent
+PASS internal/owners TestChatOwnerPathIsFixed
+PASS internal/owners TestChatOwnerDoorLines/taken_without_claim
+PASS internal/owners TestChatOwnerDoorLines/claim_of_another_shape
+PASS internal/owners TestChatOwnerDoorLines/another_key
+PASS internal/owners TestChatOwnerDoorLines/not_live_with_a_claim
+PASS internal/owners TestChatOwnerDoorLines/an_unknown_result
+PASS internal/owners TestChatOwnerDoorLines/not_JSON
+PASS internal/owners TestChatOwnerDoorLines/too_long
+PASS internal/server TestChatOwnerOwnersRemove/a_yes_with_another_code
+PASS internal/inbound TestChatOwnerTakeRows/fifth_wrong
+PASS internal/server TestChatOwnerOwnersRemove/a_yes_from_the_identity
+PASS internal/inbound TestChatOwnerTakeRows/not_live
+PASS internal/server TestChatOwnerOwnersRemove/a_request_used_twice
+PASS internal/server TestChatOwnerOwnersRemove/a_newer_request_replaces_an_older
+PASS internal/server TestChatOwnerOwnersRemove/a_yes_without_a_request
+PASS internal/server TestChatOwnerOwnersRemove/the_identity_as_the_target
+PASS internal/server TestChatOwnerOwnersRemove/no_owner_yet
+PASS internal/server TestChatOwnerOwnersRemove/not_an_owner_by_the_door's_word
+PASS internal/server TestChatOwnerOwnersRemove/root's_directory_absent
+PASS internal/server TestChatOwnerOwnersRemove
+PASS internal/owners TestChatOwnerDoorLines/silent
+PASS internal/owners TestChatOwnerDoorLines/refused
+PASS internal/owners TestChatOwnerDoorLines/unavailable
+PASS internal/owners TestChatOwnerDoorLines/full
+PASS internal/owners TestChatOwnerDoorLines
+PASS internal/owners TestChatOwnerCodeShape
+PASS internal/server TestChatOwnerOwnersLogLines
+PASS internal/server TestChatOwnerOwnersAddWhereRootIsAbsent
+PASS internal/inbound TestChatOwnerTakeRows/no_answer_in_time
+PASS internal/inbound TestChatOwnerTakeRows/refused
+PASS internal/inbound TestChatOwnerTakeRows/unavailable
+PASS internal/inbound TestChatOwnerTakeRows/outside_the_line_form
+PASS internal/server TestChatOwnerOwnersDoorDoesNotConfirm/silent
+PASS internal/server TestChatOwnerOwnersDoorDoesNotConfirm/refused
+PASS internal/server TestChatOwnerOwnersDoorDoesNotConfirm/unavailable
+PASS internal/server TestChatOwnerOwnersDoorDoesNotConfirm/outside_the_line_form
+PASS internal/server TestChatOwnerOwnersDoorDoesNotConfirm
+PASS internal/server TestChatOwnerOwnersInvalid
+PASS internal/server TestChatOwnerApproverAskedAgainAtTheWrite/removal
+PASS internal/server TestChatOwnerApproverAskedAgainAtTheWrite/join
+PASS internal/server TestChatOwnerApproverAskedAgainAtTheWrite
+PASS internal/server TestChatOwnerCrossedRemovalsRemoveOne
+PASS internal/inbound TestChatOwnerTakeRows/no_answer_after_a_copy_naming_the_sender
+PASS internal/inbound TestChatOwnerTakeRows
+PASS internal/server TestChatOwnerRootApprovalAsksNoDirectory
+PASS internal/inbound TestChatOwnerTakenReadsTheCopyAgain
+PASS internal/server TestChatOwnerJoinAsksTheOneFunction/an_owner_of_the_copy
+PASS internal/inbound TestChatOwnerUntouchedMessages/in_a_room
+PASS internal/server TestChatOwnerJoinAsksTheOneFunction/the_copy_stops_naming_the_owner
+PASS internal/server TestChatOwnerJoinAsksTheOneFunction/an_owner_named_only_in_the_settings
+PASS internal/server TestChatOwnerJoinAsksTheOneFunction
+PASS internal/inbound TestChatOwnerUntouchedMessages/with_other_words
+PASS internal/server TestChatOwnerRestoreResetBackup
+PASS internal/server TestChatOwnerHistoryLeavesOutTheFixedLine/the_adapter's_line
+PASS internal/server TestChatOwnerHistoryLeavesOutTheFixedLine/a_line_the_sender_wrote
+PASS internal/server TestChatOwnerHistoryLeavesOutTheFixedLine
+PASS internal/inbound TestChatOwnerUntouchedMessages/with_a_newline_after_it
+PASS internal/inbound TestChatOwnerUntouchedMessages/of_the_join's_shape
+PASS internal/inbound TestChatOwnerUntouchedMessages/from_the_identity
+PASS internal/inbound TestChatOwnerUntouchedMessages/from_a_bot
+PASS internal/inbound TestChatOwnerUntouchedMessages/from_a_deleted_user
+PASS internal/inbound TestChatOwnerUntouchedMessages/with_an_attachment
+PASS internal/inbound TestChatOwnerUntouchedMessages/an_edit_into_the_code
+PASS internal/inbound TestChatOwnerUntouchedMessages/a_catch-up_snapshot_edited_into_the_code
+PASS internal/inbound TestChatOwnerUntouchedMessages/where_root's_directory_is_absent
+PASS internal/inbound TestChatOwnerUntouchedMessages/while_the_identity_is_unknown
+PASS internal/inbound TestChatOwnerUntouchedMessages
+PASS internal/inbound TestChatOwnerConflictedIdentityMakesNoKnock
+PASS internal/inbound TestChatOwnerCatchUpClaimTurnIsItsOwn
+PASS internal/inbound TestChatOwnerCatchUpClaimKeepsItsPlace
+PASS internal/inbound TestChatOwnerCatchUpCreationKnocks
+PASS internal/inbound TestChatOwnerDeliveredTwice/recorded
+PASS internal/inbound TestChatOwnerDeliveredTwice/not_recorded
+PASS internal/inbound TestChatOwnerDeliveredTwice
+PASS internal/inbound TestChatOwnerOneFunctionInbound/present
+PASS internal/inbound TestChatOwnerOneFunctionInbound/present_without_a_trusted_copy
+PASS internal/inbound TestChatOwnerOneFunctionInbound/absent
+PASS internal/inbound TestChatOwnerOneFunctionInbound
+FAIL internal/inbound TestChatOwnerCodeInATextNeverReachesTheReactionProvider
+       owner_cut_test.go:83: page code inside a sentence: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, without hyphens: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, in groups of four: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, lower case groups: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, groups of four and eight: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, one group per line: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, no-break spaces: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, dashes between spaces: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, full-width letters: the reaction provider read the whole code
+       owner_cut_test.go:83: page code inside a sentence, more code characters on each side: the reaction provider read the whole code
+       owner_cut_test.go:83: join code inside a sentence: the reaction provider read the whole code
+       owner_cut_test.go:83: removal code inside a sentence, lower case: the reaction provider read the whole code
+       owner_cut_test.go:83: page code split by bold marks around a group: the reaction provider read the whole code
+       owner_cut_test.go:83: page code split by bold marks around it: the reaction provider read the whole code
+       owner_cut_test.go:83: page code split by italic, strike and monospace marks: the reaction provider read the whole code
+       owner_cut_test.go:83: page code in a monospace span: the reaction provider read the whole code
+       owner_cut_test.go:83: page code split by bold marks inside groups: the reaction provider read the whole code
+       owner_cut_test.go:83: page code split by zero-width spaces: the reaction provider read the whole code
+       owner_cut_test.go:83: page code split by soft hyphens: the reaction provider read the whole code
+       owner_cut_test.go:83: join code split by bold marks: the reaction provider read the whole code
