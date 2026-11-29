@@ -215,6 +215,11 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
     assert "An absent key is an empty value, never a failed claim." in prompt
     assert prompt.count("BOUNDED WAIT") == 1
+    # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+    # just before the bounded wait.
+    assert prompt.count(GUARD_BLOCK_WORDS) == 1
+    assert f"{GUARD_BLOCK_WORDS}\n\nBOUNDED WAIT:" in prompt
+    assert '{{ template "guard-block" . }}' not in prompt
     wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
     for instruction in (
         "takes precedence over the immediate-close instruction above",
@@ -679,6 +684,17 @@ BEAD_ID = re.compile(r"\b(?:ci|cp|cs|dy|gf|gp|hw)-[a-z0-9]{3,}")
 FRAGMENTS_DIR = REPO_ROOT / "gascity" / "template-fragments"
 STANDING_NOTES_FRAGMENT = FRAGMENTS_DIR / "gc-standing-notes.template.md"
 CODE_OWNERSHIP_FRAGMENT = FRAGMENTS_DIR / "gc-code-ownership.template.md"
+# The mayor's words the guard-block fragment carries (gp-ghtr), byte for byte;
+# gascity/tests/test_guard_block_fragment.py pins the fragment to them.
+GUARD_BLOCK_WORDS = (
+    "When the shell guard blocks a command, nobody will approve it: no person "
+    "watches this session. Reach the goal a safer way, starting with the "
+    "alternatives the block itself lists. Never disguise the same act to get it "
+    "past the guard, and never ask a person to run the command by hand. If no "
+    "safer way exists, stop that step and say so in your report: the command, "
+    "the rule that blocked it, and why no alternative works. Mail the mayor only "
+    "if the ticket cannot finish without it."
+)
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "
     "and you'll keep building on it."
