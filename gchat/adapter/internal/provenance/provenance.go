@@ -127,6 +127,35 @@ func FrameOf(text string) (string, bool) {
 	return "", false
 }
 
+// Reclass answers a frame line Frame wrote with its class asked again: ask
+// gets the frame's verified identity as written (the address between < and
+// >, or "" when it shows none), its class and whether it is a bot's, and
+// answers the class now. Everything else of the line keeps its bytes. A
+// line that is not a frame is answered as it is.
+func Reclass(line string, ask func(address string, class Class, bot bool) Class) string {
+	body, framed := strings.CutPrefix(line, "[from: ")
+	body, closed := strings.CutSuffix(body, "]")
+	if !framed || !closed {
+		return line
+	}
+	// Frame keeps | out of the name and the address, so " | " parts it.
+	parts := strings.SplitN(body, " | ", 3)
+	if len(parts) < 2 {
+		return line
+	}
+	who := parts[0]
+	class, bot := strings.CutSuffix(parts[1], ", bot")
+	address := ""
+	if i := strings.LastIndex(who, "<"); i >= 0 && strings.HasSuffix(who, ">") {
+		address = who[i+1 : len(who)-1]
+	}
+	parts[1] = string(ask(address, Class(class), bot))
+	if bot {
+		parts[1] += ", bot"
+	}
+	return "[from: " + strings.Join(parts, " | ") + "]"
+}
+
 // IsFrame reports whether a line, as written, would read as a frame.
 func IsFrame(line string) bool {
 	line = strings.TrimSpace(line)

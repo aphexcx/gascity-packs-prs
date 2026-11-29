@@ -18,6 +18,7 @@ import (
 	"gchat-adapter/internal/events"
 	"gchat-adapter/internal/gcclient"
 	"gchat-adapter/internal/inbound"
+	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/principal"
 	"gchat-adapter/internal/puller"
 	"gchat-adapter/internal/token"
@@ -53,10 +54,8 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 	a.mu.Lock()
 	id := a.l.IdentityUserID
 	a.mu.Unlock()
-	if id != "" {
-		if err = c.SetIdentityUserID(id); err != nil {
-			return err
-		}
+	if err = bindIdentity(c, id, source); err != nil {
+		return err
 	}
 	a.chatClient.Store(c)
 	a.noticeProvider.Store(&noticeProvider{client: c, source: source})
@@ -90,7 +89,7 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 	if a.cfg.Secrets.TokenSource == config.TokenSourceKeyholder {
 		lookup = principal.DirectoryLookup(lookupHTTP, a.cfg.Endpoints.PeopleAPIBase)
 	}
-	principals := principal.New(principal.Options{Owners: a.cfg.Secrets.Owners, OrganizationDomain: a.cfg.Secrets.OrganizationDomain, Lookup: lookup, Logger: a.lookupWarnings})
+	principals := principal.New(principal.Options{Book: a.ownerBook(), OrganizationDomain: a.cfg.Secrets.OrganizationDomain, Lookup: lookup, Logger: a.lookupWarnings})
 	proc, err := inbound.New(inbound.Options{Ack: a.arrival, NeverSilent: a.neverSilent, Config: a.cfg, Ledger: a.l, LedgerMu: &a.mu, LedgerPath: a.cfg.Endpoints.StateFile, GC: g, Chat: c, Principals: principals, SenderFill: inbound.NewSenderFill(lookupChat, a.lookupWarnings), Logger: a.log, RetryDelay: a.opts.RetryDelay, Now: a.opts.inboundNow, SpaceJoined: func(string) { signal(a.spaceJoined) }, Raise: a.raiseDelivery})
 	if err != nil {
 		return err
@@ -469,4 +468,38 @@ func safeReason(reason string, err error) string {
 		return reason + " (" + code.String() + ")"
 	}
 	return reason
+}
+
+// ownerBook is the app's one answer to who is an owner with the current
+// settings. An application built without RunWithOptions reads the fixed
+// directory with no log.
+// credential is what bindIdentity reads of the sign-in: the account it
+// names, if any, and its generation, which a replacement moves on.
+type credential interface {
+	IdentityUserID() string
+	Generation() uint64
+}
+
+// bindIdentity gives a new client the identity the state holds. An identity
+// the credential names is the client's own for as long as that credential
+// is the one in use; one the state carried over from an earlier credential
+// is not proven until a create response shows it, and owner codes wait for
+// that proof. The generation is read first, so a replacement between the
+// two reads leaves the identity unproven, never proven for the wrong one.
+func bindIdentity(c *chat.Client, id string, cred credential) error {
+	if id == "" {
+		return nil
+	}
+	generation := cred.Generation()
+	if cred.IdentityUserID() != id {
+		return c.SetIdentityUserID(id)
+	}
+	return c.SetCredentialIdentityUserID(id, func() bool { return cred.Generation() == generation && cred.IdentityUserID() == id })
+}
+
+func (a *application) ownerBook() *owners.Book {
+	if a.owners == nil {
+		return owners.New(a.cfg.Secrets.Owners, nil)
+	}
+	return a.owners.With(a.cfg.Secrets.Owners)
 }

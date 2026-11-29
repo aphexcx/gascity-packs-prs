@@ -299,9 +299,12 @@ func (s *Source) watchKeyholder(ctx context.Context, onReload func()) {
 		if err != nil || ctx.Err() != nil {
 			continue
 		}
+		// A new credential may sign in as another account: the identity of
+		// the earlier one is forgotten and learned again for this one.
 		s.mu.Lock()
 		s.current, s.state = tok, Ready
 		s.generation++
+		s.identityUserID = ""
 		s.mu.Unlock()
 		s.learnIdentity(ctx, tok)
 		lastIdentity = s.IdentityUserID()

@@ -427,9 +427,9 @@ func TestJoinRechecksIdentityBeforeConsumingAndWriting(t *testing.T) {
 				t.Fatal("the join did not answer")
 			}
 			if a.err != nil || a.status != http.StatusOK {
-				t.Fatalf("join status=%d err=%v: %s", a.status, a.err, a.body)
+				t.Fatalf("join status=%d err=%v: %s", a.status, a.err, shownBody(a.body))
 			}
-			v := decode[map[string]any](t, a.body)
+			v := adapterAnswer(decode[map[string]any](t, a.body))
 			if w := f.writes(); len(w) != 0 {
 				t.Errorf("membership write after the identity conflict: %v", w)
 			}

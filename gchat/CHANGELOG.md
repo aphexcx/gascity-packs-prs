@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- The adapter keeps no owner. On a box, where root's directory
+  `/run/gchat-owner-claim` exists, owners come from root's owners file alone,
+  trusted only because root owns it, and any owner the settings name is
+  ignored with one log line. A code-shaped message sent alone in a direct
+  chat is handed to the box's root-side door before the mayor sees it, and
+  its turn ends with one fixed line saying what the door answered. New:
+  `gc gchat owners` lists the owners and removes one after an owner's yes;
+  a new owner comes by a code from the owner page alone. New:
+  `gc-gchat-adapter owner-claim-check`, which the box's helper asks before it
+  mints a code. A city that is not a box keeps the owners its settings name,
+  and no owner code is taken there. With `ACK_REACTION=jev`, a one-time code
+  in a text, alone, inside a sentence or between formatting marks, is cut
+  out before the reaction provider reads it, in the shapes the README lists.
+  Not every code is found. The README names the shapes known to pass, among
+  them a code split into pieces that are not fours, which can reach the
+  provider whole, and a code glued to the end of a secret-shaped token,
+  whose last four characters the redaction's mark can keep.
+  While the adapter cannot confirm which account it signs in as (its
+  sign-in names no account and no Chat answer has shown it yet), a
+  code-shaped message is not handed to the door: its turn says the box
+  could not check it, and one log line records the refusal; one from the
+  account the adapter's state carries waits until the adapter can tell
+  whether that account is still its own. A turn's from
+  line asks who is an owner as the turn is delivered, so a retry, a replay,
+  a held room message, or a deletion that carries its original's from line
+  no longer labels an owner removed since as an owner.
+  Tested against a stand-in door only.
+
 - A space set to `mentions` now delivers a person's untagged reply in a thread where the identity has an earlier message, and acknowledges it as it does a tag; the Google Chat skill says so and reads such a reply as addressed to the agent when it answers it or asks it something; spaces set to `all` keep their delivery and acknowledgement, never-silent notices are unchanged, and the check reads the adapter's ledger and makes no Chat call.
 
 - Never-silent observations and operator resolution follow every enrolled member of merged turns; body headers are quoted across the full Unicode invisible and blank class without changing their bytes.

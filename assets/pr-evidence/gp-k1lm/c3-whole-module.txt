@@ -1,0 +1,5 @@
+$ verify -C gchat/adapter go test -count=1 -json -timeout=30m ./...   (at 2b406cd6, the code head)
+exit 0
+tests: 50676 passed, 0 failed, 2 skipped
+packages: 26 passed, 0 failed, 3 with no test files
+failed packages: none

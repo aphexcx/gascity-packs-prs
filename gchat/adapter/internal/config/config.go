@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gchat-adapter/internal/ack"
+	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/redact"
 	"github.com/BurntSushi/toml"
 )
@@ -164,7 +165,7 @@ func Load(envFile, settingsFile, secretsDir string) (*Config, error) {
 	}
 	c.Acknowledgement = ack.Options{Mode: arrivalValue("ACK_REACTION"), Scope: arrivalValue("ACK_SCOPE"), Base: arrivalValue("JEV_API_BASE_URL"), Model: arrivalValue("JEV_MODEL"), Key: arrivalValue("JEV_API_KEY"), Catalog: ack.Catalog,
 		// The Jev state passes Slack's secret redaction first, as on Slack.
-		Redact: redact.Text}
+		Redact: AckRedact}
 	c.Secrets = Secrets{
 		ProjectID: values["GCHAT_PROJECT_ID"], Topic: values["GCHAT_PUBSUB_TOPIC"],
 		Subscription: values["GCHAT_PUBSUB_SUBSCRIPTION"], TokenSource: source,
@@ -539,4 +540,19 @@ func splitList(value string) []string {
 		}
 	}
 	return out
+}
+
+// AckRedact is what the arrival reaction's provider may read of a message:
+// the text after the secret redaction, with each one-time code (an owner
+// code, a join's or a removal's approval) that owners.Cut finds cut out, by
+// the same reading of a code's characters as the knock's. A text that the
+// cut takes whole goes whole before the redaction reads it, since a
+// redaction mark keeps a token's last four characters. A code glued to the
+// end of a secret-shaped token in a longer text can still leave those four
+// in the mark, and owners.Cut says which codes it can miss.
+func AckRedact(text string) string {
+	if owners.Cut(text) == "" {
+		return ""
+	}
+	return owners.Cut(redact.Text(text))
 }
