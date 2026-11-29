@@ -67,9 +67,12 @@ blocks the work. Do not stop for confirmation in a headless workflow. If
 required task input is missing, record the bead's failure contract and close
 it instead of idling.
 
+{{ template "guard-block" . }}
+
 BOUNDED WAIT: for an infrastructure wall you cannot move (toolchain, host,
-credential, or provider), this path takes precedence over the immediate-close
-instruction above: resolve the recipient from the bead's escalation contract
+credential, or provider; a shell guard block is not an infrastructure wall,
+and this wait does not apply to it), this path takes precedence over the
+immediate-close instruction above: resolve the recipient from the bead's escalation contract
 in its description or metadata. If that contract names a recipient, use it;
 otherwise use `mayor` as the fallback. Send that recipient a BLOCKED message
 naming the wall and the staged state. If `gc mail send` fails, pause 5 seconds

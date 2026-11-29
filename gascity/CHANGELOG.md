@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add the `guard-block` fragment (`template-fragments/guard-block.template.md`), which every role prompt that composes `gc-role-worker` now reads: at a shell guard block an agent reaches the goal a safer way, never disguises the act or asks a person to run the command, and reports the act it could not do.
 - Update the pack's worker role and the city's copy of `worker-worktree.sh` together to recover work from a dirty lane on restart.
 - `github-app-token.sh`: token charset fix (GitHub tokens contain `-`/`.`); whitespace and control characters remain rejected.
 - Add `github-app-token.sh` to mint GitHub App installation tokens from environment variables or Infisical, with JSON, Git credential helper, and repository check modes; credentials remain in memory.
