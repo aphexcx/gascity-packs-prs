@@ -252,6 +252,11 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
     assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
     assert "include any failed notification recorded by that paragraph in the close reason" in close
+    assert (
+        "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+        "to the mayor is sent, with no wait, and the close reason cites that mail instead of "
+        "naming the block again."
+    ) in close
     # The five gc.work_outcome words the close gate accepts, one bullet each
     # (blocked and abandoned share one), and the recorder's ran and artifact forms.
     for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):

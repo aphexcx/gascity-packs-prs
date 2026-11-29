@@ -255,7 +255,9 @@ work beads, one of the five words `gc bd close` accepts:
   the BLOCKED paragraph when an infrastructure wall caused the stop. The
   recipient notification happens at the start of that wait; do not repeat it
   at close, and include any failed notification recorded by that paragraph in
-  the close reason.
+  the close reason. A shell guard block the ticket cannot finish without
+  closes `blocked` once its mail to the mayor is sent, with no wait, and the
+  close reason cites that mail instead of naming the block again.
 
 A bead that names any other `gc.work_outcome` word (for example
 `investigated`) sets `gc.work_outcome` to the one of these five that fits and
