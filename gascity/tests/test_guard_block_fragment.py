@@ -37,24 +37,44 @@ DEFINE = re.compile(r'\{\{-?\s*define\s+"([^"]+)"')
 
 # Every tracked prompt template this ticket leaves without the fragment, with
 # the reason. A prompt neither carrying the fragment nor named here fails.
-GASTOWN_REASON = (
-    "the gastown pack imports no other pack, so the gascity fragment is not in "
-    "its prompts' template namespace, and its roles name no ticket or report to "
-    "the mayor the way the words do"
+# Each reason opens with the fact the test below re-checks: the pack imports
+# no pack, so a city can run it without the Gas City pack. There a plain
+# template call renders the prompt's raw source and a templateFirst call
+# renders nothing, so whether and how these roles carry the words is a choice
+# of reach this ticket leaves to the mayor. A role whose own rules the words
+# do not fit says so too.
+NO_IMPORT = (
+    "its pack imports no pack, so a city can run it without the Gas City pack, "
+    "where a plain call renders the raw prompt and a templateFirst call renders "
+    "nothing: a choice of reach for the mayor"
 )
+PATROL = f"{NO_IMPORT}; a patrol role works patrol wisps, not a ticket with a report"
 LEFT_OUT = {
-    **{
-        f"gastown/agents/{role}/prompt.template.md": GASTOWN_REASON
-        for role in ("boot", "deacon", "dog", "mayor", "polecat", "refinery", "witness")
-    },
+    "gastown/agents/boot/prompt.template.md": PATROL,
+    "gastown/agents/deacon/prompt.template.md": PATROL,
+    "gastown/agents/witness/prompt.template.md": PATROL,
+    "gastown/agents/refinery/prompt.template.md": PATROL,
+    "gastown/agents/dog/prompt.template.md": NO_IMPORT,
+    "gastown/agents/polecat/prompt.template.md": (
+        f"{NO_IMPORT}; a polecat escalates to its witness first and never closes "
+        "its implementation bead, so its report and its mail need a ruling to fit"
+    ),
+    "gastown/agents/mayor/prompt.template.md": (
+        f"{NO_IMPORT}; the words tell the reader to mail the mayor, which is this role"
+    ),
     "oversight-rig/agents/project-lead/prompt.template.md": (
-        "the oversight-rig pack imports no other pack, and the project lead "
-        "escalates by a rollup bead, not by a report or mail"
+        f"{NO_IMPORT}; the project lead surfaces a human decision as a "
+        "severity:escalate rollup bead, not as a report or a mail"
     ),
 }
 # Agent prompt templates outside the `*prompt.template.md` glob: a city names
 # them in its own config. Each one is left out, with the reason.
-OTHER_AGENT_TEMPLATES = {"gastown/assets/prompts/crew.template.md": GASTOWN_REASON}
+OTHER_AGENT_TEMPLATES = {
+    "gastown/assets/prompts/crew.template.md": (
+        f"{NO_IMPORT}; a crew member works with its human Overseer, so "
+        "'no person watches this session' is not true there"
+    ),
+}
 # Tracked .template.md files that are neither fragments nor agent prompts.
 NOT_PROMPTS = {"oversight-rig/agents/project-lead/project-brief.template.md"}
 
@@ -137,6 +157,20 @@ def test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall() -> None
         ": for an infrastructure wall you cannot move (toolchain, host, credential, "
         f"or provider; {BOUNDED_WAIT_CLAUSE}), this path takes precedence over the "
         "immediate-close instruction above"
+    )
+
+
+def test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_its_one_mail() -> None:
+    """For one block a worker reports or mails, never both: after the mail to
+    the mayor it closes `blocked` with no wait, and the close reason cites the
+    mail instead of naming the block again."""
+    body = role_worker_body()
+    close = flat(body.split("## Close", 1)[1].split("## Continue", 1)[0])
+    bullet = close.split("- `blocked` or `abandoned`:", 1)[1].split(" A bead that names", 1)[0]
+    assert bullet.endswith(
+        "A shell guard block the ticket cannot finish without closes `blocked` once its "
+        "mail to the mayor is sent, with no wait, and the close reason cites that mail "
+        "instead of naming the block again."
     )
 
 
