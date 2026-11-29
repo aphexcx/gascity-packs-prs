@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A space set to `mentions` now delivers a person's untagged reply in a thread where the identity has an earlier message, and acknowledges it as it does a tag; spaces set to `all` and never-silent notices are unchanged, and the check reads the adapter's ledger and makes no Chat call.
+- A space set to `mentions` now delivers a person's untagged reply in a thread where the identity has an earlier message, and acknowledges it as it does a tag; the Google Chat skill says so and reads such a reply as addressed to the agent when it answers it or asks it something; spaces set to `all` keep their delivery and acknowledgement, never-silent notices are unchanged, and the check reads the adapter's ledger and makes no Chat call.
 
 - Never-silent observations and operator resolution follow every enrolled member of merged turns; body headers are quoted across the full Unicode invisible and blank class without changing their bytes.
 
