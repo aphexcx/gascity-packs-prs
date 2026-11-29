@@ -215,6 +215,14 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
     assert "An absent key is an empty value, never a failed claim." in prompt
     assert prompt.count("BOUNDED WAIT") == 1
+    # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+    # in one paragraph with the role's redaction sentence, just before the
+    # bounded wait.
+    assert prompt.count(GUARD_BLOCK_WORDS) == 1
+    guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+    assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+    assert after_guard.startswith("BOUNDED WAIT:")
+    assert '{{ template "guard-block" . }}' not in prompt
     wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
     for instruction in (
         "takes precedence over the immediate-close instruction above",
@@ -247,6 +255,13 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
     assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
     assert "include any failed notification recorded by that paragraph in the close reason" in close
+    assert (
+        "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+        "to the mayor is sent, with no wait, and the close reason (and any report the step "
+        "still writes) cites that mail instead of naming the block again. If that send fails, "
+        "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+        "with the block and both errors in the close reason."
+    ) in close
     # The five gc.work_outcome words the close gate accepts, one bullet each
     # (blocked and abandoned share one), and the recorder's ran and artifact forms.
     for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
@@ -679,6 +694,24 @@ BEAD_ID = re.compile(r"\b(?:ci|cp|cs|dy|gf|gp|hw)-[a-z0-9]{3,}")
 FRAGMENTS_DIR = REPO_ROOT / "gascity" / "template-fragments"
 STANDING_NOTES_FRAGMENT = FRAGMENTS_DIR / "gc-standing-notes.template.md"
 CODE_OWNERSHIP_FRAGMENT = FRAGMENTS_DIR / "gc-code-ownership.template.md"
+# The mayor's words the guard-block fragment carries (gp-ghtr), byte for byte;
+# gascity/tests/test_guard_block_fragment.py pins the fragment to them.
+GUARD_BLOCK_WORDS = (
+    "When the shell guard blocks a command, nobody will approve it: no person "
+    "watches this session. Reach the goal a safer way, starting with the "
+    "alternatives the block itself lists. Never disguise the same act to get it "
+    "past the guard, and never ask a person to run the command by hand. If no "
+    "safer way exists, stop that step and say so in your report: the command, "
+    "the rule that blocked it, and why no alternative works. Mail the mayor only "
+    "if the ticket cannot finish without it."
+)
+# gc-role-worker's own sentence after the call (outside the mayor's words).
+GUARD_BLOCK_REDACT = (
+    "That report is your READY or close reason, never a file or comment the "
+    "step publishes. In that report or mail, and in any error text it quotes, "
+    "write any secret or private message text in the blocked command (a token, "
+    "a key, a password, a signed URL, the words of a message) as a placeholder."
+)
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "
     "and you'll keep building on it."

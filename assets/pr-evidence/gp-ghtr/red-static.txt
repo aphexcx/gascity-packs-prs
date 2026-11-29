@@ -1,0 +1,115 @@
+base: 4479855bdad372b7d87eff4d1aba0293f7a47f6d
+$ python -m pytest gascity/tests/test_guard_block_fragment.py -q -p no:cacheprovider -rA
+FFFFF.F                                                                  [100%]
+=================================== FAILURES ===================================
+______________ test_fragment_is_the_mayors_words_and_nothing_else ______________
+
+    def test_fragment_is_the_mayors_words_and_nothing_else() -> None:
+        assert WORDS.isascii()
+>       assert FRAGMENT.read_text(encoding="utf-8") == (
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            '{{ define "guard-block" -}}\n' + WORDS + "\n{{- end }}\n"
+        )
+
+gascity/tests/test_guard_block_fragment.py:103: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+[python]/lib/python3.12/pathlib.py:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('[checkout]/gascity/template-fragments/guard-block.template.md')
+mode = 'r', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: '[checkout]/gascity/template-fragments/guard-block.template.md'
+
+[python]/lib/python3.12/pathlib.py:1013: FileNotFoundError
+____________ test_define_name_is_unique_across_every_pack_fragment _____________
+
+    def test_define_name_is_unique_across_every_pack_fragment() -> None:
+        """All imported packs' fragments share one template namespace."""
+        owners = [
+            path
+            for path in tracked("*template-fragments/*.template.md")
+            if "guard-block" in DEFINE.findall((REPO_ROOT / path).read_text(encoding="utf-8"))
+        ]
+>       assert owners == ["gascity/template-fragments/guard-block.template.md"]
+E       AssertionError: assert [] == ['gascity/tem....template.md']
+E         
+E         Right contains one more item: 'gascity/template-fragments/guard-block.template.md'
+E         Use -v to get more diff
+
+gascity/tests/test_guard_block_fragment.py:115: AssertionError
+_ test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait _
+
+    def test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait() -> None:
+        body = role_worker_body()
+>       assert body.count(GUARD_CALL) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c134a8000>('{{ template "guard-block" . }}')
+E        +    where <built-in method count of str object at 0x7c134a8000> = '\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ .TemplateName }}`.\n\n## Claim\...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+gascity/tests/test_guard_block_fragment.py:120: AssertionError
+______ test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall ______
+
+    def test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall() -> None:
+        body = role_worker_body()
+        assert body.count("BOUNDED WAIT") == 1
+        wait = flat(body.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0])
+>       assert wait.startswith(
+            ": for an infrastructure wall you cannot move (toolchain, host, credential, "
+            f"or provider; {BOUNDED_WAIT_CLAUSE}), this path takes precedence over the "
+            "immediate-close instruction above"
+        )
+E       assert False
+E        +  where False = <built-in method startswith of str object at 0x7c13a7f000>(': for an infrastructure wall you cannot move (toolchain, host, credential, or provider; a shell guard block is not an...cture wall, and this wait does not apply to it), this path takes precedence over the immediate-close instruction above')
+E        +    where <built-in method startswith of str object at 0x7c13a7f000> = ': for an infrastructure wall you cannot move (toolchain, host, credential, or provider), this path takes precedence o...d length. "Instead of idling" forbids a silent idle; this bounded wait that reads its mail and comments is not idling.'.startswith
+
+gascity/tests/test_guard_block_fragment.py:136: AssertionError
+__ test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason __
+
+    def test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason() -> None:
+        prompts = tracked("*prompt.template.md")
+        assert len(prompts) > 70
+        assert set(LEFT_OUT) <= set(prompts)
+        carriers = [path for path in prompts if path not in LEFT_OUT]
+        # Every role of the Gas City pack is among the carriers.
+        roles = [path for path in prompts if path.startswith("gascity/roles/agents/")]
+        assert len(roles) == 14
+        assert set(roles) <= set(carriers)
+>       assert GUARD_CALL in role_worker_body()
+E       assert '{{ template "guard-block" . }}' in '\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ .TemplateName }}`.\n\n## Claim\...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+E        +  where '\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ .TemplateName }}`.\n\n## Claim\...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n' = role_worker_body()
+
+gascity/tests/test_guard_block_fragment.py:152: AssertionError
+______________________ test_changelog_says_what_was_added ______________________
+
+    def test_changelog_says_what_was_added() -> None:
+        unreleased = CHANGELOG.read_text(encoding="utf-8").split("## Unreleased", 1)[1].split("\n## ", 1)[0]
+        entries = [line for line in unreleased.splitlines() if "`guard-block`" in line]
+>       assert len(entries) == 1
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+gascity/tests/test_guard_block_fragment.py:188: AssertionError
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED gascity/tests/test_guard_block_fragment.py::test_every_other_agent_prompt_template_is_named_with_its_reason
+FAILED gascity/tests/test_guard_block_fragment.py::test_fragment_is_the_mayors_words_and_nothing_else
+FAILED gascity/tests/test_guard_block_fragment.py::test_define_name_is_unique_across_every_pack_fragment
+FAILED gascity/tests/test_guard_block_fragment.py::test_role_worker_calls_the_fragment_once_as_its_own_paragraph_before_the_bounded_wait
+FAILED gascity/tests/test_guard_block_fragment.py::test_bounded_wait_says_a_guard_block_is_not_an_infrastructure_wall
+FAILED gascity/tests/test_guard_block_fragment.py::test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason
+FAILED gascity/tests/test_guard_block_fragment.py::test_changelog_says_what_was_added
+6 failed, 1 passed in 0.11s
+exit=1
