@@ -68,10 +68,12 @@ There is no public listener or webhook URL. gc supervises the Go adapter and
 proxies its private Unix socket.
 
 DMs always wake the bound agent. Spaces default to every message, with a
-per-space `mentions` option. Unbound conversations route to the configured
-default agent; `gc extmsg bind` can route individual conversations elsewhere.
-Every agent uses the same visible identity, without a name prefix. Cards,
-dialogs, slash commands and multiple identities are outside this version.
+per-space `mentions` option. A `mentions` space delivers a tag of the identity
+and a person's untagged reply in a thread where the identity posted earlier.
+Unbound conversations route to the configured default agent; `gc extmsg bind`
+can route individual conversations elsewhere. Every agent uses the same
+visible identity, without a name prefix. Cards, dialogs, slash commands and
+multiple identities are outside this version.
 
 ## Google-side setup
 
@@ -215,7 +217,8 @@ gc supplies `GC_API_BASE_URL` to pack commands. Ordinary commands never source
 secrets; the service reads its own configured API base from the env file.
 
 Live checklist after installation: list spaces; DM round trip; a message in an
-`all` space; a mention in a `mentions` space; a reply in the correct thread;
+`all` space; a mention, and an untagged reply in a thread the identity posted
+in, each in a `mentions` space; a reply in the correct thread;
 a file and a reaction each way; join a new space and receive its first message;
 observe subscription renewal; restart and observe catch-up; measure latency.
 Verify a paginated catch-up clamped to the 28-day event window, including an
