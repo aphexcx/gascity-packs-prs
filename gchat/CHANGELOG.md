@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A space set to `mentions` now delivers a person's untagged reply in a thread where the identity has an earlier message, and acknowledges it as it does a tag; spaces set to `all` and never-silent notices are unchanged, and the check reads the adapter's ledger and makes no Chat call.
+
 - Never-silent observations and operator resolution follow every enrolled member of merged turns; body headers are quoted across the full Unicode invisible and blank class without changing their bytes.
 
 - Owner changes preserve delivery uncertainty, fragment limits and retry state; withdrawals clear every pending or unresolved merged/folded payload, and merged body headers are quoted as they display through Unicode format characters and spaces.
