@@ -67,9 +67,16 @@ blocks the work. Do not stop for confirmation in a headless workflow. If
 required task input is missing, record the bead's failure contract and close
 it instead of idling.
 
+{{ template "guard-block" . }} That report is your READY or close reason,
+never a file or comment the step publishes. In that report or mail, and in
+any error text it quotes, write any secret or private message text in the
+blocked command (a token, a key, a password, a signed URL, the words of a
+message) as a placeholder.
+
 BOUNDED WAIT: for an infrastructure wall you cannot move (toolchain, host,
-credential, or provider), this path takes precedence over the immediate-close
-instruction above: resolve the recipient from the bead's escalation contract
+credential, or provider; a shell guard block is not an infrastructure wall,
+and this wait does not apply to it), this path takes precedence over the
+immediate-close instruction above: resolve the recipient from the bead's escalation contract
 in its description or metadata. If that contract names a recipient, use it;
 otherwise use `mayor` as the fallback. Send that recipient a BLOCKED message
 naming the wall and the staged state. If `gc mail send` fails, pause 5 seconds
@@ -252,7 +259,12 @@ work beads, one of the five words `gc bd close` accepts:
   the BLOCKED paragraph when an infrastructure wall caused the stop. The
   recipient notification happens at the start of that wait; do not repeat it
   at close, and include any failed notification recorded by that paragraph in
-  the close reason.
+  the close reason. A shell guard block the ticket cannot finish without
+  closes `blocked` once its mail to the mayor is sent, with no wait, and the
+  close reason (and any report the step still writes) cites that mail instead
+  of naming the block again. If that send fails, pause 5 seconds and retry
+  once; if the retry fails too, close `blocked` the same way, with the block
+  and both errors in the close reason.
 
 A bead that names any other `gc.work_outcome` word (for example
 `investigated`) sets `gc.work_outcome` to the one of these five that fits and
