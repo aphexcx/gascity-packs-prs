@@ -707,8 +707,10 @@ GUARD_BLOCK_WORDS = (
 )
 # gc-role-worker's own sentence after the call (outside the mayor's words).
 GUARD_BLOCK_REDACT = (
-    "In that report or mail, write any secret in the blocked command (a token, "
-    "a key, a password, a signed URL) as a placeholder."
+    "That report is your READY or close reason, never a file or comment the "
+    "step publishes. In that report or mail, and in any error text it quotes, "
+    "write any secret or private message text in the blocked command (a token, "
+    "a key, a password, a signed URL, the words of a message) as a placeholder."
 )
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "

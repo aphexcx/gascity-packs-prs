@@ -32,11 +32,15 @@ WORDS = (
     "if the ticket cannot finish without it."
 )
 BOUNDED_WAIT_CLAUSE = "a shell guard block is not an infrastructure wall, and this wait does not apply to it"
-# gc-role-worker's own sentence after the call, outside the mayor's words: a
-# blocked command can hold a secret, and the report and the mail are durable.
+# gc-role-worker's own sentences after the call, outside the mayor's words:
+# the report is the READY or close reason (the ticket's own definition), never
+# a file or comment a step publishes, and a blocked command can hold a secret
+# or a message's words, while the report, the mail and an error are durable.
 REDACT = (
-    "In that report or mail, write any secret in the blocked command (a token, "
-    "a key, a password, a signed URL) as a placeholder."
+    "That report is your READY or close reason, never a file or comment the "
+    "step publishes. In that report or mail, and in any error text it quotes, "
+    "write any secret or private message text in the blocked command (a token, "
+    "a key, a password, a signed URL, the words of a message) as a placeholder."
 )
 # The Close section's rule for one block: reported or mailed, never both.
 CLOSE_CLAUSE = (
