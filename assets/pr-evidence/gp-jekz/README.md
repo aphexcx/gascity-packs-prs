@@ -8,9 +8,9 @@ The code and tests are at `b63f36e3`, on main `4479855bdad372b7d87eff4d1aba0293f
 | --- | --- |
 | red.txt | The new tests at main's `inbound.go`, run through an overlay, so the new test file is the only difference from main. 9 tests fail (12 FAIL lines with their parents): the table rows `mentions_sent_earlier`, `mentions_observed_earlier`, `mentions_group_chat`, `mentions_sent_untimed_then_observed` and `mentions_split_send_first_part`, plus `TestIdentitysThreadReplyIsOneTurn/mentions`, `TestIdentitysThreadReplyGoesAtOnceWithTheWindow`, `TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions` and `TestIdentitysThreadRuleMakesNoGoogleCall`. Each fails because nothing is delivered or acknowledged. The 20 that pass there are guards (listed below). |
 | green.txt | The same tests at the head: 32 of 32 pass (5 top-level tests, 27 subtests). |
-| module.md | vet and the whole gchat/adapter module at the head. Two full runs (the tree just before the commit, then the commit itself) failed with different load waits, 2 and 3 tests, in packages where the change edits no file. The earlier full runs are listed too, including an exit 0 before Codex round 1. |
-| load-failures-alone.txt | The first of those runs' two failures, each passing three times alone at the head and at main. Its "head" line is `cd961b2e` with the three files of `b63f36e3` in the working tree. |
-| load-failures-alone-2.txt | The second run's three failures, each passing three times alone at `b63f36e3` and at main. |
+| module.md | vet and the whole gchat/adapter module at the head: exit 0, 993 top-level tests pass, 2 skip, 49538 subtests pass. It also has two earlier runs of the same code at a higher load, which failed different waits in packages where the change edits no file, and the runs of earlier code. |
+| load-failures-alone.txt | The first loaded run's two failures, each passing three times alone at the head and at main. Its "head" line is `cd961b2e` with the three files of `b63f36e3` in the working tree. |
+| load-failures-alone-2.txt | The second loaded run's three failures, each passing three times alone at `b63f36e3` and at main. |
 | python.md | The root and gchat Python suites, which read the Google Chat skill: 609 passed, 128 skipped. |
 | mutants.txt | 16 mutants, each removing or changing one term of the rule or one of its two uses. Each fails at least one test. |
 | self-review-r1.md | The lane's self-review: 0 BLOCKER, 1 MAJOR, 2 MINOR, 6 NIT, with an outcome for each. |
