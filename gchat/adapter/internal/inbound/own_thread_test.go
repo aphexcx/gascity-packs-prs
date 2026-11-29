@@ -39,6 +39,19 @@ func postAsSent(l *ledger.Ledger, name, thread string, at time.Time) {
 		Parts: []ledger.SendPart{{RequestID: "request-example", Text: "a question", MessageName: name, SentAt: at}}}
 }
 
+// splitSend records one send whose two parts Chat put in different threads,
+// as the server's send path writes it: each part's message has its own
+// thread, and the send keeps the thread of its last part.
+func splitSend(l *ledger.Ledger, first, second string, firstAt, secondAt time.Time) {
+	key := "send-key-split"
+	one, two := space+"/messages/part-one", space+"/messages/part-two"
+	l.Messages[one] = &ledger.MessageState{Mine: true, SendKey: key, Thread: first}
+	l.Messages[two] = &ledger.MessageState{Mine: true, SendKey: key, Thread: second}
+	l.Sends[key] = &ledger.SendState{Key: key, Space: space, Thread: second, Parts: []ledger.SendPart{
+		{RequestID: "request-example-1", Text: "part one", MessageName: one, SentAt: firstAt},
+		{RequestID: "request-example-2", Text: "part two", MessageName: two, SentAt: secondAt}}}
+}
+
 // postObserved feeds the identity's post through inbound as its own message.
 func postObserved(t *testing.T, f *fixture, name, thread string, at time.Time) {
 	t.Helper()
@@ -59,7 +72,7 @@ func TestUntaggedReplyInTheIdentitysThread(t *testing.T) {
 		name   string
 		wake   config.WakePolicy
 		kind   string        // the reply's space type
-		post   string        // what the ledger knows of the thread: sent, untimed, observed, person or none
+		post   string        // what the ledger knows of the thread: sent, untimed, untimed_observed, split_first, split_later, observed, person or none
 		thread string        // the thread of that post
 		offset time.Duration // the post's time minus the reply's
 		reply  string        // human, tagged, identity, app, no_thread or empty_thread
@@ -81,8 +94,13 @@ func TestUntaggedReplyInTheIdentitysThread(t *testing.T) {
 		{"mentions_sent_later", config.WakeMentions, "SPACE", "sent", ownThread, time.Minute, "human", 0, "wake_policy"},
 		{"mentions_observed_later", config.WakeMentions, "SPACE", "observed", ownThread, time.Minute, "human", 0, "wake_policy"},
 		{"mentions_sent_same_time", config.WakeMentions, "SPACE", "sent", ownThread, 0, "human", 0, "wake_policy"},
-		// A post whose time the ledger does not hold is not known to be earlier.
+		// A post whose time the ledger does not hold is not known to be
+		// earlier; its own message event, once observed, gives it one.
 		{"mentions_sent_untimed", config.WakeMentions, "SPACE", "untimed", ownThread, 0, "human", 0, "wake_policy"},
+		{"mentions_sent_untimed_then_observed", config.WakeMentions, "SPACE", "untimed_observed", ownThread, -time.Minute, "human", 1, "delivered"},
+		// Each part of a send counts in its own thread, at its own time.
+		{"mentions_split_send_first_part", config.WakeMentions, "SPACE", "split_first", ownThread, -time.Minute, "human", 1, "delivered"},
+		{"mentions_split_send_later_part", config.WakeMentions, "SPACE", "split_later", ownThread, time.Minute, "human", 0, "wake_policy"},
 		// A reply outside any thread is not a thread reply.
 		{"mentions_reply_without_thread", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "no_thread", 0, "wake_policy"},
 		{"mentions_reply_with_empty_thread", config.WakeMentions, "SPACE", "sent", "", -time.Minute, "empty_thread", 0, "wake_policy"},
@@ -103,6 +121,15 @@ func TestUntaggedReplyInTheIdentitysThread(t *testing.T) {
 				postAsSent(f.l, mayorPost, tc.thread, replyAt.Add(tc.offset))
 			case "untimed":
 				postAsSent(f.l, mayorPost, tc.thread, time.Time{})
+			case "untimed_observed":
+				postAsSent(f.l, mayorPost, tc.thread, time.Time{})
+				postObserved(t, f, mayorPost, tc.thread, replyAt.Add(tc.offset))
+			case "split_first":
+				// The first part is in the reply's thread; the second went elsewhere.
+				splitSend(f.l, tc.thread, otherThread, replyAt.Add(tc.offset), replyAt.Add(tc.offset/2))
+			case "split_later":
+				// Only the later part is in the reply's thread.
+				splitSend(f.l, otherThread, tc.thread, replyAt.Add(-time.Minute), replyAt.Add(tc.offset))
 			case "observed":
 				postObserved(t, f, mayorPost, tc.thread, replyAt.Add(tc.offset))
 			case "person":

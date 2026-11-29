@@ -37,13 +37,16 @@ sender, its text, and the reply command.
   delivered; `gc gchat read` shows them.
 - **`[catch-up]` or `[catch-up: ...]`** at the top means the message arrived while the adapter was
   down and was recovered from history. Answer it if it still needs an answer.
-- A space set to `mentions` delivers only messages that @mention you (`gc gchat
-  spaces` shows each space's setting; `gc gchat spaces --space spaces/<id>
-  --wake mentions` changes it, `--wake all` restores it).
+- A space set to `mentions` delivers messages that @mention you and a
+  person's reply in a thread where you posted earlier (`gc gchat spaces`
+  shows each space's setting; `gc gchat spaces --space spaces/<id> --wake
+  mentions` changes it, `--wake all` restores it).
 
 ## When to speak
 
-- **DM or @mention:** it is addressed to you. Always answer.
+- **DM or @mention:** it is addressed to you. Always answer. So is a
+  person's reply in a thread where you posted earlier, when it answers you
+  or asks you something.
 - **Anything else in a space** is the room talking. Most of it needs nothing
   from you. Join in only when you can add something specific: answer a
   question you can actually answer, correct a factual error, or surface
