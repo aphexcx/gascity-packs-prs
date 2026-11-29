@@ -1,21 +1,20 @@
-# Mutants of the rule, each run against the five new tests at the code head
+# 16 mutants of the rule, each run against the five new tests at the code head b63f36e3
 # Each mutant is the head's inbound.go with one edit, put in place through go test -overlay (<scratch>/mutants.py).
 # $ verify -C gchat/adapter go test -count=1 -json -overlay <scratch>/mutants/<M>.json -run 'TestUntaggedReplyInTheIdentitysThread|TestIdentitysThread' ./internal/inbound/
 # Every mutant fails at least one test; each name listed is a subtest or a top-level test that failed.
 M1 no HUMAN sender term: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_chat_app
 M2 no nil thread term: exit 1; panic; failing: TestUntaggedReplyInTheIdentitysThread/mentions_reply_without_thread
 M3 no empty thread term: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_reply_with_empty_thread
-M4 sends: any thread: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_other_thread
-M5 sends: untimed part counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed
-M6 sends: same time counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time
-M7 sends: any time counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_sent_later, TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time
-M8 messages: anyone's message counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_person_earlier
-M9 messages: any thread: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_observed_other_thread
-M10 messages: untimed counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_sent_later, TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time, TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed
-M11 messages: any time counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_observed_later
-M12 no sends scan: exit 1; failing: TestIdentitysThreadReplyGoesAtOnceWithTheWindow, TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions, TestIdentitysThreadReplyIsOneTurn/mentions, TestIdentitysThreadRuleMakesNoGoogleCall, TestUntaggedReplyInTheIdentitysThread/mentions_group_chat, TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier
-M13 no messages scan: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier
-M14 the gate without the rule: exit 1; failing: TestIdentitysThreadReplyGoesAtOnceWithTheWindow, TestIdentitysThreadReplyIsOneTurn/mentions, TestIdentitysThreadRuleMakesNoGoogleCall, TestUntaggedReplyInTheIdentitysThread/mentions_group_chat, TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier, TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier
-M15 the acknowledgement without the rule: exit 1; failing: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions, TestIdentitysThreadRuleMakesNoGoogleCall
-M16 the acknowledgement in every room: exit 1; failing: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today
-M17 the arrival scan skipped: exit 1; failing: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions, TestIdentitysThreadRuleMakesNoGoogleCall
+M4 any thread counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_observed_other_thread, TestUntaggedReplyInTheIdentitysThread/mentions_other_thread, TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part
+M5 anyone's message counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_person_earlier
+M6 an untimed post counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed
+M7 the same instant counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time
+M8 any time counts: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_observed_later, TestUntaggedReplyInTheIdentitysThread/mentions_sent_later, TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time, TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part
+M9 any part of the send gives the time: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part
+M10 an untimed part hides the observed revision: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed
+M11 no send time, the revision only: exit 1; failing: TestIdentitysThreadReplyGoesAtOnceWithTheWindow, TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions, TestIdentitysThreadReplyIsOneTurn/mentions, TestIdentitysThreadRuleMakesNoGoogleCall, TestUntaggedReplyInTheIdentitysThread/mentions_group_chat, TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier, TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part
+M12 no revision fallback: exit 1; failing: TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier, TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed
+M13 the gate without the rule: exit 1; failing: TestIdentitysThreadReplyGoesAtOnceWithTheWindow, TestIdentitysThreadReplyIsOneTurn/mentions, TestIdentitysThreadRuleMakesNoGoogleCall, TestUntaggedReplyInTheIdentitysThread/mentions_group_chat, TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier, TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier, TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed, TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part
+M14 the acknowledgement without the rule: exit 1; failing: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions, TestIdentitysThreadRuleMakesNoGoogleCall
+M15 the acknowledgement in every room: exit 1; failing: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today
+M16 the arrival scan skipped: exit 1; failing: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions, TestIdentitysThreadRuleMakesNoGoogleCall

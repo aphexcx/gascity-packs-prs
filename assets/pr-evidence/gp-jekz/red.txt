@@ -1,14 +1,14 @@
-# head: 657db044dab41104bbd19f31c6d5089825620ae8; red tree: the head with gchat/adapter/internal/inbound/inbound.go as at 4479855bdad372b7d87eff4d1aba0293f7a47f6d (overlay), so the new test file is the only difference from main
+# head: b63f36e3a2d65986c59e2a542b91caf60cd71b18; red tree: the head with gchat/adapter/internal/inbound/inbound.go as at 4479855bdad372b7d87eff4d1aba0293f7a47f6d (overlay), so the new test file is the only difference from main
 # overlay: inbound.go <- git show 4479855b:gchat/adapter/internal/inbound/inbound.go
-# start: 2026-11-29T02:12:02Z  uptime: 8.60 13.02 16.23
+# start: 2026-11-29T02:47:46Z  uptime: 28.17 30.75 24.97
 $ verify -C gchat/adapter go test -count=1 -overlay <scratch>/red-overlay.json -v -run '^(TestUntaggedReplyInTheIdentitysThread|TestIdentitysThreadReplyIsOneTurn|TestIdentitysThreadReplyGoesAtOnceWithTheWindow|TestIdentitysThreadReplyIsAcknowledgedAsAddressed|TestIdentitysThreadRuleMakesNoGoogleCall)$' ./internal/inbound
 === RUN   TestUntaggedReplyInTheIdentitysThread
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier
-    own_thread_test.go:133: turns=0 counter=0, want 1
+    own_thread_test.go:160: turns=0 counter=0, want 1
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier
-    own_thread_test.go:133: turns=0 counter=0, want 1
+    own_thread_test.go:160: turns=0 counter=0, want 1
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_group_chat
-    own_thread_test.go:133: turns=0 counter=0, want 1
+    own_thread_test.go:160: turns=0 counter=0, want 1
 === RUN   TestUntaggedReplyInTheIdentitysThread/all_sent_earlier
 === RUN   TestUntaggedReplyInTheIdentitysThread/all_other_thread
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_other_thread
@@ -19,6 +19,11 @@ $ verify -C gchat/adapter go test -count=1 -overlay <scratch>/red-overlay.json -
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_observed_later
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed
+    own_thread_test.go:160: turns=0 counter=0, want 1
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part
+    own_thread_test.go:160: turns=0 counter=0, want 1
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_reply_without_thread
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_reply_with_empty_thread
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_identity_own
@@ -26,49 +31,52 @@ $ verify -C gchat/adapter go test -count=1 -overlay <scratch>/red-overlay.json -
 === RUN   TestUntaggedReplyInTheIdentitysThread/mentions_tagged
 === RUN   TestUntaggedReplyInTheIdentitysThread/dm_sent_earlier
 === RUN   TestUntaggedReplyInTheIdentitysThread/dm_no_post
---- FAIL: TestUntaggedReplyInTheIdentitysThread (1.02s)
-    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier (0.04s)
-    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier (0.08s)
-    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_group_chat (0.04s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/all_sent_earlier (0.06s)
+--- FAIL: TestUntaggedReplyInTheIdentitysThread (1.34s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier (0.05s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier (0.07s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_group_chat (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/all_sent_earlier (0.07s)
     --- PASS: TestUntaggedReplyInTheIdentitysThread/all_other_thread (0.07s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_other_thread (0.04s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_other_thread (0.05s)
     --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_observed_other_thread (0.07s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_person_earlier (0.06s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_no_post (0.04s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_later (0.04s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_observed_later (0.06s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_person_earlier (0.08s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_no_post (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_later (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_observed_later (0.07s)
     --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time (0.04s)
     --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed (0.04s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_reply_without_thread (0.04s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_reply_with_empty_thread (0.04s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed (0.07s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part (0.06s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_reply_without_thread (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_reply_with_empty_thread (0.05s)
     --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_identity_own (0.04s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_chat_app (0.04s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_tagged (0.06s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/dm_sent_earlier (0.06s)
-    --- PASS: TestUntaggedReplyInTheIdentitysThread/dm_no_post (0.06s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_chat_app (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_tagged (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/dm_sent_earlier (0.09s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/dm_no_post (0.07s)
 === RUN   TestIdentitysThreadReplyIsOneTurn
 === RUN   TestIdentitysThreadReplyIsOneTurn/mentions
-    own_thread_test.go:171: turns=0 before the edit, want 1
+    own_thread_test.go:198: turns=0 before the edit, want 1
 === RUN   TestIdentitysThreadReplyIsOneTurn/all
---- FAIL: TestIdentitysThreadReplyIsOneTurn (0.20s)
-    --- FAIL: TestIdentitysThreadReplyIsOneTurn/mentions (0.05s)
-    --- PASS: TestIdentitysThreadReplyIsOneTurn/all (0.15s)
+--- FAIL: TestIdentitysThreadReplyIsOneTurn (0.23s)
+    --- FAIL: TestIdentitysThreadReplyIsOneTurn/mentions (0.06s)
+    --- PASS: TestIdentitysThreadReplyIsOneTurn/all (0.17s)
 === RUN   TestIdentitysThreadReplyGoesAtOnceWithTheWindow
-    own_thread_test.go:191: turns=0 want=1 changes={"spaces/room/messages/m001":{"id":"spaces/room/messages/m001","space":"spaces/room","message":"spaces/room/messages/m001","kind":"message.created","status":"committed","receipt_id":"","attempts":0,"created":"2026-11-01T10:00:00Z","event":"{\"provider_message_id\":\"spaces/room/messages/m001\",\"conversation\":{\"scope_id\":\"examplecity\",\"provider\":\"gchat\",\"account_id\":\"example\",\"conversation_id\":\"spaces/room\",\"kind\":\"room\"},\"actor\":{\"id\":\"users/456\",\"display_name\":\"Reader\",\"is_bot\":false},\"text\":\"[from: Reader \\u003c456@example.com\\u003e | organization | item gchat:spaces/room/messages/m001]\\nbody-001\",\"reply_to_message_id\":\"spaces/room/threads/t001\",\"received_at\":\"2026-11-01T10:00:00Z\"}","reason":"wake_policy","provenance_framed":true}}
+    own_thread_test.go:218: turns=0 want=1 changes={"spaces/room/messages/m001":{"id":"spaces/room/messages/m001","space":"spaces/room","message":"spaces/room/messages/m001","kind":"message.created","status":"committed","receipt_id":"","attempts":0,"created":"2026-11-01T10:00:00Z","event":"{\"provider_message_id\":\"spaces/room/messages/m001\",\"conversation\":{\"scope_id\":\"examplecity\",\"provider\":\"gchat\",\"account_id\":\"example\",\"conversation_id\":\"spaces/room\",\"kind\":\"room\"},\"actor\":{\"id\":\"users/456\",\"display_name\":\"Reader\",\"is_bot\":false},\"text\":\"[from: Reader \\u003c456@example.com\\u003e | organization | item gchat:spaces/room/messages/m001]\\nbody-001\",\"reply_to_message_id\":\"spaces/room/threads/t001\",\"received_at\":\"2026-11-01T10:00:00Z\"}","reason":"wake_policy","provenance_framed":true}}
 --- FAIL: TestIdentitysThreadReplyGoesAtOnceWithTheWindow (0.00s)
 === RUN   TestIdentitysThreadReplyIsAcknowledgedAsAddressed
 === RUN   TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions
-    own_thread_test.go:237: the reply was not acknowledged
+    own_thread_test.go:264: the reply was not acknowledged
 === RUN   TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today
---- FAIL: TestIdentitysThreadReplyIsAcknowledgedAsAddressed (3.12s)
+--- FAIL: TestIdentitysThreadReplyIsAcknowledgedAsAddressed (3.13s)
     --- FAIL: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions (3.04s)
-    --- PASS: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today (0.08s)
+    --- PASS: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today (0.09s)
 === RUN   TestIdentitysThreadRuleMakesNoGoogleCall
-    own_thread_test.go:281: mentions: turns=0, want 1
---- FAIL: TestIdentitysThreadRuleMakesNoGoogleCall (0.10s)
+    own_thread_test.go:308: mentions: turns=0, want 1
+--- FAIL: TestIdentitysThreadRuleMakesNoGoogleCall (0.11s)
 FAIL
-FAIL	gchat-adapter/internal/inbound	4.745s
+FAIL	gchat-adapter/internal/inbound	5.043s
 FAIL
 exit=1
-# end: 2026-11-29T02:12:20Z  uptime: 8.25 12.66 16.03
+# end: 2026-11-29T02:48:07Z  uptime: 30.66 31.26 25.29
