@@ -61,3 +61,19 @@ Codex STANDARD round 1, over `07539057`:
 - P2, report and mail destinations: the close reason and any step report now cite the mail; the words themselves are left to the mayor.
 - P3, a transitive import: fixed in `869cf11d`.
 - P3, the CHANGELOG test pinned to Unreleased: fixed in `869cf11d`.
+
+## Round 2 (the shepherd's round, gp-p6wb)
+
+The mayor's Codex gate round 1 over `fac3ad70` (STANDARD, the whole change) blocked on four findings; a Fable read of the same head was clean (0 critical, 0 major, 4 minor, 6 notes). This round takes one finding, the gate's finding 1: the rendered prompt never said what "your report" is, so a step whose own report is posted publicly (issue triage with automatic posting copies its analysis onto the issue) could carry a blocked command, and the placeholder sentence covered secrets only. The Fable read graded the same point minor and named the same fix.
+
+The fix, in gc-role-worker beside the call and outside the mayor's words: the report is the READY or close reason (the ticket's own definition), never a file or comment the step publishes; in it, in the mail and in any error text it quotes, a secret or a message's words in the blocked command go as placeholders. The CHANGELOG line says the same. The guard-block words are unchanged.
+
+Not taken in this round: the mail's recipient (the mayor, as the mayor's words say; the bead's escalation recipient is a ruling for the mayor), the retry's dedup key (needs a send cut off before its answer), and the trailing whitespace in three older evidence logs. The new logs below carry none.
+
+| File | Tree | Command | Result |
+| --- | --- | --- | --- |
+| `round2-red-static.txt` | `fac3ad70` + the round's test change | `python -m pytest gascity/tests/test_guard_block_fragment.py` | 1 failed (the sentence after the call), 7 passed |
+| `round2-green-static.txt` | `fac3ad70` + the round's change | static | 8 passed, exit 0 |
+| `round2-green-render.txt` | `fac3ad70` + the round's change | `GC_TEST_BIN=<gc> python -m pytest tests/test_gc_role_prompt_integration.py` | 94 passed, 1 failed: `test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json` |
+| `round2-claim-test-at-head-and-main.txt` | `fac3ad70`, main `dc563d77`, the round | that one test alone | fails the same way on all three (`CLAIM_REJECTED route mismatch`): the local gc build, not this change; CI runs it with gc from upstream |
+| `round2-green-full-python.txt` | `fac3ad70` + the round's change | `verify python3 -m pytest` over the fourteen CI directories | 3183 passed, 132 skipped, exit 0 |

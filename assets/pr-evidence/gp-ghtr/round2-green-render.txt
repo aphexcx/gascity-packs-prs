@@ -1,0 +1,44 @@
+tree: fac3ad70482895ae6760841850edaedcb87c99ee + the round-2 change,  4 files changed, 18 insertions(+), 9 deletions(-)
+$ GC_TEST_BIN=<gc> python -m pytest tests/test_gc_role_prompt_integration.py -q -p no:cacheprovider
+start 05:31:31Z
+        nested_gc = fake_bin / "gc"
+        nested_gc.write_text(
+            textwrap.dedent(
+                """\
+                #!/bin/sh
+                printf '%s\n' "$*" >>"$GC_TEST_CALLS"
+                if [ "$1" = hook ] && [ "$2" = --claim ] && [ "$3" = --drain-ack ] && [ "$4" = --json ]; then
+                  printf '%s\n' '{"action":"work","bead_id":"bd-123","assignee":"worker","route":"gc.implementation-worker"}'
+                elif [ "$1" = b""d ] && [ "$2" = show ] && [ "$3" = bd-123 ] && [ "$4" = --json ]; then
+                  printf '%s\n' '{"id":"bd-123","status":"in_progress","assignee":"worker","metadata":{"gc.routed_to":"gc.implementation-worker","gc.root_bead_id":"root-1","gc.continuation_group":"group-1"}}'
+                else
+                  printf 'unexpected nested gc invocation: %s\n' "$*" >&2
+                  exit 2
+                fi
+                """
+            ),
+            encoding="utf-8",
+        )
+        nested_gc.chmod(0o755)
+        env = {
+            **workspace.env,
+            "BEADS_ACTOR": "worker",
+            "GC_AGENT": "gc.implementation-worker",
+            "GC_TEST_CALLS": str(calls),
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+        }
+
+        result = run_gc(gc_test_bin, workspace, "gc", "claim", env=env)
+
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: CLAIM_REJECTED route mismatch for bd-123
+E         CLAIM_REJECTED verification failed for bd-123 after 1 attempts
+E
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['[home]/go/bin/gc', 'gc', 'claim'], returncode=1, stdout='', stderr='CLAIM_REJECTED route mismatch for bd-123\nCLAIM_REJECTED verification failed for bd-123 after 1 attempts\n').returncode
+
+tests/test_gc_role_prompt_integration.py:488: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_prompt_integration.py::test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json
+1 failed, 94 passed in 509.06s (0:08:29)
+exit 1 end 05:40:00Z
