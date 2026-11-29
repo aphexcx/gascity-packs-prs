@@ -216,9 +216,12 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "An absent key is an empty value, never a failed claim." in prompt
     assert prompt.count("BOUNDED WAIT") == 1
     # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
-    # just before the bounded wait.
+    # in one paragraph with the role's redaction sentence, just before the
+    # bounded wait.
     assert prompt.count(GUARD_BLOCK_WORDS) == 1
-    assert f"{GUARD_BLOCK_WORDS}\n\nBOUNDED WAIT:" in prompt
+    guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+    assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+    assert after_guard.startswith("BOUNDED WAIT:")
     assert '{{ template "guard-block" . }}' not in prompt
     wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
     for instruction in (
@@ -254,8 +257,10 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "include any failed notification recorded by that paragraph in the close reason" in close
     assert (
         "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
-        "to the mayor is sent, with no wait, and the close reason cites that mail instead of "
-        "naming the block again."
+        "to the mayor is sent, with no wait, and the close reason (and any report the step "
+        "still writes) cites that mail instead of naming the block again. If that send fails, "
+        "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+        "with the block and both errors in the close reason."
     ) in close
     # The five gc.work_outcome words the close gate accepts, one bullet each
     # (blocked and abandoned share one), and the recorder's ran and artifact forms.
@@ -699,6 +704,11 @@ GUARD_BLOCK_WORDS = (
     "safer way exists, stop that step and say so in your report: the command, "
     "the rule that blocked it, and why no alternative works. Mail the mayor only "
     "if the ticket cannot finish without it."
+)
+# gc-role-worker's own sentence after the call (outside the mayor's words).
+GUARD_BLOCK_REDACT = (
+    "In that report or mail, write any secret in the blocked command (a token, "
+    "a key, a password, a signed URL) as a placeholder."
 )
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "
