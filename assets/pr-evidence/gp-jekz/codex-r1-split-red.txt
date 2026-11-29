@@ -1,0 +1,16 @@
+# tree: the working tree with gchat/adapter/internal/inbound/inbound.go as at the round-1 head cd961b2ea6cbcea253a32d2a671e3560e2638baa (overlay)
+# start: 2026-11-29T02:32:10Z
+$ verify -C gchat/adapter go test -count=1 -overlay <scratch>/r1-overlay.json -v -run '^TestUntaggedReplyInTheIdentitysThread$/^mentions_split_send' ./internal/inbound
+=== RUN   TestUntaggedReplyInTheIdentitysThread
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part
+    own_thread_test.go:160: turns=0 counter=0, want 1
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part
+    own_thread_test.go:160: turns=1 counter=1, want 0
+--- FAIL: TestUntaggedReplyInTheIdentitysThread (0.59s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part (0.21s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part (0.39s)
+FAIL
+FAIL	gchat-adapter/internal/inbound	0.813s
+FAIL
+exit=1
+# end: 2026-11-29T02:32:55Z

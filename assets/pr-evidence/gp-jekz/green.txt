@@ -1,0 +1,72 @@
+# head: b63f36e3a2d65986c59e2a542b91caf60cd71b18 (clean: 0 changed tracked files)
+# start: 2026-11-29T02:48:08Z  uptime: 30.66 31.26 25.29
+$ verify -C gchat/adapter go test -count=1 -v -run '^(TestUntaggedReplyInTheIdentitysThread|TestIdentitysThreadReplyIsOneTurn|TestIdentitysThreadReplyGoesAtOnceWithTheWindow|TestIdentitysThreadReplyIsAcknowledgedAsAddressed|TestIdentitysThreadRuleMakesNoGoogleCall)$' ./internal/inbound
+=== RUN   TestUntaggedReplyInTheIdentitysThread
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_group_chat
+=== RUN   TestUntaggedReplyInTheIdentitysThread/all_sent_earlier
+=== RUN   TestUntaggedReplyInTheIdentitysThread/all_other_thread
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_other_thread
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_observed_other_thread
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_person_earlier
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_no_post
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_later
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_observed_later
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_reply_without_thread
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_reply_with_empty_thread
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_identity_own
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_chat_app
+=== RUN   TestUntaggedReplyInTheIdentitysThread/mentions_tagged
+=== RUN   TestUntaggedReplyInTheIdentitysThread/dm_sent_earlier
+=== RUN   TestUntaggedReplyInTheIdentitysThread/dm_no_post
+--- PASS: TestUntaggedReplyInTheIdentitysThread (1.47s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier (0.08s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier (0.10s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_group_chat (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/all_sent_earlier (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/all_other_thread (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_other_thread (0.04s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_observed_other_thread (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_person_earlier (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_no_post (0.04s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_later (0.04s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_observed_later (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time (0.06s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed (0.04s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed (0.15s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part (0.04s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_reply_without_thread (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_reply_with_empty_thread (0.04s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_identity_own (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_chat_app (0.05s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/mentions_tagged (0.08s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/dm_sent_earlier (0.07s)
+    --- PASS: TestUntaggedReplyInTheIdentitysThread/dm_no_post (0.06s)
+=== RUN   TestIdentitysThreadReplyIsOneTurn
+=== RUN   TestIdentitysThreadReplyIsOneTurn/mentions
+=== RUN   TestIdentitysThreadReplyIsOneTurn/all
+--- PASS: TestIdentitysThreadReplyIsOneTurn (0.34s)
+    --- PASS: TestIdentitysThreadReplyIsOneTurn/mentions (0.17s)
+    --- PASS: TestIdentitysThreadReplyIsOneTurn/all (0.17s)
+=== RUN   TestIdentitysThreadReplyGoesAtOnceWithTheWindow
+--- PASS: TestIdentitysThreadReplyGoesAtOnceWithTheWindow (0.00s)
+=== RUN   TestIdentitysThreadReplyIsAcknowledgedAsAddressed
+=== RUN   TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions
+=== RUN   TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today
+--- PASS: TestIdentitysThreadReplyIsAcknowledgedAsAddressed (0.15s)
+    --- PASS: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions (0.07s)
+    --- PASS: TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today (0.08s)
+=== RUN   TestIdentitysThreadRuleMakesNoGoogleCall
+    own_thread_test.go:323: Google requests per reply: 0
+--- PASS: TestIdentitysThreadRuleMakesNoGoogleCall (0.14s)
+PASS
+ok  	gchat-adapter/internal/inbound	2.425s
+exit=0
+# end: 2026-11-29T02:48:16Z  uptime: 27.87 30.64 25.14

@@ -1,0 +1,72 @@
+## head: b63f36e3a2d65986c59e2a542b91caf60cd71b18 (0 changed tracked files under gchat/adapter)
+# start: 2026-11-29T03:02:06Z  uptime: 10.44 13.73 18.02
+$ verify -C gchat/adapter go test -count=3 -v -run '^TestAcknowledgementDeliveryDoesNotWait$' ./internal/ack
+--- PASS: TestAcknowledgementDeliveryDoesNotWait (0.04s)
+--- PASS: TestAcknowledgementDeliveryDoesNotWait (0.03s)
+--- PASS: TestAcknowledgementDeliveryDoesNotWait (0.02s)
+PASS
+ok  	gchat-adapter/internal/ack	0.289s
+exit=0
+$ verify -C gchat/adapter go test -count=3 -v -run '^TestExpiredDirectCommandFailureSurvivesRestart$' ./internal/server
+--- PASS: TestExpiredDirectCommandFailureSurvivesRestart (0.69s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/upload (0.23s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/unbound (0.24s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/no-session (0.21s)
+--- PASS: TestExpiredDirectCommandFailureSurvivesRestart (0.68s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/upload (0.22s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/unbound (0.23s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/no-session (0.23s)
+--- PASS: TestExpiredDirectCommandFailureSurvivesRestart (0.70s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/upload (0.23s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/unbound (0.23s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/no-session (0.23s)
+PASS
+ok  	gchat-adapter/internal/server	2.353s
+exit=0
+$ verify -C gchat/adapter go test -count=3 -v -run '^TestEndToEnd$/^subscription_renewed_before_expiry$' ./test/e2e
+--- PASS: TestEndToEnd (6.92s)
+    --- PASS: TestEndToEnd/subscription_renewed_before_expiry (6.92s)
+--- PASS: TestEndToEnd (4.20s)
+    --- PASS: TestEndToEnd/subscription_renewed_before_expiry (4.20s)
+--- PASS: TestEndToEnd (4.21s)
+    --- PASS: TestEndToEnd/subscription_renewed_before_expiry (4.21s)
+PASS
+ok  	gchat-adapter/test/e2e	15.657s
+exit=0
+# end: 2026-11-29T03:02:52Z  uptime: 11.99 13.68 17.76
+## main: 4479855bdad372b7d87eff4d1aba0293f7a47f6d (0 changed tracked files under gchat/adapter)
+# start: 2026-11-29T03:02:52Z  uptime: 11.99 13.68 17.76
+$ verify -C gchat/adapter go test -count=3 -v -run '^TestAcknowledgementDeliveryDoesNotWait$' ./internal/ack
+--- PASS: TestAcknowledgementDeliveryDoesNotWait (0.03s)
+--- PASS: TestAcknowledgementDeliveryDoesNotWait (0.01s)
+--- PASS: TestAcknowledgementDeliveryDoesNotWait (0.03s)
+PASS
+ok  	gchat-adapter/internal/ack	0.216s
+exit=0
+$ verify -C gchat/adapter go test -count=3 -v -run '^TestExpiredDirectCommandFailureSurvivesRestart$' ./internal/server
+--- PASS: TestExpiredDirectCommandFailureSurvivesRestart (0.65s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/upload (0.22s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/unbound (0.22s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/no-session (0.21s)
+--- PASS: TestExpiredDirectCommandFailureSurvivesRestart (0.65s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/upload (0.21s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/unbound (0.22s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/no-session (0.22s)
+--- PASS: TestExpiredDirectCommandFailureSurvivesRestart (0.66s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/upload (0.22s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/unbound (0.23s)
+    --- PASS: TestExpiredDirectCommandFailureSurvivesRestart/no-session (0.22s)
+PASS
+ok  	gchat-adapter/internal/server	2.215s
+exit=0
+$ verify -C gchat/adapter go test -count=3 -v -run '^TestEndToEnd$/^subscription_renewed_before_expiry$' ./test/e2e
+--- PASS: TestEndToEnd (4.22s)
+    --- PASS: TestEndToEnd/subscription_renewed_before_expiry (4.22s)
+--- PASS: TestEndToEnd (4.19s)
+    --- PASS: TestEndToEnd/subscription_renewed_before_expiry (4.19s)
+--- PASS: TestEndToEnd (4.19s)
+    --- PASS: TestEndToEnd/subscription_renewed_before_expiry (4.19s)
+PASS
+ok  	gchat-adapter/test/e2e	12.837s
+exit=0
+# end: 2026-11-29T03:03:11Z  uptime: 12.29 13.66 17.68

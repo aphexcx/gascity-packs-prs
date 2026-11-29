@@ -243,6 +243,7 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 		s := l.Spaces[c.Space]
 		established := s != nil && (!s.JoinedAt.IsZero() || !s.MessageCursor.IsZero())
 		admitted := established && HistorySkipCause(l, c) == ""
+		threaded := !known && ownThreadReply(l, m)
 		p.opts.LedgerMu.Unlock()
 		if known {
 			continue
@@ -266,7 +267,10 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 			if err != nil {
 				return
 			}
-			in.Addressed = s.Kind == "dm" || mentions(c.Message, id)
+			// The wake gate's rule: in a room set to mentions, a reply in the
+			// identity's thread is addressed as a tag is. A room set to all
+			// keeps its acknowledgement as before.
+			in.Addressed = s.Kind == "dm" || mentions(c.Message, id) || threaded && s.Wake == "mentions"
 			if !in.Addressed && s.Wake == "mentions" {
 				return
 			}
@@ -1066,7 +1070,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 				}
 			}
 		}
-	} else if local == "" && !forwarded && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) {
+	} else if local == "" && !forwarded && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) && !ownThreadReply(l, m) {
 		local = "wake_policy"
 	}
 	if local == "" && c.Kind != "message.deleted" {
@@ -1765,6 +1769,42 @@ func mentions(m *api.Message, id string) bool {
 		}
 	}
 	return false
+}
+
+// ownThreadReply reports a person's message in a thread where the identity
+// has an earlier message: a room set to mentions delivers it as it delivers
+// a tag. It reads the ledger only. Each of the identity's messages is in its
+// own thread with its own time: the Chat create time its send recorded,
+// else the revision inbound observed. A message with neither time is not
+// known to be earlier. Callers pass a validated message, which has a
+// sender, and have already set the identity's own messages aside.
+func ownThreadReply(l *ledger.Ledger, m *api.Message) bool {
+	if m.Sender.Type != "HUMAN" || m.Thread == nil || m.Thread.Name == "" {
+		return false
+	}
+	// A missing create time is zero, and no recorded time is before it.
+	at, _ := time.Parse(time.RFC3339Nano, m.CreateTime)
+	for name, s := range l.Messages {
+		if s.Mine && s.Thread == m.Thread.Name {
+			if posted := ownPostTime(l, name, s); !posted.IsZero() && posted.Before(at) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ownPostTime is the Chat create time the identity's send recorded for
+// this message, else the revision inbound observed for it.
+func ownPostTime(l *ledger.Ledger, name string, s *ledger.MessageState) time.Time {
+	if send := l.Sends[s.SendKey]; send != nil {
+		for _, part := range send.Parts {
+			if part.MessageName == name && !part.SentAt.IsZero() {
+				return part.SentAt
+			}
+		}
+	}
+	return s.Revision
 }
 
 func renderMentions(m *api.Message) string {
