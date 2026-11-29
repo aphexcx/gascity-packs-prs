@@ -1,0 +1,18 @@
+## head: cd961b2ea6cbcea253a32d2a671e3560e2638baa (3 changed tracked files)
+# start: 2026-11-29T02:46:32Z  uptime: 26.77 31.64 24.74
+$ verify -C gchat/adapter go test -count=3 -run '^TestUndeliveredCommandNeverRetriesAutomatically$' ./internal/server
+ok  	gchat-adapter/internal/server	6.235s
+exit=0
+$ verify -C gchat/adapter go test -count=3 -run '^TestNothingAsksForTheWriteScopeAtStart$' ./internal/app
+ok  	gchat-adapter/internal/app	7.129s
+exit=0
+# end: 2026-11-29T02:47:06Z  uptime: 27.97 31.29 24.89
+## main: 4479855bdad372b7d87eff4d1aba0293f7a47f6d (0 changed tracked files)
+# start: 2026-11-29T02:47:06Z  uptime: 27.97 31.29 24.89
+$ verify -C gchat/adapter go test -count=3 -run '^TestUndeliveredCommandNeverRetriesAutomatically$' ./internal/server
+ok  	gchat-adapter/internal/server	5.837s
+exit=0
+$ verify -C gchat/adapter go test -count=3 -run '^TestNothingAsksForTheWriteScopeAtStart$' ./internal/app
+ok  	gchat-adapter/internal/app	7.032s
+exit=0
+# end: 2026-11-29T02:47:25Z  uptime: 25.01 30.48 24.71

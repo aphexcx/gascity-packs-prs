@@ -2,6 +2,8 @@
 
 A fresh reviewer on the lane's model (Claude Opus 5.5) read the spec and the whole diff against `origin/main` 4479855b. It was told to stay read-only and run no suites (the full suite was running). It ran no tests. It found 0 BLOCKER, 1 MAJOR, 2 MINOR and 6 NIT. Every finding has an outcome below. The fixes are in the same head.
 
+The review read the code before Codex round 1. That round then changed the rule to count each of the identity's messages in its own thread (finding 4, codex-r1.md). The "two scans" in the table below are its earlier form: one over sends, one over observed messages.
+
 The reviewer confirmed:
 
 - The wake gate checks the rule only after "room set to mentions, not a DM, not tagged", so delivery in rooms set to `all` and in DMs is unchanged.
