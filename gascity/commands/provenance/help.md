@@ -7,7 +7,7 @@ Usage:
   gc <binding> provenance summary BEAD
 
 The close gate (gc bd close) accepts ran only in a gc build whose gc help bd lists ran.
-staged is not a closing word: it records finished work handed back open, and gc bd close warns on it in a gc build whose gc help bd does not list it.
+staged is not a closing word: it records finished work handed back open, and gc bd close warns on it in a gc build whose gc help bd does not list it (and refuses it where that build enforces the work record).
 
 Use the binding the worker close discovery selects (README, Worker close provenance).
 Optional --city PATH / --city=PATH and --rig NAME / --rig=NAME go before

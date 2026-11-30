@@ -281,23 +281,28 @@ shipped artifact; a result that lives only in the close reason is `ran`.
 `gc.work_outcome=staged` hands finished work back open: the work the bead
 asked for is done, and the bead goes back open for a read or an act by the
 recipient it names. Close nothing unless the bead's own contract says close;
-then close as it says. In this order: after the same non-empty binding guard
-that opens the shipped recipe below, record it with
+then close as it says. Where the close gate refuses a close with `staged` (a
+gc build that enforces the work record), close with the one of the five that
+fits instead, after recording it with its facts, and say so in the close
+reason. In this order: after the same non-empty binding guard that opens the
+shipped recipe below, record it with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`
 (add every known commit, PR, review and evidence flag; `--artifact` is for
-`shipped` only, so name a delivered file's directory with `--evidence-dir`
-and its path in the hand-back message); set `gc.outcome` as the bead's result
-contract asks and `gc.work_outcome=staged` (with a commit, `gc.work_branch`
-too, then release the branch as the shipped recipe does); send the bead's
-hand-back message, naming any PR with its URL and state; then give the bead
-back in the form the bead names. When it names no form,
-give it back with
+`shipped` only, so keep a delivered file at a durable absolute path outside
+your lane worktree, never a temporary directory, and name its directory with
+`--evidence-dir` and its path in the hand-back message); set `gc.outcome` as
+the bead's result contract asks and `gc.work_outcome=staged` (with a commit,
+`gc.work_branch` too); release the branch as the shipped recipe does; send the
+bead's hand-back message, naming any PR with its URL and state; then give the
+bead back in the form the bead names, or close it when its contract says
+close. When it names neither, give it back with
 `gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> --unset-metadata gc.routed_to`:
 status open, the assignee the handoff recipient the bead names (`mayor` when
 it names none), and the routing key cleared, so the pool does not hand the
 finished bead to another worker. If the hand-back message fails to send,
 pause 5 seconds and retry once; if the retry fails too, add a bead comment
-naming the recipient and both errors, and still give the bead back. From then
+naming the recipient and both errors, and still give the bead back: the PR
+handoff's failure close below is for a close, not for a hand-back. From then
 on the bead is not yours: no heartbeat, update, or close. Then end the turn by
 the Continue section, as after a close.
 
