@@ -602,6 +602,97 @@ def test_ran_and_fork_outcome_vocabulary(fixture):
     assert result.returncode == 2 and 'invalid choice' in result.stderr
 
 
+def outcome_events(fixture):
+    return [e for e in data(fixture)['events'] if json.loads(e['payload'])['fact'] == 'outcome']
+
+
+def changes_bead_state(call):
+    # The fake accepts only metadata on an update; a close or a status,
+    # assignee or claim flag would change the bead itself.
+    return call[1:2] == ['close'] or any(flag in call for flag in (
+        '--status', '-s', '--assignee', '-a', '--claim'))
+
+
+def test_staged_records_a_held_open_outcome_and_closes_nothing(fixture):
+    # staged is finished work handed back open: one typed outcome, the
+    # compatibility key, exit 0, and no write that closes or moves the bead.
+    result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged')
+    assert result.returncode == 0, result.stderr
+    outcomes = outcome_events(fixture)
+    assert len(outcomes) == 1 and len(data(fixture)['events']) == 1
+    assert outcomes[0]['ref'] == 'worker-close:staged'
+    assert json.loads(outcomes[0]['payload'])['outcome'] == 'staged'
+    assert data(fixture)['metadata'] == {'gc.work_outcome': 'staged'}
+    assert not data(fixture)['closed']
+    assert not any(changes_bead_state(call) for call in data(fixture)['calls'])
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip() == (
+        'staged; PR unknown at unknown, gate unknown, read unknown')
+
+
+def test_staged_takes_commit_pr_reviews_and_evidence_like_blocked(fixture):
+    result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged', '--commit', SHA,
+                 '--pr', PR, '--reviews', str(fixture[1]), '--evidence-dir', '/evidence')
+    assert result.returncode == 0, result.stderr
+    facts = [json.loads(e['payload'])['fact'] for e in data(fixture)['events']]
+    assert facts == ['commit', 'pr', 'review', 'review', 'review', 'review', 'evidence', 'outcome']
+    assert data(fixture)['metadata'] == {'gc.work_outcome': 'staged', 'gc.work_commit': SHA, 'gc.pr': PR}
+    assert not data(fixture)['closed']
+    assert not any(changes_bead_state(call) for call in data(fixture)['calls'])
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip() == (
+        f'staged; PR 123 at {SHA}, gate CLEAN, read CLEAN')
+
+
+def test_staged_artifact_form_stays_refused(fixture, artifact):
+    path, digest = artifact
+    result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged',
+                 '--artifact', str(path), '--sha256', digest)
+    assert result.returncode != 0
+    assert '--artifact requires --outcome shipped' in result.stderr
+    assert data(fixture)['calls'] == []
+
+
+def test_same_staged_record_sent_twice_writes_once(fixture):
+    args = ('record', 'fixture-1', '--outcome', 'staged', '--pr', PR, '--evidence-dir', '/evidence')
+    assert run(fixture, *args).returncode == 0
+    before = data(fixture)
+    assert len(before['events']) == 3
+    result = run(fixture, *args)
+    assert result.returncode == 0, result.stderr
+    after = data(fixture)
+    assert after['events'] == before['events']
+    assert after['metadata'] == before['metadata'] == {'gc.work_outcome': 'staged', 'gc.pr': PR}
+
+
+def test_shipped_after_staged_links_back_to_it(fixture):
+    # The road on: the recipient accepts the staged work, and a later shipped
+    # record on the same bead names the staged outcome as its predecessor.
+    staged = ('record', 'fixture-1', '--outcome', 'staged', '--commit', SHA, '--pr', PR)
+    assert run(fixture, *staged).returncode == 0
+    first, = outcome_events(fixture)
+    assert json.loads(first['payload'])['previous'] == ''
+    assert record(fixture).returncode == 0
+    staged_outcome, shipped_outcome = outcome_events(fixture)
+    assert staged_outcome == first
+    shipped = json.loads(shipped_outcome['payload'])
+    assert shipped['outcome'] == 'shipped'
+    assert shipped['previous'] == first['id']
+    assert data(fixture)['metadata'] == {'gc.work_outcome': 'shipped', 'gc.work_commit': SHA, 'gc.pr': PR}
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip() == f'PR 123 at {SHA}, gate CLEAN, read CLEAN'
+
+
+@pytest.mark.parametrize('word', ['prepared', 'Staged', 'staged '])
+def test_prepared_and_near_words_are_refused_before_any_write(fixture, word):
+    result = run(fixture, 'record', 'fixture-1', '--outcome', word)
+    assert result.returncode == 2 and 'invalid choice' in result.stderr
+    assert data(fixture) == dict(events=[], metadata={}, calls=[], closed=False)
+    # On a bead that already carries a staged record, the refusal still writes nothing.
+    assert run(fixture, 'record', 'fixture-1', '--outcome', 'staged').returncode == 0
+    before = data(fixture)
+    result = run(fixture, 'record', 'fixture-1', '--outcome', word)
+    assert result.returncode == 2 and 'invalid choice' in result.stderr
+    assert data(fixture) == before
+
+
 def test_noop_reviews_belong_to_the_named_pr(fixture):
     second_pr = PR.replace('/123', '/234')
     fixture[1].write_text(json.dumps([dict(stage='read', verdict='PASS', sha=SHA, ref='/evidence/read-1')]))
