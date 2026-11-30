@@ -1,0 +1,17 @@
+M19-space-check: the members read's space check taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/chat/membership.go
+- 	if !membershipSpace.MatchString(space) {
+- 		return nil, errors.New("invalid membership resource")
+- 	}
+- 	var list
++ 	var list
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 1
+failing rows:
+  chat TestJoinTeammateMembersRead/invalid_space_sends_nothing
+rows this change must fail:
+  chat TestJoinTeammateMembersRead/invalid_space_sends_nothing: FAIL
+verdict: BITES

@@ -1,0 +1,31 @@
+M07-equal: the equality of the two domain ids taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- own := learned.IdentityDomainID
+- 
++ own := learned.IdentityDomainID
++ 	_ = own
++ 
+--- internal/server/join.go
+-  && other.DomainId == own
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 7
+failing rows:
+  server TestJoinTeammateEachConditionRefuses/domains_differ
+  server TestJoinTeammateNoOwnerConfigured/other_organization_refused
+  server TestJoinTeammateNoSettingDecides/matching_mail_domain_does_not_open
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/bad_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/good_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/no_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/request
+rows this change must fail:
+  server TestJoinTeammateEachConditionRefuses/domains_differ: FAIL
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/request: FAIL
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/no_yes: FAIL
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/bad_yes: FAIL
+  server TestJoinTeammateNoOwnerConfigured/other_organization_refused: FAIL
+  server TestJoinTeammateNoSettingDecides/matching_mail_domain_does_not_open: FAIL
+verdict: BITES

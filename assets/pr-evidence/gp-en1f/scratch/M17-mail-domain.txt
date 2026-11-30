@@ -1,0 +1,14 @@
+M17-mail-domain: a set mail-domain setting opens the road
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- other.DomainId == own
++ (other.DomainId == own || s.configuration().Secrets.OrganizationDomain != "")
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 1
+failing rows:
+  server TestJoinTeammateNoSettingDecides/matching_mail_domain_does_not_open
+rows this change must fail:
+  server TestJoinTeammateNoSettingDecides/matching_mail_domain_does_not_open: FAIL
+verdict: BITES

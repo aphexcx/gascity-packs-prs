@@ -1,0 +1,25 @@
+M01-type: the type condition (DIRECT_MESSAGE) taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+-  || room.SpaceType != "DIRECT_MESSAGE"
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 7
+failing rows:
+  server TestJoinTeammateEachConditionRefuses/group_chat
+  server TestJoinTeammateEachConditionRefuses/room
+  server TestJoinTeammateNoOwnerConfigured/room_refused
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/bad_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/good_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/no_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/request
+rows this change must fail:
+  server TestJoinTeammateEachConditionRefuses/room: FAIL
+  server TestJoinTeammateEachConditionRefuses/group_chat: FAIL
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/request: FAIL
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/no_yes: FAIL
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/bad_yes: FAIL
+  server TestJoinTeammateNoOwnerConfigured/room_refused: FAIL
+verdict: BITES
