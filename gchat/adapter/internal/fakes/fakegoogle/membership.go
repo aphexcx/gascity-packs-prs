@@ -19,9 +19,10 @@ type MembershipCall struct {
 	Member string
 }
 
-// membership deliberately supports only self reads, self creates and the
-// list reads MemberLists scripts. The invitation transitions are ASSUMED
-// (U1-U4), pending a real proof call.
+// membership deliberately supports only self reads and self creates. The
+// invitation transitions are ASSUMED (U1-U4), pending a real proof call.
+// It also answers the list reads MemberLists scripts (memberList), whose
+// premise is the teammate rule's own, marked there.
 // The resource shapes and HUMAN member type are DOCUMENTED (G3, G4, G8).
 func (s *Server) membership(w http.ResponseWriter, r *http.Request, path string) {
 	call := MembershipCall{Method: r.Method, Path: path}
@@ -87,8 +88,8 @@ func (s *Server) membership(w http.ResponseWriter, r *http.Request, path string)
 // and reports false when the space has no scripted list and no scripted
 // failure. Google documents that the list leaves out invited members unless
 // showInvited=true and Google Group members unless showGroups=true; the
-// fake does the same. UNPROVEN U3: what Google answers an invited account,
-// and whether it carries a member's domainId, is not known.
+// fake does the same. UNPROVEN (C7 premise U3): what Google answers an
+// invited account, and whether it carries a member's domainId, is not known.
 func (s *Server) memberList(w http.ResponseWriter, r *http.Request, space string) bool {
 	list, ok := s.MemberLists[space]
 	if !ok && s.MemberListError == nil {

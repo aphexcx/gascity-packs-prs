@@ -58,7 +58,7 @@ func (c *Client) ReadOwnMembership(ctx context.Context, space, identity string) 
 // ReadMembers is the join's one read of a space's members (C7). It asks for
 // invited and Google Group members too, so no member is left out of the
 // count, and it refuses an answer that has a further page: one read must
-// give the whole list. It reads and never writes. UNPROVEN U3: Google
+// give the whole list. It reads and never writes. UNPROVEN (C7 premise U3): Google
 // documents the list read, not that it answers an invited account or that
 // it carries each member's domainId.
 func (c *Client) ReadMembers(ctx context.Context, space string) ([]*api.Membership, error) {

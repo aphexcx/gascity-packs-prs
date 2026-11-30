@@ -11,6 +11,9 @@ const joinAdminStep = "This box cannot accept invitations yet. A Workspace super
 const joinSoftwareStep = "This box is not set up to hand out that permission yet. Whoever runs the box updates it or turns the permission on; the admin's step alone will not help."
 const joinUncertain = "The join outcome is unknown; run it again to read membership before any new write."
 
+// joinNoCodeNeeded is the answer no_code_needed (C7), with the room's id.
+const joinNoCodeNeeded = "This is a direct chat with a person of this organization; it needs no owner's code. Nothing changed; run gc gchat join --space %s with no other flag."
+
 var joinMessages = map[string]string{
 	"already_member":     "Already a member of this room. Nothing changed.",
 	"no_invitation":      "Google shows no invitation for this identity in this room. Check the room id with the person who invited you.",
@@ -19,7 +22,6 @@ var joinMessages = map[string]string{
 	"google_no_answer":   "Google did not answer. Nothing changed; run it again.",
 	"permission_present": "The permission to accept invitations is present. No room was touched.",
 	"requested":          "Ask the owner in a direct message to reply with this room's code alone, nothing else, before it expires in 24 hours.",
-	"no_code_needed":     "This is a direct chat with a person of this organization; it needs no owner's code. Nothing changed; run gc gchat join --space spaces/ID with no other flag.",
 }
 
 // The complete set of modeled API outcomes. State names and meanings are

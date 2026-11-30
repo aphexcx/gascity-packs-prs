@@ -12,8 +12,8 @@ import (
 // TestJoinTeammateMemberListModel pins the fake's list read of a space's
 // members: scripted members, Google's documented filters for invited and
 // group members, a scripted failure, and the 405 of an unscripted space.
-// UNPROVEN U3: the scripted list encodes what Google may answer an invited
-// account; it proves nothing about Google.
+// UNPROVEN (C7 premise U3): the scripted list encodes what Google may answer
+// an invited account; it proves nothing about Google.
 func TestJoinTeammateMemberListModel(t *testing.T) {
 	s := New(t, nil)
 	s.Configure(func(s *Server) {

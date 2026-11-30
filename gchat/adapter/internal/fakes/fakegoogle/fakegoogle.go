@@ -63,7 +63,7 @@ type Server struct {
 	MembershipCreateState string
 	// MemberLists answers a list read of a space's members (GET
 	// spaces/ID/members), keyed by the space's name. A space with no entry
-	// keeps the 405 answer of a read that is not modeled. UNPROVEN U3: that
+	// keeps the 405 answer of a read that is not modeled. UNPROVEN (C7 premise U3): that
 	// such a read answers an invited account and carries each member's
 	// domainId is not known; a scripted list encodes it and proves nothing.
 	MemberLists map[string][]*chat.Membership

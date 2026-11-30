@@ -207,13 +207,15 @@ outside the organization, a failed or empty read of the members, more than
 one other member, or an empty domain id on either side. Google's domain id
 alone decides; `GCHAT_ORGANIZATION_DOMAIN` and addresses play no part. The
 join's attempt record and its `gchat join` log line carry `basis`:
-`owner_yes` once an owner's yes was used, `teammate_direct` once a direct
-chat met the five conditions. Other attempts carry none, and the command's
-answer never carries it. UNPROVEN: that a teammate's new direct chat shows
-the identity INVITED, that one read of its members answers an invited
-identity and carries the other member's domain id, and that a box has
-learned its own domain id. Where any of these is false, the chat goes to
-the owner's code as before.
+`owner_yes` once an owner's yes was used, `teammate_direct` once the bare
+form met the five conditions. Other attempts carry none, a `no_code_needed`
+answer included, and the command's answer never carries it. UNPROVEN: that a
+teammate's new direct chat shows the identity INVITED, that one read of its
+members answers an invited identity and carries the other member's domain
+id, and that a box has learned its own domain id. If Google does not show
+such a chat INVITED, this rule never fires. If the read of its members fails
+or gives no domain id, or the box has not learned its own, the chat needs the
+owner's code.
 
 UNPROVEN: Google's pages do not say that creating one's own membership
 accepts an invitation. This command has only fake coverage and awaits a real

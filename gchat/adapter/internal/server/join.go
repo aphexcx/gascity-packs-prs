@@ -32,6 +32,9 @@ type joinInput struct {
 	Request bool   `json:"request"`
 	Yes     string `json:"yes"`
 	Check   bool   `json:"check"`
+	// yesGiven is whether the request named a yes at all, even an empty one:
+	// on a teammate's direct chat any yes answers no_code_needed.
+	yesGiven bool
 }
 
 type joinResult struct {
@@ -113,6 +116,7 @@ func decodeJoin(w http.ResponseWriter, r *http.Request) (joinInput, error) {
 	if input.Request && seen["yes"] {
 		return input, errors.New("Choose one action: --request or --yes MESSAGE.")
 	}
+	input.yesGiven = seen["yes"]
 	return input, nil
 }
 
@@ -361,8 +365,8 @@ func (s *Server) teammateDirect(ctx context.Context, c *chat.Client, space, iden
 // and reads the identity again immediately before the write. With --request
 // or --yes nothing is minted, used or written.
 func (s *Server) joinTeammate(ctx context.Context, cfg config.Config, c *chat.Client, input joinInput, identity string, stillMine func() bool) joinResult {
-	if input.Request || input.Yes != "" {
-		return joinReply("no_code_needed")
+	if input.Request || input.yesGiven {
+		return joinResult{Result: "no_code_needed", Message: fmt.Sprintf(joinNoCodeNeeded, input.Space)}
 	}
 	tok, failure := joinPermission(ctx, cfg)
 	if failure.Result != "" {

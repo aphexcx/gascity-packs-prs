@@ -16,7 +16,7 @@ import (
 // TestJoinTeammateMembersRead is the join's one read of a space's members
 // (C7): one GET that asks for invited and group members too, the same space
 // check, error shape and body limit as the identity's own membership read,
-// and no answer from a list that has another page. UNPROVEN U3: the scripted
+// and no answer from a list that has another page. UNPROVEN (C7 premise U3): the scripted
 // lists encode what Google may answer an invited account.
 func TestJoinTeammateMembersRead(t *testing.T) {
 	members := func() []*api.Membership {
