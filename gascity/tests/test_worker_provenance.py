@@ -834,6 +834,18 @@ def test_help_usage_lists_exactly_the_outcomes_the_recorder_accepts():
     assert words == set(module.OUTCOMES)
 
 
+def test_help_and_readme_say_staged_is_not_a_closing_word():
+    help_text = " ".join(HELP.read_text(encoding="utf-8").split())
+    assert ("staged is not a closing word: it records finished work handed back open, and gc bd "
+            "close warns on it in a gc build whose gc help bd does not list it (and refuses it "
+            "where that build enforces the work record).") in help_text
+    readme = " ".join((PACK / "README.md").read_text(encoding="utf-8").split())
+    section = readme.split("## Worker close provenance", 1)[1].split(" ## ", 1)[0]
+    assert ("`--outcome staged` records finished work handed back open for a read: it is not a "
+            "closing word, so the role gives the bead back instead of closing it (unless the "
+            "bead's own contract says close)") in section
+
+
 def test_help_names_the_summary_output_as_one_plain_text_line():
     text = " ".join(HELP.read_text(encoding="utf-8").split())
     assert "Summary prints one plain-text line, not JSON." in text
