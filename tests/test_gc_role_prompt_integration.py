@@ -269,6 +269,16 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "shipped|no-op|blocked|abandoned" not in prompt
     assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
     assert "It records all five words" in close
+    # staged renders once, as a paragraph after the five bullets and never as a
+    # bullet: the work is done and the bead is handed back open, not closed.
+    assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+    assert prompt.count("- `staged`") == 0
+    assert close.index("- `blocked` or `abandoned`:") < close.index(
+        "`staged` is not one of the five and closes nothing.")
+    assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+    assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+    assert "--unset-metadata gc.routed_to" in close
+    assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
     assert "(for example `investigated`)" in close
     held = " ".join(prompt.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0].split())
