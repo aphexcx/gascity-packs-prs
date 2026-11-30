@@ -108,6 +108,10 @@ recorded) and you have followed the Continue section below.
 The held-branch handoff is an exception to this end-of-turn rule. When a
 held branch has an open PR or inconclusive PR records, follow the Workspace
 handoff and the “end this turn” instruction in Continue.
+The staged hand-back is the second exception to this end-of-turn rule: when
+the bead asks for `gc.work_outcome=staged`, end the turn once you have handed
+it back by the staged paragraph in Close, and follow the Continue section as
+after a close.
 
 This check applies to a bead returned by `action=work`. A failed bead is still
 closed, with its failure metadata set first (see Close). After `action=drain`
@@ -266,11 +270,36 @@ work beads, one of the five words `gc bd close` accepts:
   once; if the retry fails too, close `blocked` the same way, with the block
   and both errors in the close reason.
 
-A bead that names any other `gc.work_outcome` word (for example
-`investigated`) sets `gc.work_outcome` to the one of these five that fits and
-follows that word's close below; say so in the close reason. A file the bead
-asked for that is not committed is a shipped artifact; a result that lives
-only in the close reason is `ran`.
+A bead that names any other `gc.work_outcome` word, one that is neither these
+five nor `staged` (for example `prepared` or `investigated`), sets
+`gc.work_outcome` to the one of these five that fits and follows that word's
+close below; say so in the close reason. A bead that names `staged` keeps it,
+by the paragraph below. A file the bead asked for that is not committed is a
+shipped artifact; a result that lives only in the close reason is `ran`.
+
+`staged` is not one of the five and closes nothing. A bead that asks for
+`gc.work_outcome=staged` hands finished work back open: the work the bead
+asked for is done, and the bead goes back open for a read or an act by the
+recipient it names. Close nothing unless the bead's own contract says close;
+then close as it says. In this order: after the same non-empty binding guard
+that opens the shipped recipe below, record it with
+`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`
+(add every known commit, PR, review and evidence flag; `--artifact` is for
+`shipped` only, so name a delivered file's directory with `--evidence-dir`
+and its path in the hand-back message); set `gc.outcome` as the bead's result
+contract asks and `gc.work_outcome=staged` (with a commit, `gc.work_branch`
+too, then release the branch as the shipped recipe does); send the bead's
+hand-back message, naming any PR with its URL and state; then give the bead
+back in the form the bead names. When it names no form,
+give it back with
+`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> --unset-metadata gc.routed_to`:
+status open, the assignee the handoff recipient the bead names (`mayor` when
+it names none), and the routing key cleared, so the pool does not hand the
+finished bead to another worker. If the hand-back message fails to send,
+pause 5 seconds and retry once; if the retry fails too, add a bead comment
+naming the recipient and both errors, and still give the bead back. From then
+on the bead is not yours: no heartbeat, update, or close. Then end the turn by
+the Continue section, as after a close.
 
 Do not substitute `gc.outcome` for `gc.work_outcome`. If no failure contract exists,
 record unrecoverable failure as `gc.outcome=fail` plus concise
@@ -279,8 +308,10 @@ record unrecoverable failure as `gc.outcome=fail` plus concise
 Before closing a normal work bead, record every known fact using the pack's
 `provenance record` command (Beads 1.3.1 or later). It records all five
 words: `shipped` with a commit or an artifact, `ran`, `no-op`, `blocked`, and
-`abandoned`. Before any close write for one of the five, discover its
-binding once. Try direct `/gascity` imports first, then
+`abandoned`. It also records `staged`, the hand-back above, which closes
+nothing. Before any close write for one of the five, discover its
+binding once. Discover it the same way before a staged record. Try direct
+`/gascity` imports first, then
 `gc`, the nested binding used by derived packs. Transitive rows have no usable
 alias, and
 `/gascity/roles` imports supply roles, not commands. Select by help content:
