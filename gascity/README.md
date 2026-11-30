@@ -588,6 +588,10 @@ rounds can name earlier commits. A worker cannot record the mayor's future
 gate/read: those columns remain `unknown` until real records are appended.
 Omit unavailable optional flags (empty PR/evidence values are also accepted).
 Use `--outcome no-op`, `blocked`, or `abandoned` without manufacturing a SHA.
+`--outcome staged` records finished work handed back open for a read: it is
+not a closing word, so the role gives the bead back instead of closing it, and
+a later `shipped` record on the same bead links back to it. `gc bd close` warns
+on `staged` in a gc build whose `gc help bd` does not list it.
 This helper covers normal code-work closes; workflow-control beads retain
 their formula result contracts.
 

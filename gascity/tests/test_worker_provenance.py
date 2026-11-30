@@ -594,7 +594,8 @@ def test_noop_reviews_report_latest_round_at_reviewed_sha(fixture):
 
 def test_ran_and_fork_outcome_vocabulary(fixture):
     # Pinned vocabulary from the fork's internal/workrecord.ValidOutcome.
-    assert set(module.OUTCOMES) == {'shipped', 'ran', 'no-op', 'blocked', 'abandoned'}
+    # And staged, the one word more: recorded and left open, never a closing word.
+    assert set(module.OUTCOMES) == {'shipped', 'ran', 'no-op', 'blocked', 'abandoned', 'staged'}
     result = run(fixture, 'record', 'fixture-1', '--outcome', 'ran', '--evidence-dir', '/evidence')
     assert result.returncode == 0, result.stderr
     assert data(fixture)['metadata'] == {'gc.work_outcome': 'ran'}

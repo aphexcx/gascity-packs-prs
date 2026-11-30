@@ -280,7 +280,7 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "--unset-metadata gc.routed_to" in close
     assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
-    assert "(for example `investigated`)" in close
+    assert "(for example `prepared` or `investigated`)" in close
     held = " ".join(prompt.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0].split())
     assert 'keep its 5-minute claim lease alive with `gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes' in held
     assert 'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments' in held

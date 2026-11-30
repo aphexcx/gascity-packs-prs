@@ -16,7 +16,10 @@ import sys
 
 SCHEMA = "gc.worker-close.v1"
 SOURCE = "gc-worker-close/v1/"
-OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned")
+# The first five are the words the core close gate accepts. staged is not a
+# closing word: it records finished work handed back open for a read, and the
+# recorder, as for every word, closes nothing.
+OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned", "staged")
 GC_BIN = os.environ.get("GC_BIN") or "gc"
 
 

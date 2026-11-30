@@ -116,10 +116,12 @@ def test_close_ran_no_op_blocked_and_abandoned_carry_their_result_in_the_close_r
 
 def test_close_maps_a_bead_word_outside_the_five_to_one_of_them() -> None:
     close = flat(close_section())
-    assert ("A bead that names any other `gc.work_outcome` word (for example `investigated`) "
-            "sets `gc.work_outcome` to the one of these five that fits and follows that word's "
-            "close below; say so in the close reason. A file the bead asked for that is not "
-            "committed is a shipped artifact; a result that lives only in the close reason is `ran`.") in close
+    assert ("A bead that names any other `gc.work_outcome` word, one that is neither these five "
+            "nor `staged` (for example `prepared` or `investigated`), sets `gc.work_outcome` to the "
+            "one of these five that fits and follows that word's close below; say so in the close "
+            "reason. A bead that names `staged` keeps it, by the paragraph below. A file the bead "
+            "asked for that is not committed is a shipped artifact; a result that lives only in the "
+            "close reason is `ran`.") in close
 
 
 def test_close_says_the_recorder_takes_all_five_words() -> None:
@@ -130,8 +132,9 @@ def test_close_says_the_recorder_takes_all_five_words() -> None:
     assert "all four outcomes" not in close
     assert "It has no `ran`" not in close
     # The words hold only while the recorder's own list has all five.
+    # It has one word more, staged, which the Close section names apart from them.
     assert set(re.findall(r'"([a-z-]+)"', re.search(r"OUTCOMES = \(([^)]*)\)",
-               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES)
+               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES) | {"staged"}
 
 
 # staged is a work outcome of its own kind: recorded, and left open. It is not
@@ -157,7 +160,10 @@ STAGED_HAND_BACK = (
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
     "add every known commit, PR, review and evidence flag",
     "set `gc.outcome` as the bead's result contract asks and `gc.work_outcome=staged`",
-    "send the bead's hand-back message",
+    # a staged branch is released for the next round, as a shipped one is
+    "(with a commit, `gc.work_branch` too, then release the branch as the shipped recipe does)",
+    # with no close reason, the PR's URL and state go in the hand-back message
+    "send the bead's hand-back message, naming any PR with its URL and state",
     "then give the bead back in the form the bead names.",
     # (c) the form when the bead names none
     'When it names no form, give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open '
@@ -184,9 +190,13 @@ def test_close_staged_paragraph_hands_finished_work_back_open() -> None:
 
 def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None:
     close = close_section()
+    assert STAGED_OPENER in close
     last_bullet = close.index("- `blocked` or `abandoned`:")
     opener = close.index(STAGED_OPENER)
-    assert last_bullet < opener < close.index("A bead that names any other")
+    # After the five bullets and the sentence that maps every other word to
+    # them, so the bullet list and that sentence read as they did before.
+    assert last_bullet < close.index("A bead that names any other") < opener
+    assert opener < close.index("Do not substitute `gc.outcome` for `gc.work_outcome`.")
     # A paragraph of its own: a blank line ends the bullet list before it.
     assert close[:opener].endswith("\n\n")
     assert not re.search(r"^- `staged`", fragment(), re.M)
@@ -196,11 +206,13 @@ def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None
 
 def test_end_of_turn_rule_names_the_staged_hand_back_as_an_exception() -> None:
     claim = flat(fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0])
+    exception = ("The staged hand-back is the second exception to this end-of-turn rule: "
+                 "when the bead asks for `gc.work_outcome=staged`, end the turn once you "
+                 "have handed it back by the staged paragraph in Close, and follow the "
+                 "Continue section as after a close.")
+    assert exception in claim
     held = claim.index("The held-branch handoff is an exception to this end-of-turn rule")
-    staged = claim.index("The staged hand-back is the second exception to this end-of-turn rule: "
-                         "when the bead asks for `gc.work_outcome=staged`, end the turn once you "
-                         "have handed it back by the staged paragraph in Close, and follow the "
-                         "Continue section as after a close.")
+    staged = claim.index(exception)
     assert claim.index("End the turn only when the claimed bead is closed") < held < staged
 
 
@@ -212,14 +224,16 @@ def test_other_word_sentence_maps_prepared_and_investigated_and_leaves_staged_al
             "nor `staged` (for example `prepared` or `investigated`), sets `gc.work_outcome` to "
             "the one of these five that fits and follows that word's close below; say so in the "
             "close reason.") in other
-    assert "A bead that names `staged` keeps it, by the paragraph above." in other
+    assert "A bead that names `staged` keeps it, by the paragraph below." in other
     assert close.count("A bead that names any other") == 1
 
 
 def test_close_says_the_recorder_also_records_staged() -> None:
     close = flat(close_section())
+    also_sentence = "It also records `staged`, the hand-back above, which closes nothing."
+    assert also_sentence in close
     five = close.index("It records all five words")
-    also = close.index("It also records `staged`, the hand-back above, which closes nothing.")
+    also = close.index(also_sentence)
     binding = close.index("Before any close write for one of the five, discover its binding once.")
     assert five < also < binding
     assert "Discover it the same way before a staged record." in close
