@@ -228,6 +228,21 @@ class ProxyCommandsTest(ProxyFixture):
         self.assertIn("not an owner", result.stdout)
         self.assertEqual(self.requests[-1][3], {"space": "spaces/room", "yes": "spaces/dm/messages/a"})
 
+    def test_join_teammate_bare_form_and_no_code_needed(self):
+        self.respond("/join", {"result": "joined", "message": "Joined spaces/AAA."})
+        result = self.run_command("join", "--space", "spaces/AAA")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.requests[-1][3], {"space": "spaces/AAA"})
+        self.respond("/join", {"result": "no_code_needed", "message": "This direct chat needs no owner's code."})
+        for args in (("--request",), ("--yes", "spaces/dm/messages/a")):
+            with self.subTest(args=args):
+                result = self.run_command("join", "--space", "spaces/AAA", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("no_code_needed", result.stdout)
+        self.respond("/join", {"result": "no_owner_yes", "message": "Supply the owner's direct message with --yes MESSAGE."})
+        result = self.run_command("join", "--space", "spaces/room")
+        self.assertNotEqual(result.returncode, 0)
+
     def test_owners_takes_one_removal_and_checks_its_shape(self):
         for args, reason in [
             (("--remove", "users/1001"), "--remove takes --request or --yes"),

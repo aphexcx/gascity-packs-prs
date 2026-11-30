@@ -55,6 +55,11 @@ func (c *Client) ReadOwnMembership(ctx context.Context, space, identity string) 
 	return membershipCall(ctx, c.httpClient, c.ep.ChatAPIBase, http.MethodGet, space+"/members/"+strings.TrimPrefix(identity, "users/"), nil)
 }
 
+// ReadMembers is declared for its tests; it is not built yet.
+func (c *Client) ReadMembers(ctx context.Context, space string) ([]*api.Membership, error) {
+	return nil, errors.New("not built")
+}
+
 // PrepareJoinSelf validates the candidate acceptance call before approval is
 // consumed. The returned function sends it after consumption is durable, without
 // a second local expiry check that could spend approval without sending a write.
