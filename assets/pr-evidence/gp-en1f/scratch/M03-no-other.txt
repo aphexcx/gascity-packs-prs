@@ -1,0 +1,19 @@
+M03-no-other: the condition that another member exists taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- 	return other != nil && other.Type == "HUMAN"
++ 	if other == nil {
++ 		return true
++ 	}
++ 	return other.Type == "HUMAN"
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 2
+failing rows:
+  server TestJoinTeammateEachConditionRefuses/members_read_empty
+  server TestJoinTeammateEachConditionRefuses/no_other_member
+rows this change must fail:
+  server TestJoinTeammateEachConditionRefuses/members_read_empty: FAIL
+  server TestJoinTeammateEachConditionRefuses/no_other_member: FAIL
+verdict: BITES

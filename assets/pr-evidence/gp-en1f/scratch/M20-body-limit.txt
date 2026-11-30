@@ -1,0 +1,14 @@
+M20-body-limit: the 64 KiB body limit taken out of a membership answer's decode
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/chat/membership.go
+- 	return json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(out)
++ 	return json.NewDecoder(res.Body).Decode(out)
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 1
+failing rows:
+  chat TestJoinTeammateMembersRead/oversized_answer_fails
+rows this change must fail:
+  chat TestJoinTeammateMembersRead/oversized_answer_fails: FAIL
+verdict: BITES

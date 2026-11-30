@@ -1,0 +1,4 @@
+$ verify -C gchat/adapter go vet ./...   (at ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c)
+vet exit=0
+$ gofmt -l gchat/adapter
+(nothing printed)
