@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `gc gchat join --space spaces/ID` with no other flag joins a teammate's
+  direct chat with no owner's code. It does so only after Google shows the
+  identity invited, and only when Google types the conversation a direct
+  message and one read of its members gives exactly one other member, a
+  human, whose Google Workspace domain id equals the identity's own as the
+  adapter learned it, neither empty. A box with no owner joins such a chat
+  too. With `--request` or `--yes` there the answer is `no_code_needed`, and
+  nothing is minted or used. Every other invitation keeps the owner's code,
+  unchanged. No mail domain is read. The join's attempt record and its log
+  line gain `basis` (`owner_yes` or `teammate_direct`). UNPROVEN: that a new
+  direct chat shows the identity invited, that the members read answers an
+  invited identity with domain ids, and that a box knows its own domain id.
 - The adapter keeps no owner. On a box, where root's directory
   `/run/gchat-owner-claim` exists, owners come from root's owners file alone,
   trusted only because root owns it, and any owner the settings name is
