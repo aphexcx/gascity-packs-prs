@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/fakes/fakegoogle"
@@ -83,6 +84,8 @@ func setupTeammate(t *testing.T) *teammateFixture {
 	return f
 }
 
+// setOwnDomain sets the identity and the domain id the adapter has learned
+// as its own. UNPROVEN U4: that a box learns it is not known.
 func (f *teammateFixture) setOwnDomain(identity, domain string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -522,6 +525,17 @@ func TestJoinTeammateBasisOnlyOnARoad(t *testing.T) {
 		f.kmu.Unlock()
 		v := f.join(t, map[string]any{"space": "spaces/AAA"})
 		if v["result"] != "permission_missing" || v["message"] != joinAdminStep || len(f.writes()) != 0 {
+			t.Fatalf("got %v", v)
+		}
+		f.basis(t, v, "teammate_direct")
+	})
+	t.Run("teammate_road_short_lived_permission", func(t *testing.T) {
+		f := setupTeammate(t)
+		f.kmu.Lock()
+		f.tokenLife = 5 * time.Second
+		f.kmu.Unlock()
+		v := f.join(t, map[string]any{"space": "spaces/AAA"})
+		if v["result"] != "google_no_answer" || v["message"] != "The permission could not be used to join. Nothing changed; run it again." || len(f.writes()) != 0 {
 			t.Fatalf("got %v", v)
 		}
 		f.basis(t, v, "teammate_direct")

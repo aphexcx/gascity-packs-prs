@@ -19,6 +19,7 @@ var joinMessages = map[string]string{
 	"google_no_answer":   "Google did not answer. Nothing changed; run it again.",
 	"permission_present": "The permission to accept invitations is present. No room was touched.",
 	"requested":          "Ask the owner in a direct message to reply with this room's code alone, nothing else, before it expires in 24 hours.",
+	"no_code_needed":     "This is a direct chat with a person of this organization; it needs no owner's code. Nothing changed; run gc gchat join --space spaces/ID with no other flag.",
 }
 
 // The complete set of modeled API outcomes. State names and meanings are

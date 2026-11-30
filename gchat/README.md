@@ -158,7 +158,8 @@ To enable accepting room invitations, add one permission only when this
 feature is needed. This box cannot accept invitations yet. A Workspace super administrator must open Google Admin console > Security > Access and data control > API controls > Manage Domain Wide Delegation, edit this client's entry, add https://www.googleapis.com/auth/chat.memberships beside the existing permissions, and click Authorize; changes can take up to 24 hours.
 Google describes this permission as "View, add, update, and remove members
 from conversations in Chat." The adapter uses it only to join one invited
-room after the owner's yes. The box's key holder must also hand out that
+conversation: a room after the owner's yes, or a teammate's direct chat as
+described below. The box's key holder must also hand out that
 permission. If it refuses the scope: "This box is not set up to hand out
 that permission yet. Whoever runs the box updates it or turns the permission
 on; the admin's step alone will not help." Only `delegation_not_authorized`
@@ -188,6 +189,31 @@ changes, and the same owner's yes can be retried with a usable token.
 A create answered HTTP 403 PERMISSION_DENIED or HTTP 400 FAILED_PRECONDITION
 reports Google's answer and says the cause is not known yet; it does not
 promise that an organization setting will fix it.
+
+A teammate's direct chat needs no code. After Google shows the identity
+INVITED, and only then, `gc gchat join --space spaces/ID` with no other flag
+joins when all five of these hold: Google types the conversation
+DIRECT_MESSAGE; one read of its members gives exactly one member who is not
+the identity, and that member is a human; that member's domain id, as Google
+gives it, is not empty; the identity's own domain id, as the adapter learned
+it from Google on the identity's own messages, is not empty; the two are
+equal. The permission is asked for and the one write is made as for a room,
+with no request and no owner's message, and the identity is read again just
+before the write. A box with no owner joins such a chat too. With `--request`
+or `--yes` there, nothing is minted, used or sent, and the answer is
+`no_code_needed`. In every other case the join above is unchanged and the
+owner's code decides: a room, a group chat, a direct chat with a person
+outside the organization, a failed or empty read of the members, more than
+one other member, or an empty domain id on either side. Google's domain id
+alone decides; `GCHAT_ORGANIZATION_DOMAIN` and addresses play no part. The
+join's attempt record and its `gchat join` log line carry `basis`:
+`owner_yes` once an owner's yes was used, `teammate_direct` once a direct
+chat met the five conditions. Other attempts carry none, and the command's
+answer never carries it. UNPROVEN: that a teammate's new direct chat shows
+the identity INVITED, that one read of its members answers an invited
+identity and carries the other member's domain id, and that a box has
+learned its own domain id. Where any of these is false, the chat goes to
+the owner's code as before.
 
 UNPROVEN: Google's pages do not say that creating one's own membership
 accepts an invitation. This command has only fake coverage and awaits a real

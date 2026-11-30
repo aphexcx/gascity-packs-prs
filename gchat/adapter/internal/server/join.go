@@ -21,6 +21,7 @@ import (
 	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/token"
 	"golang.org/x/oauth2"
+	api "google.golang.org/api/chat/v1"
 )
 
 var joinSpaceName = regexp.MustCompile(`^spaces/[A-Za-z0-9_-]+$`)
@@ -41,7 +42,19 @@ type joinResult struct {
 	Recorded        bool   `json:"recorded"`
 	RecordError     string `json:"record_error,omitempty"`
 	PermissionError string `json:"permission_error,omitempty"`
+	// basis is the road the attempt took to the one write, for the record
+	// and the log line only; unexported, the answer never carries it.
+	basis string
 }
+
+// The roads to the join's one write (C7, F5), as the record names them.
+const (
+	basisOwnerYes = "owner_yes"
+	basisTeammate = "teammate_direct"
+)
+
+// onRoad marks an answer given after the attempt reached a road.
+func onRoad(basis string, r joinResult) joinResult { r.basis = basis; return r }
 
 // decodeJoin rejects duplicate fields as well as unknown fields: a second room
 // cannot silently overwrite the first even if a caller bypasses the shell.
@@ -134,13 +147,17 @@ func (s *Server) joinHTTP(w http.ResponseWriter, r *http.Request) {
 		owner = ""
 	}
 	at := time.Now().UTC()
-	audit := ledger.JoinAttempt{At: at, Space: space, OwnerMessage: owner, Result: result.Result}
+	audit := ledger.JoinAttempt{At: at, Space: space, OwnerMessage: owner, Result: result.Result, Basis: result.basis}
 	err = s.settle(r.Context(), func(l *ledger.Ledger) error { l.JoinAttempts = append(l.JoinAttempts, audit); return nil })
 	result.Recorded = err == nil
 	if err != nil {
 		result.RecordError = "The local attempt record could not be saved."
 	}
-	s.opts.Logger.Info("gchat join", "operation", "join", "at", at, "space", space, "owner_message", owner, "result", result.Result)
+	line := []any{"operation", "join", "at", at, "space", space, "owner_message", owner, "result", result.Result}
+	if result.basis != "" {
+		line = append(line, "basis", result.basis)
+	}
+	s.opts.Logger.Info("gchat join", line...)
 	respond(w, status, result)
 }
 
@@ -168,6 +185,8 @@ func joinPermission(ctx context.Context, cfg config.Config) (*oauth2.Token, join
 // saves nothing when the identity no longer matches the one the join read.
 var errJoinIdentityChanged = errors.New("join identity changed")
 
+const joinUnknownIdentity = "The identity is not known safely yet. Nothing changed; try again after the adapter learns its identity."
+
 func (s *Server) runJoin(ctx context.Context, input joinInput) joinResult {
 	cfg := s.configuration()
 	if cfg.Secrets.TokenSource != config.TokenSourceKeyholder {
@@ -189,10 +208,9 @@ func (s *Server) runJoin(ctx context.Context, input joinInput) joinResult {
 		return joinResult{Result: "google_no_answer", Message: "The adapter is not ready to check this invitation. Nothing changed; run it again."}
 	}
 	c, _ := s.clients()
-	const unknownIdentity = "The identity is not known safely yet. Nothing changed; try again after the adapter learns its identity."
 	identity, err := c.JoinIdentity()
 	if err != nil {
-		return noJoinYes(unknownIdentity)
+		return noJoinYes(joinUnknownIdentity)
 	}
 	// The join waits on Google and the key holder after this read. Recheck the
 	// identity before the yes is spent and again before the one write.
@@ -207,7 +225,12 @@ func (s *Server) runJoin(ctx context.Context, input joinInput) joinResult {
 		return answer
 	}
 	// Only an INVITED read reaches here. Already-member never consults an
-	// owner's message or requests a write token.
+	// owner's message or requests a write token. A teammate's direct chat
+	// (C7) is decided first: its rule works by itself, whatever owners the
+	// box has.
+	if s.teammateDirect(ctx, c, input.Space, identity) {
+		return s.joinTeammate(ctx, cfg, c, input, identity, stillMine)
+	}
 	book := s.ownerBook(cfg)
 	if !book.Any() {
 		return noJoinYes("No owner is configured for this box.")
@@ -263,30 +286,96 @@ func (s *Server) runJoin(ctx context.Context, input joinInput) joinResult {
 		p.Used = true
 		return nil
 	}); errors.Is(err, errJoinIdentityChanged) {
-		return noJoinYes(unknownIdentity)
+		return noJoinYes(joinUnknownIdentity)
 	} else if err != nil {
 		return noJoinYes("The approval could not be saved as used, or it expired. Nothing changed; request approval again.")
 	}
 	if !stillMine() {
-		return noJoinYes("The identity is not known safely yet. Nothing was sent to Google, but this owner's yes is now used; request approval again after the adapter learns its identity.")
+		return onRoad(basisOwnerYes, noJoinYes("The identity is not known safely yet. Nothing was sent to Google, but this owner's yes is now used; request approval again after the adapter learns its identity."))
 	}
 	if !approverStill() {
-		return noJoinYes("The owner who said yes is no longer an owner of this box. Nothing was sent to Google, but this yes is now used.")
+		return onRoad(basisOwnerYes, noJoinYes("The owner who said yes is no longer an owner of this box. Nothing was sent to Google, but this yes is now used."))
 	}
-	membership, err = create()
-	state = ""
+	return onRoad(basisOwnerYes, joinWrite(ctx, c, input.Space, create))
+}
+
+// joinWrite sends the join's one write and says what Google answered.
+func joinWrite(ctx context.Context, c *chat.Client, space string, create func() (*api.Membership, error)) joinResult {
+	membership, err := create()
+	state := ""
 	if membership != nil {
 		state = membership.State
 	}
-	answer = joinAnswer("create", state, err)
+	answer := joinAnswer("create", state, err)
 	if answer.Result == "joined" {
-		name := input.Space
-		if space, e := c.GetSpace(ctx, input.Space); e == nil && space != nil && space.DisplayName != "" {
-			name = space.DisplayName
+		name := space
+		if room, e := c.GetSpace(ctx, space); e == nil && room != nil && room.DisplayName != "" {
+			name = room.DisplayName
 		}
 		answer.Message = fmt.Sprintf("Joined %s. People in this room can now write to this identity.", name)
 	}
 	return answer
+}
+
+// teammateDirect is C7's test of a teammate's direct chat, asked only after
+// Google showed the identity INVITED. It holds when ALL five hold: Google
+// types the space DIRECT_MESSAGE; one read of its members gives exactly one
+// member who is not the identity, and that member is a human; that member's
+// domain id, as Google gives it, is not empty; the identity's own domain id,
+// as the adapter learned it from Google, is not empty; the two are equal. It
+// reads Google's answers and the adapter's learned value and nothing else:
+// no setting, no mail domain and no address decides it.
+func (s *Server) teammateDirect(ctx context.Context, c *chat.Client, space, identity string) bool {
+	learned, err := s.snapshot(ctx)
+	// The learned domain id is the identity's own only while the state names
+	// the identity the join read.
+	if err != nil || learned.IdentityUserID != identity || learned.IdentityDomainID == "" {
+		return false
+	}
+	own := learned.IdentityDomainID
+	room, err := c.GetSpace(ctx, space)
+	if err != nil || room == nil || room.SpaceType != "DIRECT_MESSAGE" {
+		return false
+	}
+	members, err := c.ReadMembers(ctx, space)
+	if err != nil {
+		return false
+	}
+	var other *api.User
+	for _, m := range members {
+		if m != nil && m.Member != nil && m.Member.Name == identity {
+			continue
+		}
+		// A second member, or one that is not a person's account (a Google
+		// Group), means this is not one teammate's direct chat.
+		if other != nil || m == nil || m.Member == nil {
+			return false
+		}
+		other = m.Member
+	}
+	return other != nil && other.Type == "HUMAN" && other.DomainId != "" && other.DomainId == own
+}
+
+// joinTeammate is the teammate's road (C7, F5). The bare form asks for the
+// permission and makes the one write with no request and no owner's message,
+// and reads the identity again immediately before the write. With --request
+// or --yes nothing is minted, used or written.
+func (s *Server) joinTeammate(ctx context.Context, cfg config.Config, c *chat.Client, input joinInput, identity string, stillMine func() bool) joinResult {
+	if input.Request || input.Yes != "" {
+		return joinReply("no_code_needed")
+	}
+	tok, failure := joinPermission(ctx, cfg)
+	if failure.Result != "" {
+		return onRoad(basisTeammate, failure)
+	}
+	create, err := c.PrepareJoinSelf(ctx, input.Space, identity, tok)
+	if err != nil {
+		return onRoad(basisTeammate, joinResult{Result: "google_no_answer", Message: "The permission could not be used to join. Nothing changed; run it again."})
+	}
+	if !stillMine() {
+		return onRoad(basisTeammate, noJoinYes(joinUnknownIdentity))
+	}
+	return onRoad(basisTeammate, joinWrite(ctx, c, input.Space, create))
 }
 
 func (s *Server) requestJoin(ctx context.Context, cfg config.Config, space, identity string) joinResult {

@@ -120,6 +120,14 @@ learned you were invited to, after `gc gchat join --space spaces/ID --request`
 confirms the invitation and permission and returns a code. Take the exact room
 id from the invitation or owner; a room's name is not its id.
 
+A direct chat with a person of your own organization needs no code. Run
+`gc gchat join --space spaces/ID` with no other flag first. It joins only when
+Google shows you invited, the conversation is a direct message, its one other
+member is a person, and Google gives that person the same Workspace domain id
+as yours; then there is nothing to ask the owner. If it answers
+`no_code_needed`, run it again with `--space` alone. If it says the owner's
+yes is needed, the chat is treated like a room: ask the owner as below.
+
 Ask in the owner's direct message, in one short message. Include the room's
 name and exact id as Google gives it, the inviter's name and address as given
 in the invitation, that everyone
