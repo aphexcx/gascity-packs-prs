@@ -18,4 +18,5 @@ type JoinAttempt struct {
 	Space        string    `json:"space"`
 	OwnerMessage string    `json:"owner_message"`
 	Result       string    `json:"result"`
+	Basis        string
 }
