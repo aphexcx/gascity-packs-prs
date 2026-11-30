@@ -39,7 +39,7 @@ type teammateFixture struct {
 
 // teammateMembers is the one read of a direct chat's members as the fakes
 // script it: the identity, invited, and users/1001, a human of domain.
-// UNPROVEN U3: that Google answers this read for an invited account and
+// UNPROVEN (C7 premise U3): that Google answers this read for an invited account and
 // carries each member's domainId is not known.
 func teammateMembers(space, domain string) []*api.Membership {
 	return []*api.Membership{
@@ -72,20 +72,20 @@ func setupTeammate(t *testing.T) *teammateFixture {
 	f.s.SetClients(c, f.options.GC)
 	f.g.Configure(func(g *fakegoogle.Server) {
 		g.Spaces["spaces/AAA"] = &api.Space{Name: "spaces/AAA", SpaceType: "DIRECT_MESSAGE"}
-		// UNPROVEN U2: that a teammate's new direct chat shows the identity
-		// INVITED is not known.
+		// UNPROVEN (C7 premise U2): that a teammate's new direct chat shows
+		// the identity INVITED is not known.
 		g.Memberships["spaces/AAA/members/123456789"] = &api.Membership{Name: "spaces/AAA/members/123456789", State: "INVITED", Member: &api.User{Name: fakegoogle.UserID, Type: "HUMAN"}}
-		g.MemberLists["spaces/AAA"] = teammateMembers("spaces/AAA", "domain-a") // UNPROVEN U3
+		g.MemberLists["spaces/AAA"] = teammateMembers("spaces/AAA", "domain-a") // UNPROVEN (C7 premise U3)
 		g.People["users/1001"] = "teammate@example.com"
 	})
-	// UNPROVEN U4: that the identity's own domain id is known on a box is not
-	// known; here the adapter has learned it.
+	// UNPROVEN (C7 premise U4): that the identity's own domain id is known
+	// on a box is not known; here the adapter has learned it.
 	f.setOwnDomain(fakegoogle.UserID, "domain-a")
 	return f
 }
 
 // setOwnDomain sets the identity and the domain id the adapter has learned
-// as its own. UNPROVEN U4: that a box learns it is not known.
+// as its own. UNPROVEN (C7 premise U4): that a box learns it is not known.
 func (f *teammateFixture) setOwnDomain(identity, domain string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -234,7 +234,7 @@ func TestJoinTeammateRoadOpens(t *testing.T) {
 func TestJoinTeammateEachConditionRefuses(t *testing.T) {
 	invite := func(g *fakegoogle.Server, space string) {
 		g.Memberships[space+"/members/123456789"] = &api.Membership{Name: space + "/members/123456789", State: "INVITED", Member: &api.User{Name: fakegoogle.UserID, Type: "HUMAN"}}
-		g.MemberLists[space] = teammateMembers(space, "domain-a") // UNPROVEN U3
+		g.MemberLists[space] = teammateMembers(space, "domain-a") // UNPROVEN (C7 premise U3)
 	}
 	for _, row := range []struct {
 		name  string
@@ -332,7 +332,7 @@ func TestJoinTeammateNotInvitedIsUntouched(t *testing.T) {
 
 // A4: where no code is needed, --request mints none and --yes uses none.
 func TestJoinTeammateNoCodeTaken(t *testing.T) {
-	const noCode = "This is a direct chat with a person of this organization; it needs no owner's code. Nothing changed; run gc gchat join --space spaces/ID with no other flag."
+	const noCode = "This is a direct chat with a person of this organization; it needs no owner's code. Nothing changed; run gc gchat join --space spaces/AAA with no other flag."
 	t.Run("request", func(t *testing.T) {
 		f := setupTeammate(t)
 		v := f.join(t, map[string]any{"space": "spaces/AAA", "request": true})
@@ -343,6 +343,16 @@ func TestJoinTeammateNoCodeTaken(t *testing.T) {
 		if requests := f.joinRequests(t); len(requests) != 0 {
 			t.Errorf("a join request is in the state: %v", requests)
 		}
+		if n := f.mints(); n != 0 {
+			t.Errorf("the permission was asked for %d times", n)
+		}
+	})
+	// The shell refuses an empty --yes; a request sent straight to the route
+	// with an empty yes still names a yes, and still joins nothing.
+	t.Run("empty_yes", func(t *testing.T) {
+		f := setupTeammate(t)
+		v := f.join(t, map[string]any{"space": "spaces/AAA", "yes": ""})
+		f.today(t, v, "no_code_needed", noCode)
 		if n := f.mints(); n != 0 {
 			t.Errorf("the permission was asked for %d times", n)
 		}
@@ -383,7 +393,7 @@ func TestJoinTeammateOtherOrganizationKeepsTheCode(t *testing.T) {
 			f.otherMember("spaces/AAA", func(u *api.User) { u.DomainId = "domain-b" })
 		}},
 		{"room", "spaces/room", func(f *teammateFixture) {
-			f.g.Configure(func(g *fakegoogle.Server) { g.MemberLists["spaces/room"] = teammateMembers("spaces/room", "domain-a") }) // UNPROVEN U3
+			f.g.Configure(func(g *fakegoogle.Server) { g.MemberLists["spaces/room"] = teammateMembers("spaces/room", "domain-a") }) // UNPROVEN (C7 premise U3)
 		}},
 	} {
 		t.Run(chatRow.name, func(t *testing.T) {
@@ -510,7 +520,7 @@ func TestJoinTeammateNoOwnerConfigured(t *testing.T) {
 	t.Run("room_refused", func(t *testing.T) {
 		f := setupTeammate(t)
 		noOwner(f)
-		f.g.Configure(func(g *fakegoogle.Server) { g.MemberLists["spaces/room"] = teammateMembers("spaces/room", "domain-a") }) // UNPROVEN U3
+		f.g.Configure(func(g *fakegoogle.Server) { g.MemberLists["spaces/room"] = teammateMembers("spaces/room", "domain-a") }) // UNPROVEN (C7 premise U3)
 		f.today(t, f.join(t, map[string]any{"space": "spaces/room"}), "no_owner_yes", startNoOwner)
 	})
 }

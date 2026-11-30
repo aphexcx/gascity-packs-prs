@@ -12,9 +12,10 @@ code and no owner's yes, when all of these hold: Google shows this identity
 invited; Google types the conversation a direct message; its one other member
 is a person; that person's Google Workspace domain id, as Google gives it, is
 this identity's own, as the adapter learned it from Google. Google's domain id
-alone decides; no mail domain and no setting does. If any of these does not
-hold, or the adapter has not learned this identity's domain id yet, the chat
-needs the owner's code like any room, and --space alone says so. On such a
+alone decides; no mail domain and no setting does. If Google shows this
+identity invited but any other of these does not hold, or the adapter has not
+learned this identity's domain id yet, the chat needs the owner's code like
+any room, and --space alone says so. On such a
 direct chat, --request and --yes change nothing and answer no_code_needed.
 UNPROVEN: that Google shows a new direct chat as an invitation, that it lists
 an invited identity's chat members with their domain ids, and that a box has
