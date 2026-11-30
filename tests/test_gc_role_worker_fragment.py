@@ -197,6 +197,12 @@ def test_close_staged_paragraph_hands_finished_work_back_open() -> None:
     assert fragment().count(STAGED_OPENER) == 1
     assert fragment().count("--outcome staged") == 1
     assert "gc bd close" not in staged
+    # Each step of the order is named once, so no second mention can move one.
+    steps = ("record it with", "set `gc.outcome` as the bead's result contract asks",
+             "send the bead's hand-back message", "then give the bead back")
+    for step in steps:
+        assert staged.count(step) == 1, step
+    assert [staged.index(step) for step in steps] == sorted(staged.index(step) for step in steps)
 
 
 def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None:
