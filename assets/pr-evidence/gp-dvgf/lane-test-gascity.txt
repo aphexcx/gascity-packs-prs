@@ -1,0 +1,147 @@
+env -u GC_TEMPLATE $(if python3 -c 'import pytest, yaml, jsonschema' >/dev/null 2>&1; then echo 'python3 -m pytest'; else echo 'uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest'; fi) tests gascity/tests -q -p no:cacheprovider
+.................. [  0%]
+.......F............................... [  2%]
+........................................................................ [  4%]
+...............sssssssssssssssssssssssssssssssssssssssssssssssssssssss [  7%]
+ssssssssssssssssssssssssssssssssssssssss................................ [  9%]
+..................................................ssssssssssssssssssssss [ 12%]
+sss....ssssssss......................................................... [ 15%]
+........................................................................ [ 17%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+........................................................................ [ 25%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 33%]
+........................................................................ [ 36%]
+........................................................................ [ 38%]
+........................................................................ [ 41%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 49%]
+........................................................................ [ 51%]
+........................................................................ [ 54%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+........................................................................ [ 62%]
+........................................................................ [ 64%]
+........................................................................ [ 67%]
+........................................................................ [ 70%]
+........................................................................ [ 72%]
+........................................................................ [ 75%]
+........................................................................ [ 78%]
+.................................................................. [ 80%]
+................................................................................................................................................................................................................................................... [ 89%]
+................................................................. [ 91%]
+........................................................................................................... [ 95%]
+.......................................................................................................... [ 99%]
+...............                                                          [100%]
+=================================== FAILURES ===================================
+_ DefaultBranchResolutionTest.test_the_superseded_pipeline_is_gone_from_every_asset _
+
+self = <test_default_branch_resolution.DefaultBranchResolutionTest testMethod=test_the_superseded_pipeline_is_gone_from_every_asset>
+
+    def test_the_superseded_pipeline_is_gone_from_every_asset(self) -> None:
+        offenders = [
+            str(path.relative_to(REPO_ROOT))
+            for path in REPO_ROOT.rglob("*")
+            if path.is_file()
+            and path.suffix in {".toml", ".md", ".sh", ".py"}
+            and ".git/" not in str(path)
+            and path != Path(__file__)
+            and "HEAD branch: " in path.read_text(encoding="utf-8", errors="ignore")
+        ]
+>       self.assertFalse(
+            offenders,
+            "these still resolve the default branch over the network:\n  "
+            + "\n  ".join(offenders),
+        )
+E       AssertionError: ['.gc/<other-ticket>/make-test-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/evidence-scratch/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/red-py/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/review-scratch/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/gascity-packs-prs/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/c1ae854f-make-test-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/review2/clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/red/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/review/clone-base/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/review/clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/ab-base-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/red2/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/b217a722-make-test-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/red3/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/0af1ac61-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/last-step-f9218b2a/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/green-clone-94034b4b/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/red-clone-8e0f3e1c/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/green-clone-6e35e27f/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/del-cdfd5ce1/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/green-clone-15a84eae/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/make-test-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/base050/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/red/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/sample-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/review-clone/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/review-clone/.base050/tests/test_default_branch_resolution.py', '.gc/<other-ticket>/review-clone/.base/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/A/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/F/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/H/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/SUITE/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/C/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/D/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/E/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r3/B/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-items-in-comment/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-items-in-comment/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-by-hand-to-triggers/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-drop-reported/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-fence-line-with-text/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-unclosed-comment/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-unclosed-comment/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-old-skip-line-back/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-symlink/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-unclosed-comment/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-items-in-comment/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-old-skip-line-back/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-symlink/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-rename-lower/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/e97cbebc-longer-fence/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-fence-line-with-text/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-drop-security/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/e97cbebc-unclosed-comment/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-by-hand-to-triggers/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-items-in-fence/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/e97cbebc-pristine/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-longer-fence/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/e97cbebc-rename-lower/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-drop-security/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/suite-348d9916/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-drop-reported/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-old-skip-line-back/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/e97cbebc-symlink/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/suite-33634710/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-by-hand-to-triggers/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-fence-line-with-text/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/e97cbebc-fence-line-with-text/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-symlink/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-items-in-fence/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-pristine/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-pristine/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-drop-reported/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-pristine/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/suite-1bdb7f35/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-longer-fence/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-longer-fence/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-items-in-fence/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/33634710-rename-lower/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/348d9916-drop-security/tests/test_default_branch_resolution.py', '.gc/<other-ticket>-r2/1bdb7f35-rename-lower/tests/test_default_branch_resolution.py'] is not false : these still resolve the default branch over the network:
+E         .gc/<other-ticket>/make-test-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/evidence-scratch/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/red-py/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/review-scratch/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/gascity-packs-prs/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/c1ae854f-make-test-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/review2/clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/red/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/review/clone-base/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/review/clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/ab-base-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/red2/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/b217a722-make-test-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/red3/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/0af1ac61-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/last-step-f9218b2a/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/green-clone-94034b4b/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/red-clone-8e0f3e1c/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/green-clone-6e35e27f/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/del-cdfd5ce1/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/green-clone-15a84eae/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/make-test-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/base050/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/red/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/sample-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/review-clone/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/review-clone/.base050/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>/review-clone/.base/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/A/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/F/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/H/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/SUITE/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/C/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/D/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/E/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r3/B/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-items-in-comment/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-items-in-comment/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-by-hand-to-triggers/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-drop-reported/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-fence-line-with-text/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-unclosed-comment/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-unclosed-comment/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-old-skip-line-back/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-symlink/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-unclosed-comment/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-items-in-comment/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-old-skip-line-back/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-symlink/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-rename-lower/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/e97cbebc-longer-fence/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-fence-line-with-text/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-drop-security/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/e97cbebc-unclosed-comment/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-by-hand-to-triggers/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-items-in-fence/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/e97cbebc-pristine/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-longer-fence/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/e97cbebc-rename-lower/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-drop-security/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/suite-348d9916/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-drop-reported/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-old-skip-line-back/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/e97cbebc-symlink/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/suite-33634710/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-by-hand-to-triggers/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-fence-line-with-text/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/e97cbebc-fence-line-with-text/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-symlink/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-items-in-fence/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-pristine/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-pristine/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-drop-reported/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-pristine/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/suite-1bdb7f35/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-longer-fence/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-longer-fence/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-items-in-fence/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/33634710-rename-lower/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/348d9916-drop-security/tests/test_default_branch_resolution.py
+E         .gc/<other-ticket>-r2/1bdb7f35-rename-lower/tests/test_default_branch_resolution.py
+
+tests/test_default_branch_resolution.py:218: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_default_branch_resolution.py::DefaultBranchResolutionTest::test_the_superseded_pipeline_is_gone_from_every_asset
+1 failed, 2616 passed, 128 skipped, 10806 subtests passed in 476.11s (0:07:56)
+make: *** [test-gascity] Error 1
+exit=2

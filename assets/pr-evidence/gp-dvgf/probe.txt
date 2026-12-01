@@ -1,0 +1,33 @@
+== 1. nothing in place: the start script's refusal
+mail-relay: not starting: no program at <out>/city/.gc/services/mail-relay/gc-mail-relay or gc-mail-relay on PATH; see README.md "Build the program"; no settings file at <out>/city/.gc/services/mail-relay/settings.toml; see README.md "Write the settings file"
+rc=1
+== 2. README step 2: the program in the service folder
+Available Commands:
+  help        Help about any command
+  keygen      Make this city's encryption key and its signed key statement
+  run         Receive this city's mail from the relay until stopped
+  send        Seal a mail to a peer city and post it to the relay
+  serve       Listen for signed relay requests
+
+== 3. README step 3: settings file (signing key made here for the probe)
+-rw-------
+== 4. README step 4: keygen (output's key line shortened)
+key-id <key>
+public-key <key>
+keygen rc=0
+-rw------- <key-id>.key
+-rw-r--r-- <key-id>.statement
+== 4b. keygen again refuses
+rc=1
+an encryption key already exists in <out>/city/.gc/services/mail-relay/secrets; use keygen --rotate to add a new one
+== 5. the start script execs the agent; /healthz on GC_SERVICE_SOCKET
+socket present: yes
+process command: <out>/city/.gc/services/mail-relay/gc-mail-relay run --config <out>/city/.gc/services/mail-relay/settings.toml
+HTTP/1.1 200 OK
+{"city":"alpha","place":0,"degraded":"relay: key statement not published","faults":[]}
+agent rc after TERM=0
+== agent log (timestamps and paths shortened)
+<ts> start city=alpha place=0 keys=1 peers=0 key-id=<key-id>T061234Z-9df9a161
+<ts> publish-failed reason=unreachable
+<ts> publish-failed reason=unreachable
+<ts> stop place=0

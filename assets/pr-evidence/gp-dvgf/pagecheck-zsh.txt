@@ -1,0 +1,33 @@
+== step 3 block under zsh
+city = "alpha"
+relay-url = "https://relay.example.com"
+signing-key = "<out>/keys/alpha-signing.key"
+peers-dir = "<out>/city/.gc/services/mail-relay/peer-keys"
+api-url = "http://127.0.0.1:8372"
+gc-city = "alpha-city"
+gc = "<home>/.local/bin/gc"
+encryption-keys-dir = "<out>/city/.gc/services/mail-relay/secrets"
+state-dir = "<out>/city/.gc/services/mail-relay"
+rc=0
+== step 3 block again (settings.toml already there)
+rc=0 (mkdir refuses the existing peer-keys; settings.toml unchanged: 9 lines)
+== step 4 block under zsh
+key-id <key>
+public-key <key>
+total 16
+-rw-------  1 <user>  wheel   45 Dec  1 00:34 <key>.key
+-rw-r--r--  1 <user>  wheel  189 Dec  1 00:34 <key>.statement
+== modes
+drwx------ <out>/city/.gc/services/mail-relay/peer-keys
+-rw-r--r-- <out>/city/.gc/services/mail-relay/peer-keys/hub.pub
+-rw------- <out>/city/.gc/services/mail-relay/settings.toml
+== run.sh as gc runs it; /healthz on the socket
+healthz 200
+agent rc after TERM=0
+== step 5's grep (no relay here, so no published line is expected)
+grep rc=0
+== the log
+<ts> start city=alpha place=0 keys=1 peers=1 key-id=<key-id>
+<ts> publish-failed reason=unreachable
+<ts> publish-failed reason=unreachable
+<ts> stop place=0

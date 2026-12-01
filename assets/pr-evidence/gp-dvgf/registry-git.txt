@@ -1,0 +1,2 @@
+registry.toml: ok
+exit=0
