@@ -1,0 +1,21 @@
+KILLED   refusal-writes-a-file: 15 failed, 10 passed, 1 deselected in 6.17s
+KILLED   no-state-root-always-refuses: 2 failed, 23 passed, 1 deselected in 7.48s
+KILLED   settings-e-not-f: 1 failed, 24 passed, 1 deselected in 8.53s
+KILLED   broken-service-copy-falls-to-path: 1 failed, 24 passed, 1 deselected in 10.96s
+KILLED   relative-program-accepted: 1 failed, 24 passed, 1 deselected in 4.74s
+KILLED   relative-settings-accepted: 1 failed, 24 passed, 1 deselected in 3.28s
+KILLED   no-exec: 6 failed, 19 passed, 1 deselected in 2.70s
+KILLED   refusal-on-stdout: 15 failed, 10 passed, 1 deselected in 2.45s
+KILLED   refusal-exit-0: 15 failed, 10 passed, 1 deselected in 3.20s
+KILLED   path-before-service-folder: 3 failed, 22 passed, 1 deselected in 6.04s
+KILLED   program-variable-ignored: 4 failed, 21 passed, 1 deselected in 5.01s
+KILLED   settings-variable-ignored: 4 failed, 21 passed, 1 deselected in 2.16s
+KILLED   command-v-not-type-P: 1 failed, 24 passed, 1 deselected in 1.90s
+KILLED   no-x-recheck-after-PATH: 1 failed, 24 passed, 1 deselected in 1.96s
+KILLED   newline-kept: 1 failed, 24 passed, 1 deselected in 1.93s
+KILLED   environment-changed: 5 failed, 20 passed, 1 deselected in 1.80s
+KILLED   extra-argument: 6 failed, 19 passed, 1 deselected in 2.06s
+KILLED   only-first-missing-named: 1 failed, 24 passed, 1 deselected in 1.79s
+KILLED   variable-missing-falls-back: 1 failed, 24 passed, 1 deselected in 1.91s
+KILLED   section-name-dropped: 2 failed, 23 passed, 1 deselected in 1.87s
+20 of 20 killed
