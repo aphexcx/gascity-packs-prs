@@ -89,6 +89,7 @@ class Service:
         return _stand_in(self.root / "gc-mail-relay")
 
     def start(self, extra=None, drop=()):
+        before = self.snapshot()
         env = dict(self.env)
         env.update(extra or {})
         for name in drop:
@@ -102,6 +103,7 @@ class Service:
             text=True,
         )
         out, err = proc.communicate(timeout=30)
+        self.wrote = self.snapshot() != before
         return proc.pid, proc.returncode, out, err
 
     def recorded(self) -> list[str]:
@@ -121,7 +123,8 @@ def service(tmp_path: pathlib.Path) -> Service:
     return Service(tmp_path)
 
 
-def _refusal(code: int, out: str, err: str) -> str:
+def _refusal(service: Service, code: int, out: str, err: str) -> str:
+    assert not service.wrote, "the start script wrote a file while refusing"
     assert code != 0, (out, err)
     assert out == "", out
     lines = err.splitlines()
@@ -165,7 +168,7 @@ def test_service_command_is_the_tracked_executable_start_script():
 def test_no_program_refuses_in_one_line_and_runs_nothing(service):
     service.settings()
     _, code, out, err = service.start()
-    line = _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
     assert f"{service.root}/gc-mail-relay" in line
     assert "gc-mail-relay on PATH" in line
     assert 'README.md "Build the program"' in line
@@ -176,7 +179,7 @@ def test_no_program_refuses_in_one_line_and_runs_nothing(service):
 def test_no_settings_file_refuses_in_one_line_and_runs_nothing(service):
     service.program()
     _, code, out, err = service.start()
-    line = _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
     assert f"{service.root}/settings.toml" in line
     assert 'README.md "Write the settings file"' in line
     assert "on PATH" not in line
@@ -185,7 +188,7 @@ def test_no_settings_file_refuses_in_one_line_and_runs_nothing(service):
 
 def test_both_missing_are_named_in_the_same_one_line(service):
     _, code, out, err = service.start()
-    line = _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
     assert f"{service.root}/gc-mail-relay" in line
     assert f"{service.root}/settings.toml" in line
     assert not service.record.exists()
@@ -196,7 +199,7 @@ def test_program_variable_naming_a_missing_file_refuses_without_falling_back(ser
     service.settings()
     missing = tmp_path / "nowhere" / "gc-mail-relay"
     _, code, out, err = service.start({"GC_MAIL_RELAY_BIN": str(missing)})
-    line = _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
     assert f"{missing} (GC_MAIL_RELAY_BIN)" in line
     assert not service.record.exists()
 
@@ -206,24 +209,75 @@ def test_settings_variable_naming_a_missing_file_refuses_without_falling_back(se
     service.settings()
     missing = tmp_path / "nowhere" / "settings.toml"
     _, code, out, err = service.start({"GC_MAIL_RELAY_SETTINGS": str(missing)})
-    line = _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
     assert f"{missing} (GC_MAIL_RELAY_SETTINGS)" in line
     assert not service.record.exists()
 
 
-def test_a_program_that_is_not_an_executable_file_is_missing(service):
+def test_a_plain_file_on_path_is_not_a_program(service):
     service.settings()
-    (service.root / "gc-mail-relay").mkdir()
     (service.path_bin / "gc-mail-relay").write_text("#!/bin/sh\nexit 0\n")  # not executable
     _, code, out, err = service.start()
-    _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
+    assert f"no program at {service.root}/gc-mail-relay or gc-mail-relay on PATH" in line
+    assert not service.record.exists()
+
+
+@pytest.mark.parametrize("kind", ["plain file", "folder"])
+def test_a_program_in_the_service_folder_that_cannot_run_is_named_not_bypassed(service, kind):
+    service.settings()
+    broken = service.root / "gc-mail-relay"
+    if kind == "folder":
+        broken.mkdir()
+    else:
+        broken.write_text("#!/bin/sh\nexit 0\n")
+        broken.chmod(0o644)
+    _stand_in(service.path_bin / "gc-mail-relay")
+    _, code, out, err = service.start()
+    line = _refusal(service, code, out, err)
+    assert f"the program at {broken} is not an executable file" in line
+    assert not service.record.exists()
+
+
+def test_a_variable_naming_a_program_that_cannot_run_refuses(service, tmp_path):
+    service.settings()
+    service.program()
+    plain = tmp_path / "plain-file"
+    plain.write_text("#!/bin/sh\nexit 0\n")
+    plain.chmod(0o644)
+    _, code, out, err = service.start({"GC_MAIL_RELAY_BIN": str(plain)})
+    line = _refusal(service, code, out, err)
+    assert f"{plain} (GC_MAIL_RELAY_BIN) is not executable" in line
+    assert not service.record.exists()
+
+
+@pytest.mark.parametrize("variable", ["GC_MAIL_RELAY_BIN", "GC_MAIL_RELAY_SETTINGS"])
+def test_a_relative_path_in_a_variable_refuses(service, variable):
+    service.settings()
+    service.program()
+    (service.pack / "gc-mail-relay").write_text("#!/bin/sh\necho pack-copy > \"$RECORD\"\n")
+    (service.pack / "gc-mail-relay").chmod(0o755)
+    (service.pack / "settings.toml").write_text('city = "alpha"\n')
+    relative = "gc-mail-relay" if variable == "GC_MAIL_RELAY_BIN" else "settings.toml"
+    _, code, out, err = service.start({variable: relative})
+    line = _refusal(service, code, out, err)
+    assert f"{variable} is not a full path: {relative}" in line
+    assert not service.record.exists()
+
+
+def test_a_settings_path_that_is_a_folder_is_missing(service):
+    service.program()
+    (service.root / "settings.toml").mkdir()
+    _, code, out, err = service.start()
+    line = _refusal(service, code, out, err)
+    assert f"no settings file at {service.root}/settings.toml" in line
     assert not service.record.exists()
 
 
 def test_without_a_state_root_and_no_variables_it_refuses(service):
     _stand_in(service.path_bin / "gc-mail-relay")
     _, code, out, err = service.start(drop=["GC_SERVICE_STATE_ROOT"])
-    line = _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
     assert "GC_SERVICE_STATE_ROOT" in line and "GC_MAIL_RELAY_SETTINGS" in line
     assert not service.record.exists()
 
@@ -232,7 +286,7 @@ def test_a_newline_in_a_path_still_gives_one_line(service, tmp_path):
     odd = tmp_path / "a\nb" / "settings.toml"
     service.program()
     _, code, out, err = service.start({"GC_MAIL_RELAY_SETTINGS": str(odd)})
-    _refusal(code, out, err)
+    _refusal(service, code, out, err)
 
 
 def test_refusals_name_sections_the_install_page_has():
@@ -247,7 +301,6 @@ def test_refusals_name_sections_the_install_page_has():
 
 
 def _start_and_check(service, extra=None, *, program, settings):
-    before = service.snapshot()
     pid, code, out, err = service.start(extra)
     assert code == 0, (out, err)
     assert out == "" and err == "", (out, err)
@@ -263,7 +316,7 @@ def _start_and_check(service, extra=None, *, program, settings):
         "GC_CITY": service.env["GC_CITY"],
         "GC_CITY_PATH": service.env["GC_CITY_PATH"],
     }
-    assert service.snapshot() == before  # the script itself writes nothing
+    assert not service.wrote  # the script itself writes nothing
     return program
 
 
@@ -304,6 +357,24 @@ def test_variables_come_before_the_service_folder(service, tmp_path):
     )
 
 
+def test_both_variables_start_the_program_without_a_state_root(service, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    program = _stand_in(elsewhere / "relay-agent")
+    settings = elsewhere / "relay.toml"
+    settings.write_text('city = "alpha"\n')
+    pid, code, out, err = service.start(
+        {"GC_MAIL_RELAY_BIN": str(program), "GC_MAIL_RELAY_SETTINGS": str(settings)},
+        drop=["GC_SERVICE_STATE_ROOT"],
+    )
+    assert code == 0 and out == "" and err == "", (code, out, err)
+    rec = service.recorded()
+    assert rec[0] == f"pid={pid}"
+    assert [l for l in rec if l.startswith("arg=")] == ["arg=run", "arg=--config", f"arg={settings}"]
+    assert "env GC_SERVICE_STATE_ROOT=unset" in rec
+    assert not service.wrote
+
+
 def test_the_program_exit_status_is_the_service_exit_status(service):
     service.settings()
     service.program()
@@ -323,7 +394,7 @@ def test_settings_values_are_never_printed(service):
     settings = service.root / "settings.toml"
     settings.write_text(f'relay-url = "https://{secret}.example.com"\n')
     _, code, out, err = service.start()
-    line = _refusal(code, out, err)
+    line = _refusal(service, code, out, err)
     assert secret not in line
 
 
