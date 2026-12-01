@@ -1,0 +1,28 @@
+# Mail relay pack: the city's own gc runs the mail agent, gc-mail-relay, as a
+# service it starts, watches and restarts.
+#
+# The agent mails other cities through a hosted relay that only ever holds
+# sealed mail. It makes outbound HTTPS calls only and listens on nothing but
+# the Unix socket gc gives it for the health probe. README.md says how a
+# city's mayor builds it, writes its settings file and adds this pack.
+#
+# The pack holds no program and no key. The command is run.sh, which finds
+# the program and its settings file the city already has (in the service's
+# own folder by default) and execs "gc-mail-relay run"; while either is
+# missing it says so in one line and the service stays not ready.
+
+[pack]
+name = "mail-relay"
+version = "0.0.1"
+schema = 2
+
+[[service]]
+name = "mail-relay"
+kind = "proxy_process"
+
+[service.publication]
+visibility = "private"
+
+[service.process]
+command = ["./run.sh"]
+health_path = "/healthz"

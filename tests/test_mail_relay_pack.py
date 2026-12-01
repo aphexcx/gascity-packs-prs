@@ -237,7 +237,7 @@ def test_a_newline_in_a_path_still_gives_one_line(service, tmp_path):
 
 def test_refusals_name_sections_the_install_page_has():
     headings = {line.lstrip("#").strip() for line in README.read_text().splitlines() if line.startswith("#")}
-    named = set(re.findall(r'README\.md "([^"]+)"', RUN_SH.read_text()))
+    named = set(re.findall(r'README\.md \\?"([^"\\]+)\\?"', RUN_SH.read_text()))
     assert named == {"Build the program", "Write the settings file"}, named
     for section in named:
         assert any(h.endswith(section) for h in headings), (section, headings)
