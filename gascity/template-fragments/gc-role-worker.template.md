@@ -299,10 +299,18 @@ close. When it names neither, give it back with
 `gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> --unset-metadata gc.routed_to`:
 status open, the assignee the handoff recipient the bead names (`mayor` when
 it names none), and the routing key cleared, so the pool does not hand the
-finished bead to another worker. If the hand-back message fails to send,
-pause 5 seconds and retry once; if the retry fails too, add a bead comment
-naming the recipient and both errors, and still give the bead back: the PR
-handoff's failure close below is for a close, not for a hand-back. From then
+finished bead to another worker. If the recipient is a pool, not a named
+session, leave the assignee empty and set `gc.routed_to` to that pool, as pool
+dispatch does:
+`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee "" --set-metadata 'gc.routed_to=<pool>'`;
+a named session (`mayor` by default) keeps the form above. If the hand-back
+message fails to send, pause 5 seconds and retry once; if the retry fails too,
+add a bead comment naming the recipient and both errors and carrying the
+hand-back message's text (every delivered path, the PR URL and its state), and
+still give the bead back: the PR handoff's failure close below is for a close,
+not for a hand-back. When the bead's contract says close, a failed hand-back
+mail closes it by the PR handoff's failure close below instead; only a
+give-back takes the comment road. From then
 on the bead is not yours: no heartbeat, update, or close. Then end the turn by
 the Continue section, as after a close.
 
