@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -41,8 +42,14 @@ import (
 //     probe's missed set and the backfill delivers them once, in order.
 //   - Live replies: one in a thread that is not owed moves its cursor (live
 //     delivery works); one in an owed thread does not — the read skips it by
-//     its origin and moves past it. A read more than livenessOriginTTL after
-//     such a live copy replays it once more: a second copy over a lost one.
+//     its origin and moves past it. A session's own post never moves a
+//     cursor: it proves outbound works, not inbound (gp-34qs).
+//   - An owed thread has an end (gp-34qs): a read that fails — or a pick on a
+//     channel whose history read fails — goes to the back of the queue, and
+//     after livenessMaxRememberedReadFailures failed reads in a row the thread
+//     stops being owed, is named once in the notice and the dead letter, and
+//     its cursor moves to that probe's start. A gap mark that lands while a
+//     probe is in flight stands: the probe's settle clears no debt then.
 //   - The notice: a probe that leaves replies unread says so in one alert
 //     naming the channels and the stretches of time — a remembered thread's
 //     replies below the backfill window's floor (the window, or the bound
@@ -66,6 +73,9 @@ type livenessRememberedThread struct {
 	ReadAt time.Time `json:"read_at,omitempty"`
 	// Owed says a gap may have left replies above the cursor unread.
 	Owed bool `json:"owed,omitempty"`
+	// Failures counts the failed reads in a row since the last one that went
+	// through; at livenessMaxRememberedReadFailures the debt ends (gp-34qs).
+	Failures int `json:"failures,omitempty"`
 }
 
 // rememberedProbe carries one channel's remembered-thread inputs into
@@ -76,10 +86,15 @@ type rememberedProbe struct {
 	lastLive string          // the last live event's ts, "" for none
 	readTo   string          // the ts the channel's history was last read to, "" for unknown
 	// outputs
-	freeThrough []string         // parents read through at no cost
-	failed      []string         // remembered-path reads that failed
-	lost        []rememberedLoss // replies below the floor no read can replay
-	history     string           // the unread channel stretch, rendered, "" for none
+	freeThrough []string            // parents read through at no cost
+	failed      []rememberedFailure // remembered-path reads that failed, the channel's skipped picks included
+	lost        []rememberedLoss    // replies below the floor no read can replay
+	history     string              // the unread channel stretch, rendered, "" for none
+}
+
+// rememberedFailure is one remembered-path read that failed, and why.
+type rememberedFailure struct {
+	parent, why string
 }
 
 // rememberedLoss is one remembered thread's replies the backfill window's
@@ -116,8 +131,9 @@ func rememberedIndex(list []livenessRememberedThread, parentTS string) (int, boo
 // rememberThreadLocked notes that a session took part in the thread rooted at
 // parentTS in a watched channel: at is the message's ts ("" for none),
 // newCursor the cursor a thread not yet remembered starts at, and advance
-// says the message proves live delivery reached it (a live reply, a
-// session's post), so a thread that is not owed moves its cursor up to it.
+// says the message proves live delivery reached it (a live reply; never a
+// session's own post, which proves only that outbound works), so a thread
+// that is not owed moves its cursor up to it.
 // A channel not watched is left alone: a remembered thread is read only on a
 // watched channel. Caller holds l.mu.
 func (l *inboundLiveness) rememberThreadLocked(channel, parentTS, at, newCursor string, advance bool, activeAt time.Time) {
@@ -158,7 +174,10 @@ func (l *inboundLiveness) rememberedCursorFromLocked(ts string) string {
 
 // rememberPublished notes a session's delivered post into the thread rooted
 // at rootTS (the post's own ts for a top-level post): ts is the post's ts, or
-// "" for a file post, which has none. Nil-safe.
+// "" for a file post, which has none. The post never moves a remembered
+// thread's cursor: Slack accepting it says nothing of inbound, and a reply
+// written in a gap before it would sit below the cursor, never read (the
+// Fable read of round 1, gp-34qs). Nil-safe.
 func (l *inboundLiveness) rememberPublished(channel, rootTS, ts string) {
 	if l == nil || channel == "" || rootTS == "" {
 		return
@@ -169,7 +188,7 @@ func (l *inboundLiveness) rememberPublished(channel, rootTS, ts string) {
 	if ts == "" {
 		ts = slackTSFromTime(now)
 	}
-	l.rememberThreadLocked(channel, rootTS, ts, l.rememberedCursorFromLocked(ts), true, now)
+	l.rememberThreadLocked(channel, rootTS, ts, l.rememberedCursorFromLocked(ts), false, now)
 }
 
 // seedRememberedThreads takes, on start, the own-thread registry's threads a
@@ -252,7 +271,7 @@ func (l *inboundLiveness) capRememberedLocked() {
 
 // expireRememberedLocked forgets the threads idle past
 // livenessRememberedThreadTTL that owe nothing; an owed one waits for its
-// read. Caller holds l.mu.
+// read, or for the failed reads that end its debt. Caller holds l.mu.
 func (l *inboundLiveness) expireRememberedLocked(now time.Time) {
 	cutoff := now.Add(-livenessRememberedThreadTTL)
 	for _, ch := range l.channels {
@@ -270,9 +289,11 @@ func (l *inboundLiveness) expireRememberedLocked(now time.Time) {
 }
 
 // markRememberedOwedLocked marks every remembered thread owed one read: a gap
-// in live delivery may have left replies above its cursor unread. Caller
-// holds l.mu.
+// in live delivery may have left replies above its cursor unread. It moves
+// owedGen, so a probe in flight, whose reads may not cover this gap, clears
+// no debt when it settles (gp-34qs). Caller holds l.mu.
 func (l *inboundLiveness) markRememberedOwedLocked() {
+	l.owedGen++
 	for _, ch := range l.channels {
 		for i := range ch.Remembered {
 			if !ch.Remembered[i].Owed {
@@ -375,11 +396,16 @@ func (l *inboundLiveness) threadReadCursor(r threadRead, missed []missedMessage,
 // (or any read, while the thread owes nothing) delivered or knew; a read that
 // went through clears the debt and stamps ReadAt; a read that did not keeps
 // the thread owed at the front of the queue. A thread read through at no cost
-// clears its debt; a failed remembered-path read goes to the back.
-func (l *inboundLiveness) settleRemembered(reads []threadRead, missed []missedMessage, incomplete map[string]bool, rps map[string]*rememberedProbe) {
+// clears its debt; a failed remembered-path read goes to the back, and the
+// livenessMaxRememberedReadFailures-th in a row ends the debt: the thread is
+// named once (the notice and the dead letter) and its cursor moves to
+// probeAt, the probe's start. gen is owedGen as the probe took it: when a gap
+// mark moved it since, no debt is cleared or ended (gp-34qs).
+func (l *inboundLiveness) settleRemembered(reads []threadRead, missed []missedMessage, incomplete map[string]bool, rps map[string]*rememberedProbe, gen uint64, probeAt string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
+	settled := l.owedGen == gen
 	for _, r := range reads {
 		ch := l.channels[r.channel]
 		if ch == nil {
@@ -390,35 +416,60 @@ func (l *inboundLiveness) settleRemembered(reads []threadRead, missed []missedMe
 			continue
 		}
 		e := &ch.Remembered[i]
+		if e.Failures != 0 {
+			e.Failures = 0 // the read went through: the thread is readable
+			l.stateDirty = true
+		}
 		covers := compareSlackTS(r.oldest, e.Cursor) <= 0
 		cursor, drained := l.threadReadCursor(r, missed, now)
 		if (covers || !e.Owed) && compareSlackTS(cursor, e.Cursor) > 0 {
 			e.Cursor = cursor
 			l.stateDirty = true
 		}
-		if covers && drained && r.complete && !incomplete[r.channel] {
+		if settled && covers && drained && r.complete && !incomplete[r.channel] {
 			e.Owed = false
 			e.ReadAt = now
 			l.stateDirty = true
 		}
 	}
-	for channel, rp := range rps {
+	for _, channel := range slices.Sorted(maps.Keys(rps)) {
+		rp := rps[channel]
 		ch := l.channels[channel]
 		if ch == nil {
 			continue
 		}
 		for _, p := range rp.freeThrough {
-			if i, found := rememberedIndex(ch.Remembered, p); found {
+			if i, found := rememberedIndex(ch.Remembered, p); found && settled {
 				ch.Remembered[i].Owed = false
 				ch.Remembered[i].ReadAt = now
+				ch.Remembered[i].Failures = 0
 				l.stateDirty = true
 			}
 		}
-		for _, p := range rp.failed {
-			if i, found := rememberedIndex(ch.Remembered, p); found {
-				ch.Remembered[i].ReadAt = now
-				l.stateDirty = true
+		for _, f := range rp.failed {
+			i, found := rememberedIndex(ch.Remembered, f.parent)
+			if !found {
+				continue
 			}
+			e := &ch.Remembered[i]
+			e.ReadAt = now
+			e.Failures++
+			l.stateDirty = true
+			if !settled || !e.Owed || e.Failures < livenessMaxRememberedReadFailures {
+				continue
+			}
+			to := probeAt
+			if compareSlackTS(to, e.Cursor) < 0 {
+				to = e.Cursor
+			}
+			log.Printf("inbound liveness: channel=%s remembered thread %s: its read failed %d times in a row (the last: %s) — no longer owed; its replies after %s are unread, named in the notice", channel, e.ParentTS, e.Failures, f.why, e.Cursor)
+			l.pendingNotices = append(l.pendingNotices, fmt.Sprintf("<#%s> thread %s: its read failed %d times in a row (the last: %s); its replies from %s to %s are unread",
+				channel, e.ParentTS, e.Failures, f.why, slackTSClock(e.Cursor), slackTSClock(to)))
+			l.pendingLosses = append(l.pendingLosses, livenessRetiredHold{channel: channel, threadTS: e.ParentTS, cursor: e.Cursor,
+				reason: fmt.Sprintf("inbound liveness: a remembered thread's read failed %d times in a row (the last: %s) — its replies between %s and %s were never read: read the thread from Slack and re-post them by hand", e.Failures, f.why, e.Cursor, to)})
+			e.Owed = false
+			e.Failures = 0
+			e.Cursor = to
 		}
 	}
 }
