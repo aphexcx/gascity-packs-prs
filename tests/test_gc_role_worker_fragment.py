@@ -254,6 +254,30 @@ def test_staged_fallback_comment_carries_the_hand_back_message_text() -> None:
             < staged.index("From then on the bead is not yours"))
 
 
+# Two failed sends, two dispositions, one failure path each: a give-back takes
+# the comment and is still given back; a bead whose contract says close takes
+# the PR handoff's failure close and never the comment.
+FAILURE_PATHS = {
+    "give back": ("and still give the bead back: the PR handoff's failure close below is for a "
+                  "close, not for a hand-back."),
+    "close": ("When the bead's contract says close, a failed hand-back mail closes it by the PR "
+              "handoff's failure close below instead; only a give-back takes the comment road."),
+}
+
+
+def test_staged_hand_back_failure_has_one_path_for_each_disposition() -> None:
+    staged = staged_paragraph()
+    for disposition, path in FAILURE_PATHS.items():
+        assert staged.count(path) == 1, disposition
+    assert (staged.index("If the hand-back message fails to send")
+            < staged.index(FAILURE_PATHS["give back"]) < staged.index(FAILURE_PATHS["close"])
+            < staged.index("From then on the bead is not yours"))
+    # The failure close the close disposition names is the PR handoff's own.
+    handoff = flat(close_section().split("PR handoff.", 1)[1])
+    assert "`gc.failure_class=pr_handoff_failed`" in handoff
+    assert handoff.count("record the failure contract") == 1
+
+
 def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None:
     close = close_section()
     assert STAGED_OPENER in close
