@@ -205,6 +205,38 @@ def test_close_staged_paragraph_hands_finished_work_back_open() -> None:
     assert [staged.index(step) for step in steps] == sorted(staged.index(step) for step in steps)
 
 
+# A pool is reached by its routing key, never by an assignee: an assignee on
+# pool work is not pool demand (gastown/agents/mayor/prompt.template.md), so a
+# pool named as the assignee would leave the finished bead where no session
+# ever picks it up. A named session is reached by its assignee.
+NAMED_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> '
+                   "--unset-metadata gc.routed_to`")
+POOL_SENTENCE = ("If the recipient is a pool, not a named session, leave the assignee empty and "
+                 "set `gc.routed_to` to that pool, as pool dispatch does:")
+POOL_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee "" '
+                  "--set-metadata 'gc.routed_to=<pool>'`")
+NAMED_KEEPS = "a named session (`mayor` by default) keeps the form above."
+
+
+def test_staged_give_back_assigns_a_named_session_and_routes_a_pool() -> None:
+    staged = staged_paragraph()
+    # A named session: the assignee set, the routing key cleared. Once.
+    assert staged.count(NAMED_GIVE_BACK) == 1
+    # A pool: the assignee empty, gc.routed_to set to the pool. Once.
+    assert staged.count(POOL_SENTENCE) == 1
+    assert staged.count(POOL_GIVE_BACK) == 1
+    assert staged.count(NAMED_KEEPS) == 1
+    # The pool form qualifies the named form, before the failure road.
+    assert (staged.index(NAMED_GIVE_BACK) < staged.index(POOL_SENTENCE)
+            < staged.index(POOL_GIVE_BACK) < staged.index(NAMED_KEEPS)
+            < staged.index("If the hand-back message fails to send"))
+    # Each form carries its own assignee and routing key, and neither the other's.
+    assert staged.count("--assignee <recipient>") == 1
+    assert staged.count('--assignee ""') == 1
+    assert staged.count("--unset-metadata gc.routed_to") == 1
+    assert staged.count("gc.routed_to=<pool>") == 1
+
+
 def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None:
     close = close_section()
     assert STAGED_OPENER in close
