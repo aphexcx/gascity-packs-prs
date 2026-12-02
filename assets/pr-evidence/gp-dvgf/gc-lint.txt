@@ -1,0 +1,3 @@
+$ gc lint mail-relay   # at adcefc1cfe630c4ba0cb2ac0520668e1dec72694, gc dev
+gc lint: <worktree>/mail-relay: ok
+exit=0

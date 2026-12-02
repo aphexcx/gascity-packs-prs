@@ -1,0 +1,10 @@
+# public-repo scan at adcefc1cfe630c4ba0cb2ac0520668e1dec72694: added lines of f45e6e5675317d91af2bd6fccf7f0a2018f28f63..HEAD and its commit messages, one case-insensitive pattern of our city, box, person and host names, home and temp paths, Slack ids and timestamps, tokens and private keys (pattern kept in the lane, not here)
+$ git diff START..HEAD | grep '^+' | grep -c -i -E PATTERN
+0
+$ git log --format=%B START..HEAD | grep -i -E PATTERN | grep -v -c 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+0
+# addresses the page names:
+143:http://127.0.0.1:8372
+85:https://github.com/aphexcx/gascity-packs-prs/tree/main/mail-relay
+70:https://github.com/aphexcx/gascity.git
+17:https://relay.example.com

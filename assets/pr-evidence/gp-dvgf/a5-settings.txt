@@ -1,0 +1,6 @@
+# A5: every settings key the page names, against the agent's settings table (<other-ticket> evidence README, 'Settings and defaults'), at adcefc1cfe630c4ba0cb2ac0520668e1dec72694
+agent settings: ['api-url', 'city', 'config', 'encryption-keys-dir', 'gc', 'gc-city', 'peers-dir', 'relay-url', 'request-limit', 'signing-key', 'socket', 'state-dir', 'wait']
+page table keys (12): ['city', 'relay-url', 'signing-key', 'peers-dir', 'api-url', 'gc-city', 'gc', 'encryption-keys-dir', 'state-dir', 'socket', 'wait', 'request-limit'] not in agent: []
+page settings.toml keys (9): ['city', 'relay-url', 'signing-key', 'peers-dir', 'api-url', 'gc-city', 'gc', 'encryption-keys-dir', 'state-dir'] not in agent: []
+agent settings the table does not list: ['config'] (config: the start script passes --config)
+exit=0

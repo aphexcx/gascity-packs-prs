@@ -1,0 +1,7 @@
+$ git -C <worktree> diff --stat f45e6e5675317d91af2bd6fccf7f0a2018f28f63..adcefc1cfe630c4ba0cb2ac0520668e1dec72694
+ mail-relay/README.md          | 254 ++++++++++++++++++++++++++
+ mail-relay/pack.toml          |  29 +++
+ mail-relay/run.sh             |  81 +++++++++
+ tests/test_mail_relay_pack.py | 406 ++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 770 insertions(+)
+exit=0
