@@ -649,3 +649,20 @@ def test_step5_shows_no_old_published_line_after_the_start_script_refused(tmp_pa
         "mail-relay: not starting: no settings file at /x/settings.toml; see README.md \"Write the settings file\"",
     ]
     assert _step5(tmp_path, shell, log) == []
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_shows_no_old_published_line_after_the_program_refused(tmp_path, shell):
+    log = OLD_START + ["settings: relay-url: required"]
+    assert _step5(tmp_path, shell, log) == []
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_keeps_a_republish_after_the_newest_start(tmp_path, shell):
+    log = OLD_START + [
+        "2026-12-01T11:00:00Z start city=alpha place=3 keys=1 peers=1 key-id=k1",
+        "2026-12-01T11:00:01Z publish-failed reason=unreachable",
+        "2026-12-01T11:00:09Z published key-id=k1 issued=1",
+        "2026-12-01T11:02:00Z filed id=m1 from=hub",
+    ]
+    assert _step5(tmp_path, shell, log) == [log[-2]]
