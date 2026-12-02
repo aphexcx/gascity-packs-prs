@@ -179,8 +179,9 @@ STAGED_HAND_BACK = (
     "handoff recipient the bead names (`mayor` when it names none), and the routing key "
     "cleared, so the pool does not hand the finished bead to another worker.",
     # a failed hand-back send never turns into the PR handoff's failure close
-    "add a bead comment naming the recipient and both errors, and still give the bead back: "
-    "the PR handoff's failure close below is for a close, not for a hand-back.",
+    "add a bead comment naming the recipient and both errors",
+    "and still give the bead back: the PR handoff's failure close below is for a close, not "
+    "for a hand-back.",
     "From then on the bead is not yours: no heartbeat, update, or close.",
     # (d) the turn ends by Continue
     "Then end the turn by the Continue section, as after a close.",
@@ -235,6 +236,22 @@ def test_staged_give_back_assigns_a_named_session_and_routes_a_pool() -> None:
     assert staged.count('--assignee ""') == 1
     assert staged.count("--unset-metadata gc.routed_to") == 1
     assert staged.count("gc.routed_to=<pool>") == 1
+
+
+# When both sends fail, the comment is the only place the hand-back is
+# written: the recipient needs what the unsent message said, not only why it
+# was not sent.
+FALLBACK_COMMENT = ("add a bead comment naming the recipient and both errors and carrying the "
+                    "hand-back message's text (every delivered path, the PR URL and its state), "
+                    "and still give the bead back")
+
+
+def test_staged_fallback_comment_carries_the_hand_back_message_text() -> None:
+    staged = staged_paragraph()
+    assert staged.count(FALLBACK_COMMENT) == 1
+    # The comment is written after the retry fails and before the give-back.
+    assert (staged.index("if the retry fails too") < staged.index(FALLBACK_COMMENT)
+            < staged.index("From then on the bead is not yours"))
 
 
 def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None:
