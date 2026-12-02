@@ -1,0 +1,8 @@
+# main at 5f8ec24ac8cd2addc0924dd59d1ac5db98b0be68, start 15:41:45Z, uptime 23.28 16.25 13.85
+$ verify -C slack-full/adapter go test -race -count=30 -run '^TestArrivalCoversLegacyThreadRoutes$' .
+# exit: 0
+# runs failed: 0; DATA RACE reports: 0
+# head at 77c19664f8bb703533345bebe47c17acb1dea126, start 15:41:59Z, uptime 25.34 17.05 14.18
+$ verify -C slack-full/adapter go test -race -count=30 -run '^TestArrivalCoversLegacyThreadRoutes$' .
+# exit: 0
+# runs failed: 0; DATA RACE reports: 0
