@@ -278,6 +278,12 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
     assert "Close nothing unless the bead's own contract says close; then close as it says." in close
     assert "--unset-metadata gc.routed_to" in close
+    # A pooled recipient is routed, not assigned: an assignee on pool work is
+    # not pool demand, so no session would ever pick the finished bead up.
+    pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                     "and set `gc.routed_to` to that pool, as pool dispatch does:")
+    assert " ".join(prompt.split()).count(pool_sentence) == 1
+    assert pool_sentence in close
     assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
     assert "(for example `prepared` or `investigated`)" in close
