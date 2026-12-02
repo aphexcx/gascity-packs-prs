@@ -1,0 +1,26 @@
+# head: 77c19664f8bb703533345bebe47c17acb1dea126; each mutant changes one string in one file of a separate clone of the head; the 15 new tests run by name through the verify function
+M1 a confirmed stall marks nothing owed: KILLED by 4 test(s): TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow, TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels, TestRememberedThreadReplyIsNotDeliveredAgainWhenItsLiveEventArrives, TestRememberedThreadReplyUnderAnOldParentIsDeliveredOnceAfterAnOutage
+M2 a reconnect or start marks nothing owed: KILLED by 6 test(s): TestASocketReconnectOwesEveryRememberedThreadARead, TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart, TestPublishedThreadIsRememberedForTheNextOutage, TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread, TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap, TestRememberedThreadsSurviveARestart
+M3 no per-probe bound: KILLED by 3 test(s): TestASocketReconnectOwesEveryRememberedThreadARead, TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow, TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels
+M4 the most recently read first: KILLED by 2 test(s): TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow, TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels
+M5 a live reply moves an owed thread's cursor: KILLED by 1 test(s): TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns
+M6 no hand-over at the 24-hour line: KILLED by 1 test(s): TestRememberedPendingThreadIsHandedOverNotRetiredAtTheScanWindow
+M7 no seed from the own-thread registry: KILLED by 1 test(s): TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart
+M8 a /publish reply is not remembered: KILLED by 1 test(s): TestPublishedThreadIsRememberedForTheNextOutage
+M9 live delivery's return marks nothing owed: KILLED by 2 test(s): TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets, TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns
+M10 no free read-through from the page: KILLED by 1 test(s): TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap
+M11 replies below the floor are replayed, not named: KILLED by 2 test(s): TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow, TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread
+M12 no channel-history line (D4): KILLED by 1 test(s): TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread
+M13 the cap forgets the most recently active: KILLED by 1 test(s): TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets
+M14 the cap forgets an owed thread silently: KILLED by 1 test(s): TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets
+M15 the alarm does not name the unrecoverable replies: KILLED by 1 test(s): TestStallNoticesNameTheRepliesTheProbeCannotRecover
+M16 the recovery line does not name them: KILLED by 1 test(s): TestStallNoticesNameTheRepliesTheProbeCannotRecover
+M17 the retire notice keeps the old words: KILLED by 1 test(s): TestRememberedPendingThreadIsHandedOverNotRetiredAtTheScanWindow
+M18 a read-through does not clear the debt: KILLED by 2 test(s): TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns, TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap
+M19 a replayed reply does not remember its thread: SURVIVED by 0 test(s): -
+M20 a live reply does not remember its thread: KILLED by 11 test(s): TestASocketReconnectOwesEveryRememberedThreadARead, TestRememberedPendingThreadIsHandedOverNotRetiredAtTheScanWindow, TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow, TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets, TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread, TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels, TestRememberedThreadReplyIsNotDeliveredAgainWhenItsLiveEventArrives, TestRememberedThreadReplyUnderAnOldParentIsDeliveredOnceAfterAnOutage, TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns, TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap, TestRememberedThreadsSurviveARestart
+M21 a failed remembered-path read goes pending: SURVIVED by 0 test(s): -
+M22 the state file drops the remembered threads: KILLED by 1 test(s): TestRememberedThreadsSurviveARestart
+M23 the notice is posted with nothing left unread: KILLED by 3 test(s): TestRememberedThreadNoNoticeWhenEverythingWasRead, TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow, TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets
+# 21 of 23 killed
+# clone clean after the runs: yes
