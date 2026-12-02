@@ -1,0 +1,41 @@
+# the page's step 2 block of e2e9890f, run as written under bash: real clone from GitHub, real build
+== shell: /opt/homebrew/bin/bash; go version go1.27.3 darwin/arm64
+== the block, from mail-relay/README.md:
+SVC="$PWD/.gc/services/mail-relay"
+GC_FORK_REV=895cf97a2d6993e791003dc1cb8f0d16a1130e69
+SRC="$(mktemp -d)/gascity"
+git clone https://github.com/aphexcx/gascity.git "$SRC" &&
+  git -C "$SRC" checkout --detach "$GC_FORK_REV" &&
+  (cd "$SRC" && CGO_ENABLED=0 GOTOOLCHAIN=local go build -buildvcs=true -o "$SVC/gc-mail-relay" ./cmd/gc-mail-relay) &&
+  go version -m "$SVC/gc-mail-relay" | grep -F "vcs.revision=$GC_FORK_REV" &&
+  go version -m "$SVC/gc-mail-relay" | grep -F "vcs.modified=false" &&
+  "$SVC/gc-mail-relay" --help
+== run in <city>, a fresh scratch folder laid out as a city's folder
+Cloning into '<tmp>/tmp.ITT7oXXE07/gascity'...
+HEAD is now at 895cf97a2 Relay mail wakes a recipient only through its wake list (<other-ticket>) (#144)
+	build	vcs.revision=895cf97a2d6993e791003dc1cb8f0d16a1130e69
+	build	vcs.modified=false
+Serve sealed intercity mail
+
+Usage:
+  gc-mail-relay [command]
+
+Available Commands:
+  help        Help about any command
+  keygen      Make this city's encryption key and its signed key statement
+  run         Receive this city's mail from the relay until stopped
+  send        Seal a mail to a peer city and post it to the relay
+  serve       Listen for signed relay requests
+
+Flags:
+  -h, --help   help for gc-mail-relay
+
+Use "gc-mail-relay [command] --help" for more information about a command.
+block exit=0 (15 s)
+== go version -m, the lines that name the source
+	path	github.com/gastownhall/gascity/cmd/gc-mail-relay
+	build	vcs=git
+	build	vcs.revision=895cf97a2d6993e791003dc1cb8f0d16a1130e69
+	build	vcs.time=2026-11-29T08:10:42Z
+	build	vcs.modified=false
+work=<scratch>/real/run.WPn2Ju
