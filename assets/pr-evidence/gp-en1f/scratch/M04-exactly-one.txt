@@ -1,0 +1,16 @@
+M04-exactly-one: the condition of exactly one other member taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- if other != nil || m == nil || m.Member == nil {
++ if m == nil || m.Member == nil {
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 2
+failing rows:
+  server TestJoinTeammateEachConditionRefuses/second_other_member_only_invited
+  server TestJoinTeammateEachConditionRefuses/two_other_members
+rows this change must fail:
+  server TestJoinTeammateEachConditionRefuses/two_other_members: FAIL
+  server TestJoinTeammateEachConditionRefuses/second_other_member_only_invited: FAIL
+verdict: BITES

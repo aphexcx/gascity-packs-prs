@@ -1,0 +1,18 @@
+F4-fake-unscripted: the fake answers an unscripted space
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/fakes/fakegoogle/membership.go
+- 	if !ok && s.MemberListError == nil {
+- 		return false
+- 	}
+- 
++ 	_ = ok
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 1
+failing rows:
+  fakegoogle TestJoinTeammateMemberListModel/unscripted_space
+rows this change must fail:
+  fakegoogle TestJoinTeammateMemberListModel/unscripted_space: FAIL
+verdict: BITES

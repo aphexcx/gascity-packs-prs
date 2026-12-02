@@ -1,0 +1,17 @@
+M11-show-invited: the read no longer asks for invited members
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/chat/membership.go
+- &showInvited=true
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 4
+failing rows:
+  chat TestJoinTeammateMembersRead/more_than_one_page_fails
+  chat TestJoinTeammateMembersRead/reads_everyone_once
+  server TestJoinTeammateEachConditionRefuses/second_other_member_only_invited
+  server TestJoinTeammateRoadOpens
+rows this change must fail:
+  server TestJoinTeammateEachConditionRefuses/second_other_member_only_invited: FAIL
+verdict: BITES

@@ -1,0 +1,18 @@
+M13-one-page: a list with a further page is taken as the whole list
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/chat/membership.go
+- 	if list.NextPageToken != "" {
+- 		return nil, errors.New("the member list has more than one page")
+- 	}
+- 
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 2
+failing rows:
+  chat TestJoinTeammateMembersRead/more_than_one_page_fails
+  server TestJoinTeammateEachConditionRefuses/members_on_more_than_one_page
+rows this change must fail:
+  server TestJoinTeammateEachConditionRefuses/members_on_more_than_one_page: FAIL
+verdict: BITES

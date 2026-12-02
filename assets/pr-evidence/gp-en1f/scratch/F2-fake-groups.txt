@@ -1,0 +1,19 @@
+F2-fake-groups: the fake's filter of group members taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/fakes/fakegoogle/membership.go
+- 		if m != nil && m.GroupMember != nil && q.Get("showGroups") != "true" {
+- 			continue
+- 		}
+- 
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 2
+failing rows:
+  fakegoogle TestJoinTeammateMemberListModel/joined_people_only
+  fakegoogle TestJoinTeammateMemberListModel/with_invited
+rows this change must fail:
+  fakegoogle TestJoinTeammateMemberListModel/joined_people_only: FAIL
+  fakegoogle TestJoinTeammateMemberListModel/with_invited: FAIL
+verdict: BITES

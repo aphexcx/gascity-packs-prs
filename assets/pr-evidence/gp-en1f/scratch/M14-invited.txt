@@ -1,0 +1,26 @@
+M14-invited: the INVITED condition taken out: the teammate test runs on every read
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- 	if answer.Result != "" {
+- 		return answer
+- 	}
+- 	// Only an INVITED read reaches here.
++ 	if answer.Result != "" && !s.teammateDirect(ctx, c, input.Space, identity) {
++ 		return answer
++ 	}
++ 	// Only an INVITED read reaches here.
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 4
+failing rows:
+  server TestJoinTeammateNotInvitedIsUntouched/already_member
+  server TestJoinTeammateNotInvitedIsUntouched/membership_read_fails
+  server TestJoinTeammateNotInvitedIsUntouched/no_invitation
+  server TestJoinTeammateNotInvitedIsUntouched/no_membership_at_all
+rows this change must fail:
+  server TestJoinTeammateNotInvitedIsUntouched/already_member: FAIL
+  server TestJoinTeammateNotInvitedIsUntouched/no_invitation: FAIL
+  server TestJoinTeammateNotInvitedIsUntouched/no_membership_at_all: FAIL
+  server TestJoinTeammateNotInvitedIsUntouched/membership_read_fails: FAIL
+verdict: BITES

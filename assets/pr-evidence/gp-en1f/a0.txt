@@ -1,0 +1,9 @@
+A0, read at START f45e6e5675317d91af2bd6fccf7f0a2018f28f63, the commit the branch was cut from
+$ git merge-base --is-ancestor f6124631fb8a014b7967e7ae14d3bae79f6c7734 START
+exit 0
+$ git grep -c 'book.Any()' START -- gchat/adapter/internal/server/join.go
+gchat/adapter/internal/server/join.go:1
+$ git grep -n 'teammate_direct\|no_code_needed\|JoinTeammate' START -- gchat
+exit 1 (nothing printed)
+$ git rev-parse origin/main (fetched before the pull request)
+f45e6e5675317d91af2bd6fccf7f0a2018f28f63

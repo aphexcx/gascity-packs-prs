@@ -55,6 +55,26 @@ func (c *Client) ReadOwnMembership(ctx context.Context, space, identity string) 
 	return membershipCall(ctx, c.httpClient, c.ep.ChatAPIBase, http.MethodGet, space+"/members/"+strings.TrimPrefix(identity, "users/"), nil)
 }
 
+// ReadMembers is the join's one read of a space's members (C7). It asks for
+// invited and Google Group members too, so no member is left out of the
+// count, and it refuses an answer that has a further page: one read must
+// give the whole list. It reads and never writes. UNPROVEN (C7 premise U3): Google
+// documents the list read, not that it answers an invited account or that
+// it carries each member's domainId.
+func (c *Client) ReadMembers(ctx context.Context, space string) ([]*api.Membership, error) {
+	if !membershipSpace.MatchString(space) {
+		return nil, errors.New("invalid membership resource")
+	}
+	var list api.ListMembershipsResponse
+	if err := membershipRequest(ctx, c.httpClient, c.ep.ChatAPIBase, http.MethodGet, space+"/members?showGroups=true&showInvited=true", nil, &list); err != nil {
+		return nil, err
+	}
+	if list.NextPageToken != "" {
+		return nil, errors.New("the member list has more than one page")
+	}
+	return list.Memberships, nil
+}
+
 // PrepareJoinSelf validates the candidate acceptance call before approval is
 // consumed. The returned function sends it after consumption is durable, without
 // a second local expiry check that could spend approval without sending a write.
@@ -76,19 +96,30 @@ func (c *Client) PrepareJoinSelf(ctx context.Context, space, identity string, to
 }
 
 func membershipCall(ctx context.Context, client *http.Client, base, method, name string, body []byte) (*api.Membership, error) {
+	var membership api.Membership
+	if err := membershipRequest(ctx, client, base, method, name, body, &membership); err != nil {
+		return nil, err
+	}
+	return &membership, nil
+}
+
+// membershipRequest makes one membership call and decodes its answer into
+// out. A refusal keeps only Google's HTTP code and status word, and no body
+// is read past 64 KiB.
+func membershipRequest(ctx context.Context, client *http.Client, base, method, name string, body []byte, out any) error {
 	if base == "" {
 		base = "https://chat.googleapis.com"
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(base, "/")+"/v1/"+name, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -102,11 +133,7 @@ func membershipCall(ctx context.Context, client *http.Client, base, method, name
 		if !googleStatus.MatchString(status) {
 			status = "UNKNOWN"
 		}
-		return nil, &MembershipError{HTTP: res.StatusCode, Status: status}
+		return &MembershipError{HTTP: res.StatusCode, Status: status}
 	}
-	var membership api.Membership
-	if err = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&membership); err != nil {
-		return nil, err
-	}
-	return &membership, nil
+	return json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(out)
 }
