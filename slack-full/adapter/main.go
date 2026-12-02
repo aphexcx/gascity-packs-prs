@@ -1733,13 +1733,7 @@ func main() {
 	// Wire the users.info display-name cache. Nil-safe consumer path
 	// (nil disables resolution — raw ids pass through). hq-uxln9.
 	cfg.userNames = newUserNameCache()
-	// Wire the inbound-liveness tracker before handleSlackEvents closes
-	// over cfg: every verified event_callback (either transport) feeds
-	// it, and the watchdog/backfill read from it. The deliver + alert
-	// hooks are attached below once the events handler exists. gp-3og.
 	cfg.deadLetterAlerts = newDeadLetterAlerts(cfg.operatorMailCity())
-	cfg.inboundLiveness = newInboundLiveness(cfg, newSlackHistoryClient(cfg.slackBotToken))
-	livenessHealth.Store(cfg.inboundLiveness)
 	internalDescr := cfg.internalListen
 	if cfg.serviceSocket != "" {
 		internalDescr = "uds:" + cfg.serviceSocket
@@ -1819,6 +1813,15 @@ func main() {
 	cfg.ownThreads = ownThreadsReg
 	cfg.mentionOnlyDeliveries = newMentionOnlyDeliveryLog()
 	log.Printf("own-thread registry: store=%s", cfg.ownThreadsStorePath)
+
+	// Wire the inbound-liveness tracker before handleSlackEvents closes
+	// over cfg: every verified event_callback (either transport) feeds
+	// it, and the watchdog/backfill read from it. The deliver + alert
+	// hooks are attached below once the events handler exists. gp-3og.
+	// Built after the own-thread registry: the tracker remembers the
+	// threads a session posted in before this start (gp-y1sa).
+	cfg.inboundLiveness = newInboundLiveness(cfg, newSlackHistoryClient(cfg.slackBotToken))
+	livenessHealth.Store(cfg.inboundLiveness)
 
 	roomLaunchReg, err := newRoomLaunchMappingRegistry(cfg.roomLaunchPath)
 	if err != nil {
@@ -3008,6 +3011,7 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 		// back to the Slack thread scan.
 		if req.ReplyToMessageID != "" {
 			cfg.ownThreads.record(req.Conversation.ConversationID, req.ReplyToMessageID, identitySessionID)
+			cfg.inboundLiveness.rememberPublished(req.Conversation.ConversationID, req.ReplyToMessageID, "")
 		}
 		writeJSON(w, receipt)
 	}
@@ -3416,6 +3420,9 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 		root = messageTS
 	}
 	cfg.ownThreads.record(conversationID, root, sessionID)
+	// A thread a session posted in is one the liveness probe reads after an
+	// outage, whatever its parent's age (gp-y1sa).
+	cfg.inboundLiveness.rememberPublished(conversationID, root, messageTS)
 }
 
 // clearBusyReaction consumes pending busy mark(s) for a delivered
