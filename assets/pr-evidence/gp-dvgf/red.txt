@@ -1,0 +1,30 @@
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: '<worktree>/mail-relay/run.sh'
+
+../../../../.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/pathlib.py:1013: FileNotFoundError
+=========================== short test summary info ============================
+FAILED tests/test_mail_relay_pack.py::test_pack_declares_exactly_one_private_proxy_process_service
+FAILED tests/test_mail_relay_pack.py::test_service_command_is_the_tracked_executable_start_script
+FAILED tests/test_mail_relay_pack.py::test_refusals_name_sections_the_install_page_has
+FAILED tests/test_mail_relay_pack.py::test_start_script_never_downloads_builds_or_uses_sudo
+ERROR tests/test_mail_relay_pack.py::test_no_program_refuses_in_one_line_and_runs_nothing
+ERROR tests/test_mail_relay_pack.py::test_no_settings_file_refuses_in_one_line_and_runs_nothing
+ERROR tests/test_mail_relay_pack.py::test_both_missing_are_named_in_the_same_one_line
+ERROR tests/test_mail_relay_pack.py::test_program_variable_naming_a_missing_file_refuses_without_falling_back
+ERROR tests/test_mail_relay_pack.py::test_settings_variable_naming_a_missing_file_refuses_without_falling_back
+ERROR tests/test_mail_relay_pack.py::test_a_program_that_is_not_an_executable_file_is_missing
+ERROR tests/test_mail_relay_pack.py::test_without_a_state_root_and_no_variables_it_refuses
+ERROR tests/test_mail_relay_pack.py::test_a_newline_in_a_path_still_gives_one_line
+ERROR tests/test_mail_relay_pack.py::test_program_and_settings_in_the_service_folder_are_execd
+ERROR tests/test_mail_relay_pack.py::test_program_on_path_is_used_when_the_service_folder_has_none
+ERROR tests/test_mail_relay_pack.py::test_the_service_folder_comes_before_path
+ERROR tests/test_mail_relay_pack.py::test_variables_come_before_the_service_folder
+ERROR tests/test_mail_relay_pack.py::test_the_program_exit_status_is_the_service_exit_status
+ERROR tests/test_mail_relay_pack.py::test_a_shell_function_named_like_the_program_is_not_run
+ERROR tests/test_mail_relay_pack.py::test_settings_values_are_never_printed
+4 failed, 15 errors in 5.27s

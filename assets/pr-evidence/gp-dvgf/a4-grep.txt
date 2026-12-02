@@ -1,0 +1,2 @@
+$ git grep -n -E 'curl|wget|git clone|go build|go install|sudo' -- mail-relay/run.sh   # at adcefc1cfe630c4ba0cb2ac0520668e1dec72694
+exit=1 (1: nothing printed)
