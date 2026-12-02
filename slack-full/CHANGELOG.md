@@ -201,13 +201,18 @@ deliveries also log their registry label.
   in (a delivered `/publish` or `/publish-file` post, a human reply seen live
   or replayed, and on start the own-thread registry's threads of the last
   seven days), each with a cursor, at most 500, for seven days after the last
-  message in them. A socket reconnect, the startup probe, a watchdog probe in
+  message in them while they owe nothing. A session's own post never moves a
+  thread's cursor. A socket reconnect, the startup probe, a watchdog probe in
   a confirmed stall and live delivery's return after one owe every remembered
   thread a read; a probe reads at most 20 of them, the least recently read
   first, and the backfill delivers their replies once. A quiet watchdog probe
-  reads none. One alert per probe names what was left unread: a remembered
+  reads none. A failed read, or a pick on a channel whose history read fails,
+  goes to the back of the queue; after ten failed reads in a row a thread
+  stops being owed and is named once. A gap mark that lands during a probe
+  stands. One alert per probe names what was left unread: a remembered
   thread's replies older than the backfill window, an owed thread the cap
-  forgot (both also to the inbound dead letter), and a channel's history older
+  forgot or whose reads failed ten times (all also to the inbound dead
+  letter), and a channel's history older
   than the window that no delivery or read covered. The stall alarm and the
   recovery line name the replies no probe can recover. A pending thread a
   session took part in is handed to its remembered entry at the 24-hour line
