@@ -27,7 +27,7 @@ HTTP/1.1 200 OK
 {"city":"alpha","place":0,"degraded":"relay: key statement not published","faults":[]}
 agent rc after TERM=0
 == agent log (timestamps and paths shortened)
-<ts> start city=alpha place=0 keys=1 peers=0 key-id=<key-id>T061234Z-9df9a161
+<ts> start city=alpha place=0 keys=1 peers=0 key-id=<key-id>
 <ts> publish-failed reason=unreachable
 <ts> publish-failed reason=unreachable
 <ts> stop place=0
