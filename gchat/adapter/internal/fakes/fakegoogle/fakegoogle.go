@@ -61,6 +61,16 @@ type Server struct {
 	MembershipReadError   *MembershipError
 	MembershipWriteError  *MembershipError
 	MembershipCreateState string
+	// MemberLists answers a list read of a space's members (GET
+	// spaces/ID/members), keyed by the space's name. A space with no entry
+	// keeps the 405 answer of a read that is not modeled. UNPROVEN (C7 premise U3): that
+	// such a read answers an invited account and carries each member's
+	// domainId is not known; a scripted list encodes it and proves nothing.
+	MemberLists map[string][]*chat.Membership
+	// MemberListError answers every list read with this failure.
+	MemberListError *MembershipError
+	// MemberListQueries records each list read's query string, in order.
+	MemberListQueries []string
 	// MaxUploadBytes lowers the normal 200 MiB limit for small boundary tests.
 	MaxUploadBytes int64
 	// RepeatedReactionConflicts answers a reaction create with 409
@@ -111,7 +121,7 @@ func New(t testing.TB, publisher *pubsub.Publisher) *Server {
 		Spaces: map[string]*chat.Space{}, Messages: map[string]*chat.Message{},
 		Reactions: map[string]*chat.Reaction{}, Subscriptions: map[string]*events.Subscription{},
 		SpaceEvents: map[string][]*chat.SpaceEvent{}, Media: map[string][]byte{}, People: map[string]string{},
-		Memberships: map[string]*chat.Membership{}, MembershipErrors: map[string]int{},
+		Memberships: map[string]*chat.Membership{}, MembershipErrors: map[string]int{}, MemberLists: map[string][]*chat.Membership{},
 		operations: map[string]*operation{}, requests: map[string]string{}, lastWrite: map[string]time.Time{}, uploads: map[string]*resumableUpload{}}
 	s.http = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)

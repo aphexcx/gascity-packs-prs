@@ -36,6 +36,9 @@ type joinFixture struct {
 	refusal   string
 	tokenLife time.Duration
 	logs      bytes.Buffer
+	// onMint runs while the key holder answers a request for the join's
+	// permission, so a test can act between the join's reads and its write.
+	onMint func()
 }
 
 func setupJoin(t *testing.T) *joinFixture {
@@ -66,7 +69,11 @@ func setupJoin(t *testing.T) *joinFixture {
 		f.scopes = append(f.scopes, input.Scopes)
 		refusal := f.refusal
 		tokenLife := f.tokenLife
+		onMint := f.onMint
 		f.kmu.Unlock()
+		if onMint != nil && reflect.DeepEqual(input.Scopes, []string{joinScopeTest}) {
+			onMint()
+		}
 		if reflect.DeepEqual(input.Scopes, []string{joinScopeTest}) && refusal != "" {
 			w.WriteHeader(403)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": refusal, "detail": "private-detail-must-not-escape"})

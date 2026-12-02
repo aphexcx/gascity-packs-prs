@@ -1,0 +1,33 @@
+F3-fake-list: the fake's scripted list not served
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/fakes/fakegoogle/membership.go
+- 		shown = append(shown, m)
+- 
++ 		_ = m
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 18
+failing rows:
+  chat TestJoinTeammateMembersRead/more_than_one_page_fails
+  chat TestJoinTeammateMembersRead/oversized_answer_fails
+  chat TestJoinTeammateMembersRead/reads_everyone_once
+  fakegoogle TestJoinTeammateMemberListModel/everyone
+  fakegoogle TestJoinTeammateMemberListModel/joined_people_only
+  fakegoogle TestJoinTeammateMemberListModel/with_groups
+  fakegoogle TestJoinTeammateMemberListModel/with_invited
+  server TestJoinTeammateBasisOnlyOnARoad/teammate_road_google_refuses_the_write
+  server TestJoinTeammateBasisOnlyOnARoad/teammate_road_permission_missing
+  server TestJoinTeammateBasisOnlyOnARoad/teammate_road_short_lived_permission
+  server TestJoinTeammateIdentityBeforeWrite/members_read
+  server TestJoinTeammateIdentityBeforeWrite/permission
+  server TestJoinTeammateNoCodeTaken/empty_yes
+  server TestJoinTeammateNoCodeTaken/request
+  server TestJoinTeammateNoCodeTaken/yes
+  server TestJoinTeammateNoOwnerConfigured/teammate_chat_joins
+  server TestJoinTeammateNoSettingDecides/other_mail_domain_does_not_close
+  server TestJoinTeammateRoadOpens
+rows this change must fail:
+  fakegoogle TestJoinTeammateMemberListModel/everyone: FAIL
+verdict: BITES

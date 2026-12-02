@@ -1,0 +1,28 @@
+M06-other-domain: the other member's domain conditions (not empty, equal) taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- own := learned.IdentityDomainID
+- 
++ own := learned.IdentityDomainID
++ 	_ = own
++ 
+--- internal/server/join.go
+- other.DomainId != "" && other.DomainId == own
++ true
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 8
+failing rows:
+  server TestJoinTeammateEachConditionRefuses/domains_differ
+  server TestJoinTeammateEachConditionRefuses/other_domain_empty
+  server TestJoinTeammateNoOwnerConfigured/other_organization_refused
+  server TestJoinTeammateNoSettingDecides/matching_mail_domain_does_not_open
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/bad_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/good_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/no_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/request
+rows this change must fail:
+  server TestJoinTeammateEachConditionRefuses/other_domain_empty: FAIL
+  server TestJoinTeammateEachConditionRefuses/domains_differ: FAIL
+verdict: BITES

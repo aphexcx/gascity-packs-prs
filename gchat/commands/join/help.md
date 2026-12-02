@@ -1,10 +1,26 @@
-Usage: gc gchat join --space spaces/ID --request
+Usage: gc gchat join --space spaces/ID
+       gc gchat join --space spaces/ID --request
        gc gchat join --space spaces/ID --yes spaces/DM/messages/ID
        gc gchat join --check
 
 Use --help or -h to display this help.
 
 Name exactly one room by its id from the invitation, never its display name.
+
+--space alone joins a direct chat with a person of this organization, with no
+code and no owner's yes, when all of these hold: Google shows this identity
+invited; Google types the conversation a direct message; its one other member
+is a person; that person's Google Workspace domain id, as Google gives it, is
+this identity's own, as the adapter learned it from Google. Google's domain id
+alone decides; no mail domain and no setting does. If Google shows this
+identity invited but any other of these does not hold, or the adapter has not
+learned this identity's domain id yet, the chat needs the owner's code like
+any room, and --space alone says so. On such a
+direct chat, --request and --yes change nothing and answer no_code_needed.
+UNPROVEN: that Google shows a new direct chat as an invitation, that it lists
+an invited identity's chat members with their domain ids, and that a box has
+learned its own domain id.
+
 --request checks the invitation and permission, then returns a one-time code
 valid for 24 hours. A new request for this room replaces its previous code.
 Ask the owner in a direct message, naming the room, its exact id and inviter,

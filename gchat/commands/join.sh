@@ -16,7 +16,7 @@ while [ "$#" -gt 0 ]; do
             [ -z "$action" ] || gchat_die 'choose one: --request, --yes MESSAGE, or --check'
             gchat_value "$@"; action=yes; yes=$2; shift 2 ;;
         -h|--help)
-            printf '%s\n' 'Usage: gc gchat join --space spaces/ID --request | --space spaces/ID --yes MESSAGE | --check'
+            printf '%s\n' 'Usage: gc gchat join --space spaces/ID | --space spaces/ID --request | --space spaces/ID --yes MESSAGE | --check'
             exit 0 ;;
         *) gchat_die "unknown argument: $1" ;;
     esac
@@ -37,4 +37,4 @@ case $action in
 esac
 result=$(gchat_post join "$payload")
 printf '%s\n' "$result" | jq .
-printf '%s' "$result" | jq -e '.result == "joined" or .result == "already_member" or .result == "requested" or .result == "permission_present"' >/dev/null
+printf '%s' "$result" | jq -e '.result == "joined" or .result == "already_member" or .result == "requested" or .result == "permission_present" or .result == "no_code_needed"' >/dev/null

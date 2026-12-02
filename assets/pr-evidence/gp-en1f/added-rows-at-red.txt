@@ -1,0 +1,17 @@
+Rows added after the red commit, run on a copy of the red commit 03c20aa56f4d61aab2fb0c17680fecf2ad8cd5c8 with the test file of ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c:
+$ go test -count=1 -v -run '^TestJoinTeammateBasisOnlyOnARoad$/^teammate_road_short_lived_permission$' ./internal/server
+    join_teammate_test.go:549: got map[message:Supply the owner's direct message with --yes MESSAGE. recorded:true result:no_owner_yes]
+--- FAIL: TestJoinTeammateBasisOnlyOnARoad (0.02s)
+    --- FAIL: TestJoinTeammateBasisOnlyOnARoad/teammate_road_short_lived_permission (0.02s)
+FAIL
+FAIL	gchat-adapter/internal/server	0.228s
+FAIL
+exit 1
+$ go test -count=1 -v -run '^TestJoinTeammateNoCodeTaken$/^empty_yes$' ./internal/server
+    join_teammate_test.go:355: got map[message:Supply the owner's direct message with --yes MESSAGE. recorded:true result:no_owner_yes], want START's no_code_needed "This is a direct chat with a person of this organization; it needs no owner's code. Nothing ch
+--- FAIL: TestJoinTeammateNoCodeTaken (0.02s)
+    --- FAIL: TestJoinTeammateNoCodeTaken/empty_yes (0.02s)
+FAIL
+FAIL	gchat-adapter/internal/server	0.266s
+FAIL
+exit 1

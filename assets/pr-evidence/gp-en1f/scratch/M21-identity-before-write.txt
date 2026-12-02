@@ -1,0 +1,19 @@
+M21-identity-before-write: the teammate road's identity read before the write taken out
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- 	if !stillMine() {
+- 		return onRoad(basisTeammate, noJoinYes(joinUnknownIdentity))
+- 	}
+- 
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 2
+failing rows:
+  server TestJoinTeammateIdentityBeforeWrite/members_read
+  server TestJoinTeammateIdentityBeforeWrite/permission
+rows this change must fail:
+  server TestJoinTeammateIdentityBeforeWrite/members_read: FAIL
+  server TestJoinTeammateIdentityBeforeWrite/permission: FAIL
+verdict: BITES

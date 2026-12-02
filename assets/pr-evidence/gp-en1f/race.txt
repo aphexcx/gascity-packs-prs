@@ -1,0 +1,28 @@
+$ verify -C gchat/adapter go test -race -count=1 -run '^TestJoinTeammate' ./...   (at ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c)
+ok  	gchat-adapter/cmd/gc-gchat-adapter	1.424s [no tests to run]
+ok  	gchat-adapter/internal/ack	1.240s [no tests to run]
+ok  	gchat-adapter/internal/app	1.394s [no tests to run]
+ok  	gchat-adapter/internal/catchup	1.320s [no tests to run]
+ok  	gchat-adapter/internal/chat	1.346s
+ok  	gchat-adapter/internal/config	1.205s [no tests to run]
+ok  	gchat-adapter/internal/events	1.346s [no tests to run]
+ok  	gchat-adapter/internal/fakes/fakegc	1.293s [no tests to run]
+ok  	gchat-adapter/internal/fakes/fakegoogle	1.346s
+ok  	gchat-adapter/internal/gcclient	1.319s [no tests to run]
+ok  	gchat-adapter/internal/inbound	1.417s [no tests to run]
+ok  	gchat-adapter/internal/ledger	1.427s
+ok  	gchat-adapter/internal/markdown	1.298s [no tests to run]
+ok  	gchat-adapter/internal/media	1.192s [no tests to run]
+ok  	gchat-adapter/internal/neversilent	1.235s [no tests to run]
+ok  	gchat-adapter/internal/owners	1.206s [no tests to run]
+ok  	gchat-adapter/internal/principal	1.345s [no tests to run]
+ok  	gchat-adapter/internal/provenance	1.191s [no tests to run]
+ok  	gchat-adapter/internal/puller	1.327s [no tests to run]
+ok  	gchat-adapter/internal/redact	1.194s [no tests to run]
+ok  	gchat-adapter/internal/server	2.592s
+ok  	gchat-adapter/internal/stopwatch	1.180s [no tests to run]
+ok  	gchat-adapter/internal/token	1.236s [no tests to run]
+ok  	gchat-adapter/internal/wire	1.191s [no tests to run]
+ok  	gchat-adapter/test/contract	1.417s [no tests to run]
+ok  	gchat-adapter/test/e2e	1.351s [no tests to run]
+race exit=0

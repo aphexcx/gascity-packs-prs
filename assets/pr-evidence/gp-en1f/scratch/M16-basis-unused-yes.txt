@@ -1,0 +1,16 @@
+M16-basis-unused-yes: the owner's basis written when the yes was not used (identity changed)
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/server/join.go
+- }); errors.Is(err, errJoinIdentityChanged) {
+- 		return noJoinYes(joinUnknownIdentity)
++ }); errors.Is(err, errJoinIdentityChanged) {
++ 		return onRoad(basisOwnerYes, noJoinYes(joinUnknownIdentity))
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 1
+failing rows:
+  server TestJoinTeammateBasisOnlyOnARoad/owner_road_identity_changes_before_the_yes_is_used
+rows this change must fail:
+  server TestJoinTeammateBasisOnlyOnARoad/owner_road_identity_changes_before_the_yes_is_used: FAIL
+verdict: BITES

@@ -1,0 +1,49 @@
+M18-omitempty: the record's basis is written even when empty
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/ledger/join.go
+- `json:"basis,omitempty"`
++ `json:"basis"`
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 35
+failing rows:
+  ledger TestJoinTeammateBasisStateFile/basis_round_trips
+  ledger TestJoinTeammateBasisStateFile/released_file
+  server TestJoinTeammateBasisOnlyOnARoad/owner_road_identity_changes_before_the_yes_is_used
+  server TestJoinTeammateBasisOnlyOnARoad/owner_road_permission_missing_before_the_yes_is_used
+  server TestJoinTeammateEachConditionRefuses/both_domains_empty
+  server TestJoinTeammateEachConditionRefuses/domains_differ
+  server TestJoinTeammateEachConditionRefuses/group_chat
+  server TestJoinTeammateEachConditionRefuses/group_member_present
+  server TestJoinTeammateEachConditionRefuses/members_on_more_than_one_page
+  server TestJoinTeammateEachConditionRefuses/members_read_empty
+  server TestJoinTeammateEachConditionRefuses/members_read_fails
+  server TestJoinTeammateEachConditionRefuses/no_other_member
+  server TestJoinTeammateEachConditionRefuses/other_domain_empty
+  server TestJoinTeammateEachConditionRefuses/other_is_a_bot
+  server TestJoinTeammateEachConditionRefuses/own_domain_empty
+  server TestJoinTeammateEachConditionRefuses/own_domain_learned_for_another_account
+  server TestJoinTeammateEachConditionRefuses/room
+  server TestJoinTeammateEachConditionRefuses/second_other_member_only_invited
+  server TestJoinTeammateEachConditionRefuses/two_other_members
+  server TestJoinTeammateNoCodeTaken/empty_yes
+  server TestJoinTeammateNoCodeTaken/request
+  server TestJoinTeammateNoCodeTaken/yes
+  server TestJoinTeammateNoOwnerConfigured/other_organization_refused
+  server TestJoinTeammateNoOwnerConfigured/room_refused
+  server TestJoinTeammateNoSettingDecides/matching_mail_domain_does_not_open
+  server TestJoinTeammateNotInvitedIsUntouched/already_member
+  server TestJoinTeammateNotInvitedIsUntouched/membership_read_fails
+  server TestJoinTeammateNotInvitedIsUntouched/no_invitation
+  server TestJoinTeammateNotInvitedIsUntouched/no_membership_at_all
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/bad_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/no_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/other_domain_direct_chat/request
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/bad_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/no_yes
+  server TestJoinTeammateOtherOrganizationKeepsTheCode/room/request
+rows this change must fail:
+  ledger TestJoinTeammateBasisStateFile/released_file: FAIL
+  ledger TestJoinTeammateBasisStateFile/basis_round_trips: FAIL
+verdict: BITES

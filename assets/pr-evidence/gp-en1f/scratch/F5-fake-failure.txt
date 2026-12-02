@@ -1,0 +1,21 @@
+F5-fake-failure: the fake's scripted failure not served
+commit: ffa5f5b3c3ae9691cd12b8dd404a9eb85d62bd5c (copy of gchat/adapter outside the worktree)
+change:
+--- internal/fakes/fakegoogle/membership.go
+- 	if e := s.MemberListError; e != nil {
+- 		s.fail(w, e.HTTP, e.Status, e.Detail)
+- 		return true
+- 	}
+- 
++ 
+go test -count=1 -json -run ^TestJoinTeammate ./internal/server ./internal/chat ./internal/fakes/fakegoogle ./internal/ledger: exit 1
+build failed: False
+rows: 58; failing: 4
+failing rows:
+  chat TestJoinTeammateMembersRead/refusal_keeps_only_its_status
+  chat TestJoinTeammateMembersRead/unknown_status_word
+  fakegoogle TestJoinTeammateMemberListModel/scripted_failure
+  server TestJoinTeammateEachConditionRefuses/members_read_fails
+rows this change must fail:
+  fakegoogle TestJoinTeammateMemberListModel/scripted_failure: FAIL
+verdict: BITES
