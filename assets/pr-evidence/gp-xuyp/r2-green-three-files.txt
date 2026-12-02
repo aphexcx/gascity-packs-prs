@@ -1,0 +1,6 @@
+.........................................sssssssssssssssssssssssssssssss [ 29%]
+ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss........ [ 59%]
+........................................................................ [ 88%]
+...........................                                              [100%]
+148 passed, 95 skipped in 40.72s
+rev d4880891675e616f1b9c1afdd231e8dc30443e97 dirty 0 kind three exit 0 seconds 41

@@ -135,3 +135,109 @@ fixed in commit 3 unless they say otherwise:
    now says a durable absolute path outside the lane, never a temporary
    directory. Left as they were: the older "staged directory" and "staged
    state" wording, which existing tests pin.
+
+## Round 2 (gp-zs5m): a pooled hand-back recipient, and two riders
+
+The Codex gate's first read of `812e3447` ended BLOCK. By the mayor's ruling,
+one finding blocks and two ride along in the same paragraph. All three are
+fixed here, each with a test first; the other three findings are parked.
+
+- Base of the round: `812e3447a9520450728fd92737c60ac7e7283d3e` (round 1's
+  head). Main had moved to `5f8ec24ac8cd2addc0924dd59d1ac5db98b0be68`, with
+  no file in common with this branch, so main was not brought in.
+- Test commits, each tests only and each red at the fragment of `812e3447`:
+  - order 1: `abe85271` (both give-back forms; the pool sentence rendered once)
+  - rider 2: `bf479e8c` (the fallback comment carries the message's text)
+  - rider 3: `342d6ec5` (one failure path for each disposition)
+- The fix, the role fragment only:
+  `d4880891675e616f1b9c1afdd231e8dc30443e97` (the code and test head; the next
+  commit adds only round 2's evidence to this folder).
+
+What the staged paragraph says now:
+
+1. **A pooled recipient.** A named session (`mayor` by default) keeps the
+   form `--status open --assignee <recipient> --unset-metadata gc.routed_to`.
+   A recipient that is a pool, not a named session, gets
+   `--status open --assignee "" --set-metadata 'gc.routed_to=<pool>'`, as pool
+   dispatch does. An assignee on pool work is not pool demand, so a pool named
+   as the assignee left the finished bead where no session picks it up.
+2. **The fallback comment.** When both hand-back sends fail, the bead comment
+   names the recipient and both errors and carries the hand-back message's
+   text: every delivered path, the PR URL and its state.
+3. **One failure path for each disposition.** A give-back takes the comment
+   and is still given back. A bead whose contract says close takes the PR
+   handoff's failure close instead.
+
+A scratch Beads store (bd 1.3.1) checked the pool form before it was written.
+The claim holder's `bd update <id> --status open --assignee "" --set-metadata
+gc.routed_to=<pool>` exited 0. The bead then read open and unassigned, with
+the pool's routing key, in `bd ready`. The old holder's heartbeat was refused,
+and a second actor could claim the bead.
+
+Transcripts are copied as in round 1, with the same placeholders. Round 2's
+copies also have trailing spaces trimmed at line ends, so they pass
+`git diff --check`. Round 1's files are left as they were.
+
+### Red, at the fragment of `812e3447`
+
+| Command (at `342d6ec5`) | Result | Exit | Transcript |
+| --- | --- | --- | --- |
+| `python3 -m pytest tests/test_gc_role_worker_fragment.py -q -p no:cacheprovider -rf` | 3 failed, 38 passed: the three new tests, each on an assertion | 1 | [r2-red-fragment.txt](r2-red-fragment.txt) |
+| render test, `-k test_role_prompts_render_public_worker_fragment --tb=line`, with `GC_TEST_BIN` set | 8 failed (every rendered role prompt lacks the pool sentence), 87 deselected | 1 | [r2-red-render.txt](r2-red-render.txt) |
+
+The render red was kept with `--tb=line`, one line for each failure. A
+first run with full tracebacks gave the same 8 failures.
+
+Before the fix commit, `verify make test-gascity 'PYTEST_ARGS=-q -p
+no:cacheprovider'` ran on `342d6ec5` with the fix applied. Result: 1157
+passed, 128 skipped, exit 0
+([r2-precommit-test-gascity.txt](r2-precommit-test-gascity.txt)). Its tree
+equals `d4880891`'s.
+
+### Green, at `d4880891`
+
+| Command | Result | Exit | Transcript |
+| --- | --- | --- | --- |
+| `verify make test-gascity 'PYTEST_ARGS=-q -p no:cacheprovider'` | 1157 passed, 128 skipped | 0 | [r2-green-test-gascity.txt](r2-green-test-gascity.txt) |
+| `verify python3 -m pytest` over the fourteen CI directories `-q -p no:cacheprovider` | 3202 passed, 132 skipped | 0 | [r2-green-full-python.txt](r2-green-full-python.txt) |
+| render tests: `python3 -m pytest tests/test_gc_role_prompt_integration.py -q -p no:cacheprovider`, with `GC_TEST_BIN` set | 95 passed | 0 | [r2-green-render.txt](r2-green-render.txt) |
+| `verify python3 -m pytest` over the three staged test files | 148 passed, 95 skipped | 0 | [r2-green-three-files.txt](r2-green-three-files.txt) |
+| the four staged paragraph tests and the render test, `-v`, with `GC_TEST_BIN` set | 12 passed, 87 deselected | 0 | [r2-green-new-tests.txt](r2-green-new-tests.txt) |
+
+`verify` clears `GC_TEST_BIN`, so the three-file row skips the real-gc render
+tests; the render row runs them.
+
+### Old tests (A6)
+
+From `812e3447` to `d4880891`, `git diff --numstat` removes two lines from
+test files. Together they are one pinned row of
+`tests/test_gc_role_worker_fragment.py`, `STAGED_HAND_BACK`: "add a bead
+comment naming the recipient and both errors, and still give the bead back:
+the PR handoff's failure close below is for a close, not for a hand-back."
+Rider 2 puts the message's text between its two halves. The row is split at
+that point into two rows, and both stay pinned in order.
+
+### Mutations
+
+The round 1 harness ran again at `d4880891`, each mutation in a scratch
+clone ([r2-mutations-d4880891.txt](r2-mutations-d4880891.txt)). It held round
+1's 33 rows (their strings moved where the paragraph was reflowed) and 10 new
+rows. All 43 bit and 0 survived.
+
+- P1 to P5, order 1: remove the pool sentence and its form; assign the pool
+  by name; clear the pool's routing key; drop the named-session clause; write
+  the pool form twice.
+- C1 and C2, rider 2: the comment without the message's text; without the
+  PR's state.
+- D1 and D2, rider 3: remove the close disposition's path; send the close
+  down the comment road.
+- G3: remove the pool sentence, caught by the real-gc render test.
+
+### Parked by the ruling (no code here)
+
+- Codex 3: a retry after a lost acknowledgement can send the hand-back
+  twice. A dedup key belongs to every mail retry in the role at once.
+- Codex 5: binding discovery can pick an older direct import that refuses
+  `staged`. That is main's loop; select by the `--outcome` choices.
+- Codex 6: trailing whitespace in two of round 1's transcripts (verbatim
+  pytest output).
