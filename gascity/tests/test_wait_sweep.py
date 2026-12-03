@@ -105,8 +105,10 @@ if verb == "show":
 elif verb == "list":
     key = rest[rest.index("--has-metadata-key") + 1]
     status = rest[rest.index("--status") + 1]
+    # WS_STALE_LIST: a list read before a status change (the sweep must re-read).
+    stale = os.environ.get("WS_STALE_LIST") == "1"
     rows = [show_view(issue) for issue in issues.values()
-            if key in issue.get("metadata", {}) and issue["status"] == status]
+            if key in issue.get("metadata", {}) and (stale or issue["status"] == status)]
     print(json.dumps(rows))
 elif verb == "gate" and rest[1] == "resolve":
     issue = issues[rest[2]]
@@ -249,6 +251,27 @@ class Stores:
         state["stores"][scope][bead].setdefault("metadata", {})[key] = value
         self._save(state)
 
+    def blocked_by(self, scope: str, bead: str, blocker: str) -> None:
+        """A plain `blocks` edge from a bead that is not a gate."""
+        if self.backend == "real":
+            self._bd(scope, "dep", "add", bead, blocker)
+            return
+        state = self._state()
+        state["stores"][scope][bead]["deps"].append([blocker, "blocks"])
+        self._save(state)
+
+    def claim(self, scope: str, bead: str) -> None:
+        if self.backend == "real":
+            self._bd(scope, "update", bead, "--claim")
+            return
+        state = self._state()
+        state["stores"][scope][bead]["status"] = "in_progress"
+        state["stores"][scope][bead]["assignee"] = "zzworker"
+        self._save(state)
+
+    def read_calls(self) -> list[list[str]]:
+        return [json.loads(line) for line in (self.root / "calls.log").read_text().splitlines()]
+
     def close(self, scope: str, bead: str) -> None:
         if self.backend == "real":
             self._bd(scope, "close", bead, "--reason", "done")
@@ -384,7 +407,7 @@ def test_a_waiting_ticket_whose_pr_is_open_stays_blocked(stores: Stores) -> None
     assert stores.mails() == []
 
 
-@pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate"])
+@pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
 def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
     if shape == "no repository":
         bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
@@ -393,7 +416,14 @@ def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(store
     else:
         bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
         other = stores.ticket("rigb", "an unrelated ticket")
-        named = stores.gate("rigb", other, "human") if shape == "gate not blocking" else "zr-nosuch"
+        if shape == "gate not blocking":
+            named = stores.gate("rigb", other, "human")
+        elif shape == "a blocker, not a gate":
+            # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+            stores.blocked_by("rigb", bead, other)
+            named = other
+        else:
+            named = "zr-nosuch"
         stores.set_meta("rigb", bead, "wait.gate", named)
     result = stores.sweep()
     assert result.returncode == 0, result.stderr
@@ -410,10 +440,10 @@ def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(store
 
 def test_a_ticket_that_does_not_wait_is_never_touched(stores: Stores) -> None:
     stores.pr(143, "MERGED")
-    # Blocked by a merged PR's gate, overdue by any clock, but never given back to wait.
-    bead = stores.ticket("rigb", "blocked, not waiting", repo=REPO)
+    # Routed, blocked by a merged PR's gate, overdue by any clock, but never given back to wait.
+    bead = stores.ticket("rigb", "blocked, not waiting", repo=REPO, **{"gc.routed_to": "fixture/worker"})
     gate = stores.gate("rigb", bead, "gh:pr", "143")
-    card = stores.ticket("city", "blocked on a card, not waiting")
+    card = stores.ticket("city", "blocked on a card, not waiting", **{"gc.routed_to": "fixture/worker"})
     card_gate = stores.gate("city", card, "human", title="CARD WAIT")
     before = (stores.snapshot("rigb", [bead, gate]), stores.snapshot("city", [card, card_gate]))
     result = stores.sweep(NOW + timedelta(days=30))
@@ -422,6 +452,27 @@ def test_a_ticket_that_does_not_wait_is_never_touched(stores: Stores) -> None:
     assert stores.gh_calls() == []
     assert stores.mails() == []
     assert result.stdout == ""
+    # Not even read: the only store calls are the lists filtered on wait.gate.
+    bd_calls = [call for call in stores.read_calls() if call[:1] == ["bd"]]
+    assert bd_calls and all(call[1] == "list" and "wait.gate" in call for call in bd_calls), bd_calls
+
+
+def test_a_bead_still_in_progress_is_never_touched(stores: Stores) -> None:
+    # A worker between steps (c) and (d): the gate blocks the bead and the keys are set,
+    # but the bead is still in progress under its claim. The sweep runs now, with a list
+    # read before that status, and must leave the bead to its worker.
+    stores.pr(143, "MERGED")
+    bead = stores.ticket("rigb", "mid hand-back", repo=REPO, **{"gc.routed_to": "fixture/worker"})
+    stores.claim("rigb", bead)
+    gate = stores.gate("rigb", bead, "gh:pr", "143")
+    stores.set_meta("rigb", bead, "wait.gate", gate)
+    stores.set_meta("rigb", bead, "wait.since", stamp(NOW - timedelta(days=2)))
+    before = stores.snapshot("rigb", [bead, gate])
+    result = stores.sweep(WS_STALE_LIST="1")
+    assert result.returncode == 0, result.stderr
+    assert stores.snapshot("rigb", [bead, gate]) == before
+    assert stores.gh_calls() == []
+    assert stores.mails() == []
 
 
 def test_a_second_run_changes_nothing(stores: Stores) -> None:
