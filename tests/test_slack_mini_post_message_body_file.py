@@ -28,7 +28,7 @@ SH = shutil.which("sh")
 
 # Every external program the command may run. A program missing from this
 # list is missing from the command's PATH, so the run fails loudly.
-TOOLS = ("jq", "curl", "cmp", "sed", "tail", "cat", "dirname")
+TOOLS = ("jq", "curl", "sed", "tail", "cat", "dirname")
 
 ARGV_LOG_VAR = "SLACK_MINI_TEST_ARGV_LOG"
 
@@ -130,7 +130,7 @@ def work(tmp_path):
     return directory
 
 
-def run_post(tools, work, adapter, *args, env=None):
+def run_post(tools, work, adapter, *args, env=None, stdin=subprocess.DEVNULL):
     environment = {
         "PATH": str(tools),
         "HOME": str(work),
@@ -145,6 +145,7 @@ def run_post(tools, work, adapter, *args, env=None):
         [SH, str(COMMAND), *args],
         env=environment,
         cwd=work,
+        stdin=stdin,
         capture_output=True,
         text=True,
         timeout=60,
@@ -245,6 +246,50 @@ def test_body_file_larger_than_any_argument_limit_arrives_whole(tools, work, ada
     assert MARKER.encode() not in argv_log(tools)
 
 
+# The command reads the path once. A path that names standard input is read
+# through its one open, so a second read (of the same stream, or from its
+# end) can never decide what is checked or what is sent.
+
+
+def test_a_file_named_dash_is_that_file_not_standard_input(tools, work, adapter):
+    expected = AWKWARD_TEXT.encode("utf-8")
+    write_bytes(work / "-", expected)
+
+    with open(write_bytes(work / "decoy.txt", b"standard input\n"), "rb") as stdin:
+        result = run_post(
+            tools, work, adapter, "--channel", "C0123", "--body-file", "-", stdin=stdin
+        )
+
+    assert result.returncode == 0, result.stderr
+    assert sent_json(adapter)["text"].encode("utf-8") == expected
+
+
+@pytest.mark.parametrize("path", ["/dev/stdin", "/dev/fd/0"])
+def test_standard_input_path_is_read_once_byte_for_byte(tools, work, adapter, path):
+    expected = AWKWARD_TEXT.encode("utf-8")
+    source = write_bytes(work / "reply.txt", expected)
+
+    with open(source, "rb") as stdin:
+        result = run_post(
+            tools, work, adapter, "--channel", "C0123", "--body-file", path, stdin=stdin
+        )
+
+    assert result.returncode == 0, result.stderr
+    assert sent_json(adapter)["text"].encode("utf-8") == expected
+
+
+@pytest.mark.parametrize("path", ["-", "/dev/stdin", "/dev/fd/0"])
+def test_standard_input_path_that_is_not_utf8_is_refused(tools, work, adapter, path):
+    source = write_bytes(work / ("-" if path == "-" else "latin.txt"), b"price \xff tag\n")
+
+    with open(source, "rb") as stdin:
+        result = run_post(
+            tools, work, adapter, "--channel", "C0123", "--body-file", path, stdin=stdin
+        )
+
+    assert_refused(result, adapter, "is not UTF-8 text", path)
+
+
 # T2, refusals ---------------------------------------------------------------
 
 
@@ -285,7 +330,7 @@ def test_missing_body_file_is_refused_by_path(tools, work, adapter):
 
     result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(missing))
 
-    assert_refused(result, adapter, str(missing))
+    assert_refused(result, adapter, "not found", str(missing))
 
 
 def test_directory_as_body_file_is_refused_by_path(tools, work, adapter):
@@ -294,7 +339,7 @@ def test_directory_as_body_file_is_refused_by_path(tools, work, adapter):
 
     result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(directory))
 
-    assert_refused(result, adapter, str(directory))
+    assert_refused(result, adapter, "is not a regular file", str(directory))
 
 
 def test_empty_body_file_is_refused_by_path(tools, work, adapter):
@@ -302,7 +347,7 @@ def test_empty_body_file_is_refused_by_path(tools, work, adapter):
 
     result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(empty))
 
-    assert_refused(result, adapter, str(empty))
+    assert_refused(result, adapter, "is empty", str(empty))
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file")
@@ -316,7 +361,7 @@ def test_unreadable_body_file_is_refused_by_path(tools, work, adapter):
     finally:
         unreadable.chmod(0o600)
 
-    assert_refused(result, adapter, str(unreadable))
+    assert_refused(result, adapter, "is not readable", str(unreadable))
 
 
 @pytest.mark.parametrize(
@@ -324,15 +369,29 @@ def test_unreadable_body_file_is_refused_by_path(tools, work, adapter):
     [
         b"price \xff tag\n",  # a byte that is never UTF-8
         b"half \xed\xa0\x80 pair\n",  # a UTF-16 surrogate: three bytes jq would turn into three others
+        # U+FFFD itself: jq's mark for bytes it replaced, so the command cannot
+        # tell this text from a replaced one and refuses both.
+        "a replacement mark � here\n".encode("utf-8"),
     ],
-    ids=["invalid-byte", "surrogate"],
+    ids=["invalid-byte", "surrogate", "replacement-mark"],
 )
 def test_body_file_that_is_not_utf8_is_refused_not_altered(tools, work, adapter, data):
     body = write_bytes(work / "latin.txt", data)
 
     result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(body))
 
-    assert_refused(result, adapter, str(body))
+    assert_refused(result, adapter, "is not UTF-8 text", str(body))
+
+
+def test_body_file_without_jq_names_jq(tools, work, adapter):
+    (tools / "jq").unlink()
+    body = write_bytes(work / "reply.txt", b"build is green\n")
+
+    result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(body))
+
+    assert result.returncode == 127
+    assert result.stderr == "gc slack-mini post-message: jq is not on PATH\n"
+    assert adapter.requests == []
 
 
 # T3, nothing else changes ---------------------------------------------------
@@ -410,7 +469,7 @@ def test_existing_usage_errors_are_unchanged(tools, work, adapter, args, code, m
     result = run_post(tools, work, adapter, *args)
 
     assert result.returncode == code
-    assert message in result.stderr
+    assert result.stderr == f"gc slack-mini post-message: {message}\n"
     assert adapter.requests == []
 
 
@@ -420,5 +479,5 @@ def test_missing_city_name_still_exits_1(tools, work, adapter):
     )
 
     assert result.returncode == 1
-    assert "GC_CITY_NAME is not set" in result.stderr
+    assert result.stderr == "gc slack-mini post-message: GC_CITY_NAME is not set\n"
     assert adapter.requests == []

@@ -15,14 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotes on a shell line, where a `$`, a backtick or a quote mark changes
   the text or runs as a command on the box. `--body-file` (the name
   `gc slack publish` and the Google Chat pack use) sends the file's bytes
-  exactly: jq reads the file itself (`--rawfile`), the request body
-  reaches curl on stdin, and a file that is empty, missing, not a regular
-  file, unreadable or not UTF-8 is refused (exit 2, naming the path).
-  Exactly one of `--body-file` and `--text`. The README, the command's help
-  and its usage header now show the file form first and say never to type
-  words that came from outside on a command line. `--text`, the request
-  (`channel`, `text`, `thread_ts`) and every existing exit code are
-  unchanged; the wrapper now also needs `cmp` on PATH.
+  exactly: jq reads the file once, itself (`--rawfile`, jq 1.6 or later),
+  every check is of the bytes it read, the request body reaches curl on
+  stdin, and a file that is missing, not a regular file, unreadable, empty,
+  not UTF-8 or holding U+FFFD (jq's mark for bytes it replaced) is refused
+  (exit 2, naming the path). Exactly one of `--body-file` and `--text`.
+  The README, the command's help and its usage header now show the file
+  form first, say never to type words that came from outside on a command
+  line, and say to use a new file for each reply, by its absolute path,
+  removed once the reply is posted. `--text`, the request (`channel`,
+  `text`, `thread_ts`) and every existing exit code are unchanged.
 
 ### Fixed
 
