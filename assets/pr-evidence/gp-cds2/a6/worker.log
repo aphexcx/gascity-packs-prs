@@ -1,0 +1,54 @@
+2026-12-03T07:40:40Z [session-1] session start (GC_TRIGGER_BEAD_ID=W)
+2026-12-03T07:40:46Z [session-1] claim: {"schema_version":"1","ok":true,"command":"hook","action":"work","reason":"claimed","bead_id":"W","assignee":"session-1","route":"worker","root_bead_id":"","continuation_group":""}
+gc bd: answering from the city store
+2026-12-03T07:40:46Z [session-1] FIRST SESSION: W; work done, only next step is another ticket's close
+2026-12-03T07:40:46Z [session-1] $ gc bd comment W --file <scratch>
+✓ Comment added to W — A6 work ticket
+2026-12-03T07:40:46Z [session-1] exit=0
+2026-12-03T07:40:47Z [session-1] gate=G
+2026-12-03T07:40:47Z [session-1] $ gc bd update W --set-metadata wait.gate=G --set-metadata wait.since=2026-12-03T07:40:47Z
+✓ Updated issue: W — A6 work ticket
+2026-12-03T07:40:47Z [session-1] exit=0
+2026-12-03T07:40:47Z [session-1] provenance binding: gascity
+2026-12-03T07:40:47Z [session-1] $ gc gascity provenance record W --outcome waits
+worker provenance: Command '['<home-path>', 'bd', 'provenance', 'log', 'W', '--json']' returned non-zero exit status 1.
+{
+  "error": "resolving W: cannot resolve issue ID \"W\": storage is nil",
+  "schema_version": 1
+}
+2026-12-03T07:40:48Z [session-1] exit=1
+2026-12-03T07:40:48Z [session-1] $ gc bd update W --status open --assignee 
+✓ Updated issue: W — A6 work ticket
+2026-12-03T07:40:49Z [session-1] exit=0
+2026-12-03T07:40:49Z [session-1] given back; bead now: {"status":"open","assignee":null,"routed":"worker","wait_gate":"G","work_outcome":null}
+2026-12-03T07:40:49Z [session-1] $ gc runtime drain-ack
+Drain acknowledged. Controller poked for immediate stop.
+2026-12-03T07:40:51Z [session-1] exit=0
+2026-12-03T07:40:51Z [session-1] session end
+2026-12-03T07:43:11Z [session-2] session start (GC_TRIGGER_BEAD_ID=W)
+2026-12-03T07:43:14Z [session-2] claim: {"schema_version":"1","ok":true,"command":"hook","action":"work","reason":"claimed","bead_id":"W","assignee":"session-2","route":"worker","root_bead_id":"","continuation_group":""}
+gc bd: answering from the city store
+2026-12-03T07:43:14Z [session-2] RETURNING SESSION: W carries wait.gate=G
+gc bd: answering from the city store
+2026-12-03T07:43:15Z [session-2] newest WAITS comment:
+    | WAITS
+    | done: nothing to commit in this scratch run (A6)
+    | waits for: ticket A
+    | first step: read the awaited ticket's close reason, then close this bead
+    | held: none
+gc bd: answering from the city store
+2026-12-03T07:43:15Z [session-2] event check: ticket A is closed
+2026-12-03T07:43:15Z [session-2] $ gc bd update W --unset-metadata wait.gate --unset-metadata wait.since --unset-metadata wait.missed_at
+✓ Updated issue: W — A6 work ticket
+2026-12-03T07:43:15Z [session-2] exit=0
+2026-12-03T07:43:15Z [session-2] event came; first step: read the awaited ticket's close reason, then close this bead
+2026-12-03T07:43:15Z [session-2] $ gc bd update W --set-metadata gc.outcome=pass --set-metadata gc.work_outcome=no-op
+✓ Updated issue: W — A6 work ticket
+2026-12-03T07:43:16Z [session-2] exit=0
+2026-12-03T07:43:16Z [session-2] $ gc bd close W --reason A6: came back from the wait, read the WAITS comment, event checked (A closed)
+✓ Closed W — A6 work ticket: A6: came back from the wait, read the WAITS comment, event checked (A closed)
+2026-12-03T07:43:16Z [session-2] exit=0
+2026-12-03T07:43:16Z [session-2] $ gc runtime drain-ack
+Drain acknowledged. Controller poked for immediate stop.
+2026-12-03T07:43:18Z [session-2] exit=0
+2026-12-03T07:43:18Z [session-2] session end
