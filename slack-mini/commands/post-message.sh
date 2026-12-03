@@ -19,18 +19,21 @@
 # then pass the file with --body-file. Use a new file for each reply, in a
 # directory only you can read (mktemp -d makes one), pass its absolute path,
 # and remove it once the reply is posted: a reused or relative name can post
-# an older reply. The file's bytes are the message exactly: jq reads the
-# file once, itself, so no shell parses the text and no process receives it
-# as an argument or in its environment. A text longer than Slack's 40,000
-# characters is refused, since Slack would cut it short. --text is for a
-# short line you wrote yourself with no dollar sign, backtick, quote mark or
-# backslash.
-set -eu
+# an older reply. The file's bytes are the message exactly: the file is
+# read once, so no shell parses the text and no process receives it as an
+# argument, in its environment or in a trace. A text longer than Slack's
+# 40,000 characters is refused, since Slack would cut it short. --text is
+# for a short line you wrote yourself with no dollar sign, backtick, quote
+# mark or backslash.
 
-# A variable the caller exported keeps its export when assigned here, which
-# would hand the reply to every program this script runs. Start clean.
+# Shell state the caller hands down must not carry the reply out of this
+# script: allexport (set -a, or SHELLOPTS for a Bash-backed sh) would export
+# every assignment, xtrace (set -x) would print every value to stderr, and a
+# variable the caller exported keeps its export when assigned here.
+set +a +x
+set -eu
 unset channel text text_set body_file body_file_set thread_ts \
-  api_base city url request body response http_code payload
+  api_base city url request tool body response http_code payload
 
 channel=""
 text=""
@@ -118,36 +121,46 @@ url="${SLACK_MINI_ADAPTER_URL:-${api_base}/v0/city/${city}/svc/slack-mini/post-m
 
 # Build the request body with jq so channel/text/thread_ts are correctly
 # JSON-escaped (text may contain quotes, newlines, etc.). With --body-file,
-# jq reads the file itself (--rawfile), once: the text is never parsed by the
-# shell and never becomes a process argument, and every check below is of
-# the bytes that are sent, never of a second read of the path.
+# the file is read once, through stdin: the text is never parsed by the shell
+# and never becomes a process argument, and every check below is of the
+# bytes that are sent, never of a second read of the path.
 request='{channel: $channel, text: $text} + (if $thread_ts == "" then {} else {thread_ts: $thread_ts} end)'
 if [ "$body_file_set" = true ]; then
-  if ! command -v jq >/dev/null 2>&1; then
-    echo "gc slack-mini post-message: jq is not on PATH" >&2
-    exit 127
-  fi
-  body=$(jq -n \
-    --arg channel "$channel" \
-    --rawfile text "$body_file" \
-    --arg thread_ts "$thread_ts" \
-    "$request") || body_file_error "could not be read by jq (1.6 or later)"
-  # jq turns every byte sequence that is not UTF-8 into U+FFFD, so a text
-  # holding U+FFFD may not be the file's bytes: send them exactly or nothing.
+  for tool in head jq; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "gc slack-mini post-message: $tool is not on PATH" >&2
+      exit 127
+    fi
+  done
+  # The shell opens the path once; head passes at most 120,001 bytes to jq,
+  # which reads them from its stdin (--rawfile /dev/stdin). A text Slack
+  # accepts is at most 40,000 UTF-16 units, and valid UTF-8 spends at most
+  # three bytes on one unit, so 120,000 bytes hold any text that can be sent
+  # and a longer file is refused without being read whole.
+  body=$( {
+    head -c 120001 | jq -n \
+      --arg channel "$channel" \
+      --rawfile text /dev/stdin \
+      --arg thread_ts "$thread_ts" \
+      "$request"
+  } < "$body_file") || body_file_error "could not be read by jq (1.6 or later)"
   # Slack cuts a text past 40,000 characters short and still answers ok, so a
   # longer one is refused; a character past U+FFFF counts as two, its length
-  # in UTF-16, so no reading of "characters" lets a cut through.
+  # in UTF-16, so no reading of "characters" lets a cut through. jq turns
+  # every byte sequence that is not UTF-8 into U+FFFD, so a text holding
+  # U+FFFD may not be the file's bytes: send them exactly or nothing. Any
+  # 120,001 bytes are either past 40,000 units or hold U+FFFD.
   case $(printf '%s' "$body" | jq -r '
       (.text | explode) as $points
       | if ($points | length) == 0 then "empty"
-        elif any($points[]; . == 65533) then "not-utf8"
         elif ($points | length) + ([$points[] | select(. > 65535)] | length) > 40000
         then "too-long"
+        elif any($points[]; . == 65533) then "not-utf8"
         else "ok" end') in
     ok) ;;
     empty) body_file_error "is empty" ;;
-    not-utf8) body_file_error "is not UTF-8 text (or holds U+FFFD)" ;;
     too-long) body_file_error "is longer than Slack's 40000 characters; split the reply" ;;
+    not-utf8) body_file_error "is not UTF-8 text (or holds U+FFFD)" ;;
     *) body_file_error "could not be checked by jq" ;;
   esac
 else

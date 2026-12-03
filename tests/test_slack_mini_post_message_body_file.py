@@ -28,7 +28,7 @@ SH = shutil.which("sh")
 
 # Every external program the command may run. A program missing from this
 # list is missing from the command's PATH, so the run fails loudly.
-TOOLS = ("jq", "curl", "sed", "tail", "cat", "dirname")
+TOOLS = ("jq", "head", "curl", "sed", "tail", "cat", "dirname")
 
 ARGV_LOG_VAR = "SLACK_MINI_TEST_ARGV_LOG"
 
@@ -131,7 +131,9 @@ def work(tmp_path):
     return directory
 
 
-def run_post(tools, work, adapter, *args, env=None, stdin=subprocess.DEVNULL):
+def run_post(
+    tools, work, adapter, *args, env=None, stdin=subprocess.DEVNULL, shell=None, shell_args=()
+):
     environment = {
         "PATH": str(tools),
         "HOME": str(work),
@@ -143,7 +145,7 @@ def run_post(tools, work, adapter, *args, env=None, stdin=subprocess.DEVNULL):
         environment.update(env)
     environment = {key: value for key, value in environment.items() if value is not None}
     return subprocess.run(
-        [SH, str(COMMAND), *args],
+        [shell or SH, *shell_args, str(COMMAND), *args],
         env=environment,
         cwd=work,
         stdin=stdin,
@@ -234,11 +236,15 @@ def test_body_file_keeps_every_trailing_newline_and_a_nul_byte(tools, work, adap
 
 
 def text_of_utf16_length(units: int, wide: bool) -> str:
-    """A text whose UTF-16 length is exactly `units`, ending in a newline."""
-    if wide:
+    """A text whose UTF-16 length is exactly `units`."""
+    if wide == "past-U+FFFF":
         # Every character past U+FFFF counts as two.
         count = (units - 1) // 2
         text = "\U0001d11e" * count + "a" * (units - 2 * count - 1) + "\n"
+    elif wide == "three-byte":
+        # The most UTF-8 bytes one UTF-16 unit takes: 40,000 of them are
+        # 120,000 bytes, the most the command reads before it refuses.
+        text = "☕" * units
     else:
         line = "$12 `x` $(y) \"q\" 'q' \\ " + MARKER + "\n"
         text = (line * (units // len(line) + 1))[: units - 1] + "\n"
@@ -246,11 +252,8 @@ def text_of_utf16_length(units: int, wide: bool) -> str:
     return text
 
 
-@pytest.mark.parametrize(
-    "units, wide",
-    [(40_000, False), (40_000, True), (40_001, False), (40_001, True)],
-    ids=["40000-basic-plane", "40000-past-U+FFFF", "40001-basic-plane", "40001-past-U+FFFF"],
-)
+@pytest.mark.parametrize("units", [40_000, 40_001])
+@pytest.mark.parametrize("wide", ["basic-plane", "past-U+FFFF", "three-byte"])
 def test_body_file_at_or_past_slacks_length_limit(tools, work, adapter, units, wide):
     # Slack cuts a text past 40,000 characters short and still answers ok,
     # so the command refuses it rather than lose its end. Counted in UTF-16,
@@ -268,19 +271,49 @@ def test_body_file_at_or_past_slacks_length_limit(tools, work, adapter, units, w
         assert_refused(result, adapter, "longer than Slack's 40000 characters", str(body))
 
 
-def test_inherited_exported_variables_never_carry_the_text(tools, work, adapter):
-    # A name the caller exported keeps its export when the script assigns it.
-    inherited = {
-        name: "inherited"
-        for name in (
-            "channel", "text", "text_set", "body_file", "body_file_set", "thread_ts",
-            "api_base", "city", "url", "request", "body", "response", "http_code", "payload",
-        )
-    }
+def test_a_file_far_past_the_limit_is_refused_after_a_bounded_read(tools, work, adapter):
+    # 8 MiB: the command reads at most 120,001 bytes of it and refuses.
+    body = write_bytes(work / "a-log-chosen-by-mistake.txt", b"log line\n" * (8 * 1024 * 1024 // 9))
+
+    result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(body))
+
+    assert_refused(result, adapter, "longer than Slack's 40000 characters", str(body))
+    log = argv_log(tools)
+    assert b"/head\n-c\n120001\n" in log, log
+
+
+# Shell state the caller hands down: a name it exported, allexport and xtrace
+# (as flags, or as SHELLOPTS for a Bash-backed sh). None of it may carry the
+# reply into a program's environment or onto stderr.
+INHERITED_NAMES = (
+    "channel", "text", "text_set", "body_file", "body_file_set", "thread_ts",
+    "api_base", "city", "url", "request", "tool", "body", "response", "http_code", "payload",
+)
+SHELLS = [name for name in ("sh", "bash") if shutil.which(name)]
+
+
+@pytest.mark.parametrize("how", ["exported-names", "SHELLOPTS", "flags"])
+@pytest.mark.parametrize("shell", SHELLS)
+def test_inherited_shell_state_never_carries_the_text_out(tools, work, adapter, shell, how):
+    env = {name: "inherited" for name in INHERITED_NAMES}
+    shell_args = ()
+    if how == "SHELLOPTS":
+        env["SHELLOPTS"] = "allexport:xtrace"
+    elif how == "flags":
+        shell_args = ("-a", "-x")
     body = write_bytes(work / "reply.txt", AWKWARD_TEXT.encode("utf-8"))
 
     result = run_post(
-        tools, work, adapter, "--channel", "C0123", "--body-file", str(body), env=inherited
+        tools,
+        work,
+        adapter,
+        "--channel",
+        "C0123",
+        "--body-file",
+        str(body),
+        env=env,
+        shell=SH if shell == "sh" else shutil.which(shell),
+        shell_args=shell_args,
     )
 
     assert result.returncode == 0, result.stderr
@@ -288,6 +321,7 @@ def test_inherited_exported_variables_never_carry_the_text(tools, work, adapter)
     log = argv_log(tools)
     assert b"export" in log, log
     assert MARKER.encode() not in log
+    assert MARKER not in result.stderr
 
 
 # The command reads the path once. A path that names standard input is read
@@ -427,14 +461,15 @@ def test_body_file_that_is_not_utf8_is_refused_not_altered(tools, work, adapter,
     assert_refused(result, adapter, "is not UTF-8 text", str(body))
 
 
-def test_body_file_without_jq_names_jq(tools, work, adapter):
-    (tools / "jq").unlink()
+@pytest.mark.parametrize("tool", ["jq", "head"])
+def test_body_file_without_a_tool_names_the_tool(tools, work, adapter, tool):
+    (tools / tool).unlink(missing_ok=True)
     body = write_bytes(work / "reply.txt", b"build is green\n")
 
     result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(body))
 
     assert result.returncode == 127
-    assert result.stderr == "gc slack-mini post-message: jq is not on PATH\n"
+    assert result.stderr == f"gc slack-mini post-message: {tool} is not on PATH\n"
     assert adapter.requests == []
 
 

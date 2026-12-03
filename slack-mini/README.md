@@ -162,13 +162,15 @@ shows them the reply, and a file left behind keeps a person's words on
 disk.
 
 The file's bytes are the message exactly: nothing is trimmed, added or
-expanded. jq reads the file once, itself, so the text never passes through
-a shell or a process's argument list or environment. An empty file is
-refused, and so is one that is not UTF-8 or holds U+FFFD (the mark jq puts
-in place of bytes that are not UTF-8), and a text longer than Slack's
-40,000 characters (counted in UTF-16, so most emoji count as two), which
-Slack would cut short while still answering ok: split a longer reply.
-`--body-file` needs jq 1.6 or later.
+expanded. The file is read once, through stdin, so the text never passes
+through a shell, a process's argument list or environment, or a shell
+trace. An empty file is refused, and so is one that is not UTF-8 or holds
+U+FFFD (the mark jq puts in place of bytes that are not UTF-8), and a text
+longer than Slack's 40,000 characters (counted in UTF-16, so most emoji
+count as two), which Slack would cut short while still answering ok: split
+a longer reply. At most 120,001 bytes are read, so a file chosen by mistake
+is refused without being read whole. `--body-file` needs jq 1.6 or later
+and `head`.
 
 Never type words that came from outside on a command line: a person's
 message, a web page, a file you did not write, any text you did not compose
