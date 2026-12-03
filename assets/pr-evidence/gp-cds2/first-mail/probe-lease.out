@@ -1,0 +1,19 @@
+ticket=za-frk
+$ worker claims
+{"status":"in_progress","assignee":"zzworker"}
+$ worker blocks it (human gate) then gives it back
+{"status":"open","assignee":null}
+$ ready while gated?
+0
+$ event: gate resolved
+$ ready now?
+1
+$ next actor claims at once (inside the old lease window)
+{"status":"in_progress","assignee":"zznext"}
+exit=0
+$ next actor heartbeat
+✓ Heartbeat za-frk — lease probe (lease refreshed)
+exit=0
+$ old worker heartbeat
+Error: heartbeat za-frk: issue already claimed by zznext
+exit=1
