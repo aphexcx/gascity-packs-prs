@@ -56,8 +56,8 @@ RULED = [
     ("5. On the owner's yes",
      "Check `pin.commit`: exactly 40 characters, each one `0`-`9` or `a`-`f`."),
     ("5. On the owner's yes",
-     "Check `pin.source`: it starts with `https://` and has no space and no "
-     "quote mark."),
+     "Check `pin.source`: it starts with `https://` and has no space, no line "
+     "break and no quote mark."),
     ("6. On the owner's no",
      "Install nothing, and do not ask again in this conversation."),
     ("7. Keys",
