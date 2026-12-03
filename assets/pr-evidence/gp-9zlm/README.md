@@ -1,8 +1,11 @@
 # gp-9zlm evidence: slack-mini post-message takes its text from a file
 
 - START (main): `a67bc49869f5ad119fc3a350b2cc6e19f40ff29c`. Main had not moved
-  at the claim or when the branch was finished, so the branch starts there
-  and no merge was made.
+  at the claim, so the branch starts there. By the push, main was at
+  `0b1af736090a408d0070f61c6df481f09eaee68f` (#146). That commit touches
+  only slack-full and its own evidence, so the two share no file, and
+  `git merge-tree` found no conflict. CI runs on the merge commit, so no
+  merge was made.
 - Commit 1, tests only (red): `7a160b44addc09dead544be577a5a6019ea5ac66`
 - Commit 2, the change: `ff48fdb8a46521c70b5c1299c5d817ddbf10cd93`
 - Commit 3, round 1 fixes (self-review): `1caff82c23b89a19b383a6775d4261800bfe6f9f`
