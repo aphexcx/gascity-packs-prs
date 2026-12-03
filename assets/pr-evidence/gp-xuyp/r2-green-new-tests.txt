@@ -1,0 +1,20 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.2.0, pluggy-1.7.0 -- [python]/python3
+rootdir: [checkout]
+collecting ... collected 99 items / 87 deselected / 12 selected
+
+tests/test_gc_role_worker_fragment.py::test_staged_give_back_assigns_a_named_session_and_routes_a_pool PASSED [  8%]
+tests/test_gc_role_worker_fragment.py::test_staged_fallback_comment_carries_the_hand_back_message_text PASSED [ 16%]
+tests/test_gc_role_worker_fragment.py::test_staged_hand_back_failure_has_one_path_for_each_disposition PASSED [ 25%]
+tests/test_gc_role_worker_fragment.py::test_close_staged_paragraph_hands_finished_work_back_open PASSED [ 33%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker] PASSED [ 41%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker] PASSED [ 50%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker] PASSED [ 58%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer] PASSED [ 66%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer] PASSED [ 75%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer] PASSED [ 83%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker] PASSED [ 91%]
+tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst] PASSED [100%]
+
+====================== 12 passed, 87 deselected in 2.59s =======================
+rev d4880891675e616f1b9c1afdd231e8dc30443e97 exit 0

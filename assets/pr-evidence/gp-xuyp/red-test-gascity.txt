@@ -1,0 +1,236 @@
+env -u GC_TEMPLATE $(if python3 -c 'import pytest, yaml, jsonschema' >/dev/null 2>&1; then echo 'python3 -m pytest'; else echo 'uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest'; fi) tests gascity/tests -q -p no:cacheprovider
+.................. [  1%]
+....................................... [  4%]
+........................................................................ [ 10%]
+...............sssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 15%]
+ssssssssssssssssssssssssssssssssssssssss...........FFFFF................ [ 21%]
+....................................sssssssssssssssssssssssss....sssssss [ 26%]
+s....................................................................... [ 32%]
+........................................................................ [ 38%]
+........................................................................ [ 43%]
+........................................................................ [ 49%]
+.................................................................. [ 54%]
+........................................................................ [ 60%]
+........................ [ 61%]
+.................................................................................................... [ 69%]
+........................................................................ [ 75%]
+........................................ [ 78%]
+........................................................................ [ 84%]
+................................... [ 86%]
+........................................................................ [ 92%]
+........FFFFFFFF............................... [ 96%]
+..................................................          [100%]
+=================================== FAILURES ===================================
+__________ test_close_staged_paragraph_hands_finished_work_back_open ___________
+
+    def test_close_staged_paragraph_hands_finished_work_back_open() -> None:
+>       staged = staged_paragraph()
+                 ^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:174: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def staged_paragraph() -> str:
+        close = close_section()
+        paras = [para for para in paragraphs(close) if para.startswith(STAGED_OPENER)]
+>       assert len(paras) == 1, "exactly one staged paragraph in Close"
+E       AssertionError: exactly one staged paragraph in Close
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/test_gc_role_worker_fragment.py:145: AssertionError
+______ test_staged_paragraph_sits_after_the_five_bullets_and_outside_them ______
+
+    def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None:
+        close = close_section()
+        last_bullet = close.index("- `blocked` or `abandoned`:")
+>       opener = close.index(STAGED_OPENER)
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ValueError: substring not found
+
+tests/test_gc_role_worker_fragment.py:188: ValueError
+_______ test_end_of_turn_rule_names_the_staged_hand_back_as_an_exception _______
+
+    def test_end_of_turn_rule_names_the_staged_hand_back_as_an_exception() -> None:
+        claim = flat(fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0])
+        held = claim.index("The held-branch handoff is an exception to this end-of-turn rule")
+>       staged = claim.index("The staged hand-back is the second exception to this end-of-turn rule: "
+                             "when the bead asks for `gc.work_outcome=staged`, end the turn once you "
+                             "have handed it back by the staged paragraph in Close, and follow the "
+                             "Continue section as after a close.")
+E       ValueError: substring not found
+
+tests/test_gc_role_worker_fragment.py:200: ValueError
+_ test_other_word_sentence_maps_prepared_and_investigated_and_leaves_staged_alone _
+
+    def test_other_word_sentence_maps_prepared_and_investigated_and_leaves_staged_alone() -> None:
+        close = flat(close_section())
+        start = close.index("A bead that names any other `gc.work_outcome` word")
+        other = close[start:close.index("A file the bead asked for that is not committed", start)]
+>       assert ("A bead that names any other `gc.work_outcome` word, one that is neither these five "
+                "nor `staged` (for example `prepared` or `investigated`), sets `gc.work_outcome` to "
+                "the one of these five that fits and follows that word's close below; say so in the "
+                "close reason.") in other
+E       assert "A bead that names any other `gc.work_outcome` word, one that is neither these five nor `staged` (for example `prepare... `gc.work_outcome` to the one of these five that fits and follows that word's close below; say so in the close reason." in "A bead that names any other `gc.work_outcome` word (for example `investigated`) sets `gc.work_outcome` to the one of these five that fits and follows that word's close below; say so in the close reason. "
+
+tests/test_gc_role_worker_fragment.py:211: AssertionError
+_______________ test_close_says_the_recorder_also_records_staged _______________
+
+    def test_close_says_the_recorder_also_records_staged() -> None:
+        close = flat(close_section())
+        five = close.index("It records all five words")
+>       also = close.index("It also records `staged`, the hand-back above, which closes nothing.")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ValueError: substring not found
+
+tests/test_gc_role_worker_fragment.py:222: ValueError
+__________ test_staged_records_a_held_open_outcome_and_closes_nothing __________
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_staged_recor...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+
+    def test_staged_records_a_held_open_outcome_and_closes_nothing(fixture):
+        # staged is finished work handed back open: one typed outcome, the
+        # compatibility key, exit 0, and no write that closes or moves the bead.
+        result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged')
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: usage: worker_provenance.py record [-h] --outcome
+E                                            {shipped,ran,no-op,blocked,abandoned}
+E                                            [--commit COMMIT] [--artifact PATH]
+E                                            [--sha256 HEX] [--pr PR] [--reviews FILE]
+E                                            [--evidence-dir EVIDENCE_DIR]
+E                                            bead
+E         worker_provenance.py record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").returncode
+
+gascity/tests/test_worker_provenance.py:620: AssertionError
+________ test_staged_takes_commit_pr_reviews_and_evidence_like_blocked _________
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_staged_takes...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+
+    def test_staged_takes_commit_pr_reviews_and_evidence_like_blocked(fixture):
+        result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged', '--commit', SHA,
+                     '--pr', PR, '--reviews', str(fixture[1]), '--evidence-dir', '/evidence')
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: usage: worker_provenance.py record [-h] --outcome
+E                                            {shipped,ran,no-op,blocked,abandoned}
+E                                            [--commit COMMIT] [--artifact PATH]
+E                                            [--sha256 HEX] [--pr PR] [--reviews FILE]
+E                                            [--evidence-dir EVIDENCE_DIR]
+E                                            bead
+E         worker_provenance.py record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").returncode
+
+gascity/tests/test_worker_provenance.py:635: AssertionError
+___________________ test_staged_artifact_form_stays_refused ____________________
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_staged_artif...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+artifact = (PosixPath('[tmp]/pytest/pytest-1177/test_staged_artifact_form_stay0/out.txt'), 'd85e77443a3f6aeae12f8ba24f4f5bc0575b7351b771200cab31ef64375d7f0a')
+
+    def test_staged_artifact_form_stays_refused(fixture, artifact):
+        path, digest = artifact
+        result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged',
+                     '--artifact', str(path), '--sha256', digest)
+        assert result.returncode != 0
+>       assert '--artifact requires --outcome shipped' in result.stderr
+E       assert '--artifact requires --outcome shipped' in "usage: worker_provenance.py record [-h] --outcome\n                                   {shipped,ran,no-op,blocked,aban...py record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n"
+E        +  where "usage: worker_provenance.py record [-h] --outcome\n                                   {shipped,ran,no-op,blocked,aban...py record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n" = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").stderr
+
+gascity/tests/test_worker_provenance.py:650: AssertionError
+________________ test_same_staged_record_sent_twice_writes_once ________________
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_same_staged_...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+
+    def test_same_staged_record_sent_twice_writes_once(fixture):
+        args = ('record', 'fixture-1', '--outcome', 'staged', '--pr', PR, '--evidence-dir', '/evidence')
+>       assert run(fixture, *args).returncode == 0
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").returncode
+E        +    where CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n") = run((PosixPath('[tmp]/pytest/pytest-1177/test_same_staged_...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...}), *('record', 'fixture-1', '--outcome', 'staged', '--pr', 'https://github.com/owner/repo/pull/123', ...))
+
+gascity/tests/test_worker_provenance.py:656: AssertionError
+__________________ test_shipped_after_staged_links_back_to_it __________________
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_shipped_afte...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+
+    def test_shipped_after_staged_links_back_to_it(fixture):
+        # The road on: the recipient accepts the staged work, and a later shipped
+        # record on the same bead names the staged outcome as its predecessor.
+        staged = ('record', 'fixture-1', '--outcome', 'staged', '--commit', SHA, '--pr', PR)
+>       assert run(fixture, *staged).returncode == 0
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").returncode
+E        +    where CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n") = run((PosixPath('[tmp]/pytest/pytest-1177/test_shipped_afte...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...}), *('record', 'fixture-1', '--outcome', 'staged', '--commit', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', ...))
+
+gascity/tests/test_worker_provenance.py:670: AssertionError
+_____ test_prepared_and_near_words_are_refused_before_any_write[prepared] ______
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_prepared_and...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+word = 'prepared'
+
+    @pytest.mark.parametrize('word', ['prepared', 'Staged', 'staged '])
+    def test_prepared_and_near_words_are_refused_before_any_write(fixture, word):
+        result = run(fixture, 'record', 'fixture-1', '--outcome', word)
+        assert result.returncode == 2 and 'invalid choice' in result.stderr
+        assert data(fixture) == dict(events=[], metadata={}, calls=[], closed=False)
+        # On a bead that already carries a staged record, the refusal still writes nothing.
+>       assert run(fixture, 'record', 'fixture-1', '--outcome', 'staged').returncode == 0
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").returncode
+E        +    where CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n") = run((PosixPath('[tmp]/pytest/pytest-1177/test_prepared_and...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...}), 'record', 'fixture-1', '--outcome', 'staged')
+
+gascity/tests/test_worker_provenance.py:689: AssertionError
+______ test_prepared_and_near_words_are_refused_before_any_write[Staged] _______
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_prepared_and...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+word = 'Staged'
+
+    @pytest.mark.parametrize('word', ['prepared', 'Staged', 'staged '])
+    def test_prepared_and_near_words_are_refused_before_any_write(fixture, word):
+        result = run(fixture, 'record', 'fixture-1', '--outcome', word)
+        assert result.returncode == 2 and 'invalid choice' in result.stderr
+        assert data(fixture) == dict(events=[], metadata={}, calls=[], closed=False)
+        # On a bead that already carries a staged record, the refusal still writes nothing.
+>       assert run(fixture, 'record', 'fixture-1', '--outcome', 'staged').returncode == 0
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").returncode
+E        +    where CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n") = run((PosixPath('[tmp]/pytest/pytest-1177/test_prepared_and...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...}), 'record', 'fixture-1', '--outcome', 'staged')
+
+gascity/tests/test_worker_provenance.py:689: AssertionError
+______ test_prepared_and_near_words_are_refused_before_any_write[staged ] ______
+
+fixture = (PosixPath('[tmp]/pytest/pytest-1177/test_prepared_and...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...})
+word = 'staged '
+
+    @pytest.mark.parametrize('word', ['prepared', 'Staged', 'staged '])
+    def test_prepared_and_near_words_are_refused_before_any_write(fixture, word):
+        result = run(fixture, 'record', 'fixture-1', '--outcome', word)
+        assert result.returncode == 2 and 'invalid choice' in result.stderr
+        assert data(fixture) == dict(events=[], metadata={}, calls=[], closed=False)
+        # On a bead that already carries a staged record, the refusal still writes nothing.
+>       assert run(fixture, 'record', 'fixture-1', '--outcome', 'staged').returncode == 0
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n").returncode
+E        +    where CompletedProcess(args=['[checkout]/gascity/commands/provenance/run.sh', 'record', 'fixture-1'...y record: error: argument --outcome: invalid choice: 'staged' (choose from shipped, ran, no-op, blocked, abandoned)\n") = run((PosixPath('[tmp]/pytest/pytest-1177/test_prepared_and...: 'PYTEST_ARGS=-q\\ -p\\ no:cacheprovider', 'TMPDIR': '[tmp]', ...}), 'record', 'fixture-1', '--outcome', 'staged')
+
+gascity/tests/test_worker_provenance.py:689: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_close_staged_paragraph_hands_finished_work_back_open
+FAILED tests/test_gc_role_worker_fragment.py::test_staged_paragraph_sits_after_the_five_bullets_and_outside_them
+FAILED tests/test_gc_role_worker_fragment.py::test_end_of_turn_rule_names_the_staged_hand_back_as_an_exception
+FAILED tests/test_gc_role_worker_fragment.py::test_other_word_sentence_maps_prepared_and_investigated_and_leaves_staged_alone
+FAILED tests/test_gc_role_worker_fragment.py::test_close_says_the_recorder_also_records_staged
+FAILED gascity/tests/test_worker_provenance.py::test_staged_records_a_held_open_outcome_and_closes_nothing
+FAILED gascity/tests/test_worker_provenance.py::test_staged_takes_commit_pr_reviews_and_evidence_like_blocked
+FAILED gascity/tests/test_worker_provenance.py::test_staged_artifact_form_stays_refused
+FAILED gascity/tests/test_worker_provenance.py::test_same_staged_record_sent_twice_writes_once
+FAILED gascity/tests/test_worker_provenance.py::test_shipped_after_staged_links_back_to_it
+FAILED gascity/tests/test_worker_provenance.py::test_prepared_and_near_words_are_refused_before_any_write[prepared]
+FAILED gascity/tests/test_worker_provenance.py::test_prepared_and_near_words_are_refused_before_any_write[Staged]
+FAILED gascity/tests/test_worker_provenance.py::test_prepared_and_near_words_are_refused_before_any_write[staged ]
+13 failed, 1140 passed, 128 skipped, 10806 subtests passed in 588.20s (0:09:48)
+make: *** [test-gascity] Error 1
+rev 5e5fdf1cd6d070228c64bee13231a5c5368a0f73 kind gascity exit 2 seconds 589
