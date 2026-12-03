@@ -127,7 +127,7 @@ checks the event really came, clears the `wait.*` keys and goes on.
 | --- | --- | --- |
 | a merge | `gh:pr`, the PR number, with the bead's `repo` metadata set to `OWNER/REPO` first | the `wait-sweep` order |
 | another ticket's close | `bead`, the ticket's id | the `wait-sweep` order |
-| a card | human, titled `waits for card <id>` | the city's card service |
+| a card | human, titled `waits for card <id>` | whoever answers, after putting the answer on the bead as a comment; the worker first mails `mayor` the card id, the bead and the gate |
 | a mail | human, titled `waits for mail "<subject>"` | whoever answers, after putting the answer on the bead as a comment |
 
 The `wait-sweep` order ([`orders/wait-sweep.toml`](orders/wait-sweep.toml),
