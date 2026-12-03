@@ -278,12 +278,23 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
     assert "Close nothing unless the bead's own contract says close; then close as it says." in close
     assert "--unset-metadata gc.routed_to" in close
-    # A pooled recipient is routed, not assigned: an assignee on pool work is
-    # not pool demand, so no session would ever pick the finished bead up.
+    # A staged bead goes back only to a named session: a pool, or a recipient
+    # the worker cannot place, goes to `mayor` with a line saying so. The pool
+    # way of the round before renders nowhere.
+    named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                  "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                  "a name you cannot place), the recipient is `mayor`, and the hand-back message "
+                  "says which recipient the bead named; a give-back form of the bead's own is "
+                  "followed only when it gives the bead to a named session, so one that would "
+                  "leave the bead open and unassigned, or on a pool's route, is not followed, and "
+                  "the bead goes to `mayor` by the form below, with a line in the hand-back "
+                  "message saying so.")
     pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
                      "and set `gc.routed_to` to that pool, as pool dispatch does:")
-    assert " ".join(prompt.split()).count(pool_sentence) == 1
-    assert pool_sentence in close
+    assert " ".join(prompt.split()).count(named_only) == 1
+    assert named_only in close
+    assert " ".join(prompt.split()).count(pool_sentence) == 0
+    assert "gc.routed_to=<pool>" not in prompt
     assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
     assert "(for example `prepared` or `investigated`)" in close
