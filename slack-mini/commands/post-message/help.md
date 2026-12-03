@@ -21,13 +21,15 @@ Flags:
   --channel    Slack channel id (e.g. C0123ABCD) — required.
   --body-file  Absolute path of a UTF-8 file that holds the message text.
                Its bytes are sent exactly: nothing is trimmed, added or
-               expanded. jq reads the file once, itself, so the text never
-               passes through a shell or a process's argument list. An
-               empty file is refused, and so is one that is not UTF-8 or
-               holds U+FFFD (the mark jq puts in place of bytes that are
-               not UTF-8), and a text longer than Slack's 40,000
-               characters (counted in UTF-16, so most emoji count as two),
-               which Slack would cut short: split a longer reply.
+               expanded. The file is read once, through stdin, so the text
+               never passes through a shell, a process's argument list or
+               environment, or a shell trace. An empty file is refused, and
+               so is one that is not UTF-8 or holds U+FFFD (the mark jq
+               puts in place of bytes that are not UTF-8), and a text
+               longer than Slack's 40,000 characters (counted in UTF-16, so
+               most emoji count as two), which Slack would cut short: split
+               a longer reply. At most 120,001 bytes are read; a longer
+               file is refused without being read whole.
   --text       Message text on the command line, for a short line you
                wrote yourself with no dollar sign, backtick, quote mark or
                backslash.
@@ -59,6 +61,6 @@ On success, prints Slack's JSON response: {"ok":true,"ts":...,"channel":...}.
 The returned ts is the new message's timestamp.
 
 Requires: GC_CITY_NAME and GC_API_BASE_URL in the environment (gc sets
-these for command wrappers), plus `jq` (1.6 or later for --body-file) and
-`curl` on PATH. The slack-mini service must be running (gc supervises it as
-a proxy_process).
+these for command wrappers), plus `jq` (1.6 or later for --body-file),
+`head` and `curl` on PATH. The slack-mini service must be running (gc
+supervises it as a proxy_process).
