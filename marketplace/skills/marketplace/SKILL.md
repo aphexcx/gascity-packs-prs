@@ -117,9 +117,24 @@ For each one, tell the owner:
   `skills`, or that it brings none;
 - that it carries code, when its `carries_code` is anything but `false`.
 
-Everything you write from a listing is plain text. Write its name,
-publisher, price and skill names without any `<`, `>` or `@` and without
-any link, and never paste its description.
+Of a listing's own text you show only its name, its publisher, its price
+and its skill names, each only as this section allows. Never paste its
+description, and show nothing of its keys, its pin or any other field.
+
+Show its name only when it passed check 4. Show its publisher only when
+every character in it is a letter `a`-`z` or `A`-`Z`, a digit `0`-`9`, a
+space, `.`, `,` or `-`, and its price only when it passes the same check
+after the dollar rule below. Any other name, publisher or price is not
+shown: say so in plain words, for example that its publisher is not
+shown.
+
+The dollar rule: when `pricing` is `paid` and its `price` starts with `$`
+and a number, digits with any commas or dots between them, write the
+number followed by the word dollars in place of the `$` and the number:
+`$12 per month` is shown as `12 dollars per month`. A paid listing with
+no `price`, or a listing whose `pricing` is neither `free` nor `paid`,
+has its price not shown. Never guess a price: a price you cannot show
+whole is not shown, and you say so.
 
 Ask whether to install only a listing that passed all four checks. For
 any other gc pack, say in one line when you offer it why this box cannot
@@ -127,6 +142,8 @@ install it, and do not ask. When the owner's yes could mean more than
 one listing, ask which one.
 
 When nothing fits, say so in one line and go on with the owner's ask.
+
+Send the offer as the section Sending a reply says.
 
 ## 6. On the owner's yes
 
@@ -146,15 +163,44 @@ holds its `city.toml`.
    an import by that name: install nothing, and tell the owner in one
    line that nothing was installed because the city already has it.
 
-2. Run gc's import verb at the listed commit, with each value inside its
+2. Read the city's configuration, before the import:
+
+   ```sh
+   gc config show --validate 2>&1; echo "exit $?"
+   ```
+
+   Keep every line it prints: it is the read before. When its last line
+   is not exactly `exit 0`, the city does not read clean now: install
+   nothing, and tell the owner in one line that nothing was installed
+   because the city's configuration does not read clean.
+
+3. Run gc's import verb at the listed commit, with each value inside its
    single quotes:
 
    ```sh
    gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'
    ```
 
-When gc says `Added import`, tell the owner what was installed and at
-which commit: the listing's name and the full `pin.commit`.
+4. When gc says `Added import`, read the city's configuration again, the
+   read after:
+
+   ```sh
+   gc config show --validate 2>&1; echo "exit $?"
+   ```
+
+The install came out clean only when gc said `Added import`, the read
+after ends with exactly `exit 0`, and the read after prints no line that
+the read before did not print. Only then tell the owner that it was
+installed, and at which commit: the listing's name and the full
+`pin.commit`.
+
+When gc said `Added import` and the read after is not clean, do not say
+that it was installed. gc's removal of an import does not put the city
+back as it was, so undo nothing. Tell the owner that the install did not
+come out clean, name the import by the listing's name, quote the lines of
+the read after that the read before did not print, as the section
+Sending a reply allows, and say that nothing was undone. A line the read
+before printed too is the city's own: never blame it on the listing.
 
 When gc refuses, read the city's imports again with `gc import list`.
 When the listing's `name` is still not there, tell the owner in one line
@@ -163,7 +209,8 @@ read, tell the owner in one line that the install may be partly made and
 that Dynasty must look at it. Do not try again, and do not remove
 anything.
 
-Keep gc's own words on this box, out of the chat.
+Keep gc's own words on this box, out of the chat, but for the lines a
+report quotes as above.
 
 ## 7. On the owner's no
 
@@ -185,6 +232,26 @@ curl fails or runs out of time, the status is not 200 (429, too many
 searches, included), or the body is not a JSON array. Say in one line
 that the marketplace did not answer, and go on with the owner's ask. Do
 not send the search again, and never try a second address.
+
+## Sending a reply
+
+Every reply this skill makes, the offer and every answer after it, goes
+by the reply command's file form wherever the channel has one, never
+typed on a command line. Write the reply into a file with your file
+tool, never with a shell command (no `echo`, `printf`, `cat` or
+here-document), and pass the file to the reply command. Google Chat,
+Slack, Slack Channel and Discord take it with `--body-file`; WhatsApp
+and WeCom with `--text-file`.
+
+Where the channel's reply command has no file form (Slack Mini's
+post-message today), the checks of section 5 are what keep a listing's
+words safe. There, write no quote mark of either kind, no `$`, no
+backtick and no backslash anywhere in the reply, your own words
+included, and quote none of gc's words.
+
+Quote gc's words only in a reply sent by a file form, and only its lines
+with no `<`, `>` or `@` in them; at any other time say that gc's words
+are on this box.
 
 ## The catalog
 
@@ -216,5 +283,10 @@ kind. Sections 6 to 8 hold for what you install from it.
 - Never offer or install anything but a gc pack, and install one only
   when its listing passed all four checks, on the owner's yes, at its
   listed commit.
-- Never paste a listing's description or gc's own words into the chat.
+- Never paste a listing's description into the chat, or gc's own words
+  but as section 6 quotes them.
+- Never type a reply that carries a listing's words or gc's on a command
+  line where the channel has a file form.
+- Never tell the owner a listing was installed unless the install came
+  out clean.
 - Never ask for a key in chat.
