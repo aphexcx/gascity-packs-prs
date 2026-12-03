@@ -176,7 +176,7 @@ STAGED_HAND_BACK = (
     # (c) the form when the bead names none
     'When it names neither, give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open '
     "--assignee <recipient> --unset-metadata gc.routed_to`: status open, the assignee the "
-    "handoff recipient the bead names (`mayor` when it names none), and the routing key "
+    "named session it goes back to (`mayor` when the bead names none), and the routing key "
     "cleared, so the pool does not hand the finished bead to another worker.",
     # a failed hand-back send never turns into the PR handoff's failure close
     "add a bead comment naming the recipient and both errors",
@@ -206,12 +206,25 @@ def test_close_staged_paragraph_hands_finished_work_back_open() -> None:
     assert [staged.index(step) for step in steps] == sorted(staged.index(step) for step in steps)
 
 
-# A pool is reached by its routing key, never by an assignee: an assignee on
-# pool work is not pool demand (gastown/agents/mayor/prompt.template.md), so a
-# pool named as the assignee would leave the finished bead where no session
-# ever picks it up. A named session is reached by its assignee.
+# A staged bead goes back only to a named session, which has a mailbox and is
+# reached by its assignee. A pool has neither: an assignee on pool work is not
+# pool demand (gastown/agents/mayor/prompt.template.md), and a route the worker
+# writes by hand must match the pool's own spelling exactly. So a pool, or a
+# recipient the worker cannot tell to be a named session, goes to `mayor` with
+# a line saying which recipient the bead named, and a give-back form of the
+# bead's own that would leave it unassigned or on a pool's route is not
+# followed. The rule stands before the order, so it settles the recipient of
+# the hand-back message as well as of the give-back.
 NAMED_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> '
                    "--unset-metadata gc.routed_to`")
+NAMED_ONLY = ("A staged bead goes back only to a named session: when the recipient the bead "
+              "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+              "a name you cannot place), the recipient is `mayor`, and the hand-back message "
+              "says which recipient the bead named; a give-back form of the bead's own is "
+              "followed only when it gives the bead to a named session, so one that would leave "
+              "the bead open and unassigned, or on a pool's route, is not followed, and the bead "
+              "goes to `mayor` by the form below, with a line in the hand-back message saying so.")
+# The pool way of the round before, taken out: none of it may come back.
 POOL_SENTENCE = ("If the recipient is a pool, not a named session, leave the assignee empty and "
                  "set `gc.routed_to` to that pool, as pool dispatch does:")
 POOL_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee "" '
@@ -219,23 +232,24 @@ POOL_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee "" 
 NAMED_KEEPS = "a named session (`mayor` by default) keeps the form above."
 
 
-def test_staged_give_back_assigns_a_named_session_and_routes_a_pool() -> None:
+def test_staged_give_back_goes_only_to_a_named_session() -> None:
     staged = staged_paragraph()
-    # A named session: the assignee set, the routing key cleared. Once.
+    # The one give-back form: the assignee set, the routing key cleared. Once.
     assert staged.count(NAMED_GIVE_BACK) == 1
-    # A pool: the assignee empty, gc.routed_to set to the pool. Once.
-    assert staged.count(POOL_SENTENCE) == 1
-    assert staged.count(POOL_GIVE_BACK) == 1
-    assert staged.count(NAMED_KEEPS) == 1
-    # The pool form qualifies the named form, before the failure road.
-    assert (staged.index(NAMED_GIVE_BACK) < staged.index(POOL_SENTENCE)
-            < staged.index(POOL_GIVE_BACK) < staged.index(NAMED_KEEPS)
-            < staged.index("If the hand-back message fails to send"))
-    # Each form carries its own assignee and routing key, and neither the other's.
+    # Only a named session, said once; the pool way nowhere.
+    assert staged.count(NAMED_ONLY) == 1
+    for gone in (POOL_SENTENCE, POOL_GIVE_BACK, NAMED_KEEPS, '--assignee ""', "gc.routed_to=<pool>"):
+        assert staged.count(gone) == 0, gone
+    assert fragment().count(POOL_SENTENCE) == 0
+    # The rule stands beside the recipient the bead names, before the order,
+    # so it governs the send as well as the give-back.
+    assert (staged.index("for a read or an act by the recipient it names.") < staged.index(NAMED_ONLY)
+            < staged.index("In this order:") < staged.index("send the bead's hand-back message")
+            < staged.index(NAMED_GIVE_BACK))
+    # The one form left carries the one assignee and the one routing-key write.
     assert staged.count("--assignee <recipient>") == 1
-    assert staged.count('--assignee ""') == 1
     assert staged.count("--unset-metadata gc.routed_to") == 1
-    assert staged.count("gc.routed_to=<pool>") == 1
+    assert staged.count("gc.routed_to=") == 0
 
 
 # When both sends fail, the comment is the only place the hand-back is
