@@ -254,3 +254,110 @@ bead now goes back only to a named session, `mayor` by default.
 Round 2's section above no longer names a Beads command on its own (the
 repository's bare-command test refused two of its lines), and its heading no
 longer carries an id.
+
+- Base of the round: `73bd5ca648a4b0a729fd6a1f38373246dcefe425` (round 2's
+  head). Main is still `5f8ec24ac8cd2addc0924dd59d1ac5db98b0be68`, with no file
+  in common with this branch, so main was not brought in.
+- Test commits, each tests only, red at the fragment of `73bd5ca6` (the
+  fragment and this README are the same at all three):
+  - order 1: `cf2b3043` (the named-session sentence once and before the
+    order; round 2's pool sentence, `--assignee ""` and
+    `gc.routed_to=<pool>` nowhere; the named form's assignee is the named
+    session the bead goes back to)
+  - order 2: `d3c34d36` (the close road's close reason carries the message's
+    text and both errors, and the PR URL when there is one)
+  - order 1 again: `704c7551` (the sentence reworded so the message and the
+    bead have one recipient; pinned in both test files)
+- The fix, the role fragment only:
+  `8c4f0c69aa8c284e7339cd2d3e5c904dec6f8594`.
+- Order 3, this README only: `2941509e08ee39d8c77920b67d7b207570e87c78` (the
+  code and test head; the next commit adds only round 3's evidence to this
+  folder). Its test, `tests/test_no_bare_bd_commands.py`, is unchanged.
+
+What the staged paragraph says now:
+
+1. **Only a named session.** One sentence, beside "the recipient it names"
+   and before the order: when the recipient the bead names is a pool, or one
+   the worker cannot tell to be a named session (a role, a route, a name it
+   cannot place), or when the bead's own give-back form would leave the bead
+   open and unassigned or on a pool's route, the recipient is `mayor`, the
+   bead goes back by the named form and not by its own, and the hand-back
+   message says so. The named form's assignee is "the named session it goes
+   back to (`mayor` when the bead names none)".
+2. **The failed close keeps the message.** A bead whose contract says close,
+   after two failed sends, closes by the PR handoff's failure close, and its
+   close reason carries the hand-back message's text and both errors (and the
+   PR URL when there is one).
+
+### Red
+
+| Command | At | Result | Exit | Transcript |
+| --- | --- | --- | --- | --- |
+| `verify python3 -m pytest tests/test_gc_role_worker_fragment.py -q -p no:cacheprovider -rf --tb=line` | `704c7551` | 3 failed, 38 passed, each on an assertion | 1 | [r3-red-fragment.txt](r3-red-fragment.txt) |
+| render test, `-k test_role_prompts_render_public_worker_fragment --tb=line`, with `GC_TEST_BIN` set | `704c7551` | 8 failed, 87 deselected: every rendered role prompt lacks the new sentence (line 293, `assert 0 == 1`) | 1 | [r3-red-render.txt](r3-red-render.txt) |
+| `verify python3 -m pytest tests/test_no_bare_bd_commands.py -q -p no:cacheprovider -rf` | `73bd5ca6` | 1 failed, 1 passed: it names this README's lines 172 and 174 | 1 | [r3-red-bare.txt](r3-red-bare.txt) |
+
+The three fragment failures: the named form's row of `STAGED_HAND_BACK`
+(line 197), the new sentence's count (line 242) and the close row of
+`FAILURE_PATHS` (line 292).
+
+Transcripts are copied as in round 2: the same placeholders, trailing spaces
+trimmed. In `r3-red-bare.txt` and `r3-precommit-test-gascity.txt` the text of
+this README's old lines 172 and 174, which the failing test prints, is held
+back in brackets: quoted as it was, it would make the same test refuse its
+own evidence. The file and the line numbers are as the test printed them.
+
+Before the fix commit, `verify make test-gascity 'PYTEST_ARGS=-q -p
+no:cacheprovider'` ran on `704c7551` with the fix applied: 1 failed, 1156
+passed, 128 skipped, exit 2
+([r3-precommit-test-gascity.txt](r3-precommit-test-gascity.txt)). The one
+failure is the bare-command test on this README's two lines, which that tree
+did not yet change; its role text equals `8c4f0c69`'s.
+
+### Green, at `2941509e`
+
+| Command | Result | Exit | Transcript |
+| --- | --- | --- | --- |
+| `verify python3 -m pytest tests/test_no_bare_bd_commands.py -q -p no:cacheprovider -rf` | 2 passed | 0 | [r3-green-bare.txt](r3-green-bare.txt) |
+| `verify python3 -m pytest` over the two touched test files and the bare-command test | 43 passed, 95 skipped | 0 | [r3-green-three-files.txt](r3-green-three-files.txt) |
+| render tests: `python3 -m pytest tests/test_gc_role_prompt_integration.py -q -p no:cacheprovider`, with `GC_TEST_BIN` set | 95 passed | 0 | [r3-green-render.txt](r3-green-render.txt) |
+| `verify make test-gascity 'PYTEST_ARGS=-q -p no:cacheprovider'` | 1157 passed, 128 skipped | 0 | [r3-green-test-gascity.txt](r3-green-test-gascity.txt) |
+| `verify python3 -m pytest` over the fourteen CI directories `-q -p no:cacheprovider` | 3202 passed, 132 skipped | 0 | [r3-green-full-python.txt](r3-green-full-python.txt) |
+
+`verify` clears `GC_TEST_BIN`, so the three-file row skips the real-gc render
+tests; the render row runs them. `gc lint gascity` and `gc lint
+gascity/roles` with an installed gc also passed at `2941509e`.
+
+### Old tests (A6)
+
+From `73bd5ca6` to `8c4f0c69`, `git diff --numstat` removes lines from the two
+test files, all of them pinned text this round rewrites:
+
+- `tests/test_gc_role_worker_fragment.py`: round 2's pool test (renamed
+  `test_staged_give_back_goes_only_to_a_named_session`, asserting the
+  opposite), its comment, the named form's row of `STAGED_HAND_BACK`, the
+  close row of `FAILURE_PATHS` and the two comments over those rows.
+- `tests/test_gc_role_prompt_integration.py`: the pool sentence's count, now
+  zero, and its comment.
+
+### Mutations
+
+The harness ran again at `2941509e`, each mutation in a scratch clone
+([r3-mutations-2941509e.txt](r3-mutations-2941509e.txt)). It held round 1's
+33 rows (one string re-pointed to the named form's new words), round 2's
+rider rows C1, C2, D1 and D2 (the close road re-pointed), and 19 new rows.
+All 56 bit and 0 survived. Round 2's pool rows P1 to P5 and G3 are gone with
+the pool form.
+
+- N1 to N11, order 1: remove the named-session sentence; move it after the
+  hand-back message; put round 2's pool form back; drop the recipient the
+  worker cannot place; drop the bead's own form; keep a pool as the
+  recipient; drop the line saying so; the named form's assignee back to the
+  bead's own recipient; the sentence twice; the named form with an empty
+  assignee; follow the bead's own form.
+- K1 to K4, order 2: the close reason without the message's text; without
+  both errors; without the PR URL; the clause twice.
+- G3 and G4: remove the new sentence, and put the pool form back, each
+  caught by the real-gc render test.
+- B1 and B2, order 3: put a bare update or a bare ready list back in this
+  README, each caught by the bare-command test.

@@ -1,0 +1,26 @@
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+___________ test_shipped_pack_assets_route_beads_commands_through_gc ___________
+
+    def test_shipped_pack_assets_route_beads_commands_through_gc() -> None:
+        violations = []
+        for path in tracked_files():
+            if path.resolve() == THIS_FILE:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            violations.extend(bare_bd_violations(path, text))
+
+>       assert not violations, "bare bd commands bypass store-aware routing:\n" + "\n".join(violations)
+E       AssertionError: bare bd commands bypass store-aware routing:
+E         assets/pr-evidence/gp-xuyp/README.md:172: [line 172 at 73bd5ca6, held back here: it quoted a Beads update command on its own]
+E         assets/pr-evidence/gp-xuyp/README.md:174: [line 174 at 73bd5ca6, held back here: it quoted the Beads ready command on its own]
+E       assert not [the two README lines above]
+
+tests/test_no_bare_bd_commands.py:286: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_no_bare_bd_commands.py::test_shipped_pack_assets_route_beads_commands_through_gc
+1 failed, 1 passed in 4.61s
+rev 73bd5ca648a4b0a729fd6a1f38373246dcefe425 dirty 0 kind bare exit 1 seconds 5
