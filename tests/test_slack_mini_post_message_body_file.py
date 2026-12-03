@@ -294,6 +294,16 @@ def test_a_read_error_after_part_of_the_file_sends_nothing(tools, work, adapter)
     assert_refused(result, adapter, "could not be read to its end", str(body))
 
 
+def test_a_jq_that_cannot_read_the_body_is_named(tools, work, adapter):
+    # jq older than 1.6 has no --rawfile: it fails after a clean read.
+    (tools / "jq").write_text("#!/bin/sh\ncat > /dev/null\nexit 2\n")
+    body = write_bytes(work / "reply.txt", b"build is green\n")
+
+    result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(body))
+
+    assert_refused(result, adapter, "could not be read by jq (1.6 or later)", str(body))
+
+
 # Shell state the caller hands down: a name it exported, allexport and xtrace
 # (as flags, or as SHELLOPTS for a Bash-backed sh). None of it may carry the
 # reply into a program's environment or onto stderr.
