@@ -1,0 +1,68 @@
+# Marketplace
+
+One skill for a city's mayor, [skills/marketplace/SKILL.md](skills/marketplace/SKILL.md).
+When the owner asks for something that would have to be built or installed,
+the mayor first searches the Dynasty marketplace, offers the owner at most
+three listings that fit, and on the owner's yes installs a listed gc pack at
+its pinned commit.
+
+The pack holds no program, no service, no command and no key.
+
+## What it sends, and to whom
+
+The mayor sends one thing off the box: the search words it writes itself
+for an ask, a few plain words of at most 80 characters, in one request per
+ask to the Dynasty marketplace's search address:
+
+```http
+POST https://dynasty.computer/api/marketplace/search
+Content-Type: application/json
+
+{"words":"<the search words>"}
+```
+
+It sends no message of the owner's, no file, no key and nothing else. The
+skill's section "The search words" says what may go into them.
+
+When the owner asks to see everything the marketplace lists, the mayor
+reads the catalog (`GET https://dynasty.computer/api/marketplace/catalog`,
+or `catalog.txt` for plain text). That sends no words.
+
+When the search address does not answer (anything but status 200 with a
+JSON array), the mayor says so in one line and goes on with the owner's
+ask. It does not send the search again and never tries another address.
+
+Dynasty's privacy page: <https://dynasty.computer/privacy>
+
+## What it installs
+
+gc packs only. On the owner's yes, and only for a listing whose kind is
+`gc-pack` and that carries no code, the mayor runs gc's import verb at the
+commit the listing names:
+
+```sh
+gc import add '<pin.source>' --version 'sha:<pin.commit>'
+```
+
+Then it tells the owner what it installed and at which commit. A listing
+that carries code waits for Dynasty's word, and a listing of any other kind
+is named to the owner and not installed. The mayor never asks for a key in
+chat: the owner hands a key over on the owner page.
+
+## Add it to a city
+
+```sh
+PACKS_REV=<reviewed-commit-sha>
+gc import add https://github.com/aphexcx/gascity-packs-prs/tree/main/marketplace \
+  --version "sha:$PACKS_REV"
+gc import list
+```
+
+It worked when `gc import list` shows `marketplace` at that commit.
+
+## Tests
+
+`tests/test_marketplace_skill.py` reads the skill and the pack: the front
+matter, the pack's name, the addresses, the request, and the install line.
+CI runs it with the other pack suites, and `gc lint marketplace` loads the
+pack.
