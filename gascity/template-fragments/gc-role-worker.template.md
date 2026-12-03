@@ -367,7 +367,10 @@ below, record the wait with
 (add every known commit, PR and evidence flag; with a commit, set
 `gc.work_branch` too); release the branch as the shipped recipe does; then
 give the bead back open on its own route with
-`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee ""`. The city's card
+`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee ""`. A failed
+record does not hold the bead: the gate already blocks it, so retry the record
+once, and if it fails again, add a bead comment naming the error and still
+release the branch and give the bead back. The city's card
 service resolves a card's gate when the card is answered; the pack's
 `wait-sweep` order resolves a merge's or a ticket's gate once the PR merged or
 the ticket closed, and mails the mayor once about a bead that has waited 24
