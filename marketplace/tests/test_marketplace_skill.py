@@ -126,18 +126,19 @@ RULED = [
      "or a kind you do not know): do not offer it, name it or install it. When "
      "every listing that fits the ask is of another kind, nothing fits."),
     ("4. Check each listing before you offer it",
-     "`skills` is a JSON array, and each item in it is a name of only "
-     "lowercase letters, digits and `-`. An empty array means the install "
-     "brings no skill."),
+     "`skills` is a JSON array, and each item in it is a name of one or more "
+     "characters, each one `a`-`z`, `0`-`9` or `-`. An empty array means the "
+     "install brings no skill."),
     ("4. Check each listing before you offer it",
      "`pin.commit` is exactly 40 characters, each one `0`-`9` or `a`-`f`."),
     ("4. Check each listing before you offer it",
      f"`pin.source` is exactly `{SOURCE_SHAPE}`, where REF is the listing's "
      "`pin.ref`, and OWNER, REPO, REF and each part of PATH is one or more "
-     "letters, digits, `-`, `.` and `_`, and none of them is `.` or `..`."),
+     "characters, each one `a`-`z`, `A`-`Z`, `0`-`9`, `-`, `.` or `_`, and "
+     "none of them is `.` or `..`."),
     ("4. Check each listing before you offer it",
-     "`name` is only lowercase letters, digits and `-`. It becomes the "
-     "import's name in this city."),
+     "`name` is one or more characters, each one `a`-`z`, `0`-`9` or `-`. It "
+     "becomes the import's name in this city."),
     ("4. Check each listing before you offer it",
      "A listing that passes all four checks is one you may install. A listing "
      "that fails any of them is not installable on this box."),
@@ -200,7 +201,7 @@ RULED = [
      "answer. Anything else is no answer, a transfer cut short included: say "
      "so in one line."),
     ("The catalog",
-     "Show the owner only the gc packs it lists, each checked as section 4 "
+     "Show the owner every gc pack it lists, each checked as section 4 "
      "says and shown as section 5 says, and nothing of any other kind."),
     ("Never",
      "Never offer or install anything but a gc pack, and install one only "
