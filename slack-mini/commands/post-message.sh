@@ -7,13 +7,26 @@
 # token never has to be present in the command environment.
 #
 # Usage:
+#   gc slack-mini post-message --channel C0123 \
+#       --thread-ts 1700000000.0001 --body-file reply.txt
 #   gc slack-mini post-message --channel C0123 --text "build is green"
-#   gc slack-mini post-message --channel C0123 --thread-ts 1700000000.0001 \
-#       --text "follow-up in thread"
+#
+# Never type words that came from outside on a command line: a person's
+# message, a web page, a file you did not write, any text you did not
+# compose yourself. The shell reads the line before this command does, so a
+# dollar sign, a backtick or a quote mark in those words can change the text
+# or run as a command. Write them to a file with your file-writing tool,
+# then pass the file with --body-file. Its bytes are the message exactly:
+# jq reads the file itself, so no shell parses the text and no process
+# receives it as an argument. --text is for a short line you wrote yourself
+# with no dollar sign, backtick, quote mark or backslash.
 set -eu
 
 channel=""
 text=""
+text_set=false
+body_file=""
+body_file_set=false
 thread_ts=""
 
 require_value() {
@@ -27,10 +40,12 @@ require_value() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --channel)    require_value "$1" "$#"; channel="$2"; shift 2 ;;
-    --text)       require_value "$1" "$#"; text="$2"; shift 2 ;;
+    --text)       require_value "$1" "$#"; text="$2"; text_set=true; shift 2 ;;
+    --body-file)  require_value "$1" "$#"; body_file="$2"; body_file_set=true; shift 2 ;;
     --thread-ts)  require_value "$1" "$#"; thread_ts="$2"; shift 2 ;;
     --channel=*)   channel="${1#*=}"; shift ;;
-    --text=*)      text="${1#*=}"; shift ;;
+    --text=*)      text="${1#*=}"; text_set=true; shift ;;
+    --body-file=*) body_file="${1#*=}"; body_file_set=true; shift ;;
     --thread-ts=*) thread_ts="${1#*=}"; shift ;;
     -h|--help)
       cat "$(dirname "$0")/post-message/help.md"
@@ -47,9 +62,38 @@ if [ -z "$channel" ]; then
   echo "gc slack-mini post-message: --channel is required" >&2
   exit 2
 fi
-if [ -z "$text" ]; then
+if [ "$text_set" = true ] && [ "$body_file_set" = true ]; then
+  echo "gc slack-mini post-message: pass --body-file or --text, not both" >&2
+  exit 2
+fi
+if [ "$text_set" = false ] && [ "$body_file_set" = false ]; then
+  echo "gc slack-mini post-message: --body-file or --text is required" >&2
+  exit 2
+fi
+if [ "$text_set" = true ] && [ -z "$text" ]; then
   echo "gc slack-mini post-message: --text is required" >&2
   exit 2
+fi
+
+body_file_error() {
+  printf 'gc slack-mini post-message: body file %s: %s\n' "$1" "$body_file" >&2
+  exit 2
+}
+
+if [ "$body_file_set" = true ]; then
+  if [ -z "$body_file" ]; then
+    echo "gc slack-mini post-message: --body-file requires a value" >&2
+    exit 2
+  fi
+  if [ ! -e "$body_file" ]; then
+    body_file_error "not found"
+  elif [ ! -f "$body_file" ]; then
+    body_file_error "is not a regular file"
+  elif [ ! -r "$body_file" ]; then
+    body_file_error "is not readable"
+  elif [ ! -s "$body_file" ]; then
+    body_file_error "is empty"
+  fi
 fi
 
 api_base="${GC_API_BASE_URL:-http://127.0.0.1:9443}"
@@ -65,20 +109,37 @@ fi
 url="${SLACK_MINI_ADAPTER_URL:-${api_base}/v0/city/${city}/svc/slack-mini/post-message}"
 
 # Build the request body with jq so channel/text/thread_ts are correctly
-# JSON-escaped (text may contain quotes, newlines, etc.).
-body=$(jq -n \
-  --arg channel "$channel" \
-  --arg text "$text" \
-  --arg thread_ts "$thread_ts" \
-  '{channel: $channel, text: $text} + (if $thread_ts == "" then {} else {thread_ts: $thread_ts} end)')
+# JSON-escaped (text may contain quotes, newlines, etc.). With --body-file,
+# jq reads the file itself (--rawfile): the text is never parsed by the
+# shell and never becomes a process argument.
+request='{channel: $channel, text: $text} + (if $thread_ts == "" then {} else {thread_ts: $thread_ts} end)'
+if [ "$body_file_set" = true ]; then
+  body=$(jq -n \
+    --arg channel "$channel" \
+    --rawfile text "$body_file" \
+    --arg thread_ts "$thread_ts" \
+    "$request") || body_file_error "could not be read"
+  # jq replaces bytes that are not UTF-8 with U+FFFD. Send the file's bytes
+  # exactly or nothing: the text jq encoded must decode back to the file.
+  printf '%s' "$body" | jq -j '.text' | cmp -s -- - "$body_file" ||
+    body_file_error "is not UTF-8 text"
+else
+  body=$(jq -n \
+    --arg channel "$channel" \
+    --arg text "$text" \
+    --arg thread_ts "$thread_ts" \
+    "$request")
+fi
 
 # Capture status and body separately so the adapter's JSON error payload
 # ({"ok":false,"error":...}) reaches the operator instead of being swallowed
-# by `curl -f`. -w writes the HTTP status on its own trailing line.
-response=$(curl -sS -X POST "$url" \
+# by `curl -f`. -w writes the HTTP status on its own trailing line. The
+# body goes to curl on stdin, never as an argument, so a --body-file text
+# is in no process's argument list and has no size limit from one.
+response=$(printf '%s' "$body" | curl -sS -X POST "$url" \
   -H 'Content-Type: application/json' \
   -H 'X-GC-Request: gc-slack-mini' \
-  -d "$body" \
+  --data-binary @- \
   -w '\n%{http_code}') || {
   echo "gc slack-mini post-message: request to adapter failed" >&2
   echo "$response" >&2
