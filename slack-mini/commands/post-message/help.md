@@ -12,13 +12,18 @@ dollar sign, a backtick or a quote mark in those words can change the text
 or run as a command on this machine. Write them to a file with your
 file-writing tool, then pass the file with --body-file.
 
+Use a new file for each reply, pass its absolute path, and remove it once
+the reply is posted: a reused or relative name can post an older reply.
+
 Flags:
   --channel    Slack channel id (e.g. C0123ABCD) — required.
-  --body-file  Path of a UTF-8 file that holds the message text. Its bytes
-               are sent exactly: nothing is trimmed, added or expanded.
-               jq reads the file itself, so the text never passes through
-               a shell or a process's argument list. An empty file, or one
-               that is not UTF-8, is refused.
+  --body-file  Absolute path of a UTF-8 file that holds the message text.
+               Its bytes are sent exactly: nothing is trimmed, added or
+               expanded. jq reads the file once, itself, so the text never
+               passes through a shell or a process's argument list. An
+               empty file is refused, and so is one that is not UTF-8 or
+               holds U+FFFD (the mark jq puts in place of bytes that are
+               not UTF-8).
   --text       Message text on the command line, for a short line you
                wrote yourself with no dollar sign, backtick, quote mark or
                backslash.
@@ -29,13 +34,15 @@ Flags:
 
 Examples:
   gc slack-mini post-message --channel C0123 \
-    --thread-ts 1700000000.0001 --body-file reply.txt
+    --thread-ts 1700000000.0001 --body-file /absolute/path/to/reply-1.txt
 
-  If a shell must write the file, quote the heredoc's end word as 'EOF':
+  If a shell must write the file, quote the heredoc's end word as 'EOF',
+  and keep every line of it at the left margin as shown: the end line must
+  be EOF alone, with nothing before or after it.
 
-    cat > reply.txt <<'EOF'
-    done — see PR #42
-    EOF
+cat > /absolute/path/to/reply-2.txt <<'EOF'
+done — see PR #42
+EOF
 
   The quotes make the shell copy every line as it is; without them it
   expands $, $(...) and backticks in the text before the file is written.
@@ -48,5 +55,6 @@ On success, prints Slack's JSON response: {"ok":true,"ts":...,"channel":...}.
 The returned ts is the new message's timestamp.
 
 Requires: GC_CITY_NAME and GC_API_BASE_URL in the environment (gc sets
-these for command wrappers), plus `jq`, `curl` and `cmp` on PATH. The
-slack-mini service must be running (gc supervises it as a proxy_process).
+these for command wrappers), plus `jq` (1.6 or later for --body-file) and
+`curl` on PATH. The slack-mini service must be running (gc supervises it as
+a proxy_process).

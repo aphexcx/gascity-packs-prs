@@ -8,7 +8,7 @@
 #
 # Usage:
 #   gc slack-mini post-message --channel C0123 \
-#       --thread-ts 1700000000.0001 --body-file reply.txt
+#       --thread-ts 1700000000.0001 --body-file /absolute/path/to/reply-1.txt
 #   gc slack-mini post-message --channel C0123 --text "build is green"
 #
 # Never type words that came from outside on a command line: a person's
@@ -16,10 +16,12 @@
 # compose yourself. The shell reads the line before this command does, so a
 # dollar sign, a backtick or a quote mark in those words can change the text
 # or run as a command. Write them to a file with your file-writing tool,
-# then pass the file with --body-file. Its bytes are the message exactly:
-# jq reads the file itself, so no shell parses the text and no process
-# receives it as an argument. --text is for a short line you wrote yourself
-# with no dollar sign, backtick, quote mark or backslash.
+# then pass the file with --body-file. Use a new file for each reply, pass
+# its absolute path, and remove it once the reply is posted: a reused or
+# relative name can post an older reply. The file's bytes are the message
+# exactly: jq reads the file once, itself, so no shell parses the text and
+# no process receives it as an argument. --text is for a short line you
+# wrote yourself with no dollar sign, backtick, quote mark or backslash.
 set -eu
 
 channel=""
@@ -91,8 +93,6 @@ if [ "$body_file_set" = true ]; then
     body_file_error "is not a regular file"
   elif [ ! -r "$body_file" ]; then
     body_file_error "is not readable"
-  elif [ ! -s "$body_file" ]; then
-    body_file_error "is empty"
   fi
 fi
 
@@ -110,19 +110,31 @@ url="${SLACK_MINI_ADAPTER_URL:-${api_base}/v0/city/${city}/svc/slack-mini/post-m
 
 # Build the request body with jq so channel/text/thread_ts are correctly
 # JSON-escaped (text may contain quotes, newlines, etc.). With --body-file,
-# jq reads the file itself (--rawfile): the text is never parsed by the
-# shell and never becomes a process argument.
+# jq reads the file itself (--rawfile), once: the text is never parsed by the
+# shell and never becomes a process argument, and every check below is of
+# the bytes that are sent, never of a second read of the path.
 request='{channel: $channel, text: $text} + (if $thread_ts == "" then {} else {thread_ts: $thread_ts} end)'
 if [ "$body_file_set" = true ]; then
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "gc slack-mini post-message: jq is not on PATH" >&2
+    exit 127
+  fi
   body=$(jq -n \
     --arg channel "$channel" \
     --rawfile text "$body_file" \
     --arg thread_ts "$thread_ts" \
-    "$request") || body_file_error "could not be read"
-  # jq replaces bytes that are not UTF-8 with U+FFFD. Send the file's bytes
-  # exactly or nothing: the text jq encoded must decode back to the file.
-  printf '%s' "$body" | jq -j '.text' | cmp -s -- - "$body_file" ||
-    body_file_error "is not UTF-8 text"
+    "$request") || body_file_error "could not be read by jq (1.6 or later)"
+  # jq turns every byte sequence that is not UTF-8 into U+FFFD, so a text
+  # holding U+FFFD may not be the file's bytes: send them exactly or nothing.
+  case $(printf '%s' "$body" | jq -r '
+      if .text == "" then "empty"
+      elif any(.text | explode[]; . == 65533) then "not-utf8"
+      else "ok" end') in
+    ok) ;;
+    empty) body_file_error "is empty" ;;
+    not-utf8) body_file_error "is not UTF-8 text (or holds U+FFFD)" ;;
+    *) body_file_error "could not be checked by jq" ;;
+  esac
 else
   body=$(jq -n \
     --arg channel "$channel" \

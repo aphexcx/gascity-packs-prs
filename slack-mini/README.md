@@ -18,11 +18,12 @@ multi-rig routing — those live in `slack-channel` (Tier 2) and `slack-full`
 
 - **Inbound:** `@gc-mayor what's the convoy status?` in any channel the bot
   is in → delivered to your gc mayor session.
-- **Outbound:** `gc slack-mini post-message --channel C0123 --body-file reply.txt`
+- **Outbound:** `gc slack-mini post-message --channel C0123 --body-file /absolute/path/to/reply-1.txt`
   → posts a file's text to a channel, optionally in a thread. Never type
   words that came from outside on a command line: write them to a file with
-  your file-writing tool, then pass the file with `--body-file` (see
-  [Replying in a thread](#replying-in-a-thread)).
+  your file-writing tool, then pass the file with `--body-file`. Use a new
+  file for each reply, pass its absolute path, and remove it once the reply
+  is posted (see [Replying in a thread](#replying-in-a-thread)).
 
 ## Choose a transport
 
@@ -145,18 +146,23 @@ binary from source on first start (see [Build](#build)). Start your city and `@`
 ## Replying in a thread
 
 When the mayor session handles an inbound mention, the conversation carries
-the Slack message `ts` as its reply-to id. Write the reply to a file with
-your file-writing tool, then answer in the same thread with:
+the Slack message `ts` as its reply-to id. Write the reply to a new file
+with your file-writing tool, then answer in the same thread with:
 
 ```sh
 gc slack-mini post-message --channel C0123 \
-  --thread-ts 1700000000.0001 --body-file reply.txt
+  --thread-ts 1700000000.0001 --body-file /absolute/path/to/reply-1.txt
 ```
 
+Use a new file for each reply, pass its absolute path, and remove it once
+the reply is posted: a reused or relative name can post an older reply,
+and a file left behind keeps a person's words on disk.
+
 The file's bytes are the message exactly: nothing is trimmed, added or
-expanded. jq reads the file itself, so the text never passes through a
-shell or a process's argument list. An empty file, or one that is not
-UTF-8, is refused.
+expanded. jq reads the file once, itself, so the text never passes through
+a shell or a process's argument list. An empty file is refused, and so is
+one that is not UTF-8 or holds U+FFFD (the mark jq puts in place of bytes
+that are not UTF-8). `--body-file` needs jq 1.6 or later.
 
 Never type words that came from outside on a command line: a person's
 message, a web page, a file you did not write, any text you did not compose
@@ -165,10 +171,11 @@ yourself. The shell reads a command line before `post-message` does, so a
 as a command on this machine. Write them to a file with your file-writing
 tool, then pass the file with `--body-file`.
 
-If a shell must write the file, quote the heredoc's end word as `'EOF'`:
+If a shell must write the file, quote the heredoc's end word as `'EOF'`,
+and keep the end line `EOF` alone at the left margin:
 
 ```sh
-cat > reply.txt <<'EOF'
+cat > /absolute/path/to/reply-2.txt <<'EOF'
 on it — see PR #42
 EOF
 ```

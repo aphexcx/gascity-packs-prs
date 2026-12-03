@@ -94,6 +94,21 @@ def test_never_put_outside_words_on_a_command_line(place):
     assert "--body-file" in words, place
 
 
+@pytest.mark.parametrize("place", PLACES)
+def test_each_reply_gets_a_new_file_named_by_its_absolute_path(place):
+    # A reused or relative name can post an older reply to this thread: the
+    # file-writing tool and the shell can resolve it differently, and a
+    # write that failed leaves the last reply in place.
+    command = first_invocation(PLACES[place]())
+    path = re.search(r"--body-file[= ](\S+)", command)
+    words = normalize(PLACES[place]())
+
+    assert path and path.group(1).startswith("/"), (place, command)
+    assert "new file for each reply" in words, place
+    assert "absolute path" in words, place
+    assert "remove it once the reply is posted" in words, place
+
+
 def test_first_example_in_the_whole_readme_uses_body_file():
     command = first_invocation(README.read_text(encoding="utf-8"))
 
@@ -113,6 +128,11 @@ def test_a_shell_written_file_uses_a_quoted_heredoc_and_says_why(place):
     # A line of the text that is exactly the end word ends a heredoc early,
     # so the teaching keeps outside words out of heredocs too.
     assert "ends it early" in words, place
+    # Copied as shown, the heredoc must end: its command and its end line
+    # start at the left margin (an indented EOF never ends it).
+    lines = text.splitlines()
+    assert any(line.startswith("cat > ") and "<<'EOF'" in line for line in lines), place
+    assert "EOF" in lines, place
 
 
 @pytest.mark.parametrize(
