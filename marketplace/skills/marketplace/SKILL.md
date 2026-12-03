@@ -124,14 +124,18 @@ description, and show nothing of its keys, its pin or any other field.
 Show its name only when it passed check 4. Show its publisher only when
 every character in it is a letter `a`-`z` or `A`-`Z`, a digit `0`-`9`, a
 space, `.`, `,` or `-`, and its price only when it passes the same check
-after the dollar rule below. Any other name, publisher or price is not
-shown: say so in plain words, for example that its publisher is not
+after the dollar rule below. Nor show a publisher or price that holds a
+word that reads as an address: letters or digits, a dot, then a letter,
+like `example.com` or `www.example.com`. Any other name, publisher or
+price is not shown: say so in plain words, for example that its publisher is not
 shown.
 
 The dollar rule: when `pricing` is `paid` and its `price` starts with `$`
-and a number, digits with any commas or dots between them, write the
-number followed by the word dollars in place of the `$` and the number:
-`$12 per month` is shown as `12 dollars per month`. A paid listing with
+and a number, digits with any commas or dots between them, that ends its
+word (a space, a comma or the end comes next), write the number followed
+by the word dollars in place of the `$` and the number: `$12 per month`
+is shown as `12 dollars per month`. A price whose number does not end
+its word, like `$12k`, is not shown. A paid listing with
 no `price`, or a listing whose `pricing` is neither `free` nor `paid`,
 has its price not shown. Never guess a price: a price you cannot show
 whole is not shown, and you say so.
@@ -148,10 +152,22 @@ Send the offer as the section Sending a reply says.
 ## 6. On the owner's yes
 
 Install only a listing that passed all four checks of section 4. Run
-each gc command below from the city's own directory, the folder that
-holds its `city.toml`.
+each command below from the city's own directory, the folder that holds
+its `city.toml`.
 
-1. Read the city's imports:
+1. Read the city's `city.toml` as data, before any gc command:
+
+   ```sh
+   grep -nE "^[[:space:]]*(\[{1,2}[[:space:]]*)?[\"']?packs[\"']?[[:space:]]*[].=]" city.toml; echo "exit $?"
+   ```
+
+   Go on only when the one line it prints is exactly `exit 1`: the city
+   has no legacy packs table. Anything else, a line it found or any
+   other exit, means install nothing and run no gc command: tell the
+   owner in one sentence that this city uses an older pack setup the
+   marketplace cannot install into yet.
+
+2. Read the city's imports:
 
    ```sh
    gc import list
@@ -163,7 +179,7 @@ holds its `city.toml`.
    an import by that name: install nothing, and tell the owner in one
    line that nothing was installed because the city already has it.
 
-2. Read the city's configuration, before the import:
+3. Read the city's configuration, before the import:
 
    ```sh
    gc config show --validate 2>&1; echo "exit $?"
@@ -174,14 +190,32 @@ holds its `city.toml`.
    nothing, and tell the owner in one line that nothing was installed
    because the city's configuration does not read clean.
 
-3. Run gc's import verb at the listed commit, with each value inside its
+4. Make a new folder of your own, in your working folder, for copies of
+   the city's files:
+
+   ```sh
+   mktemp -d "${GC_DIR:-$PWD}/marketplace-install.XXXXXX"
+   ```
+
+   It prints the folder's path. Write that path in place of `<keep>` in
+   each command below, inside its single quotes. Then copy each of the
+   city's three files that exists into it:
+
+   ```sh
+   mkdir '<keep>/before' && for f in city.toml pack.toml packs.lock; do if [ -e "$f" ]; then cp -p "$f" '<keep>/before/'; fi; done; ls -A '<keep>/before'
+   ```
+
+   When either command fails, install nothing, and tell the owner in one
+   line that the listing cannot be installed now.
+
+5. Run gc's import verb at the listed commit, with each value inside its
    single quotes:
 
    ```sh
    gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'
    ```
 
-4. When gc says `Added import`, read the city's configuration again, the
+6. When gc says `Added import`, read the city's configuration again, the
    read after:
 
    ```sh
@@ -192,25 +226,48 @@ The install came out clean only when gc said `Added import`, the read
 after ends with exactly `exit 0`, and the read after prints no line that
 the read before did not print. Only then tell the owner that it was
 installed, and at which commit: the listing's name and the full
-`pin.commit`.
+`pin.commit`. The copies stay in their folder. A line the read before
+printed too is the city's own: never blame it on the listing.
 
-When gc said `Added import` and the read after is not clean, do not say
-that it was installed. gc's removal of an import does not put the city
-back as it was, so undo nothing. Tell the owner that the install did not
-come out clean, name the import by the listing's name, quote the lines of
-the read after that the read before did not print, as the section
-Sending a reply allows, and say that nothing was undone. A line the read
-before printed too is the city's own: never blame it on the listing.
+In every other case (gc refused the import, or the read after is not
+clean, or it did not run) put the city back as it was before you tell
+the owner anything. gc's own removal of an import does not put a city
+back, so never use it. Copy each saved file back, and move a file the
+import made into the folder, never delete it:
 
-When gc refuses, read the city's imports again with `gc import list`.
-When the listing's `name` is still not there, tell the owner in one line
-that nothing was installed. When it is there now, or gc fails at this
-read, tell the owner in one line that the install may be partly made and
-that Dynasty must look at it. Do not try again, and do not remove
-anything.
+```sh
+for f in city.toml pack.toml packs.lock; do if [ -e '<keep>/before/'"$f" ]; then cp -p '<keep>/before/'"$f" "$f"; elif [ -e "$f" ]; then mkdir -p '<keep>/made' && mv "$f" '<keep>/made/'; fi; done
+```
 
-Keep gc's own words on this box, out of the chat, but for the lines a
-report quotes as above.
+Then check each file byte for byte against its copy:
+
+```sh
+for f in city.toml pack.toml packs.lock; do if [ -e '<keep>/before/'"$f" ]; then cmp -s "$f" '<keep>/before/'"$f" && echo "same: $f" || echo "differs: $f"; elif [ -e "$f" ]; then echo "still there: $f"; else echo "absent as before: $f"; fi; done
+```
+
+and read the city's configuration once more:
+
+```sh
+gc config show --validate 2>&1; echo "exit $?"
+```
+
+The city is put back only when each of the three lines says `same:` or
+`absent as before:` and the read once more prints exactly the lines of
+the read before. Then tell the owner that the listing was not installed
+and the city is as it was.
+
+When the city is not put back, tell the owner plainly that the install
+did not come out clean and the city could not be put back, and that
+nothing more is to be approved until a person has looked. Then stop:
+install nothing more in this conversation.
+
+Either way, say what went wrong in one plain sentence of your own: the
+listing's name and the kind of fault, such as a name used twice, a file
+that does not parse or a file that is missing, or that gc reported a
+fault you cannot put in one sentence. Never a path, a hash or a user
+name. Add that gc's full words are kept on this box.
+
+Never copy a line of gc's output into a reply.
 
 ## 7. On the owner's no
 
@@ -239,7 +296,10 @@ Every reply this skill makes, the offer and every answer after it, goes
 by the reply command's file form wherever the channel has one, never
 typed on a command line. Write the reply into a file with your file
 tool, never with a shell command (no `echo`, `printf`, `cat` or
-here-document), and pass the file to the reply command. Google Chat,
+here-document), and pass the file to the reply command. Each reply goes
+into a new file of its own, in a folder of your own, named with the time
+and the conversation; never reuse a file, and never send a file you did
+not write in that same step. Google Chat,
 Slack, Slack Channel and Discord take it with `--body-file`; WhatsApp
 and WeCom with `--text-file`.
 
@@ -247,11 +307,7 @@ Where the channel's reply command has no file form (Slack Mini's
 post-message today), the checks of section 5 are what keep a listing's
 words safe. There, write no quote mark of either kind, no `$`, no
 backtick and no backslash anywhere in the reply, your own words
-included, and quote none of gc's words.
-
-Quote gc's words only in a reply sent by a file form, and only its lines
-with no `<`, `>` or `@` in them; at any other time say that gc's words
-are on this box.
+included.
 
 ## The catalog
 
@@ -283,8 +339,8 @@ kind. Sections 6 to 8 hold for what you install from it.
 - Never offer or install anything but a gc pack, and install one only
   when its listing passed all four checks, on the owner's yes, at its
   listed commit.
-- Never paste a listing's description into the chat, or gc's own words
-  but as section 6 quotes them.
+- Never paste a listing's description, or any line of gc's output, into
+  a reply.
 - Never type a reply that carries a listing's words or gc's on a command
   line where the channel has a file form.
 - Never tell the owner a listing was installed unless the install came
