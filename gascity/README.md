@@ -109,6 +109,50 @@ A failed send also leaves the bead parked with that failure marker. With a
 configured recipient and working mail provider, the pool sends one mail
 each time it parks a routed work bead.
 
+## Waiting beads
+
+A worker whose only next step is an event that is not its to make (a founder's
+answer on a card, a merge, a ruling or a reply by mail, another ticket's close)
+does not keep its session for it. The worker role (`gc-role-worker`, the
+`waits` paragraph in Close) has it write its state on the bead as one comment
+that starts with `WAITS`, stop what it started, block the bead with one gate,
+record `--outcome waits`, release its branch, give the bead back open on its
+own route with no assignee, and end its session. The bead carries
+`wait.gate` (the gate's id) and `wait.since` (UTC, RFC 3339). Being blocked,
+it is not ready, so no pool session starts for it. When the gate closes, it is
+ready again on its route; the next session reads the newest `WAITS` comment,
+checks the event really came, clears the `wait.*` keys and goes on.
+
+| The bead waits for | Gate | Who closes the gate |
+| --- | --- | --- |
+| a merge | `gh:pr`, the PR number, with the bead's `repo` metadata set to `OWNER/REPO` first | the `wait-sweep` order |
+| another ticket's close | `bead`, the ticket's id | the `wait-sweep` order |
+| a card | human, titled `waits for card <id>` | the city's card service |
+| a mail | human, titled `waits for mail "<subject>"` | whoever answers, after putting the answer on the bead as a comment |
+
+The `wait-sweep` order ([`orders/wait-sweep.toml`](orders/wait-sweep.toml),
+every 2 minutes, city scope) reads the city store and every rig's store for
+open beads with `wait.gate`. It reads only the gate named there, and only when
+that gate blocks the bead. A `gh:pr` gate is checked with `gh pr view` against
+the gate's `repo` (or the bead's), and a `bead` gate with `gc bd show`. When the
+PR merged or the ticket closed, the sweep runs `gc bd gate resolve` on that
+gate. It changes nothing else, and a bead without `wait.gate` is never read.
+A bead still waiting 24 hours after `wait.since`, one whose PR closed without
+a merge, and one that names no event the sweep can check, is mailed to
+`mayor` once; `wait.missed_at` records that mail, so a later run sends no
+other. Core's `gate-sweep` checks only the city store's timer and GitHub gates,
+and skips `bead` gates, so a rig bead's wait needs this order. The order needs
+`gh` signed in for the repositories a merge wait names, and `python3`.
+
+What is lost when a session ends: everything that is not committed and
+pushed, or staged in a named folder outside the lane, and the session's own
+context. The next session's lane `pre_start` reuses the bead's branch. A lane
+left with uncommitted edits is moved aside with a `Recovery:` notice, and the
+edits, untracked files included, stay only in that aside; if another ticket
+used the lane in between, the aside still has the branch checked out and the
+returning bead's lane starts detached. So the role has the work handed over
+and the branch released before the bead goes back.
+
 ## Choosing an entrypoint
 
 An idea or request is the input to the Software Development Lifecycle (SDLC).
@@ -594,6 +638,9 @@ not a closing word, so the role gives the bead back instead of closing it
 the same bead links back to it. `gc bd close` warns on `staged` in a gc build
 whose `gc help bd` does not list it, and refuses it where that build enforces
 the work record.
+`--outcome waits` records work handed over and a bead given back open to wait
+for an event (see [Waiting beads](#waiting-beads)); it is not a closing word
+either.
 This helper covers normal code-work closes; workflow-control beads retain
 their formula result contracts.
 
