@@ -62,5 +62,5 @@ The returned ts is the new message's timestamp.
 
 Requires: GC_CITY_NAME and GC_API_BASE_URL in the environment (gc sets
 these for command wrappers), plus `jq` (1.6 or later for --body-file),
-`head` and `curl` on PATH. The slack-mini service must be running (gc
+`head`, `cat` and `curl` on PATH. The slack-mini service must be running (gc
 supervises it as a proxy_process).

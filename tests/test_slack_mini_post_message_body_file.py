@@ -282,12 +282,25 @@ def test_a_file_far_past_the_limit_is_refused_after_a_bounded_read(tools, work, 
     assert b"/head\n-c\n120001\n" in log, log
 
 
+def test_a_read_error_after_part_of_the_file_sends_nothing(tools, work, adapter):
+    # The reader passes the first bytes on and then fails, as a disk or a
+    # network mount can. Those bytes are valid text, but not the reply.
+    real_head = shlex.quote(shutil.which("head"))
+    (tools / "head").write_text(f"#!/bin/sh\n{real_head} -c 10\nexit 1\n")
+    body = write_bytes(work / "reply.txt", b"first part, then the read fails\n")
+
+    result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(body))
+
+    assert_refused(result, adapter, "could not be read to its end", str(body))
+
+
 # Shell state the caller hands down: a name it exported, allexport and xtrace
 # (as flags, or as SHELLOPTS for a Bash-backed sh). None of it may carry the
 # reply into a program's environment or onto stderr.
 INHERITED_NAMES = (
     "channel", "text", "text_set", "body_file", "body_file_set", "thread_ts",
-    "api_base", "city", "url", "request", "tool", "body", "response", "http_code", "payload",
+    "api_base", "city", "url", "request", "tool", "capture", "newline", "body", "response",
+    "http_code", "payload",
 )
 SHELLS = [name for name in ("sh", "bash") if shutil.which(name)]
 
@@ -461,7 +474,7 @@ def test_body_file_that_is_not_utf8_is_refused_not_altered(tools, work, adapter,
     assert_refused(result, adapter, "is not UTF-8 text", str(body))
 
 
-@pytest.mark.parametrize("tool", ["jq", "head"])
+@pytest.mark.parametrize("tool", ["jq", "head", "cat"])
 def test_body_file_without_a_tool_names_the_tool(tools, work, adapter, tool):
     (tools / tool).unlink(missing_ok=True)
     body = write_bytes(work / "reply.txt", b"build is green\n")

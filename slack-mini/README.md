@@ -169,8 +169,9 @@ U+FFFD (the mark jq puts in place of bytes that are not UTF-8), and a text
 longer than Slack's 40,000 characters (counted in UTF-16, so most emoji
 count as two), which Slack would cut short while still answering ok: split
 a longer reply. At most 120,001 bytes are read, so a file chosen by mistake
-is refused without being read whole. `--body-file` needs jq 1.6 or later
-and `head`.
+is refused without being read whole, and a file that cannot be read to its
+end is refused, never sent in part. `--body-file` needs jq 1.6 or later,
+`head` and `cat`.
 
 Never type words that came from outside on a command line: a person's
 message, a web page, a file you did not write, any text you did not compose

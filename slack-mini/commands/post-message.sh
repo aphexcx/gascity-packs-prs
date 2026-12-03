@@ -33,7 +33,8 @@
 set +a +x
 set -eu
 unset channel text text_set body_file body_file_set thread_ts \
-  api_base city url request tool body response http_code payload
+  api_base city url request tool capture newline body \
+  response http_code payload
 
 channel=""
 text=""
@@ -126,7 +127,7 @@ url="${SLACK_MINI_ADAPTER_URL:-${api_base}/v0/city/${city}/svc/slack-mini/post-m
 # bytes that are sent, never of a second read of the path.
 request='{channel: $channel, text: $text} + (if $thread_ts == "" then {} else {thread_ts: $thread_ts} end)'
 if [ "$body_file_set" = true ]; then
-  for tool in head jq; do
+  for tool in cat head jq; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       echo "gc slack-mini post-message: $tool is not on PATH" >&2
       exit 127
@@ -137,13 +138,28 @@ if [ "$body_file_set" = true ]; then
   # accepts is at most 40,000 UTF-16 units, and valid UTF-8 spends at most
   # three bytes on one unit, so 120,000 bytes hold any text that can be sent
   # and a longer file is refused without being read whole.
-  body=$( {
-    head -c 120001 | jq -n \
+  #
+  # A read error after part of the file must not post that part as the
+  # whole reply, so head's own result comes back too, on fd 3, as the first
+  # line of the capture: the group around head holds the pipe open until
+  # that line is written, and jq prints nothing before its input ends.
+  # (POSIX sh before 2024, dash among them, has no pipefail.) The capture
+  # ends in cat: ksh93 runs a command substitution in-process, and with fd 3
+  # joined to its output it deadlocks once the reply fills a pipe buffer.
+  capture=$( {
+    { head -c 120001 && printf 'read\n' >&3 || printf 'failed\n' >&3; } | jq -n \
       --arg channel "$channel" \
       --rawfile text /dev/stdin \
       --arg thread_ts "$thread_ts" \
       "$request"
-  } < "$body_file") || body_file_error "could not be read by jq (1.6 or later)"
+  } 3>&1 < "$body_file" | cat) || body_file_error "could not be read"
+  newline='
+'
+  case $capture in
+    "read$newline"*) body=${capture#"read$newline"} ;;
+    read) body_file_error "could not be read by jq (1.6 or later)" ;;
+    *) body_file_error "could not be read to its end" ;;
+  esac
   # Slack cuts a text past 40,000 characters short and still answers ok, so a
   # longer one is refused; a character past U+FFFF counts as two, its length
   # in UTF-16, so no reading of "characters" lets a cut through. jq turns
