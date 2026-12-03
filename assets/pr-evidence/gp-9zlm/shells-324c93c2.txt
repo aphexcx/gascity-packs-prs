@@ -1,0 +1,3 @@
+/bin/dash: 50 passed in 15.89s
+/opt/homebrew/bin/bash: 50 passed in 13.07s
+/bin/ksh: 50 passed in 11.70s

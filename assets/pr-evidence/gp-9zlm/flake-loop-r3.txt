@@ -1,0 +1,19 @@
+run 1 /bin/sh: 47 passed in 9.10s
+run 1 /bin/dash: 47 passed in 9.40s
+run 1 /bin/ksh: 47 passed in 8.91s
+run 2 /bin/sh: 47 passed in 10.76s
+run 2 /bin/dash: 47 passed in 11.63s
+run 2 /bin/ksh: 47 passed in 12.65s
+run 3 /bin/sh: 47 passed in 11.74s
+run 3 /bin/dash: 47 passed in 9.88s
+run 3 /bin/ksh: 47 passed in 8.81s
+run 4 /bin/sh: 47 passed in 10.68s
+run 4 /bin/dash: 47 passed in 9.90s
+run 4 /bin/ksh: 47 passed in 8.47s
+run 5 /bin/sh: 47 passed in 15.88s
+run 5 /bin/dash: 47 passed in 8.96s
+run 5 /bin/ksh: 47 passed in 8.28s
+run 6 /bin/sh: 47 passed in 8.12s
+run 6 /bin/dash: 47 passed in 8.58s
+run 6 /bin/ksh: 47 passed in 9.45s
+loop done
