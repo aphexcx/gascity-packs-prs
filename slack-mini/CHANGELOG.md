@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`post-message` takes its text from a file: `--body-file PATH`.** The
+  only reply form was `--text TEXT`, so a session answering with words it
+  did not write (a person's message, a page it read) put them inside
+  quotes on a shell line, where a `$`, a backtick or a quote mark changes
+  the text or runs as a command on the box. `--body-file` (the name
+  `gc slack publish` and the Google Chat pack use) sends the file's bytes
+  exactly: jq reads the file itself (`--rawfile`), the request body
+  reaches curl on stdin, and a file that is empty, missing, not a regular
+  file, unreadable or not UTF-8 is refused (exit 2, naming the path).
+  Exactly one of `--body-file` and `--text`. The README, the command's help
+  and its usage header now show the file form first and say never to type
+  words that came from outside on a command line. `--text`, the request
+  (`channel`, `text`, `thread_ts`) and every existing exit code are
+  unchanged; the wrapper now also needs `cmp` on PATH.
+
 ### Fixed
 
 - **A pack pin bump no longer strands the adapter service.** The `[[service]]`

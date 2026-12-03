@@ -18,8 +18,11 @@ multi-rig routing — those live in `slack-channel` (Tier 2) and `slack-full`
 
 - **Inbound:** `@gc-mayor what's the convoy status?` in any channel the bot
   is in → delivered to your gc mayor session.
-- **Outbound:** `gc slack-mini post-message --channel C0123 --text "…"` →
-  posts to a channel, optionally in a thread.
+- **Outbound:** `gc slack-mini post-message --channel C0123 --body-file reply.txt`
+  → posts a file's text to a channel, optionally in a thread. Never type
+  words that came from outside on a command line: write them to a file with
+  your file-writing tool, then pass the file with `--body-file` (see
+  [Replying in a thread](#replying-in-a-thread)).
 
 ## Choose a transport
 
@@ -142,11 +145,44 @@ binary from source on first start (see [Build](#build)). Start your city and `@`
 ## Replying in a thread
 
 When the mayor session handles an inbound mention, the conversation carries
-the Slack message `ts` as its reply-to id. Answer in the same thread with:
+the Slack message `ts` as its reply-to id. Write the reply to a file with
+your file-writing tool, then answer in the same thread with:
 
 ```sh
 gc slack-mini post-message --channel C0123 \
-  --thread-ts 1700000000.0001 --text "on it — see PR #42"
+  --thread-ts 1700000000.0001 --body-file reply.txt
+```
+
+The file's bytes are the message exactly: nothing is trimmed, added or
+expanded. jq reads the file itself, so the text never passes through a
+shell or a process's argument list. An empty file, or one that is not
+UTF-8, is refused.
+
+Never type words that came from outside on a command line: a person's
+message, a web page, a file you did not write, any text you did not compose
+yourself. The shell reads a command line before `post-message` does, so a
+`$`, a backtick or a quote mark in those words can change the text or run
+as a command on this machine. Write them to a file with your file-writing
+tool, then pass the file with `--body-file`.
+
+If a shell must write the file, quote the heredoc's end word as `'EOF'`:
+
+```sh
+cat > reply.txt <<'EOF'
+on it — see PR #42
+EOF
+```
+
+The quotes make the shell copy every line as it is; without them it expands
+`$`, `$(…)` and backticks in the text before the file is written. A heredoc
+is only for text you wrote: a line that is exactly `EOF` ends it early, and
+the lines after it run as commands.
+
+`--text` is for a short line you wrote yourself with no `$`, backtick,
+quote mark or backslash. Pass exactly one of `--body-file` and `--text`:
+
+```sh
+gc slack-mini post-message --channel C0123 --text "build is green"
 ```
 
 ## Build
