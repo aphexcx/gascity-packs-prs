@@ -6,6 +6,7 @@ these run everywhere and pin the fragment text every role worker inherits.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -13,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FRAGMENT = REPO_ROOT / "gascity" / "template-fragments" / "gc-role-worker.template.md"
 RECORDER = REPO_ROOT / "gascity" / "assets" / "scripts" / "worker_provenance.py"
 README = REPO_ROOT / "gascity" / "README.md"
+WAIT_SWEEP = REPO_ROOT / "gascity" / "assets" / "scripts" / "wait_sweep.py"
 
 
 def fragment() -> str:
@@ -895,6 +897,13 @@ def test_waits_paragraph_is_in_close_once_after_the_staged_paragraph() -> None:
     assert not re.search(r"^- `waits`", fragment(), re.M)
 
 
+# A card's wait goes the mail road: nothing in a city resolves a card's gate by itself.
+CARD_ROAD = (
+    "For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the "
+    "gate, asking that whoever answers the card put the answer on the bead as a comment and then "
+    "run `gc bd gate resolve <gate id>`."
+)
+
 # The steps of the wait hand-back, in the order a worker meets them.
 WAIT_HAND_BACK = (
     # when a bead waits: all three hold
@@ -924,7 +933,7 @@ WAIT_HAND_BACK = (
     "wait.since=<now, UTC, RFC 3339>`.",
     "A mail to your session has no reader once the session ends, so for a mail, send its "
     "recipient one mail naming the bead and the gate, asking for the answer as a comment on the "
-    "bead followed by `gc bd gate resolve <gate id>`.",
+    "bead followed by `gc bd gate resolve <gate id>`. " + CARD_ROAD,
     # (d) record, release, give back open on its own route
     "(d) After the same non-empty binding guard that opens the shipped recipe below, record the wait",
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome waits`',
@@ -935,11 +944,11 @@ WAIT_HAND_BACK = (
     "A failed record does not hold the bead: the gate already blocks it, so retry the record "
     "once, and if it fails again, add a bead comment naming the error and still release the "
     "branch and give the bead back.",
-    # who ends each wait, and the miss
-    "The city's card service resolves a card's gate when the card is answered; the pack's "
-    "`wait-sweep` order resolves a merge's or a ticket's gate once the PR merged or the ticket "
-    "closed, and mails the mayor once about a bead that has waited 24 hours or names no event it "
-    "can check.",
+    # who ends each wait, and the miss: nothing ends a card's wait but the answer, as for a mail
+    "Whoever answers a card or a mail resolves its gate, after putting the answer on the bead as "
+    "a comment; the pack's `wait-sweep` order resolves a merge's or a ticket's gate once the PR "
+    "merged or the ticket closed, and mails the mayor once about a bead that has waited 24 hours "
+    "or names no event it can check.",
     # why it differs from a staged bead, which goes back only to a named session
     "Unlike a staged bead, a waiting bead goes back open on its own route: nobody is asked to "
     "read it, and it is blocked before it is given back, so no session starts for it until the "
@@ -989,12 +998,25 @@ def test_the_wait_never_writes_gcs_own_park_keys() -> None:
         assert "park" not in text.lower()
 
 
+def test_no_card_service_is_said_to_end_a_card_wait() -> None:
+    # Whoever answers a card resolves its gate, as for a mail; nothing else does. Read flattened,
+    # so the two words broken across a line are found too.
+    docstring = ast.get_docstring(ast.parse(WAIT_SWEEP.read_text(encoding="utf-8")), clean=False)
+    assert docstring
+    for name, text in (
+        ("the role fragment", fragment()),
+        ("the pack README", README.read_text(encoding="utf-8")),
+        ("the wait-sweep docstring", docstring),
+    ):
+        assert "card service" not in flat(text).lower(), name
+
+
 def test_returning_session_reads_the_newest_waits_comment_and_checks_the_event() -> None:
     back = return_paragraph()
     rows = (
         "Before any other step, read its newest comment that starts with `WAITS` and every "
         "comment after it, check that the event its `waits for:` line names really came (the PR "
-        "merged, the ticket closed, the card answered, or the answer to the mail on the bead), "
+        "merged, the ticket closed, or the answer to the card or the mail on the bead), "
         'and end the old wait with `gc bd update "$CLAIMED_BEAD_ID" --unset-metadata wait.gate '
         "--unset-metadata wait.since --unset-metadata wait.missed_at`.",
         # The old keys go either way, so a new wait starts with no miss recorded.
