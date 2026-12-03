@@ -16,13 +16,21 @@
 # compose yourself. The shell reads the line before this command does, so a
 # dollar sign, a backtick or a quote mark in those words can change the text
 # or run as a command. Write them to a file with your file-writing tool,
-# then pass the file with --body-file. Use a new file for each reply, pass
-# its absolute path, and remove it once the reply is posted: a reused or
-# relative name can post an older reply. The file's bytes are the message
-# exactly: jq reads the file once, itself, so no shell parses the text and
-# no process receives it as an argument. --text is for a short line you
-# wrote yourself with no dollar sign, backtick, quote mark or backslash.
+# then pass the file with --body-file. Use a new file for each reply, in a
+# directory only you can read (mktemp -d makes one), pass its absolute path,
+# and remove it once the reply is posted: a reused or relative name can post
+# an older reply. The file's bytes are the message exactly: jq reads the
+# file once, itself, so no shell parses the text and no process receives it
+# as an argument or in its environment. A text longer than Slack's 40,000
+# characters is refused, since Slack would cut it short. --text is for a
+# short line you wrote yourself with no dollar sign, backtick, quote mark or
+# backslash.
 set -eu
+
+# A variable the caller exported keeps its export when assigned here, which
+# would hand the reply to every program this script runs. Start clean.
+unset channel text text_set body_file body_file_set thread_ts \
+  api_base city url request body response http_code payload
 
 channel=""
 text=""
@@ -126,13 +134,20 @@ if [ "$body_file_set" = true ]; then
     "$request") || body_file_error "could not be read by jq (1.6 or later)"
   # jq turns every byte sequence that is not UTF-8 into U+FFFD, so a text
   # holding U+FFFD may not be the file's bytes: send them exactly or nothing.
+  # Slack cuts a text past 40,000 characters short and still answers ok, so a
+  # longer one is refused; a character past U+FFFF counts as two, its length
+  # in UTF-16, so no reading of "characters" lets a cut through.
   case $(printf '%s' "$body" | jq -r '
-      if .text == "" then "empty"
-      elif any(.text | explode[]; . == 65533) then "not-utf8"
-      else "ok" end') in
+      (.text | explode) as $points
+      | if ($points | length) == 0 then "empty"
+        elif any($points[]; . == 65533) then "not-utf8"
+        elif ($points | length) + ([$points[] | select(. > 65535)] | length) > 40000
+        then "too-long"
+        else "ok" end') in
     ok) ;;
     empty) body_file_error "is empty" ;;
     not-utf8) body_file_error "is not UTF-8 text (or holds U+FFFD)" ;;
+    too-long) body_file_error "is longer than Slack's 40000 characters; split the reply" ;;
     *) body_file_error "could not be checked by jq" ;;
   esac
 else

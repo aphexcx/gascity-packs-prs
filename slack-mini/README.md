@@ -22,8 +22,9 @@ multi-rig routing — those live in `slack-channel` (Tier 2) and `slack-full`
   → posts a file's text to a channel, optionally in a thread. Never type
   words that came from outside on a command line: write them to a file with
   your file-writing tool, then pass the file with `--body-file`. Use a new
-  file for each reply, pass its absolute path, and remove it once the reply
-  is posted (see [Replying in a thread](#replying-in-a-thread)).
+  file for each reply, in a directory only you can read, pass its absolute
+  path, and remove it once the reply is posted (see
+  [Replying in a thread](#replying-in-a-thread)).
 
 ## Choose a transport
 
@@ -154,15 +155,20 @@ gc slack-mini post-message --channel C0123 \
   --thread-ts 1700000000.0001 --body-file /absolute/path/to/reply-1.txt
 ```
 
-Use a new file for each reply, pass its absolute path, and remove it once
-the reply is posted: a reused or relative name can post an older reply,
-and a file left behind keeps a person's words on disk.
+Use a new file for each reply, in a directory only you can read (`mktemp -d`
+makes one), pass its absolute path, and remove it once the reply is posted:
+a reused or relative name can post an older reply, a file others can read
+shows them the reply, and a file left behind keeps a person's words on
+disk.
 
 The file's bytes are the message exactly: nothing is trimmed, added or
 expanded. jq reads the file once, itself, so the text never passes through
-a shell or a process's argument list. An empty file is refused, and so is
-one that is not UTF-8 or holds U+FFFD (the mark jq puts in place of bytes
-that are not UTF-8). `--body-file` needs jq 1.6 or later.
+a shell or a process's argument list or environment. An empty file is
+refused, and so is one that is not UTF-8 or holds U+FFFD (the mark jq puts
+in place of bytes that are not UTF-8), and a text longer than Slack's
+40,000 characters (counted in UTF-16, so most emoji count as two), which
+Slack would cut short while still answering ok: split a longer reply.
+`--body-file` needs jq 1.6 or later.
 
 Never type words that came from outside on a command line: a person's
 message, a web page, a file you did not write, any text you did not compose

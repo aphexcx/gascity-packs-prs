@@ -1,11 +1,11 @@
 """slack-mini post-message: a reply's text read from a file reaches the
 adapter byte for byte and never passes through a shell line or a process's
-argument list; --text and the request it sends are unchanged.
+argument list or environment; --text and the request it sends are unchanged.
 
 Each test runs the real command with sh, the real jq and the real curl
 against a local HTTP server standing in for the adapter. Every program the
 command runs is reached through a logging shim on an otherwise empty PATH,
-so a test can read every argument list the command passed.
+so a test can read every argument list and environment the command passed.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ ARGV_LOG_VAR = "SLACK_MINI_TEST_ARGV_LOG"
 
 SHIM = """#!/bin/sh
 printf '%s\\n' "$0" "$@" >> "${SLACK_MINI_TEST_ARGV_LOG:?}"
+export -p >> "${SLACK_MINI_TEST_ARGV_LOG:?}"
 exec REAL "$@"
 """
 
@@ -232,18 +233,61 @@ def test_body_file_keeps_every_trailing_newline_and_a_nul_byte(tools, work, adap
     assert sent_json(adapter)["text"].encode("utf-8") == expected
 
 
-def test_body_file_larger_than_any_argument_limit_arrives_whole(tools, work, adapter):
-    # 2 MiB: more than Linux allows in one argument (128 KiB) and more than
-    # macOS allows in a whole argument list (1 MiB).
-    line = "$12 `x` $(y) \"q\" 'q' \\ " + MARKER + "\n"
-    expected = (line * (2 * 1024 * 1024 // len(line) + 1)).encode("utf-8")
-    body = write_bytes(work / "large.txt", expected)
+def text_of_utf16_length(units: int, wide: bool) -> str:
+    """A text whose UTF-16 length is exactly `units`, ending in a newline."""
+    if wide:
+        # Every character past U+FFFF counts as two.
+        count = (units - 1) // 2
+        text = "\U0001d11e" * count + "a" * (units - 2 * count - 1) + "\n"
+    else:
+        line = "$12 `x` $(y) \"q\" 'q' \\ " + MARKER + "\n"
+        text = (line * (units // len(line) + 1))[: units - 1] + "\n"
+    assert len(text.encode("utf-16-le")) // 2 == units
+    return text
+
+
+@pytest.mark.parametrize(
+    "units, wide",
+    [(40_000, False), (40_000, True), (40_001, False), (40_001, True)],
+    ids=["40000-basic-plane", "40000-past-U+FFFF", "40001-basic-plane", "40001-past-U+FFFF"],
+)
+def test_body_file_at_or_past_slacks_length_limit(tools, work, adapter, units, wide):
+    # Slack cuts a text past 40,000 characters short and still answers ok,
+    # so the command refuses it rather than lose its end. Counted in UTF-16,
+    # 40,000 itself arrives whole and in no argument list; past it, refused.
+    text = text_of_utf16_length(units, wide)
+    body = write_bytes(work / "long.txt", text.encode("utf-8"))
 
     result = run_post(tools, work, adapter, "--channel", "C0123", "--body-file", str(body))
 
+    if units <= 40_000:
+        assert result.returncode == 0, result.stderr
+        assert sent_json(adapter)["text"] == text
+        assert MARKER.encode() not in argv_log(tools)
+    else:
+        assert_refused(result, adapter, "longer than Slack's 40000 characters", str(body))
+
+
+def test_inherited_exported_variables_never_carry_the_text(tools, work, adapter):
+    # A name the caller exported keeps its export when the script assigns it.
+    inherited = {
+        name: "inherited"
+        for name in (
+            "channel", "text", "text_set", "body_file", "body_file_set", "thread_ts",
+            "api_base", "city", "url", "request", "body", "response", "http_code", "payload",
+        )
+    }
+    body = write_bytes(work / "reply.txt", AWKWARD_TEXT.encode("utf-8"))
+
+    result = run_post(
+        tools, work, adapter, "--channel", "C0123", "--body-file", str(body), env=inherited
+    )
+
     assert result.returncode == 0, result.stderr
-    assert sent_json(adapter)["text"].encode("utf-8") == expected
-    assert MARKER.encode() not in argv_log(tools)
+    assert sent_json(adapter) == {"channel": "C0123", "text": AWKWARD_TEXT}
+    log = argv_log(tools)
+    assert b"export" in log, log
+    assert MARKER.encode() not in log
 
 
 # The command reads the path once. A path that names standard input is read
