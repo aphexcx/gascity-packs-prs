@@ -211,21 +211,21 @@ def test_close_staged_paragraph_hands_finished_work_back_open() -> None:
 # A staged bead goes back only to a named session, which has a mailbox and is
 # reached by its assignee. A pool has neither: an assignee on pool work is not
 # pool demand (gastown/agents/mayor/prompt.template.md), and a route the worker
-# writes by hand must match the pool's own spelling exactly. So a pool, or a
-# recipient the worker cannot tell to be a named session, goes to `mayor` with
-# a line saying which recipient the bead named, and a give-back form of the
-# bead's own that would leave it unassigned or on a pool's route is not
-# followed. The rule stands before the order, so it settles the recipient of
-# the hand-back message as well as of the give-back.
+# writes by hand must match the pool's own spelling exactly. So a pool, a
+# recipient the worker cannot tell to be a named session, and a give-back form
+# of the bead's own that would leave it unassigned or on a pool's route all
+# send the bead to `mayor` by the named form, with the hand-back message saying
+# so. One recipient for the message and the bead: the rule stands before the
+# order, so it settles the recipient of the send as well as of the give-back.
 NAMED_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> '
                    "--unset-metadata gc.routed_to`")
 NAMED_ONLY = ("A staged bead goes back only to a named session: when the recipient the bead "
               "names is a pool, or one you cannot tell to be a named session (a role, a route, "
-              "a name you cannot place), the recipient is `mayor`, and the hand-back message "
-              "says which recipient the bead named; a give-back form of the bead's own is "
-              "followed only when it gives the bead to a named session, so one that would leave "
-              "the bead open and unassigned, or on a pool's route, is not followed, and the bead "
-              "goes to `mayor` by the form below, with a line in the hand-back message saying so.")
+              "a name you cannot place), or when the give-back form the bead names does not give "
+              "the bead to a named session (a form that would leave the bead open and "
+              "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+              "by the form below and not by its own, and the hand-back message says so, naming "
+              "the recipient or the form the bead named.")
 # The pool way of the round before, taken out: none of it may come back.
 POOL_SENTENCE = ("If the recipient is a pool, not a named session, leave the assignee empty and "
                  "set `gc.routed_to` to that pool, as pool dispatch does:")
