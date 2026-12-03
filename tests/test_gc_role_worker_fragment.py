@@ -178,7 +178,9 @@ STAGED_HAND_BACK = (
     "--assignee <recipient> --unset-metadata gc.routed_to`: status open, the assignee the "
     "named session it goes back to (`mayor` when the bead names none), and the routing key "
     "cleared, so the pool does not hand the finished bead to another worker.",
-    # a failed hand-back send never turns into the PR handoff's failure close
+    # two failed sends on a give-back: a comment, and the bead still given back
+    # (only a bead whose contract says close takes the PR handoff's failure
+    # close; see FAILURE_PATHS)
     "add a bead comment naming the recipient and both errors",
     "and still give the bead back: the PR handoff's failure close below is for a close, not "
     "for a hand-back.",
@@ -270,12 +272,17 @@ def test_staged_fallback_comment_carries_the_hand_back_message_text() -> None:
 
 # Two failed sends, two dispositions, one failure path each: a give-back takes
 # the comment and is still given back; a bead whose contract says close takes
-# the PR handoff's failure close and never the comment.
+# the PR handoff's failure close and never the comment. That close keeps what
+# the comment would have kept: its reason carries the unsent message's text
+# and both errors, and the PR URL when there is one (a staged bead may deliver
+# files and no PR).
 FAILURE_PATHS = {
     "give back": ("and still give the bead back: the PR handoff's failure close below is for a "
                   "close, not for a hand-back."),
     "close": ("When the bead's contract says close, a failed hand-back mail closes it by the PR "
-              "handoff's failure close below instead; only a give-back takes the comment road."),
+              "handoff's failure close below instead, and its close reason carries the "
+              "hand-back message's text and both errors (and the PR URL when there is one); "
+              "only a give-back takes the comment road."),
 }
 
 
