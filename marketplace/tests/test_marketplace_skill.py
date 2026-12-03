@@ -1,4 +1,5 @@
-"""The marketplace skill against its tickets (gp-96ms, and its round 3 gp-yk9e).
+"""The marketplace skill against its tickets (gp-96ms, its round 3 gp-yk9e, and
+its round 4 gp-oic0).
 
 The skill is the only text that tells a mayor what it may send off the box to
 the marketplace and what it may install on the owner's yes. Its ruled lines are
@@ -7,6 +8,14 @@ a ruling's change, not an edit. Every block of the skill and the README, every
 address and every command-like span they hold is inventoried here, and the
 skill's three reads are run against a local server with a curl settings file
 that would add a header and retries if curl read it.
+
+Round 4: a listing's words never reach a shell (what the offer may show is
+read from the skill's own sentence and run through bash; every hostile value
+ends not shown or in the skill's own words; the file forms the skill names are
+checked in the channel packs themselves), and a city that does not read clean
+after the import is never told "installed" (the skill's own configuration read
+is run in throwaway cities with gc, which also shows that gc's removal of an
+import does not put a city back). The gc tests skip where gc is not on PATH.
 """
 from __future__ import annotations
 
@@ -17,6 +26,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import string
 import subprocess
 import textwrap
 import threading
@@ -25,6 +35,7 @@ import tomllib
 import pytest
 
 PACK = Path(__file__).resolve().parents[1]
+REPO = PACK.parent
 SKILL = PACK / "skills" / "marketplace" / "SKILL.md"
 README = PACK / "README.md"
 
@@ -36,6 +47,8 @@ SOURCE_SHAPE = "https://github.com/OWNER/REPO/tree/REF/PATH"
 SETUP_SOURCE = "https://github.com/aphexcx/gascity-packs-prs/tree/main/marketplace"
 INSTALL = "gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'"
 IMPORTS = "gc import list"
+# The configuration read, before the import and again after it (order B1).
+CONFIG_READ = 'gc config show --validate 2>&1; echo "exit $?"'
 SEARCH_ARGV = [
     "curl", "-q", "-sS", "--max-time", "10", "-w", r"\nstatus %{http_code}\n",
     "-X", "POST", SEARCH,
@@ -53,7 +66,9 @@ SKILL_BLOCKS = [
            "  -H 'Content-Type: application/json' \\\n"
            "  --data '{\"words\":\"<your search words>\"}'\n"),
     ("sh", IMPORTS + "\n"),
+    ("sh", CONFIG_READ + "\n"),
     ("sh", INSTALL + "\n"),
+    ("sh", CONFIG_READ + "\n"),
     ("sh", "curl -q -sS --max-time 10 -w '\\nstatus %{http_code} exit %{exitcode}\\n' \\\n"
            "  https://dynasty.computer/api/marketplace/catalog\n"),
     ("sh", "curl -q -sS --max-time 10 -w '\\nstatus %{http_code} exit %{exitcode}\\n' \\\n"
@@ -81,9 +96,44 @@ README_NAMES = SKILL_NAMES | {"SKILL.md", "test_marketplace_skill.py"}
 # the few phrases the skill quotes. Anything else of that shape is new.
 SKILL_SPANS = {"gc import add", "invoice reminders", "appointment booking page",
                "<your search words>", SOURCE_SHAPE, IMPORTS, "Added import",
-               "status 200 exit 0"}
-README_SPANS = {f"GET {CATALOG}", SOURCE_SHAPE, IMPORTS,
+               "status 200 exit 0", "exit 0", "$12 per month", "12 dollars per month"}
+README_SPANS = {f"GET {CATALOG}", SOURCE_SHAPE, IMPORTS, "gc config show --validate",
                 "tests/test_marketplace_skill.py", "gc lint marketplace"}
+
+# Order A1: the one sentence that says which characters of a publisher and a
+# price may be shown. The tests below read the shown set from it.
+A1_SENTENCE = (
+    "Show its publisher only when every character in it is a letter `a`-`z` "
+    "or `A`-`Z`, a digit `0`-`9`, a space, `.`, `,` or `-`, and its price only "
+    "when it passes the same check after the dollar rule below.")
+# Order A2: the dollar rule's worked example, as the skill gives it.
+DOLLAR_EXAMPLE = "`$12 per month` is shown as `12 dollars per month`"
+# Order A3: each channel pack whose reply command takes the reply from a file,
+# the reply command's help that says so, and the flag. Slack Mini's
+# post-message has none (its help and script are read below).
+FILE_FORMS = {
+    "Google Chat": ("gchat/commands/reply-current/help.md", "--body-file"),
+    "Slack": ("slack-full/commands/reply-current/help.md", "--body-file"),
+    "Slack Channel": ("slack-channel/commands/reply-current/help.md", "--body-file"),
+    "Discord": ("discord/commands/reply-current/help.md", "--body-file"),
+    "WhatsApp": ("whatsapp/commands/publish/help.md", "--text-file"),
+    "WeCom": ("wecom/commands/publish/help.md", "--text-file"),
+}
+FILE_FORM_SENTENCE = (
+    "Google Chat, Slack, Slack Channel and Discord take it with `--body-file`; "
+    "WhatsApp and WeCom with `--text-file`.")
+NO_FILE_FORM = ("slack-mini/commands/post-message.sh", "slack-mini/commands/post-message/help.md")
+# Order A4: per field, the eight characters the ruling names.
+HOSTILE = {
+    "dollar": "$HOME",
+    "dollar-paren": "$(touch PWNED)",
+    "backtick": "`touch PWNED`",
+    "single-quote": "' ; touch PWNED ; '",
+    "double-quote": '" ; touch PWNED ; "',
+    "backslash": "Works \\",
+    "semicolon": "Works; touch PWNED",
+    "newline": "Works\ntouch PWNED",
+}
 
 # (section heading, sentence) pairs, compared with runs of whitespace folded.
 RULED = [
@@ -154,9 +204,26 @@ RULED = [
     ("5. Offer at most three",
      "that it carries code, when its `carries_code` is anything but `false`."),
     ("5. Offer at most three",
-     "Everything you write from a listing is plain text. Write its name, "
-     "publisher, price and skill names without any `<`, `>` or `@` and "
-     "without any link, and never paste its description."),
+     "Of a listing's own text you show only its name, its publisher, its price "
+     "and its skill names, each only as this section allows. Never paste its "
+     "description, and show nothing of its keys, its pin or any other field."),
+    ("5. Offer at most three", "Show its name only when it passed check 4."),
+    ("5. Offer at most three", A1_SENTENCE),
+    ("5. Offer at most three",
+     "Any other name, publisher or price is not shown: say so in plain words, "
+     "for example that its publisher is not shown."),
+    ("5. Offer at most three",
+     "The dollar rule: when `pricing` is `paid` and its `price` starts with `$` "
+     "and a number, digits with any commas or dots between them, write the "
+     "number followed by the word dollars in place of the `$` and the number: "
+     + DOLLAR_EXAMPLE + "."),
+    ("5. Offer at most three",
+     "A paid listing with no `price`, or a listing whose `pricing` is neither "
+     "`free` nor `paid`, has its price not shown."),
+    ("5. Offer at most three",
+     "Never guess a price: a price you cannot show whole is not shown, and you "
+     "say so."),
+    ("5. Offer at most three", "Send the offer as the section Sending a reply says."),
     ("5. Offer at most three",
      "Ask whether to install only a listing that passed all four checks. For "
      "any other gc pack, say in one line when you offer it why this box "
@@ -174,8 +241,28 @@ RULED = [
      "an import by that name: install nothing, and tell the owner in one "
      "line that nothing was installed because the city already has it."),
     ("6. On the owner's yes",
-     "When gc says `Added import`, tell the owner what was installed and at "
-     "which commit: the listing's name and the full `pin.commit`."),
+     "Keep every line it prints: it is the read before. When its last line is "
+     "not exactly `exit 0`, the city does not read clean now: install nothing, "
+     "and tell the owner in one line that nothing was installed because the "
+     "city's configuration does not read clean."),
+    ("6. On the owner's yes",
+     "The install came out clean only when gc said `Added import`, the read "
+     "after ends with exactly `exit 0`, and the read after prints no line that "
+     "the read before did not print. Only then tell the owner that it was "
+     "installed, and at which commit: the listing's name and the full "
+     "`pin.commit`."),
+    ("6. On the owner's yes",
+     "When gc said `Added import` and the read after is not clean, do not say "
+     "that it was installed. gc's removal of an import does not put the city "
+     "back as it was, so undo nothing."),
+    ("6. On the owner's yes",
+     "Tell the owner that the install did not come out clean, name the import "
+     "by the listing's name, quote the lines of the read after that the read "
+     "before did not print, as the section Sending a reply allows, and say "
+     "that nothing was undone."),
+    ("6. On the owner's yes",
+     "A line the read before printed too is the city's own: never blame it on "
+     "the listing."),
     ("6. On the owner's yes",
      "When gc refuses, read the city's imports again with `gc import list`. "
      "When the listing's `name` is still not there, tell the owner in one "
@@ -183,7 +270,30 @@ RULED = [
      "this read, tell the owner in one line that the install may be partly "
      "made and that Dynasty must look at it. Do not try again, and do not "
      "remove anything."),
-    ("6. On the owner's yes", "Keep gc's own words on this box, out of the chat."),
+    ("6. On the owner's yes",
+     "Keep gc's own words on this box, out of the chat, but for the lines a "
+     "report quotes as above."),
+    ("Sending a reply",
+     "Every reply this skill makes, the offer and every answer after it, goes "
+     "by the reply command's file form wherever the channel has one, never "
+     "typed on a command line."),
+    ("Sending a reply",
+     "Write the reply into a file with your file tool, never with a shell "
+     "command (no `echo`, `printf`, `cat` or here-document), and pass the file "
+     "to the reply command."),
+    ("Sending a reply", FILE_FORM_SENTENCE),
+    ("Sending a reply",
+     "Where the channel's reply command has no file form (Slack Mini's "
+     "post-message today), the checks of section 5 are what keep a listing's "
+     "words safe."),
+    ("Sending a reply",
+     "There, write no quote mark of either kind, no `$`, no backtick and no "
+     "backslash anywhere in the reply, your own words included, and quote none "
+     "of gc's words."),
+    ("Sending a reply",
+     "Quote gc's words only in a reply sent by a file form, and only its lines "
+     "with no `<`, `>` or `@` in them; at any other time say that gc's words "
+     "are on this box."),
     ("7. On the owner's no",
      "Install nothing, and do not ask again in this conversation."),
     ("8. Keys",
@@ -207,7 +317,15 @@ RULED = [
      "Never offer or install anything but a gc pack, and install one only "
      "when its listing passed all four checks, on the owner's yes, at its "
      "listed commit."),
-    ("Never", "Never paste a listing's description or gc's own words into the chat."),
+    ("Never",
+     "Never paste a listing's description into the chat, or gc's own words but "
+     "as section 6 quotes them."),
+    ("Never",
+     "Never type a reply that carries a listing's words or gc's on a command "
+     "line where the channel has a file form."),
+    ("Never",
+     "Never tell the owner a listing was installed unless the install came out "
+     "clean."),
 ]
 README_RULED = [
     ("What it installs",
@@ -228,6 +346,23 @@ README_RULED = [
      "release ref unlike the source's."),
     ("What it installs",
      "It installs nothing under a name the city already imports."),
+    ("What it installs",
+     "It says the pack is installed only when gc added the import and the "
+     "city's configuration reads clean afterwards, with no warning or error "
+     "that it did not print before."),
+    ("What it installs",
+     "Otherwise it tells the owner that the install did not come out clean, "
+     "quotes gc's new lines, and undoes nothing: gc's removal of an import "
+     "does not put a city back as it was."),
+    ("What it installs",
+     "The mayor shows a listing's publisher and price only when every "
+     "character in them is an ASCII letter, a digit, a space, a dot, a comma "
+     "or a dash (a price that starts with a dollar sign is said in dollars), "
+     "and its name only when it passed the name check; anything else is not "
+     "shown, and the owner is told so."),
+    ("What it installs",
+     "Every reply that carries a listing's words goes by the channel's file "
+     "form where the reply command has one, never typed on a command line."),
     ("Add it to a city",
      "From the city's own directory, the folder that holds its `city.toml`:"),
 ]
@@ -235,7 +370,11 @@ README_RULED = [
 # manifest read, the code wait, and the other kinds named at the offer.
 RETIRED = ["raw.githubusercontent", "the word `imports`", "brings no other pack",
            "waits for Dynasty's word", "never installs a listing that carries code",
-           "does not install that kind yet"]
+           "does not install that kind yet",
+           # Round 4: the plain-text rule that only took out markup (A1), and
+           # the report of an install on gc's word alone (B1).
+           "Everything you write from a listing is plain text", "all as plain text",
+           "tell the owner what was installed and at which commit"]
 
 
 def read(path: Path) -> str:
@@ -369,9 +508,10 @@ def test_the_example_words_obey_the_words_rule() -> None:
 def test_the_yes_reads_the_city_imports_before_the_one_import() -> None:
     text = read(SKILL)
     gc_commands = [fold(b) for b in code_blocks(text, "sh") if b.lstrip().startswith("gc ")]
-    assert gc_commands == [IMPORTS, INSTALL]
+    # Round 4 (B1): the configuration is read before the import and after it.
+    assert gc_commands == [IMPORTS, CONFIG_READ, INSTALL, CONFIG_READ]
     yes = sections(text)["6. On the owner's yes"]
-    assert [fold(b) for b in code_blocks(yes, "sh")] == [IMPORTS, INSTALL]
+    assert [fold(b) for b in code_blocks(yes, "sh")] == [IMPORTS, CONFIG_READ, INSTALL, CONFIG_READ]
     # The checks of the listing come before the offer and its question.
     headings = list(sections(text))
     assert headings.index("4. Check each listing before you offer it") < headings.index(
@@ -504,3 +644,224 @@ def test_a_catalog_answer_cut_short_is_not_an_answer(which: str, local_server, t
     short = _run(argv, tmp_path)
     last = short.stdout.splitlines()[-1]
     assert last.startswith("status 200 exit ") and last != "status 200 exit 0", short.stdout
+
+
+# ---- Round 4, order A: a listing's words never reach a shell ---------------
+
+
+def shown_set() -> set[str]:
+    """The characters a publisher or a price may hold to be shown: the A1
+    sentence, which must stand in section 5 as written, read token by token."""
+    offer = fold(sections(read(SKILL))["5. Offer at most three"])
+    assert fold(A1_SENTENCE) in offer, "the A1 sentence is not in section 5"
+    sentence = fold(A1_SENTENCE)
+    chars: set[str] = set()
+    for lo, hi in re.findall(r"`(.)`-`(.)`", sentence):
+        chars |= {chr(c) for c in range(ord(lo), ord(hi) + 1)}
+    chars |= set(re.findall(r"`(.)`", re.sub(r"`.`-`.`", "", sentence)))
+    if "a space" in sentence:
+        chars.add(" ")
+    return chars
+
+
+DOLLAR = re.compile(r"\$([0-9](?:[0-9.,]*[0-9])?)")
+
+
+def shown(field: str, text: str, allowed: set[str]) -> str | None:
+    """What section 5 lets the offer show of one field, or None (not shown):
+    the name only when it passed check 4; the publisher and the price only
+    when every character is in the A1 set, the price after the dollar rule."""
+    if field == "name":
+        return text if re.fullmatch(r"[a-z0-9-]+", text) else None
+    if field == "price" and (m := DOLLAR.match(text)):
+        text = f"{m[1]} dollars{text[m.end():]}"
+    return text if text and set(text) <= allowed else None
+
+
+def _bash_prints(tmp_path: Path, line: str) -> str:
+    script = tmp_path / "line.sh"
+    script.write_text(line + "\n", encoding="utf-8")
+    done = subprocess.run(["bash", "--noprofile", "--norc", str(script)], cwd=tmp_path,
+                          env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+                          capture_output=True, text=True, timeout=30)
+    return done.stdout
+
+
+def _survives_shell_lines(tmp_path: Path, text: str) -> bool:
+    """The text comes out of a double-quoted and a single-quoted bash
+    argument exactly as it went in."""
+    return all(_bash_prints(tmp_path, f"printf '%s' {q}{text}{q}") == text for q in ('"', "'"))
+
+
+def test_the_shown_set_is_letters_digits_space_dot_comma_dash_and_survives_a_shell_line(
+        tmp_path: Path) -> None:
+    allowed = shown_set()
+    assert allowed == set(string.ascii_letters + string.digits + " .,-")
+    assert _survives_shell_lines(tmp_path, "".join(sorted(allowed)))
+    for kind, value in HOSTILE.items():
+        assert not set(value) <= allowed, kind
+
+
+@pytest.mark.parametrize("kind", list(HOSTILE))
+@pytest.mark.parametrize("field,forms", [
+    ("name", ("example-pack{}", "{}example-pack")),
+    ("publisher", ("Example Works {}", "{} Example Works")),
+    ("price", ("$12 per month {}", "{} $12 per month")),
+])
+def test_each_hostile_value_ends_not_shown(field: str, forms: tuple, kind: str) -> None:
+    allowed = shown_set()
+    for form in forms:
+        value = form.format(HOSTILE[kind])
+        assert shown(field, value, allowed) is None, (field, value)
+
+
+PRICES = [
+    ("$12 per month", "12 dollars per month"),
+    ("$1,200 a year", "1,200 dollars a year"),
+    ("$9.99 monthly", "9.99 dollars monthly"),
+    ("$12, billed yearly", "12 dollars, billed yearly"),
+    ("12 EUR per month", "12 EUR per month"),
+    ("$12/month", None),
+    ("$12 per month, $100 per year", None),
+    ("12 € per month", None),
+    ("US$12", None),
+    ("$$12", None),
+    ("$", None),
+    ("", None),
+]
+
+
+def test_the_dollar_rule_shows_a_price_whole_or_not_at_all(tmp_path: Path) -> None:
+    allowed = shown_set()
+    offer = fold(sections(read(SKILL))["5. Offer at most three"])
+    assert fold(DOLLAR_EXAMPLE) in offer
+    given, said = re.findall(r"`([^`]+)`", DOLLAR_EXAMPLE)
+    assert shown("price", given, allowed) == said
+    for price, expected in PRICES:
+        assert shown("price", price, allowed) == expected, price
+        if expected is not None:
+            assert _survives_shell_lines(tmp_path, expected), expected
+
+
+def test_the_file_forms_the_skill_names_are_the_channels_own() -> None:
+    reply = fold(sections(read(SKILL))["Sending a reply"])
+    assert fold(FILE_FORM_SENTENCE) in reply
+    for channel, (path, flag) in FILE_FORMS.items():
+        assert channel in FILE_FORM_SENTENCE and flag in FILE_FORM_SENTENCE, channel
+        assert flag in (REPO / path).read_text(encoding="utf-8"), (channel, path)
+    # The reply command without a file form is named, and still has none.
+    assert "Slack Mini's post-message" in reply
+    for path in NO_FILE_FORM:
+        assert "-file" not in (REPO / path).read_text(encoding="utf-8"), path
+
+
+# ---- Round 4, order B: never "installed" for a city that does not read clean
+
+
+def came_out_clean(said: str, before: list[str], after: list[str]) -> bool:
+    """Section 6's rule: gc said `Added import`, the read after ends with
+    exactly `exit 0`, and it prints no line that the read before did not."""
+    return "Added import" in said and after[-1:] == ["exit 0"] and not set(after) - set(before)
+
+
+needs_gc = pytest.mark.skipif(
+    shutil.which("gc") is None or shutil.which("git") is None,
+    reason="gc or git is not on PATH (CI runs the Python suites before it installs gc)")
+
+SERVICE_PACK = ('[pack]\nname = "{name}"\nversion = "0.0.1"\nschema = 2\n\n'
+                '[[service]]\nname = "svc-one"\nkind = "proxy_process"\n\n'
+                '[service.publication]\nvisibility = "private"\n\n'
+                '[service.process]\ncommand = ["./run.sh"]\nhealth_path = "/healthz"\n')
+
+
+@pytest.fixture
+def gc_world(tmp_path: Path) -> dict:
+    """A city written by hand as an owner would, and a local git source of two
+    packs, svc and svc2, that declare the same service name. Its own HOME and
+    no GC_ variable, so gc touches no real city and no shared pack cache."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GC_", "BEADS_"))}
+    env.update(HOME=str(home), GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
+               GIT_CONFIG_NOSYSTEM="1")
+    src = tmp_path / "src"
+    for name in ("svc", "svc2"):
+        (src / name).mkdir(parents=True)
+        (src / name / "pack.toml").write_text(SERVICE_PACK.format(name=name))
+        (src / name / "run.sh").write_text("#!/bin/sh\necho svc\n")
+    git = ["git", "-C", str(src)]
+    subprocess.run(git + ["init", "-q"], env=env, check=True)
+    subprocess.run(git + ["add", "."], env=env, check=True)
+    subprocess.run(git + ["-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
+                          "commit", "-qm", "two packs, one service"], env=env, check=True)
+    sha = subprocess.run(git + ["rev-parse", "HEAD"], env=env, check=True,
+                         capture_output=True, text=True).stdout.strip()
+    city = tmp_path / "city"
+    city.mkdir()
+    (city / "city.toml").write_text('[workspace]\nname = "probe"\nprovider = "claude"\n\n'
+                                    '[providers]\n[providers.claude]\nbase = "builtin:claude"\n')
+    (city / "pack.toml").write_text('[pack]\nname = "probe"\nschema = 2\n')
+    return {"env": env, "city": city, "src": src, "sha": sha}
+
+
+def _yes_block(command: str) -> str:
+    blocks = [fold(b) for b in code_blocks(sections(read(SKILL))["6. On the owner's yes"], "sh")]
+    assert command in blocks, f"{command!r} is not a block of section 6"
+    return command
+
+
+def _read_config(world: dict) -> list[str]:
+    """The skill's own configuration read, run from the city's directory."""
+    done = subprocess.run(["bash", "--noprofile", "--norc", "-c", _yes_block(CONFIG_READ)],
+                          cwd=world["city"], env=world["env"], capture_output=True, text=True,
+                          timeout=120)
+    return done.stdout.splitlines()
+
+
+def _install(world: dict, name: str) -> str:
+    """The skill's own import verb, with a local source in place of GitHub."""
+    fill = {"<pin.source>": f"file://{world['src']}//{name}", "<name>": name,
+            "sha:<pin.commit>": f"sha:{world['sha']}"}
+    argv = [fill.get(a, a) for a in argv_of(_yes_block(INSTALL))]
+    assert argv[:3] == ["gc", "import", "add"] and len(argv) == 8, argv
+    done = subprocess.run(argv, cwd=world["city"], env=world["env"], capture_output=True,
+                          text=True, timeout=120)
+    return done.stdout + done.stderr
+
+
+@needs_gc
+def test_two_packs_with_one_service_never_come_out_clean(gc_world: dict) -> None:
+    before = _read_config(gc_world)
+    assert before[-1:] == ["exit 0"], before
+    said = _install(gc_world, "svc")
+    after = _read_config(gc_world)
+    # Control: one pack alone comes out clean, so the rule can say installed.
+    assert came_out_clean(said, before, after), (said, after)
+    # The round 3 gate's sequence: a second reviewed pack with the same service.
+    said = _install(gc_world, "svc2")
+    after_second = _read_config(gc_world)
+    assert "Added import" in said, said
+    assert not came_out_clean(said, after, after_second), after_second
+    assert any("duplicate name" in line for line in set(after_second) - set(after)), after_second
+
+
+@needs_gc
+def test_gc_removal_does_not_put_a_city_back_so_the_skill_undoes_nothing(gc_world: dict) -> None:
+    yes = fold(sections(read(SKILL))["6. On the owner's yes"])
+    assert "so undo nothing" in yes
+    assert "gc import remove" not in read(SKILL)
+    city = gc_world["city"]
+
+    def files() -> dict[str, bytes]:
+        return {str(p.relative_to(city)): p.read_bytes() for p in city.rglob("*") if p.is_file()}
+
+    before = files()
+    assert "Added import" in _install(gc_world, "svc")
+    removed = subprocess.run(["gc", "import", "remove", "svc"], cwd=city, env=gc_world["env"],
+                             capture_output=True, text=True, timeout=120)
+    assert removed.returncode == 0, removed.stdout + removed.stderr
+    after = files()
+    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    # Had gc's removal put every file back byte for byte, order B2 would have
+    # the skill take the import back out; it does not, so the skill reports.
+    assert changed, "gc import remove put every city file back byte for byte"
