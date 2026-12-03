@@ -19,9 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   jq on stdin (`--rawfile /dev/stdin`, jq 1.6 or later), every check is of
   the bytes jq read, the request body reaches curl on stdin, and a file
   that is missing, not a regular file, unreadable, empty, not UTF-8,
-  holding U+FFFD (jq's mark for bytes it replaced) or longer than Slack's
+  holding U+FFFD (jq's mark for bytes it replaced), longer than Slack's
   40,000 characters (counted in UTF-16; Slack would cut it short and still
-  answer ok) is refused (exit 2, naming the path). Exactly one of
+  answer ok) or not readable to its end (head's own exit status is
+  checked, so a read error never posts part of the file) is refused (exit
+  2, naming the path). Exactly one of
   `--body-file` and `--text`. The script turns off allexport and xtrace and
   unsets the names it uses first, so shell state the caller hands down
   never carries the reply into a program's environment or a trace. The
