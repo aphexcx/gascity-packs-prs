@@ -72,16 +72,21 @@ release ref unlike the source's.
 When it offers a gc pack, the mayor names its skills, its price and
 whether it carries code. The mayor shows a listing's publisher and price
 only when every character in them is an ASCII letter, a digit, a space, a
-dot, a comma or a dash (a price that starts with a dollar sign is said in
-dollars), and its name only when it passed the name check; anything else
+dot, a comma or a dash, with no word that reads as an address such as a
+domain (a price that starts with a dollar sign is said in dollars), and
+its name only when it passed the name check; anything else
 is not shown, and the owner is told so. Every reply that carries a
 listing's words goes by the channel's file form where the reply command
-has one, never typed on a command line.
+has one, never typed on a command line, each reply in a new file of its
+own.
 
-On the owner's yes, from the city's own directory, it reads the city's
-imports with `gc import list` and its configuration with
-`gc config show --validate`, then runs gc's import verb at the listed
-commit, and reads the configuration again:
+On the owner's yes, from the city's own directory, it first reads the
+city's `city.toml` as data and installs nothing into a city that still
+has a legacy packs table (`[packs]`), so no gc command runs there. Then
+it reads the city's imports with `gc import list` and its configuration
+with `gc config show --validate`, copies the city's `city.toml`,
+`pack.toml` and `packs.lock` into a new folder of its own, runs gc's
+import verb at the listed commit, and reads the configuration again:
 
 ```sh
 gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'
@@ -90,12 +95,15 @@ gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'
 It installs nothing under a name the city already imports. It says the
 pack is installed only when gc added the import and the city's
 configuration reads clean afterwards, with no warning or error that it did
-not print before. Otherwise it tells the owner that the install did not
-come out clean, quotes gc's new lines, and undoes nothing: gc's removal of
-an import does not put a city back as it was. When gc refuses and the
-name is there afterwards, the mayor tells the owner that the install may
-be partly made and that Dynasty must look at it; it does not try again or
-remove anything. The mayor never asks for a key in chat: the owner hands
+not print before. Otherwise it puts the city back: it copies the saved files back, moves a
+file the import made into its folder (it deletes nothing), checks each
+file byte for byte and reads the configuration once more. gc's own
+removal of an import does not put a city back, so it is never used. The
+owner is told the listing was not installed and the city is as it was,
+or, when the city could not be put back, that a person must look before
+anything more is approved. Either way the mayor says what went wrong in
+one plain sentence of its own and never copies gc's output, a path or a
+user name into a reply; gc's full words stay on the box. The mayor never asks for a key in chat: the owner hands
 a key over on the owner page.
 
 ## Add it to a city
