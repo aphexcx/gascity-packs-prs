@@ -1,0 +1,77 @@
+FFFFFFFF                                                                 [100%]
+=================================== FAILURES ===================================
+E   AssertionError: assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cb9590000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cb9590000> = '# GC Role Worker You are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for `implementation-worker`. ...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+     +      where '# GC Role Worker You are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for `implementation-worker`. ...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.' = <built-in method join of str object at 0x1070d2818>(['#', 'GC', 'Role', 'Worker', 'You', 'are', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'GC', 'Role', 'Worker', 'You', 'are', ...] = <built-in method split of str object at 0x7cb9560000>()
+     +          where <built-in method split of str object at 0x7cb9560000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: AssertionError: assert 0 == 1
+E   AssertionError: assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cb9c40000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cb9c40000> = '# GC Role Worker You are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for `implementation-worker`. ...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+     +      where '# GC Role Worker You are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for `implementation-worker`. ...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.' = <built-in method join of str object at 0x1070d2818>(['#', 'GC', 'Role', 'Worker', 'You', 'are', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'GC', 'Role', 'Worker', 'You', 'are', ...] = <built-in method split of str object at 0x7cb9c20000>()
+     +          where <built-in method split of str object at 0x7cb9c20000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: AssertionError: assert 0 == 1
+E   AssertionError: assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cba430000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cba430000> = '# GC Role Worker You are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for `implementation-worker`. ...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+     +      where '# GC Role Worker You are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for `implementation-worker`. ...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.' = <built-in method join of str object at 0x1070d2818>(['#', 'GC', 'Role', 'Worker', 'You', 'are', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'GC', 'Role', 'Worker', 'You', 'are', ...] = <built-in method split of str object at 0x7cba400000>()
+     +          where <built-in method split of str object at 0x7cba400000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: AssertionError: assert 0 == 1
+E   AssertionError: assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cbb01c000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cbb01c000> = '# BMAD Story Implementer # GC Role Worker You are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker for `s...mands, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.'.count
+     +      where '# BMAD Story Implementer # GC Role Worker You are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker for `s...mands, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.' = <built-in method join of str object at 0x1070d2818>(['#', 'BMAD', 'Story', 'Implementer', '#', 'GC', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'BMAD', 'Story', 'Implementer', '#', 'GC', ...] = <built-in method split of str object at 0x7cbb00c000>()
+     +          where <built-in method split of str object at 0x7cbb00c000> = '# BMAD Story Implementer\n\n# GC Role Worker\n\nYou are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker ...nds, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.\n'.split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: AssertionError: assert 0 == 1
+E   AssertionError: assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cb9c94000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cb9c94000> = '# Superpowers Implementer # GC Role Worker You are `fixture/superpowers.implementer`, Gas City `graph.v2` worker for ...nds, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.'.count
+     +      where '# Superpowers Implementer # GC Role Worker You are `fixture/superpowers.implementer`, Gas City `graph.v2` worker for ...nds, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.' = <built-in method join of str object at 0x1070d2818>(['#', 'Superpowers', 'Implementer', '#', 'GC', 'Role', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'Superpowers', 'Implementer', '#', 'GC', 'Role', ...] = <built-in method split of str object at 0x7cb9c64000>()
+     +          where <built-in method split of str object at 0x7cb9c64000> = '# Superpowers Implementer\n\n# GC Role Worker\n\nYou are `fixture/superpowers.implementer`, Gas City `graph.v2` worke...s, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.\n'.split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: AssertionError: assert 0 == 1
+E   AssertionError: assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cba41c000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cba41c000> = '# gstack Implementer # GC Role Worker You are `fixture/gstack.implementer`, Gas City `graph.v2` worker for `implement...rovider-native subagents, slash commands, task tools, or the upstream gstack runtime. You are the implementation lane.'.count
+     +      where '# gstack Implementer # GC Role Worker You are `fixture/gstack.implementer`, Gas City `graph.v2` worker for `implement...rovider-native subagents, slash commands, task tools, or the upstream gstack runtime. You are the implementation lane.' = <built-in method join of str object at 0x1070d2818>(['#', 'gstack', 'Implementer', '#', 'GC', 'Role', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'gstack', 'Implementer', '#', 'GC', 'Role', ...] = <built-in method split of str object at 0x7cba40c000>()
+     +          where <built-in method split of str object at 0x7cba40c000> = '# gstack Implementer\n\n# GC Role Worker\n\nYou are `fixture/gstack.implementer`, Gas City `graph.v2` worker for\n`im...ider-native subagents, slash commands, task tools, or the\nupstream gstack runtime. You are the implementation lane.\n'.split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: AssertionError: assert 0 == 1
+E   assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cb9c20000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cb9c20000> = "# Compound Engineering Worker # GC Role Worker You are `fixture/compound-engineering.ce-work`, Gas City `graph.v2` wo...text asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.".count
+     +      where "# Compound Engineering Worker # GC Role Worker You are `fixture/compound-engineering.ce-work`, Gas City `graph.v2` wo...text asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required." = <built-in method join of str object at 0x1070d2818>(['#', 'Compound', 'Engineering', 'Worker', '#', 'GC', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'Compound', 'Engineering', 'Worker', '#', 'GC', ...] = <built-in method split of str object at 0x7cbb000000>()
+     +          where <built-in method split of str object at 0x7cbb000000> = "# Compound Engineering Worker\n\n# GC Role Worker\n\nYou are `fixture/compound-engineering.ce-work`, Gas City `graph....xt asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.\n".split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: assert 0 == 1
+E   assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x7cbac30000>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x7cbac30000> = "# Profile Analyst # GC Role Worker You are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for `profil... not a zero. This is read-only analysis of capture data. Do not modify the profiled rig's source, beads, or artifacts.".count
+     +      where "# Profile Analyst # GC Role Worker You are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for `profil... not a zero. This is read-only analysis of capture data. Do not modify the profiled rig's source, beads, or artifacts." = <built-in method join of str object at 0x1070d2818>(['#', 'Profile', 'Analyst', '#', 'GC', 'Role', ...])
+     +        where <built-in method join of str object at 0x1070d2818> = ' '.join
+     +        and   ['#', 'Profile', 'Analyst', '#', 'GC', 'Role', ...] = <built-in method split of str object at 0x7cbac00000>()
+     +          where <built-in method split of str object at 0x7cbac00000> = "# Profile Analyst\n\n# GC Role Worker\n\nYou are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for\n... zero.\n\nThis is read-only analysis of capture data. Do not modify the profiled rig's\nsource, beads, or artifacts.\n".split
+[checkout]/tests/test_gc_role_prompt_integration.py:293: assert 0 == 1
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst]
+8 failed, 87 deselected in 2.15s
+rev 704c75515c5649ccc8c29b5acb1afc4544bad09d dirty 0 kind renderred exit 1 seconds 3

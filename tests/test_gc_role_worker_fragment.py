@@ -116,10 +116,12 @@ def test_close_ran_no_op_blocked_and_abandoned_carry_their_result_in_the_close_r
 
 def test_close_maps_a_bead_word_outside_the_five_to_one_of_them() -> None:
     close = flat(close_section())
-    assert ("A bead that names any other `gc.work_outcome` word (for example `investigated`) "
-            "sets `gc.work_outcome` to the one of these five that fits and follows that word's "
-            "close below; say so in the close reason. A file the bead asked for that is not "
-            "committed is a shipped artifact; a result that lives only in the close reason is `ran`.") in close
+    assert ("A bead that names any other `gc.work_outcome` word, one that is neither these five "
+            "nor `staged` (for example `prepared` or `investigated`), sets `gc.work_outcome` to the "
+            "one of these five that fits and follows that word's close below; say so in the close "
+            "reason. A bead that names `staged` keeps it, by the paragraph below. A file the bead "
+            "asked for that is not committed is a shipped artifact; a result that lives only in the "
+            "close reason is `ran`.") in close
 
 
 def test_close_says_the_recorder_takes_all_five_words() -> None:
@@ -130,8 +132,225 @@ def test_close_says_the_recorder_takes_all_five_words() -> None:
     assert "all four outcomes" not in close
     assert "It has no `ran`" not in close
     # The words hold only while the recorder's own list has all five.
+    # It has one word more, staged, which the Close section names apart from them.
     assert set(re.findall(r'"([a-z-]+)"', re.search(r"OUTCOMES = \(([^)]*)\)",
-               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES)
+               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES) | {"staged"}
+
+
+# staged is a work outcome of its own kind: recorded, and left open. It is not
+# a closing word, so it is a paragraph after the five bullets, never a bullet.
+STAGED_OPENER = "`staged` is not one of the five and closes nothing."
+
+
+def staged_paragraph() -> str:
+    close = close_section()
+    paras = [para for para in paragraphs(close) if para.startswith(STAGED_OPENER)]
+    assert len(paras) == 1, "exactly one staged paragraph in Close"
+    return flat(paras[0])
+
+
+# Facts (a) to (d) of the staged hand-back, in the order a worker meets them.
+STAGED_HAND_BACK = (
+    # (a) what staged means, and the close it does not make
+    "A bead that asks for `gc.work_outcome=staged` hands finished work back open: the work "
+    "the bead asked for is done, and the bead goes back open for a read or an act by the "
+    "recipient it names.",
+    "Close nothing unless the bead's own contract says close; then close as it says.",
+    # where an enforcing gate refuses a staged close, a closing word that fits
+    "Where the close gate refuses a close with `staged` (a gc build that enforces the work "
+    "record), close with the one of the five that fits instead, after recording it with its "
+    "facts, and say so in the close reason.",
+    # (b) the order: record, keys, hand-back message, give the bead back
+    '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
+    "add every known commit, PR, review and evidence flag",
+    # a delivered file outlives the lane, as a shipped artifact does
+    "keep a delivered file at a durable absolute path outside your lane worktree, never a "
+    "temporary directory, and name its directory with `--evidence-dir` and its path in the "
+    "hand-back message",
+    "set `gc.outcome` as the bead's result contract asks and `gc.work_outcome=staged`",
+    # a staged branch is released for the next round, as a shipped one is
+    "(with a commit, `gc.work_branch` too); release the branch as the shipped recipe does;",
+    # with no close reason, the PR's URL and state go in the hand-back message
+    "send the bead's hand-back message, naming any PR with its URL and state",
+    "then give the bead back in the form the bead names, or close it when its contract says close.",
+    # (c) the form when the bead names none
+    'When it names neither, give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open '
+    "--assignee <recipient> --unset-metadata gc.routed_to`: status open, the assignee the "
+    "named session it goes back to (`mayor` when the bead names none), and the routing key "
+    "cleared, so the pool does not hand the finished bead to another worker.",
+    # two failed sends on a give-back: a comment, and the bead still given back
+    # (only a bead whose contract says close takes the PR handoff's failure
+    # close; see FAILURE_PATHS)
+    "add a bead comment naming the recipient and both errors",
+    "and still give the bead back: the PR handoff's failure close below is for a close, not "
+    "for a hand-back.",
+    "From then on the bead is not yours: no heartbeat, update, or close.",
+    # (d) the turn ends by Continue
+    "Then end the turn by the Continue section, as after a close.",
+)
+
+
+def test_close_staged_paragraph_hands_finished_work_back_open() -> None:
+    staged = staged_paragraph()
+    at = 0
+    for row in STAGED_HAND_BACK:
+        assert row in staged, row
+        assert staged.index(row) >= at, row
+        at = staged.index(row)
+    assert fragment().count(STAGED_OPENER) == 1
+    assert fragment().count("--outcome staged") == 1
+    assert "gc bd close" not in staged
+    # Each step of the order is named once, so no second mention can move one.
+    steps = ("record it with", "set `gc.outcome` as the bead's result contract asks",
+             "send the bead's hand-back message", "then give the bead back")
+    for step in steps:
+        assert staged.count(step) == 1, step
+    assert [staged.index(step) for step in steps] == sorted(staged.index(step) for step in steps)
+
+
+# A staged bead goes back only to a named session, which has a mailbox and is
+# reached by its assignee. A pool has neither: an assignee on pool work is not
+# pool demand (gastown/agents/mayor/prompt.template.md), and a route the worker
+# writes by hand must match the pool's own spelling exactly. So a pool, a
+# recipient the worker cannot tell to be a named session, and a give-back form
+# of the bead's own that would leave it unassigned or on a pool's route all
+# send the bead to `mayor` by the named form, with the hand-back message saying
+# so. One recipient for the message and the bead: the rule stands before the
+# order, so it settles the recipient of the send as well as of the give-back.
+NAMED_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> '
+                   "--unset-metadata gc.routed_to`")
+NAMED_ONLY = ("A staged bead goes back only to a named session: when the recipient the bead "
+              "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+              "a name you cannot place), or when the give-back form the bead names does not give "
+              "the bead to a named session (a form that would leave the bead open and "
+              "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+              "by the form below and not by its own, and the hand-back message says so, naming "
+              "the recipient or the form the bead named.")
+# The pool way of the round before, taken out: none of it may come back.
+POOL_SENTENCE = ("If the recipient is a pool, not a named session, leave the assignee empty and "
+                 "set `gc.routed_to` to that pool, as pool dispatch does:")
+POOL_GIVE_BACK = ('`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee "" '
+                  "--set-metadata 'gc.routed_to=<pool>'`")
+NAMED_KEEPS = "a named session (`mayor` by default) keeps the form above."
+
+
+def test_staged_give_back_goes_only_to_a_named_session() -> None:
+    staged = staged_paragraph()
+    # The one give-back form: the assignee set, the routing key cleared. Once.
+    assert staged.count(NAMED_GIVE_BACK) == 1
+    # Only a named session, said once; the pool way nowhere.
+    assert staged.count(NAMED_ONLY) == 1
+    for gone in (POOL_SENTENCE, POOL_GIVE_BACK, NAMED_KEEPS, '--assignee ""', "gc.routed_to=<pool>"):
+        assert staged.count(gone) == 0, gone
+    assert fragment().count(POOL_SENTENCE) == 0
+    # The rule stands beside the recipient the bead names, before the order,
+    # so it governs the send as well as the give-back.
+    assert (staged.index("for a read or an act by the recipient it names.") < staged.index(NAMED_ONLY)
+            < staged.index("In this order:") < staged.index("send the bead's hand-back message")
+            < staged.index(NAMED_GIVE_BACK))
+    # The one form left carries the one assignee and the one routing-key write.
+    assert staged.count("--assignee <recipient>") == 1
+    assert staged.count("--unset-metadata gc.routed_to") == 1
+    assert staged.count("gc.routed_to=") == 0
+
+
+# When both sends fail, the comment is the only place the hand-back is
+# written: the recipient needs what the unsent message said, not only why it
+# was not sent.
+FALLBACK_COMMENT = ("add a bead comment naming the recipient and both errors and carrying the "
+                    "hand-back message's text (every delivered path, the PR URL and its state), "
+                    "and still give the bead back")
+
+
+def test_staged_fallback_comment_carries_the_hand_back_message_text() -> None:
+    staged = staged_paragraph()
+    assert staged.count(FALLBACK_COMMENT) == 1
+    # The comment is written after the retry fails and before the give-back.
+    assert (staged.index("if the retry fails too") < staged.index(FALLBACK_COMMENT)
+            < staged.index("From then on the bead is not yours"))
+
+
+# Two failed sends, two dispositions, one failure path each: a give-back takes
+# the comment and is still given back; a bead whose contract says close takes
+# the PR handoff's failure close and never the comment. That close keeps what
+# the comment would have kept: its reason carries the unsent message's text
+# and both errors, and the PR URL when there is one (a staged bead may deliver
+# files and no PR).
+FAILURE_PATHS = {
+    "give back": ("and still give the bead back: the PR handoff's failure close below is for a "
+                  "close, not for a hand-back."),
+    "close": ("When the bead's contract says close, a failed hand-back mail closes it by the PR "
+              "handoff's failure close below instead, and its close reason carries the "
+              "hand-back message's text and both errors (and the PR URL when there is one); "
+              "only a give-back takes the comment road."),
+}
+
+
+def test_staged_hand_back_failure_has_one_path_for_each_disposition() -> None:
+    staged = staged_paragraph()
+    for disposition, path in FAILURE_PATHS.items():
+        assert staged.count(path) == 1, disposition
+    assert (staged.index("If the hand-back message fails to send")
+            < staged.index(FAILURE_PATHS["give back"]) < staged.index(FAILURE_PATHS["close"])
+            < staged.index("From then on the bead is not yours"))
+    # The failure close the close disposition names is the PR handoff's own.
+    handoff = flat(close_section().split("PR handoff.", 1)[1])
+    assert "`gc.failure_class=pr_handoff_failed`" in handoff
+    assert handoff.count("record the failure contract") == 1
+
+
+def test_staged_paragraph_sits_after_the_five_bullets_and_outside_them() -> None:
+    close = close_section()
+    assert STAGED_OPENER in close
+    last_bullet = close.index("- `blocked` or `abandoned`:")
+    opener = close.index(STAGED_OPENER)
+    # After the five bullets and the sentence that maps every other word to
+    # them, so the bullet list and that sentence read as they did before.
+    assert last_bullet < close.index("A bead that names any other") < opener
+    assert opener < close.index("Do not substitute `gc.outcome` for `gc.work_outcome`.")
+    # A paragraph of its own: a blank line ends the bullet list before it.
+    assert close[:opener].endswith("\n\n")
+    assert not re.search(r"^- `staged`", fragment(), re.M)
+    bullets = re.findall(r"^- `([a-z-]+)`(?: or `([a-z-]+)`)?:", close, re.M)
+    assert "staged" not in {word for pair in bullets for word in pair}
+
+
+def test_end_of_turn_rule_names_the_staged_hand_back_as_an_exception() -> None:
+    claim = flat(fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0])
+    exception = ("The staged hand-back is the second exception to this end-of-turn rule: "
+                 "when the bead asks for `gc.work_outcome=staged`, end the turn once you "
+                 "have handed it back by the staged paragraph in Close, and follow the "
+                 "Continue section as after a close.")
+    assert exception in claim
+    held = claim.index("The held-branch handoff is an exception to this end-of-turn rule")
+    staged = claim.index(exception)
+    assert claim.index("End the turn only when the claimed bead is closed") < held < staged
+
+
+def test_other_word_sentence_maps_prepared_and_investigated_and_leaves_staged_alone() -> None:
+    close = flat(close_section())
+    start = close.index("A bead that names any other `gc.work_outcome` word")
+    other = close[start:close.index("A file the bead asked for that is not committed", start)]
+    assert ("A bead that names any other `gc.work_outcome` word, one that is neither these five "
+            "nor `staged` (for example `prepared` or `investigated`), sets `gc.work_outcome` to "
+            "the one of these five that fits and follows that word's close below; say so in the "
+            "close reason.") in other
+    assert "A bead that names `staged` keeps it, by the paragraph below." in other
+    assert close.count("A bead that names any other") == 1
+
+
+def test_close_says_the_recorder_also_records_staged() -> None:
+    close = flat(close_section())
+    also_sentence = "It also records `staged`, the hand-back above, which closes nothing."
+    assert also_sentence in close
+    five = close.index("It records all five words")
+    also = close.index(also_sentence)
+    binding = close.index("Before any close write for one of the five, discover its binding once.")
+    assert five < also < binding
+    assert "Discover it the same way before a staged record." in close
+    recorder = re.search(r"OUTCOMES = \(([^)]*)\)", RECORDER.read_text(encoding="utf-8")).group(1)
+    assert "staged" in re.findall(r'"([a-z-]+)"', recorder)
+    assert "prepared" not in recorder
 
 
 def test_every_flag_on_a_provenance_record_line_is_one_the_recorder_takes() -> None:

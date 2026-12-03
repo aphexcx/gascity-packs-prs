@@ -1,0 +1,20 @@
+...........FF.F..........................                                [100%]
+=================================== FAILURES ===================================
+E   AssertionError: When it names neither, give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> --unset-metadata gc.routed_to`: status open, the assignee the named session it goes back to (`mayor` when the bead names none), and the routing key cleared, so the pool does not hand the finished bead to another worker.
+    assert 'When it names neither, give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> --unse...when the bead names none), and the routing key cleared, so the pool does not hand the finished bead to another worker.' in '`staged` is not one of the five and closes nothing. A bead that asks for `gc.work_outcome=staged` hands finished work...on the bead is not yours: no heartbeat, update, or close. Then end the turn by the Continue section, as after a close.'
+[checkout]/tests/test_gc_role_worker_fragment.py:197: AssertionError: When it names neither, give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> --unset-metadata gc.routed_to`: status open, the assignee the named session it goes back to (`mayor` when the bead names none), and the routing key cleared, so the pool does not hand the finished bead to another worker.
+E   AssertionError: assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x788a9e1800>('A staged bead goes back only to a named session: when the recipient the bead names is a pool, or one you cannot tell ...the form below and not by its own, and the hand-back message says so, naming the recipient or the form the bead named.')
+     +    where <built-in method count of str object at 0x788a9e1800> = '`staged` is not one of the five and closes nothing. A bead that asks for `gc.work_outcome=staged` hands finished work...on the bead is not yours: no heartbeat, update, or close. Then end the turn by the Continue section, as after a close.'.count
+[checkout]/tests/test_gc_role_worker_fragment.py:242: AssertionError: assert 0 == 1
+E   AssertionError: close
+    assert 0 == 1
+     +  where 0 = <built-in method count of str object at 0x788a9e0000>("When the bead's contract says close, a failed hand-back mail closes it by the PR handoff's failure close below instea... hand-back message's text and both errors (and the PR URL when there is one); only a give-back takes the comment road.")
+     +    where <built-in method count of str object at 0x788a9e0000> = '`staged` is not one of the five and closes nothing. A bead that asks for `gc.work_outcome=staged` hands finished work...on the bead is not yours: no heartbeat, update, or close. Then end the turn by the Continue section, as after a close.'.count
+[checkout]/tests/test_gc_role_worker_fragment.py:292: AssertionError: close
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_close_staged_paragraph_hands_finished_work_back_open
+FAILED tests/test_gc_role_worker_fragment.py::test_staged_give_back_goes_only_to_a_named_session
+FAILED tests/test_gc_role_worker_fragment.py::test_staged_hand_back_failure_has_one_path_for_each_disposition
+3 failed, 38 passed in 0.14s
+rev 704c75515c5649ccc8c29b5acb1afc4544bad09d dirty 0 kind fragment exit 1 seconds 1
