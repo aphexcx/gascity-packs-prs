@@ -1,0 +1,77 @@
+HEAD 324c93c2e0038ad4f3d7e72a7f9b3cdcfbb95db0
+tree-changes: 0
+sh: /bin/sh; jq: jq-1.7.1-apple; python: Python 3.12.13
+start 2026-12-03T15:56:49Z
+....................................................................     [100%]
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[separate]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[equals]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_with_thread_ts_and_an_awkward_path
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_keeps_every_trailing_newline_and_a_nul_byte
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40000]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40001]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40000]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40001]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[three-byte-40000]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[three-byte-40001]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_a_file_far_past_the_limit_is_refused_after_a_bounded_read
+PASSED tests/test_slack_mini_post_message_body_file.py::test_a_read_error_after_part_of_the_file_sends_nothing
+PASSED tests/test_slack_mini_post_message_body_file.py::test_a_jq_that_cannot_read_the_body_is_named
+PASSED tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-exported-names]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-exported-names]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_a_file_named_dash_is_that_file_not_standard_input
+PASSED tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/stdin]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/fd/0]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[-]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[/dev/stdin]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[/dev/fd/0]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_both_text_and_body_file_is_refused[True]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_both_text_and_body_file_is_refused[False]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_neither_text_nor_body_file_names_both_flags
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_without_a_value_is_refused[args0]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_without_a_value_is_refused[args1]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_missing_body_file_is_refused_by_path
+PASSED tests/test_slack_mini_post_message_body_file.py::test_directory_as_body_file_is_refused_by_path
+PASSED tests/test_slack_mini_post_message_body_file.py::test_empty_body_file_is_refused_by_path
+PASSED tests/test_slack_mini_post_message_body_file.py::test_unreadable_body_file_is_refused_by_path
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_that_is_not_utf8_is_refused_not_altered[invalid-byte]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_that_is_not_utf8_is_refused_not_altered[surrogate]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_that_is_not_utf8_is_refused_not_altered[replacement-mark]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_without_a_tool_names_the_tool[jq]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_without_a_tool_names_the_tool[head]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_body_file_without_a_tool_names_the_tool[cat]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_text_sends_the_same_body_as_before
+PASSED tests/test_slack_mini_post_message_body_file.py::test_text_equals_form_with_thread_ts_sends_the_same_body_as_before
+PASSED tests/test_slack_mini_post_message_body_file.py::test_default_url_is_the_city_service_route
+PASSED tests/test_slack_mini_post_message_body_file.py::test_adapter_error_exits_1_and_prints_its_payload[text]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_adapter_error_exits_1_and_prints_its_payload[body-file]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_existing_usage_errors_are_unchanged[args0-2---channel is required]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_existing_usage_errors_are_unchanged[args1-2---text is required]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_existing_usage_errors_are_unchanged[args2-2---text requires a value]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_existing_usage_errors_are_unchanged[args3-2-unknown argument: --bogus]
+PASSED tests/test_slack_mini_post_message_body_file.py::test_missing_city_name_still_exits_1
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_first_example_of_the_reply_uses_body_file[README section 'Replying in a thread']
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_first_example_of_the_reply_uses_body_file[README 'Outbound' bullet]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_first_example_of_the_reply_uses_body_file[post-message/help.md]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_first_example_of_the_reply_uses_body_file[post-message.sh usage header]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_never_put_outside_words_on_a_command_line[README section 'Replying in a thread']
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_never_put_outside_words_on_a_command_line[README 'Outbound' bullet]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_never_put_outside_words_on_a_command_line[post-message/help.md]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_never_put_outside_words_on_a_command_line[post-message.sh usage header]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_each_reply_gets_a_new_file_named_by_its_absolute_path[README section 'Replying in a thread']
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_each_reply_gets_a_new_file_named_by_its_absolute_path[README 'Outbound' bullet]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_each_reply_gets_a_new_file_named_by_its_absolute_path[post-message/help.md]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_each_reply_gets_a_new_file_named_by_its_absolute_path[post-message.sh usage header]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_first_example_in_the_whole_readme_uses_body_file
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_a_shell_written_file_uses_a_quoted_heredoc_and_says_why[README section 'Replying in a thread']
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_a_shell_written_file_uses_a_quoted_heredoc_and_says_why[post-message/help.md]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_text_is_taught_second_for_a_line_the_session_wrote[README section 'Replying in a thread']
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_text_is_taught_second_for_a_line_the_session_wrote[post-message/help.md]
+PASSED tests/test_slack_mini_reply_taught_with_body_file.py::test_text_is_taught_second_for_a_line_the_session_wrote[post-message.sh usage header]
+68 passed in 19.36s
+exit=0 end 2026-12-03T15:57:11Z
