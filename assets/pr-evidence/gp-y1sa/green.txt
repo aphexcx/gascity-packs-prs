@@ -1,0 +1,317 @@
+# head: 77c19664f8bb703533345bebe47c17acb1dea126 (the head itself)
+# start: 2026-12-02T15:42:40Z  uptime: 22.63 17.49 14.47
+$ verify -C slack-full/adapter go test -count=1 -v -run '^(TestRemembered|TestStallNoticesNameTheRepliesTheProbeCannotRecover|TestPublishedThreadIsRememberedForTheNextOutage|TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart|TestASocketReconnectOwesEveryRememberedThreadARead)' .
+=== RUN   TestRememberedPendingThreadIsHandedOverNotRetiredAtTheScanWindow
+2026/12/02 09:42:41 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:41 inbound liveness: thread read channel=C1 ts=1793449200.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:41 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:41 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:41 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:41 inbound liveness: thread read channel=C1 ts=1793449200.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:41 inbound liveness: probe (watchdog idle=15m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:41 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:41 inbound liveness: thread read channel=C1 ts=1793449200.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:41 inbound liveness: probe (watchdog idle=18m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:41 inbound liveness: channel=C1 pending thread 1793449200.000000 left the thread scan window (24h0m0s); a session took part in it, so its remembered entry reads it from 1793534340.000000
+2026/12/02 09:42:41 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:41 INBOUND LIVENESS ALARM: no live inbound for 21m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534700.000000 newest_ts=1793534700.000000 — inbound transport is NOT delivering (watchdog idle=21m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793449200.000000 text=22ch
+2026/12/02 09:42:41 inbound liveness: backfill (watchdog idle=21m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:41 inbound liveness: channel=C1 retired 1 pending thread(s) out of the thread scan window (1793449260.000000) — their undelivered replies were NEVER delivered to gc and Slack does not redeliver them: going to the inbound dead letter
+2026/12/02 09:42:41 inbound liveness: channel=C1 1 undelivered inbound record(s) dead-lettered to <tmp> — never delivered to gc
+2026/12/02 09:42:41 inbound liveness: probe (watchdog idle=24m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:41 inbound liveness: probe (watchdog idle=27m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedPendingThreadIsHandedOverNotRetiredAtTheScanWindow (0.02s)
+=== RUN   TestRememberedThreadsSurviveARestart
+2026/12/02 09:42:41 inbound liveness: loaded state <tmp> (channels=1 last_inbound=2026-11-01T12:00:00Z)
+2026/12/02 09:42:41 inbound liveness: startup (persisted watermarks) — 1 message(s) landed while inbound was down (C1:1); replaying
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793535000.000000 user=U2 thread=1793275200.000000 text=34ch
+2026/12/02 09:42:41 inbound liveness: backfill (startup (persisted watermarks)) replayed 1/1 missed message(s)
+--- PASS: TestRememberedThreadsSurviveARestart (0.00s)
+=== RUN   TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns
+2026/12/02 09:42:41 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:41 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:41 INBOUND LIVENESS ALARM: no live inbound for 15m0s but 2 new human message(s) in channel history (C1:2) oldest_ts=1793534700.000000 newest_ts=1793534760.000000 — inbound transport is NOT delivering (watchdog idle=15m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793275200.000000 text=30ch
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793534760.000000 user=U2 thread=1793275200.000000 text=31ch
+2026/12/02 09:42:41 inbound liveness: backfill (watchdog idle=15m0s) replayed 2/2 missed message(s)
+2026/12/02 09:42:41 inbound liveness: RECOVERED — live inbound resumed after 5m0s (transport=events_api). While live delivery was down, from 2026-11-01T12:00:00Z to 2026-11-01T12:17:00Z, the probe could not read replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days, in <#C1>: read those by hand.
+2026/12/02 09:42:41 inbound liveness: held replay retry (1 held replay(s) or pending thread(s)) — 1 message(s) landed while inbound was down (C1:1); replaying
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793535360.000000 user=U2 thread=1793275200.000000 text=28ch
+2026/12/02 09:42:41 inbound liveness: backfill (held replay retry (1 held replay(s) or pending thread(s))) replayed 1/1 missed message(s)
+--- PASS: TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns (0.00s)
+=== RUN   TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread
+2026/12/02 09:42:41 inbound liveness: channel=C1 remembered thread 1793275200.000000 has 1 reply(ies) between 1793534340.000000 and the backfill window's floor 1793541600.000000 — not replayed; named in the notice
+2026/12/02 09:42:41 inbound liveness: channel=C1 history (1793534400.000000, 1793541600.000000) is older than the backfill window and was not read — named in the notice
+2026/12/02 09:42:41 inbound liveness: socket reconnect — 1 message(s) landed while inbound was down (C1:1); replaying
+2026/12/02 09:42:41 inbound liveness: backfilled channel=C1 ts=1793544900.000000 user=U2 thread=1793275200.000000 text=26ch
+2026/12/02 09:42:41 inbound liveness: backfill (socket reconnect) replayed 1/1 missed message(s)
+2026/12/02 09:42:41 inbound liveness: :warning: gc-slack-adapter: the inbound liveness probe could not read everything a gap in live delivery left (socket reconnect). Read these by hand: • <#C1> thread 1793275200.000000: replies from 2026-11-01T11:59:00Z to 2026-11-01T14:00:00Z are older than the backfill window (1h0m0s) and were not replayed (1 reply) • <#C1> channel history from 2026-11-01T12:00:00Z to 2026-11-01T14:00:00Z is older than the backfill window (1h0m0s) and was not read
+2026/12/02 09:42:41 inbound liveness: channel=C1 1 undelivered inbound record(s) dead-lettered to <tmp> — never delivered to gc
+--- PASS: TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread (0.17s)
+=== RUN   TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets
+=== RUN   TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/owed
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 23m40s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=23m40s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=23m40s) replayed 1/1 missed message(s)
+2026/12/02 09:42:42 inbound liveness: RECOVERED — live inbound resumed after 1m0s (transport=events_api). While live delivery was down, from 2026-11-01T11:48:20Z to 2026-11-01T12:13:00Z, the probe could not read replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days, in <#C1>: read those by hand.
+2026/12/02 09:42:42 inbound liveness: channel=C1 thread 1793275200.000000 forgotten by the 500-thread cap while owed a read — its replies after 1793533201.000000 are unread
+2026/12/02 09:42:42 inbound liveness: probe (held replay retry (500 held replay(s) or pending thread(s))) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:42 inbound liveness: :warning: gc-slack-adapter: the inbound liveness probe could not read everything a gap in live delivery left (held replay retry (500 held replay(s) or pending thread(s))). Read these by hand: • <#C1> thread 1793275200.000000: forgotten by the 500-thread cap while owed a read; its replies after 2026-11-01T11:40:01Z are unread
+2026/12/02 09:42:42 inbound liveness: channel=C1 1 undelivered inbound record(s) dead-lettered to <tmp> — never delivered to gc
+=== RUN   TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/not_owed
+2026/12/02 09:42:42 inbound liveness: probe (held replay retry) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets (0.34s)
+    --- PASS: TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/owed (0.19s)
+    --- PASS: TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/not_owed (0.16s)
+=== RUN   TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow
+=== RUN   TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/five_minute_window
+2026/12/02 09:42:42 inbound liveness: channel=C1 history (1793534444.000000, 1793534760.000000) is older than the backfill window and was not read — named in the notice
+2026/12/02 09:42:42 inbound liveness: channel=C2 history (1793534444.000000, 1793534760.000000) is older than the backfill window and was not read — named in the notice
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 10m16s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793535030.000000 newest_ts=1793535030.000000 — inbound transport is NOT delivering (watchdog idle=10m16s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535030.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=10m16s) replayed 1/1 missed message(s)
+2026/12/02 09:42:42 inbound liveness: :warning: gc-slack-adapter: the inbound liveness probe could not read everything a gap in live delivery left (watchdog idle=10m16s). Read these by hand: • <#C1> channel history from 2026-11-01T12:00:44Z to 2026-11-01T12:06:00Z is older than the backfill window (5m0s) and was not read • <#C2> channel history from 2026-11-01T12:00:44Z to 2026-11-01T12:06:00Z is older than the backfill window (5m0s) and was not read
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 13m16s but 20 new human message(s) in channel history (C1:20) oldest_ts=1793535180.000000 newest_ts=1793535218.000000 — inbound transport is NOT delivering (watchdog idle=13m16s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535180.000000 user=U2 thread=1793275200.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535182.000000 user=U2 thread=1793275202.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535184.000000 user=U2 thread=1793275204.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535186.000000 user=U2 thread=1793275206.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535188.000000 user=U2 thread=1793275208.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535190.000000 user=U2 thread=1793275210.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535192.000000 user=U2 thread=1793275212.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535194.000000 user=U2 thread=1793275214.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535196.000000 user=U2 thread=1793275216.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535198.000000 user=U2 thread=1793275218.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535200.000000 user=U2 thread=1793275220.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535202.000000 user=U2 thread=1793275222.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535204.000000 user=U2 thread=1793275224.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535206.000000 user=U2 thread=1793275226.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535208.000000 user=U2 thread=1793275228.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535210.000000 user=U2 thread=1793275230.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535212.000000 user=U2 thread=1793275232.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535214.000000 user=U2 thread=1793275234.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535216.000000 user=U2 thread=1793275236.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535218.000000 user=U2 thread=1793275238.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=13m16s) replayed 20/20 missed message(s)
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 16m16s but 20 new human message(s) in channel history (C1:3 C2:17) oldest_ts=1793535181.000000 newest_ts=1793535224.000000 — inbound transport is NOT delivering (watchdog idle=16m16s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535181.000000 user=U2 thread=1793275201.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535183.000000 user=U2 thread=1793275203.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535185.000000 user=U2 thread=1793275205.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535187.000000 user=U2 thread=1793275207.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535189.000000 user=U2 thread=1793275209.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535191.000000 user=U2 thread=1793275211.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535193.000000 user=U2 thread=1793275213.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535195.000000 user=U2 thread=1793275215.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535197.000000 user=U2 thread=1793275217.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535199.000000 user=U2 thread=1793275219.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535201.000000 user=U2 thread=1793275221.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535203.000000 user=U2 thread=1793275223.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535205.000000 user=U2 thread=1793275225.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535207.000000 user=U2 thread=1793275227.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535209.000000 user=U2 thread=1793275229.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535211.000000 user=U2 thread=1793275231.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535213.000000 user=U2 thread=1793275233.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535220.000000 user=U2 thread=1793275240.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535222.000000 user=U2 thread=1793275242.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535224.000000 user=U2 thread=1793275244.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=16m16s) replayed 20/20 missed message(s)
+2026/12/02 09:42:42 inbound liveness: channel=C2 remembered thread 1793275235.000000 has 1 reply(ies) between 1793534435.000000 and the backfill window's floor 1793535300.000000 — not replayed; named in the notice
+2026/12/02 09:42:42 inbound liveness: channel=C2 remembered thread 1793275237.000000 has 1 reply(ies) between 1793534437.000000 and the backfill window's floor 1793535300.000000 — not replayed; named in the notice
+2026/12/02 09:42:42 inbound liveness: channel=C2 remembered thread 1793275239.000000 has 1 reply(ies) between 1793534439.000000 and the backfill window's floor 1793535300.000000 — not replayed; named in the notice
+2026/12/02 09:42:42 inbound liveness: channel=C2 remembered thread 1793275241.000000 has 1 reply(ies) between 1793534441.000000 and the backfill window's floor 1793535300.000000 — not replayed; named in the notice
+2026/12/02 09:42:42 inbound liveness: channel=C2 remembered thread 1793275243.000000 has 1 reply(ies) between 1793534443.000000 and the backfill window's floor 1793535300.000000 — not replayed; named in the notice
+2026/12/02 09:42:42 inbound liveness: probe (watchdog idle=19m16s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:42 inbound liveness: :warning: gc-slack-adapter: the inbound liveness probe could not read everything a gap in live delivery left (watchdog idle=19m16s). Read these by hand: • <#C2> thread 1793275235.000000: replies from 2026-11-01T12:00:35Z to 2026-11-01T12:15:00Z are older than the backfill window (5m0s) and were not replayed (1 reply) • <#C2> thread 1793275237.000000: replies from 2026-11-01T12:00:37Z to 2026-11-01T12:15:00Z are older than the backfill window (5m0s) and were not replayed (1 reply) • <#C2> thread 1793275239.000000: replies from 2026-11-01T12:00:39Z to 2026-11-01T12:15:00Z are older than the backfill window (5m0s) and were not replayed (1 reply) • <#C2> thread 1793275241.000000: replies from 2026-11-01T12:00:41Z to 2026-11-01T12:15:00Z are older than the backfill window (5m0s) and were not replayed (1 reply) • <#C2> thread 1793275243.000000: replies from 2026-11-01T12:00:43Z to 2026-11-01T12:15:00Z are older than the backfill window (5m0s) and were not replayed (1 reply)
+2026/12/02 09:42:42 inbound liveness: channel=C2 5 undelivered inbound record(s) dead-lettered to <tmp> — never delivered to gc
+=== RUN   TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/one_hour_window
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 10m16s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793535030.000000 newest_ts=1793535030.000000 — inbound transport is NOT delivering (watchdog idle=10m16s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535030.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=10m16s) replayed 1/1 missed message(s)
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 13m16s but 20 new human message(s) in channel history (C1:20) oldest_ts=1793535180.000000 newest_ts=1793535218.000000 — inbound transport is NOT delivering (watchdog idle=13m16s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535180.000000 user=U2 thread=1793275200.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535182.000000 user=U2 thread=1793275202.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535184.000000 user=U2 thread=1793275204.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535186.000000 user=U2 thread=1793275206.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535188.000000 user=U2 thread=1793275208.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535190.000000 user=U2 thread=1793275210.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535192.000000 user=U2 thread=1793275212.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535194.000000 user=U2 thread=1793275214.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535196.000000 user=U2 thread=1793275216.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535198.000000 user=U2 thread=1793275218.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535200.000000 user=U2 thread=1793275220.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535202.000000 user=U2 thread=1793275222.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535204.000000 user=U2 thread=1793275224.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535206.000000 user=U2 thread=1793275226.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535208.000000 user=U2 thread=1793275228.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535210.000000 user=U2 thread=1793275230.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535212.000000 user=U2 thread=1793275232.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535214.000000 user=U2 thread=1793275234.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535216.000000 user=U2 thread=1793275236.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535218.000000 user=U2 thread=1793275238.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=13m16s) replayed 20/20 missed message(s)
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 16m16s but 20 new human message(s) in channel history (C1:3 C2:17) oldest_ts=1793535181.000000 newest_ts=1793535224.000000 — inbound transport is NOT delivering (watchdog idle=16m16s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535181.000000 user=U2 thread=1793275201.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535183.000000 user=U2 thread=1793275203.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535185.000000 user=U2 thread=1793275205.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535187.000000 user=U2 thread=1793275207.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535189.000000 user=U2 thread=1793275209.000000 text=13ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535191.000000 user=U2 thread=1793275211.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535193.000000 user=U2 thread=1793275213.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535195.000000 user=U2 thread=1793275215.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535197.000000 user=U2 thread=1793275217.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535199.000000 user=U2 thread=1793275219.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535201.000000 user=U2 thread=1793275221.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535203.000000 user=U2 thread=1793275223.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535205.000000 user=U2 thread=1793275225.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535207.000000 user=U2 thread=1793275227.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535209.000000 user=U2 thread=1793275229.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535211.000000 user=U2 thread=1793275231.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535213.000000 user=U2 thread=1793275233.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535220.000000 user=U2 thread=1793275240.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535222.000000 user=U2 thread=1793275242.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793535224.000000 user=U2 thread=1793275244.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=16m16s) replayed 20/20 missed message(s)
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 19m16s but 5 new human message(s) in channel history (C2:5) oldest_ts=1793535215.000000 newest_ts=1793535223.000000 — inbound transport is NOT delivering (watchdog idle=19m16s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535215.000000 user=U2 thread=1793275235.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535217.000000 user=U2 thread=1793275237.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535219.000000 user=U2 thread=1793275239.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535221.000000 user=U2 thread=1793275241.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C2 ts=1793535223.000000 user=U2 thread=1793275243.000000 text=14ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=19m16s) replayed 5/5 missed message(s)
+--- PASS: TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow (0.34s)
+    --- PASS: TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/five_minute_window (0.19s)
+    --- PASS: TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/one_hour_window (0.15s)
+=== RUN   TestRememberedThreadNoNoticeWhenEverythingWasRead
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 15m0s but 2 new human message(s) in channel history (C1:2) oldest_ts=1793534700.000000 newest_ts=1793534760.000000 — inbound transport is NOT delivering (watchdog idle=15m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793275200.000000 text=30ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793534760.000000 user=U2 thread=1793275200.000000 text=31ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=15m0s) replayed 2/2 missed message(s)
+2026/12/02 09:42:42 inbound liveness: probe (watchdog idle=18m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedThreadNoNoticeWhenEverythingWasRead (0.16s)
+=== RUN   TestStallNoticesNameTheRepliesTheProbeCannotRecover
+=== RUN   TestStallNoticesNameTheRepliesTheProbeCannotRecover/alarm_and_recovery
+2026/12/02 09:42:42 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:42 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:42 inbound liveness: RECOVERED — live inbound resumed after 8m0s (transport=events_api). While live delivery was down, from 2026-11-01T12:00:00Z to 2026-11-01T12:20:00Z, the probe could not read replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days, in <#C1>: read those by hand.
+=== RUN   TestStallNoticesNameTheRepliesTheProbeCannotRecover/no_stall
+2026/12/02 09:42:42 inbound liveness: socket reconnect — 2 message(s) landed while inbound was down (C1:2); replaying
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793275200.000000 text=30ch
+2026/12/02 09:42:42 inbound liveness: backfilled channel=C1 ts=1793534760.000000 user=U2 thread=1793275200.000000 text=31ch
+2026/12/02 09:42:42 inbound liveness: backfill (socket reconnect) replayed 2/2 missed message(s)
+--- PASS: TestStallNoticesNameTheRepliesTheProbeCannotRecover (0.18s)
+    --- PASS: TestStallNoticesNameTheRepliesTheProbeCannotRecover/alarm_and_recovery (0.03s)
+    --- PASS: TestStallNoticesNameTheRepliesTheProbeCannotRecover/no_stall (0.15s)
+=== RUN   TestASocketReconnectOwesEveryRememberedThreadARead
+2026/12/02 09:42:43 inbound liveness: probe (watchdog idle=41m35s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:43 inbound liveness: probe (watchdog idle=44m35s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:43 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 50m35s but 2 new human message(s) in channel history (C1:2) oldest_ts=1793534700.000000 newest_ts=1793534760.000000 — inbound transport is NOT delivering (watchdog idle=50m35s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793527200.000000 text=40ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534760.000000 user=U2 thread=1793275224.000000 text=38ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=50m35s) replayed 2/2 missed message(s)
+--- PASS: TestASocketReconnectOwesEveryRememberedThreadARead (0.00s)
+=== RUN   TestPublishedThreadIsRememberedForTheNextOutage
+2026/12/02 09:42:43 inbound liveness: socket reconnect — 1 message(s) landed while inbound was down (C1:1); replaying
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793275200.000000 text=32ch
+2026/12/02 09:42:43 inbound liveness: backfill (socket reconnect) replayed 1/1 missed message(s)
+--- PASS: TestPublishedThreadIsRememberedForTheNextOutage (0.00s)
+=== RUN   TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart
+2026/12/02 09:42:43 inbound liveness: remembered 1 thread(s) a session posted in, from the own-thread registry
+2026/12/02 09:42:43 inbound liveness: socket reconnect — 1 message(s) landed while inbound was down (C1:1); replaying
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1796226463.118206 user=U2 thread=1795966963.115002 text=30ch
+2026/12/02 09:42:43 inbound liveness: backfill (socket reconnect) replayed 1/1 missed message(s)
+--- PASS: TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart (0.00s)
+=== RUN   TestRememberedThreadReplyUnderAnOldParentIsDeliveredOnceAfterAnOutage
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 15m0s but 2 new human message(s) in channel history (C1:2) oldest_ts=1793534700.000000 newest_ts=1793534760.000000 — inbound transport is NOT delivering (watchdog idle=15m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793275200.000000 text=30ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534760.000000 user=U2 thread=1793275200.000000 text=31ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=15m0s) replayed 2/2 missed message(s)
+2026/12/02 09:42:43 inbound liveness: probe (watchdog idle=18m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedThreadReplyUnderAnOldParentIsDeliveredOnceAfterAnOutage (0.00s)
+=== RUN   TestRememberedThreadReplyIsNotDeliveredAgainWhenItsLiveEventArrives
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 15m0s but 2 new human message(s) in channel history (C1:2) oldest_ts=1793534700.000000 newest_ts=1793534760.000000 — inbound transport is NOT delivering (watchdog idle=15m0s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793275200.000000 text=30ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534760.000000 user=U2 thread=1793275200.000000 text=31ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=15m0s) replayed 2/2 missed message(s)
+2026/12/02 09:42:43 inbound liveness: RECOVERED — live inbound resumed after 4m0s (transport=events_api). While live delivery was down, from 2026-11-01T12:00:00Z to 2026-11-01T12:16:00Z, the probe could not read replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days, in <#C1>: read those by hand.
+2026/12/02 09:42:43 inbound liveness: probe (held replay retry (1 held replay(s) or pending thread(s))) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedThreadReplyIsNotDeliveredAgainWhenItsLiveEventArrives (0.00s)
+=== RUN   TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 21m15s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=21m15s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=21m15s) replayed 1/1 missed message(s)
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 24m15s but 20 new human message(s) in channel history (C1:20) oldest_ts=1793534700.000000 newest_ts=1793534738.000000 — inbound transport is NOT delivering (watchdog idle=24m15s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534700.000000 user=U2 thread=1793275200.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534702.000000 user=U2 thread=1793275202.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534704.000000 user=U2 thread=1793275204.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534706.000000 user=U2 thread=1793275206.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534708.000000 user=U2 thread=1793275208.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534710.000000 user=U2 thread=1793275210.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534712.000000 user=U2 thread=1793275212.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534714.000000 user=U2 thread=1793275214.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534716.000000 user=U2 thread=1793275216.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534718.000000 user=U2 thread=1793275218.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534720.000000 user=U2 thread=1793275220.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534722.000000 user=U2 thread=1793275222.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534724.000000 user=U2 thread=1793275224.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534726.000000 user=U2 thread=1793275226.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534728.000000 user=U2 thread=1793275228.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534730.000000 user=U2 thread=1793275230.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534732.000000 user=U2 thread=1793275232.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534734.000000 user=U2 thread=1793275234.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534736.000000 user=U2 thread=1793275236.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534738.000000 user=U2 thread=1793275238.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=24m15s) replayed 20/20 missed message(s)
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 27m15s but 20 new human message(s) in channel history (C1:3 C2:17) oldest_ts=1793534701.000000 newest_ts=1793534744.000000 — inbound transport is NOT delivering (watchdog idle=27m15s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534701.000000 user=U2 thread=1793275201.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534703.000000 user=U2 thread=1793275203.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534705.000000 user=U2 thread=1793275205.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534707.000000 user=U2 thread=1793275207.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534709.000000 user=U2 thread=1793275209.000000 text=13ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534711.000000 user=U2 thread=1793275211.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534713.000000 user=U2 thread=1793275213.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534715.000000 user=U2 thread=1793275215.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534717.000000 user=U2 thread=1793275217.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534719.000000 user=U2 thread=1793275219.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534721.000000 user=U2 thread=1793275221.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534723.000000 user=U2 thread=1793275223.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534725.000000 user=U2 thread=1793275225.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534727.000000 user=U2 thread=1793275227.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534729.000000 user=U2 thread=1793275229.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534731.000000 user=U2 thread=1793275231.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534733.000000 user=U2 thread=1793275233.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534740.000000 user=U2 thread=1793275240.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534742.000000 user=U2 thread=1793275242.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C1 ts=1793534744.000000 user=U2 thread=1793275244.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=27m15s) replayed 20/20 missed message(s)
+2026/12/02 09:42:43 INBOUND LIVENESS ALARM: no live inbound for 30m15s but 5 new human message(s) in channel history (C2:5) oldest_ts=1793534735.000000 newest_ts=1793534743.000000 — inbound transport is NOT delivering (watchdog idle=30m15s). The probe cannot recover replies in threads no session took part in under parents beyond its reach (the newest page of channel history of the last 24 hours), nor replies in threads idle longer than 7 days: read those by hand.
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534735.000000 user=U2 thread=1793275235.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534737.000000 user=U2 thread=1793275237.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534739.000000 user=U2 thread=1793275239.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534741.000000 user=U2 thread=1793275241.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfilled channel=C2 ts=1793534743.000000 user=U2 thread=1793275243.000000 text=14ch
+2026/12/02 09:42:43 inbound liveness: backfill (watchdog idle=30m15s) replayed 5/5 missed message(s)
+2026/12/02 09:42:43 inbound liveness: probe (watchdog idle=33m15s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels (0.00s)
+=== RUN   TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap
+2026/12/02 09:42:43 inbound liveness: probe (watchdog idle=12m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:43 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:43 inbound liveness: probe (watchdog idle=16m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:43 inbound liveness: probe (watchdog idle=19m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap (0.00s)
+PASS
+ok  	github.com/sjarmak/gc-slack-adapter	1.451s
+# exit: 0
