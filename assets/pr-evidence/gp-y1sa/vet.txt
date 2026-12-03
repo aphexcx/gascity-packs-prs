@@ -1,0 +1,4 @@
+# head: 77c19664f8bb703533345bebe47c17acb1dea126; main: 5f8ec24ac8cd2addc0924dd59d1ac5db98b0be68
+# start: 2026-12-02T15:17:40Z  uptime: 11.81 11.82 12.55
+$ verify -C slack-full/adapter go vet ./...
+# exit: 0

@@ -1,0 +1,142 @@
+# head: 77c19664f8bb703533345bebe47c17acb1dea126; red tree: the head with slack-full/adapter/inbound_liveness.go and main.go as at main 5f8ec24ac8cd2addc0924dd59d1ac5db98b0be68 and inbound_liveness_remembered.go removed (overlay), so the new test files are the only difference from main
+# overlay: {"Replace": {"<scratch>/clean/slack-full/adapter/inbound_liveness.go": "<scratch>/rec/overlay/inbound_liveness.go", "<scratch>/clean/slack-full/adapter/main.go": "<scratch>/rec/overlay/main.go", "<scratch>/clean/slack-full/adapter/inbound_liveness_remembered.go": ""}}
+# start: 2026-12-02T15:42:33Z  uptime: 23.73 17.61 14.50
+$ verify -C slack-full/adapter go test -count=1 -overlay <scratch>/rec/red.json -v -run '^(TestRemembered|TestStallNoticesNameTheRepliesTheProbeCannotRecover|TestPublishedThreadIsRememberedForTheNextOutage|TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart|TestASocketReconnectOwesEveryRememberedThreadARead)' .
+=== RUN   TestRememberedPendingThreadIsHandedOverNotRetiredAtTheScanWindow
+2026/12/02 09:42:39 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:39 inbound liveness: thread read channel=C1 ts=1793449200.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:39 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s)
+2026/12/02 09:42:39 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:39 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:39 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:39 inbound liveness: thread read channel=C1 ts=1793449200.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=15m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:39 inbound liveness: thread read channel=C1 ts=1793449200.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=18m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: channel=C1 retired 1 pending thread(s) out of the thread scan window (1793449200.000000) — their undelivered replies were NEVER delivered to gc and Slack does not redeliver them: going to the inbound dead letter
+2026/12/02 09:42:39 inbound liveness: channel=C1 1 undelivered inbound record(s) dead-lettered to <tmp> — never delivered to gc
+2026/12/02 09:42:39 inbound liveness: thread read channel=C1 ts=1793449260.000000: conversations.replies not ok: ratelimited — its replies above 1793534400.000000 are unknown; pending until a read succeeds
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=21m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: channel=C1 retired 1 pending thread(s) out of the thread scan window (1793449260.000000) — their undelivered replies were NEVER delivered to gc and Slack does not redeliver them: going to the inbound dead letter
+2026/12/02 09:42:39 inbound liveness: channel=C1 1 undelivered inbound record(s) dead-lettered to <tmp> — never delivered to gc
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=24m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=27m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_handover_test.go:74: the reply in the remembered thread was delivered 0 times, want once after the hand-over
+--- FAIL: TestRememberedPendingThreadIsHandedOverNotRetiredAtTheScanWindow (0.03s)
+=== RUN   TestRememberedThreadsSurviveARestart
+2026/12/02 09:42:39 inbound liveness: loaded state <tmp> (channels=1 last_inbound=2026-11-01T12:00:00Z)
+2026/12/02 09:42:39 inbound liveness: probe (startup (persisted watermarks)) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_handover_test.go:120: the reply written during the downtime was delivered 0 times after the restart, want once
+--- FAIL: TestRememberedThreadsSurviveARestart (0.00s)
+=== RUN   TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns
+2026/12/02 09:42:39 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s)
+2026/12/02 09:42:39 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:39 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=15m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: RECOVERED — live inbound resumed after 5m0s (transport=events_api)
+    inbound_liveness_remembered_handover_test.go:153: the reply written between the last probe and the recovery was delivered 0 times, want once
+--- FAIL: TestRememberedThreadsAreReadOnceMoreWhenLiveDeliveryReturns (0.00s)
+=== RUN   TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread
+2026/12/02 09:42:39 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_notice_test.go:68: the reply above the window's floor was delivered 0 times, want once
+--- FAIL: TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread (0.00s)
+=== RUN   TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets
+=== RUN   TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/owed
+2026/12/02 09:42:39 INBOUND LIVENESS ALARM: no live inbound for 23m40s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=23m40s)
+2026/12/02 09:42:39 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:39 inbound liveness: backfill (watchdog idle=23m40s) replayed 1/1 missed message(s)
+2026/12/02 09:42:39 inbound liveness: RECOVERED — live inbound resumed after 1m0s (transport=events_api)
+    inbound_liveness_remembered_notice_test.go:146: notices = [], want exactly one alert naming the forgotten thread
+=== RUN   TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/not_owed
+2026/12/02 09:42:39 inbound liveness: probe (held replay retry) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- FAIL: TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets (0.31s)
+    --- FAIL: TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/owed (0.15s)
+    --- PASS: TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets/not_owed (0.16s)
+=== RUN   TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow
+=== RUN   TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/five_minute_window
+2026/12/02 09:42:39 INBOUND LIVENESS ALARM: no live inbound for 10m16s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793535030.000000 newest_ts=1793535030.000000 — inbound transport is NOT delivering (watchdog idle=10m16s)
+2026/12/02 09:42:39 inbound liveness: backfilled channel=C1 ts=1793535030.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:39 inbound liveness: backfill (watchdog idle=10m16s) replayed 1/1 missed message(s)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=13m16s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=16m16s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=19m16s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_notice_test.go:242: reading probes = 0 (replies calls per probe [[] [] [] []]), want at least two
+=== RUN   TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/one_hour_window
+2026/12/02 09:42:39 INBOUND LIVENESS ALARM: no live inbound for 10m16s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793535030.000000 newest_ts=1793535030.000000 — inbound transport is NOT delivering (watchdog idle=10m16s)
+2026/12/02 09:42:39 inbound liveness: backfilled channel=C1 ts=1793535030.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:39 inbound liveness: backfill (watchdog idle=10m16s) replayed 1/1 missed message(s)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=13m16s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=16m16s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=19m16s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_notice_test.go:289: thread C2|1793275225.000000's late answer delivered 0 times, want once
+--- FAIL: TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow (0.31s)
+    --- FAIL: TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/five_minute_window (0.15s)
+    --- FAIL: TestRememberedThreadNoticeFiresWhenTheBoundLeavesRepliesToTheWindow/one_hour_window (0.16s)
+=== RUN   TestRememberedThreadNoNoticeWhenEverythingWasRead
+2026/12/02 09:42:39 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s)
+2026/12/02 09:42:39 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:39 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=15m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:39 inbound liveness: probe (watchdog idle=18m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- PASS: TestRememberedThreadNoNoticeWhenEverythingWasRead (0.15s)
+=== RUN   TestStallNoticesNameTheRepliesTheProbeCannotRecover
+=== RUN   TestStallNoticesNameTheRepliesTheProbeCannotRecover/alarm_and_recovery
+2026/12/02 09:42:40 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s)
+2026/12/02 09:42:40 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:40 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+    inbound_liveness_remembered_notice_test.go:333: the alarm lacks "threads no session took part in":
+        :rotating_light: gc-slack-adapter INBOUND LIVENESS ALARM — no live inbound event for 12m0s, but 1 new human message(s) are in channel history (C1:1). The inbound transport is not delivering. Transport is the Events API Request URL (funnel) — check Slack → Event Subscriptions and the public listener.
+=== RUN   TestStallNoticesNameTheRepliesTheProbeCannotRecover/no_stall
+2026/12/02 09:42:40 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+--- FAIL: TestStallNoticesNameTheRepliesTheProbeCannotRecover (0.17s)
+    --- FAIL: TestStallNoticesNameTheRepliesTheProbeCannotRecover/alarm_and_recovery (0.02s)
+    --- PASS: TestStallNoticesNameTheRepliesTheProbeCannotRecover/no_stall (0.15s)
+=== RUN   TestASocketReconnectOwesEveryRememberedThreadARead
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=41m35s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=44m35s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:40 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_reconnect_test.go:80: the reconnect probe made 0 replies calls, want 20 (every remembered thread owed, 20 read a probe)
+--- FAIL: TestASocketReconnectOwesEveryRememberedThreadARead (0.00s)
+=== RUN   TestPublishedThreadIsRememberedForTheNextOutage
+2026/12/02 09:42:40 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_sources_test.go:45: the answer under the session's reply was delivered 0 times, want once
+--- FAIL: TestPublishedThreadIsRememberedForTheNextOutage (0.00s)
+=== RUN   TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart
+2026/12/02 09:42:40 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_sources_test.go:91: the answer in the registry's thread was delivered 0 times after the first outage, want once
+--- FAIL: TestOwnThreadRegistrySeedsTheRememberedThreadsAtStart (0.00s)
+=== RUN   TestRememberedThreadReplyUnderAnOldParentIsDeliveredOnceAfterAnOutage
+2026/12/02 09:42:40 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s)
+2026/12/02 09:42:40 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:40 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=15m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=18m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_test.go:187: reply 1793534700.000000 ("first answer in the old thread") under the three-day-old parent was delivered 0 times after the outage, want once; delivered=[1793534580.000000]
+--- FAIL: TestRememberedThreadReplyUnderAnOldParentIsDeliveredOnceAfterAnOutage (0.00s)
+=== RUN   TestRememberedThreadReplyIsNotDeliveredAgainWhenItsLiveEventArrives
+2026/12/02 09:42:40 INBOUND LIVENESS ALARM: no live inbound for 12m0s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=12m0s)
+2026/12/02 09:42:40 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:40 inbound liveness: backfill (watchdog idle=12m0s) replayed 1/1 missed message(s)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=15m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_test.go:210: reply 1793534700.000000 delivered 0 times by the probe, want once
+--- FAIL: TestRememberedThreadReplyIsNotDeliveredAgainWhenItsLiveEventArrives (0.00s)
+=== RUN   TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels
+2026/12/02 09:42:40 INBOUND LIVENESS ALARM: no live inbound for 21m15s but 1 new human message(s) in channel history (C1:1) oldest_ts=1793534580.000000 newest_ts=1793534580.000000 — inbound transport is NOT delivering (watchdog idle=21m15s)
+2026/12/02 09:42:40 inbound liveness: backfilled channel=C1 ts=1793534580.000000 user=U1 thread= text=32ch
+2026/12/02 09:42:40 inbound liveness: backfill (watchdog idle=21m15s) replayed 1/1 missed message(s)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=24m15s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=27m15s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=30m15s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=33m15s) clean — 2 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0; C2 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_test.go:292: probes that read remembered threads = 0, want at least 3 (45 threads at 20 a probe); replies calls per probe = [[] [] [] [] []]
+--- FAIL: TestRememberedThreadReadsPerProbeAreBoundedAcrossChannels (0.00s)
+=== RUN   TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap
+2026/12/02 09:42:40 inbound liveness: probe (watchdog idle=12m0s) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+2026/12/02 09:42:40 inbound liveness: probe (socket reconnect) clean — 1 channel(s) checked, nothing missed (C1 held=0 dead-lettered=0 by-hand=0)
+    inbound_liveness_remembered_test.go:367: the reconnect probe's replies calls = [], want exactly one, for the old thread (the recent thread's parent is on the page with nothing past its cursor)
+--- FAIL: TestRememberedThreadsAreReadOnlyByAProbeThatCoversAGap (0.00s)
+FAIL
+FAIL	github.com/sjarmak/gc-slack-adapter	1.185s
+FAIL
+# exit: 1
