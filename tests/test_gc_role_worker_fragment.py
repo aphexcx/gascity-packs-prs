@@ -989,11 +989,13 @@ def test_returning_session_reads_the_newest_waits_comment_and_checks_the_event()
     back = return_paragraph()
     rows = (
         "Before any other step, read its newest comment that starts with `WAITS` and every "
-        "comment after it, then check that the event its `waits for:` line names really came: "
-        "the PR merged, the ticket closed, the card answered, or the answer to the mail on the bead.",
-        'When it came, end the wait with `gc bd update "$CLAIMED_BEAD_ID" --unset-metadata '
-        "wait.gate --unset-metadata wait.since --unset-metadata wait.missed_at`, start again what "
-        "its `held:` line names, and go on from its `first step:` line.",
+        "comment after it, check that the event its `waits for:` line names really came (the PR "
+        "merged, the ticket closed, the card answered, or the answer to the mail on the bead), "
+        'and end the old wait with `gc bd update "$CLAIMED_BEAD_ID" --unset-metadata wait.gate '
+        "--unset-metadata wait.since --unset-metadata wait.missed_at`.",
+        # The old keys go either way, so a new wait starts with no miss recorded.
+        "When the event came, take up again what its `held:` line names and go on from its "
+        "`first step:` line.",
         "When it did not come, give the bead back to wait again by that paragraph, with a new "
         "`WAITS` comment and a new gate, mail the mayor once naming the bead and the event, and end.",
     )
