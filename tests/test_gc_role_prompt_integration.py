@@ -310,6 +310,12 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert waits.index("(c) Block the bead before you let go of it") < waits.index(
         '--status open --assignee ""')
     assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+    # A card's wait goes the mail road, once, in that paragraph.
+    card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                 "bead and the gate, asking that whoever answers the card put the answer on the "
+                 "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+    assert flat_prompt.count(card_road) == 1
+    assert card_road in waits
     assert flat_prompt.count("A claimed bead whose metadata carries `wait.gate` comes back from a wait") == 1
     assert "gc.parked_at" not in prompt
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
