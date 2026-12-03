@@ -931,6 +931,10 @@ WAIT_HAND_BACK = (
     "release the branch as the shipped recipe does;",
     'then give the bead back open on its own route with `gc bd update "$CLAIMED_BEAD_ID" '
     '--status open --assignee ""`.',
+    # a failed record never strands a blocked bead under a session that ends
+    "A failed record does not hold the bead: the gate already blocks it, so retry the record "
+    "once, and if it fails again, add a bead comment naming the error and still release the "
+    "branch and give the bead back.",
     # who ends each wait, and the miss
     "The city's card service resolves a card's gate when the card is answered; the pack's "
     "`wait-sweep` order resolves a merge's or a ticket's gate once the PR merged or the ticket "
