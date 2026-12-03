@@ -19,9 +19,9 @@ Each run reads the city store and every rig's store for open beads that carry
   another.
 
 It writes nothing else: a bead without `wait.gate` is never read, and a human
-gate (a card or a mail) is closed by the city's card service or by whoever
-answers the mail. Read failures are printed and make the run exit 1, so the
-controller logs them; they never count as an event or as a miss.
+gate (a card or a mail) is closed by whoever answers the card or the mail.
+Read failures are printed and make the run exit 1, so the controller logs
+them; they never count as an event or as a miss.
 """
 
 from __future__ import annotations

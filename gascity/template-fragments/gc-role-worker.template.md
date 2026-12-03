@@ -64,8 +64,8 @@ READY or close reason and never guess another.
 A claimed bead whose metadata carries `wait.gate` comes back from a wait (the
 `waits` paragraph in Close). Before any other step, read its newest comment
 that starts with `WAITS` and every comment after it, check that the event its
-`waits for:` line names really came (the PR merged, the ticket closed, the
-card answered, or the answer to the mail on the bead), and end the old wait
+`waits for:` line names really came (the PR merged, the ticket closed, or the
+answer to the card or the mail on the bead), and end the old wait
 with
 `gc bd update "$CLAIMED_BEAD_ID" --unset-metadata wait.gate --unset-metadata wait.since --unset-metadata wait.missed_at`.
 When the event came, take up again what its `held:` line names and go on
@@ -361,6 +361,9 @@ Then
 A mail to your session has no reader once the session ends, so for a mail,
 send its recipient one mail naming the bead and the gate, asking for the
 answer as a comment on the bead followed by `gc bd gate resolve <gate id>`.
+For a card, take the same road: mail `mayor` one mail naming the card id, the
+bead and the gate, asking that whoever answers the card put the answer on the
+bead as a comment and then run `gc bd gate resolve <gate id>`.
 (d) After the same non-empty binding guard that opens the shipped recipe
 below, record the wait with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome waits`
@@ -370,8 +373,8 @@ give the bead back open on its own route with
 `gc bd update "$CLAIMED_BEAD_ID" --status open --assignee ""`. A failed
 record does not hold the bead: the gate already blocks it, so retry the record
 once, and if it fails again, add a bead comment naming the error and still
-release the branch and give the bead back. The city's card
-service resolves a card's gate when the card is answered; the pack's
+release the branch and give the bead back. Whoever answers a card or a mail
+resolves its gate, after putting the answer on the bead as a comment; the pack's
 `wait-sweep` order resolves a merge's or a ticket's gate once the PR merged or
 the ticket closed, and mails the mayor once about a bead that has waited 24
 hours or names no event it can check. Unlike a staged bead, a waiting bead goes
