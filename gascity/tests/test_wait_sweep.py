@@ -453,7 +453,7 @@ def test_a_ticket_that_does_not_wait_is_never_touched(stores: Stores) -> None:
     assert stores.mails() == []
     assert result.stdout == ""
     # Not even read: the only store calls are the lists filtered on wait.gate.
-    bd_calls = [call for call in stores.read_calls() if call[:1] == ["bd"]]
+    bd_calls = [call for call in stores.read_calls() if call and call[0] == "bd"]
     assert bd_calls and all(call[1] == "list" and "wait.gate" in call for call in bd_calls), bd_calls
 
 
