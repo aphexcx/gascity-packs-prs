@@ -136,7 +136,7 @@ fixed in commit 3 unless they say otherwise:
    directory. Left as they were: the older "staged directory" and "staged
    state" wording, which existing tests pin.
 
-## Round 2 (gp-zs5m): a pooled hand-back recipient, and two riders
+## Round 2: a pooled hand-back recipient, and two riders
 
 The Codex gate's first read of `812e3447` ended BLOCK. By the mayor's ruling,
 one finding blocks and two ride along in the same paragraph. All three are
@@ -153,7 +153,8 @@ fixed here, each with a test first; the other three findings are parked.
   `d4880891675e616f1b9c1afdd231e8dc30443e97` (the code and test head; the next
   commit adds only round 2's evidence to this folder).
 
-What the staged paragraph says now:
+What the staged paragraph said at the end of round 2 (round 3, below, takes
+item 1 out):
 
 1. **A pooled recipient.** A named session (`mayor` by default) keeps the
    form `--status open --assignee <recipient> --unset-metadata gc.routed_to`.
@@ -168,11 +169,12 @@ What the staged paragraph says now:
    and is still given back. A bead whose contract says close takes the PR
    handoff's failure close instead.
 
-A scratch Beads store (bd 1.3.1) checked the pool form before it was written.
-The claim holder's `bd update <id> --status open --assignee "" --set-metadata
-gc.routed_to=<pool>` exited 0. The bead then read open and unassigned, with
-the pool's routing key, in `bd ready`. The old holder's heartbeat was refused,
-and a second actor could claim the bead.
+A scratch Beads store (Beads 1.3.1, run directly, not through gc) checked the
+pool form before it was written. The claim holder's update with
+`--status open --assignee "" --set-metadata gc.routed_to=<pool>` exited 0. The
+bead then read open and unassigned, with the pool's routing key, in the
+store's ready list. The old holder's heartbeat was refused, and a second actor
+could claim the bead.
 
 Transcripts are copied as in round 1, with the same placeholders. Round 2's
 copies also have trailing spaces trimmed at line ends, so they pass
@@ -241,3 +243,14 @@ rows. All 43 bit and 0 survived.
   `staged`. That is main's loop; select by the `--outcome` choices.
 - Codex 6: trailing whitespace in two of round 1's transcripts (verbatim
   pytest output).
+
+## Round 3: the pool form taken out
+
+Round 2's pool form is taken out, because a pool has no mailbox, a route
+written by hand must match the pool's own spelling exactly, and a bead given
+back to the worker's own pool could be claimed again by that worker; a staged
+bead now goes back only to a named session, `mayor` by default.
+
+Round 2's section above no longer names a Beads command on its own (the
+repository's bare-command test refused two of its lines), and its heading no
+longer carries an id.
