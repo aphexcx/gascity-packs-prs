@@ -166,7 +166,7 @@ class Stores:
         self.config = root / "config.json"
         cfg = {
             "backend": backend,
-            "rigs": [{"name": "citadel-hq", "hq": True}, {"name": "rigb"}],
+            "rigs": [{"name": "city-hq", "hq": True}, {"name": "rigb"}],
             "prefixes": {prefix: scope for scope, prefix in self.SCOPES.items()},
             "calls": str(root / "calls.log"),
             "mail": str(root / "mail.log"),
