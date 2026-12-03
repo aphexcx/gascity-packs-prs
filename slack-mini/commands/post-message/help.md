@@ -12,8 +12,10 @@ dollar sign, a backtick or a quote mark in those words can change the text
 or run as a command on this machine. Write them to a file with your
 file-writing tool, then pass the file with --body-file.
 
-Use a new file for each reply, pass its absolute path, and remove it once
-the reply is posted: a reused or relative name can post an older reply.
+Use a new file for each reply, in a directory only you can read (mktemp -d
+makes one), pass its absolute path, and remove it once the reply is posted:
+a reused or relative name can post an older reply, and a file others can
+read shows them the reply.
 
 Flags:
   --channel    Slack channel id (e.g. C0123ABCD) — required.
@@ -23,7 +25,9 @@ Flags:
                passes through a shell or a process's argument list. An
                empty file is refused, and so is one that is not UTF-8 or
                holds U+FFFD (the mark jq puts in place of bytes that are
-               not UTF-8).
+               not UTF-8), and a text longer than Slack's 40,000
+               characters (counted in UTF-16, so most emoji count as two),
+               which Slack would cut short: split a longer reply.
   --text       Message text on the command line, for a short line you
                wrote yourself with no dollar sign, backtick, quote mark or
                backslash.

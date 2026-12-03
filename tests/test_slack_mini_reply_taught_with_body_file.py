@@ -107,6 +107,8 @@ def test_each_reply_gets_a_new_file_named_by_its_absolute_path(place):
     assert "new file for each reply" in words, place
     assert "absolute path" in words, place
     assert "remove it once the reply is posted" in words, place
+    # A reply file others can read shows them the reply before it is removed.
+    assert "directory only you can read" in words, place
 
 
 def test_first_example_in_the_whole_readme_uses_body_file():
