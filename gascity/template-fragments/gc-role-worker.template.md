@@ -280,7 +280,14 @@ shipped artifact; a result that lives only in the close reason is `ran`.
 `staged` is not one of the five and closes nothing. A bead that asks for
 `gc.work_outcome=staged` hands finished work back open: the work the bead
 asked for is done, and the bead goes back open for a read or an act by the
-recipient it names. Close nothing unless the bead's own contract says close;
+recipient it names. A staged bead goes back only to a named session: when the
+recipient the bead names is a pool, or one you cannot tell to be a named
+session (a role, a route, a name you cannot place), or when the give-back form
+the bead names does not give the bead to a named session (a form that would
+leave the bead open and unassigned, or on a pool's route), the recipient is
+`mayor`, the bead goes back by the form below and not by its own, and the
+hand-back message says so, naming the recipient or the form the bead named.
+Close nothing unless the bead's own contract says close;
 then close as it says. Where the close gate refuses a close with `staged` (a
 gc build that enforces the work record), close with the one of the five that
 fits instead, after recording it with its facts, and say so in the close
@@ -297,20 +304,17 @@ bead's hand-back message, naming any PR with its URL and state; then give the
 bead back in the form the bead names, or close it when its contract says
 close. When it names neither, give it back with
 `gc bd update "$CLAIMED_BEAD_ID" --status open --assignee <recipient> --unset-metadata gc.routed_to`:
-status open, the assignee the handoff recipient the bead names (`mayor` when
-it names none), and the routing key cleared, so the pool does not hand the
-finished bead to another worker. If the recipient is a pool, not a named
-session, leave the assignee empty and set `gc.routed_to` to that pool, as pool
-dispatch does:
-`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee "" --set-metadata 'gc.routed_to=<pool>'`;
-a named session (`mayor` by default) keeps the form above. If the hand-back
+status open, the assignee the named session it goes back to (`mayor` when the
+bead names none), and the routing key cleared, so the pool does not hand the
+finished bead to another worker. If the hand-back
 message fails to send, pause 5 seconds and retry once; if the retry fails too,
 add a bead comment naming the recipient and both errors and carrying the
 hand-back message's text (every delivered path, the PR URL and its state), and
 still give the bead back: the PR handoff's failure close below is for a close,
 not for a hand-back. When the bead's contract says close, a failed hand-back
-mail closes it by the PR handoff's failure close below instead; only a
-give-back takes the comment road. From then
+mail closes it by the PR handoff's failure close below instead, and its close
+reason carries the hand-back message's text and both errors (and the PR URL
+when there is one); only a give-back takes the comment road. From then
 on the bead is not yours: no heartbeat, update, or close. Then end the turn by
 the Continue section, as after a close.
 
