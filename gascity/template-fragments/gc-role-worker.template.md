@@ -369,8 +369,12 @@ below, record the wait with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome waits`
 (add every known commit, PR and evidence flag; with a commit, set
 `gc.work_branch` too); release the branch as the shipped recipe does; then
-give the bead back open on its own route with
-`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee ""`. A failed
+read the bead's `gc.routed_to` (`gc bd show "$CLAIMED_BEAD_ID" --json`) and,
+only when it is set, give the bead back open on its own route with
+`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee ""`. When it is
+empty, clearing the assignee would leave the bead with no owner, so keep it:
+give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open` and mail
+`mayor` once naming the bead, its gate and that it has no route. A failed
 record does not hold the bead: the gate already blocks it, so retry the record
 once, and if it fails again, add a bead comment naming the error and still
 release the branch and give the bead back. Whoever answers a card or a mail

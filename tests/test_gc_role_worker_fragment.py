@@ -938,7 +938,8 @@ WAIT_HAND_BACK = (
     "(d) After the same non-empty binding guard that opens the shipped recipe below, record the wait",
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome waits`',
     "release the branch as the shipped recipe does;",
-    'then give the bead back open on its own route with `gc bd update "$CLAIMED_BEAD_ID" '
+    "then read the bead's `gc.routed_to` (`gc bd show \"$CLAIMED_BEAD_ID\" --json`) and, only "
+    'when it is set, give the bead back open on its own route with `gc bd update "$CLAIMED_BEAD_ID" '
     '--status open --assignee ""`.',
     # a failed record never strands a blocked bead under a session that ends
     "A failed record does not hold the bead: the gate already blocks it, so retry the record "
