@@ -1006,6 +1006,11 @@ def test_waits_paragraph_reads_the_route_before_it_clears_the_assignee() -> None
             "`mayor` once naming the bead, its gate and that it has no route.")
     assert waits.count(keep) == 1
     assert clear < step_d.index(keep) < step_d.index("A failed record does not hold the bead")
+    # Nothing fails silently: the escalation mail is retried once, then left on the bead.
+    retry = ("If that mail fails, retry it once; if the retry fails too, add a bead comment "
+             "naming the error.")
+    assert waits.count(retry) == 1
+    assert step_d.index(keep) < step_d.index(retry) < step_d.index("A failed record does not hold the bead")
 
 
 def test_the_wait_never_writes_gcs_own_park_keys() -> None:
