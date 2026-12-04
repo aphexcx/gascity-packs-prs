@@ -182,7 +182,7 @@ def mail_once(scope: str | None, bead: dict, reason: str, moment: datetime) -> s
             f"(gc bd show {bead_id} --include-comments). To end the wait by hand, "
             f"resolve its gate: gc bd gate resolve {(bead.get('metadata') or {}).get(KEY_GATE)}.\n"
             f"This sweep mails once per wait; {KEY_MISSED} on the bead records this mail.")
-    sent = run([GC_BIN, "mail", "send", RECIPIENT, "--from", "wait-sweep",
+    sent = run([GC_BIN, "mail", "send", RECIPIENT, "--from", "controller",
                 "--dedup", f"wait-sweep:{bead_id}:{since}", "-s", subject, "-m", body])
     if sent.returncode != 0:
         raise ReadFailed(f"gc mail send {RECIPIENT} for {bead_id}: exit {sent.returncode}: {sent.stderr.strip()[:300]}")
