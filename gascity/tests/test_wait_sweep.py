@@ -569,14 +569,35 @@ def test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked(stores: Sto
     assert "closed without a merge" in mails[0][mails[0].index("-s") + 1]
 
 
-def test_a_failed_read_is_no_event_and_no_miss(stores: Stores) -> None:
-    # gh cannot read the PR: nothing is resolved, nothing is mailed, the run exits 1.
+def test_an_unreadable_event_past_24_hours_is_mailed_once_and_left_blocked(stores: Stores) -> None:
+    # gh cannot read the PR (a mistyped number, expired auth): the age is read first, so a
+    # wait three days old is mailed once naming the read error; nothing is resolved, and the
+    # run still exits 1 so the controller logs the failure.
     bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "404", since=NOW - timedelta(days=3))
+    first = stores.sweep()
+    assert first.returncode == 1
+    assert f"{bead}: gh pr view 404" in first.stderr
+    assert stores.show("rigb", gate)["status"] == "open"
+    mails = stores.mails()
+    assert len(mails) == 1 and mails[0][0] == "mayor"
+    subject = mails[0][mails[0].index("-s") + 1]
+    assert bead in subject and "could not be read" in subject and "gh pr view 404" in subject
+    assert stores.show("rigb", bead)["metadata"]["wait.missed_at"] == stamp(NOW)
+    second = stores.sweep(NOW + timedelta(minutes=2))
+    assert second.returncode == 1
+    assert f"{bead}: gh pr view 404" in second.stderr
+    assert stores.mails() == mails
+    assert stores.show("rigb", gate)["status"] == "open"
+
+
+def test_an_unreadable_event_under_24_hours_is_not_mailed(stores: Stores) -> None:
+    bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "404", since=NOW - timedelta(hours=23))
     result = stores.sweep()
     assert result.returncode == 1
     assert f"{bead}: gh pr view 404" in result.stderr
     assert stores.show("rigb", gate)["status"] == "open"
     assert stores.mails() == []
+    assert "wait.missed_at" not in (stores.show("rigb", bead).get("metadata") or {})
 
 
 def test_a_failed_miss_mail_is_not_recorded_and_fails_the_run(stores: Stores) -> None:
