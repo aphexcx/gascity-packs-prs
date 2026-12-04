@@ -15,8 +15,8 @@ Each run reads the city store and every rig's store for open beads that carry
   `bead` gate whose ticket closed;
 * mails the mayor once about a bead still waiting 24 hours after `wait.since`,
   one whose PR closed without a merge, one that names no event this sweep
-  can check, or one whose gate closed while it has neither an assignee nor
-  `gc.routed_to` (no session takes it up), and records that mail in
+  can check, or one whose gate closed while it has no `gc.routed_to` (no pool
+  takes it up, whatever its assignee), and records that mail in
   `wait.missed_at` so no later run sends another.
 
 It writes nothing else: a bead without `wait.gate` is never read, and a human
@@ -222,13 +222,14 @@ def sweep_bead(scope: str | None, listed: dict, moment: datetime) -> str:
             raise ReadFailed(f"gc bd gate resolve {gate_id}: exit {resolved.returncode}: {resolved.stderr.strip()[:300]}")
         return f"{bead_id}: {words}; resolved gate {gate_id}"
     if decision == "closed":
-        if bead.get("assignee") or meta.get(KEY_ROUTE):
+        if meta.get(KEY_ROUTE):
             return f"{bead_id}: {words}; its next session ends the wait"
-        # No assignee and no route: no session will take it up, so tell the mayor once.
-        reason = f"{words}, and it has no assignee and no {KEY_ROUTE}, so no session takes it up"
+        # No route: no pool takes it up, and gc releases only a routed bead's stale
+        # assignee, so whatever its assignee, tell the mayor once.
+        reason = f"{words}, and it has no {KEY_ROUTE}, so no pool takes it up"
         if meta.get(KEY_MISSED):
             return f"{bead_id}: {reason}; already mailed at {meta[KEY_MISSED]}"
-        step = (f"Give it an owner: gc bd update {bead_id} --assignee <session>, "
+        step = (f"Give it an owner that will take it up (gc bd update {bead_id} --assignee <session>) "
                 f"or set {KEY_ROUTE} to the route that should take it.")
         return f"{bead_id}: {reason}; {mail_once(scope, bead, reason, moment, step)}"
     if decision in ("miss", "no-event") or overdue:

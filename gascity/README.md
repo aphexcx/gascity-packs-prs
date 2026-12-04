@@ -142,9 +142,9 @@ with `gc bd show`. When the PR merged or the ticket closed, the sweep runs
 `gc bd gate resolve` on that gate. A bead still waiting 24 hours after
 `wait.since` (also when its PR or ticket cannot be read: the mail names the
 read error), one whose PR closed without a merge, one that names no event
-the sweep can check, and one whose gate closed while it has neither an
-assignee nor `gc.routed_to` (no session takes it up) are each mailed to
-`mayor` once, and `wait.missed_at`
+the sweep can check, and one whose gate closed while it has no
+`gc.routed_to` (no pool takes it up, and gc releases only a routed bead's
+stale assignee) are each mailed to `mayor` once, and `wait.missed_at`
 records that mail, so a later run sends no other. Those two writes are the
 only ones it makes. Core's `gate-sweep` checks only the city store's timer and GitHub gates,
 and skips `bead` gates, so a rig bead's wait needs this order. The order needs
