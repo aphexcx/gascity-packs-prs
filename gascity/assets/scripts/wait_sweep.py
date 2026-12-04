@@ -262,7 +262,7 @@ def main(argv: list[str]) -> int:
         for row in rows:
             try:
                 print(f"wait-sweep: {label}: {sweep_bead(scope, row, moment)}")
-            except ReadFailed as error:
+            except (ReadFailed, OSError) as error:
                 print(f"wait-sweep: {label}: {row['id']}: {error}", file=sys.stderr)
                 failures += 1
     return 1 if failures else 0
