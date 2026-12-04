@@ -117,7 +117,9 @@ does not keep its session for it. The worker role (`gc-role-worker`, the
 `waits` paragraph in Close) has it write its state on the bead as one comment
 that starts with `WAITS`, stop what it started, block the bead with one gate,
 record `--outcome waits`, release its branch, give the bead back open on its
-own route with no assignee, and end its session. The bead carries
+own route with no assignee, and end its session. A bead with no
+`gc.routed_to` keeps its assignee instead, and the worker mails `mayor` that
+it has no route. The bead carries
 `wait.gate` (the gate's id) and `wait.since` (UTC, RFC 3339). Being blocked,
 it is not ready, so no pool session starts for it. When the gate closes, it is
 ready again on its route; the next session reads the newest `WAITS` comment,
@@ -139,8 +141,10 @@ with `gh pr view` against the gate's `repo` (or the bead's), and a `bead` gate
 with `gc bd show`. When the PR merged or the ticket closed, the sweep runs
 `gc bd gate resolve` on that gate. A bead still waiting 24 hours after
 `wait.since` (also when its PR or ticket cannot be read: the mail names the
-read error), one whose PR closed without a merge, and one that names no event
-the sweep can check are each mailed to `mayor` once, and `wait.missed_at`
+read error), one whose PR closed without a merge, one that names no event
+the sweep can check, and one whose gate closed while it has neither an
+assignee nor `gc.routed_to` (no session takes it up) are each mailed to
+`mayor` once, and `wait.missed_at`
 records that mail, so a later run sends no other. Those two writes are the
 only ones it makes. Core's `gate-sweep` checks only the city store's timer and GitHub gates,
 and skips `bead` gates, so a rig bead's wait needs this order. The order needs

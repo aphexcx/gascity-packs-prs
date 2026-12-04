@@ -14,9 +14,10 @@ Each run reads the city store and every rig's store for open beads that carry
 * resolves that gate when its event came: a `gh:pr` gate whose PR merged, or a
   `bead` gate whose ticket closed;
 * mails the mayor once about a bead still waiting 24 hours after `wait.since`,
-  one whose PR closed without a merge, or one that names no event this sweep
-  can check, and records that mail in `wait.missed_at` so no later run sends
-  another.
+  one whose PR closed without a merge, one that names no event this sweep
+  can check, or one whose gate closed while it has neither an assignee nor
+  `gc.routed_to` (no session takes it up), and records that mail in
+  `wait.missed_at` so no later run sends another.
 
 It writes nothing else: a bead without `wait.gate` is never read, and a human
 gate (a card or a mail) is closed by whoever answers the card or the mail.
@@ -42,6 +43,7 @@ LIMIT = timedelta(hours=24)
 KEY_GATE = "wait.gate"
 KEY_SINCE = "wait.since"
 KEY_MISSED = "wait.missed_at"
+KEY_ROUTE = "gc.routed_to"
 REPO = re.compile(r"^(?:[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 PR_NUMBER = re.compile(r"^[1-9][0-9]*$")
 
@@ -174,15 +176,16 @@ def verdict(scope: str | None, bead: dict, gate: dict | None) -> tuple[str, str]
     return "waits", f"{kind} gate {gate['id']}, left to its own sweep"
 
 
-def mail_once(scope: str | None, bead: dict, reason: str, moment: datetime) -> str:
+def mail_once(scope: str | None, bead: dict, reason: str, moment: datetime, step: str | None = None) -> str:
     bead_id = bead["id"]
     since = (bead.get("metadata") or {}).get(KEY_SINCE) or "unknown"
     where = f" in rig {scope}" if scope else ""
     subject = f"[wait-sweep] {bead_id} waits: {reason}"[:300]
     body = (f"Bead {bead_id}{where} was given back to wait at {since} and still waits: {reason}.\n"
             f"Its newest WAITS comment names the event and the next step "
-            f"(gc bd show {bead_id} --include-comments). To end the wait by hand, "
-            f"resolve its gate: gc bd gate resolve {(bead.get('metadata') or {}).get(KEY_GATE)}.\n"
+            f"(gc bd show {bead_id} --include-comments). "
+            + (step or "To end the wait by hand, resolve its gate: "
+               f"gc bd gate resolve {(bead.get('metadata') or {}).get(KEY_GATE)}.") + "\n"
             f"This sweep mails once per wait; {KEY_MISSED} on the bead records this mail.")
     sent = run([GC_BIN, "mail", "send", RECIPIENT, "--from", "controller",
                 "--dedup", f"wait-sweep:{bead_id}:{since}", "-s", subject, "-m", body])
@@ -219,7 +222,15 @@ def sweep_bead(scope: str | None, listed: dict, moment: datetime) -> str:
             raise ReadFailed(f"gc bd gate resolve {gate_id}: exit {resolved.returncode}: {resolved.stderr.strip()[:300]}")
         return f"{bead_id}: {words}; resolved gate {gate_id}"
     if decision == "closed":
-        return f"{bead_id}: {words}; its next session ends the wait"
+        if bead.get("assignee") or meta.get(KEY_ROUTE):
+            return f"{bead_id}: {words}; its next session ends the wait"
+        # No assignee and no route: no session will take it up, so tell the mayor once.
+        reason = f"{words}, and it has no assignee and no {KEY_ROUTE}, so no session takes it up"
+        if meta.get(KEY_MISSED):
+            return f"{bead_id}: {reason}; already mailed at {meta[KEY_MISSED]}"
+        step = (f"Give it an owner: gc bd update {bead_id} --assignee <session>, "
+                f"or set {KEY_ROUTE} to the route that should take it.")
+        return f"{bead_id}: {reason}; {mail_once(scope, bead, reason, moment, step)}"
     if decision in ("miss", "no-event") or overdue:
         reason = words if decision != "waits" else (
             f"{words}, past 24 hours" if since is not None else f"{words}, and {KEY_SINCE} is missing or unreadable")
