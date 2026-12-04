@@ -294,6 +294,23 @@ class Stores:
     def read_calls(self) -> list[list[str]]:
         return [json.loads(line) for line in (self.root / "calls.log").read_text().splitlines()]
 
+    def resolve(self, scope: str, gate: str) -> None:
+        """Whoever answers a card or a mail resolves its gate."""
+        if self.backend == "real":
+            self._bd(scope, "gate", "resolve", gate, "--reason", "answered on the bead")
+            return
+        state = self._state()
+        state["stores"][scope][gate]["status"] = "closed"
+        self._save(state)
+
+    def assign(self, scope: str, bead: str, who: str) -> None:
+        if self.backend == "real":
+            self._bd(scope, "update", bead, "--assignee", who)
+            return
+        state = self._state()
+        state["stores"][scope][bead]["assignee"] = who
+        self._save(state)
+
     def close(self, scope: str, bead: str) -> None:
         if self.backend == "real":
             self._bd(scope, "close", bead, "--reason", "done")
@@ -393,9 +410,9 @@ def stores(request, tmp_path, real_template) -> Stores:
 
 def waiting_ticket(stores: Stores, scope: str, kind: str, await_id: str = "", title: str = "",
                    since: datetime = NOW - timedelta(hours=1), repo: str | None = REPO,
-                   ephemeral: bool = False) -> tuple[str, str]:
+                   ephemeral: bool = False, routed: bool = True) -> tuple[str, str]:
     """A ticket given back to wait by the role's steps: repo first, then the gate, then the keys."""
-    meta = {"gc.routed_to": "fixture/worker"}
+    meta = {"gc.routed_to": "fixture/worker"} if routed else {}
     if kind == "gh:pr" and repo:
         meta["repo"] = repo
     bead = stores.ticket(scope, f"waits for {kind} {await_id}".strip(), ephemeral=ephemeral, **meta)
@@ -605,6 +622,33 @@ def test_an_unreadable_event_under_24_hours_is_not_mailed(stores: Stores) -> Non
     assert stores.show("rigb", gate)["status"] == "open"
     assert stores.mails() == []
     assert "wait.missed_at" not in (stores.show("rigb", bead).get("metadata") or {})
+
+
+@pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+def test_an_unowned_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+    # A bead given back with neither an assignee nor gc.routed_to: once its gate closes no
+    # session takes it up, so the sweep tells the mayor once instead of logging it forever.
+    # A bead with either one is left to its next session, as before.
+    bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                routed=owner == "a route, no assignee")
+    if owner == "an assignee, no route":
+        stores.assign("rigb", bead, "fixture-session")
+    stores.resolve("rigb", gate)
+    first = stores.sweep()
+    assert first.returncode == 0, first.stderr
+    second = stores.sweep(NOW + timedelta(minutes=2))
+    assert second.returncode == 0, second.stderr
+    mails = stores.mails()
+    if owner != "no assignee and no route":
+        assert mails == []
+        assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+        return
+    assert len(mails) == 1 and mails[0][0] == "mayor"
+    subject = mails[0][mails[0].index("-s") + 1]
+    assert bead in subject and "no assignee and no gc.routed_to" in subject
+    assert stores.show("rigb", bead)["metadata"]["wait.missed_at"] == stamp(NOW)
+    assert "already mailed at" in second.stdout
+    assert stores.show("rigb", bead)["status"] == "open"
 
 
 def test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores) -> None:

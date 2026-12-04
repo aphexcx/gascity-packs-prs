@@ -309,6 +309,8 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
                      .split("\n\n", 1)[0].split())
     assert waits.index("(c) Block the bead before you let go of it") < waits.index(
         '--status open --assignee ""')
+    # The route is read before the assignee is cleared (gp-f4g8 R3).
+    assert waits.index("read the bead's `gc.routed_to`") < waits.index('--status open --assignee ""')
     assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
     # A card's wait goes the mail road, once, in that paragraph.
     card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
