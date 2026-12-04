@@ -123,8 +123,11 @@ elif verb == "list":
     status = rest[rest.index("--status") + 1]
     # WS_STALE_LIST: a list read before a status change (the sweep must re-read).
     stale = os.environ.get("WS_STALE_LIST") == "1"
+    # bd hides ephemeral (wisp-plane) rows from a list unless it is asked for them.
+    shown = "--include-ephemeral" in rest
     rows = [show_view(issue) for issue in issues.values()
-            if key in issue.get("metadata", {}) and (stale or issue["status"] == status)]
+            if key in issue.get("metadata", {}) and (stale or issue["status"] == status)
+            and (shown or not issue.get("ephemeral"))]
     print(json.dumps(rows))
 elif verb == "gate" and rest[1] == "resolve":
     issue = issues[rest[2]]
@@ -222,9 +225,10 @@ class Stores:
     def _save(self, state: dict) -> None:
         (self.root / "state.json").write_text(json.dumps(state))
 
-    def ticket(self, scope: str, title: str, **metadata: str) -> str:
+    def ticket(self, scope: str, title: str, *, ephemeral: bool = False, **metadata: str) -> str:
         if self.backend == "real":
-            bead = json.loads(self._bd(scope, "create", title, "-t", "task", "-p", "2", "--json"))["id"]
+            extra = ["--ephemeral"] if ephemeral else []
+            bead = json.loads(self._bd(scope, "create", title, "-t", "task", "-p", "2", *extra, "--json"))["id"]
             for key, value in metadata.items():
                 self._bd(scope, "update", bead, "--set-metadata", f"{key}={value}")
             return bead
@@ -233,6 +237,8 @@ class Stores:
         state["next"] += 1
         state["stores"][scope][bead] = {"id": bead, "title": title, "status": "open",
                                          "issue_type": "task", "metadata": dict(metadata), "deps": []}
+        if ephemeral:
+            state["stores"][scope][bead]["ephemeral"] = True
         self._save(state)
         return bead
 
@@ -386,12 +392,13 @@ def stores(request, tmp_path, real_template) -> Stores:
 
 
 def waiting_ticket(stores: Stores, scope: str, kind: str, await_id: str = "", title: str = "",
-                   since: datetime = NOW - timedelta(hours=1), repo: str | None = REPO) -> tuple[str, str]:
+                   since: datetime = NOW - timedelta(hours=1), repo: str | None = REPO,
+                   ephemeral: bool = False) -> tuple[str, str]:
     """A ticket given back to wait by the role's steps: repo first, then the gate, then the keys."""
     meta = {"gc.routed_to": "fixture/worker"}
     if kind == "gh:pr" and repo:
         meta["repo"] = repo
-    bead = stores.ticket(scope, f"waits for {kind} {await_id}".strip(), **meta)
+    bead = stores.ticket(scope, f"waits for {kind} {await_id}".strip(), ephemeral=ephemeral, **meta)
     gate = stores.gate(scope, bead, kind, await_id, title)
     stores.set_meta(scope, bead, "wait.gate", gate)
     stores.set_meta(scope, bead, "wait.since", stamp(since))
@@ -598,6 +605,18 @@ def test_an_unreadable_event_under_24_hours_is_not_mailed(stores: Stores) -> Non
     assert stores.show("rigb", gate)["status"] == "open"
     assert stores.mails() == []
     assert "wait.missed_at" not in (stores.show("rigb", bead).get("metadata") or {})
+
+
+def test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores) -> None:
+    # A waiting bead in bd's ephemeral (wisp) plane is still a waiting bead: bd's list hides
+    # those rows unless asked, so the sweep must ask for them.
+    stores.pr(143, "MERGED")
+    bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", ephemeral=True)
+    result = stores.sweep()
+    assert result.returncode == 0, result.stderr
+    assert f"{bead}: pr {REPO}#143 merged; resolved gate {gate}" in result.stdout
+    assert stores.show("rigb", gate)["status"] == "closed"
+    assert not stores.blocked_by_open_gate("rigb", bead)
 
 
 def test_a_failed_miss_mail_is_not_recorded_and_fails_the_run(stores: Stores) -> None:
