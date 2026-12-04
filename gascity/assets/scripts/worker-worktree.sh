@@ -180,27 +180,32 @@ git_rig() { git -C "$RIG_ROOT" "$@"; }
 # other or unread), the bead's status (unknown when unread) and why. Only
 # `ours` lets the bead choose the branch; the decision is made here alone.
 BEAD_READER='
-import json, os, signal, subprocess, sys
+import json, os, signal, subprocess, sys, tempfile
 gc, bead, rig, wait = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 def say(verdict, status, why):
     sys.stdout.write("%s\n%s\n%s\n" % (verdict, " ".join(str(status).split()) or "unknown", " ".join(why.split())))
     sys.exit(0)
+# gc writes into unlinked files, and the read waits for gc itself to exit: a
+# bd child that gc starts in its own session may keep its output open long
+# after gc has answered, and pipes would make the answer wait for that child.
+out_f, err_f = tempfile.TemporaryFile(), tempfile.TemporaryFile()
 try:
     p = subprocess.Popen([gc, "bd", "show", bead, "--json"], cwd=rig, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                         stdout=out_f, stderr=err_f, start_new_session=True)
 except OSError as e:
     say("unread", "unknown", "cannot run %s: %s" % (gc, e.strerror or e))
 try:
-    out, err = p.communicate(timeout=wait)
+    p.wait(timeout=wait)
 except subprocess.TimeoutExpired:
     try:
         os.killpg(p.pid, signal.SIGKILL)
     except OSError:
         pass
-    # Wait for gc alone: a bd child in its own process group may still hold
-    # the pipes, and nothing needs to read them now.
     p.wait()
     say("unread", "unknown", "gc bd show took over %d s" % wait)
+out_f.seek(0)
+err_f.seek(0)
+out, err = out_f.read(), err_f.read()
 if p.returncode != 0:
     lines = [l.strip() for l in err.decode("utf-8", "replace").splitlines() if l.strip()]
     told = [l for l in lines if not l.startswith(("gc bd: ", "Hint:"))]
@@ -228,26 +233,35 @@ if assignee in mine or (routed and routed == template):
 say("other", status, "it is %s but assigned to %s and routed to %s, not to this lane" % (status, assignee or "nobody", routed or "nowhere"))
 '
 BEAD_VERDICT=""
-BEAD_STATUS=""
 BEAD_WHY=""
 read_trigger_bead() {
     BEAD_VERDICT=unread
-    BEAD_STATUS=unknown
     py="$(command -v python3 2>/dev/null || true)"
-    [ -n "$GC_BIN" ] || GC_BIN="$(command -v gc 2>/dev/null || true)"
+    # The read runs from the rig root; a relative gc path names one from
+    # where this start began (the lane, gc's cwd for pre_start).
+    case "$GC_BIN" in
+        '')  GC_BIN="$(command -v gc 2>/dev/null || true)" ;;
+        /*)  ;;
+        */*) GC_BIN="$PWD/$GC_BIN" ;;
+        *)   GC_BIN="$(command -v "$GC_BIN" 2>/dev/null || printf '%s' "$GC_BIN")" ;;
+    esac
     if [ -z "$py" ]; then BEAD_WHY="no python3 on PATH"; return 0; fi
     if [ -z "$GC_BIN" ]; then BEAD_WHY="no gc on PATH; WORKER_WORKTREE_GC names one"; return 0; fi
+    wait_ok=0
     case "$READ_WAIT" in
-        ''|*[!0-9]*|0) log "WORKER_WORKTREE_BEAD_READ_WAIT=$READ_WAIT is not a whole number of seconds from 1; using 2"; READ_WAIT=2 ;;
+        ''|*[!0-9]*) ;;
+        *) if [ "$READ_WAIT" -gt 0 ] 2>/dev/null; then wait_ok=1; fi ;;
     esac
+    if [ "$wait_ok" -eq 0 ]; then
+        log "WORKER_WORKTREE_BEAD_READ_WAIT=$READ_WAIT is not a whole number of seconds from 1; using 2"
+        READ_WAIT=2
+    fi
     rb="$("$py" -I -c "$BEAD_READER" "$GC_BIN" "$BEAD" "$RIG_ROOT" "$READ_WAIT" 2>&1)" || true
     BEAD_VERDICT="$(printf '%s\n' "$rb" | sed -n 1p)"
-    BEAD_STATUS="$(printf '%s\n' "$rb" | sed -n 2p)"
     BEAD_WHY="$(printf '%s\n' "$rb" | sed -n 3p)"
     case "$BEAD_VERDICT" in
         ours|other|unread) ;;
         *) BEAD_VERDICT=unread
-           BEAD_STATUS=unknown
            BEAD_WHY="the bead reader failed: $(printf '%s\n' "$rb" | grep . | tail -1 | cut -c1-200)" ;;
     esac
 }
@@ -582,8 +596,13 @@ if [ -n "$BEAD" ] && [ "$BEAD_VERDICT" != ours ]; then
             files="modified files"
             [ "$n" -ne 1 ] || files="modified file"
             branch="$(current_branch)"
-            [ "$branch" != "HEAD" ] || branch="detached"
-            warn "$about; the lane has $n $files, so it stays exactly where it is ($branch) and nothing was switched or moved aside"
+            binds=""
+            if [ "$branch" = "HEAD" ]; then
+                branch="detached"
+            else
+                binds="; until those edits are committed or set aside by hand, a claim in this lane binds to the bead that $branch names"
+            fi
+            warn "$about; the lane has $n $files, so it stays exactly where it is ($branch) and nothing was switched or moved aside$binds"
             printf 'WORKTREE %s %s %s\n' "$WORKDIR" "$branch" "$(git -C "$WORKDIR" rev-parse --short HEAD)"
             exit 0
         fi

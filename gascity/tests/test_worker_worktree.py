@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import time
@@ -70,6 +71,8 @@ bead = args[2]
 mode = os.environ.get("FAKE_GC_MODE", "")
 with open(os.path.join(os.environ["FAKE_GC_DIR"], "calls"), "a", encoding="utf-8") as calls:
     calls.write(bead + "\n")
+with open(os.path.join(os.environ["FAKE_GC_DIR"], "cwd"), "a", encoding="utf-8") as cwd:
+    cwd.write(os.getcwd() + "\n")
 if mode == "exit":
     sys.stderr.write("Error: no issue found matching %s\n" % bead)
     sys.exit(1)
@@ -86,7 +89,12 @@ row = beads.get(bead) or {
 }
 if mode == "wrong-id":
     row = dict(row, id=bead + "x")
-print(json.dumps([row]))
+print(json.dumps([row]), flush=True)
+if mode == "orphan":
+    # gc answers and exits at once, but a child in its own session keeps
+    # gc's stdout and stderr open for longer than the read's bound.
+    import subprocess
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(6)"], start_new_session=True)
 '''
 
 
@@ -143,6 +151,10 @@ class Fixture:
     def bead_reads(self) -> list[str]:
         calls = self.fake_gc_dir / "calls"
         return calls.read_text(encoding="utf-8").split() if calls.exists() else []
+
+    def bead_read_dirs(self) -> list[str]:
+        cwd = self.fake_gc_dir / "cwd"
+        return cwd.read_text(encoding="utf-8").splitlines() if cwd.exists() else []
 
     def rig_snapshot(self) -> tuple[str, str, str]:
         return (
@@ -883,6 +895,90 @@ class WorkerWorktreeTests(unittest.TestCase):
                 self.assertIn("not read", warns[0])
                 self.assertIn(why, warns[0])
         self.assertEqual(git(self.fx.rig, "for-each-ref", "--format=%(refname)", "refs/heads/gp-fail1"), "")
+
+    def test_the_bead_is_read_from_the_rig_root(self) -> None:
+        self.fx.run(self.lane, "gp-abc1")
+        self.assertEqual(self.fx.bead_read_dirs(), [str(self.fx.rig)])
+
+    def test_an_answer_whose_child_outlives_gc_is_still_read(self) -> None:
+        # gc answers and exits; a child it started in its own session holds the
+        # pipes past the bound. The answer counts: the lane takes its own branch.
+        self.fx.set_bead("gp-own1", "open", routed_to="rig/worker")
+        started = time.monotonic()
+        proc = self.fx.run(self.lane, "gp-own1", env_extra={"FAKE_GC_MODE": "orphan", "WORKER_WORKTREE_BEAD_READ_WAIT": "2"})
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(self.branch_of(self.lane), "gp-own1")
+        self.assertNotIn("WARN", proc.stderr)
+
+    def test_a_zero_read_wait_in_any_spelling_uses_the_default(self) -> None:
+        for wait in ("0", "00", "abc", ""):
+            with self.subTest(wait=wait):
+                lane = self.fx.city / ".worktrees" / "rig" / f"lane-wait{len(wait)}{wait[:1] or 'e'}"
+                proc = self.fx.run(lane, f"gp-wait{len(wait)}", env_extra={"WORKER_WORKTREE_BEAD_READ_WAIT": wait})
+                self.assertEqual(self.branch_of(lane), f"gp-wait{len(wait)}")
+                self.assertNotIn("WARN", proc.stderr)
+
+    def test_a_relative_gc_path_is_taken_from_the_lane(self) -> None:
+        # pre_start runs in the lane; the read runs from the rig root. A relative
+        # WORKER_WORKTREE_GC names a path from where the start began.
+        self.lane.mkdir(parents=True)
+        tools = self.lane.parent / "lane-tools"
+        tools.mkdir()
+        (tools / "gc").symlink_to(self.fx.gc)
+        proc = self.fx.run(self.lane, "gp-abc1", env_extra={"WORKER_WORKTREE_GC": "../lane-tools/gc"})
+        self.assertEqual(self.branch_of(self.lane), "gp-abc1")
+        self.assertNotIn("WARN", proc.stderr)
+
+    def test_no_gc_on_path_is_a_failed_read(self) -> None:
+        tools = self.fx.root / "tools"
+        tools.mkdir()
+        for name in ("git", "python3"):
+            found = shutil.which(name)
+            self.assertIsNotNone(found)
+            (tools / name).symlink_to(found)
+        self.fx.run(self.lane, None)
+        env = {"PATH": f"{tools}:/usr/bin:/bin", "WORKER_WORKTREE_GC": ""}
+        proc = self.fx.run(self.lane, "gp-abc1", env_extra=env)
+        self.assert_detached_at_base(proc)
+        warns = self.warn_lines(proc)
+        self.assertEqual(len(warns), 1, proc.stderr)
+        self.assertIn("no gc on PATH", warns[0])
+
+    def test_a_dirty_lane_stays_put_whatever_says_the_ticket_is_not_its_own(self) -> None:
+        cases = {
+            "failed read": ({"FAKE_GC_MODE": "exit"}, None, "status unknown"),
+            "another lane": ({}, ("open", "ci-other-sid", "rig/other"), "assigned to ci-other-sid"),
+        }
+        for name, (env_extra, bead, why) in cases.items():
+            with self.subTest(case=name):
+                lane = self.fx.city / ".worktrees" / "rig" / f"lane-{name.replace(' ', '-')}"
+                ticket = f"gp-dirty{len(name)}"
+                self.fx.run(lane, ticket)
+                sha = git(lane, "rev-parse", "HEAD")
+                (lane / "README.md").write_text("uncommitted edit\n", encoding="utf-8")
+                if bead is not None:
+                    self.fx.set_bead(ticket, bead[0], assignee=bead[1], routed_to=bead[2])
+                proc = self.fx.run(lane, ticket, env_extra=env_extra)
+                self.assertEqual(self.branch_of(lane), ticket)
+                self.assertEqual(git(lane, "rev-parse", "HEAD"), sha)
+                self.assertEqual((lane / "README.md").read_text(encoding="utf-8"), "uncommitted edit\n")
+                self.assertEqual(self.asides(lane), [])
+                warns = self.warn_lines(proc)
+                self.assertEqual(len(warns), 1, proc.stderr)
+                self.assertIn(why, warns[0])
+                self.assertIn("1 modified file,", warns[0])
+
+    def test_a_dirty_detached_lane_whose_ticket_is_closed_stays_detached(self) -> None:
+        self.fx.run(self.lane, None)
+        (self.lane / "README.md").write_text("uncommitted edit\n", encoding="utf-8")
+        self.fx.set_bead("gp-old1", "closed")
+        proc = self.fx.run(self.lane, "gp-old1")
+        self.assertEqual(self.branch_of(self.lane), "HEAD")
+        self.assertEqual(git(self.lane, "rev-parse", "HEAD"), self.fx.main_sha)
+        self.assertEqual((self.lane / "README.md").read_text(encoding="utf-8"), "uncommitted edit\n")
+        self.assertEqual(self.asides(), [])
+        self.assertEqual(proc.stdout.split()[2], "detached")
+        self.assertIn("stays exactly where it is (detached)", self.warn_lines(proc)[0])
 
     # --- foreign checkouts and the lock -----------------------------------------------------------
 
