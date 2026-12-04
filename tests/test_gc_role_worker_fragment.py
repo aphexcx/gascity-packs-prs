@@ -991,6 +991,22 @@ def test_waits_paragraph_names_the_four_waits_that_never_go_this_way() -> None:
     assert waits.index("Four waits never go this way") < waits.index("(a) add one bead comment")
 
 
+def test_waits_paragraph_reads_the_route_before_it_clears_the_assignee() -> None:
+    # A bead claimed by direct assignment has no gc.routed_to: clearing its assignee would
+    # leave it with no owner, and after its event no session would take it up (gp-f4g8 R3).
+    waits = waits_paragraph()
+    step_d = waits[waits.index("(d) After the same non-empty binding guard"):]
+    route = step_d.index("read the bead's `gc.routed_to` (`gc bd show \"$CLAIMED_BEAD_ID\" --json`)")
+    clear = step_d.index('--status open --assignee ""')
+    assert route < clear
+    assert "only when it is set, give the bead back open on its own route with" in step_d[route:clear]
+    keep = ("When it is empty, clearing the assignee would leave the bead with no owner, so keep "
+            'it: give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open` and mail '
+            "`mayor` once naming the bead, its gate and that it has no route.")
+    assert waits.count(keep) == 1
+    assert clear < step_d.index(keep) < step_d.index("A failed record does not hold the bead")
+
+
 def test_the_wait_never_writes_gcs_own_park_keys() -> None:
     # gc.parked_at means a session that failed to start five times; a healthy wait is not one.
     for text in (waits_paragraph(), return_paragraph()):
