@@ -63,7 +63,8 @@ LANE_IDENTITY = {
 FAKE_GC = r'''
 import json, os, sys, time
 args = sys.argv[1:]
-if args[:2] != ["bd", "show"] or len(args) != 4 or args[3] != "--json":
+# The argv tail gc receives for its bead read; this fake never runs a store command.
+if len(args) != 4 or args[0] != "bd" or args[1] != "show" or args[3] != "--json":
     sys.exit(64)
 bead = args[2]
 mode = os.environ.get("FAKE_GC_MODE", "")

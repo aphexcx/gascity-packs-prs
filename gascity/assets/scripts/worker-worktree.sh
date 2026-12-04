@@ -197,14 +197,14 @@ except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
     except OSError:
         pass
-    try:
-        p.communicate(timeout=1)
-    except subprocess.TimeoutExpired:
-        pass
+    # Wait for gc alone: a bd child in its own process group may still hold
+    # the pipes, and nothing needs to read them now.
+    p.wait()
     say("unread", "unknown", "gc bd show took over %d s" % wait)
 if p.returncode != 0:
-    last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1][:200]
-    say("unread", "unknown", "gc bd show exited %d: %s" % (p.returncode, last))
+    lines = [l.strip() for l in err.decode("utf-8", "replace").splitlines() if l.strip()]
+    told = [l for l in lines if not l.startswith(("gc bd: ", "Hint:"))]
+    say("unread", "unknown", "gc bd show exited %d%s" % (p.returncode, (": " + told[0][:200]) if told else ""))
 try:
     d = json.loads(out)
 except ValueError:
