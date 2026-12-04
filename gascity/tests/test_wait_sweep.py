@@ -619,6 +619,21 @@ def test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores
     assert not stores.blocked_by_open_gate("rigb", bead)
 
 
+def test_a_missing_gh_fails_its_bead_and_the_run_goes_on(stores: Stores) -> None:
+    # gh is not on the order's PATH: that PR wait fails and is counted, and the beads and
+    # stores after it are still swept (the city store is swept before the rig's).
+    bead, gate = waiting_ticket(stores, "city", "gh:pr", "143")
+    late, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 2",
+                             since=NOW - timedelta(days=2))
+    result = stores.sweep(GH_BIN=str(stores.root / "no-such-gh"))
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    assert f"wait-sweep: city: {bead}: " in result.stderr and "no-such-gh" in result.stderr
+    assert stores.show("city", gate)["status"] == "open"
+    mails = stores.mails()
+    assert len(mails) == 1 and late in mails[0][mails[0].index("-s") + 1]
+
+
 def test_a_failed_miss_mail_is_not_recorded_and_fails_the_run(stores: Stores) -> None:
     late, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 1",
                              since=NOW - timedelta(days=2))
