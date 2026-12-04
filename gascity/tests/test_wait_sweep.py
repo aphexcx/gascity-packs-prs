@@ -47,6 +47,22 @@ if args[:2] == ["rig", "list"]:
     print(json.dumps({"rigs": cfg["rigs"]}))
     sys.exit(0)
 if args[:2] == ["mail", "send"]:
+    if cfg.get("real_gc"):
+        # The case that proves the send against gc's own rule: the real gc, in a scratch city.
+        real = cfg["real_gc"]
+        sent = subprocess.run([real["bin"], *args], env=real["env"], capture_output=True, text=True)
+        sys.stdout.write(sent.stdout)
+        sys.stderr.write(sent.stderr)
+        if sent.returncode == 0:
+            with open(cfg["mail"], "a") as log:
+                log.write(json.dumps(args[2:]) + "\n")
+        sys.exit(sent.returncode)
+    # gc's sender rule: --from takes "human", "controller", or a real session, named
+    # target or mailbox; an order's name is none of those (reservedMailSenderIdentity).
+    sender = args[args.index("--from") + 1] if "--from" in args else "human"
+    if sender not in ("human", "controller"):
+        print("gc mail send: invalid sender \"\": session not found: " + json.dumps(sender), file=sys.stderr)
+        sys.exit(1)
     with open(cfg["mail"], "a") as log:
         log.write(json.dumps(args[2:]) + "\n")
     sys.exit(int(os.environ.get("WS_MAIL_EXIT", "0")))
@@ -304,6 +320,12 @@ class Stores:
 
     def mails(self) -> list[list[str]]:
         return [json.loads(line) for line in (self.root / "mail.log").read_text().splitlines()]
+
+    def mail_through_real_gc(self, binary: str, env: dict[str, str]) -> None:
+        """Hand every `gc mail send` to the real gc, with only the env given here."""
+        cfg = json.loads(self.config.read_text())
+        cfg["real_gc"] = {"bin": binary, "env": env}
+        self.config.write_text(json.dumps(cfg))
 
     def gh_calls(self) -> list[list[str]]:
         return [json.loads(line) for line in (self.root / "gh.log").read_text().splitlines()]
@@ -564,6 +586,67 @@ def test_a_failed_miss_mail_is_not_recorded_and_fails_the_run(stores: Stores) ->
     assert result.returncode == 1
     assert "gc mail send mayor" in result.stderr
     assert "wait.missed_at" not in stores.show("rigb", late)["metadata"]
+
+
+# --- the miss mail against the real gc's sender rule ----------------------------------------
+
+# The only GC_ values the real gc gets: the scratch city's, as gc's own mail testscript sets them.
+SCRATCH_GC_KEYS = {"GC_HOME", "GC_CITY", "GC_BEADS", "GC_DOLT", "GC_SESSION"}
+
+
+@pytest.fixture
+def scratch_city(tmp_path) -> tuple[str, dict[str, str], Path]:
+    """A city the real gc (GC_TEST_BIN) makes for the test: a file store and a mayor, no controller."""
+    configured = os.environ.get("GC_TEST_BIN")
+    if not configured:
+        pytest.skip("set GC_TEST_BIN to send the miss mail through the real gc")
+    binary = shutil.which(configured) or configured
+    if not os.access(binary, os.X_OK):
+        pytest.fail(f"GC_TEST_BIN is not an executable file: {binary}")
+    root = tmp_path / "scratch-gc"
+    city = root / "city"
+    for name in ("home", "gc-home"):
+        (root / name).mkdir(parents=True)
+    # Built from nothing: no value of the outer environment but PATH reaches the real gc.
+    env = {"PATH": os.environ["PATH"], "HOME": str(root / "home"), "GC_HOME": str(root / "gc-home"),
+           "GC_CITY": str(city), "GC_BEADS": "file", "GC_DOLT": "skip", "GC_SESSION": "fake"}
+    made = subprocess.run([binary, "init", "--template", "minimal", "--default-provider", "claude",
+                           "--no-start", "--skip-provider-readiness", str(city)],
+                          env=env, capture_output=True, text=True, timeout=120)
+    assert (city / ".gc" / "beads.json").is_file(), made.stdout + made.stderr
+    return binary, env, city
+
+
+def test_the_miss_mail_reaches_a_real_gc_mayor(tmp_path, scratch_city) -> None:
+    # The sweep's own argv (its sender, --dedup, -s and -m), sent by the real gc in a scratch
+    # city: gc takes only "human", "controller" or a real session, target or mailbox as --from.
+    binary, env, city = scratch_city
+    assert {key for key in env if key.startswith("GC_")} == SCRATCH_GC_KEYS
+    (tmp_path / "store").mkdir()
+    stores = Stores(tmp_path / "store", "shaped", None)
+    stores.mail_through_real_gc(binary, env)
+    late, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 5",
+                                since=NOW - timedelta(days=2))
+
+    def inbox() -> list[dict]:
+        read = subprocess.run([binary, "mail", "inbox", "mayor", "--json"], env=env,
+                              capture_output=True, text=True, timeout=60)
+        assert read.returncode == 0, read.stderr
+        return json.loads(read.stdout)["messages"]
+
+    first = stores.sweep()
+    assert first.returncode == 0, first.stderr
+    messages = inbox()
+    assert len(messages) == 1
+    assert messages[0]["from"] == "controller"
+    assert late in messages[0]["subject"] and messages[0]["to"] == "mayor"
+    # It landed in the scratch city's own store, and the bead records the mail.
+    assert late in (city / ".gc" / "beads.json").read_text()
+    assert stores.show("rigb", late)["metadata"]["wait.missed_at"] == stamp(NOW)
+    assert stores.show("rigb", gate)["status"] == "open"
+    second = stores.sweep(NOW + timedelta(minutes=2))
+    assert second.returncode == 0, second.stderr
+    assert len(inbox()) == 1
 
 
 # --- the order ------------------------------------------------------------------------------
