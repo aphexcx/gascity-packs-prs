@@ -625,10 +625,11 @@ def test_an_unreadable_event_under_24_hours_is_not_mailed(stores: Stores) -> Non
 
 
 @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
-def test_an_unowned_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
-    # A bead given back with neither an assignee nor gc.routed_to: once its gate closes no
-    # session takes it up, so the sweep tells the mayor once instead of logging it forever.
-    # A bead with either one is left to its next session, as before.
+def test_an_unrouted_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+    # A bead given back with no gc.routed_to: once its gate closes no pool takes it up, and gc
+    # releases only a routed bead's stale assignee, so a kept assignee does not end the wait
+    # either. The sweep tells the mayor once, whatever the assignee, instead of logging it
+    # forever. A routed bead is left to its next session, as before.
     bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
                                 routed=owner == "a route, no assignee")
     if owner == "an assignee, no route":
@@ -639,13 +640,13 @@ def test_an_unowned_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner:
     second = stores.sweep(NOW + timedelta(minutes=2))
     assert second.returncode == 0, second.stderr
     mails = stores.mails()
-    if owner != "no assignee and no route":
+    if owner == "a route, no assignee":
         assert mails == []
         assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
         return
     assert len(mails) == 1 and mails[0][0] == "mayor"
     subject = mails[0][mails[0].index("-s") + 1]
-    assert bead in subject and "no assignee and no gc.routed_to" in subject
+    assert bead in subject and "no gc.routed_to" in subject
     assert stores.show("rigb", bead)["metadata"]["wait.missed_at"] == stamp(NOW)
     assert "already mailed at" in second.stdout
     assert stores.show("rigb", bead)["status"] == "open"
