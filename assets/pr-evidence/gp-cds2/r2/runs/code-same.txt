@@ -1,0 +1,7 @@
+wait_sweep.py at e6ebcd8fa72f36ac2d67c332feadbf32b493b0d4 and at f42ebdf32ec00a96c882d9b7632c2ad2cd56faa7
+code (docstring removed) identical: True
+exit=0
+lines 26 to end byte-identical (diff exit=0)
+line counts:      250 and      250
+git diff -U0, hunks:
+@@ -22,3 +22,3 @@ It writes no

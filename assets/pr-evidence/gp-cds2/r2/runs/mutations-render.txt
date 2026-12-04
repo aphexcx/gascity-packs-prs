@@ -1,0 +1,6 @@
+tree f42ebdf32ec00a96c882d9b7632c2ad2cd56faa7 (scratch clone); the mutation applied alone, the eight rendered-worker cases run through the real gc, the file restored
+baseline tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment: exit=0 failed=[]
+R1 card road written twice (once more in the returning paragraph): CAUGHT exit=1 by 8: test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-#, test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-#, test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-#, test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-#, test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-#, test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-#, test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-#, test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-#
+caught 1/1; tree restored: yes
+exit=0
+R1, one case read with -x in a fresh clone at f42ebdf32ec00a96c882d9b7632c2ad2cd56faa7 (gascity-gascity): the failure stops at: assert flat_prompt.count(card_road) == 1
