@@ -295,6 +295,31 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert " ".join(prompt.split()).count(pool_sentence) == 0
     assert "gc.routed_to=<pool>" not in prompt
     assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+    # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+    # Close after the staged one, and the returning session's paragraph once in
+    # Claim; the bead is blocked before it is given back.
+    flat_prompt = " ".join(prompt.split())
+    assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+    assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+    assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+        "`waits` is not one of the five and closes nothing either.") < close.index(
+        "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+    raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+    waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                     .split("\n\n", 1)[0].split())
+    assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+        '--status open --assignee ""')
+    # The route is read before the assignee is cleared (gp-f4g8 R3).
+    assert waits.index("read the bead's `gc.routed_to`") < waits.index('--status open --assignee ""')
+    assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+    # A card's wait goes the mail road, once, in that paragraph.
+    card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                 "bead and the gate, asking that whoever answers the card put the answer on the "
+                 "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+    assert flat_prompt.count(card_road) == 1
+    assert card_road in waits
+    assert flat_prompt.count("A claimed bead whose metadata carries `wait.gate` comes back from a wait") == 1
+    assert "gc.parked_at" not in prompt
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
     assert "(for example `prepared` or `investigated`)" in close
     held = " ".join(prompt.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0].split())

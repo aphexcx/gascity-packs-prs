@@ -1,0 +1,26 @@
+HEAD 3c599ea74822d7559efcac7c295f716591dc65fc
+tree-changes: 0
+check: sweep -rf -k ephemeral
+start 2026-12-04T01:15:35Z
+sF                                                                       [100%]
+=================================== FAILURES ===================================
+_ test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked[shaped-store] __
+
+stores = <test_wait_sweep.Stores object at 0x10723b140>
+
+    def test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores) -> None:
+        # A waiting bead in bd's ephemeral (wisp) plane is still a waiting bead: bd's list hides
+        # those rows unless asked, so the sweep must ask for them.
+        stores.pr(143, "MERGED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", ephemeral=True)
+        result = stores.sweep()
+        assert result.returncode == 0, result.stderr
+>       assert f"{bead}: pr {REPO}#143 merged; resolved gate {gate}" in result.stdout
+E       AssertionError: assert 'zr-001: pr example-owner/example-repo#143 merged; resolved gate zr-002' in ''
+E        +  where '' = CompletedProcess(args=['<home-path>', '-I', '<scratch>'], returncode=0, stdout='', stderr='').stdout
+
+gascity/tests/test_wait_sweep.py:617: AssertionError
+=========================== short test summary info ============================
+FAILED gascity/tests/test_wait_sweep.py::test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked[shaped-store]
+1 failed, 1 skipped, 33 deselected in 0.26s
+exit=1 end 2026-12-04T01:15:36Z

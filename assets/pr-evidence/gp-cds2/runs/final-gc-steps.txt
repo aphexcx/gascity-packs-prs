@@ -1,0 +1,9 @@
+HEAD d938e0820160128f4c4347c0afd009a47cce21b9
+start 2026-12-03T08:30:21Z
+gc lint: <scratch>: ok
+lint gascity exit=0
+gc lint: <scratch>: ok
+lint gascity/roles exit=0
+........s....ss.ssss.ssss.........                                       [100%]
+23 passed, 11 skipped in 197.87s (0:03:17)
+exit=0 end 2026-12-03T08:33:40Z
