@@ -1,0 +1,7 @@
+HEAD 42d65a877e98032f012bbb16ca9d01c6a4277e78
+tree-changes: 0
+check: realstore -k ephemeral
+start 2026-12-04T01:34:55Z
+..                                                                       [100%]
+2 passed, 41 deselected in 61.04s (0:01:01)
+exit=0 end 2026-12-04T01:35:57Z
