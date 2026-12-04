@@ -28,6 +28,7 @@ The run puts the two test files of `b2bf54bc` on START's own tree (`e6ebcd8f`) a
 
 - Each changed pin, read alone, is absent: the 1a row (who ends a wait), the 1b row (the mail sentence and the card sentence) and the 1c row (the returning session's check). `test_no_card_service_is_said_to_end_a_card_wait` fails on the role fragment.
 - `tests/test_gc_role_worker_fragment.py`: 3 failed, 48 passed (exit 1). The three are `test_waits_paragraph_names_each_step_in_order`, `test_no_card_service_is_said_to_end_a_card_wait` and `test_returning_session_reads_the_newest_waits_comment_and_checks_the_event`.
+- One line of that log is held back, with a note in its place. It was pytest's short repr of the 1c row, which cut off the gc in front of the store command, and `tests/test_no_bare_bd_commands.py` refuses that text in any tracked file. The line just above it carries the whole row.
 - `tests/test_gc_role_prompt_integration.py` through the real gc: 17 failed, 78 passed (exit 1). All 17 stop at the new assertion that the rendered prompt carries the card sentence once.
 - Why the new test flattens the text: at START the fragment breaks "card" and "service" across two lines, so a raw search does not find it. [`runs/raw-vs-flat-e6ebcd8f.txt`](runs/raw-vs-flat-e6ebcd8f.txt) shows the fragment's raw search False and its flattened search True.
 
