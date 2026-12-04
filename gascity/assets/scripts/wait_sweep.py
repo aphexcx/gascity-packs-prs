@@ -118,7 +118,7 @@ def scopes() -> list[str | None]:
 
 
 def waiting(scope: str | None) -> list[dict]:
-    rows = read_json(scope, "list", "--has-metadata-key", KEY_GATE, "--status", "open", "--limit", "0")
+    rows = read_json(scope, "list", "--has-metadata-key", KEY_GATE, "--status", "open", "--limit", "0", "--include-ephemeral")
     if not isinstance(rows, list):
         raise ReadFailed("gc bd list: expected a JSON array")
     return [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)]
