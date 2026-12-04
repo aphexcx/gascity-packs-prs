@@ -1,0 +1,133 @@
+HEAD a763edeeeb8d0e421118e268bf20b7a7ecbb3e79
+tree-changes: 2
+check: realstore -rf -k unrouted
+start 2026-12-04T02:54:44Z
+FF.FF.                                                                   [100%]
+=================================== FAILURES ===================================
+_ test_an_unrouted_bead_whose_gate_closed_is_mailed_once[real-store-no assignee and no route] _
+
+stores = <test_wait_sweep.Stores object at 0x10ade5610>
+owner = 'no assignee and no route'
+
+    @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+    def test_an_unrouted_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+        # A bead given back with no gc.routed_to: once its gate closes no pool takes it up, and gc
+        # releases only a routed bead's stale assignee, so a kept assignee does not end the wait
+        # either. The sweep tells the mayor once, whatever the assignee, instead of logging it
+        # forever. A routed bead is left to its next session, as before.
+        bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                    routed=owner == "a route, no assignee")
+        if owner == "an assignee, no route":
+            stores.assign("rigb", bead, "fixture-session")
+        stores.resolve("rigb", gate)
+        first = stores.sweep()
+        assert first.returncode == 0, first.stderr
+        second = stores.sweep(NOW + timedelta(minutes=2))
+        assert second.returncode == 0, second.stderr
+        mails = stores.mails()
+        if owner == "a route, no assignee":
+            assert mails == []
+            assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+            return
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:647: AssertionError
+_ test_an_unrouted_bead_whose_gate_closed_is_mailed_once[real-store-an assignee, no route] _
+
+stores = <test_wait_sweep.Stores object at 0x10adb79b0>
+owner = 'an assignee, no route'
+
+    @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+    def test_an_unrouted_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+        # A bead given back with no gc.routed_to: once its gate closes no pool takes it up, and gc
+        # releases only a routed bead's stale assignee, so a kept assignee does not end the wait
+        # either. The sweep tells the mayor once, whatever the assignee, instead of logging it
+        # forever. A routed bead is left to its next session, as before.
+        bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                    routed=owner == "a route, no assignee")
+        if owner == "an assignee, no route":
+            stores.assign("rigb", bead, "fixture-session")
+        stores.resolve("rigb", gate)
+        first = stores.sweep()
+        assert first.returncode == 0, first.stderr
+        second = stores.sweep(NOW + timedelta(minutes=2))
+        assert second.returncode == 0, second.stderr
+        mails = stores.mails()
+        if owner == "a route, no assignee":
+            assert mails == []
+            assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+            return
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:647: AssertionError
+_ test_an_unrouted_bead_whose_gate_closed_is_mailed_once[shaped-store-no assignee and no route] _
+
+stores = <test_wait_sweep.Stores object at 0x10ade67e0>
+owner = 'no assignee and no route'
+
+    @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+    def test_an_unrouted_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+        # A bead given back with no gc.routed_to: once its gate closes no pool takes it up, and gc
+        # releases only a routed bead's stale assignee, so a kept assignee does not end the wait
+        # either. The sweep tells the mayor once, whatever the assignee, instead of logging it
+        # forever. A routed bead is left to its next session, as before.
+        bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                    routed=owner == "a route, no assignee")
+        if owner == "an assignee, no route":
+            stores.assign("rigb", bead, "fixture-session")
+        stores.resolve("rigb", gate)
+        first = stores.sweep()
+        assert first.returncode == 0, first.stderr
+        second = stores.sweep(NOW + timedelta(minutes=2))
+        assert second.returncode == 0, second.stderr
+        mails = stores.mails()
+        if owner == "a route, no assignee":
+            assert mails == []
+            assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+            return
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:647: AssertionError
+_ test_an_unrouted_bead_whose_gate_closed_is_mailed_once[shaped-store-an assignee, no route] _
+
+stores = <test_wait_sweep.Stores object at 0x10ade7a70>
+owner = 'an assignee, no route'
+
+    @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+    def test_an_unrouted_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+        # A bead given back with no gc.routed_to: once its gate closes no pool takes it up, and gc
+        # releases only a routed bead's stale assignee, so a kept assignee does not end the wait
+        # either. The sweep tells the mayor once, whatever the assignee, instead of logging it
+        # forever. A routed bead is left to its next session, as before.
+        bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                    routed=owner == "a route, no assignee")
+        if owner == "an assignee, no route":
+            stores.assign("rigb", bead, "fixture-session")
+        stores.resolve("rigb", gate)
+        first = stores.sweep()
+        assert first.returncode == 0, first.stderr
+        second = stores.sweep(NOW + timedelta(minutes=2))
+        assert second.returncode == 0, second.stderr
+        mails = stores.mails()
+        if owner == "a route, no assignee":
+            assert mails == []
+            assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+            return
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:647: AssertionError
+=========================== short test summary info ============================
+FAILED gascity/tests/test_wait_sweep.py::test_an_unrouted_bead_whose_gate_closed_is_mailed_once[real-store-no assignee and no route]
+FAILED gascity/tests/test_wait_sweep.py::test_an_unrouted_bead_whose_gate_closed_is_mailed_once[real-store-an assignee, no route]
+FAILED gascity/tests/test_wait_sweep.py::test_an_unrouted_bead_whose_gate_closed_is_mailed_once[shaped-store-no assignee and no route]
+FAILED gascity/tests/test_wait_sweep.py::test_an_unrouted_bead_whose_gate_closed_is_mailed_once[shaped-store-an assignee, no route]
+4 failed, 2 passed, 37 deselected in 46.59s
+exit=1 end 2026-12-04T02:55:31Z

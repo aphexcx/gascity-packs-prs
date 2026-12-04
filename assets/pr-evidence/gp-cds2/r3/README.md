@@ -1,9 +1,9 @@
 # gp-cds2 round 3 evidence: the mayor's gate round 1
 
-Round 3 (ticket gp-f4g8) answers the mayor's Codex gate round 1 on the whole change at `a763edeeeb8d0e421118e268bf20b7a7ecbb3e79` (VERDICT: BLOCK). Three findings counted toward the block, and each ends the same way: a wait that never ends, and nobody is told. The ruling ordered one fix round: three orders, the one-line ride-alongs, and the rest parked on one ticket.
+Round 3 (ticket gp-f4g8) answers the mayor's Codex gate round 1 on the whole change at `a763edeeeb8d0e421118e268bf20b7a7ecbb3e79` (VERDICT: BLOCK). Three findings counted toward the block, and each ends the same way: a wait that never ends, and nobody is told. The ruling ordered one fix round: three orders, the one-line ride-alongs, and the rest parked on one ticket. After the round's first push (`727a9917`), the mayor's ruling on R3's shape came in: keep the shape, widen the sweep's net to any unrouted bead whatever its assignee, and retry the no-route mail. Two more commits build it (tests first), and the last evidence commit updates this folder.
 
 - START: `a763edeeeb8d0e421118e268bf20b7a7ecbb3e79` (round 2's head). main is still `0b1af736090a408d0070f61c6df481f09eaee68f`, the merge base.
-- Every red ran the new tests on START's code. Each test commit changes test files only: `git diff a763edee e49697bd` touches no file under `gascity/assets`, `gascity/orders`, `gascity/template-fragments` or `gascity/README.md`.
+- Every red ran the new tests on START's code. Each test commit changes test files only: neither `git diff a763edee e49697bd` nor `git diff 727a9917 a685c308` touches a file under `gascity/assets`, `gascity/orders`, `gascity/template-fragments` or `gascity/README.md`. The ruling's tests were also run on START's tree by putting the two changed test files on it, in a clone of their own.
 - Every run is in a fresh local clone, never the lane, with Python 3.12, pytest, PyYAML and jsonschema. The suites run through the repository's `verify` function. The opt-in sets (the real gc, `GC_TEST_BIN`; a real Beads store, `GC_TEST_BEADS_BIN`) run under `env -i` with fixture identities only (`GC_AGENT=fixture/worker` and the like), so no value of the session that ran them reaches a test.
 - Paths in the transcripts are replaced: `<scratch>` for the work folder, `<home-path>` for a home directory, `<tmp>` for the system temporary folder. `implementation-worker` appears in the render transcripts only as the pack's own role name (`gc.implementation-worker`, in the rendered prompt, in the test ids and as the claim test's fixture route).
 
@@ -21,8 +21,11 @@ Round 3 (ticket gp-f4g8) answers the mayor's Codex gate round 1 on the whole cha
 | `1d3b65595f034cb366b8e32cc7bd9969b19f45b3` | fix, R3 | the route check in step (d); the sweep's net |
 | `42d65a877e98032f012bbb16ca9d01c6a4277e78` | fix, finding 4 | `--include-ephemeral` (one line) |
 | `38189c655c50372ad195c224ae8a5d40a2bee80d` | fix, finding 6 | the per-bead handler catches `OSError` too (one line) |
+| `727a9917f8bec547a719abe057b5d6d9b0624e1b` | evidence | this folder, first version (the round's first push) |
+| `a685c308c4398ec87237fc294b35a015eebe925d` | tests, R3 ruling | the net's test renamed, its assigned-but-unrouted row now mailed once; the retry pin |
+| `6dbd1a9845e908b9e5eeee3e68b3e0d682c21f21` | fix, R3 ruling | the net drops the assignee condition; the no-route mail is retried, then left on the bead |
 
-The evidence commit after these adds this folder only.
+The evidence commit after these updates this folder only.
 
 ## R1 (finding 2): the miss mail's sender
 
@@ -48,10 +51,12 @@ gc refuses `--from wait-sweep`: `--from` takes only `human`, `controller`, or a 
 
 Step (d) gave a waiting bead back with `--assignee ""` "on its own route" but never checked a route exists. A bead claimed by direct assignment has no `gc.routed_to`, so it was left with no owner, and when its gate closed the sweep only logged "its next session ends the wait" every 2 minutes.
 
-- The text: step (d) reads the bead's `gc.routed_to` first and clears the assignee only when it is set. With no route the worker gives the bead back with `--status open` alone, keeping its assignee, and mails `mayor` once naming the bead, its gate and that it has no route. Of the labels' three shapes this is the smallest that keeps the bead owned and someone told: the worker writes no gc routing key and does not re-route a bead someone assigned on purpose, and the road itself is unchanged.
-- The sweep's net: an open waiting bead whose gate is already closed and that has neither an assignee nor `gc.routed_to` is mailed to `mayor` once, with a line that asks for an owner instead of naming the closed gate. A bead with either one is left to its next session, as before.
-- Red: the fragment pin `test_waits_paragraph_reads_the_route_before_it_clears_the_assignee` (1 failed, 51 passed; [`runs/r3-red-fragment.txt`](runs/r3-red-fragment.txt)); the rendered prompt through the real gc, all 8 rendered-worker cases at the new route assertion ([`runs/r3-red-render.txt`](runs/r3-red-render.txt)); the sweep case `test_an_unowned_bead_whose_gate_closed_is_mailed_once`, its no-owner row on both stores (its two owned rows pass; [`runs/r3-red-suite.txt`](runs/r3-red-suite.txt), [`runs/red-realstore-all.txt`](runs/red-realstore-all.txt)).
-- Green at `1d3b6559`: the sweep case 3 passed, the fragment file 52 passed ([`runs/r3-green-suite.txt`](runs/r3-green-suite.txt), [`runs/r3-green-fragment.txt`](runs/r3-green-fragment.txt)); the rendered prompt at the head (below). The waits paragraph's (d) row in the fragment pin carries the new words; its other rows, the rendered pins and the count of `--status open --assignee ""` (once) are unchanged.
+- The text: step (d) reads the bead's `gc.routed_to` first and clears the assignee only when it is set. With no route the worker gives the bead back with `--status open` alone, keeping its assignee, and mails `mayor` once naming the bead, its gate and that it has no route; if that mail fails, it retries once, and if the retry fails too, it adds a bead comment naming the error. Of the labels' three shapes this is the smallest that keeps the bead owned and someone told: the worker writes no gc routing key and does not re-route a bead someone assigned on purpose, and the road itself is unchanged. The mayor's ruling kept it and added the retry.
+- The sweep's net: an open waiting bead whose gate is already closed and that has no `gc.routed_to` is mailed to `mayor` once, whatever its assignee, with a line that asks for an owner instead of naming the closed gate. A routed bead is left to its next session, as before. As first pushed (`1d3b6559`) the net also asked for no assignee; the ruling dropped that, because the no-route give-back keeps the assignee and gc releases only a routed bead's stale assignee, so that net never fired on the bead the give-back leaves.
+- Red at `e49697bd`: the fragment pin `test_waits_paragraph_reads_the_route_before_it_clears_the_assignee` (1 failed, 51 passed; [`runs/r3-red-fragment.txt`](runs/r3-red-fragment.txt)); the rendered prompt through the real gc, all 8 rendered-worker cases at the new route assertion ([`runs/r3-red-render.txt`](runs/r3-red-render.txt)); the sweep case, then named `test_an_unowned_bead_whose_gate_closed_is_mailed_once`, its no-assignee, no-route row on both stores ([`runs/r3-red-suite.txt`](runs/r3-red-suite.txt), [`runs/red-realstore-all.txt`](runs/red-realstore-all.txt)).
+- Green at `1d3b6559`: the sweep case 3 passed, the fragment file 52 passed ([`runs/r3-green-suite.txt`](runs/r3-green-suite.txt), [`runs/r3-green-fragment.txt`](runs/r3-green-fragment.txt)).
+- The ruling's tests (`a685c308`): the sweep case is renamed `test_an_unrouted_bead_whose_gate_closed_is_mailed_once`, and its an-assignee, no-route row now asks for one mail and none on a second run, on both stores; the fragment pin also asks for the retry sentence once, after the no-route mail. Red on `727a9917`'s code: that row on both stores, and the pin at the retry sentence ([`runs/ruling-red-at-727a-suite.txt`](runs/ruling-red-at-727a-suite.txt), [`runs/ruling-red-at-727a-realstore.txt`](runs/ruling-red-at-727a-realstore.txt), [`runs/ruling-red-at-727a-fragment.txt`](runs/ruling-red-at-727a-fragment.txt)). Red on START's code: both unrouted rows on both stores, and the pin ([`runs/ruling-red-at-a763-suite.txt`](runs/ruling-red-at-a763-suite.txt), [`runs/ruling-red-at-a763-realstore.txt`](runs/ruling-red-at-a763-realstore.txt), [`runs/ruling-red-at-a763-fragment.txt`](runs/ruling-red-at-a763-fragment.txt)).
+- Green at `6dbd1a98`: the sweep case 3 passed on the shaped store (its real-store rows pass in the real-store set below), the fragment file 52 passed ([`runs/ruling-green-suite.txt`](runs/ruling-green-suite.txt), [`runs/ruling-green-fragment.txt`](runs/ruling-green-fragment.txt)); the rendered prompt and the real store at the head (below). The waits paragraph's (d) row in the fragment pin carries the new words; its other rows, the rendered pins and the count of `--status open --assignee ""` (once) are unchanged.
 
 ## The ride-alongs
 
@@ -67,24 +72,25 @@ The draft ticket for every parked finding, with its file and line at this head, 
 
 ## The whole suite, before and after
 
-Before is START (`a763edee`); after is the code head (`38189c65`). Each in a fresh clone.
+Before is START (`a763edee`). The middle column is the code of the round's first push (`38189c65`); after is the code head with the ruling (`6dbd1a98`). Each in a fresh clone.
 
-| Set | Before | After |
-| --- | --- | --- |
-| The fourteen Python directories CI selects | 3255 passed, 146 skipped (exit 0; [`runs/base-full.txt`](runs/base-full.txt)) | 3262 passed, 153 skipped (exit 0) ([`runs/head-full.txt`](runs/head-full.txt)) |
-| The Gas City check (`make test-gascity`) | 1209 passed, 142 skipped (exit 0) ([`runs/base-gascity.txt`](runs/base-gascity.txt)) | 1216 passed, 149 skipped (exit 0) ([`runs/head-gascity.txt`](runs/head-gascity.txt)) |
-| Reachable's Node suite (the archive replay case left out by name) | 219 tests: 218 pass, 0 fail, 1 skipped (exit 0) ([`runs/base-reachable.txt`](runs/base-reachable.txt)) | 219 tests: 218 pass, 0 fail, 1 skipped (exit 0) ([`runs/head-reachable.txt`](runs/head-reachable.txt)) |
-| The rendered prompt through the real gc (`GC_TEST_BIN`) | 95 passed (exit 0) ([`runs/base-render.txt`](runs/base-render.txt)) | 95 passed (exit 0) ([`runs/head-render.txt`](runs/head-render.txt)) |
-| The wait-sweep on a real Beads store and the shaped one (`GC_TEST_BEADS_BIN`) | 30 passed (exit 0) ([`runs/base-realstore.txt`](runs/base-realstore.txt)) | 42 passed, 1 skipped (exit 0; the skip is the real-gc case, which needs GC_TEST_BIN) ([`runs/head-realstore.txt`](runs/head-realstore.txt)) |
-| The real-gc miss mail (`GC_TEST_BIN`) | not in the file | 1 passed (exit 0; [`runs/head-realgc.txt`](runs/head-realgc.txt)) |
+| Set | Before | First push | After |
+| --- | --- | --- | --- |
+| The fourteen Python directories CI selects | 3255 passed, 146 skipped (exit 0; [`runs/base-full.txt`](runs/base-full.txt)) | 3262 passed, 153 skipped (exit 0; [`runs/head-full.txt`](runs/head-full.txt)) | 3262 passed, 153 skipped (exit 0) ([`runs/head2-full.txt`](runs/head2-full.txt)) |
+| The Gas City check (`make test-gascity`) | 1209 passed, 142 skipped (exit 0; [`runs/base-gascity.txt`](runs/base-gascity.txt)) | 1216 passed, 149 skipped (exit 0; [`runs/head-gascity.txt`](runs/head-gascity.txt)) | 1216 passed, 149 skipped (exit 0) ([`runs/head2-gascity.txt`](runs/head2-gascity.txt)) |
+| Reachable's Node suite (the archive replay case left out by name) | 219 tests: 218 pass, 0 fail, 1 skipped (exit 0; [`runs/base-reachable.txt`](runs/base-reachable.txt)) | the same (exit 0; [`runs/head-reachable.txt`](runs/head-reachable.txt)) | the same (exit 0) ([`runs/head2-reachable.txt`](runs/head2-reachable.txt)) |
+| The rendered prompt through the real gc (`GC_TEST_BIN`) | 95 passed (exit 0; [`runs/base-render.txt`](runs/base-render.txt)) | 95 passed (exit 0; [`runs/head-render.txt`](runs/head-render.txt)) | 95 passed (exit 0) ([`runs/head2-render.txt`](runs/head2-render.txt)) |
+| The wait-sweep on a real Beads store and the shaped one (`GC_TEST_BEADS_BIN`) | 30 passed (exit 0; [`runs/base-realstore.txt`](runs/base-realstore.txt)) | 42 passed, 1 skipped (exit 0; [`runs/head-realstore.txt`](runs/head-realstore.txt)) | 42 passed, 1 skipped (exit 0) ([`runs/head2-realstore.txt`](runs/head2-realstore.txt)) |
+| The real-gc miss mail (`GC_TEST_BIN`) | not in the file | 1 passed (exit 0; [`runs/head-realgc.txt`](runs/head-realgc.txt)) | 1 passed (exit 0) ([`runs/head2-realgc.txt`](runs/head2-realgc.txt)) |
 
+The real-store set's one skip is the real-gc case, which needs `GC_TEST_BIN`.
 The full suite's difference is the new cases: 7 more pass on the shaped store and the fragment, and 7 more skip without the opt-in binaries (the six real-store rows and the real-gc case).
 
-The first render run at the head set `GC_TEMPLATE=fixture/worker` with the other fixture identities, and one case failed: `test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json` (1 failed, 94 passed; [`runs/head-render-with-template.txt`](runs/head-render-with-template.txt)). That case's fixture spreads the outer environment into its scratch city (finding 1's mechanism, parked), and the claim command takes its expected route from `GC_TEMPLATE`, so it saw `fixture/worker` against the bead's `gc.implementation-worker` and refused with `CLAIM_REJECTED route mismatch`. No file of this round touches the claim command. The before and after render runs in the table leave `GC_TEMPLATE` unset, as round 2's did.
+The first render run at `38189c65` set `GC_TEMPLATE=fixture/worker` with the other fixture identities, and one case failed: `test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json` (1 failed, 94 passed; [`runs/head-render-with-template.txt`](runs/head-render-with-template.txt)). That case's fixture spreads the outer environment into its scratch city (finding 1's mechanism, parked), and the claim command takes its expected route from `GC_TEMPLATE`, so it saw `fixture/worker` against the bead's `gc.implementation-worker` and refused with `CLAIM_REJECTED route mismatch`. No file of this round touches the claim command. The before and after render runs in the table leave `GC_TEMPLATE` unset, as round 2's did.
 
 ## Not proven
 
 - Hosted CI does not run the opt-in sets in `gascity/tests/test_wait_sweep.py` (it sets `GC_TEST_BIN` only for named files), so the real-gc and real-store cases ran here only.
 - The real-gc case ran against the installed gc (a dev build); no mail was sent in any live city.
-- How often a worker holds a bead with no `gc.routed_to`, or waits on an ephemeral bead, is not measured.
+- How often a worker holds a bead with no `gc.routed_to`, or waits on an ephemeral bead, is not measured. That gc releases only a routed bead's stale assignee was read in gc's source by the mayor's clerk, not measured here.
 - Whether `gh` and `python3` are on a controller's PATH where the order runs is not checked; finding 6 only keeps a missing `gh` from stopping the run.

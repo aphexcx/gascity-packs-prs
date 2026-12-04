@@ -1,0 +1,9 @@
+HEAD 6dbd1a9845e908b9e5eeee3e68b3e0d682c21f21
+tree-changes: 0
+check: realstore 
+start 2026-12-04T03:17:25Z
+........................................s..                              [100%]
+=========================== short test summary info ============================
+SKIPPED [1] gascity/tests/test_wait_sweep.py:720: set GC_TEST_BIN to send the miss mail through the real gc
+42 passed, 1 skipped in 327.21s (0:05:27)
+exit=0 end 2026-12-04T03:22:53Z
