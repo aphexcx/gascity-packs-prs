@@ -1,0 +1,7 @@
+HEAD 84f1e3e74ac85f6cf3b425326c2c47aad2e868a5
+tree-changes: 0
+check: sweep -rf -k names_no_event or second_run or past_the_limit or closed_without_a_merge
+start 2026-12-04T01:34:25Z
+ssss....s.s.s.                                                           [100%]
+7 passed, 7 skipped, 29 deselected in 10.11s
+exit=0 end 2026-12-04T01:34:36Z
