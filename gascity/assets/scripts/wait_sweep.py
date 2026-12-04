@@ -21,7 +21,9 @@ Each run reads the city store and every rig's store for open beads that carry
 It writes nothing else: a bead without `wait.gate` is never read, and a human
 gate (a card or a mail) is closed by whoever answers the card or the mail.
 Read failures are printed and make the run exit 1, so the controller logs
-them; they never count as an event or as a miss.
+them; they never count as an event. The age is read before the event, so a
+bead whose event cannot be read is still mailed once 24 hours after
+`wait.since`, naming the read error.
 """
 
 from __future__ import annotations
@@ -199,7 +201,18 @@ def sweep_bead(scope: str | None, listed: dict, moment: datetime) -> str:
     if bead.get("status") != "open" or not meta.get(KEY_GATE):
         return f"{bead_id}: no longer waits, left as it is"
     gate_id = str(meta[KEY_GATE])
-    decision, words = verdict(scope, bead, blocking_gate(bead, gate_id))
+    # The age is read before the event, so an event that cannot be read still gets its mail.
+    since = parse_time(meta.get(KEY_SINCE))
+    overdue = since is None or moment - since >= LIMIT
+    try:
+        decision, words = verdict(scope, bead, blocking_gate(bead, gate_id))
+    except ReadFailed as error:
+        if not overdue:
+            raise
+        if meta.get(KEY_MISSED):
+            raise ReadFailed(f"{error}; already mailed at {meta[KEY_MISSED]}") from None
+        mailed = mail_once(scope, bead, f"its event could not be read: {error}", moment)
+        raise ReadFailed(f"{error}; {mailed}") from None
     if decision == "came":
         resolved = gc_bd(scope, "gate", "resolve", gate_id, "--reason", f"wait-sweep: {words}")
         if resolved.returncode != 0:
@@ -207,8 +220,6 @@ def sweep_bead(scope: str | None, listed: dict, moment: datetime) -> str:
         return f"{bead_id}: {words}; resolved gate {gate_id}"
     if decision == "closed":
         return f"{bead_id}: {words}; its next session ends the wait"
-    since = parse_time(meta.get(KEY_SINCE))
-    overdue = since is None or moment - since >= LIMIT
     if decision in ("miss", "no-event") or overdue:
         reason = words if decision != "waits" else (
             f"{words}, past 24 hours" if since is not None else f"{words}, and {KEY_SINCE} is missing or unreadable")

@@ -138,7 +138,8 @@ there, and only when that gate blocks the bead. A `gh:pr` gate is checked
 with `gh pr view` against the gate's `repo` (or the bead's), and a `bead` gate
 with `gc bd show`. When the PR merged or the ticket closed, the sweep runs
 `gc bd gate resolve` on that gate. A bead still waiting 24 hours after
-`wait.since`, one whose PR closed without a merge, and one that names no event
+`wait.since` (also when its PR or ticket cannot be read: the mail names the
+read error), one whose PR closed without a merge, and one that names no event
 the sweep can check are each mailed to `mayor` once, and `wait.missed_at`
 records that mail, so a later run sends no other. Those two writes are the
 only ones it makes. Core's `gate-sweep` checks only the city store's timer and GitHub gates,
