@@ -14,11 +14,16 @@
 #   --workdir DIR    directory to turn into a worktree   (default $GC_DIR, else $PWD)
 #   --rig-root DIR   the rig checkout whose repository to use (default $GC_RIG_ROOT)
 #   --bead ID        bead whose branch to reuse or create (default $GC_TRIGGER_BEAD_ID;
-#                    empty leaves the worktree detached at --base)
+#                    empty leaves the worktree detached at --base; only an open ticket
+#                    of this lane gets its branch, see "Trigger bead" below)
 #   --base REF       start point for a new branch (default <remote>/HEAD, else <remote>/main)
 #   --remote NAME    remote to fetch and match branches on (default origin)
 #   --no-fetch       do not fetch before resolving refs
 #   WORKER_WORKTREE_LOCK_WAIT  seconds to wait for another run on the same repository (default 120)
+#   WORKER_WORKTREE_GC  the gc that reads the trigger bead (default: gc on PATH)
+#   WORKER_WORKTREE_BEAD_READ_WAIT  whole seconds the bead read may take (default 2, at least 1)
+#   GC_SESSION_ID, GC_SESSION_NAME, GC_ALIAS, GC_AGENT, GC_TEMPLATE  this lane's identities
+#                    (gc exports them to the session's pre_start)
 #
 # Contract:
 #   * One path, serialized. Every run on a repository takes the lock
@@ -48,6 +53,23 @@
 #     modifications and ride along on a branch switch.
 #     After an aside, copy regular, untracked files at gc's managed startup
 #     destinations into the fresh lane before the checkout collision check.
+#   * Trigger bead: gc can hand a start the id of a ticket that has since
+#     closed (a session keeps its last trigger stamp), and a lane on that
+#     ticket's branch makes the claim bind to it and skip the ticket the lane
+#     was woken for. So the bead is read once, before the lock
+#     (`gc bd show BEAD --json`, cwd = the rig root, python3 kills it after
+#     WORKER_WORKTREE_BEAD_READ_WAIT seconds), and its branch is reused or
+#     created only when its status is open or in_progress AND it is this
+#     lane's: its assignee is $GC_SESSION_ID, $GC_SESSION_NAME, $GC_ALIAS or
+#     $GC_AGENT, or its gc.routed_to is $GC_TEMPLATE. Otherwise (another
+#     status, another lane's ticket, or a read that failed: no gc, no python3,
+#     a timeout, or an answer that is not that one bead) the start takes the
+#     no-bead path below, makes no branch for the bead, and prints one WARN
+#     naming the bead and why. A worktree of this repository with tracked
+#     modifications is then left exactly where it is (no switch, no aside)
+#     and the one WARN also names the bead's status and the count of modified
+#     files. Untracked files never count. After the claim, the worker takes
+#     the claimed bead's branch as it does with no trigger bead.
 #   * Bead branch: exactly one branch (local or on the remote) whose name
 #     contains the bead id as a whole token — `gp-abc1`, `fix/gp-abc1-x`, never
 #     `gp-abc10` — is reused. None: a new branch named <bead id> is created
@@ -62,7 +84,8 @@
 #     (the branch itself is kept; nothing is deleted).
 #   * Idempotent for a clean work dir already on the requested branch (or
 #     detached at the requested commit): re-running changes nothing besides
-#     the fetch. The result is verified before the script reports success.
+#     the fetch (and reads the bead). The result is verified before the script
+#     reports success.
 #   * On success prints one line: WORKTREE <dir> <branch|detached> <head sha>.
 
 set -eu
@@ -78,6 +101,8 @@ BASE=""
 REMOTE="origin"
 FETCH=1
 LOCK_WAIT="${WORKER_WORKTREE_LOCK_WAIT:-120}"
+GC_BIN="${WORKER_WORKTREE_GC:-}"
+READ_WAIT="${WORKER_WORKTREE_BEAD_READ_WAIT:-2}"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -147,6 +172,86 @@ esac
 RIG_COMMON="$(abs "$RIG_COMMON")" || die "cannot resolve the rig's git dir"
 
 git_rig() { git -C "$RIG_ROOT" "$@"; }
+
+# --- the trigger bead: read it once, before the lock (gp-9jdf) ------------------------
+# The read touches no repository, so it runs before the lock and never holds
+# another lane's start. python3 runs gc in its own session and kills that
+# process group at the deadline. It prints three lines: the verdict (ours,
+# other or unread), the bead's status (unknown when unread) and why. Only
+# `ours` lets the bead choose the branch; the decision is made here alone.
+BEAD_READER='
+import json, os, signal, subprocess, sys
+gc, bead, rig, wait = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+def say(verdict, status, why):
+    sys.stdout.write("%s\n%s\n%s\n" % (verdict, " ".join(str(status).split()) or "unknown", " ".join(why.split())))
+    sys.exit(0)
+try:
+    p = subprocess.Popen([gc, "bd", "show", bead, "--json"], cwd=rig, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+except OSError as e:
+    say("unread", "unknown", "cannot run %s: %s" % (gc, e.strerror or e))
+try:
+    out, err = p.communicate(timeout=wait)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        p.communicate(timeout=1)
+    except subprocess.TimeoutExpired:
+        pass
+    say("unread", "unknown", "gc bd show took over %d s" % wait)
+if p.returncode != 0:
+    last = (err.decode("utf-8", "replace").strip().splitlines() or [""])[-1][:200]
+    say("unread", "unknown", "gc bd show exited %d: %s" % (p.returncode, last))
+try:
+    d = json.loads(out)
+except ValueError:
+    say("unread", "unknown", "gc bd show printed no JSON")
+if isinstance(d, list) and len(d) == 1:
+    d = d[0]
+if not isinstance(d, dict) or d.get("id") != bead:
+    got = d.get("id") if isinstance(d, dict) else None
+    say("unread", "unknown", "gc bd show answered %s, not the one bead %s" % (got if isinstance(got, str) else "no single bead", bead))
+status, assignee, meta = d.get("status"), d.get("assignee") or "", d.get("metadata") or {}
+routed = meta.get("gc.routed_to") or "" if isinstance(meta, dict) else None
+if not isinstance(status, str) or not status.strip() or not isinstance(assignee, str) or not isinstance(routed, str):
+    say("unread", "unknown", "gc bd show answered a bead without a usable status, assignee or gc.routed_to")
+status, assignee, routed = status.strip(), assignee.strip(), routed.strip()
+if status not in ("open", "in_progress"):
+    say("other", status, "it is %s, not open or in_progress" % status)
+mine = set(os.environ.get(k, "").strip() for k in ("GC_SESSION_ID", "GC_SESSION_NAME", "GC_ALIAS", "GC_AGENT")) - {""}
+template = os.environ.get("GC_TEMPLATE", "").strip()
+if assignee in mine or (routed and routed == template):
+    say("ours", status, "")
+say("other", status, "it is %s but assigned to %s and routed to %s, not to this lane" % (status, assignee or "nobody", routed or "nowhere"))
+'
+BEAD_VERDICT=""
+BEAD_STATUS=""
+BEAD_WHY=""
+read_trigger_bead() {
+    BEAD_VERDICT=unread
+    BEAD_STATUS=unknown
+    py="$(command -v python3 2>/dev/null || true)"
+    [ -n "$GC_BIN" ] || GC_BIN="$(command -v gc 2>/dev/null || true)"
+    if [ -z "$py" ]; then BEAD_WHY="no python3 on PATH"; return 0; fi
+    if [ -z "$GC_BIN" ]; then BEAD_WHY="no gc on PATH; WORKER_WORKTREE_GC names one"; return 0; fi
+    case "$READ_WAIT" in
+        ''|*[!0-9]*|0) log "WORKER_WORKTREE_BEAD_READ_WAIT=$READ_WAIT is not a whole number of seconds from 1; using 2"; READ_WAIT=2 ;;
+    esac
+    rb="$("$py" -I -c "$BEAD_READER" "$GC_BIN" "$BEAD" "$RIG_ROOT" "$READ_WAIT" 2>&1)" || true
+    BEAD_VERDICT="$(printf '%s\n' "$rb" | sed -n 1p)"
+    BEAD_STATUS="$(printf '%s\n' "$rb" | sed -n 2p)"
+    BEAD_WHY="$(printf '%s\n' "$rb" | sed -n 3p)"
+    case "$BEAD_VERDICT" in
+        ours|other|unread) ;;
+        *) BEAD_VERDICT=unread
+           BEAD_STATUS=unknown
+           BEAD_WHY="the bead reader failed: $(printf '%s\n' "$rb" | grep . | tail -1 | cut -c1-200)" ;;
+    esac
+}
+[ -z "$BEAD" ] || read_trigger_bead
 
 # --- lock: one run per repository at a time -----------------------------------------
 # mkdir is the atomic acquire. A stale lock (owner pid dead or a zombie, or no
@@ -459,6 +564,33 @@ copy_start_files() (
     cd "$2" || return 1
     find . -depth -type d ! -name . -exec chmod 700 {} +
 )
+
+# --- a trigger bead that is not this lane's open ticket (gp-9jdf) ---------------------------
+# Decided before the work dir is classified, so a dirty lane is neither moved
+# aside nor switched for a bead that does not own it.
+if [ -n "$BEAD" ] && [ "$BEAD_VERDICT" != ours ]; then
+    if [ "$BEAD_VERDICT" = unread ]; then
+        about="bead $BEAD not read ($BEAD_WHY), status unknown"
+    else
+        about="bead $BEAD is not an open ticket of this lane: $BEAD_WHY"
+    fi
+    if [ -d "$WORKDIR" ] && is_our_worktree "$WORKDIR"; then
+        modified="$(git -C "$WORKDIR" status --porcelain --untracked-files=no)" \
+            || die "cannot read the status of $WORKDIR"
+        if [ -n "$modified" ]; then
+            n="$(printf '%s\n' "$modified" | grep -c .)"
+            files="modified files"
+            [ "$n" -ne 1 ] || files="modified file"
+            branch="$(current_branch)"
+            [ "$branch" != "HEAD" ] || branch="detached"
+            warn "$about; the lane has $n $files, so it stays exactly where it is ($branch) and nothing was switched or moved aside"
+            printf 'WORKTREE %s %s %s\n' "$WORKDIR" "$branch" "$(git -C "$WORKDIR" rev-parse --short HEAD)"
+            exit 0
+        fi
+    fi
+    warn "$about; the lane is left detached at the base $BASE_SHA and no branch is made for the bead; after the claim, take the claimed bead's branch"
+    BEAD=""
+fi
 
 # --- classify the work dir ------------------------------------------------------------------
 IS_WORKTREE=0
