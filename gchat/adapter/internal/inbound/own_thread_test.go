@@ -2,8 +2,10 @@ package inbound
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +27,10 @@ const (
 	otherThread = space + "/threads/elsewhere"
 	mayorPost   = space + "/messages/mayor-post"
 )
+
+// wantThreadLine is the last line of a turn that a room set to "mentions"
+// delivers only as a person's untagged reply in the identity's thread.
+const wantThreadLine = "[reply in your thread]"
 
 // replyAt is message()'s CreateTime.
 var replyAt = time.Date(2026, 10, 22, 10, 0, 0, 0, time.UTC)
@@ -78,40 +84,41 @@ func TestUntaggedReplyInTheIdentitysThread(t *testing.T) {
 		reply  string        // human, tagged, identity, app, no_thread or empty_thread
 		want   int
 		reason string
+		line   bool // the turn ends with the line that says it came only as such a reply
 	}{
 		// Acceptance 1 and 2: delivered in both room settings.
-		{"mentions_sent_earlier", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "human", 1, "delivered"},
-		{"mentions_observed_earlier", config.WakeMentions, "SPACE", "observed", ownThread, -time.Minute, "human", 1, "delivered"},
-		{"mentions_group_chat", config.WakeMentions, "GROUP_CHAT", "sent", ownThread, -time.Minute, "human", 1, "delivered"},
-		{"all_sent_earlier", config.WakeAll, "SPACE", "sent", ownThread, -time.Minute, "human", 1, "delivered"},
+		{"mentions_sent_earlier", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "human", 1, "delivered", true},
+		{"mentions_observed_earlier", config.WakeMentions, "SPACE", "observed", ownThread, -time.Minute, "human", 1, "delivered", true},
+		{"mentions_group_chat", config.WakeMentions, "GROUP_CHAT", "sent", ownThread, -time.Minute, "human", 1, "delivered", true},
+		{"all_sent_earlier", config.WakeAll, "SPACE", "sent", ownThread, -time.Minute, "human", 1, "delivered", false},
 		// Acceptance 3: a thread the identity never posted in follows the room.
-		{"all_other_thread", config.WakeAll, "SPACE", "sent", otherThread, -time.Minute, "human", 1, "delivered"},
-		{"mentions_other_thread", config.WakeMentions, "SPACE", "sent", otherThread, -time.Minute, "human", 0, "wake_policy"},
-		{"mentions_observed_other_thread", config.WakeMentions, "SPACE", "observed", otherThread, -time.Minute, "human", 0, "wake_policy"},
-		{"mentions_person_earlier", config.WakeMentions, "SPACE", "person", ownThread, -time.Minute, "human", 0, "wake_policy"},
-		{"mentions_no_post", config.WakeMentions, "SPACE", "none", "", 0, "human", 0, "wake_policy"},
+		{"all_other_thread", config.WakeAll, "SPACE", "sent", otherThread, -time.Minute, "human", 1, "delivered", false},
+		{"mentions_other_thread", config.WakeMentions, "SPACE", "sent", otherThread, -time.Minute, "human", 0, "wake_policy", false},
+		{"mentions_observed_other_thread", config.WakeMentions, "SPACE", "observed", otherThread, -time.Minute, "human", 0, "wake_policy", false},
+		{"mentions_person_earlier", config.WakeMentions, "SPACE", "person", ownThread, -time.Minute, "human", 0, "wake_policy", false},
+		{"mentions_no_post", config.WakeMentions, "SPACE", "none", "", 0, "human", 0, "wake_policy", false},
 		// Acceptance 4: only an earlier post counts.
-		{"mentions_sent_later", config.WakeMentions, "SPACE", "sent", ownThread, time.Minute, "human", 0, "wake_policy"},
-		{"mentions_observed_later", config.WakeMentions, "SPACE", "observed", ownThread, time.Minute, "human", 0, "wake_policy"},
-		{"mentions_sent_same_time", config.WakeMentions, "SPACE", "sent", ownThread, 0, "human", 0, "wake_policy"},
+		{"mentions_sent_later", config.WakeMentions, "SPACE", "sent", ownThread, time.Minute, "human", 0, "wake_policy", false},
+		{"mentions_observed_later", config.WakeMentions, "SPACE", "observed", ownThread, time.Minute, "human", 0, "wake_policy", false},
+		{"mentions_sent_same_time", config.WakeMentions, "SPACE", "sent", ownThread, 0, "human", 0, "wake_policy", false},
 		// A post whose time the ledger does not hold is not known to be
 		// earlier; its own message event, once observed, gives it one.
-		{"mentions_sent_untimed", config.WakeMentions, "SPACE", "untimed", ownThread, 0, "human", 0, "wake_policy"},
-		{"mentions_sent_untimed_then_observed", config.WakeMentions, "SPACE", "untimed_observed", ownThread, -time.Minute, "human", 1, "delivered"},
+		{"mentions_sent_untimed", config.WakeMentions, "SPACE", "untimed", ownThread, 0, "human", 0, "wake_policy", false},
+		{"mentions_sent_untimed_then_observed", config.WakeMentions, "SPACE", "untimed_observed", ownThread, -time.Minute, "human", 1, "delivered", true},
 		// Each part of a send counts in its own thread, at its own time.
-		{"mentions_split_send_first_part", config.WakeMentions, "SPACE", "split_first", ownThread, -time.Minute, "human", 1, "delivered"},
-		{"mentions_split_send_later_part", config.WakeMentions, "SPACE", "split_later", ownThread, time.Minute, "human", 0, "wake_policy"},
+		{"mentions_split_send_first_part", config.WakeMentions, "SPACE", "split_first", ownThread, -time.Minute, "human", 1, "delivered", true},
+		{"mentions_split_send_later_part", config.WakeMentions, "SPACE", "split_later", ownThread, time.Minute, "human", 0, "wake_policy", false},
 		// A reply outside any thread is not a thread reply.
-		{"mentions_reply_without_thread", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "no_thread", 0, "wake_policy"},
-		{"mentions_reply_with_empty_thread", config.WakeMentions, "SPACE", "sent", "", -time.Minute, "empty_thread", 0, "wake_policy"},
+		{"mentions_reply_without_thread", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "no_thread", 0, "wake_policy", false},
+		{"mentions_reply_with_empty_thread", config.WakeMentions, "SPACE", "sent", "", -time.Minute, "empty_thread", 0, "wake_policy", false},
 		// Acceptance 5: the identity's own message and a Chat app's never wake.
-		{"mentions_identity_own", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "identity", 0, "own"},
-		{"mentions_chat_app", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "app", 0, "wake_policy"},
+		{"mentions_identity_own", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "identity", 0, "own", false},
+		{"mentions_chat_app", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "app", 0, "wake_policy", false},
 		// Acceptance 6: a tagged reply is the tag path's one turn.
-		{"mentions_tagged", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "tagged", 1, "delivered"},
+		{"mentions_tagged", config.WakeMentions, "SPACE", "sent", ownThread, -time.Minute, "tagged", 1, "delivered", false},
 		// Acceptance 7: a DM is unchanged.
-		{"dm_sent_earlier", config.WakeMentions, "DIRECT_MESSAGE", "sent", ownThread, -time.Minute, "human", 1, "delivered"},
-		{"dm_no_post", config.WakeMentions, "DIRECT_MESSAGE", "none", "", 0, "human", 1, "delivered"},
+		{"dm_sent_earlier", config.WakeMentions, "DIRECT_MESSAGE", "sent", ownThread, -time.Minute, "human", 1, "delivered", false},
+		{"dm_no_post", config.WakeMentions, "DIRECT_MESSAGE", "none", "", 0, "human", 1, "delivered", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -170,10 +177,92 @@ func TestUntaggedReplyInTheIdentitysThread(t *testing.T) {
 			if tc.reply == "tagged" {
 				text = framed("hello Example")
 			}
+			if tc.line {
+				text += "\n" + wantThreadLine
+			}
 			if w := got[0]; w.ProviderMessageID != messageName || w.ReplyToMessageID != thread || w.Text != text {
 				t.Fatalf("turn: %+v", w)
 			}
 		})
+	}
+}
+
+// gp-5qjn A and B: a turn that a room set to "mentions" delivers only as a
+// person's untagged reply in the identity's thread ends with one line that
+// says so, under [catch-up] too, and its change records that the adapter
+// added that line (history leaves it out). A tagged reply in the same
+// thread, a DM and a room set to "all" keep main's text byte for byte, and
+// no record.
+func TestThreadReplyLineEndsOnlyThatTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wake    config.WakePolicy
+		kind    string // the reply's space type
+		tagged  bool
+		catchUp bool
+		want    string
+		line    bool
+	}{
+		{"mentions", config.WakeMentions, "SPACE", false, false, framed("hello") + "\n" + wantThreadLine, true},
+		{"mentions_catch_up", config.WakeMentions, "SPACE", false, true, "[catch-up]\n" + framed("hello") + "\n" + wantThreadLine, true},
+		{"mentions_tagged", config.WakeMentions, "SPACE", true, false, framed("hello Example"), false},
+		{"mentions_tagged_catch_up", config.WakeMentions, "SPACE", true, true, "[catch-up]\n" + framed("hello Example"), false},
+		{"dm", config.WakeMentions, "DIRECT_MESSAGE", false, false, framed("hello"), false},
+		{"all", config.WakeAll, "SPACE", false, false, framed("hello"), false},
+		{"all_catch_up", config.WakeAll, "SPACE", false, true, "[catch-up]\n" + framed("hello"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.opts.Config.Settings.Defaults.Wake = tc.wake
+			postAsSent(f.l, mayorPost, ownThread, replyAt.Add(-time.Minute))
+			m := message()
+			m.Space.SpaceType = tc.kind
+			if tc.tagged {
+				tagIdentity(m)
+			}
+			if tc.catchUp {
+				if out, err := f.p.HandleChange(context.Background(), puller.Change{Kind: "message.created", Space: space, Message: m}); out != puller.Ack || err != nil {
+					t.Fatalf("catch-up: %v %v", out, err)
+				}
+			} else {
+				handle(t, f, event("reply", "message.created", m))
+			}
+			got := f.gc.Inbound()
+			if len(got) != 1 || got[0].Text != tc.want {
+				t.Fatalf("turns=%d %+v, want one with text %q", len(got), got, tc.want)
+			}
+			data, err := json.Marshal(f.l.Changes[messageName])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recorded := strings.Contains(string(data), `"thread_line":true`); recorded != tc.line {
+				t.Fatalf("line recorded=%v, want %v: %s", recorded, tc.line, data)
+			}
+		})
+	}
+}
+
+// gp-5qjn A: in a merged catch-up turn each such reply keeps its own line,
+// at the end of its own part, under its own from line.
+func TestThreadReplyLineInAMergedTurn(t *testing.T) {
+	f := windowSetup(t, "8s")
+	f.opts.Config.Settings.Defaults.Wake = config.WakeMentions
+	var changes []puller.Change
+	for i := 1; i <= 2; i++ {
+		m := message()
+		m.Name = fmt.Sprintf("%s/messages/m%03d", space, i)
+		m.Text = fmt.Sprintf("body-%03d", i)
+		m.CreateTime = f.now.Format(time.RFC3339Nano)
+		m.Thread.Name = fmt.Sprintf("%s/threads/t%03d", space, i)
+		postAsSent(f.l, fmt.Sprintf("%s/messages/mayor-%03d", space, i), m.Thread.Name, f.now.Add(-time.Minute))
+		changes = append(changes, puller.Change{Kind: "message.created", Space: space, Message: m, EventTime: f.now, PublishTime: f.now})
+	}
+	if out, err := f.p.HandleChanges(context.Background(), changes); out != puller.Ack || err != nil {
+		t.Fatalf("catch-up: %v %v", out, err)
+	}
+	w := f.turns(t, 1)[0]
+	if !strings.HasPrefix(w.Text, "[catch-up: 2 messages") || !strings.Contains(w.Text, "\nbody-001\n"+wantThreadLine+"\n[from: ") || !strings.HasSuffix(w.Text, "\nbody-002\n"+wantThreadLine) {
+		t.Fatalf("merged turn: %q", w.Text)
 	}
 }
 
