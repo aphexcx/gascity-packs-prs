@@ -149,9 +149,9 @@ type Processor struct {
 	windowChanged chan struct{}
 	windowWait    func(context.Context, time.Duration, <-chan struct{}) error
 	recoverHeld   map[string]bool
-	// ownThread is ownThreadReply, the scan of the ledger for the identity's
-	// earlier post in a thread; tests count its calls.
-	ownThread func(*ledger.Ledger, *api.Message) bool
+	// ownThreadScan is ownThreadReply, the scan of the ledger for the
+	// identity's earlier post in a thread; tests count its calls.
+	ownThreadScan func(*ledger.Ledger, *api.Message) bool
 }
 
 // ErrCredentials identifies a lookup held until Chat credentials or scopes are repaired.
@@ -159,8 +159,9 @@ var ErrCredentials = errors.New("inbound: credentials unavailable")
 
 // ThreadReplyLine is the last line of a turn that a room set to mentions
 // delivers only as a person's untagged reply in a thread where the identity
-// posted earlier (ownThreadReply), so the agent can tell it from a tag. Its
-// change records it (ledger.ChangeState.ThreadLine), and history leaves it out.
+// posted earlier (ownThreadReply), or as an untagged edit of one, so the
+// agent can tell it from a tag. Its change records it
+// (ledger.ChangeState.ThreadLine), and history leaves it out.
 const ThreadReplyLine = "[reply in your thread]"
 
 func New(opts Options) (*Processor, error) {
@@ -204,7 +205,7 @@ func New(opts Options) (*Processor, error) {
 		opts.Save = func(l *ledger.Ledger) error { return l.Save(opts.LedgerPath) }
 	}
 	p := &Processor{opts: opts, gate: make(chan struct{}, 1), wait: wait, raiseTried: map[string]time.Time{}, unanswered: make(map[string]time.Time),
-		windowChanged: make(chan struct{}, 1), windowWait: windowWait, recoverHeld: map[string]bool{}, ownThread: ownThreadReply}
+		windowChanged: make(chan struct{}, 1), windowWait: windowWait, recoverHeld: map[string]bool{}, ownThreadScan: ownThreadReply}
 	opts.LedgerMu.Lock()
 	for id, c := range opts.Ledger.Changes {
 		if isHeld(c) {
@@ -263,7 +264,7 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 		if kind == "" && m.Space != nil {
 			kind = spaceKind(m.Space)
 		}
-		threaded := !known && kind != "dm" && !mentions(m, id) && p.ownThread(l, m)
+		threaded := !known && kind != "dm" && !mentions(m, id) && p.ownThreadScan(l, m)
 		p.opts.LedgerMu.Unlock()
 		if known {
 			continue
@@ -1119,10 +1120,14 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 				}
 			}
 		}
-	} else if local == "" && !forwarded && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) {
+	} else if local == "" && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) {
 		// A room set to mentions delivers a person's reply in the identity's
 		// thread as it delivers a tag; the turn's last line tells them apart.
-		if threadReply = p.ownThread(l, m); !threadReply {
+		// An untagged edit of a reply that carried the line, already
+		// forwarded, carries it too.
+		if forwarded {
+			threadReply = c.Kind == "message.updated" && base != nil && base.ThreadLine
+		} else if threadReply = p.ownThreadScan(l, m); !threadReply {
 			local = "wake_policy"
 		}
 	}

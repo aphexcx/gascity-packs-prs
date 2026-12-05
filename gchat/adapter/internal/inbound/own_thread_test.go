@@ -266,6 +266,62 @@ func TestThreadReplyLineInAMergedTurn(t *testing.T) {
 	}
 }
 
+// gp-5qjn, the self-review's MINOR 2: an edit of a reply that carried the
+// line, forwarded because its first turn was, carries the line when it
+// still tags nobody in a room still set to mentions. An edit that adds a
+// tag, an edit after the room was set to all, and an untagged edit of a
+// tag carry none. Delivery is as at main: every edit is one turn.
+func TestThreadReplyLineOnAnEdit(t *testing.T) {
+	const editID = messageName + "#updated#2026-10-22T10:01:00Z"
+	for _, tc := range []struct {
+		name      string
+		tagFirst  bool // the first message tags the identity
+		tagEdit   bool // the edit tags the identity
+		roomToAll bool // the room is set to all before the edit
+		want      string
+		line      bool
+	}{
+		{"untagged_edit", false, false, false, framed("edited: changed") + "\n" + wantThreadLine, true},
+		{"edit_that_tags", false, true, false, framed("edited: hello Example"), false},
+		{"room_set_to_all_before_the_edit", false, false, true, framed("edited: changed"), false},
+		{"untagged_edit_of_a_tag", true, false, false, framed("edited: changed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t)
+			f.opts.Config.Settings.Defaults.Wake = config.WakeMentions
+			postAsSent(f.l, mayorPost, ownThread, replyAt.Add(-time.Minute))
+			first := message()
+			if tc.tagFirst {
+				tagIdentity(first)
+			}
+			handle(t, f, event("reply", "message.created", first))
+			if tc.roomToAll {
+				// As the spaces command stores it.
+				f.opts.LedgerMu.Lock()
+				f.l.Spaces[space].Wake = string(config.WakeAll)
+				f.opts.LedgerMu.Unlock()
+			}
+			m := message()
+			m.Text, m.LastUpdateTime = "changed", "2026-10-22T10:01:00Z"
+			if tc.tagEdit {
+				tagIdentity(m)
+			}
+			handle(t, f, event("edit", "message.updated", m))
+			got := f.gc.Inbound()
+			if len(got) != 2 || got[1].ProviderMessageID != editID || got[1].Text != tc.want {
+				t.Fatalf("turns=%d %+v, want the edit's text %q", len(got), got, tc.want)
+			}
+			data, err := json.Marshal(f.l.Changes[editID])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recorded := strings.Contains(string(data), `"thread_line":true`); recorded != tc.line {
+				t.Fatalf("line recorded=%v, want %v: %s", recorded, tc.line, data)
+			}
+		})
+	}
+}
+
 // Acceptance 1, once: a redelivered event, a second transport ID and a
 // catch-up pass make no second turn; an edit makes the one edited turn it
 // makes today in a room set to "all".
@@ -291,7 +347,13 @@ func TestIdentitysThreadReplyIsOneTurn(t *testing.T) {
 			handle(t, f, event("edit", "message.updated", m))
 			handle(t, f, event("edit-again", "message.updated", m))
 			got := f.gc.Inbound()
-			if len(got) != 2 || got[1].ProviderMessageID != messageName+"#updated#2026-10-22T10:01:00Z" || got[1].Text != framed("edited: changed") || f.l.Counters["turns:"+space] != 2 {
+			// gp-5qjn: in a room set to mentions the untagged edit of a reply
+			// that carried the line carries it too.
+			edited := framed("edited: changed")
+			if wake == config.WakeMentions {
+				edited += "\n" + wantThreadLine
+			}
+			if len(got) != 2 || got[1].ProviderMessageID != messageName+"#updated#2026-10-22T10:01:00Z" || got[1].Text != edited || f.l.Counters["turns:"+space] != 2 {
 				t.Fatalf("after the edit: %+v", got)
 			}
 		})

@@ -25,7 +25,7 @@ func TestArrivalScansOwnThreadOnlyWhereItCounts(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		wake      config.WakePolicy
-		kind      string // the message's space type
+		kind      string // the message's space type, or ledger:<kind> for a space the ledger knows
 		tagged    bool
 		scans     int32 // on arrival and at the wake gate together
 		addressed bool
@@ -36,6 +36,9 @@ func TestArrivalScansOwnThreadOnlyWhereItCounts(t *testing.T) {
 		{"tagged_in_a_room_set_to_all", config.WakeAll, "SPACE", true, 0, true},
 		{"untagged_in_a_room_set_to_mentions", config.WakeMentions, "SPACE", false, 2, true},
 		{"untagged_in_a_room_set_to_all", config.WakeAll, "SPACE", false, 1, false},
+		// The kind as resolveSpace gives it: the ledger's, else the event's.
+		{"ledger_dm_event_untyped", config.WakeMentions, "ledger:dm", false, 0, true},
+		{"ledger_room_event_dm", config.WakeMentions, "ledger:room", false, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t)
@@ -53,7 +56,7 @@ func TestArrivalScansOwnThreadOnlyWhereItCounts(t *testing.T) {
 				t.Fatal(err)
 			}
 			var scans atomic.Int32
-			f.p.ownThread = func(l *ledger.Ledger, m *api.Message) bool {
+			f.p.ownThreadScan = func(l *ledger.Ledger, m *api.Message) bool {
 				scans.Add(1)
 				return ownThreadReply(l, m)
 			}
@@ -65,6 +68,16 @@ func TestArrivalScansOwnThreadOnlyWhereItCounts(t *testing.T) {
 			m := message()
 			m.CreateTime = now.Format(time.RFC3339Nano)
 			m.Space.SpaceType = tc.kind
+			switch tc.kind {
+			case "ledger:dm":
+				// The ledger knows the space as a DM; the event gives no type.
+				f.l.Spaces[space] = &ledger.SpaceState{Kind: "dm"}
+				m.Space.SpaceType = ""
+			case "ledger:room":
+				// The ledger's kind wins over the event's.
+				f.l.Spaces[space] = &ledger.SpaceState{Kind: "room"}
+				m.Space.SpaceType = "DIRECT_MESSAGE"
+			}
 			if tc.tagged {
 				tagIdentity(m)
 			}
