@@ -1050,11 +1050,12 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	if c.Kind == "message.deleted" && previous == nil {
 		return p.record(c, id, wire.InboundMessage{}, &state, nil, "local", catchUp, learnedDomain)
 	}
-	forwarded := false
+	// lined: a forwarded revision of this message carried the thread line,
+	// which only its first forwarded revision can start (the gate below).
+	forwarded, lined := false, false
 	for _, change := range l.Changes {
 		if change.Message == m.Name && strings.HasPrefix(change.OriginalKind(), "message.") && change.Reason != "local" && change.Reason != "own" && change.Reason != "wake_policy" && change.Reason != "before_history_floor" && !strings.HasPrefix(change.Reason, "space unavailable") {
-			forwarded = true
-			break
+			forwarded, lined = true, lined || change.ThreadLine
 		}
 	}
 	local := ""
@@ -1126,7 +1127,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		// An untagged edit of a reply that carried the line, already
 		// forwarded, carries it too.
 		if forwarded {
-			threadReply = c.Kind == "message.updated" && base != nil && base.ThreadLine
+			threadReply = c.Kind == "message.updated" && lined
 		} else if threadReply = p.ownThreadScan(l, m); !threadReply {
 			local = "wake_policy"
 		}

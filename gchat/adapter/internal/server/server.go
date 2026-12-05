@@ -1579,9 +1579,14 @@ func historyContent(l *ledger.Ledger, m *api.Message) (wire.InboundMessage, bool
 				saved.Text = saved.Text[:i]
 			}
 			// So is the line that says a room set to mentions delivered it as
-			// a reply in the identity's thread.
+			// a reply in the identity's thread. A turn that ends with that
+			// line and does not record it (the sender's line, or a record an
+			// older adapter saved without the field) is not used: the message
+			// is read as Chat has it.
 			if change.ProvenanceFramed && change.ThreadLine {
 				saved.Text = strings.TrimSuffix(saved.Text, "\n"+inbound.ThreadReplyLine)
+			} else if strings.HasSuffix(saved.Text, "\n"+inbound.ThreadReplyLine) {
+				return saved, false
 			}
 			if change.OriginalKind() == "message.updated" && id != m.Name {
 				// An edit folded into its held create was rendered without the

@@ -322,6 +322,31 @@ func TestThreadReplyLineOnAnEdit(t *testing.T) {
 	}
 }
 
+// gp-5qjn, Codex round 1's second finding: a reply that came before the
+// ledger knew the identity's earlier post is recorded as wake_policy. Once
+// the post is known, its first untagged edit comes as a reply in the
+// thread, with the line, and so does a second untagged edit, forwarded
+// because the first one was.
+func TestThreadReplyLineOnASecondEdit(t *testing.T) {
+	f := setup(t)
+	f.opts.Config.Settings.Defaults.Wake = config.WakeMentions
+	handle(t, f, event("reply", "message.created", message()))
+	if c := f.l.Changes[messageName]; c == nil || c.Reason != "wake_policy" || len(f.gc.Inbound()) != 0 {
+		t.Fatalf("before the post is known: change=%+v turns=%d", c, len(f.gc.Inbound()))
+	}
+	postAsSent(f.l, mayorPost, ownThread, replyAt.Add(-time.Minute))
+	for i, at := range []string{"2026-10-22T10:01:00Z", "2026-10-22T10:02:00Z"} {
+		m := message()
+		m.Text, m.LastUpdateTime = fmt.Sprintf("changed %d", i+1), at
+		handle(t, f, event("edit-"+at, "message.updated", m))
+		got := f.gc.Inbound()
+		want := framed(fmt.Sprintf("edited: changed %d", i+1)) + "\n" + wantThreadLine
+		if len(got) != i+1 || got[i].ProviderMessageID != messageName+"#updated#"+at || got[i].Text != want {
+			t.Fatalf("edit %d: turns=%d %+v, want text %q", i+1, len(got), got, want)
+		}
+	}
+}
+
 // Acceptance 1, once: a redelivered event, a second transport ID and a
 // catch-up pass make no second turn; an edit makes the one edited turn it
 // makes today in a room set to "all".
