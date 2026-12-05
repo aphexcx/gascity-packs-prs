@@ -1578,6 +1578,11 @@ func historyContent(l *ledger.Ledger, m *api.Message) (wire.InboundMessage, bool
 			if i := strings.LastIndex(saved.Text, "\n"); change.ProvenanceFramed && change.FixedLine && i >= 0 {
 				saved.Text = saved.Text[:i]
 			}
+			// So is the line that says a room set to mentions delivered it as
+			// a reply in the identity's thread.
+			if change.ProvenanceFramed && change.ThreadLine {
+				saved.Text = strings.TrimSuffix(saved.Text, "\n"+inbound.ThreadReplyLine)
+			}
 			if change.OriginalKind() == "message.updated" && id != m.Name {
 				// An edit folded into its held create was rendered without the
 				// adapter's prefix. Its own member link survives a later merge.
