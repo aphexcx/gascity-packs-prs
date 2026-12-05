@@ -1,0 +1,117 @@
+gp-5qjn: mutation checks
+
+Each mutant changes one line of gchat/adapter/internal/inbound/inbound.go or
+internal/server/server.go, through `go test -overlay`. Every mutant runs against
+the gp-5qjn tests and the existing own-thread and history tests. A mutant
+counts as killed only when a named test fails, and the unmutated baseline
+must pass first.
+
+Set 2 ran at 95b1e2a9, the head. All 9 mutants were killed.
+
+  m1 ignores the ledger's space kind on arrival.
+  m2 reads the event's kind before the ledger's.
+  m3 puts the line on every forwarded edit.
+  m4 puts no line on an edit.
+  m5 runs the arrival scan for a tagged message.
+  m6 takes an edit's line from the create's record only (Codex finding 2).
+  m7 removes the history fallback (Codex finding 3).
+  m8 makes history strip an unrecorded line.
+  m9 puts the line on a tag in the identity's thread.
+
+== baseline (no overlay)
+ok  	gchat-adapter/internal/inbound	7.227s
+ok  	gchat-adapter/internal/server	0.222s
+== m1_ledger_kind_ignored
+--- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts (4.13s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/ledger_dm_event_untyped (0.14s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/ledger_room_event_dm (3.13s)
+FAIL	gchat-adapter/internal/inbound	10.080s
+ok  	gchat-adapter/internal/server	0.286s
+== m2_event_kind_first
+--- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts (4.41s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/ledger_room_event_dm (3.56s)
+FAIL	gchat-adapter/internal/inbound	11.166s
+ok  	gchat-adapter/internal/server	0.320s
+== m3_edit_line_for_every_forwarded_edit
+--- FAIL: TestThreadReplyLineOnAnEdit (1.06s)
+    --- FAIL: TestThreadReplyLineOnAnEdit/untagged_edit_of_a_tag (0.26s)
+FAIL	gchat-adapter/internal/inbound	10.390s
+ok  	gchat-adapter/internal/server	0.234s
+== m4_no_edit_line
+--- FAIL: TestThreadReplyLineOnAnEdit (1.00s)
+    --- FAIL: TestThreadReplyLineOnAnEdit/untagged_edit (0.21s)
+--- FAIL: TestThreadReplyLineOnASecondEdit (0.31s)
+--- FAIL: TestIdentitysThreadReplyIsOneTurn (0.52s)
+    --- FAIL: TestIdentitysThreadReplyIsOneTurn/mentions (0.24s)
+FAIL	gchat-adapter/internal/inbound	13.556s
+ok  	gchat-adapter/internal/server	0.234s
+== m5_no_tag_skip
+--- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts (2.31s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/tagged (0.42s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/tagged_in_a_room_set_to_all (0.16s)
+FAIL	gchat-adapter/internal/inbound	8.819s
+ok  	gchat-adapter/internal/server	0.233s
+== m6_line_from_the_create_only
+--- FAIL: TestThreadReplyLineOnASecondEdit (0.18s)
+FAIL	gchat-adapter/internal/inbound	6.751s
+ok  	gchat-adapter/internal/server	0.352s
+== m7_no_history_fallback
+ok  	gchat-adapter/internal/inbound	10.556s
+--- FAIL: TestChatHistoryLeavesOutTheThreadLine (0.00s)
+    --- FAIL: TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded:_read_from_Chat (0.00s)
+    --- FAIL: TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded_under_catch-up:_read_from_Chat (0.00s)
+FAIL	gchat-adapter/internal/server	0.218s
+== m8_history_strips_unrecorded
+ok  	gchat-adapter/internal/inbound	6.211s
+--- FAIL: TestChatHistoryLeavesOutTheThreadLine (0.00s)
+    --- FAIL: TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded:_read_from_Chat (0.00s)
+    --- FAIL: TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded_under_catch-up:_read_from_Chat (0.00s)
+FAIL	gchat-adapter/internal/server	0.205s
+== m9_line_on_a_tag
+--- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts (1.85s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/tagged (0.29s)
+--- FAIL: TestUntaggedReplyInTheIdentitysThread (4.65s)
+    --- FAIL: TestUntaggedReplyInTheIdentitysThread/mentions_tagged (0.13s)
+--- FAIL: TestThreadReplyLineEndsOnlyThatTurn (1.44s)
+    --- FAIL: TestThreadReplyLineEndsOnlyThatTurn/mentions_tagged (0.19s)
+    --- FAIL: TestThreadReplyLineEndsOnlyThatTurn/mentions_tagged_catch_up (0.17s)
+--- FAIL: TestThreadReplyLineOnAnEdit (4.69s)
+
+Set 1 ran at 64c605e5's code, before the Codex fixes. All 5 mutants were killed.
+
+== baseline (no overlay)
+ok  	gchat-adapter/internal/inbound	3.602s
+== m1_ledger_kind_ignored
+--- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts (3.60s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/ledger_dm_event_untyped (0.07s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/ledger_room_event_dm (3.07s)
+FAIL
+FAIL	gchat-adapter/internal/inbound	6.571s
+FAIL
+== m2_event_kind_first
+--- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts (3.62s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/ledger_room_event_dm (3.07s)
+FAIL
+FAIL	gchat-adapter/internal/inbound	6.655s
+FAIL
+== m3_edit_line_without_flag
+--- FAIL: TestThreadReplyLineOnAnEdit (0.51s)
+    --- FAIL: TestThreadReplyLineOnAnEdit/untagged_edit_of_a_tag (0.12s)
+FAIL
+FAIL	gchat-adapter/internal/inbound	3.524s
+FAIL
+== m4_no_edit_line
+--- FAIL: TestThreadReplyLineOnAnEdit (0.51s)
+    --- FAIL: TestThreadReplyLineOnAnEdit/untagged_edit (0.13s)
+--- FAIL: TestIdentitysThreadReplyIsOneTurn (0.32s)
+    --- FAIL: TestIdentitysThreadReplyIsOneTurn/mentions (0.16s)
+FAIL
+FAIL	gchat-adapter/internal/inbound	4.864s
+FAIL
+== m5_no_tag_skip
+--- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts (0.61s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/tagged (0.08s)
+    --- FAIL: TestArrivalScansOwnThreadOnlyWhereItCounts/tagged_in_a_room_set_to_all (0.07s)
+FAIL
+FAIL	gchat-adapter/internal/inbound	3.717s
+FAIL
