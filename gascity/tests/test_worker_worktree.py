@@ -49,8 +49,11 @@ STAGED_START_FILES = (
 
 
 # The lane's own identities, as gc exports them to a session's pre_start.
+# GC_SESSION_ID is set only on the case that tests it: on a host running a
+# city, a process that carries a session id the city does not know can be
+# sent SIGTERM while it runs, which would cut a long fixture short.
+SESSION_ID = "ci-test-sid"
 LANE_IDENTITY = {
-    "GC_SESSION_ID": "ci-test-sid",
     "GC_SESSION_NAME": "rig--worker-sname",
     "GC_ALIAS": "rig/worker-alias",
     "GC_AGENT": "rig/worker-agent",
@@ -183,7 +186,7 @@ class Fixture:
         bead-read settings reach the script, and the bead read goes to the fake gc."""
         inherited = {
             key: value for key, value in os.environ.items()
-            if key not in ("GC_TRIGGER_BEAD_ID", "WORKER_WORKTREE_BEAD_READ_WAIT", "FAKE_GC_MODE")
+            if key not in ("GC_TRIGGER_BEAD_ID", "WORKER_WORKTREE_BEAD_READ_WAIT", "FAKE_GC_MODE", "GC_SESSION_ID")
         }
         return {
             **inherited,
@@ -744,10 +747,10 @@ class WorkerWorktreeTests(unittest.TestCase):
     def test_closed_last_ticket_is_not_checked_out_again(self) -> None:
         # Shape 1: the lane worked gp-old1; gp-old1 closed; a new ticket is routed to the lane;
         # the next start still carries gp-old1.
-        self.fx.set_bead("gp-old1", "in_progress", assignee="ci-test-sid", routed_to="rig/worker")
+        self.fx.set_bead("gp-old1", "in_progress", assignee="rig--worker-sname", routed_to="rig/worker")
         self.fx.run(self.lane, "gp-old1")
         sha = commit(self.lane, "old.txt", "old\n", "old bead work")
-        self.fx.set_bead("gp-old1", "closed", assignee="ci-test-sid", routed_to="rig/worker")
+        self.fx.set_bead("gp-old1", "closed", assignee="rig--worker-sname", routed_to="rig/worker")
         self.fx.set_bead("gp-new2", "open", routed_to="rig/worker")
         proc = self.fx.run(self.lane, "gp-old1")
         self.assert_detached_at_base(proc)
@@ -788,12 +791,13 @@ class WorkerWorktreeTests(unittest.TestCase):
         self.assertEqual(self.fx.bead_reads(), ["gp-read1"])
 
     def test_every_lane_identity_owns_an_assigned_ticket(self) -> None:
+        identities = {"GC_SESSION_ID": SESSION_ID, **LANE_IDENTITY}
         for n, key in enumerate(("GC_SESSION_ID", "GC_SESSION_NAME", "GC_ALIAS", "GC_AGENT"), start=1):
             with self.subTest(identity=key):
                 lane = self.fx.city / ".worktrees" / "rig" / f"lane-own{n}"
                 bead = f"gp-own{n}"
-                self.fx.set_bead(bead, "in_progress", assignee=LANE_IDENTITY[key], routed_to="rig/other")
-                proc = self.fx.run(lane, bead)
+                self.fx.set_bead(bead, "in_progress", assignee=identities[key], routed_to="rig/other")
+                proc = self.fx.run(lane, bead, env_extra={"GC_SESSION_ID": SESSION_ID})
                 self.assertEqual(self.branch_of(lane), bead)
                 self.assertNotIn("WARN", proc.stderr)
 
@@ -804,7 +808,7 @@ class WorkerWorktreeTests(unittest.TestCase):
         self.assertNotIn("WARN", proc.stderr)
 
     def test_in_progress_ticket_of_this_session_resumes_its_branch_and_commit(self) -> None:
-        self.fx.set_bead("gp-old1", "in_progress", assignee="ci-test-sid", routed_to="rig/worker")
+        self.fx.set_bead("gp-old1", "in_progress", assignee="rig--worker-sname", routed_to="rig/worker")
         self.fx.run(self.lane, "gp-old1")
         sha = commit(self.lane, "old.txt", "old\n", "old bead work")
         self.fx.run(self.lane, None)
@@ -834,20 +838,20 @@ class WorkerWorktreeTests(unittest.TestCase):
                 lane = self.fx.city / ".worktrees" / "rig" / f"lane-{status}"
                 bead = f"gp-{status}1"
                 self.fx.push_branch(bead, f"{status}.txt")  # its branch exists on the remote
-                self.fx.set_bead(bead, status, assignee="ci-test-sid", routed_to="rig/worker")
+                self.fx.set_bead(bead, status, assignee="rig--worker-sname", routed_to="rig/worker")
                 proc = self.fx.run(lane, bead)
                 self.assert_detached_at_base(proc, lane)
                 self.assertIn(status, self.warn_lines(proc)[0])
 
     def test_dirty_lane_whose_ticket_is_closed_stays_where_it_is(self) -> None:
-        self.fx.set_bead("gp-old1", "in_progress", assignee="ci-test-sid")
+        self.fx.set_bead("gp-old1", "in_progress", assignee="rig--worker-sname")
         self.fx.run(self.lane, "gp-old1")
         sha = git(self.lane, "rev-parse", "HEAD")
         (self.lane / "README.md").write_text("uncommitted edit\n", encoding="utf-8")
         (self.lane / "staged.txt").write_text("staged\n", encoding="utf-8")
         git(self.lane, "add", "staged.txt")
         (self.lane / "untracked.txt").write_text("rides along\n", encoding="utf-8")
-        self.fx.set_bead("gp-old1", "closed", assignee="ci-test-sid")
+        self.fx.set_bead("gp-old1", "closed", assignee="rig--worker-sname")
         proc = self.fx.run(self.lane, "gp-old1")
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(self.branch_of(self.lane), "gp-old1")
