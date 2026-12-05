@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- In a space set to `mentions`, the turn of a person's untagged reply in a thread where the identity posted earlier ends with the line `[reply in your thread]`, so the agent can tell it from a tag, and `gc gchat read` leaves that line out; a tag, a DM and a space set to `all` keep their text.
 - `gc gchat join --space spaces/ID` with no other flag joins a teammate's
   direct chat with no owner's code. It does so only after Google shows the
   identity invited, and only when Google types the conversation a direct

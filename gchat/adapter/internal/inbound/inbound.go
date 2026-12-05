@@ -157,6 +157,12 @@ type Processor struct {
 // ErrCredentials identifies a lookup held until Chat credentials or scopes are repaired.
 var ErrCredentials = errors.New("inbound: credentials unavailable")
 
+// ThreadReplyLine is the last line of a turn that a room set to mentions
+// delivers only as a person's untagged reply in a thread where the identity
+// posted earlier (ownThreadReply), so the agent can tell it from a tag. Its
+// change records it (ledger.ChangeState.ThreadLine), and history leaves it out.
+const ThreadReplyLine = "[reply in your thread]"
+
 func New(opts Options) (*Processor, error) {
 	if opts.Principals == nil {
 		opts.Principals = principal.New(principal.Options{})
@@ -246,7 +252,18 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 		s := l.Spaces[c.Space]
 		established := s != nil && (!s.JoinedAt.IsZero() || !s.MessageCursor.IsZero())
 		admitted := established && HistorySkipCause(l, c) == ""
-		threaded := !known && p.ownThread(l, m)
+		// observe below reads the scan's answer only for a message with no
+		// tag of the identity outside a DM, with the kind resolveSpace gives
+		// it: the ledger's, else the event's. It reads the room's setting
+		// after the scan, so a room set to all still scans here.
+		kind := ""
+		if s != nil {
+			kind = s.Kind
+		}
+		if kind == "" && m.Space != nil {
+			kind = spaceKind(m.Space)
+		}
+		threaded := !known && kind != "dm" && !mentions(m, id) && p.ownThread(l, m)
 		p.opts.LedgerMu.Unlock()
 		if known {
 			continue
@@ -1089,7 +1106,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	}
 	w := p.envelope(id, c.Space, s.Kind, m.Sender, state.Thread)
 	w.Text = renderMentions(m)
-	framed := false
+	framed, threadReply := false, false
 	if c.Kind == "message.deleted" && !state.Mine {
 		w.Text = "deleted"
 		// Without a cached sender for this deletion, preserve the original actor and frame.
@@ -1102,8 +1119,12 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 				}
 			}
 		}
-	} else if local == "" && !forwarded && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) && !p.ownThread(l, m) {
-		local = "wake_policy"
+	} else if local == "" && !forwarded && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) {
+		// A room set to mentions delivers a person's reply in the identity's
+		// thread as it delivers a tag; the turn's last line tells them apart.
+		if threadReply = p.ownThread(l, m); !threadReply {
+			local = "wake_policy"
+		}
 	}
 	if local == "" && c.Kind != "message.deleted" {
 		w.Text, w.Attachments = NormalizeContent(ctx, p.opts.Chat, p.opts.Config.Endpoints, m, p.mediaStore())
@@ -1117,6 +1138,9 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	if !framed {
 		w.Text = provenance.Render(speaker, w.Text)
 	}
+	if threadReply {
+		w.Text += "\n" + ThreadReplyLine
+	}
 	if claimLine != "" {
 		w.Text += "\n" + claimLine
 	}
@@ -1129,7 +1153,12 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 				return err
 			}
 		}
-		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, claimEvent)
+		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, func(l *ledger.Ledger) {
+			claimEvent(l)
+			if c := l.Changes[id]; c != nil && threadReply {
+				c.ThreadLine = true
+			}
+		})
 	}); err != nil {
 		return err
 	}
