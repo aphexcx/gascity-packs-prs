@@ -1,0 +1,207 @@
+gp-5qjn: the red runs (tests first)
+
+Each run used the verify function of origin/main's .claude/skills/verify/SKILL.md,
+run from bash in a clean clone of the branch. The `go test -json` stream is
+summarized here: one line per test and subtest, then the output of each failure.
+
+Run 1 at ca1db0f5 = base 0b1af736 + tests A and B and the history test. Production code is unchanged.
+
+  verify -C gchat/adapter go test -count=1 -json -run '^(TestUntaggedReplyInTheIdentitysThread|TestThreadReplyLineEndsOnlyThatTurn|TestThreadReplyLineInAMergedTurn|TestIdentitysThreadReplyIsOneTurn|TestIdentitysThreadReplyGoesAtOnceWithTheWindow|TestIdentitysThreadReplyIsAcknowledgedAsAddressed|TestIdentitysThreadRuleMakesNoGoogleCall|TestChatHistoryLeavesOutTheThreadLine|TestChatOwnerHistoryLeavesOutTheFixedLine)$' ./internal/inbound/ ./internal/server/
+  exit 1
+
+Expected red (A): the five rows of TestUntaggedReplyInTheIdentitysThread that a room
+set to mentions delivers untagged, TestThreadReplyLineEndsOnlyThatTurn/mentions and
+/mentions_catch_up, TestThreadReplyLineInAMergedTurn, and the two adapter-line rows of
+TestChatHistoryLeavesOutTheThreadLine. Expected green at the base (B, guards): a tagged reply
+in the same thread, a DM, and a room set to all, under catch-up as well; the sender's own
+line in history; and the existing own-thread and fixed-line tests.
+
+FAIL server TestChatHistoryLeavesOutTheThreadLine/the_adapter's_line
+FAIL server TestChatHistoryLeavesOutTheThreadLine/the_adapter's_line_under_catch-up
+PASS server TestChatHistoryLeavesOutTheThreadLine/a_line_the_sender_wrote
+FAIL server TestChatHistoryLeavesOutTheThreadLine
+PASS server TestChatOwnerHistoryLeavesOutTheFixedLine/the_adapter's_line
+PASS server TestChatOwnerHistoryLeavesOutTheFixedLine/a_line_the_sender_wrote
+PASS server TestChatOwnerHistoryLeavesOutTheFixedLine
+FAIL inbound TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier
+FAIL inbound TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier
+FAIL inbound TestUntaggedReplyInTheIdentitysThread/mentions_group_chat
+PASS inbound TestUntaggedReplyInTheIdentitysThread/all_sent_earlier
+PASS inbound TestUntaggedReplyInTheIdentitysThread/all_other_thread
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_other_thread
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_observed_other_thread
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_person_earlier
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_no_post
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_sent_later
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_observed_later
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_sent_same_time
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed
+FAIL inbound TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed
+FAIL inbound TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_split_send_later_part
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_reply_without_thread
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_reply_with_empty_thread
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_identity_own
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_chat_app
+PASS inbound TestUntaggedReplyInTheIdentitysThread/mentions_tagged
+PASS inbound TestUntaggedReplyInTheIdentitysThread/dm_sent_earlier
+PASS inbound TestUntaggedReplyInTheIdentitysThread/dm_no_post
+FAIL inbound TestUntaggedReplyInTheIdentitysThread
+FAIL inbound TestThreadReplyLineEndsOnlyThatTurn/mentions
+FAIL inbound TestThreadReplyLineEndsOnlyThatTurn/mentions_catch_up
+PASS inbound TestThreadReplyLineEndsOnlyThatTurn/mentions_tagged
+PASS inbound TestThreadReplyLineEndsOnlyThatTurn/mentions_tagged_catch_up
+PASS inbound TestThreadReplyLineEndsOnlyThatTurn/dm
+PASS inbound TestThreadReplyLineEndsOnlyThatTurn/all
+PASS inbound TestThreadReplyLineEndsOnlyThatTurn/all_catch_up
+FAIL inbound TestThreadReplyLineEndsOnlyThatTurn
+FAIL inbound TestThreadReplyLineInAMergedTurn
+PASS inbound TestIdentitysThreadReplyIsOneTurn/mentions
+PASS inbound TestIdentitysThreadReplyIsOneTurn/all
+PASS inbound TestIdentitysThreadReplyIsOneTurn
+PASS inbound TestIdentitysThreadReplyGoesAtOnceWithTheWindow
+PASS inbound TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions
+PASS inbound TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today
+PASS inbound TestIdentitysThreadReplyIsAcknowledgedAsAddressed
+PASS inbound TestIdentitysThreadRuleMakesNoGoogleCall
+
+-- output of TestChatHistoryLeavesOutTheThreadLine/the_adapter's_line:
+    history_thread_line_test.go:55: history = true "hello\n[reply in your thread]", want "hello"
+-- output of TestChatHistoryLeavesOutTheThreadLine/the_adapter's_line_under_catch-up:
+    history_thread_line_test.go:55: history = true "hello\n[reply in your thread]", want "hello"
+-- output of TestUntaggedReplyInTheIdentitysThread/mentions_sent_earlier:
+    own_thread_test.go:184: turn: {ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:13:23.016437 +0000 UTC}
+-- output of TestUntaggedReplyInTheIdentitysThread/mentions_observed_earlier:
+    own_thread_test.go:184: turn: {ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:13:23.11436 +0000 UTC}
+-- output of TestUntaggedReplyInTheIdentitysThread/mentions_group_chat:
+    own_thread_test.go:184: turn: {ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:13:23.183527 +0000 UTC}
+-- output of TestUntaggedReplyInTheIdentitysThread/mentions_sent_untimed_then_observed:
+    own_thread_test.go:184: turn: {ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:13:23.875285 +0000 UTC}
+-- output of TestUntaggedReplyInTheIdentitysThread/mentions_split_send_first_part:
+    own_thread_test.go:184: turn: {ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:13:23.945768 +0000 UTC}
+-- output of TestThreadReplyLineEndsOnlyThatTurn/mentions:
+    own_thread_test.go:232: turns=1 [{ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:13:24.46292 +0000 UTC}], want one with text "[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]\nhello\n[reply in your thread]"
+-- output of TestThreadReplyLineEndsOnlyThatTurn/mentions_catch_up:
+    own_thread_test.go:232: turns=1 [{ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[catch-up]
+        [from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:13:24.53834 +0000 UTC}], want one with text "[catch-up]\n[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]\nhello\n[reply in your thread]"
+-- output of TestThreadReplyLineInAMergedTurn:
+    own_thread_test.go:265: merged turn: "[catch-up: 2 messages, oldest first; 2026-11-01 10:00 to 2026-11-01 10:00 UTC. Each has its own from line.]\n[from: Reader <456@example.com> | organization | item gchat:spaces/room/messages/m001]\nbody-001\n[from: Reader <456@example.com> | organization | item gchat:spaces/room/messages/m002]\nbody-002"
+
+packages: inbound=fail, server=fail
+tests and subtests: 48 ran, 35 pass, 13 fail, 0 skip
+
+Run 2 at 86ef8735 = run 1's commit + the seam Processor.ownThread (New sets it to
+ownThreadReply; no change in behavior) + test C.
+
+  verify -C gchat/adapter go test -count=1 -json -run '^(TestArrivalScansOwnThreadOnlyWhereItCounts|TestIdentitysThreadReplyIsAcknowledgedAsAddressed)$' ./internal/inbound/
+
+  exit 1
+
+Expected red (C): in a DM and for a tagged message, the arrival path scans once where the
+answer cannot count. Expected green: an untagged message in a room set to mentions scans on
+arrival and again at the wake gate (2); in a room set to all it scans on arrival only (1).
+The acknowledgement rows are unchanged.
+
+FAIL inbound TestArrivalScansOwnThreadOnlyWhereItCounts/dm
+FAIL inbound TestArrivalScansOwnThreadOnlyWhereItCounts/dm_with_the_default_all
+FAIL inbound TestArrivalScansOwnThreadOnlyWhereItCounts/tagged
+FAIL inbound TestArrivalScansOwnThreadOnlyWhereItCounts/tagged_in_a_room_set_to_all
+PASS inbound TestArrivalScansOwnThreadOnlyWhereItCounts/untagged_in_a_room_set_to_mentions
+PASS inbound TestArrivalScansOwnThreadOnlyWhereItCounts/untagged_in_a_room_set_to_all
+FAIL inbound TestArrivalScansOwnThreadOnlyWhereItCounts
+PASS inbound TestIdentitysThreadReplyIsAcknowledgedAsAddressed/mentions
+PASS inbound TestIdentitysThreadReplyIsAcknowledgedAsAddressed/all_as_today
+PASS inbound TestIdentitysThreadReplyIsAcknowledgedAsAddressed
+
+-- output of TestArrivalScansOwnThreadOnlyWhereItCounts/dm:
+    own_thread_scan_test.go:84: scans=1, want 0
+-- output of TestArrivalScansOwnThreadOnlyWhereItCounts/dm_with_the_default_all:
+    own_thread_scan_test.go:84: scans=1, want 0
+-- output of TestArrivalScansOwnThreadOnlyWhereItCounts/tagged:
+    own_thread_scan_test.go:84: scans=1, want 0
+-- output of TestArrivalScansOwnThreadOnlyWhereItCounts/tagged_in_a_room_set_to_all:
+    own_thread_scan_test.go:84: scans=1, want 0
+
+packages: inbound=fail
+tests and subtests: 10 ran, 5 pass, 5 fail, 0 skip
+
+Run 3, for the self-review's MINOR 2: an edit of such a reply carries the line too. It
+runs the head's own_thread_test.go over 07dfa91f's code, in a clean clone at
+07dfa91f, with `go test -overlay` keyed on the physical path of that file. The
+overlay took effect: TestThreadReplyLineOnAnEdit exists only in the new file,
+and it ran.
+
+  verify -C gchat/adapter go test -count=1 -json -overlay <overlay of own_thread_test.go> -run '^(TestThreadReplyLineOnAnEdit|TestIdentitysThreadReplyIsOneTurn)$' ./internal/inbound/
+  exit 1
+
+Expected red: the untagged edit rows (TestThreadReplyLineOnAnEdit/untagged_edit and
+TestIdentitysThreadReplyIsOneTurn/mentions). Expected green: the edit that tags,
+the room set to all before the edit, an untagged edit of a tag, and the room set
+to all.
+
+FAIL inbound TestThreadReplyLineOnAnEdit/untagged_edit
+PASS inbound TestThreadReplyLineOnAnEdit/edit_that_tags
+PASS inbound TestThreadReplyLineOnAnEdit/room_set_to_all_before_the_edit
+PASS inbound TestThreadReplyLineOnAnEdit/untagged_edit_of_a_tag
+FAIL inbound TestThreadReplyLineOnAnEdit
+FAIL inbound TestIdentitysThreadReplyIsOneTurn/mentions
+PASS inbound TestIdentitysThreadReplyIsOneTurn/all
+FAIL inbound TestIdentitysThreadReplyIsOneTurn
+
+-- output of TestThreadReplyLineOnAnEdit/untagged_edit:
+    own_thread_test.go:312: turns=2 [{ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello
+        [reply in your thread] ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:44:13.275981 +0000 UTC} {ProviderMessageID:spaces/room/messages/one#updated#2026-10-22T10:01:00Z Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        edited: changed ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:44:13.349733 +0000 UTC}], want the edit's text "[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]\nedited: changed\n[reply in your thread]"
+-- output of TestIdentitysThreadReplyIsOneTurn/mentions:
+    own_thread_test.go:357: after the edit: [{ProviderMessageID:spaces/room/messages/one Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        hello
+        [reply in your thread] ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:44:13.840673 +0000 UTC} {ProviderMessageID:spaces/room/messages/one#updated#2026-10-22T10:01:00Z Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        edited: changed ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 20:44:13.921735 +0000 UTC}]
+
+packages: inbound=fail
+tests and subtests: 8 ran, 4 pass, 4 fail, 0 skip
+
+Run 4, for Codex round 1's findings 2 and 3, uses the same overlay method as
+run 3. It runs the head's own_thread_test.go and history_thread_line_test.go
+over 64c605e5's code, in a clean clone at 64c605e5.
+
+  verify -C gchat/adapter go test -count=1 -json -overlay <overlay of the two test files> -run '^(TestThreadReplyLineOnASecondEdit|TestThreadReplyLineOnAnEdit|TestChatHistoryLeavesOutTheThreadLine)$' ./internal/inbound/ ./internal/server/
+  exit 1
+
+Expected red: TestThreadReplyLineOnASecondEdit (the second untagged edit) and the two
+unrecorded rows of TestChatHistoryLeavesOutTheThreadLine. Expected green: the
+adapter's line rows, the row with no line, and every row of TestThreadReplyLineOnAnEdit.
+
+PASS server TestChatHistoryLeavesOutTheThreadLine/the_adapter's_line
+PASS server TestChatHistoryLeavesOutTheThreadLine/the_adapter's_line_under_catch-up
+FAIL server TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded:_read_from_Chat
+FAIL server TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded_under_catch-up:_read_from_Chat
+PASS server TestChatHistoryLeavesOutTheThreadLine/no_line,_none_recorded
+FAIL server TestChatHistoryLeavesOutTheThreadLine
+PASS inbound TestThreadReplyLineOnAnEdit/untagged_edit
+PASS inbound TestThreadReplyLineOnAnEdit/edit_that_tags
+PASS inbound TestThreadReplyLineOnAnEdit/room_set_to_all_before_the_edit
+PASS inbound TestThreadReplyLineOnAnEdit/untagged_edit_of_a_tag
+PASS inbound TestThreadReplyLineOnAnEdit
+FAIL inbound TestThreadReplyLineOnASecondEdit
+
+-- output of TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded:_read_from_Chat:
+    history_thread_line_test.go:62: history = true "hello\n[reply in your thread]", want false ""
+-- output of TestChatHistoryLeavesOutTheThreadLine/the_line_not_recorded_under_catch-up:_read_from_Chat:
+    history_thread_line_test.go:62: history = true "hello\n[reply in your thread]", want false ""
+-- output of TestThreadReplyLineOnASecondEdit:
+    own_thread_test.go:345: edit 2: turns=2 [{ProviderMessageID:spaces/room/messages/one#updated#2026-10-22T10:01:00Z Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        edited: changed 1
+        [reply in your thread] ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 21:03:54.505384 +0000 UTC} {ProviderMessageID:spaces/room/messages/one#updated#2026-10-22T10:02:00Z Conversation:{ScopeID:examplecity Provider:gchat AccountID:example ConversationID:spaces/room ParentConversationID: Kind:room} Actor:{ID:users/456 DisplayName:Reader IsBot:false} Text:[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]
+        edited: changed 2 ExplicitTarget: ReplyToMessageID:spaces/room/threads/topic Attachments:[] DedupKey: ReceivedAt:2026-12-05 21:03:54.585443 +0000 UTC}], want text "[from: Reader <users/456> | external | item gchat:spaces/room/messages/one]\nedited: changed 2\n[reply in your thread]"
+
+packages: inbound=fail, server=fail
+tests and subtests: 12 ran, 8 pass, 4 fail, 0 skip
