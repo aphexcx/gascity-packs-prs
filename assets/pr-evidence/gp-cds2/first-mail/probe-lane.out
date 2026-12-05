@@ -1,0 +1,40 @@
+
+$ session 1 claims zz-wait: pre_start
+WORKTREE <scratch>/lanes/lane-probe zz-wait 327a73e
+
+$ session 1 ends with: committed done.txt, an uncommitted edit to a.txt, untracked notes.txt
+ M a.txt
+?? notes.txt
+
+$ case A: the same ticket is claimed again in the same lane (event came, nothing else ran)
+worker-worktree: WARN moved aside /private<W>/lanes/lane-probe -> /private<W>/lanes/lane-probe.aside-20261203T070421Z (tracked modifications present); nothing was deleted
+worker-worktree: WARN detached /private<W>/lanes/lane-probe.aside-20261203T070421Z at 04a659902d09cf951be4e18d91ae4723e9341dcb; preserved tracked edits:
+ M a.txt
+worker-worktree: WARN Recovery: own ticket's work at /private<W>/lanes/lane-probe.aside-20261203T070421Z (branch: zz-wait)
+WORKTREE /private<W>/lanes/lane-probe zz-wait 04a6599
+
+$ what the new session finds in the lane
+zz-wait
+04a6599 zz-wait: committed work
+a.txt
+done.txt
+
+$ the aside
+<W>/lanes/lane-probe.aside-20261203T070421Z
+ M a.txt
+?? notes.txt
+04a6599
+
+$ case B: another ticket ran in the lane in between, then zz-wait comes back
+worker-worktree: WARN moved aside /private<W>/lanes/lane-probe -> /private<W>/lanes/lane-probe.aside-20261203T070424Z (tracked modifications present); nothing was deleted
+worker-worktree: WARN Recovery: another ticket's work at /private<W>/lanes/lane-probe.aside-20261203T070424Z (branch: zz-wait)
+WORKTREE /private<W>/lanes/lane-probe zz-other 327a73e
+lane now on: zz-other
+a.txt
+worker-worktree: WARN branch zz-wait is checked out at /private<W>/lanes/lane-probe.aside-20261203T070424Z; leaving /private<W>/lanes/lane-probe detached at its tip. Do not create a second branch naming the bead. Follow the worker role's held-branch rule.
+WORKTREE /private<W>/lanes/lane-probe detached 04a6599
+lane now on: 
+04a6599 zz-wait: committed work
+a.txt
+done.txt
+W=<scratch>

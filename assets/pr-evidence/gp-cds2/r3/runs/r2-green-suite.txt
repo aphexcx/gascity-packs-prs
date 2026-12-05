@@ -1,0 +1,7 @@
+HEAD 2c3403d671329d880d7a905199ddc1b7262c1561
+tree-changes: 0
+check: sweep -rf -k unreadable
+start 2026-12-04T01:34:41Z
+s.s.                                                                     [100%]
+2 passed, 2 skipped, 39 deselected in 1.45s
+exit=0 end 2026-12-04T01:34:44Z
