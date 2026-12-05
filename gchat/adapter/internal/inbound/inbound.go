@@ -149,6 +149,9 @@ type Processor struct {
 	windowChanged chan struct{}
 	windowWait    func(context.Context, time.Duration, <-chan struct{}) error
 	recoverHeld   map[string]bool
+	// ownThread is ownThreadReply, the scan of the ledger for the identity's
+	// earlier post in a thread; tests count its calls.
+	ownThread func(*ledger.Ledger, *api.Message) bool
 }
 
 // ErrCredentials identifies a lookup held until Chat credentials or scopes are repaired.
@@ -195,7 +198,7 @@ func New(opts Options) (*Processor, error) {
 		opts.Save = func(l *ledger.Ledger) error { return l.Save(opts.LedgerPath) }
 	}
 	p := &Processor{opts: opts, gate: make(chan struct{}, 1), wait: wait, raiseTried: map[string]time.Time{}, unanswered: make(map[string]time.Time),
-		windowChanged: make(chan struct{}, 1), windowWait: windowWait, recoverHeld: map[string]bool{}}
+		windowChanged: make(chan struct{}, 1), windowWait: windowWait, recoverHeld: map[string]bool{}, ownThread: ownThreadReply}
 	opts.LedgerMu.Lock()
 	for id, c := range opts.Ledger.Changes {
 		if isHeld(c) {
@@ -243,7 +246,7 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 		s := l.Spaces[c.Space]
 		established := s != nil && (!s.JoinedAt.IsZero() || !s.MessageCursor.IsZero())
 		admitted := established && HistorySkipCause(l, c) == ""
-		threaded := !known && ownThreadReply(l, m)
+		threaded := !known && p.ownThread(l, m)
 		p.opts.LedgerMu.Unlock()
 		if known {
 			continue
@@ -1099,7 +1102,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 				}
 			}
 		}
-	} else if local == "" && !forwarded && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) && !ownThreadReply(l, m) {
+	} else if local == "" && !forwarded && s.Kind != "dm" && s.Wake == "mentions" && !mentions(m, p.identity()) && !p.ownThread(l, m) {
 		local = "wake_policy"
 	}
 	if local == "" && c.Kind != "message.deleted" {
