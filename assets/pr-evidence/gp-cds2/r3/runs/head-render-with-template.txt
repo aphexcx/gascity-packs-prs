@@ -1,0 +1,64 @@
+HEAD 38189c655c50372ad195c224ae8a5d40a2bee80d
+tree-changes: 0
+check: render 
+start 2026-12-04T02:02:34Z
+...........F............................................................ [ 75%]
+.......................                                                  [100%]
+=================================== FAILURES ===================================
+_ test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json _
+
+tmp_path = PosixPath('<path>')
+gc_test_bin = PosixPath('<home-path>')
+
+    def test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json(
+        tmp_path: Path, gc_test_bin: Path
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding="gc",
+            city_pack=REPO_ROOT / "gascity",
+        )
+        fake_bin = tmp_path / "fake-bin"
+        fake_bin.mkdir()
+        calls = tmp_path / "nested-gc-calls"
+        nested_gc = fake_bin / "gc"
+        nested_gc.write_text(
+            textwrap.dedent(
+                """\
+                #!/bin/sh
+                printf '%s\n' "$*" >>"$GC_TEST_CALLS"
+                if [ "$1" = hook ] && [ "$2" = --claim ] && [ "$3" = --drain-ack ] && [ "$4" = --json ]; then
+                  printf '%s\n' '{"action":"work","bead_id":"bd-123","assignee":"worker","route":"gc.implementation-worker"}'
+                elif [ "$1" = b""d ] && [ "$2" = show ] && [ "$3" = bd-123 ] && [ "$4" = --json ]; then
+                  printf '%s\n' '{"id":"bd-123","status":"in_progress","assignee":"worker","metadata":{"gc.routed_to":"gc.implementation-worker","gc.root_bead_id":"root-1","gc.continuation_group":"group-1"}}'
+                else
+                  printf 'unexpected nested gc invocation: %s\n' "$*" >&2
+                  exit 2
+                fi
+                """
+            ),
+            encoding="utf-8",
+        )
+        nested_gc.chmod(0o755)
+        env = {
+            **workspace.env,
+            "BEADS_ACTOR": "worker",
+            "GC_AGENT": "gc.implementation-worker",
+            "GC_TEST_CALLS": str(calls),
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+        }
+    
+        result = run_gc(gc_test_bin, workspace, "gc", "claim", env=env)
+    
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: CLAIM_REJECTED route mismatch for bd-123
+E         CLAIM_REJECTED verification failed for bd-123 after 1 attempts
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', 'gc', 'claim'], returncode=1, stdout='', stderr='CLAIM_REJECTED route mismatch for bd-123\nCLAIM_REJECTED verification failed for bd-123 after 1 attempts\n').returncode
+
+tests/test_gc_role_prompt_integration.py:539: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_prompt_integration.py::test_registered_claim_command_dispatches_store_aware_show_and_normalizes_json
+1 failed, 94 passed in 480.64s (0:08:00)
+exit=1 end 2026-12-04T02:10:35Z

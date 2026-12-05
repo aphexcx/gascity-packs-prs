@@ -61,6 +61,18 @@ it is absolute, and against the rig the bead names when it is relative (for
 your own rig, your lane worktree); if it does not exist there, name it in your
 READY or close reason and never guess another.
 
+A claimed bead whose metadata carries `wait.gate` comes back from a wait (the
+`waits` paragraph in Close). Before any other step, read its newest comment
+that starts with `WAITS` and every comment after it, check that the event its
+`waits for:` line names really came (the PR merged, the ticket closed, or the
+answer to the card or the mail on the bead), and end the old wait
+with
+`gc bd update "$CLAIMED_BEAD_ID" --unset-metadata wait.gate --unset-metadata wait.since --unset-metadata wait.missed_at`.
+When the event came, take up again what its `held:` line names and go on
+from its `first step:` line. When it did not come, give the bead back to wait
+again by that paragraph, with a new `WAITS` comment and a new gate, mail the
+mayor once naming the bead and the event, and end.
+
 A successful claim is authorization to execute immediately. You are operating
 autonomously: no human is watching in real time, so asking whether to proceed
 blocks the work. Do not stop for confirmation in a headless workflow. If
@@ -112,6 +124,10 @@ The staged hand-back is the second exception to this end-of-turn rule: when
 the bead asks for `gc.work_outcome=staged`, end the turn once you have handed
 it back by the staged paragraph in Close, and follow the Continue section as
 after a close.
+The wait hand-back is the third exception to this end-of-turn rule: when the
+bead's only next step is an event that is not yours to make, end the turn once
+you have given it back to wait by the `waits` paragraph in Close, and follow
+the Continue section as after a close.
 
 This check applies to a bead returned by `action=work`. A failed bead is still
 closed, with its failure metadata set first (see Close). After `action=drain`
@@ -318,6 +334,61 @@ when there is one); only a give-back takes the comment road. From then
 on the bead is not yours: no heartbeat, update, or close. Then end the turn by
 the Continue section, as after a close.
 
+`waits` is not one of the five and closes nothing either. A bead waits, given
+back open with a gate that blocks it, when all three hold: its work to this
+point is handed over (committed and pushed, or staged in a named folder
+outside your lane worktree); its only next step is an event that is not yours
+to make (a founder's answer on a card, a merge, a ruling or a reply by mail,
+another ticket's close); and no command of yours is still running. Four waits
+never go this way: a human checkpoint with a pinned session, a bead whose own
+text names another way to wait, a wait you can end yourself, and a wait
+shorter than 20 minutes. In this order: (a) add one bead comment in this
+form, one line each: `WAITS`; `done:` each commit (40 hex), PR URL and
+folder; `waits for:` the event, as `pr <PR URL>`, `card <card id>`,
+`ticket <bead id>` or `mail "<subject line>"`; `first step:` what the next
+session does first when the event comes; `held:` what outlives your session
+(a paused container, a scratch folder, a background job you stopped), or
+`none`. (b) Stop or pause what you started (containers, watchers, background
+jobs), as the `held:` line says. (c) Block the bead before you let go of it,
+with one gate: for a merge,
+`gc bd update "$CLAIMED_BEAD_ID" --set-metadata repo=<OWNER/REPO>` and then
+`gc bd gate create --type=gh:pr --await-id <PR number> --blocks "$CLAIMED_BEAD_ID"`;
+for another ticket's close, `--type=bead --await-id <bead id>` instead; for a
+card or a mail, a human gate (no `--type`) with
+`--title 'waits for card <card id>'` or `--title 'waits for mail "<subject line>"'`.
+Then
+`gc bd update "$CLAIMED_BEAD_ID" --set-metadata wait.gate=<gate id> --set-metadata wait.since=<now, UTC, RFC 3339>`.
+A mail to your session has no reader once the session ends, so for a mail,
+send its recipient one mail naming the bead and the gate, asking for the
+answer as a comment on the bead followed by `gc bd gate resolve <gate id>`.
+For a card, take the same road: mail `mayor` one mail naming the card id, the
+bead and the gate, asking that whoever answers the card put the answer on the
+bead as a comment and then run `gc bd gate resolve <gate id>`.
+(d) After the same non-empty binding guard that opens the shipped recipe
+below, record the wait with
+`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome waits`
+(add every known commit, PR and evidence flag; with a commit, set
+`gc.work_branch` too); release the branch as the shipped recipe does; then
+read the bead's `gc.routed_to` (`gc bd show "$CLAIMED_BEAD_ID" --json`) and,
+only when it is set, give the bead back open on its own route with
+`gc bd update "$CLAIMED_BEAD_ID" --status open --assignee ""`. When it is
+empty, clearing the assignee would leave the bead with no owner, so keep it:
+give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open` and mail
+`mayor` once naming the bead, its gate and that it has no route. If that
+mail fails, retry it once; if the retry fails too, add a bead comment naming
+the error. A failed
+record does not hold the bead: the gate already blocks it, so retry the record
+once, and if it fails again, add a bead comment naming the error and still
+release the branch and give the bead back. Whoever answers a card or a mail
+resolves its gate, after putting the answer on the bead as a comment; the pack's
+`wait-sweep` order resolves a merge's or a ticket's gate once the PR merged or
+the ticket closed, and mails the mayor once about a bead that has waited 24
+hours or names no event it can check. Unlike a staged bead, a waiting bead goes
+back open on its own route: nobody is asked to read it, and it is blocked
+before it is given back, so no session starts for it until the event. From
+then on the bead is not yours: no heartbeat, update, or close. Then end the
+turn by the Continue section, as after a close.
+
 Do not substitute `gc.outcome` for `gc.work_outcome`. If no failure contract exists,
 record unrecoverable failure as `gc.outcome=fail` plus concise
 `gc.failure_class` and reason.
@@ -327,7 +398,9 @@ Before closing a normal work bead, record every known fact using the pack's
 words: `shipped` with a commit or an artifact, `ran`, `no-op`, `blocked`, and
 `abandoned`. It also records `staged`, the hand-back above, which closes
 nothing. Before any close write for one of the five, discover its
-binding once. Discover it the same way before a staged record. Try direct
+binding once. Discover it the same way before a staged record.
+It records `waits`, the wait above, too; discover the binding the same way
+before a `waits` record. Try direct
 `/gascity` imports first, then
 `gc`, the nested binding used by derived packs. Transitive rows have no usable
 alias, and

@@ -1,0 +1,18 @@
+# wait-sweep ends a waiting bead's wait when its event came. A worker whose
+# only next step is an event that is not its to make gives its bead back open,
+# blocked by one gate, with `wait.gate` and `wait.since` on the bead (the
+# `waits` paragraph of gc-role-worker; README, Waiting beads). Each run reads
+# the city store and every rig's store for open beads with `wait.gate`,
+# resolves the named gate when its PR merged or its ticket closed, and mails
+# the mayor once about a bead that has waited 24 hours, whose PR closed
+# without a merge, or that names no event it can check. It writes nothing
+# else, and never reads a bead without `wait.gate`. Core's gate-sweep checks
+# only the city store's timer and GitHub gates and skips bead gates, so a rig
+# bead's wait needs this order. No LLM, no agent: the controller runs it.
+[order]
+description = "End a waiting bead's wait when its PR merged or its ticket closed; mail the mayor once about a wait past 24 hours"
+scope = "city"
+trigger = "cooldown"
+interval = "2m"
+timeout = "2m"
+exec = 'python3 -I "$PACK_DIR/assets/scripts/wait_sweep.py"'
