@@ -1,0 +1,19 @@
+context	command	exit
+original PR head plus transfer test	env -u GC_BIN go test -count=1 -v -run '^TestUploadAttachmentTransferSize$' ./internal/chat	1
+revised reader	env -u GC_BIN go test -count=1 -v -run '^TestUploadAttachmentTransferSize$' ./internal/chat	0
+scratch timing, missing shared fixture helper	env -u GC_BIN go test -count=1 -v -run '^TestProbePerfOfficeUpload$' ./internal/chat	1
+scratch timing with shared fixture and hook	env -u GC_BIN go test -count=1 -v -run '^TestProbePerfOfficeUpload$' ./internal/chat	0
+revised reader, both names and growth settings	env -u GC_BIN go test -count=1 -v -run '^TestLargeUploadClientByteLimit$' ./internal/chat	0
+scratch raw-file mutation, growing Office case fails	env -u GC_BIN go test -count=1 -v -run '^TestLargeUploadClientByteLimit$' ./internal/chat	1
+scratch compatibility, default fake listener	env -u GC_BIN go test -count=1 -v -run '^TestProbe(Story3Types|Story4Limits|Story4Root)$' ./internal/chat	0
+default listener, port in error text differs	python3 -I "$COMPARE_ROWS" "$HEAD_ROWS" "$PROBE_LOG"	1
+scratch compatibility, fixed port for the closed text file	env -u GC_BIN go test -count=1 -v -run '^TestProbe(Story3Types|Story4Limits|Story4Root)$' ./internal/chat	0
+fixed port, one stored-part count differs	python3 -I "$COMPARE_ROWS" "$HEAD_ROWS" "$PROBE_LOG"	1
+scratch compatibility, same fixed port	env -u GC_BIN go test -count=1 -v -run '^TestProbe(Story3Types|Story4Limits|Story4Root)$' ./internal/chat	0
+same fixed port, all rows equal	python3 -I "$COMPARE_ROWS" "$HEAD_ROWS" "$PROBE_LOG"	0
+original PR head, closed-file race control	env -u GC_BIN go test -count=8 -v -run '^TestProbeStory4Limits$' ./internal/chat	0
+original PR head, expanded race control	env -u GC_BIN go test -count=50 -v -run '^TestProbeStory4Limits$' ./internal/chat	0
+vet	env -u GC_BIN go vet ./...	0
+focused packages	env -u GC_BIN go test -count=1 -json ./internal/chat ./internal/server ./internal/fakes/fakegoogle	0
+standard suite	env -u GC_BIN GOMAXPROCS=2 go test -p 1 -count=1 -timeout=30m -json ./...	0
+local path scan from repository root	rg -n '/(tmp|Users|private|var/folders|home/)' assets/pr-evidence/gp-m9ze	1
