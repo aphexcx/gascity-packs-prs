@@ -53,6 +53,7 @@ type Server struct {
 	MembershipRequests         []string
 	HistoryRequests            []HistoryRequest
 	Media                      map[string][]byte
+	MultipartContentTypes      map[string]string
 	// People maps users/<id> to the address the directory (People API) answers.
 	People map[string]string
 	// Membership fixtures model assumptions, not proof of Google's invitation flow.
@@ -121,7 +122,8 @@ func New(t testing.TB, publisher *pubsub.Publisher) *Server {
 		Spaces: map[string]*chat.Space{}, Messages: map[string]*chat.Message{},
 		Reactions: map[string]*chat.Reaction{}, Subscriptions: map[string]*events.Subscription{},
 		SpaceEvents: map[string][]*chat.SpaceEvent{}, Media: map[string][]byte{}, People: map[string]string{},
-		Memberships: map[string]*chat.Membership{}, MembershipErrors: map[string]int{}, MemberLists: map[string][]*chat.Membership{},
+		MultipartContentTypes: map[string]string{},
+		Memberships:           map[string]*chat.Membership{}, MembershipErrors: map[string]int{}, MemberLists: map[string][]*chat.Membership{},
 		operations: map[string]*operation{}, requests: map[string]string{}, lastWrite: map[string]time.Time{}, uploads: map[string]*resumableUpload{}}
 	s.http = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)
@@ -927,6 +929,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data []byte
+	var partType string
 	if strings.HasPrefix(kind, "multipart/") {
 		reader := multipart.NewReader(r.Body, params["boundary"])
 		metadata, e := reader.NextPart()
@@ -944,6 +947,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, 400, "INVALID_ARGUMENT", "missing upload data")
 			return
 		}
+		partType = part.Header.Get("Content-Type")
 		data, err = io.ReadAll(io.LimitReader(part, s.mediaLimit()+1))
 	} else {
 		data, err = io.ReadAll(io.LimitReader(r.Body, s.mediaLimit()+1))
@@ -958,6 +962,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	name := parent + "/attachments/" + s.id()
 	s.Media[name] = data
+	if partType != "" {
+		s.MultipartContentTypes[name] = partType
+	}
 	s.respond(w, r, 200, &chat.UploadAttachmentResponse{AttachmentDataRef: &chat.AttachmentDataRef{ResourceName: name}})
 }
 
