@@ -1,0 +1,28 @@
+=== RUN   TestUploadAttachmentContentType
+=== RUN   TestUploadAttachmentContentType/document.docx
+    chat_test.go:543: media part Content-Type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+=== RUN   TestUploadAttachmentContentType/workbook.XlSx
+    chat_test.go:543: media part Content-Type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+=== RUN   TestUploadAttachmentContentType/slides.pptx
+    chat_test.go:543: media part Content-Type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+=== RUN   TestUploadAttachmentContentType/document.pdf
+    chat_test.go:543: media part Content-Type = "application/pdf"
+=== RUN   TestUploadAttachmentContentType/image.png
+    chat_test.go:543: media part Content-Type = "image/png"
+=== RUN   TestUploadAttachmentContentType/renamed.docx
+    chat_test.go:543: media part Content-Type = "application/pdf"
+=== RUN   TestUploadAttachmentContentType/short.docx
+    chat_test.go:543: media part Content-Type = "text/plain; charset=utf-8"
+=== RUN   TestUploadAttachmentContentType/archive.unknown
+    chat_test.go:543: media part Content-Type = "application/zip"
+--- PASS: TestUploadAttachmentContentType (0.37s)
+    --- PASS: TestUploadAttachmentContentType/document.docx (0.03s)
+    --- PASS: TestUploadAttachmentContentType/workbook.XlSx (0.06s)
+    --- PASS: TestUploadAttachmentContentType/slides.pptx (0.05s)
+    --- PASS: TestUploadAttachmentContentType/document.pdf (0.03s)
+    --- PASS: TestUploadAttachmentContentType/image.png (0.05s)
+    --- PASS: TestUploadAttachmentContentType/renamed.docx (0.04s)
+    --- PASS: TestUploadAttachmentContentType/short.docx (0.06s)
+    --- PASS: TestUploadAttachmentContentType/archive.unknown (0.05s)
+PASS
+ok  	gchat-adapter/internal/chat	0.587s

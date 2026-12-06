@@ -513,6 +513,45 @@ func TestCreateMessageLearnsIdentityForReactionRemoval(t *testing.T) {
 	}
 }
 
+func TestUploadAttachmentContentType(t *testing.T) {
+	const zip = "PK\x03\x04fixture"
+	const pdf = "%PDF-1.7"
+	for _, tc := range []struct {
+		name, data, want string
+	}{
+		{"document.docx", zip, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+		{"workbook.XlSx", zip, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"},
+		{"slides.pptx", zip, "application/vnd.openxmlformats-officedocument.presentationml.presentation"},
+		{"document.pdf", pdf, "application/pdf"},
+		{"image.png", "\x89PNG\r\n\x1a\n", "image/png"},
+		{"renamed.docx", pdf, "application/pdf"},
+		{"short.docx", "PK", "text/plain; charset=utf-8"},
+		{"archive.unknown", zip, "application/zip"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, s, dir := fixture(t)
+			path := filepath.Join(dir, tc.name)
+			if err := os.WriteFile(path, []byte(tc.data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ref, err := c.UploadAttachment(t.Context(), "spaces/room", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Configure(func(s *fakegoogle.Server) {
+				got := s.MultipartContentTypes[ref.ResourceName]
+				t.Logf("media part Content-Type = %q", got)
+				if got != tc.want {
+					t.Errorf("want %q", tc.want)
+				}
+				if !bytes.Equal(s.Media[ref.ResourceName], []byte(tc.data)) {
+					t.Error("uploaded bytes differ from fixture")
+				}
+			})
+		})
+	}
+}
+
 func TestUploadMessageAndBoundedDownload(t *testing.T) {
 	c, _, dir := fixture(t)
 	path := filepath.Join(dir, "source.txt")
