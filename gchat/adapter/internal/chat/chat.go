@@ -3,6 +3,7 @@
 package chat
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -587,6 +588,12 @@ func (c *Client) RemoveReaction(ctx context.Context, message, emoji string) (boo
 	return len(names) > 0, nil
 }
 
+var officeContentTypes = map[string]string{
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
 func (c *Client) UploadAttachment(ctx context.Context, space, path string) (*googlechat.AttachmentDataRef, error) {
 	file, parent, err := openMediaFile(c.ep.UploadRoot, path, os.O_RDONLY)
 	if err != nil {
@@ -624,7 +631,23 @@ func (c *Client) UploadAttachment(ctx context.Context, space, path string) (*goo
 		transferCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stream := newUploadReader(file, limit, cancel)
-		result, err = c.api.Media.Upload(space, &googlechat.UploadAttachmentRequest{Filename: filepath.Base(path)}).Media(stream, googleapi.ChunkSize(0)).Context(transferCtx).Do()
+		var media io.Reader = stream
+		opts := []googleapi.MediaOption{googleapi.ChunkSize(0)}
+		name := filepath.Base(path)
+		if contentType, ok := officeContentTypes[strings.ToLower(filepath.Ext(name))]; ok {
+			const zipHeader = "PK\x03\x04"
+			reader := bufio.NewReaderSize(stream, len(zipHeader))
+			header, err := reader.Peek(len(zipHeader))
+			if err != nil && err != io.EOF {
+				return err
+			}
+			if string(header) == zipHeader {
+				opts = append(opts, googleapi.ContentType(contentType))
+			}
+			media = reader
+		}
+		result, err = c.api.Media.Upload(space, &googlechat.UploadAttachmentRequest{Filename: name}).
+			Media(media, opts...).Context(transferCtx).Do()
 		// The SDK formats source errors as strings. Preserve the local byte-limit
 		// error so a growing file cannot yield a success or a transient receipt.
 		if limitErr := stream.Err(); limitErr != nil {

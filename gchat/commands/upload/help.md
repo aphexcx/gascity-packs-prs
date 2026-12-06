@@ -9,6 +9,7 @@ The result names conversation_id, space_name when known, thread and in_reply_to.
 Use --help or -h to display this help.
 
 Keep the printed idempotency key and pass --idempotency-key KEY when retrying. --body-file preserves newlines. Upload requires an absolute file path within the configured upload root.
+Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files keep their Office content type.
 
 Uploads allow one second per 256 KiB plus command overhead. The server budgets
 against the configured maximum (up to Chat's 200 MiB cap); the command budgets
