@@ -3,7 +3,7 @@ base + regression tests	go test -count=1 -run '^TestUploadAttachmentContentType$
 implementation	go test -count=1 -run '^TestUploadAttachmentContentType$' -v ./internal/chat	0
 initial suite with real-GC contracts	go test -p 2 -count=1 -json ./...	1
 isolated startup and recovery rerun	GOMAXPROCS=2 go test -p 1 -count=1 -run '^(TestStateAgainstGCService|TestStartupOrderAndReadiness|TestFreshTokenIdentityDeliversFirstDM)$' ./cmd/gc-gchat-adapter ./internal/app	0
-real-GC contract at base	GOMAXPROCS=2 go test -p 1 -overlay=/tmp/gp-m9ze/claim-base-overlay.json -count=1 -json -run '^TestRealGCContract$' ./test/contract	1
+real-GC contract at base	GOMAXPROCS=2 go test -p 1 -overlay="$OVERLAY_FILE" -count=1 -json -run '^TestRealGCContract$' ./test/contract	1
 real-GC contract at implementation	GOMAXPROCS=2 go test -p 1 -count=1 -json -run '^TestRealGCContract$' ./test/contract	1
 vet	go vet ./...	0
 standard suite	env -u GC_BIN GOMAXPROCS=2 go test -p 1 -count=1 -timeout 30m -json ./...	0
