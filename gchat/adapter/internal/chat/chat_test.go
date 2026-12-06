@@ -552,6 +552,67 @@ func TestUploadAttachmentContentType(t *testing.T) {
 	}
 }
 
+func TestUploadAttachmentTransferSize(t *testing.T) {
+	data := bytes.Repeat([]byte("x"), 4<<20)
+	copy(data, "PK\x03\x04")
+
+	upload := func(name, wantType string) int {
+		t.Helper()
+		_, s, dir := fixture(t)
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		reads := 0
+		h := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			defer r.Body.Close()
+			// A pipe read cannot span two SDK writes. Use the same buffer for both uploads.
+			buf := make([]byte, 64<<10)
+			var body bytes.Buffer
+			for {
+				n, err := r.Body.Read(buf)
+				if n > 0 {
+					reads++
+					body.Write(buf[:n])
+				}
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					return nil, err
+				}
+			}
+			req := r.Clone(r.Context())
+			req.Body = io.NopCloser(&body)
+			return http.DefaultTransport.RoundTrip(req)
+		})}
+		c, err := New(t.Context(), h, config.Endpoints{ChatAPIBase: s.URL(), UploadRoot: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := c.UploadAttachment(t.Context(), "spaces/room", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Configure(func(s *fakegoogle.Server) {
+			if got := s.MultipartContentTypes[ref.ResourceName]; got != wantType {
+				t.Errorf("%s content type = %q, want %q", name, got, wantType)
+			}
+			if !bytes.Equal(s.Media[ref.ResourceName], data) {
+				t.Errorf("%s uploaded bytes differ", name)
+			}
+		})
+		return reads
+	}
+
+	bin := upload("report.bin", "application/zip")
+	docx := upload("report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+	t.Logf("SDK pipe reads for 4 MiB: .docx=%d .bin=%d", docx, bin)
+	if docx > 2*bin {
+		t.Errorf("Office upload took %d reads, want at most twice the .bin count of %d", docx, bin)
+	}
+}
+
 func TestUploadMessageAndBoundedDownload(t *testing.T) {
 	c, _, dir := fixture(t)
 	path := filepath.Join(dir, "source.txt")
@@ -800,48 +861,57 @@ func TestLargeUploadQuotaPolicy(t *testing.T) {
 }
 
 func TestLargeUploadClientByteLimit(t *testing.T) {
-	for _, growDuringTransfer := range []bool{false, true} {
-		t.Run(fmt.Sprintf("grow=%v", growDuringTransfer), func(t *testing.T) {
-			_, s, dir := fixture(t)
-			const size = 17 << 20
-			path := filepath.Join(dir, "large-limit.bin")
-			initialSize := size
-			if growDuringTransfer {
-				initialSize = size - 1
-			}
-			if err := os.WriteFile(path, bytes.Repeat([]byte("x"), initialSize), 0600); err != nil {
-				t.Fatal(err)
-			}
-			requests := 0
-			h := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
-				requests++
+	for _, name := range []string{"large-limit.bin", "large-limit.docx"} {
+		for _, growDuringTransfer := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/grow=%v", name, growDuringTransfer), func(t *testing.T) {
+				_, s, dir := fixture(t)
+				const size = 17 << 20
+				path := filepath.Join(dir, name)
+				initialSize := size
 				if growDuringTransfer {
-					file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
-					if err != nil {
-						t.Fatal(err)
-					}
-					_, err = file.Write([]byte("x"))
-					file.Close()
-					if err != nil {
-						t.Fatal(err)
-					}
+					initialSize = size - 1
 				}
-				return http.DefaultTransport.RoundTrip(r)
-			})}
-			c, err := New(context.Background(), h, config.Endpoints{ChatAPIBase: s.URL(), UploadRoot: dir, MediaMaxBytes: size - 1})
-			if err != nil {
-				t.Fatal(err)
-			}
-			useTestClock(c)
-			ref, err := c.UploadAttachment(context.Background(), "spaces/room", path)
-			kind, _ := Classify(err)
-			if ref != nil || kind != "permanent" || !strings.Contains(err.Error(), "large-limit.bin") {
-				t.Fatalf("size limit: ref=%v kind=%s err=%v", ref, kind, err)
-			}
-			if !growDuringTransfer && requests != 0 {
-				t.Fatalf("client sent oversize file (%d requests)", requests)
-			}
-		})
+				data := bytes.Repeat([]byte("x"), initialSize)
+				copy(data, "PK\x03\x04")
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				requests := 0
+				h := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+					requests++
+					if growDuringTransfer {
+						file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = file.Write([]byte("x"))
+						file.Close()
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					return http.DefaultTransport.RoundTrip(r)
+				})}
+				c, err := New(context.Background(), h, config.Endpoints{ChatAPIBase: s.URL(), UploadRoot: dir, MediaMaxBytes: size - 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				useTestClock(c)
+				ref, err := c.UploadAttachment(context.Background(), "spaces/room", path)
+				kind, _ := Classify(err)
+				if ref != nil {
+					s.Configure(func(s *fakegoogle.Server) {
+						t.Errorf("stored %d bytes against a limit of %d", len(s.Media[ref.ResourceName]), size-1)
+					})
+				}
+				if ref != nil || kind != "permanent" || !strings.Contains(err.Error(), name) {
+					t.Fatalf("size limit: ref=%v kind=%s err=%v", ref, kind, err)
+				}
+				if !growDuringTransfer && requests != 0 {
+					t.Fatalf("client sent oversize file (%d requests)", requests)
+				}
+			})
+		}
 	}
 }
 
