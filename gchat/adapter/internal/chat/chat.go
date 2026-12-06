@@ -636,7 +636,8 @@ func (c *Client) UploadAttachment(ctx context.Context, space, path string) (*goo
 		name := filepath.Base(path)
 		if contentType, ok := officeContentTypes[strings.ToLower(filepath.Ext(name))]; ok {
 			const zipHeader = "PK\x03\x04"
-			reader := bufio.NewReaderSize(stream, len(zipHeader))
+			// This reader also streams the multipart body after the four-byte peek.
+			reader := bufio.NewReaderSize(stream, 32<<10)
 			header, err := reader.Peek(len(zipHeader))
 			if err != nil && err != io.EOF {
 				return err
