@@ -1,0 +1,161 @@
+....................................................FFFFFFFFF........    [100%]
+=================================== FAILURES ===================================
+__________ test_postmortem_lines_end_the_blocked_bullet_word_for_word __________
+
+    def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
+        assert len(POSTMORTEM_LINES.splitlines()) == 12
+        assert len(POSTMORTEM_LINES) == 886
+        assert POSTMORTEM_LINES.isascii()
+        text = fragment()
+>       assert text.count(POSTMORTEM_LINES) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c9c474000>('  Before that close, write one postmortem note of at most 1,500 characters\n  under six heads: WHAT HAPPENED (UTC tim...rd, not a rule: add no rule, memory or prompt\n  line for it. A guard-block close with no wait writes the same note.\n')
+E        +    where <built-in method count of str object at 0x7c9c474000> = '{{ define "gc-role-worker" -}}\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ ....heck|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n{{- end }}\n'.count
+
+tests/test_gc_role_worker_fragment.py:1131: AssertionError
+_______ test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it _______
+
+    def test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it() -> None:
+        close = close_section()
+        bullet = blocked_bullet()
+        # Each line continues the bullet: indented, not blank, not a bullet of its own.
+        for line in POSTMORTEM_LINES.splitlines():
+            assert line.startswith("  ") and line.strip() and not line.lstrip().startswith("- ")
+        # The blank line after them ends the bullet list, and the sentence that
+        # maps every other word to the five opens the next paragraph.
+        after = close[close.index(bullet) + len(bullet):]
+        assert after.startswith("\nA bead that names any other `gc.work_outcome` word")
+        # The note is told in this bullet and nowhere else in the role prompt.
+>       assert fragment().lower().count("postmortem") == bullet.lower().count("postmortem") == 3
+E       AssertionError: assert 0 == 3
+E        +  where 0 = <built-in method count of str object at 0x7c9a59c000>('postmortem')
+E        +    where <built-in method count of str object at 0x7c9a59c000> = '- `blocked` or `abandoned`: work could not be completed; name the blocker\n  (`blocked`) or the reason (`abandoned`) ...  once; if the retry fails too, close `blocked` the same way, with the block\n  and both errors in the close reason.\n'.count
+E        +      where '- `blocked` or `abandoned`: work could not be completed; name the blocker\n  (`blocked`) or the reason (`abandoned`) ...  once; if the retry fails too, close `blocked` the same way, with the block\n  and both errors in the close reason.\n' = <built-in method lower of str object at 0x7c9aa1b000>()
+E        +        where <built-in method lower of str object at 0x7c9aa1b000> = '- `blocked` or `abandoned`: work could not be completed; name the blocker\n  (`blocked`) or the reason (`abandoned`) ...  once; if the retry fails too, close `blocked` the same way, with the block\n  and both errors in the close reason.\n'.lower
+
+tests/test_gc_role_worker_fragment.py:1149: AssertionError
+______________ test_postmortem_note_names_its_six_heads_in_order _______________
+
+    def test_postmortem_note_names_its_six_heads_in_order() -> None:
+>       rule = postmortem_note_rule()
+               ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:1153: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def postmortem_note_rule() -> str:
+        bullet = flat(blocked_bullet())
+>       assert bullet.count(POSTMORTEM_OPENER) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c9b0c7800>('Before that close, write one postmortem note')
+E        +    where <built-in method count of str object at 0x7c9b0c7800> = '- `blocked` or `abandoned`: work could not be completed; name the blocker (`blocked`) or the reason (`abandoned`) in ... retry once; if the retry fails too, close `blocked` the same way, with the block and both errors in the close reason.'.count
+
+tests/test_gc_role_worker_fragment.py:1122: AssertionError
+______________ test_postmortem_note_is_capped_at_1500_characters _______________
+
+    def test_postmortem_note_is_capped_at_1500_characters() -> None:
+>       assert "write one postmortem note of at most 1,500 characters under six heads" in postmortem_note_rule()
+                                                                                          ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:1164: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def postmortem_note_rule() -> str:
+        bullet = flat(blocked_bullet())
+>       assert bullet.count(POSTMORTEM_OPENER) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c9ba27800>('Before that close, write one postmortem note')
+E        +    where <built-in method count of str object at 0x7c9ba27800> = '- `blocked` or `abandoned`: work could not be completed; name the blocker (`blocked`) or the reason (`abandoned`) in ... retry once; if the retry fails too, close `blocked` the same way, with the block and both errors in the close reason.'.count
+
+tests/test_gc_role_worker_fragment.py:1122: AssertionError
+_________________ test_postmortem_note_opens_with_its_bead_id __________________
+
+    def test_postmortem_note_opens_with_its_bead_id() -> None:
+>       assert "Its first line is `POSTMORTEM <bead id>`." in postmortem_note_rule()
+                                                              ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:1168: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def postmortem_note_rule() -> str:
+        bullet = flat(blocked_bullet())
+>       assert bullet.count(POSTMORTEM_OPENER) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c9ba27480>('Before that close, write one postmortem note')
+E        +    where <built-in method count of str object at 0x7c9ba27480> = '- `blocked` or `abandoned`: work could not be completed; name the blocker (`blocked`) or the reason (`abandoned`) in ... retry once; if the retry fails too, close `blocked` the same way, with the block and both errors in the close reason.'.count
+
+tests/test_gc_role_worker_fragment.py:1122: AssertionError
+____ test_postmortem_note_goes_on_the_bead_as_one_comment_before_the_close _____
+
+    def test_postmortem_note_goes_on_the_bead_as_one_comment_before_the_close() -> None:
+>       rule = postmortem_note_rule()
+               ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:1172: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def postmortem_note_rule() -> str:
+        bullet = flat(blocked_bullet())
+>       assert bullet.count(POSTMORTEM_OPENER) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c9b0c7480>('Before that close, write one postmortem note')
+E        +    where <built-in method count of str object at 0x7c9b0c7480> = '- `blocked` or `abandoned`: work could not be completed; name the blocker (`blocked`) or the reason (`abandoned`) in ... retry once; if the retry fails too, close `blocked` the same way, with the block and both errors in the close reason.'.count
+
+tests/test_gc_role_worker_fragment.py:1122: AssertionError
+____ test_postmortem_note_is_copied_to_a_home_only_when_the_city_names_one _____
+
+    def test_postmortem_note_is_copied_to_a_home_only_when_the_city_names_one() -> None:
+>       rule = postmortem_note_rule()
+               ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:1180: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def postmortem_note_rule() -> str:
+        bullet = flat(blocked_bullet())
+>       assert bullet.count(POSTMORTEM_OPENER) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c9b0c7b80>('Before that close, write one postmortem note')
+E        +    where <built-in method count of str object at 0x7c9b0c7b80> = '- `blocked` or `abandoned`: work could not be completed; name the blocker (`blocked`) or the reason (`abandoned`) in ... retry once; if the retry fails too, close `blocked` the same way, with the block and both errors in the close reason.'.count
+
+tests/test_gc_role_worker_fragment.py:1122: AssertionError
+_________________ test_postmortem_note_is_a_record_not_a_rule __________________
+
+    def test_postmortem_note_is_a_record_not_a_rule() -> None:
+        assert ("The note is a record, not a rule: add no rule, memory or prompt line for it."
+>               in postmortem_note_rule())
+                   ^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:1189: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def postmortem_note_rule() -> str:
+        bullet = flat(blocked_bullet())
+>       assert bullet.count(POSTMORTEM_OPENER) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7c9be38000>('Before that close, write one postmortem note')
+E        +    where <built-in method count of str object at 0x7c9be38000> = '- `blocked` or `abandoned`: work could not be completed; name the blocker (`blocked`) or the reason (`abandoned`) in ... retry once; if the retry fails too, close `blocked` the same way, with the block and both errors in the close reason.'.count
+
+tests/test_gc_role_worker_fragment.py:1122: AssertionError
+__________ test_a_guard_block_close_with_no_wait_writes_the_same_note __________
+
+    def test_a_guard_block_close_with_no_wait_writes_the_same_note() -> None:
+        bullet = flat(blocked_bullet())
+        guard = bullet.index("A shell guard block the ticket cannot finish without closes `blocked` "
+                             "once its mail to the mayor is sent, with no wait")
+>       assert guard < bullet.index(POSTMORTEM_OPENER)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ValueError: substring not found
+
+tests/test_gc_role_worker_fragment.py:1196: ValueError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_lines_end_the_blocked_bullet_word_for_word
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_note_names_its_six_heads_in_order
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_note_is_capped_at_1500_characters
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_note_opens_with_its_bead_id
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_note_goes_on_the_bead_as_one_comment_before_the_close
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_note_is_copied_to_a_home_only_when_the_city_names_one
+FAILED tests/test_gc_role_worker_fragment.py::test_postmortem_note_is_a_record_not_a_rule
+FAILED tests/test_gc_role_worker_fragment.py::test_a_guard_block_close_with_no_wait_writes_the_same_note
+9 failed, 60 passed in 0.31s
