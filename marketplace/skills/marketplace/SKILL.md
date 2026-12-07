@@ -263,8 +263,9 @@ included.
 ## The catalog
 
 Read the catalog only when the owner asks to see everything the
-marketplace lists, never in place of a search that did not answer. It
-sends no words. Read it as JSON:
+marketplace lists, or to install a listing the owner saw in its plain
+text; never in place of a search that did not answer. It sends no words.
+Read it as JSON:
 
 ```sh
 curl -q -sS --max-time 10 -w '\nstatus %{http_code} exit %{exitcode}\n' \
@@ -281,12 +282,21 @@ curl -q -sS --max-time 10 -w '\nstatus %{http_code} exit %{exitcode}\n' \
 
 Only an answer whose last line is exactly `status 200 exit 0` is an
 answer. Anything else is no answer, a transfer cut short included: say
-so in one line. Show the owner every gc pack it lists, each checked
-as section 4 says and shown as section 5 says, and nothing of any other
-kind. Install only from the JSON answer: sections 6 to 8 hold for what you
+so in one line. From the JSON answer, show the owner every gc pack it
+lists, each checked as section 4 says and shown as section 5 says, and
+nothing of any other kind. From the plain-text answer, show only the
+names, each only when it passes check 4: no other check, no offer and no
+question.
+
+Install only from the JSON answer: sections 6 to 8 hold for what you
 install from it. Nothing read from the plain-text answer is ever
-installed. To install a listing the owner saw there, read the catalog as
-JSON and check that listing there as section 4 says.
+installed. When the owner wants a listing they saw only in the plain
+text, read the catalog as JSON and find the listing there by that name;
+when more than one listing has it, ask which. Offer it from its JSON
+fields as section 5 says, and install it only on the owner's yes to that
+offer. When the JSON answer has no listing by that name, tell the owner
+only this sentence: Nothing was installed: that listing is not in the
+catalog of the marketplace.
 
 ## Never
 
