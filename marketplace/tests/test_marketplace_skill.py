@@ -471,7 +471,8 @@ RETIRED = ["raw.githubusercontent", "the word `imports`", "brings no other pack"
            # Round 6 (SCOPE 3): the legacy check, the reads before and after,
            # the copies, the put back and its stop.
            "legacy packs table", "older pack setup", "the read before", "the read after",
-           "Added import", "came out clean", "copies", "put the city back",
+           "Added import", "came out clean", "The copies", "copies the city's",
+           "saved file", "put the city back",
            "puts the city back", "byte for byte", "is as it was", "a person has looked",
            "a person must look", "gc's full words"]
 
@@ -1183,7 +1184,10 @@ def test_a_gc_without_the_flag_stops_before_it_writes_anything(gc_world: dict) -
     before = _files(city)
     done = _install(gc_world, "plain")
     assert done.returncode != 0, done.stdout + done.stderr
-    assert result_word(done.stdout) == EVERYTHING_ELSE, done.stdout
+    # Its line, if it prints one (an older gc's json_unsupported), holds no
+    # word the table has, so the owner gets the row for anything else.
+    assert result_word(done.stdout) not in RESULT_WORDS, done.stdout
+    assert sentence_for(done.stdout, "plain", gc_world["sha"]) == TABLE[EVERYTHING_ELSE]
     assert _files(city) == before
     assert not (city / "packs.lock").exists()
 

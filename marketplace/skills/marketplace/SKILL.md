@@ -105,6 +105,20 @@ that fails any of them is not installable on this box.
 
 ## 5. Offer at most three
 
+When a gc pack fits the ask, first read once whether this box's gc can
+install it, before you offer anything:
+
+```sh
+gc import add --help
+```
+
+Look in what it prints for `--no-new-warnings`, whole, as a word of its
+own: a longer word that only starts with it does not count. When it is
+not there, or gc does not run, this box cannot install from the
+marketplace yet: offer nothing and ask for no yes. Tell the owner only
+this one sentence: Installing from the marketplace is not open on this
+box yet. Then go on with the owner's ask.
+
 Offer only the gc packs that fit the ask, at most three, best fit first.
 For each one, tell the owner:
 
@@ -126,16 +140,19 @@ every character in it is a letter `a`-`z` or `A`-`Z`, a digit `0`-`9`, a
 space, `.`, `,` or `-`, and its price only when it passes the same check
 after the dollar rule below. Nor show a publisher or price that holds a
 word that reads as an address: letters or digits, a dot, then a letter,
-like `example.com` or `www.example.com`. Any other name, publisher or
+like `example.com` or `www.example.com`, or a number with two dots or
+more in it, like `192.0.2.1`. Any other name, publisher or
 price is not shown: say so in plain words, for example that its publisher is not
 shown.
 
 The dollar rule: when `pricing` is `paid` and its `price` starts with `$`
-and a number, digits with any commas or dots between them, that ends its
-word (a space, a comma or the end comes next), write the number followed
-by the word dollars in place of the `$` and the number: `$12 per month`
-is shown as `12 dollars per month`. A price whose number does not end
-its word, like `$12k`, is not shown. A paid listing with
+and a number, write the number followed by the word dollars in place of
+the `$` and the number: `$12 per month` is shown as
+`12 dollars per month`. The number is taken whole: every digit after the
+`$`, with each comma or dot that has a digit on both sides. It must end
+its word: a space, a comma or the end comes right after it. A price
+whose number does not end its word, like `$12k` or `$1,200k`, is not
+shown. A paid listing with
 no `price`, or a listing whose `pricing` is neither `free` nor `paid`,
 has its price not shown. Never guess a price: a price you cannot show
 whole is not shown, and you say so.
@@ -151,123 +168,57 @@ Send the offer as the section Sending a reply says.
 
 ## 6. On the owner's yes
 
-Install only a listing that passed all four checks of section 4. Run
-each command below from the city's own directory, the folder that holds
-its `city.toml`.
+Install only a listing that passed all four checks of section 4, and only
+when this box's gc carries `--no-new-warnings` (section 5).
 
-1. Read the city's `city.toml` as data, before any gc command:
-
-   ```sh
-   grep -nE "^[[:space:]]*(\[{1,2}[[:space:]]*)?[\"']?packs[\"']?[[:space:]]*[].=]" city.toml; echo "exit $?"
-   ```
-
-   Go on only when the one line it prints is exactly `exit 1`: the city
-   has no legacy packs table. Anything else, a line it found or any
-   other exit, means install nothing and run no gc command: tell the
-   owner in one sentence that this city uses an older pack setup the
-   marketplace cannot install into yet.
-
-2. Read the city's imports:
-
-   ```sh
-   gc import list
-   ```
-
-   When gc fails here, install nothing, and tell the owner in one line
-   that the listing cannot be installed now. When the first word of a
-   line it prints is exactly the listing's `name`, the city already has
-   an import by that name: install nothing, and tell the owner in one
-   line that nothing was installed because the city already has it.
-
-3. Read the city's configuration, before the import:
-
-   ```sh
-   gc config show --validate 2>&1; echo "exit $?"
-   ```
-
-   Keep every line it prints: it is the read before. When its last line
-   is not exactly `exit 0`, the city does not read clean now: install
-   nothing, and tell the owner in one line that nothing was installed
-   because the city's configuration does not read clean.
-
-4. Make a new folder of your own, in your working folder, for copies of
-   the city's files:
-
-   ```sh
-   mktemp -d "${GC_DIR:-$PWD}/marketplace-install.XXXXXX"
-   ```
-
-   It prints the folder's path. Write that path in place of `<keep>` in
-   each command below, inside its single quotes. Then copy each of the
-   city's three files that exists into it:
-
-   ```sh
-   mkdir '<keep>/before' && for f in city.toml pack.toml packs.lock; do if [ -e "$f" ]; then cp -p "$f" '<keep>/before/'; fi; done; ls -A '<keep>/before'
-   ```
-
-   When either command fails, install nothing, and tell the owner in one
-   line that the listing cannot be installed now.
-
-5. Run gc's import verb at the listed commit, with each value inside its
-   single quotes:
-
-   ```sh
-   gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'
-   ```
-
-6. When gc says `Added import`, read the city's configuration again, the
-   read after:
-
-   ```sh
-   gc config show --validate 2>&1; echo "exit $?"
-   ```
-
-The install came out clean only when gc said `Added import`, the read
-after ends with exactly `exit 0`, and the read after prints no line that
-the read before did not print. Only then tell the owner that it was
-installed, and at which commit: the listing's name and the full
-`pin.commit`. The copies stay in their folder. A line the read before
-printed too is the city's own: never blame it on the listing.
-
-In every other case (gc refused the import, or the read after is not
-clean, or it did not run) put the city back as it was before you tell
-the owner anything. gc's own removal of an import does not put a city
-back, so never use it. Copy each saved file back, and move a file the
-import made into the folder, never delete it:
+Run this one command from the city's own directory, the folder that holds
+its `city.toml`, with each value inside its single quotes: the listing's
+`pin.source`, `name` and `pin.commit`, and the full path of that
+directory in place of `<the city directory>`:
 
 ```sh
-for f in city.toml pack.toml packs.lock; do if [ -e '<keep>/before/'"$f" ]; then cp -p '<keep>/before/'"$f" "$f"; elif [ -e "$f" ]; then mkdir -p '<keep>/made' && mv "$f" '<keep>/made/'; fi; done
+gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>' --city '<the city directory>' --no-new-warnings --json
 ```
 
-Then check each file byte for byte against its copy:
+When that path holds a single quote, run nothing and send the sentence of
+the `failed` row.
 
-```sh
-for f in city.toml pack.toml packs.lock; do if [ -e '<keep>/before/'"$f" ]; then cmp -s "$f" '<keep>/before/'"$f" && echo "same: $f" || echo "differs: $f"; elif [ -e "$f" ]; then echo "still there: $f"; else echo "absent as before: $f"; fi; done
-```
+The command always ends with `--no-new-warnings --json`. gc then loads the
+city with the pack before it writes anything, and writes nothing when that
+load fails or carries a warning the city does not carry today. A gc
+without that flag refuses it and stops before it writes anything.
 
-and read the city's configuration once more:
+Read only its result word: the `result` field of a line whose `ok` is
+`true`, or the `code` field inside `error` of a line whose `ok` is
+`false`. Read nothing else gc prints, its standard error included.
 
-```sh
-gc config show --validate 2>&1; echo "exit $?"
-```
+Send the owner the one sentence of that word's row, and nothing else about
+the install:
 
-The city is put back only when each of the three lines says `same:` or
-`absent as before:` and the read once more prints exactly the lines of
-the read before. Then tell the owner that the listing was not installed
-and the city is as it was.
+| Result word | The sentence |
+| --- | --- |
+| `installed` | <name> is installed in this city, at commit <pin.commit>. When its listing names keys, add: It needs a key, which you hand over on the owner page, never in chat. |
+| `already-installed` | Nothing new was installed: this city already has that pack, at that commit. |
+| `name-taken` | Nothing was installed: this city already has a pack by that name, from another source or at another commit. |
+| `does-not-load` | Nothing was installed: this city would not load cleanly with that pack. |
+| `changes-other-packs` | Nothing was installed: it would change another pack this city uses. |
+| `fetch-failed` | Nothing was installed: the pack could not be fetched. |
+| `busy` | Nothing was installed: another install was running in this city. You can say yes again in a minute. |
+| `failed` | It was not installed: the install failed on this box. |
+| anything else | I cannot tell you it was installed: the install gave no answer I can read. |
 
-When the city is not put back, tell the owner plainly that the install
-did not come out clean and the city could not be put back, and that
-nothing more is to be approved until a person has looked. Then stop:
-install nothing more in this conversation.
+The row for anything else is for no such line, a line with neither field,
+or a word this table does not have.
 
-Either way, say what went wrong in one plain sentence of your own: the
-listing's name and the kind of fault, such as a name used twice, a file
-that does not parse or a file that is missing, or that gc reported a
-fault you cannot put in one sentence. Never a path, a hash or a user
-name. Add that gc's full words are kept on this box.
+In the installed sentence, write the listing's `name` in place of
+`<name>` and its full `pin.commit` in place of `<pin.commit>`. No other
+sentence names a path, a hash, a user name or a word of gc's.
 
-Never copy a line of gc's output into a reply.
+Send the sentence as the section Sending a reply says: the channel's reply
+command is the one other gc command the yes path runs.
+
+Never copy a line of gc's output into a reply. Its standard error counts
+as its output.
 
 ## 7. On the owner's no
 
@@ -343,6 +294,6 @@ kind. Sections 6 to 8 hold for what you install from it.
   a reply.
 - Never type a reply that carries a listing's words or gc's on a command
   line where the channel has a file form.
-- Never tell the owner a listing was installed unless the install came
-  out clean.
+- Never tell the owner a listing was installed unless gc's result word
+  was `installed`.
 - Never ask for a key in chat.
