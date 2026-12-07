@@ -771,11 +771,12 @@ GUARD_BLOCK_REDACT = (
     "write any secret or private message text in the blocked command (a token, "
     "a key, a password, a signed URL, the words of a message) as a placeholder."
 )
-# The postmortem note's twelve lines at the end of the blocked or abandoned
-# bullet (gp-kdqx), byte for byte; tests/test_gc_role_worker_fragment.py pins
-# the fragment to them.
+# The postmortem note's lines at the end of the blocked or abandoned bullet
+# (gp-kdqx), byte for byte, with the two phrases the mayor's ruling changed;
+# tests/test_gc_role_worker_fragment.py pins the fragment to them.
 POSTMORTEM_LINES = (
-    "  Before that close, write one postmortem note of at most 1,500 characters\n"
+    "  Before a blocked or abandoned close, write one postmortem note\n"
+    "  of at most 1,500 characters\n"
     "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
     '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
     '  ticket, a papercut, or "nothing yet"), RULE (`PROPOSED:` one sentence of\n'
@@ -786,7 +787,9 @@ POSTMORTEM_LINES = (
     "  city's prompt names a postmortem home, also copy it there as\n"
     "  `<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close\n"
     "  reason. The note is a record, not a rule: add no rule, memory or prompt\n"
-    "  line for it. A guard-block close with no wait writes the same note.\n"
+    "  line for it. A guard-block close with no wait writes the same note, with any\n"
+    "  secret or private message text from the blocked command written as a\n"
+    "  placeholder.\n"
 )
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "

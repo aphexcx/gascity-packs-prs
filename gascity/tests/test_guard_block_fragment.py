@@ -198,7 +198,7 @@ def test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_it
     body = role_worker_body()
     close = flat(body.split("## Close", 1)[1].split("## Continue", 1)[0])
     bullet = close.split("- `blocked` or `abandoned`:", 1)[1].split(" A bead that names", 1)[0]
-    before_note = bullet.split(" Before that close, write one postmortem note", 1)[0]
+    before_note = bullet.split(" Before a blocked or abandoned close, write one postmortem note", 1)[0]
     assert before_note.endswith(CLOSE_CLAUSE)
 
 
