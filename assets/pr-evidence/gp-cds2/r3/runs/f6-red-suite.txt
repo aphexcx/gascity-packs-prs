@@ -1,0 +1,35 @@
+HEAD 9229a0fe216d0f21ee09dc436342bad2f0d9cdae
+tree-changes: 0
+check: sweep -rf -k missing_gh
+start 2026-12-04T01:16:12Z
+sF                                                                       [100%]
+=================================== FAILURES ===================================
+______ test_a_missing_gh_fails_its_bead_and_the_run_goes_on[shaped-store] ______
+
+stores = <test_wait_sweep.Stores object at 0x106d5b140>
+
+    def test_a_missing_gh_fails_its_bead_and_the_run_goes_on(stores: Stores) -> None:
+        # gh is not on the order's PATH: that PR wait fails and is counted, and the beads and
+        # stores after it are still swept (the city store is swept before the rig's).
+        bead, gate = waiting_ticket(stores, "city", "gh:pr", "143")
+        late, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 2",
+                                 since=NOW - timedelta(days=2))
+        result = stores.sweep(GH_BIN=str(stores.root / "no-such-gh"))
+        assert result.returncode == 1
+>       assert "Traceback" not in result.stderr
+E       assert 'Traceback' not in "Traceback (...o-such-gh'\n"
+E         
+E         'Traceback' is contained here:
+E           Traceback (most recent call last):
+E         ? +++++++++
+E             File "<scratch>", line 250, in <module>
+E               sys.exit(main(sys.argv))
+E                        ^^^^^^^^^^^^^^...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+gascity/tests/test_wait_sweep.py:630: AssertionError
+=========================== short test summary info ============================
+FAILED gascity/tests/test_wait_sweep.py::test_a_missing_gh_fails_its_bead_and_the_run_goes_on[shaped-store]
+1 failed, 1 skipped, 35 deselected in 0.24s
+exit=1 end 2026-12-04T01:16:13Z

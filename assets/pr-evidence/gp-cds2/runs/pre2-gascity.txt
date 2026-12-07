@@ -1,0 +1,81 @@
+HEAD 734063adeb60a4ab161d93285ed472b4a3b86ce3
+tree-changes: 7
+start 2026-12-03T07:28:19Z
+env -u GC_TEMPLATE $(if python3 -c 'import pytest, yaml, jsonschema' >/dev/null 2>&1; then echo 'python3 -m pytest'; else echo 'uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest'; fi) tests gascity/tests -q -p no:cacheprovider
+.................. [  1%]
+....................................... [  4%]
+........................................................................ [  9%]
+...............sssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 14%]
+ssssssssssssssssssssssssssssssssssssssss................................ [ 20%]
+........................................................................ [ 25%]
+..sssssssssssssssssssssssss....ssssssss................................. [ 30%]
+........................................................................ [ 36%]
+........................................................................ [ 41%]
+........................................................................ [ 46%]
+........................................................................ [ 52%]
+.................................................................. [ 57%]
+.............................................................................................................................................. [ 67%]
+........... [ 68%]
+.................................. [ 71%]
+....................... [ 72%]
+................................................................................................. [ 79%]
+...F................................................................s.s.sss...s.s.s.s.s.s.s................ [ 87%]
+........................................................................ [ 93%]
+............................................... [ 96%]
+............................................                [100%]
+=================================== FAILURES ===================================
+_ PnpmShimGateRoundTests.test_a_signal_during_the_release_is_lost_and_nothing_is_left_standing _
+
+self = <test_toolchain_shims.PnpmShimGateRoundTests testMethod=test_a_signal_during_the_release_is_lost_and_nothing_is_left_standing>
+
+    def test_a_signal_during_the_release_is_lost_and_nothing_is_left_standing(self) -> None:
+        """Round 31: the mark that says "no longer mine" was cleared before
+        the rmdir, so a trapped signal between the two made cleanup skip the
+        removal and left the gate (or the lock) standing for every later
+        caller. The release runs with HUP/INT/TERM held: a TERM sent inside
+        it is lost, the command ends on its own status, nothing stands.
+        Twice: inside the gate's release after a reclaim, and inside the
+        lock's release after a mutate."""
+        proj = self.fx.project()
+        nm = proj / "node_modules"
+        lock = nm / ".gc-lane-deps.lock"
+        reclaim = nm / ".gc-lane-deps.lock.reclaim"
+        lock.mkdir(parents=True)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (lock / "pid").write_text(f"{dead.pid}\n", encoding="utf-8")
+        # the reclaim's gate release is the first pause (~0 s in), the lock's the last
+        proc = subprocess.Popen(
+            [str(self.fx.shims / "pnpm"), "add", "x"], cwd=str(proj),
+            env=self.fx.env(GC_TOOLCHAIN_TEST_PAUSE_IN_RELEASE="2"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        time.sleep(1)
+        self.assertTrue(reclaim.exists())           # inside the gate's release, holding it
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, 0, err)   # the signal was lost, the mutate ran to its end
+        self.assertIn("moved aside a stale lane install lock", err)
+        self.assertEqual(self.fx.argv(), ["add x"])
+        self.assertFalse(reclaim.exists())
+        self.assertFalse(lock.exists())
+        self.fx.reset()
+        proc = subprocess.Popen(
+            [str(self.fx.shims / "pnpm"), "add", "y"], cwd=str(proj),
+            env=self.fx.env(GC_TOOLCHAIN_TEST_PAUSE_IN_RELEASE="2", FAKE_PNPM_SLEEP="1"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        time.sleep(4)       # gate release (2 s) + pnpm (1 s): inside the lock's release now
+        self.assertTrue(lock.exists())
+        self.assertEqual((lock / "pid").read_text(encoding="utf-8").strip(), str(proc.pid))
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=60)
+>       self.assertEqual(proc.returncode, 0, err)
+E       AssertionError: 143 != 0 :
+
+gascity/tests/test_toolchain_shims.py:1127: AssertionError
+=========================== short test summary info ============================
+FAILED gascity/tests/test_toolchain_shims.py::PnpmShimGateRoundTests::test_a_signal_during_the_release_is_lost_and_nothing_is_left_standing
+1 failed, 1205 passed, 140 skipped, 10807 subtests passed in 449.10s (0:07:29)
+make: *** [test-gascity] Error 1
+exit=2 end 2026-12-03T07:35:49Z

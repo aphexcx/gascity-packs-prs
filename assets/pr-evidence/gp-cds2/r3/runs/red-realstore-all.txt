@@ -1,0 +1,553 @@
+HEAD e49697bdce69394aecda4766efc7f63223dd5f06
+tree-changes: 0
+check: realstore -rf
+start 2026-12-04T01:21:21Z
+....FFFFFFFF....FFFF..FFFF..F..F..FFFF..s..                              [100%]
+=================================== FAILURES ===================================
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no repository] _
+
+stores = <test_wait_sweep.Stores object at 0x1075857c0>, shape = 'no repository'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-36n: gc mail send mayor for zr-36n: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-36n: gc mail send mayor for zr-36n: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-gate not blocking] _
+
+stores = <test_wait_sweep.Stores object at 0x1075579b0>
+shape = 'gate not blocking'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-7pe: gc mail send mayor for zr-7pe: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-7pe: gc mail send mayor for zr-7pe: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no such gate] _
+
+stores = <test_wait_sweep.Stores object at 0x107585dc0>, shape = 'no such gate'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-nt0: gc mail send mayor for zr-nt0: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-nt0: gc mail send mayor for zr-nt0: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-a blocker, not a gate] _
+
+stores = <test_wait_sweep.Stores object at 0x107586d20>
+shape = 'a blocker, not a gate'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-2ck: gc mail send mayor for zr-2ck: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-2ck: gc mail send mayor for zr-2ck: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no repository] _
+
+stores = <test_wait_sweep.Stores object at 0x107586900>, shape = 'no repository'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-gate not blocking] _
+
+stores = <test_wait_sweep.Stores object at 0x107586ed0>
+shape = 'gate not blocking'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no such gate] _
+
+stores = <test_wait_sweep.Stores object at 0x1075dd820>, shape = 'no such gate'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-a blocker, not a gate] _
+
+stores = <test_wait_sweep.Stores object at 0x1075de000>
+shape = 'a blocker, not a gate'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate", "a blocker, not a gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            if shape == "gate not blocking":
+                named = stores.gate("rigb", other, "human")
+            elif shape == "a blocker, not a gate":
+                # wait.gate names a ticket that blocks the bead: an edge, but no gate and no event.
+                stores.blocked_by("rigb", bead, other)
+                named = other
+            else:
+                named = "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: wait-sweep: rigb: zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:475: AssertionError
+________________ test_a_second_run_changes_nothing[real-store] _________________
+
+stores = <test_wait_sweep.Stores object at 0x1075dd490>
+
+    def test_a_second_run_changes_nothing(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        stores.pr(139, "OPEN")
+        merged, merged_gate = waiting_ticket(stores, "rigb", "gh:pr", "143")
+        still, still_gate = waiting_ticket(stores, "rigb", "gh:pr", "139")
+        late, late_gate = waiting_ticket(stores, "city", "human", title="waits for card 9",
+                                         since=NOW - timedelta(hours=30))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: wait-sweep: city: zc-8pg: gc mail send mayor for zc-8pg: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zc-8pg: gc mail send mayor for zc-8pg: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:532: AssertionError
+_______________ test_a_second_run_changes_nothing[shaped-store] ________________
+
+stores = <test_wait_sweep.Stores object at 0x1075dd370>
+
+    def test_a_second_run_changes_nothing(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        stores.pr(139, "OPEN")
+        merged, merged_gate = waiting_ticket(stores, "rigb", "gh:pr", "143")
+        still, still_gate = waiting_ticket(stores, "rigb", "gh:pr", "139")
+        late, late_gate = waiting_ticket(stores, "city", "human", title="waits for card 9",
+                                         since=NOW - timedelta(hours=30))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: wait-sweep: city: zc-005: gc mail send mayor for zc-005: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zc-005: gc mail send mayor for zc-005: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:532: AssertionError
+_ test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[real-store] _
+
+stores = <test_wait_sweep.Stores object at 0x107586f90>
+
+    def test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice(stores: Stores) -> None:
+        late, late_gate = waiting_ticket(stores, "rigb", "human", title='waits for mail "ruling on X"',
+                                         since=NOW - timedelta(hours=24, minutes=1))
+        young, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 3",
+                                  since=NOW - timedelta(hours=23))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: wait-sweep: rigb: zr-nhq: gc mail send mayor for zr-nhq: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-nhq: gc mail send mayor for zr-nhq: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:551: AssertionError
+_ test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[shaped-store] _
+
+stores = <test_wait_sweep.Stores object at 0x107586db0>
+
+    def test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice(stores: Stores) -> None:
+        late, late_gate = waiting_ticket(stores, "rigb", "human", title='waits for mail "ruling on X"',
+                                         since=NOW - timedelta(hours=24, minutes=1))
+        young, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 3",
+                                  since=NOW - timedelta(hours=23))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: wait-sweep: rigb: zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:551: AssertionError
+_ test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[real-store] _
+
+stores = <test_wait_sweep.Stores object at 0x107585af0>
+
+    def test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked(stores: Stores) -> None:
+        stores.pr(150, "CLOSED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "150")
+>       assert stores.sweep().returncode == 0
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-44l: gc mail send mayor for zr-44l: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+E        +    where CompletedProcess(args=['<home-path>', '-I', '<path> zr-44l: gc mail send mayor for zr-44l: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n') = sweep()
+E        +      where sweep = <test_wait_sweep.Stores object at 0x107585af0>.sweep
+
+gascity/tests/test_wait_sweep.py:588: AssertionError
+_ test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[shaped-store] _
+
+stores = <test_wait_sweep.Stores object at 0x107587dd0>
+
+    def test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked(stores: Stores) -> None:
+        stores.pr(150, "CLOSED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "150")
+>       assert stores.sweep().returncode == 0
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+E        +    where CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n') = sweep()
+E        +      where sweep = <test_wait_sweep.Stores object at 0x107587dd0>.sweep
+
+gascity/tests/test_wait_sweep.py:588: AssertionError
+_ test_an_unreadable_event_past_24_hours_is_mailed_once_and_left_blocked[real-store] _
+
+stores = <test_wait_sweep.Stores object at 0x1075df560>
+
+    def test_an_unreadable_event_past_24_hours_is_mailed_once_and_left_blocked(stores: Stores) -> None:
+        # gh cannot read the PR (a mistyped number, expired auth): the age is read first, so a
+        # wait three days old is mailed once naming the read error; nothing is resolved, and the
+        # run still exits 1 so the controller logs the failure.
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "404", since=NOW - timedelta(days=3))
+        first = stores.sweep()
+        assert first.returncode == 1
+        assert f"{bead}: gh pr view 404" in first.stderr
+        assert stores.show("rigb", gate)["status"] == "open"
+        mails = stores.mails()
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:606: AssertionError
+_ test_an_unreadable_event_past_24_hours_is_mailed_once_and_left_blocked[shaped-store] _
+
+stores = <test_wait_sweep.Stores object at 0x1075df6e0>
+
+    def test_an_unreadable_event_past_24_hours_is_mailed_once_and_left_blocked(stores: Stores) -> None:
+        # gh cannot read the PR (a mistyped number, expired auth): the age is read first, so a
+        # wait three days old is mailed once naming the read error; nothing is resolved, and the
+        # run still exits 1 so the controller logs the failure.
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "404", since=NOW - timedelta(days=3))
+        first = stores.sweep()
+        assert first.returncode == 1
+        assert f"{bead}: gh pr view 404" in first.stderr
+        assert stores.show("rigb", gate)["status"] == "open"
+        mails = stores.mails()
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:606: AssertionError
+_ test_an_unowned_bead_whose_gate_closed_is_mailed_once[real-store-no assignee and no route] _
+
+stores = <test_wait_sweep.Stores object at 0x1075dc860>
+owner = 'no assignee and no route'
+
+    @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+    def test_an_unowned_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+        # A bead given back with neither an assignee nor gc.routed_to: once its gate closes no
+        # session takes it up, so the sweep tells the mayor once instead of logging it forever.
+        # A bead with either one is left to its next session, as before.
+        bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                    routed=owner == "a route, no assignee")
+        if owner == "an assignee, no route":
+            stores.assign("rigb", bead, "fixture-session")
+        stores.resolve("rigb", gate)
+        first = stores.sweep()
+        assert first.returncode == 0, first.stderr
+        second = stores.sweep(NOW + timedelta(minutes=2))
+        assert second.returncode == 0, second.stderr
+        mails = stores.mails()
+        if owner != "no assignee and no route":
+            assert mails == []
+            assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+            return
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:646: AssertionError
+_ test_an_unowned_bead_whose_gate_closed_is_mailed_once[shaped-store-no assignee and no route] _
+
+stores = <test_wait_sweep.Stores object at 0x1075deff0>
+owner = 'no assignee and no route'
+
+    @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+    def test_an_unowned_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+        # A bead given back with neither an assignee nor gc.routed_to: once its gate closes no
+        # session takes it up, so the sweep tells the mayor once instead of logging it forever.
+        # A bead with either one is left to its next session, as before.
+        bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                    routed=owner == "a route, no assignee")
+        if owner == "an assignee, no route":
+            stores.assign("rigb", bead, "fixture-session")
+        stores.resolve("rigb", gate)
+        first = stores.sweep()
+        assert first.returncode == 0, first.stderr
+        second = stores.sweep(NOW + timedelta(minutes=2))
+        assert second.returncode == 0, second.stderr
+        mails = stores.mails()
+        if owner != "no assignee and no route":
+            assert mails == []
+            assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+            return
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:646: AssertionError
+__ test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked[real-store] ___
+
+stores = <test_wait_sweep.Stores object at 0x1075db290>
+
+    def test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores) -> None:
+        # A waiting bead in bd's ephemeral (wisp) plane is still a waiting bead: bd's list hides
+        # those rows unless asked, so the sweep must ask for them.
+        stores.pr(143, "MERGED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", ephemeral=True)
+        result = stores.sweep()
+        assert result.returncode == 0, result.stderr
+>       assert f"{bead}: pr {REPO}#143 merged; resolved gate {gate}" in result.stdout
+E       AssertionError: assert 'zr-wisp-38r: pr example-owner/example-repo#143 merged; resolved gate zr-03c' in ''
+E        +  where '' = CompletedProcess(args=['<home-path>', '-I', '<scratch>'], returncode=0, stdout='', stderr='').stdout
+
+gascity/tests/test_wait_sweep.py:661: AssertionError
+_ test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked[shaped-store] __
+
+stores = <test_wait_sweep.Stores object at 0x1075da210>
+
+    def test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores) -> None:
+        # A waiting bead in bd's ephemeral (wisp) plane is still a waiting bead: bd's list hides
+        # those rows unless asked, so the sweep must ask for them.
+        stores.pr(143, "MERGED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", ephemeral=True)
+        result = stores.sweep()
+        assert result.returncode == 0, result.stderr
+>       assert f"{bead}: pr {REPO}#143 merged; resolved gate {gate}" in result.stdout
+E       AssertionError: assert 'zr-001: pr example-owner/example-repo#143 merged; resolved gate zr-002' in ''
+E        +  where '' = CompletedProcess(args=['<home-path>', '-I', '<scratch>'], returncode=0, stdout='', stderr='').stdout
+
+gascity/tests/test_wait_sweep.py:661: AssertionError
+_______ test_a_missing_gh_fails_its_bead_and_the_run_goes_on[real-store] _______
+
+stores = <test_wait_sweep.Stores object at 0x1075da570>
+
+    def test_a_missing_gh_fails_its_bead_and_the_run_goes_on(stores: Stores) -> None:
+        # gh is not on the order's PATH: that PR wait fails and is counted, and the beads and
+        # stores after it are still swept (the city store is swept before the rig's).
+        bead, gate = waiting_ticket(stores, "city", "gh:pr", "143")
+        late, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 2",
+                                 since=NOW - timedelta(days=2))
+        result = stores.sweep(GH_BIN=str(stores.root / "no-such-gh"))
+        assert result.returncode == 1
+>       assert "Traceback" not in result.stderr
+E       assert 'Traceback' not in "Traceback (...o-such-gh'\n"
+E         
+E         'Traceback' is contained here:
+E           Traceback (most recent call last):
+E         ? +++++++++
+E             File "<scratch>", line 250, in <module>
+E               sys.exit(main(sys.argv))
+E                        ^^^^^^^^^^^^^^...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+gascity/tests/test_wait_sweep.py:674: AssertionError
+______ test_a_missing_gh_fails_its_bead_and_the_run_goes_on[shaped-store] ______
+
+stores = <test_wait_sweep.Stores object at 0x1075d86b0>
+
+    def test_a_missing_gh_fails_its_bead_and_the_run_goes_on(stores: Stores) -> None:
+        # gh is not on the order's PATH: that PR wait fails and is counted, and the beads and
+        # stores after it are still swept (the city store is swept before the rig's).
+        bead, gate = waiting_ticket(stores, "city", "gh:pr", "143")
+        late, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 2",
+                                 since=NOW - timedelta(days=2))
+        result = stores.sweep(GH_BIN=str(stores.root / "no-such-gh"))
+        assert result.returncode == 1
+>       assert "Traceback" not in result.stderr
+E       assert 'Traceback' not in "Traceback (...o-such-gh'\n"
+E         
+E         'Traceback' is contained here:
+E           Traceback (most recent call last):
+E         ? +++++++++
+E             File "<scratch>", line 250, in <module>
+E               sys.exit(main(sys.argv))
+E                        ^^^^^^^^^^^^^^...
+E         
+E         ...Full output truncated, use '-vv' to show
+
+gascity/tests/test_wait_sweep.py:674: AssertionError
+=========================== short test summary info ============================
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no repository]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-gate not blocking]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no such gate]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-a blocker, not a gate]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no repository]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-gate not blocking]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no such gate]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-a blocker, not a gate]
+FAILED gascity/tests/test_wait_sweep.py::test_a_second_run_changes_nothing[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_second_run_changes_nothing[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_an_unreadable_event_past_24_hours_is_mailed_once_and_left_blocked[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_an_unreadable_event_past_24_hours_is_mailed_once_and_left_blocked[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_an_unowned_bead_whose_gate_closed_is_mailed_once[real-store-no assignee and no route]
+FAILED gascity/tests/test_wait_sweep.py::test_an_unowned_bead_whose_gate_closed_is_mailed_once[shaped-store-no assignee and no route]
+FAILED gascity/tests/test_wait_sweep.py::test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_an_ephemeral_waiting_ticket_whose_pr_merged_is_unblocked[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_missing_gh_fails_its_bead_and_the_run_goes_on[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_missing_gh_fails_its_bead_and_the_run_goes_on[shaped-store]
+22 failed, 20 passed, 1 skipped in 385.32s (0:06:25)
+exit=1 end 2026-12-04T01:27:47Z

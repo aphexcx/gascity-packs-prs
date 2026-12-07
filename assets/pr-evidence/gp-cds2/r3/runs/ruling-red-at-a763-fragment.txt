@@ -1,0 +1,22 @@
+HEAD a763edeeeb8d0e421118e268bf20b7a7ecbb3e79
+tree-changes: 2
+check: file tests/test_gc_role_worker_fragment.py -rf -k route_before
+start 2026-12-04T02:54:43Z
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______ test_waits_paragraph_reads_the_route_before_it_clears_the_assignee ______
+
+    def test_waits_paragraph_reads_the_route_before_it_clears_the_assignee() -> None:
+        # A bead claimed by direct assignment has no gc.routed_to: clearing its assignee would
+        # leave it with no owner, and after its event no session would take it up (gp-f4g8 R3).
+        waits = waits_paragraph()
+        step_d = waits[waits.index("(d) After the same non-empty binding guard"):]
+>       route = step_d.index("read the bead's `gc.routed_to` (`gc bd show \"$CLAIMED_BEAD_ID\" --json`)")
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ValueError: substring not found
+
+tests/test_gc_role_worker_fragment.py:1000: ValueError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_waits_paragraph_reads_the_route_before_it_clears_the_assignee
+1 failed, 51 deselected in 0.08s
+exit=1 end 2026-12-04T02:54:44Z

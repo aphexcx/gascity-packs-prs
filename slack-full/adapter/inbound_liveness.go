@@ -114,6 +114,33 @@ const (
 	// pending (a read that failed, or found more than one probe replayed):
 	// each is re-read every probe from its own cursor until drained.
 	livenessMaxPendingThreads = 32
+	// livenessMaxRememberedReads bounds the remembered-thread reads one probe
+	// makes across every channel, one conversations.replies call each
+	// (gp-y1sa). It trades how soon an outage's owed threads are all read —
+	// ceil(N/20) probes, two minutes apart — against the share of Slack's
+	// Tier 3 budget (50+ calls a minute) the reads take: 20 a probe is 10 a
+	// minute, a fifth of it.
+	livenessMaxRememberedReads = 20
+	// livenessMaxRememberedThreads caps the threads a session took part in
+	// that the adapter remembers, across every channel; the least recently
+	// active goes first. It trades how many older threads an outage can
+	// recover against how long one round of reads takes: 500 at 20 a probe is
+	// 25 probes, a probe every 2 to 2.5 minutes while any is owed, so 50 to 60
+	// minutes, about the default one-hour backfill window.
+	livenessMaxRememberedThreads = 500
+	// livenessRememberedThreadTTL is how long a thread is remembered after
+	// the last message in it either way. It trades the age of the thread an
+	// outage's answer can still be recovered from against the threads every
+	// gap probe reads (and the state file holds).
+	livenessRememberedThreadTTL = 7 * 24 * time.Hour
+	// livenessMaxRememberedReadFailures ends an owed thread's debt after this
+	// many failed reads in a row (gp-34qs): the thread is named once and owes
+	// nothing more. It trades a deleted first message, or a channel the bot
+	// was removed from, costing at most this many retry probes per gap,
+	// against a Slack Web API incident that lasts longer than that many probes
+	// (with 20 or fewer owed, one read each probe, 2 to 2.5 minutes apart: 20
+	// to 25 minutes) naming its threads instead of replaying them later.
+	livenessMaxRememberedReadFailures = 10
 	// livenessFetchTimeout bounds one Slack read (one page).
 	livenessFetchTimeout = 15 * time.Second
 	// livenessMaxBackfillPerChannel caps replayed messages per channel
@@ -228,6 +255,11 @@ type livenessChannel struct {
 	// probe across the stretches; one the backfill window closes on
 	// retires, loudly.
 	PendingHistory []livenessPendingHistory `json:"pending_history,omitempty"`
+	// Remembered are the threads a session took part in on this channel,
+	// sorted by parent ts, each with its cursor (gp-y1sa; see
+	// inbound_liveness_remembered.go): a probe that covers a gap reads them
+	// whatever their parent's age.
+	Remembered []livenessRememberedThread `json:"remembered_threads,omitempty"`
 }
 
 // livenessPendingHistory is one stretch of channel history still unread.
@@ -384,6 +416,20 @@ type inboundLiveness struct {
 	apiAppID   string
 	teamID     string
 	probing    bool
+	// readTo is, per channel, the ts of the last probe that read the
+	// channel's history above its watermark: with the watermark and the last
+	// live event it bounds the stretch no read has covered (the notice's
+	// channel line). In memory only: after a restart the persisted last live
+	// event stands for it.
+	readTo map[string]string
+	// pendingNotices and pendingLosses carry what the remembered-thread cap
+	// forgot while owed, and the debts the failed reads ended, for the
+	// probe's notice and dead letter.
+	pendingNotices []string
+	pendingLosses  []livenessRetiredHold
+	// owedGen counts markRememberedOwedLocked calls: a probe settles its
+	// remembered reads only when no gap mark landed while it ran (gp-34qs).
+	owedGen uint64
 
 	probesTotal     atomic.Uint64
 	missedTotal     atomic.Uint64
@@ -430,6 +476,9 @@ func newInboundLiveness(cfg config, fetch historyFetcher) *inboundLiveness {
 			ch.WatermarkTS = slackTSFromTime(l.startedAt)
 		}
 	}
+	// The threads a session posted in before this process started: without
+	// them the first outage after the upgrade would lose the same replies.
+	l.seedRememberedThreads(cfg.ownThreads)
 	return l
 }
 
@@ -477,15 +526,20 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 		return inboundOriginUnknown
 	}
 	var ev struct {
-		Type    string `json:"type"`
-		Channel string `json:"channel"`
-		TS      string `json:"ts"`
+		Type     string `json:"type"`
+		Subtype  string `json:"subtype"`
+		Channel  string `json:"channel"`
+		User     string `json:"user"`
+		BotID    string `json:"bot_id"`
+		TS       string `json:"ts"`
+		ThreadTS string `json:"thread_ts"`
 	}
 	_ = json.Unmarshal(env.Event, &ev)
 	now := l.now()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	lastLive := l.lastInboundAt
 	l.lastInboundAt = now
 	l.stateDirty = true
 	if id := env.botUserID(); id != "" {
@@ -502,10 +556,28 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 		l.stalledSince = time.Time{}
 		alerted := l.alerted
 		l.alerted = false
-		log.Printf("inbound liveness: RECOVERED — live inbound resumed after %s (transport=%s)", now.Sub(since).Round(time.Second), transportLabel(transport))
+		// Live delivery is back: every remembered thread owes one more read,
+		// for the replies written between the last probe and now (gp-y1sa).
+		if l.cfg.backfillMaxWindow > 0 {
+			l.markRememberedOwedLocked()
+		}
+		// What no probe could read while it was down, in words, with the
+		// channels and the stretch (gp-y1sa D3).
+		from := lastLive
+		if from.IsZero() {
+			from = l.startedAt
+		}
+		channels := make([]string, 0, len(l.channels))
+		for id := range l.channels {
+			channels = append(channels, "<#"+id+">")
+		}
+		sort.Strings(channels)
+		unread := fmt.Sprintf("While live delivery was down, from %s to %s, the probe could not read %s, in %s: read those by hand.",
+			from.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), livenessUnrecoverableReplies(), strings.Join(channels, " "))
+		log.Printf("inbound liveness: RECOVERED — live inbound resumed after %s (transport=%s). %s", now.Sub(since).Round(time.Second), transportLabel(transport), unread)
 		if alerted && l.alert != nil {
-			go l.postAlert(fmt.Sprintf(":white_check_mark: gc-slack-adapter inbound liveness RECOVERED — live inbound resumed after %s (transport=%s).",
-				now.Sub(since).Round(time.Second), transportLabel(transport)))
+			go l.postAlert(fmt.Sprintf(":white_check_mark: gc-slack-adapter inbound liveness RECOVERED — live inbound resumed after %s (transport=%s). %s",
+				now.Sub(since).Round(time.Second), transportLabel(transport), unread))
 		}
 	}
 	if (ev.Type != "message" && ev.Type != "app_mention") || ev.Channel == "" || ev.TS == "" {
@@ -521,6 +593,15 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 		l.origins[key] = e
 	}
 	l.touchChannelLocked(ev.Channel, env.TeamID, ev.TS, now)
+	// A human reply in a thread makes the thread one a session took part in
+	// (gp-y1sa): live delivery reached this reply, so a thread owed nothing
+	// moves its cursor up to it.
+	if ev.Type == "message" || ev.Type == "app_mention" {
+		human := ev.User != "" && ev.BotID == "" && (ev.Subtype == "" || ev.Subtype == "file_share")
+		if human && ev.ThreadTS != "" && ev.ThreadTS != ev.TS {
+			l.rememberThreadLocked(ev.Channel, ev.ThreadTS, ev.TS, ev.TS, true, now)
+		}
+	}
 	return inboundOriginLive
 }
 
@@ -878,6 +959,9 @@ type threadRead struct {
 	fetched     []string
 	complete    bool
 	latestReply string
+	// remembered says the read was a remembered thread's own (gp-y1sa): its
+	// entry owns what the read leaves, so it never becomes pending or held.
+	remembered bool
 }
 
 // settlePendingThreads runs after the backfill with this probe's thread
@@ -895,24 +979,11 @@ func (l *inboundLiveness) settlePendingThreads(reads []threadRead, missed []miss
 	defer l.mu.Unlock()
 	now := l.now()
 	for _, r := range reads {
-		wasMissed := map[string]bool{}
-		for _, m := range missed {
-			if m.channel == r.channel && m.msg.ThreadTS == r.threadTS {
-				wasMissed[m.msg.TS] = true
-			}
+		if r.remembered {
+			// The remembered entry owns it (settleRemembered).
+			continue
 		}
-		cursor := r.oldest
-		drained := true
-		for _, ts := range r.fetched { // oldest first
-			if wasMissed[ts] {
-				e, ok := l.origins[originKey(r.channel, ts)]
-				if !ok || e.source == inboundOriginUnknown || now.Sub(e.at) > livenessOriginTTL {
-					drained = false
-					break
-				}
-			}
-			cursor = ts
-		}
+		cursor, drained := l.threadReadCursor(r, missed, now)
 		ch := l.channels[r.channel]
 		if ch == nil {
 			continue
@@ -979,6 +1050,11 @@ func (l *inboundLiveness) retireExpiredPendingLocked(now time.Time) []livenessRe
 			keptThreads := ch.PendingThreads[:0]
 			var retiredThreads []string
 			for _, p := range ch.PendingThreads {
+				if floor != "" && compareSlackTS(p.ParentTS, scanFloor) < 0 && l.handOverPendingThreadLocked(id, p) {
+					// A thread a session took part in: its remembered
+					// entry reads it whatever the parent's age (gp-y1sa).
+					continue
+				}
 				if floor == "" || compareSlackTS(p.ParentTS, scanFloor) < 0 {
 					// Retired: the adapter would never list the parent
 					// again. Its replies above the cursor were never
@@ -986,7 +1062,7 @@ func (l *inboundLiveness) retireExpiredPendingLocked(now time.Time) []livenessRe
 					// the thread goes to the inbound dead letter (gf-d7b
 					// finding 3q), logged and posted.
 					retiredThreads = append(retiredThreads, p.ParentTS)
-					why := fmt.Sprintf("inbound liveness: pending thread retired — its parent left the thread scan window (%s) with its replies above %s never delivered to gc (the reads kept failing); Slack does not redeliver a missed event: read the thread from Slack and re-post the replies by hand", livenessThreadScanWindow, p.Oldest)
+					why := fmt.Sprintf("inbound liveness: pending thread retired — its parent left the thread scan window (%s) with its replies above %s never delivered to gc (its reads kept failing or its replies outran the probes); Slack does not redeliver a missed event: read the thread from Slack and re-post the replies by hand", livenessThreadScanWindow, p.Oldest)
 					if floor == "" {
 						why = fmt.Sprintf("inbound liveness: pending thread retired — the backfill is disabled, so its replies above %s are never delivered to gc; read the thread from Slack and re-post them by hand", p.Oldest)
 					}
@@ -1003,13 +1079,21 @@ func (l *inboundLiveness) retireExpiredPendingLocked(now time.Time) []livenessRe
 					p.FloorCrossed = true
 					out = append(out, livenessRetiredHold{channel: id, threadTS: p.ParentTS, cursor: p.Oldest, reason: fmt.Sprintf("inbound liveness: pending thread's replies above %s fell below the backfill window's floor (%s) while its reads kept failing — never delivered to gc, and no longer read: read the thread from Slack and re-post them by hand; the thread stays pending above the floor", p.Oldest, l.cfg.backfillMaxWindow)})
 					l.stateDirty = true
+					// Said here once: a remembered entry of the same thread
+					// does not say it again (gp-y1sa).
+					if i, found := rememberedIndex(ch.Remembered, p.ParentTS); found && compareSlackTS(ch.Remembered[i].Cursor, floor) < 0 {
+						ch.Remembered[i].Cursor = floor
+					}
 				}
 				keptThreads = append(keptThreads, p)
 			}
-			if len(retiredThreads) > 0 {
+			if len(keptThreads) != len(ch.PendingThreads) {
+				// Retired or handed over: the kept ones were written in place.
 				clear(ch.PendingThreads[len(keptThreads):])
 				ch.PendingThreads = keptThreads
 				l.stateDirty = true
+			}
+			if len(retiredThreads) > 0 {
 				log.Printf("inbound liveness: channel=%s retired %d pending thread(s) out of the thread scan window (%s) — their undelivered replies were NEVER delivered to gc and Slack does not redeliver them: going to the inbound dead letter",
 					id, len(retiredThreads), strings.Join(retiredThreads, " "))
 			}
@@ -1411,6 +1495,9 @@ func (l *inboundLiveness) tick(ctx context.Context) {
 		held += len(ch.PendingTS) + len(ch.PendingThreads)
 		held += len(ch.PendingHistory)
 	}
+	// Remembered threads still owed a read after live delivery returned, and
+	// a notice of a thread the cap forgot, are held work too (gp-y1sa).
+	held += l.rememberedOwedLocked() + len(l.pendingNotices)
 	retry := !due && held > 0 && l.cfg.backfillMaxWindow > 0 && now.Sub(l.lastProbeAt) >= livenessHoldRetryInterval
 	l.mu.Unlock()
 	switch {
@@ -1434,12 +1521,42 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	deliverMissed := l.cfg.backfillMaxWindow > 0
 	l.mu.Lock()
 	if l.probing {
+		// A reconnect is a gap whether or not a probe is in flight: the
+		// threads that probe reads may not cover it, so they owe one more
+		// read, and its settle keeps the debt (gp-34qs).
+		if deliverMissed && mode == probeModeReconnect {
+			l.markRememberedOwedLocked()
+		}
 		l.mu.Unlock()
 		return
 	}
 	l.probing = true
 	l.lastProbeAt = l.now()
+	probeAt := slackTSFromTime(l.lastProbeAt)
 	retired := l.retireExpiredPendingLocked(l.lastProbeAt)
+	// Remembered threads (gp-y1sa): a probe that covers a gap — a confirmed
+	// stall, a reconnect, the startup probe — marks every one owed (a quiet
+	// watchdog probe, which found nothing missed, marks none); then the idle
+	// ones that owe nothing are forgotten — after the mark, so a thread that
+	// passed seven days idle during the gap is read once first (gp-34qs);
+	// then this probe's reads are picked.
+	if deliverMissed && (mode == probeModeReconnect || (mode == probeModeWatchdog && !l.stalledSince.IsZero())) {
+		l.markRememberedOwedLocked()
+	}
+	l.expireRememberedLocked(l.lastProbeAt)
+	gen := l.owedGen
+	rps := map[string]*rememberedProbe{}
+	var picks map[string]map[string]bool
+	if deliverMissed {
+		picks = l.pickRememberedReadsLocked()
+	}
+	lastLive := ""
+	if !l.lastInboundAt.IsZero() {
+		lastLive = slackTSFromTime(l.lastInboundAt)
+	}
+	for id := range l.channels {
+		rps[id] = &rememberedProbe{picks: picks[id], lastLive: lastLive, readTo: l.readTo[id]}
+	}
 	channels := l.snapshotChannelsLocked()
 	// This probe reads the stretches as they stand: what was added into
 	// them before now is part of the read, not of what this probe's
@@ -1467,16 +1584,36 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	var skipped []string
 	var reads []threadRead           // the thread reads of this probe, settled after the backfill
 	settles := map[string][]func(){} // the unread-stretch updates per channel, applied after the backfill
+	var read []string                // the channels read, in order, for the notice
 	for _, c := range channels {
-		found, threadReads, stretchSettles, err := l.probeChannel(ctx, c.id, c.ch)
+		found, threadReads, stretchSettles, err := l.probeChannel(ctx, c.id, c.ch, rps[c.id])
 		if err != nil {
-			skipped = append(skipped, c.id+":"+scrubSlackSecrets(err.Error()))
+			why := scrubSlackSecrets(err.Error())
+			skipped = append(skipped, c.id+":"+why)
+			// The channel's remembered picks failed with it: stamped and to
+			// the back of the queue, as a failed remembered read's are, so
+			// a channel the bot cannot read holds back no other (gp-34qs).
+			rp := rps[c.id]
+			rp.failed = rp.failed[:0]
+			for _, parent := range slices.SortedFunc(maps.Keys(rp.picks), compareSlackTS) {
+				rp.failed = append(rp.failed, rememberedFailure{parent: parent, why: why})
+			}
 			continue
 		}
 		missed = append(missed, found...)
 		reads = append(reads, threadReads...)
 		settles[c.id] = stretchSettles
+		read = append(read, c.id)
+		l.mu.Lock()
+		if l.readTo == nil {
+			l.readTo = make(map[string]string)
+		}
+		l.readTo[c.id] = probeAt
+		l.mu.Unlock()
 	}
+	// What this probe leaves unread is said once, whichever way it ends
+	// (gp-y1sa D): after the settles below have run.
+	defer l.flushNotices(reason, rps, read)
 	// A message read twice this probe — from a stretch and above the
 	// watermark, say — is one missed message: counted once, replayed once,
 	// charged to the cap once (the lane's codex round 8).
@@ -1512,6 +1649,7 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	}
 	if len(missed) == 0 {
 		l.settlePendingThreads(reads, nil, nil)
+		l.settleRemembered(reads, nil, nil, rps, gen, probeAt)
 		l.settleStretches(settles)
 		if outstanding == 0 {
 			log.Printf("inbound liveness: probe (%s) clean — %d channel(s) checked, nothing missed (%s)", reason, len(channels), strings.Join(recoverySummary, "; "))
@@ -1536,6 +1674,7 @@ func (l *inboundLiveness) probe(ctx context.Context, mode probeMode, reason stri
 	}
 	delivered, incomplete := l.backfill(ctx, missed)
 	l.settlePendingThreads(reads, missed, incomplete)
+	l.settleRemembered(reads, missed, incomplete, rps, gen, probeAt)
 	l.settleStretches(settles)
 	log.Printf("inbound liveness: backfill (%s) replayed %d/%d missed message(s)", reason, delivered, len(missed))
 	if mode == probeModeReconnect && delivered > 0 && l.alert != nil {
@@ -1601,6 +1740,7 @@ func (l *inboundLiveness) snapshotChannelsLocked() []watchedChannel {
 		c.PendingThreads = slices.Clone(ch.PendingThreads)
 		c.PendingMessages = maps.Clone(ch.PendingMessages)
 		c.PendingHistory = slices.Clone(ch.PendingHistory)
+		c.Remembered = slices.Clone(ch.Remembered)
 		out = append(out, watchedChannel{id: id, ch: c})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -1615,8 +1755,18 @@ func (l *inboundLiveness) snapshotChannelsLocked() []watchedChannel {
 // probeChannel reads one channel above its watermark (bounded by the
 // backfill window) and returns the human messages the adapter never
 // saw, including fresh thread replies.
-func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch livenessChannel) (missed []missedMessage, reads []threadRead, settles []func(), err error) {
+func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch livenessChannel, rp *rememberedProbe) (missed []missedMessage, reads []threadRead, settles []func(), err error) {
 	now := l.now()
+	if rp == nil {
+		rp = &rememberedProbe{}
+	}
+	// The threads a session took part in on this channel (gp-y1sa), and the
+	// owed ones the page read shows have nothing past their cursor.
+	remembered := map[string]livenessRememberedThread{}
+	for _, e := range ch.Remembered {
+		remembered[e.ParentTS] = e
+	}
+	free := map[string]bool{}
 	oldest := ch.WatermarkTS
 	floor := "" // the backfill window's floor: nothing is read below it
 	if win := l.cfg.backfillMaxWindow; win > 0 {
@@ -1639,6 +1789,9 @@ func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch l
 	// messages above lower the adapter never saw are missed.
 	collect := func(msgs []slackHistoryMessage, lower, watermark string) {
 		for _, m := range msgs {
+			if e, ok := remembered[m.TS]; ok && e.Owed && (m.LatestReply == "" || compareSlackTS(m.LatestReply, e.Cursor) <= 0) {
+				free[m.TS] = true // the parent's own listing: nothing past the cursor
+			}
 			if m.ReplyCount > 0 && m.LatestReply != "" && compareSlackTS(m.LatestReply, lower) > 0 {
 				if _, seen := threadFrom[m.TS]; !seen {
 					threadFrom[m.TS] = lower
@@ -1910,6 +2063,24 @@ func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch l
 	}
 	appended := threads[listedCount:]
 	sort.Slice(appended, func(i, j int) bool { return compareSlackTS(appended[i].TS, appended[j].TS) < 0 })
+	// This probe's remembered-path reads (gp-y1sa): the picks no read above
+	// covers and the page did not show read through.
+	reading := map[string]bool{}
+	for _, t := range threads {
+		reading[t.TS] = true
+	}
+	var picked []string
+	for parent := range rp.picks {
+		if !reading[parent] && !free[parent] {
+			picked = append(picked, parent)
+		}
+	}
+	sort.Slice(picked, func(i, j int) bool { return compareSlackTS(picked[i], picked[j]) < 0 })
+	viaRemembered := map[string]bool{}
+	for _, parent := range picked {
+		threads = append(threads, slackHistoryMessage{TS: parent})
+		viaRemembered[parent] = true
+	}
 	for _, p := range threads {
 		// A pending thread reads from its own cursor, below the watermark
 		// if that is where its undelivered replies are, never below the
@@ -1918,15 +2089,32 @@ func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch l
 		if c, ok := threadFrom[p.TS]; ok {
 			from = c
 		}
-		if c, ok := cursor[p.TS]; ok {
-			from = c
+		_, pendingRead := cursor[p.TS]
+		if pendingRead {
+			from = cursor[p.TS]
 			if floor != "" && compareSlackTS(floor, from) > 0 {
 				from = floor
 			}
 		}
+		// A remembered thread owed a read reads from its cursor, whatever
+		// the parent's age; a pending one is left to its own cursor. Replies
+		// at or below the backfill window's floor are counted for the notice,
+		// never replayed.
+		via := viaRemembered[p.TS]
+		if e, ok := remembered[p.TS]; ok && e.Owed && !pendingRead && (via || compareSlackTS(e.Cursor, from) < 0) {
+			from = e.Cursor
+		}
+		belowFloor := floor != "" && compareSlackTS(from, floor) < 0
 		rctx, rcancel := context.WithTimeout(ctx, livenessFetchTimeout)
 		replies, more, err := l.fetch.replies(rctx, channel, p.TS, from, livenessHistoryLimit)
 		rcancel()
+		if err != nil && via {
+			// Its entry still owes the read and keeps its cursor; it goes to
+			// the back of the queue.
+			log.Printf("inbound liveness: remembered thread read channel=%s ts=%s: %v — its replies above %s are unknown; owed until a read succeeds", channel, p.TS, scrubSlackSecrets(err.Error()), from)
+			rp.failed = append(rp.failed, rememberedFailure{parent: p.TS, why: scrubSlackSecrets(err.Error())})
+			continue
+		}
 		if err != nil {
 			// Its fresh replies are unknown: the thread is pending from
 			// this read's cursor, and the next probe reads it again.
@@ -1940,7 +2128,8 @@ func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch l
 			l.mu.Unlock()
 			continue
 		}
-		read := threadRead{channel: channel, threadTS: p.TS, oldest: from, complete: !more, latestReply: p.LatestReply}
+		read := threadRead{channel: channel, threadTS: p.TS, oldest: from, complete: !more, latestReply: p.LatestReply, remembered: via}
+		lost := 0
 		for _, m := range replies {
 			if m.TS == p.TS || compareSlackTS(m.TS, from) <= 0 {
 				continue
@@ -1949,9 +2138,35 @@ func (l *inboundLiveness) probeChannel(ctx context.Context, channel string, ch l
 			if l.originSource(channel, m.TS) != inboundOriginUnknown || !historyMessageDispatchable(m) {
 				continue
 			}
+			if belowFloor && compareSlackTS(m.TS, floor) <= 0 {
+				lost++
+				continue
+			}
 			missed = append(missed, missedMessage{channel: channel, teamID: ch.TeamID, msg: m, watermark: ch.WatermarkTS})
 		}
+		if lost > 0 {
+			rp.lost = append(rp.lost, rememberedLoss{parent: p.TS, from: from, to: floor, count: lost})
+			log.Printf("inbound liveness: channel=%s remembered thread %s has %d reply(ies) between %s and the backfill window's floor %s — not replayed; named in the notice", channel, p.TS, lost, from, floor)
+		}
 		reads = append(reads, read)
+	}
+	for parent := range free {
+		rp.freeThrough = append(rp.freeThrough, parent)
+	}
+	// The channel's own history between the last point a delivery or a read
+	// covered and the floor: no probe read it, and none will (gp-y1sa D4).
+	if floor != "" && ch.WatermarkTS != "" {
+		covered := ch.WatermarkTS
+		for _, ts := range []string{rp.lastLive, rp.readTo} {
+			if ts != "" && compareSlackTS(ts, covered) > 0 {
+				covered = ts
+			}
+		}
+		if compareSlackTS(covered, floor) < 0 {
+			rp.history = fmt.Sprintf("<#%s> channel history from %s to %s is older than the backfill window (%s) and was not read",
+				channel, slackTSClock(covered), slackTSClock(floor), l.cfg.backfillMaxWindow)
+			log.Printf("inbound liveness: channel=%s history (%s, %s) is older than the backfill window and was not read — named in the notice", channel, covered, floor)
+		}
 	}
 	return missed, reads, settles, nil
 }
@@ -1992,16 +2207,18 @@ func (l *inboundLiveness) alarm(reason string, missed []missedMessage, byChannel
 
 	summary := summarizeByChannel(byChannel)
 	oldest, newest := missed[0].msg.TS, missed[len(missed)-1].msg.TS
-	log.Printf("INBOUND LIVENESS ALARM: no live inbound for %s but %d new human message(s) in channel history (%s) oldest_ts=%s newest_ts=%s — inbound transport is NOT delivering (%s)",
-		idle.Round(time.Second), len(missed), summary, oldest, newest, reason)
+	// What no probe can recover, in words (gp-y1sa D3).
+	cannot := fmt.Sprintf("The probe cannot recover %s: read those by hand.", livenessUnrecoverableReplies())
+	log.Printf("INBOUND LIVENESS ALARM: no live inbound for %s but %d new human message(s) in channel history (%s) oldest_ts=%s newest_ts=%s — inbound transport is NOT delivering (%s). %s",
+		idle.Round(time.Second), len(missed), summary, oldest, newest, reason, cannot)
 	// Escalation (gp-bsk): the alarm is positive evidence the transport
 	// is not delivering — flip a down socket runner into aggressive
 	// reconnect (backoff floor, abandon any backoff sleep) instead of
 	// letting it wait out a multi-hour ladder. Nil-safe on both ends.
 	socketModeHealth.Load().onInboundAlarm()
 	if shouldPost {
-		text := fmt.Sprintf(":rotating_light: gc-slack-adapter INBOUND LIVENESS ALARM — no live inbound event for %s, but %d new human message(s) are in channel history (%s). The inbound transport is not delivering. %s",
-			idle.Round(time.Second), len(missed), summary, l.transportHint())
+		text := fmt.Sprintf(":rotating_light: gc-slack-adapter INBOUND LIVENESS ALARM — no live inbound event for %s, but %d new human message(s) are in channel history (%s). The inbound transport is not delivering. %s %s",
+			idle.Round(time.Second), len(missed), summary, l.transportHint(), cannot)
 		go l.postAlert(text)
 	}
 }
@@ -2143,6 +2360,11 @@ func (l *inboundLiveness) backfill(ctx context.Context, missed []missedMessage) 
 		l.mu.Lock()
 		delete(l.inFlight, key)
 		l.touchChannelLocked(m.channel, m.teamID, m.msg.TS, now)
+		if m.msg.ThreadTS != "" && m.msg.ThreadTS != m.msg.TS {
+			// A reply delivered to gc: its thread is one a session took part
+			// in (gp-y1sa). The read that found it carries its cursor.
+			l.rememberThreadLocked(m.channel, m.msg.ThreadTS, m.msg.TS, m.msg.TS, false, now)
+		}
 		l.mu.Unlock()
 		log.Printf("inbound liveness: backfilled channel=%s ts=%s user=%s thread=%s text=%dch", m.channel, m.msg.TS, m.msg.User, m.msg.ThreadTS, len(m.msg.Text))
 	}
@@ -2356,6 +2578,11 @@ func (l *inboundLiveness) loadState() {
 			restored++
 		}
 		ch.HeldOrigins = nil
+		// A hand-edited file may list the remembered threads in any order;
+		// they are looked up by parent ts.
+		sort.Slice(ch.Remembered, func(i, j int) bool {
+			return compareSlackTS(ch.Remembered[i].ParentTS, ch.Remembered[j].ParentTS) < 0
+		})
 		l.channels[id] = ch
 	}
 	if restored > 0 {
@@ -2439,6 +2666,7 @@ func (l *inboundLiveness) saveState() {
 		c.PendingThreads = slices.Clone(ch.PendingThreads)
 		c.PendingMessages = maps.Clone(ch.PendingMessages)
 		c.PendingHistory = slices.Clone(ch.PendingHistory)
+		c.Remembered = slices.Clone(ch.Remembered)
 		c.HeldOrigins = nil
 		if floor, held := ch.originFloorLocked(); held {
 			var n int

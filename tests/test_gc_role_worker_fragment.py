@@ -6,6 +6,7 @@ these run everywhere and pin the fragment text every role worker inherits.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -13,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 FRAGMENT = REPO_ROOT / "gascity" / "template-fragments" / "gc-role-worker.template.md"
 RECORDER = REPO_ROOT / "gascity" / "assets" / "scripts" / "worker_provenance.py"
 README = REPO_ROOT / "gascity" / "README.md"
+WAIT_SWEEP = REPO_ROOT / "gascity" / "assets" / "scripts" / "wait_sweep.py"
 
 
 def fragment() -> str:
@@ -134,7 +136,7 @@ def test_close_says_the_recorder_takes_all_five_words() -> None:
     # The words hold only while the recorder's own list has all five.
     # It has one word more, staged, which the Close section names apart from them.
     assert set(re.findall(r'"([a-z-]+)"', re.search(r"OUTCOMES = \(([^)]*)\)",
-               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES) | {"staged"}
+               RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES) | {"staged", "waits"}
 
 
 # staged is a work outcome of its own kind: recorded, and left open. It is not
@@ -849,3 +851,235 @@ def test_make_test_names_the_runner_a_worker_would_otherwise_rediscover() -> Non
     root_readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "make test            # every pytest suite CI runs" in root_readme
     assert "make test-gascity" in root_readme
+
+
+# --- gp-cds2: a bead that only waits is given back, blocked, and its session ends ---------
+
+import hashlib  # noqa: E402
+
+WAITS_OPENER = "`waits` is not one of the five and closes nothing either."
+RETURN_OPENER = "A claimed bead whose metadata carries `wait.gate` comes back from a wait"
+
+
+def waits_paragraph() -> str:
+    paras = [para for para in paragraphs(close_section()) if para.startswith(WAITS_OPENER)]
+    assert len(paras) == 1, "exactly one waits paragraph in Close"
+    return flat(paras[0])
+
+
+def return_paragraph() -> str:
+    claim = fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+    paras = [para for para in paragraphs(claim) if para.startswith(RETURN_OPENER)]
+    assert len(paras) == 1, "exactly one returning-session paragraph in Claim"
+    return flat(paras[0])
+
+
+def test_end_of_turn_rule_names_the_wait_hand_back_as_its_third_exception() -> None:
+    claim = flat(fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0])
+    third = ("The wait hand-back is the third exception to this end-of-turn rule: when the "
+             "bead's only next step is an event that is not yours to make, end the turn once "
+             "you have given it back to wait by the `waits` paragraph in Close, and follow the "
+             "Continue section as after a close.")
+    assert claim.count(third) == 1
+    rule = claim.index("End the turn only when the claimed bead is closed")
+    held = claim.index("The held-branch handoff is an exception to this end-of-turn rule")
+    staged = claim.index("The staged hand-back is the second exception to this end-of-turn rule")
+    assert rule < held < staged < claim.index(third)
+    assert claim.count("exception to this end-of-turn rule") == 3
+
+
+def test_waits_paragraph_is_in_close_once_after_the_staged_paragraph() -> None:
+    close = close_section()
+    assert fragment().count(WAITS_OPENER) == 1
+    assert close.index(STAGED_OPENER) < close.index(WAITS_OPENER) < close.index(
+        "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+    assert close[:close.index(WAITS_OPENER)].endswith("\n\n")
+    assert not re.search(r"^- `waits`", fragment(), re.M)
+
+
+# A card's wait goes the mail road: nothing in a city resolves a card's gate by itself.
+CARD_ROAD = (
+    "For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the "
+    "gate, asking that whoever answers the card put the answer on the bead as a comment and then "
+    "run `gc bd gate resolve <gate id>`."
+)
+
+# The steps of the wait hand-back, in the order a worker meets them.
+WAIT_HAND_BACK = (
+    # when a bead waits: all three hold
+    "A bead waits, given back open with a gate that blocks it, when all three hold:",
+    "its work to this point is handed over (committed and pushed, or staged in a named folder "
+    "outside your lane worktree);",
+    "its only next step is an event that is not yours to make (a founder's answer on a card, a "
+    "merge, a ruling or a reply by mail, another ticket's close);",
+    "and no command of yours is still running.",
+    # (a) the state comment, a fixed form the next session and a reader can follow
+    "(a) add one bead comment in this form, one line each: `WAITS`; `done:` each commit (40 hex), "
+    "PR URL and folder; `waits for:` the event, as `pr <PR URL>`, `card <card id>`, `ticket <bead "
+    "id>` or `mail \"<subject line>\"`; `first step:` what the next session does first when the "
+    "event comes; `held:` what outlives your session (a paused container, a scratch folder, a "
+    "background job you stopped), or `none`.",
+    # (b) stop what it started
+    "(b) Stop or pause what you started (containers, watchers, background jobs), as the `held:` "
+    "line says.",
+    # (c) block before letting go, one gate per event kind
+    "(c) Block the bead before you let go of it, with one gate:",
+    '`gc bd update "$CLAIMED_BEAD_ID" --set-metadata repo=<OWNER/REPO>` and then '
+    '`gc bd gate create --type=gh:pr --await-id <PR number> --blocks "$CLAIMED_BEAD_ID"`;',
+    "for another ticket's close, `--type=bead --await-id <bead id>` instead;",
+    "for a card or a mail, a human gate (no `--type`) with `--title 'waits for card <card id>'` "
+    "or `--title 'waits for mail \"<subject line>\"'`.",
+    '`gc bd update "$CLAIMED_BEAD_ID" --set-metadata wait.gate=<gate id> --set-metadata '
+    "wait.since=<now, UTC, RFC 3339>`.",
+    "A mail to your session has no reader once the session ends, so for a mail, send its "
+    "recipient one mail naming the bead and the gate, asking for the answer as a comment on the "
+    "bead followed by `gc bd gate resolve <gate id>`. " + CARD_ROAD,
+    # (d) record, release, give back open on its own route
+    "(d) After the same non-empty binding guard that opens the shipped recipe below, record the wait",
+    '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome waits`',
+    "release the branch as the shipped recipe does;",
+    "then read the bead's `gc.routed_to` (`gc bd show \"$CLAIMED_BEAD_ID\" --json`) and, only "
+    'when it is set, give the bead back open on its own route with `gc bd update "$CLAIMED_BEAD_ID" '
+    '--status open --assignee ""`.',
+    # a failed record never strands a blocked bead under a session that ends
+    "A failed record does not hold the bead: the gate already blocks it, so retry the record "
+    "once, and if it fails again, add a bead comment naming the error and still release the "
+    "branch and give the bead back.",
+    # who ends each wait, and the miss: nothing ends a card's wait but the answer, as for a mail
+    "Whoever answers a card or a mail resolves its gate, after putting the answer on the bead as "
+    "a comment; the pack's `wait-sweep` order resolves a merge's or a ticket's gate once the PR "
+    "merged or the ticket closed, and mails the mayor once about a bead that has waited 24 hours "
+    "or names no event it can check.",
+    # why it differs from a staged bead, which goes back only to a named session
+    "Unlike a staged bead, a waiting bead goes back open on its own route: nobody is asked to "
+    "read it, and it is blocked before it is given back, so no session starts for it until the "
+    "event.",
+    "From then on the bead is not yours: no heartbeat, update, or close.",
+    "Then end the turn by the Continue section, as after a close.",
+)
+
+
+def test_waits_paragraph_names_each_step_in_order() -> None:
+    waits = waits_paragraph()
+    at = 0
+    for row in WAIT_HAND_BACK:
+        assert row in waits, row
+        assert waits.index(row) >= at, row
+        at = waits.index(row)
+
+
+def test_waits_paragraph_blocks_the_bead_before_it_gives_it_back() -> None:
+    waits = waits_paragraph()
+    block = waits.index("(c) Block the bead before you let go of it")
+    gate = waits.index("gc bd gate create")
+    keys = waits.index("--set-metadata wait.gate=<gate id>")
+    record = waits.index("--outcome waits`")
+    release = waits.index("release the branch")
+    give_back = waits.index('--status open --assignee ""')
+    assert waits.index("(a) add one bead comment") < waits.index("(b) Stop or pause") < block
+    assert block < gate < keys < record < release < give_back
+    assert waits.count('--status open --assignee ""') == 1
+    # It stays on its own route: the routing key is never cleared, as a staged one's is.
+    assert "--unset-metadata gc.routed_to" not in waits
+    assert "gc bd close" not in waits
+
+
+def test_waits_paragraph_names_the_four_waits_that_never_go_this_way() -> None:
+    waits = waits_paragraph()
+    assert ("Four waits never go this way: a human checkpoint with a pinned session, a bead "
+            "whose own text names another way to wait, a wait you can end yourself, and a wait "
+            "shorter than 20 minutes.") in waits
+    assert waits.index("Four waits never go this way") < waits.index("(a) add one bead comment")
+
+
+def test_waits_paragraph_reads_the_route_before_it_clears_the_assignee() -> None:
+    # A bead claimed by direct assignment has no gc.routed_to: clearing its assignee would
+    # leave it with no owner, and after its event no session would take it up (gp-f4g8 R3).
+    waits = waits_paragraph()
+    step_d = waits[waits.index("(d) After the same non-empty binding guard"):]
+    route = step_d.index("read the bead's `gc.routed_to` (`gc bd show \"$CLAIMED_BEAD_ID\" --json`)")
+    clear = step_d.index('--status open --assignee ""')
+    assert route < clear
+    assert "only when it is set, give the bead back open on its own route with" in step_d[route:clear]
+    keep = ("When it is empty, clearing the assignee would leave the bead with no owner, so keep "
+            'it: give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open` and mail '
+            "`mayor` once naming the bead, its gate and that it has no route.")
+    assert waits.count(keep) == 1
+    assert clear < step_d.index(keep) < step_d.index("A failed record does not hold the bead")
+    # Nothing fails silently: the escalation mail is retried once, then left on the bead.
+    retry = ("If that mail fails, retry it once; if the retry fails too, add a bead comment "
+             "naming the error.")
+    assert waits.count(retry) == 1
+    assert step_d.index(keep) < step_d.index(retry) < step_d.index("A failed record does not hold the bead")
+
+
+def test_the_wait_never_writes_gcs_own_park_keys() -> None:
+    # gc.parked_at means a session that failed to start five times; a healthy wait is not one.
+    for text in (waits_paragraph(), return_paragraph()):
+        assert "gc.parked_at" not in text
+        assert "park" not in text.lower()
+
+
+def test_no_card_service_is_said_to_end_a_card_wait() -> None:
+    # Whoever answers a card resolves its gate, as for a mail; nothing else does. Read flattened,
+    # so the two words broken across a line are found too.
+    docstring = ast.get_docstring(ast.parse(WAIT_SWEEP.read_text(encoding="utf-8")), clean=False)
+    assert docstring
+    for name, text in (
+        ("the role fragment", fragment()),
+        ("the pack README", README.read_text(encoding="utf-8")),
+        ("the wait-sweep docstring", docstring),
+    ):
+        assert "card service" not in flat(text).lower(), name
+
+
+def test_returning_session_reads_the_newest_waits_comment_and_checks_the_event() -> None:
+    back = return_paragraph()
+    rows = (
+        "Before any other step, read its newest comment that starts with `WAITS` and every "
+        "comment after it, check that the event its `waits for:` line names really came (the PR "
+        "merged, the ticket closed, or the answer to the card or the mail on the bead), "
+        'and end the old wait with `gc bd update "$CLAIMED_BEAD_ID" --unset-metadata wait.gate '
+        "--unset-metadata wait.since --unset-metadata wait.missed_at`.",
+        # The old keys go either way, so a new wait starts with no miss recorded.
+        "When the event came, take up again what its `held:` line names and go on from its "
+        "`first step:` line.",
+        "When it did not come, give the bead back to wait again by that paragraph, with a new "
+        "`WAITS` comment and a new gate, mail the mayor once naming the bead and the event, and end.",
+    )
+    at = 0
+    for row in rows:
+        assert row in back, row
+        assert back.index(row) >= at, row
+        at = back.index(row)
+    claim = fragment().split("## Claim", 1)[1]
+    # Read before the claim's work begins: ahead of the authorization paragraph.
+    assert claim.index(RETURN_OPENER) < claim.index("A successful claim is authorization")
+
+
+def test_close_says_the_recorder_also_records_waits() -> None:
+    close = flat(close_section())
+    assert ("It records `waits`, the wait above, too; discover the binding the same way before "
+            "a `waits` record.") in close
+    assert close.index("Discover it the same way before a staged record.") < close.index(
+        "It records `waits`, the wait above, too")
+
+
+# The staged hand-back and the bounded wait read as they did at a67bc498, byte for byte.
+UNCHANGED = {
+    "`staged` is not one of the five and closes nothing.":
+        ("0ff433ecccfb6b68b4ff417f1b5eb9d6beb5617522ab37e865f82deee16a3bfd", "\n\n"),
+    "BOUNDED WAIT:":
+        ("d4a017acd025deef98ac950b94dd052db7b71a92256847269f25fc39ec982d3d", "\n\n"),
+    "The staged hand-back is the second exception":
+        ("788f2df771d75cb2a0e9a8b7102308ccc72ba2aedc664de28275208c7be66ae8", "after a close."),
+}
+
+
+def test_staged_hand_back_and_bounded_wait_are_unchanged_byte_for_byte() -> None:
+    text = fragment()
+    for opener, (digest, end) in UNCHANGED.items():
+        assert text.count(opener) == 1, opener
+        start = text.index(opener)
+        stop = text.index(end, start) + (0 if end == "\n\n" else len(end))
+        assert hashlib.sha256(text[start:stop].encode("utf-8")).hexdigest() == digest, opener
