@@ -30,7 +30,8 @@ header, a retry or another destination.
 When the owner asks to see everything the marketplace lists, the mayor
 reads the catalog (`GET https://dynasty.computer/api/marketplace/catalog`,
 or `catalog.txt` for plain text) with a time limit, and takes only a whole
-answer with status 200. That sends no words.
+answer with status 200. That sends no words. It installs only from the
+JSON answer; the plain text is for showing names and nothing else.
 
 When the search address does not answer (anything but status 200 with a
 JSON array), the mayor says so in one line and goes on with the owner's

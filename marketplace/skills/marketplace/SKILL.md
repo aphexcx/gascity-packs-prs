@@ -271,7 +271,8 @@ curl -q -sS --max-time 10 -w '\nstatus %{http_code} exit %{exitcode}\n' \
   https://dynasty.computer/api/marketplace/catalog
 ```
 
-or as plain text, one paragraph per listing:
+or as plain text, one paragraph per listing, for showing names and
+nothing else:
 
 ```sh
 curl -q -sS --max-time 10 -w '\nstatus %{http_code} exit %{exitcode}\n' \
@@ -282,7 +283,10 @@ Only an answer whose last line is exactly `status 200 exit 0` is an
 answer. Anything else is no answer, a transfer cut short included: say
 so in one line. Show the owner every gc pack it lists, each checked
 as section 4 says and shown as section 5 says, and nothing of any other
-kind. Sections 6 to 8 hold for what you install from it.
+kind. Install only from the JSON answer: sections 6 to 8 hold for what you
+install from it. Nothing read from the plain-text answer is ever
+installed. To install a listing the owner saw there, read the catalog as
+JSON and check that listing there as section 4 says.
 
 ## Never
 
