@@ -1,0 +1,14 @@
+tree f42ebdf32ec00a96c882d9b7632c2ad2cd56faa7 (scratch clone); each mutation applied alone, the named test file run, the file restored
+baseline tests/test_gc_role_worker_fragment.py: exit=0 failed=[]
+baseline tests/test_gc_role_worker_fragment.py::test_no_card_service_is_said_to_end_a_card_wait: exit=0 failed=[]
+M1 1a reverted to the card service sentence: CAUGHT exit=1 by 2: test_waits_paragraph_names_each_step_in_order, test_no_card_service_is_said_to_end_a_card_wait
+M2 1a without the answer put on the bead: CAUGHT exit=1 by 1: test_waits_paragraph_names_each_step_in_order
+M3 1b card road removed: CAUGHT exit=1 by 1: test_waits_paragraph_names_each_step_in_order
+M4 1b card road mails someone else: CAUGHT exit=1 by 1: test_waits_paragraph_names_each_step_in_order
+M5 1b card road without the gate resolve: CAUGHT exit=1 by 1: test_waits_paragraph_names_each_step_in_order
+M6 1c reverted to the card answered: CAUGHT exit=1 by 1: test_returning_session_reads_the_newest_waits_comment_and_checks_the_event
+M7 planted Card/Service across a line in the fragment, sweep clause: CAUGHT exit=1 by 1: test_no_card_service_is_said_to_end_a_card_wait
+M8 planted card/service across a line in the README prose: CAUGHT exit=1 by 1: test_no_card_service_is_said_to_end_a_card_wait
+M9 planted card/service across a line in the sweep docstring: CAUGHT exit=1 by 1: test_no_card_service_is_said_to_end_a_card_wait
+caught 9/9; tree restored: yes
+exit=0

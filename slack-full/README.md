@@ -705,6 +705,97 @@ backfilled message is dropped. `/healthz` carries both surfaces:
 connection/ack counters, and `inbound_liveness=ok|stalled|watchdog_off`
 with probe/missed/backfill counters.
 
+**Threads a session took part in** (gp-y1sa): the probe's thread
+listing finds a thread by its parent's `latest_reply` on the history it
+reads: one page, the newest 200 top-level messages of the last 24 hours,
+agents' own posts included. A reply written during an outage under an
+older parent is not on it. So the adapter remembers each thread a session
+took part in — a delivered `/publish` or `/publish-file` post into it (a
+top-level `/publish` post roots one), a human reply in it seen live or
+replayed, and on start the own-thread registry's threads posted in during
+the last seven days — with a cursor below which every reply was delivered,
+seen live, or is not for gc. At most 500 are kept, the least recently active forgotten
+first, each for seven days after the last message in it while it owes
+nothing (an owed thread is kept until it is read, or until ten failed reads
+end its debt, below); they ride the liveness state file (210 to 245 bytes
+each, about 120 KB at the cap). A session's own post or file post never
+moves a thread's cursor: Slack accepting it proves that outbound works, not
+inbound.
+
+When they are read, and what that costs: a probe that covers a gap — a
+socket reconnect, the startup probe, a watchdog probe while a stall is
+confirmed (after its alarm) — and live delivery's return after a confirmed
+stall mark every remembered thread owed one read. A probe reads at most 20
+owed threads across all channels (one `conversations.replies` call each),
+the least recently read first; a thread whose parent is on the page read
+with nothing past its cursor costs nothing, and one the listing or the
+pending set reads anyway is read once. Its replies above the cursor go
+through the backfill: once, in order, and a late live copy is dropped. A
+quiet watchdog probe (nothing missed, no alarm) marks nothing, so a quiet
+day pays no read. One city's adapter log over 30 days counted about 5
+socket reconnects and 0.5 starts a day: at most about 550 replies calls a
+day at 100 remembered threads and 2,750 at 500, and none between. The
+reads after the gap's own probe are retry probes, ceil(N/20) − 1 per gap,
+and each retry probe also reads the newest history page of every watched
+channel, as a watchdog probe does: about 22 retry probes a day at 100
+threads and 132 at 500, so with 30 watched channels about 660 and 4,000
+`conversations.history` calls a day more.
+
+The bound, from the code: once owed, every remembered thread is read
+within ceil(N/20) probes, and while any is owed a probe starts 2 to 2.5
+minutes after the last one started (the two-minute probe interval, the
+30-second tick), or when a longer one ends — at the 500 cap, 25 probes,
+within an hour of the first when none runs long. Those retry probes run on
+the watchdog's tick: with the watchdog off (`SLACK_LIVENESS_STALL_AFTER=0`)
+no retry probe runs, and the threads the first probe leaves owed wait for
+the next reconnect or start.
+
+An owed thread has an end. A read that fails — the thread's first message
+was deleted, the bot was removed from its channel (its history read fails,
+and every thread picked on it fails with it), a rate limit — sends the
+thread to the back of the queue, so no failing channel holds back another;
+after ten failed reads in a row the thread stops being owed, is named once
+in the notice and the dead letter (its replies from its cursor to that
+probe's start are unread), and the retry probes for it stop. With 20 or
+fewer owed that is ten probes, 20 to 25 minutes after the first failure;
+with N owed of which at most 20 keep failing, within ceil(N/20) + 9 probes.
+A read that goes through resets the count. A gap mark that lands while a
+probe is in flight (live delivery returning, a socket reconnect) stands:
+that probe clears no debt.
+
+The gap: an outage no alarm confirms. If live delivery stops and nobody
+writes anything the probe can see (no top-level message, no reply under a
+parent on the page), no alarm fires and no remembered thread is read; a
+reply written meanwhile under an older parent waits for the next socket
+reconnect or start, which owes every remembered thread a read. The code
+does not bound when that comes: it is Slack's socket refresh (3 to 7 a day
+on the log above) or a restart. At that read, replies within the backfill
+window are delivered; older ones (with the default one-hour window, any
+that waited longer than an hour) are named in the notice and the dead
+letter, not replayed. The reply is lost silently only if, before that
+read, a live reply in the same thread moves its cursor past it (a thread
+that owes nothing takes a live reply as proof that live delivery reached
+it; a session's own post or file post never moves it), or the thread is
+forgotten while it owes nothing (seven days after its last message, by any
+probe, a quiet one in that same outage included; or by the cap). A
+conversation does not leave the 50 watched channels: a 51st is refused, so
+a thread in it is never remembered.
+
+What cannot be recovered is said: one alert per probe names the channels
+and the stretches of time it left unread — a remembered thread's replies
+older than the backfill window, an owed thread the cap forgot, an owed
+thread whose reads failed ten times (all three also to the inbound dead
+letter, whose own alert and operator mail follow for each record), and a
+channel's history older than the window that no delivery or read covered.
+The stall alarm and the recovery line name the two kinds of reply no probe
+recovers: replies in threads no session took part in under parents beyond
+the page, and replies in threads idle longer than seven days. A reply that
+arrived live in a thread still owed a read is known by its origin for three
+hours; a read later than that no longer knows gc has it. With the default
+one-hour window that reply is then older than the window, so it is NAMED as
+not replayed: a notice line and a dead letter for a reply gc already has.
+With a window longer than three hours it may be replayed once more.
+
 **Service-health integration** (gp-rol): both signals also reach the gc
 service health model. `/healthz` stays 200 — a non-2xx would make gc
 stop routing `/svc/slack/*`, killing the outbound `/publish` path that

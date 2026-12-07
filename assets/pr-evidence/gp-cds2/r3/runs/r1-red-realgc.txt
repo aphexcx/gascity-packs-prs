@@ -1,0 +1,38 @@
+HEAD bc72a65f7746a3b6edb146f6f487f3a6e2fdffa6
+tree-changes: 0
+check: realgc 
+start 2026-12-04T01:14:22Z
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________________ test_the_miss_mail_reaches_a_real_gc_mayor __________________
+
+tmp_path = PosixPath('<path>')
+scratch_city = ('<home-path>', {'PATH': '<home-path>:<home-path>', ...}, PosixPath('<path>'))
+
+    def test_the_miss_mail_reaches_a_real_gc_mayor(tmp_path, scratch_city) -> None:
+        # The sweep's own argv (its sender, --dedup, -s and -m), sent by the real gc in a scratch
+        # city: gc takes only "human", "controller" or a real session, target or mailbox as --from.
+        binary, env, city = scratch_city
+        assert {key for key in env if key.startswith("GC_")} == SCRATCH_GC_KEYS
+        (tmp_path / "store").mkdir()
+        stores = Stores(tmp_path / "store", "shaped", None)
+        stores.mail_through_real_gc(binary, env)
+        late, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 5",
+                                    since=NOW - timedelta(days=2))
+    
+        def inbox() -> list[dict]:
+            read = subprocess.run([binary, "mail", "inbox", "mayor", "--json"], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            assert read.returncode == 0, read.stderr
+            return json.loads(read.stdout)["messages"]
+    
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: wait-sweep: rigb: zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<home-path>', '-I', '<path> zr-001: gc mail send mayor for zr-001: exit 1: gc mail send: invalid sender "": session not found: "wait-sweep"\n').returncode
+
+gascity/tests/test_wait_sweep.py:638: AssertionError
+1 failed, 30 deselected in 3.67s
+exit=1 end 2026-12-04T01:14:26Z

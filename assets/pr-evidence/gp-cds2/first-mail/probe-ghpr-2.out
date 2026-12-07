@@ -1,0 +1,20 @@
+✗ za-dkn: error checking - gh pr view failed: no git remotes found
+
+○ za-6il: pending - PR 'gchat: a history bound keeps the acts of a refused merged turn that came after it (gp-e5w3)' is still open
+✓ za-ney: resolved - PR 'gascity: staged is a work outcome a worker records and hands back open, not a closing word' was merged
+✗ za-ipl: error checking - gh pr view failed: no git remotes found
+
+○ za-b3b: pending - PR 'gchat: a history bound keeps the acts of a refused merged turn that came after it (gp-e5w3)' is still open
+✓ za-2o2: resolved - PR 'gascity: staged is a work outcome a worker records and hands back open, not a closing word' was merged
+
+Checked 6 gates: 2 resolved, 0 escalated, 2 errors
+za-ney status=closed await=143 repo=aphexcx/gascity-packs-prs blocks= close_reason=PR 'gascity: staged is a work outcome a worker records and hands back open, not a closing word' was merged
+za-6il status=open await=139 repo=aphexcx/gascity-packs-prs blocks= close_reason=
+za-dkn status=open await=143 repo=- blocks= close_reason=
+za-b3b status=open await=139 repo=aphexcx/gascity-packs-prs blocks= close_reason=
+za-2o2 status=closed await=143 repo=aphexcx/gascity-packs-prs blocks= close_reason=PR 'gascity: staged is a work outcome a worker records and hands back open, not a closing word' was merged
+za-ipl status=open await=143 repo=- blocks= close_reason=
+ready: za-b56 waiting ticket
+ready: za-yg3 waits on another ticket
+ready: za-ob7 waits on a merge
+ready: za-6xp waits on a merged pr
