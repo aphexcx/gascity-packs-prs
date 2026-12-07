@@ -85,7 +85,7 @@ RESULT_WORDS = {"installed": 0, "failed": 1, "already-installed": 2, "name-taken
                 "does-not-load": 4, "changes-other-packs": 5, "fetch-failed": 6, "busy": 7}
 EVERYTHING_ELSE = "anything else"
 NOT_OPEN = "Installing from the marketplace is not open on this box yet."
-NOT_IN_CATALOG = "Nothing was installed: that listing is not in the catalog of the marketplace."
+NOT_IN_CATALOG = "Nothing was installed: the catalog of the marketplace has no gc pack by that name."
 # Commands the round took out of the skill (SCOPE 3): none may stand in it.
 GONE_WORDS = ["grep", "cp", "cmp", "mv", "mktemp"]
 GONE_COMMANDS = ["gc import list", "gc config show", "gc import remove"]
@@ -362,8 +362,8 @@ RULED = [
      "address."),
     ("The catalog",
      "Read the catalog only when the owner asks to see everything the "
-     "marketplace lists, or to install a listing the owner saw in its plain "
-     "text; never in place of a search that did not answer."),
+     "marketplace lists, or when the owner wants a listing they saw in its "
+     "plain text; never in place of a search that did not answer."),
     ("The catalog",
      "Only an answer whose last line is exactly `status 200 exit 0` is an "
      "answer. Anything else is no answer, a transfer cut short included: say "
@@ -374,17 +374,22 @@ RULED = [
      "kind."),
     # The delta self-review's d1 to d3: the plain text gets no check, no offer
     # and no question; a name seen there is offered from the JSON or not at all.
+    # The second delta review's 1 to 3: only gc packs are named from the plain
+    # text too, the question shows only what section 5 allows, and the mayor
+    # goes on with the ask after the sentence.
     ("The catalog",
-     "From the plain-text answer, show only the names, each only when it passes "
-     "check 4: no other check, no offer and no question."),
+     "From the plain-text answer, show only the names of paragraphs whose kind "
+     "is exactly `gc-pack`, each only when it passes check 4: no other check, "
+     "no offer and no question."),
     ("The catalog",
      "When the owner wants a listing they saw only in the plain text, read the "
-     "catalog as JSON and find the listing there by that name; when more than "
-     "one listing has it, ask which. Offer it from its JSON fields as section 5 "
-     "says, and install it only on the owner's yes to that offer."),
+     "catalog as JSON and find the gc pack there by that name; when more than "
+     "one gc pack has it, ask which, showing of each only what section 5 "
+     "allows. Offer it from its JSON fields as section 5 says, and install it "
+     "only on the owner's yes to that offer."),
     ("The catalog",
-     "When the JSON answer has no listing by that name, tell the owner only this "
-     "sentence: " + NOT_IN_CATALOG),
+     "When the JSON answer has no gc pack by that name, tell the owner only this "
+     "sentence: " + NOT_IN_CATALOG + " Then go on with the owner's ask."),
     # Round 6, the 875th's point 2 (self-review finding 1): the plain text is
     # for showing names; only the JSON answer is ever installed from.
     ("The catalog",
