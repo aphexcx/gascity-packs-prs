@@ -1086,10 +1086,14 @@ def test_staged_hand_back_and_bounded_wait_are_unchanged_byte_for_byte() -> None
 
 
 # The postmortem note (gp-kdqx): before a `blocked` or `abandoned` close a
-# worker writes one short note on its bead. Twelve lines end that bullet, word
-# for word as the city staged them, indented two spaces so they stay inside it.
+# worker writes one short note on its bead. The city staged twelve lines for it;
+# the mayor's ruling on this ticket changed two phrases (RULED_CHANGES, old
+# beside new). The lines end that bullet, indented two spaces so they stay
+# inside it; ten of the twelve staged lines stand byte for byte, and the two
+# that carry a ruled phrase are wrapped at its growth, fifteen lines in all.
 POSTMORTEM_LINES = (
-    "  Before that close, write one postmortem note of at most 1,500 characters\n"
+    "  Before a blocked or abandoned close, write one postmortem note\n"
+    "  of at most 1,500 characters\n"
     "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
     '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
     '  ticket, a papercut, or "nothing yet"), RULE (`PROPOSED:` one sentence of\n'
@@ -1100,10 +1104,22 @@ POSTMORTEM_LINES = (
     "  city's prompt names a postmortem home, also copy it there as\n"
     "  `<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close\n"
     "  reason. The note is a record, not a rule: add no rule, memory or prompt\n"
-    "  line for it. A guard-block close with no wait writes the same note.\n"
+    "  line for it. A guard-block close with no wait writes the same note, with any\n"
+    "  secret or private message text from the blocked command written as a\n"
+    "  placeholder.\n"
+)
+# The staged phrase, then the ruled one. The first makes the note cover every
+# blocked or abandoned close, not only the guard-block close the sentence
+# before it names; the second keeps a secret from a blocked command out of the
+# note, which becomes a bead comment, as the guard-block report already does.
+RULED_CHANGES = (
+    ("Before that close,", "Before a blocked or abandoned close,"),
+    ("A guard-block close with no wait writes the same note.",
+     "A guard-block close with no wait writes the same note, with any secret or private "
+     "message text from the blocked command written as a placeholder."),
 )
 POSTMORTEM_HEADS = ["WHAT HAPPENED", "WHAT IT COST", "THE CAUSE", "WHAT CHANGED", "RULE", "SOURCES"]
-POSTMORTEM_OPENER = "Before that close, write one postmortem note"
+POSTMORTEM_OPENER = "Before a blocked or abandoned close, write one postmortem note"
 # The bullet's last line before the note, found once in the fragment.
 BLOCKED_BULLET_LAST_LINE = "  and both errors in the close reason.\n"
 
@@ -1124,8 +1140,8 @@ def postmortem_note_rule() -> str:
 
 
 def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
-    assert len(POSTMORTEM_LINES.splitlines()) == 12
-    assert len(POSTMORTEM_LINES) == 886
+    assert len(POSTMORTEM_LINES.splitlines()) == 15
+    assert len(POSTMORTEM_LINES) == 1001
     assert POSTMORTEM_LINES.isascii()
     text = fragment()
     assert text.count(POSTMORTEM_LINES) == 1
@@ -1138,9 +1154,9 @@ def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
 def test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it() -> None:
     close = close_section()
     bullet = blocked_bullet()
-    # The bullet's last twelve lines in the fragment are the note's, and each
+    # The bullet's last lines in the fragment are the note's, and each
     # continues the bullet: indented, not blank, not a bullet of its own.
-    tail = bullet.splitlines()[-12:]
+    tail = bullet.splitlines()[-len(POSTMORTEM_LINES.splitlines()):]
     assert tail == POSTMORTEM_LINES.splitlines()
     for line in tail:
         assert line.startswith("  ") and line.strip() and not line.lstrip().startswith("- ")
@@ -1171,9 +1187,21 @@ def test_postmortem_note_opens_with_its_bead_id() -> None:
     assert "Its first line is `POSTMORTEM <bead id>`." in postmortem_note_rule()
 
 
+def test_postmortem_lines_carry_the_two_ruled_phrases_and_not_the_staged_ones() -> None:
+    bullet = flat(blocked_bullet())
+    for staged, ruled in RULED_CHANGES:
+        assert bullet.count(ruled) == 1, ruled
+        assert staged not in bullet, staged
+
+
+def test_postmortem_note_is_written_before_every_blocked_or_abandoned_close() -> None:
+    # Not only before the guard-block close the sentence above it names.
+    assert postmortem_note_rule().startswith("Before a blocked or abandoned close, write one postmortem note")
+
+
 def test_postmortem_note_goes_on_the_bead_as_one_comment_before_the_close() -> None:
     rule = postmortem_note_rule()
-    assert rule.startswith("Before that close,")
+    assert rule.startswith("Before a blocked or abandoned close,")
     assert ("Write it to a file outside your lane worktree (your evidence folder when you have one) "
             "and add it to the bead as one comment: "
             '`gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`.') in rule
@@ -1199,4 +1227,16 @@ def test_a_guard_block_close_with_no_wait_writes_the_same_note() -> None:
     guard = bullet.index("A shell guard block the ticket cannot finish without closes `blocked` "
                          "once its mail to the mayor is sent, with no wait")
     assert guard < bullet.index(POSTMORTEM_OPENER)
-    assert bullet.endswith("A guard-block close with no wait writes the same note.")
+    assert bullet.endswith("A guard-block close with no wait writes the same note, with any secret or "
+                           "private message text from the blocked command written as a placeholder.")
+
+
+def test_a_guard_block_note_writes_a_secret_from_the_blocked_command_as_a_placeholder() -> None:
+    # The note becomes a bead comment, so it takes the placeholder rule the
+    # guard-block report and mail already follow.
+    body = fragment()
+    report_rule = flat(body.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0])
+    assert ("write any secret or private message text in the blocked command (a token, a key, "
+            "a password, a signed URL, the words of a message) as a placeholder.") in report_rule
+    assert ("with any secret or private message text from the blocked command written as a "
+            "placeholder.") in postmortem_note_rule()
