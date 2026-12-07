@@ -1083,3 +1083,115 @@ def test_staged_hand_back_and_bounded_wait_are_unchanged_byte_for_byte() -> None
         start = text.index(opener)
         stop = text.index(end, start) + (0 if end == "\n\n" else len(end))
         assert hashlib.sha256(text[start:stop].encode("utf-8")).hexdigest() == digest, opener
+
+
+# The postmortem note (gp-kdqx): before a `blocked` or `abandoned` close a
+# worker writes one short note on its bead. Twelve lines end that bullet, word
+# for word as the city staged them, indented two spaces so they stay inside it.
+POSTMORTEM_LINES = (
+    "  Before that close, write one postmortem note of at most 1,500 characters\n"
+    "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
+    '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
+    '  ticket, a papercut, or "nothing yet"), RULE (`PROPOSED:` one sentence of\n'
+    "  manner for the mayor, or `none, because ...`), and SOURCES. Its first line\n"
+    "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
+    "  (your evidence folder when you have one) and add it to the bead as one\n"
+    '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'
+    "  city's prompt names a postmortem home, also copy it there as\n"
+    "  `<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close\n"
+    "  reason. The note is a record, not a rule: add no rule, memory or prompt\n"
+    "  line for it. A guard-block close with no wait writes the same note.\n"
+)
+POSTMORTEM_HEADS = ["WHAT HAPPENED", "WHAT IT COST", "THE CAUSE", "WHAT CHANGED", "RULE", "SOURCES"]
+POSTMORTEM_OPENER = "Before that close, write one postmortem note"
+# The bullet's last line before the note, found once in the fragment.
+BLOCKED_BULLET_LAST_LINE = "  and both errors in the close reason.\n"
+
+
+def blocked_bullet() -> str:
+    """The blocked or abandoned bullet as written, from its marker to the
+    blank line that ends the bullet list."""
+    close = close_section()
+    assert close.count("- `blocked` or `abandoned`:") == 1
+    start = close.index("- `blocked` or `abandoned`:")
+    return close[start:close.index("\n\n", start) + 1]
+
+
+def postmortem_note_rule() -> str:
+    bullet = flat(blocked_bullet())
+    assert bullet.count(POSTMORTEM_OPENER) == 1
+    return bullet[bullet.index(POSTMORTEM_OPENER):]
+
+
+def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
+    assert len(POSTMORTEM_LINES.splitlines()) == 12
+    assert len(POSTMORTEM_LINES) == 886
+    assert POSTMORTEM_LINES.isascii()
+    text = fragment()
+    assert text.count(POSTMORTEM_LINES) == 1
+    assert text.count(BLOCKED_BULLET_LAST_LINE) == 1
+    assert blocked_bullet().endswith(BLOCKED_BULLET_LAST_LINE + POSTMORTEM_LINES)
+    # No template action inside them: every role prompt renders them as written.
+    assert "{{" not in POSTMORTEM_LINES and "}}" not in POSTMORTEM_LINES
+
+
+def test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it() -> None:
+    close = close_section()
+    bullet = blocked_bullet()
+    # Each line continues the bullet: indented, not blank, not a bullet of its own.
+    for line in POSTMORTEM_LINES.splitlines():
+        assert line.startswith("  ") and line.strip() and not line.lstrip().startswith("- ")
+    # The blank line after them ends the bullet list, and the sentence that
+    # maps every other word to the five opens the next paragraph.
+    after = close[close.index(bullet) + len(bullet):]
+    assert after.startswith("\nA bead that names any other `gc.work_outcome` word")
+    # The note is told in this bullet and nowhere else in the role prompt.
+    assert fragment().lower().count("postmortem") == bullet.lower().count("postmortem") == 3
+
+
+def test_postmortem_note_names_its_six_heads_in_order() -> None:
+    rule = postmortem_note_rule()
+    heads = rule.split("under six heads:", 1)[1].split("Its first line", 1)[0]
+    # Every word in capitals there is a head, in order, save UTC and the
+    # PROPOSED: marker the RULE head carries.
+    found = [word for word in re.findall(r"[A-Z]{2,}(?: [A-Z]{2,})*", heads)
+             if word not in ("UTC", "PROPOSED")]
+    assert found == POSTMORTEM_HEADS
+    assert "RULE (`PROPOSED:` one sentence of manner for the mayor, or `none, because ...`)" in heads
+
+
+def test_postmortem_note_is_capped_at_1500_characters() -> None:
+    assert "write one postmortem note of at most 1,500 characters under six heads" in postmortem_note_rule()
+
+
+def test_postmortem_note_opens_with_its_bead_id() -> None:
+    assert "Its first line is `POSTMORTEM <bead id>`." in postmortem_note_rule()
+
+
+def test_postmortem_note_goes_on_the_bead_as_one_comment_before_the_close() -> None:
+    rule = postmortem_note_rule()
+    assert rule.startswith("Before that close,")
+    assert ("Write it to a file outside your lane worktree (your evidence folder when you have one) "
+            "and add it to the bead as one comment: "
+            '`gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`.') in rule
+
+
+def test_postmortem_note_is_copied_to_a_home_only_when_the_city_names_one() -> None:
+    rule = postmortem_note_rule()
+    assert ("When your city's prompt names a postmortem home, also copy it there as "
+            "`<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close reason.") in rule
+    # The pack names no city's path: the home comes from the city's own prompt.
+    assert "/" not in rule
+
+
+def test_postmortem_note_is_a_record_not_a_rule() -> None:
+    assert ("The note is a record, not a rule: add no rule, memory or prompt line for it."
+            in postmortem_note_rule())
+
+
+def test_a_guard_block_close_with_no_wait_writes_the_same_note() -> None:
+    bullet = flat(blocked_bullet())
+    guard = bullet.index("A shell guard block the ticket cannot finish without closes `blocked` "
+                         "once its mail to the mayor is sent, with no wait")
+    assert guard < bullet.index(POSTMORTEM_OPENER)
+    assert bullet.endswith("A guard-block close with no wait writes the same note.")
