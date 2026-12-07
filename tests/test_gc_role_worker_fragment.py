@@ -1138,8 +1138,11 @@ def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
 def test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it() -> None:
     close = close_section()
     bullet = blocked_bullet()
-    # Each line continues the bullet: indented, not blank, not a bullet of its own.
-    for line in POSTMORTEM_LINES.splitlines():
+    # The bullet's last twelve lines in the fragment are the note's, and each
+    # continues the bullet: indented, not blank, not a bullet of its own.
+    tail = bullet.splitlines()[-12:]
+    assert tail == POSTMORTEM_LINES.splitlines()
+    for line in tail:
         assert line.startswith("  ") and line.strip() and not line.lstrip().startswith("- ")
     # The blank line after them ends the bullet list, and the sentence that
     # maps every other word to the five opens the next paragraph.
@@ -1176,11 +1179,13 @@ def test_postmortem_note_goes_on_the_bead_as_one_comment_before_the_close() -> N
             '`gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`.') in rule
 
 
-def test_postmortem_note_is_copied_to_a_home_only_when_the_city_names_one() -> None:
+def test_postmortem_note_is_copied_to_the_home_a_citys_prompt_names_and_the_pack_names_none() -> None:
     rule = postmortem_note_rule()
+    # The copy is conditional on the city's own prompt naming a home.
     assert ("When your city's prompt names a postmortem home, also copy it there as "
             "`<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close reason.") in rule
-    # The pack names no city's path: the home comes from the city's own prompt.
+    assert rule.count("copy it") == 1
+    # The pack itself names no path for that home.
     assert "/" not in rule
 
 
