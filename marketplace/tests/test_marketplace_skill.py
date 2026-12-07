@@ -25,6 +25,19 @@ throwaway city: a second service, and an import that breaks command
 discovery, both end put back with the reply command working); each reply
 goes into a new file of its own; the dollar rule needs the digits to end
 the word.
+
+Round 6 (gp-e3dh): gc itself now loads the city with the pack before it
+writes anything, writes nothing when that load fails or adds a warning,
+holds one lock per city, and ends with one result word. So on the owner's
+yes the mayor runs one gc command, reads only the result word, and sends
+the one sentence of that word's row in the skill's table; the legacy check,
+the configuration reads, the copies and the put back are gone, with the
+tests that pinned them. Before it offers anything, the mayor reads gc's
+help once for the flag; without it nothing is offered. The table is read
+here row by row, each result word's line (and lines a gc must not print)
+is read by the skill's own rule, and where a gc is on PATH the skill's own
+command runs in a throwaway city: a gc without the flag stops before it
+writes anything, and a gc with it answers with the words the table knows.
 """
 from __future__ import annotations
 
@@ -54,27 +67,27 @@ CATALOG_TXT = "https://dynasty.computer/api/marketplace/catalog.txt"
 PRIVACY = "https://dynasty.computer/privacy"
 SOURCE_SHAPE = "https://github.com/OWNER/REPO/tree/REF/PATH"
 SETUP_SOURCE = "https://github.com/aphexcx/gascity-packs-prs/tree/main/marketplace"
-INSTALL = "gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'"
+# Round 6 (gp-e3dh): the one command of the owner's yes, with the six
+# arguments the ticket names, and the help read that comes before any offer.
+FLAG = "--no-new-warnings"
+INSTALL = ("gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>' "
+           "--city '<the city directory>' --no-new-warnings --json")
+INSTALL_ARGV = ["gc", "import", "add", "<pin.source>", "--name", "<name>",
+                "--version", "sha:<pin.commit>", "--city", "<the city directory>",
+                FLAG, "--json"]
+HELP_READ = "gc import add --help"
+# The README's setup still reads the city's imports; the skill never does.
 IMPORTS = "gc import list"
-# The configuration read, before the import and again after it (order B1).
-CONFIG_READ = 'gc config show --validate 2>&1; echo "exit $?"'
-# Round 5 (orders E and F): the legacy check, the copies and the put back.
-LEGACY_CHECK = (r'''grep -nE "^[[:space:]]*(\[{1,2}[[:space:]]*)?[\"']?packs[\"']?'''
-                r'''[[:space:]]*[].=]" city.toml; echo "exit $?"''')
-KEEP_MAKE = 'mktemp -d "${GC_DIR:-$PWD}/marketplace-install.XXXXXX"'
-KEEP_COPY = ("mkdir '<keep>/before' && for f in city.toml pack.toml packs.lock; do "
-             "if [ -e \"$f\" ]; then cp -p \"$f\" '<keep>/before/'; fi; done; "
-             "ls -A '<keep>/before'")
-PUT_BACK = ("for f in city.toml pack.toml packs.lock; do if [ -e '<keep>/before/'\"$f\" ]; "
-            "then cp -p '<keep>/before/'\"$f\" \"$f\"; elif [ -e \"$f\" ]; then "
-            "mkdir -p '<keep>/made' && mv \"$f\" '<keep>/made/'; fi; done")
-PUT_BACK_CHECK = ("for f in city.toml pack.toml packs.lock; do if [ -e '<keep>/before/'\"$f\" ]; "
-                  "then cmp -s \"$f\" '<keep>/before/'\"$f\" && echo \"same: $f\" || "
-                  "echo \"differs: $f\"; elif [ -e \"$f\" ]; then echo \"still there: $f\"; "
-                  "else echo \"absent as before: $f\"; fi; done")
-# Section 6's blocks, in order.
-SECTION6 = [LEGACY_CHECK, IMPORTS, CONFIG_READ, KEEP_MAKE, KEEP_COPY, INSTALL, CONFIG_READ,
-            PUT_BACK, PUT_BACK_CHECK, CONFIG_READ]
+# Section 6's blocks, in order: the one command.
+SECTION6 = [INSTALL]
+# The gc pull request's result words, each with its exit code (gc's help).
+RESULT_WORDS = {"installed": 0, "failed": 1, "already-installed": 2, "name-taken": 3,
+                "does-not-load": 4, "changes-other-packs": 5, "fetch-failed": 6, "busy": 7}
+EVERYTHING_ELSE = "anything else"
+NOT_OPEN = "Installing from the marketplace is not open on this box yet."
+# Commands the round took out of the skill (SCOPE 3): none may stand in it.
+GONE_WORDS = ["grep", "cp", "cmp", "mv", "mktemp"]
+GONE_COMMANDS = ["gc import list", "gc config show", "gc import remove"]
 SEARCH_ARGV = [
     "curl", "-q", "-sS", "--max-time", "10", "-w", r"\nstatus %{http_code}\n",
     "-X", "POST", SEARCH,
@@ -91,6 +104,7 @@ SKILL_BLOCKS = [
            "  -X POST https://dynasty.computer/api/marketplace/search \\\n"
            "  -H 'Content-Type: application/json' \\\n"
            "  --data '{\"words\":\"<your search words>\"}'\n"),
+    ("sh", HELP_READ + "\n"),
     *[("sh", block + "\n") for block in SECTION6],
     ("sh", "curl -q -sS --max-time 10 -w '\\nstatus %{http_code} exit %{exitcode}\\n' \\\n"
            "  https://dynasty.computer/api/marketplace/catalog\n"),
@@ -113,18 +127,18 @@ README_URLS = [SEARCH, CATALOG, PRIVACY, SOURCE_SHAPE, SETUP_SOURCE]
 # Every dotted name each file holds (a host, a field, a file): a host that
 # is not one of the two would be a destination the inventory has not seen.
 SKILL_NAMES = {"dynasty.computer", "github.com", "catalog.txt", "city.toml",
-               "pin.commit", "pin.ref", "pin.source", "pack.toml", "packs.lock",
-               "marketplace-install.XXXXXX", "example.com", "www.example.com"}
+               "pin.commit", "pin.ref", "pin.source", "example.com", "www.example.com",
+               "192.0.2.1"}
 README_NAMES = {"dynasty.computer", "github.com", "catalog.txt", "city.toml",
-                "pin.commit", "pin.ref", "pin.source", "pack.toml", "packs.lock",
-                "SKILL.md", "test_marketplace_skill.py"}
+                "pin.commit", "pin.ref", "pin.source", "SKILL.md",
+                "test_marketplace_skill.py"}
 # Inline spans that hold a space, a slash or a colon: commands, addresses and
 # the few phrases the skill quotes. Anything else of that shape is new.
 SKILL_SPANS = {"gc import add", "invoice reminders", "appointment booking page",
-               "<your search words>", SOURCE_SHAPE, "Added import",
-               "status 200 exit 0", "exit 0", "$12 per month", "12 dollars per month",
-               "exit 1", "same:", "absent as before:"}
-README_SPANS = {f"GET {CATALOG}", SOURCE_SHAPE, IMPORTS, "gc config show --validate",
+               "<your search words>", SOURCE_SHAPE, "status 200 exit 0",
+               "$12 per month", "12 dollars per month", "<the city directory>",
+               "--no-new-warnings --json"}
+README_SPANS = {f"GET {CATALOG}", SOURCE_SHAPE, IMPORTS, HELP_READ,
                 "tests/test_marketplace_skill.py", "gc lint marketplace"}
 
 # Order A1: the one sentence that says which characters of a publisher and a
@@ -136,7 +150,8 @@ A1_SENTENCE = (
 # Order D1: no word that reads as an address.
 D1_SENTENCE = ("Nor show a publisher or price that holds a word that reads as an "
                "address: letters or digits, a dot, then a letter, like `example.com` "
-               "or `www.example.com`.")
+               "or `www.example.com`, or a number with two dots or more in it, like "
+               "`192.0.2.1`.")
 # Order A2: the dollar rule's worked example, as the skill gives it.
 DOLLAR_EXAMPLE = "`$12 per month` is shown as `12 dollars per month`"
 # Order A3: each channel pack whose reply command takes the reply from a file,
@@ -246,10 +261,25 @@ RULED = [
      "for example that its publisher is not shown."),
     ("5. Offer at most three",
      "The dollar rule: when `pricing` is `paid` and its `price` starts with `$` "
-     "and a number, digits with any commas or dots between them, that ends its "
-     "word (a space, a comma or the end comes next), write the number followed "
-     "by the word dollars in place of the `$` and the number: " + DOLLAR_EXAMPLE
-     + ". A price whose number does not end its word, like `$12k`, is not shown."),
+     "and a number, write the number followed by the word dollars in place of "
+     "the `$` and the number: " + DOLLAR_EXAMPLE + "."),
+    # Round 6 (round 5 finding 15): the number is taken whole.
+    ("5. Offer at most three",
+     "The number is taken whole: every digit after the `$`, with each comma or "
+     "dot that has a digit on both sides. It must end its word: a space, a "
+     "comma or the end comes right after it. A price whose number does not end "
+     "its word, like `$12k` or `$1,200k`, is not shown."),
+    # Round 6 (SCOPE 2): the help read before any offer, and its one sentence.
+    ("5. Offer at most three",
+     "When a gc pack fits the ask, first read once whether this box's gc can "
+     "install it, before you offer anything:"),
+    ("5. Offer at most three",
+     "Look in what it prints for `--no-new-warnings`, whole, as a word of its "
+     "own: a longer word that only starts with it does not count."),
+    ("5. Offer at most three",
+     "When it is not there, or gc does not run, this box cannot install from the "
+     "marketplace yet: offer nothing and ask for no yes. Tell the owner only "
+     "this one sentence: " + NOT_OPEN + " Then go on with the owner's ask."),
     ("5. Offer at most three",
      "A paid listing with no `price`, or a listing whose `pricing` is neither "
      "`free` nor `paid`, has its price not shown."),
@@ -263,67 +293,43 @@ RULED = [
      "cannot install it, and do not ask."),
     ("5. Offer at most three",
      "When nothing fits, say so in one line and go on with the owner's ask."),
+    # Round 6 (SCOPE 1, 4 and 5): one command, one result word, one sentence.
     ("6. On the owner's yes",
-     "Install only a listing that passed all four checks of section 4. Run "
-     "each command below from the city's own directory, the folder that holds "
-     "its `city.toml`."),
-    ("6. On the owner's yes", "Read the city's `city.toml` as data, before any gc command:"),
+     "Install only a listing that passed all four checks of section 4, and only "
+     "when this box's gc carries `--no-new-warnings` (section 5)."),
     ("6. On the owner's yes",
-     "Go on only when the one line it prints is exactly `exit 1`: the city has "
-     "no legacy packs table. Anything else, a line it found or any other exit, "
-     "means install nothing and run no gc command: tell the owner in one "
-     "sentence that this city uses an older pack setup the marketplace cannot "
-     "install into yet."),
+     "Run this one command from the city's own directory, the folder that holds "
+     "its `city.toml`, with each value inside its single quotes: the listing's "
+     "`pin.source`, `name` and `pin.commit`, and the full path of that "
+     "directory in place of `<the city directory>`:"),
     ("6. On the owner's yes",
-     "It prints the folder's path. Write that path in place of `<keep>` in "
-     "each command below, inside its single quotes."),
+     "When that path holds a single quote, run nothing and send the sentence of "
+     "the `failed` row."),
     ("6. On the owner's yes",
-     "When either command fails, install nothing, and tell the owner in one "
-     "line that the listing cannot be installed now."),
-    ("6. On the owner's yes", "The copies stay in their folder."),
+     "The command always ends with `--no-new-warnings --json`. gc then loads the "
+     "city with the pack before it writes anything, and writes nothing when that "
+     "load fails or carries a warning the city does not carry today. A gc "
+     "without that flag refuses it and stops before it writes anything."),
     ("6. On the owner's yes",
-     "In every other case (gc refused the import, or the read after is not "
-     "clean, or it did not run) put the city back as it was before you tell "
-     "the owner anything. gc's own removal of an import does not put a city "
-     "back, so never use it. Copy each saved file back, and move a file the "
-     "import made into the folder, never delete it:"),
+     "Read only its result word: the `result` field of a line whose `ok` is "
+     "`true`, or the `code` field inside `error` of a line whose `ok` is "
+     "`false`. Read nothing else gc prints, its standard error included."),
     ("6. On the owner's yes",
-     "The city is put back only when each of the three lines says `same:` or "
-     "`absent as before:` and the read once more prints exactly the lines of "
-     "the read before. Then tell the owner that the listing was not installed "
-     "and the city is as it was."),
+     "Send the owner the one sentence of that word's row, and nothing else about "
+     "the install:"),
     ("6. On the owner's yes",
-     "When the city is not put back, tell the owner plainly that the install "
-     "did not come out clean and the city could not be put back, and that "
-     "nothing more is to be approved until a person has looked. Then stop: "
-     "install nothing more in this conversation."),
+     "The row for anything else is for no such line, a line with neither field, "
+     "or a word this table does not have."),
     ("6. On the owner's yes",
-     "Either way, say what went wrong in one plain sentence of your own: the "
-     "listing's name and the kind of fault, such as a name used twice, a file "
-     "that does not parse or a file that is missing, or that gc reported a "
-     "fault you cannot put in one sentence. Never a path, a hash or a user "
-     "name. Add that gc's full words are kept on this box."),
-    ("6. On the owner's yes", "Never copy a line of gc's output into a reply."),
+     "In the installed sentence, write the listing's `name` in place of "
+     "`<name>` and its full `pin.commit` in place of `<pin.commit>`. No other "
+     "sentence names a path, a hash, a user name or a word of gc's."),
     ("6. On the owner's yes",
-     "When gc fails here, install nothing, and tell the owner in one line "
-     "that the listing cannot be installed now. When the first word of a "
-     "line it prints is exactly the listing's `name`, the city already has "
-     "an import by that name: install nothing, and tell the owner in one "
-     "line that nothing was installed because the city already has it."),
+     "Send the sentence as the section Sending a reply says: the channel's reply "
+     "command is the one other gc command the yes path runs."),
     ("6. On the owner's yes",
-     "Keep every line it prints: it is the read before. When its last line is "
-     "not exactly `exit 0`, the city does not read clean now: install nothing, "
-     "and tell the owner in one line that nothing was installed because the "
-     "city's configuration does not read clean."),
-    ("6. On the owner's yes",
-     "The install came out clean only when gc said `Added import`, the read "
-     "after ends with exactly `exit 0`, and the read after prints no line that "
-     "the read before did not print. Only then tell the owner that it was "
-     "installed, and at which commit: the listing's name and the full "
-     "`pin.commit`."),
-    ("6. On the owner's yes",
-     "A line the read before printed too is the city's own: never blame it on "
-     "the listing."),
+     "Never copy a line of gc's output into a reply. Its standard error counts "
+     "as its output."),
     ("Sending a reply",
      "Every reply this skill makes, the offer and every answer after it, goes "
      "by the reply command's file form wherever the channel has one, never "
@@ -374,9 +380,28 @@ RULED = [
      "Never type a reply that carries a listing's words or gc's on a command "
      "line where the channel has a file form."),
     ("Never",
-     "Never tell the owner a listing was installed unless the install came out "
-     "clean."),
+     "Never tell the owner a listing was installed unless gc's result word was "
+     "`installed`."),
 ]
+# Round 6 (SCOPE 1d): the table of section 6, word by word. The installed
+# sentence alone holds placeholders, the listing's name and pin.commit, and
+# carries section 8's keys line; no sentence holds a mark Slack Mini's rule
+# forbids.
+TABLE = {
+    "installed": ("<name> is installed in this city, at commit <pin.commit>. When its "
+                  "listing names keys, add: It needs a key, which you hand over on the "
+                  "owner page, never in chat."),
+    "already-installed": "Nothing new was installed: this city already has that pack, at that commit.",
+    "name-taken": ("Nothing was installed: this city already has a pack by that name, from "
+                   "another source or at another commit."),
+    "does-not-load": "Nothing was installed: this city would not load cleanly with that pack.",
+    "changes-other-packs": "Nothing was installed: it would change another pack this city uses.",
+    "fetch-failed": "Nothing was installed: the pack could not be fetched.",
+    "busy": ("Nothing was installed: another install was running in this city. You can say "
+             "yes again in a minute."),
+    "failed": "It was not installed: the install failed on this box.",
+    EVERYTHING_ELSE: "I cannot tell you it was installed: the install gave no answer I can read.",
+}
 README_RULED = [
     ("What it installs",
      "gc packs only. The skill offers and installs only listings whose kind is "
@@ -394,26 +419,28 @@ README_RULED = [
      "A listing in another form is listed by the site but not installable by "
      "this skill: a bare repository address, a scoped community name, or a "
      "release ref unlike the source's."),
+    # Round 6 (SCOPE 7): the install lines as section 6 now says them.
     ("What it installs",
-     "It installs nothing under a name the city already imports."),
+     "On the owner's yes the mayor runs one command, from the city's own "
+     "directory, and reads only its result word:"),
     ("What it installs",
-     "It says the pack is installed only when gc added the import and the "
-     "city's configuration reads clean afterwards, with no warning or error "
-     "that it did not print before."),
+     "gc loads the city with the pack before it writes anything, and writes "
+     "nothing when that load fails or carries a warning the city does not carry "
+     "today."),
     ("What it installs",
-     "Otherwise it puts the city back: it copies the saved files back, moves a "
-     "file the import made into its folder (it deletes nothing), checks each "
-     "file byte for byte and reads the configuration once more."),
+     "The mayor sends the owner one fixed sentence for each result word, from "
+     "the skill's table, and never copies gc's output, a path or a user name "
+     "into a reply."),
     ("What it installs",
-     "gc's own removal of an import does not put a city back, so it is never used."),
+     "A listing is installable only on a box whose gc carries "
+     "`--no-new-warnings`."),
     ("What it installs",
-     "Either way the mayor says what went wrong in one plain sentence of its own "
-     "and never copies gc's output, a path or a user name into a reply; gc's "
-     "full words stay on the box."),
+     "Before it offers anything, the mayor reads `gc import add --help`; when "
+     "the flag is not there, it offers nothing and tells the owner that "
+     "installing from the marketplace is not open on this box yet."),
     ("What it installs",
-     "it first reads the city's `city.toml` as data and installs nothing into "
-     "a city that still has a legacy packs table (`[packs]`), so no gc command "
-     "runs there."),
+     "The command always carries that flag, so an older gc stops at it before "
+     "it writes anything."),
     ("What it installs",
      "The mayor shows a listing's publisher and price only when every "
      "character in them is an ASCII letter, a digit, a space, a dot, a comma "
@@ -440,7 +467,13 @@ RETIRED = ["raw.githubusercontent", "the word `imports`", "brings no other pack"
            # Round 5: gc's words in a reply (C1) and the undo-nothing branch (F4).
            "so undo nothing", "quote the lines of the read after", "Quote gc's words only",
            "and quote none of gc's words", "partly made", "quotes gc's new lines",
-           "undoes nothing"]
+           "undoes nothing",
+           # Round 6 (SCOPE 3): the legacy check, the reads before and after,
+           # the copies, the put back and its stop.
+           "legacy packs table", "older pack setup", "the read before", "the read after",
+           "Added import", "came out clean", "copies", "put the city back",
+           "puts the city back", "byte for byte", "is as it was", "a person has looked",
+           "a person must look", "gc's full words"]
 
 
 def read(path: Path) -> str:
@@ -571,19 +604,38 @@ def test_the_example_words_obey_the_words_rule() -> None:
         assert re.fullmatch(r"[^\W_]+(?:[ -][^\W_]+)*", words), words
 
 
-def test_the_yes_reads_the_city_imports_before_the_one_import() -> None:
+def test_the_skill_runs_two_gc_commands_the_help_read_before_the_offer_and_the_import() -> None:
+    # Round 6 (TESTS 1 and 3): gc's help is read in section 5, before the
+    # offer and its question; the one import is section 6's only block.
     text = read(SKILL)
     gc_commands = [fold(b) for b in code_blocks(text, "sh") if b.lstrip().startswith("gc ")]
-    # Round 4 (B1): the configuration is read before the import and after it;
-    # round 5 (E, F): the legacy check comes before any gc command, and the
-    # put back ends with one more read.
-    assert gc_commands == [IMPORTS, CONFIG_READ, INSTALL, CONFIG_READ, CONFIG_READ]
+    assert gc_commands == [HELP_READ, INSTALL]
+    offer = sections(text)["5. Offer at most three"]
+    assert [fold(b) for b in code_blocks(offer, "sh")] == [HELP_READ]
+    folded = fold(offer)
+    assert folded.index(HELP_READ) < folded.index("Offer only the gc packs") < folded.index(
+        "Ask whether to install")
     yes = sections(text)["6. On the owner's yes"]
     assert [fold(b) for b in code_blocks(yes, "sh")] == SECTION6
     # The checks of the listing come before the offer and its question.
     headings = list(sections(text))
     assert headings.index("4. Check each listing before you offer it") < headings.index(
         "5. Offer at most three") < headings.index("6. On the owner's yes")
+
+
+def test_section_6_names_two_commands_the_import_and_the_reply() -> None:
+    # Round 6 (TEST 1): the one command carries the six arguments of SCOPE 1,
+    # the reply command is named as the other one, and nothing of the old yes
+    # path stands anywhere in the skill.
+    text = read(SKILL)
+    yes = sections(text)["6. On the owner's yes"]
+    assert [argv_of(b) for b in code_blocks(yes, "sh")] == [INSTALL_ARGV]
+    assert ("the channel's reply command is the one other gc command the yes path runs."
+            in fold(yes))
+    assert fenced(yes) == [("sh", INSTALL + "\n")]
+    words = set(re.findall(r"[A-Za-z]+", text))
+    assert [w for w in GONE_WORDS if w in words] == []
+    assert [c for c in GONE_COMMANDS if c in fold(text)] == []
 
 
 def test_the_readme_says_what_is_sent_to_whom_and_what_is_installed() -> None:
@@ -732,8 +784,11 @@ def shown_set() -> set[str]:
     return chars
 
 
-DOLLAR = re.compile(r"\$([0-9](?:[0-9.,]*[0-9])?)(?=[ ,]|$)")
-ADDRESS = re.compile(r"[A-Za-z0-9]\.[A-Za-z]")
+# Round 6 (round 5 finding 15): the number is taken whole, so it cannot end
+# early at a comma inside it; (finding 16) a number with two dots reads as an
+# address.
+DOLLAR = re.compile(r"\$([0-9]+(?:[.,][0-9]+)*)(?![0-9]|[.,][0-9])(?=[ ,]|$)")
+ADDRESS = re.compile(r"[A-Za-z0-9]\.[A-Za-z]|[0-9]\.[0-9]+\.[0-9]")
 
 
 def shown(field: str, text: str, allowed: set[str]) -> str | None:
@@ -792,6 +847,9 @@ PRICES = [
     ("$9.99 monthly", "9.99 dollars monthly"),
     ("$12, billed yearly", "12 dollars, billed yearly"),
     ("$12k per year", None),
+    ("$1,200k per year", None),
+    ("$1,200.50 a year", "1,200.50 dollars a year"),
+    ("$12 per month at 192.0.2.1", None),
     ("$12 per month at example.com", None),
     ("12 EUR per month", "12 EUR per month"),
     ("$12/month", None),
@@ -808,6 +866,8 @@ def test_the_dollar_rule_shows_a_price_whole_or_not_at_all(tmp_path: Path) -> No
     allowed = shown_set()
     offer = fold(sections(read(SKILL))["5. Offer at most three"])
     assert fold(DOLLAR_EXAMPLE) in offer
+    # Round 6 (round 5 finding 15): the number is taken whole, `$1,200k` named.
+    assert "The number is taken whole" in offer and "`$1,200k`" in offer
     given, said = re.findall(r"`([^`]+)`", DOLLAR_EXAMPLE)
     assert shown("price", given, allowed) == said
     for price, expected in PRICES:
@@ -828,136 +888,6 @@ def test_the_file_forms_the_skill_names_are_the_channels_own() -> None:
         assert "-file" not in (REPO / path).read_text(encoding="utf-8"), path
 
 
-# ---- Round 4, order B: never "installed" for a city that does not read clean
-
-
-def came_out_clean(said: str, before: list[str], after: list[str]) -> bool:
-    """Section 6's rule: gc said `Added import`, the read after ends with
-    exactly `exit 0`, and it prints no line that the read before did not."""
-    return "Added import" in said and after[-1:] == ["exit 0"] and not set(after) - set(before)
-
-
-needs_gc = pytest.mark.skipif(
-    shutil.which("gc") is None or shutil.which("git") is None,
-    reason="gc or git is not on PATH (CI runs the Python suites before it installs gc)")
-
-RUNTIME_PACK = ('[pack]\nname = "{name}"\nversion = "0.0.1"\nschema = 2\n\n'
-                '[runtimes.rt-one]\ncommand = "./rt.sh"\n')
-SERVICE_PACK = ('[pack]\nname = "{name}"\nversion = "0.0.1"\nschema = 2\n\n'
-                '[[service]]\nname = "svc-one"\nkind = "proxy_process"\n\n'
-                '[service.publication]\nvisibility = "private"\n\n'
-                '[service.process]\ncommand = ["./run.sh"]\nhealth_path = "/healthz"\n')
-
-
-@pytest.fixture
-def gc_world(tmp_path: Path) -> dict:
-    """A city written by hand as an owner would, and a local git source of two
-    packs, svc and svc2, that declare the same service name. Its own HOME and
-    no GC_ variable, so gc touches no real city and no shared pack cache."""
-    home = tmp_path / "home"
-    home.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GC_", "BEADS_"))}
-    env.update(HOME=str(home), GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
-               GIT_CONFIG_NOSYSTEM="1")
-    src = tmp_path / "src"
-    for name in ("svc", "svc2"):
-        (src / name).mkdir(parents=True)
-        (src / name / "pack.toml").write_text(SERVICE_PACK.format(name=name))
-        (src / name / "run.sh").write_text("#!/bin/sh\necho svc\n")
-    for name in ("rt1", "rt2"):  # one runtime name in two packs
-        (src / name).mkdir(parents=True)
-        (src / name / "pack.toml").write_text(RUNTIME_PACK.format(name=name))
-        (src / name / "rt.sh").write_text("#!/bin/sh\nexit 0\n")
-    (src / "plain").mkdir()
-    (src / "plain" / "pack.toml").write_text('[pack]\nname = "plain"\nversion = "0.0.1"\nschema = 2\n')
-    reply = src / "chan" / "commands" / "reply"  # a stand-in for a channel's reply command
-    reply.mkdir(parents=True)
-    (src / "chan" / "pack.toml").write_text('[pack]\nname = "chan"\nversion = "0.0.1"\nschema = 2\n')
-    (reply / "command.toml").write_text('description = "Stand-in reply"\nrun = "run.sh"\n')
-    (reply / "run.sh").write_text('#!/bin/sh\necho "sent: $*"\n')
-    for script in src.rglob("*.sh"):
-        script.chmod(0o755)
-    git = ["git", "-C", str(src)]
-    subprocess.run(git + ["init", "-q"], env=env, check=True)
-    subprocess.run(git + ["add", "."], env=env, check=True)
-    subprocess.run(git + ["-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
-                          "commit", "-qm", "two packs, one service"], env=env, check=True)
-    sha = subprocess.run(git + ["rev-parse", "HEAD"], env=env, check=True,
-                         capture_output=True, text=True).stdout.strip()
-    city = tmp_path / "city"
-    city.mkdir()
-    (city / "city.toml").write_text('[workspace]\nname = "probe"\nprovider = "claude"\n\n'
-                                    '[providers]\n[providers.claude]\nbase = "builtin:claude"\n')
-    (city / "pack.toml").write_text('[pack]\nname = "probe"\nschema = 2\n')
-    mayor = tmp_path / "mayor"  # the mayor's own working folder
-    mayor.mkdir()
-    return {"env": env, "city": city, "src": src, "sha": sha, "mayor": mayor}
-
-
-def _yes_block(command: str) -> str:
-    blocks = [fold(b) for b in code_blocks(sections(read(SKILL))["6. On the owner's yes"], "sh")]
-    assert command in blocks, f"{command!r} is not a block of section 6"
-    return command
-
-
-def _read_config(world: dict) -> list[str]:
-    """The skill's own configuration read, run from the city's directory."""
-    done = subprocess.run(["bash", "--noprofile", "--norc", "-c", _yes_block(CONFIG_READ)],
-                          cwd=world["city"], env=world["env"], capture_output=True, text=True,
-                          timeout=120)
-    return done.stdout.splitlines()
-
-
-def _install(world: dict, name: str) -> str:
-    """The skill's own import verb, with a local source in place of GitHub."""
-    fill = {"<pin.source>": f"file://{world['src']}//{name}", "<name>": name,
-            "sha:<pin.commit>": f"sha:{world['sha']}"}
-    argv = [fill.get(a, a) for a in argv_of(_yes_block(INSTALL))]
-    assert argv[:3] == ["gc", "import", "add"] and len(argv) == 8, argv
-    done = subprocess.run(argv, cwd=world["city"], env=world["env"], capture_output=True,
-                          text=True, timeout=120)
-    return done.stdout + done.stderr
-
-
-@needs_gc
-def test_two_packs_with_one_service_never_come_out_clean(gc_world: dict) -> None:
-    before = _read_config(gc_world)
-    assert before[-1:] == ["exit 0"], before
-    said = _install(gc_world, "svc")
-    after = _read_config(gc_world)
-    # Control: one pack alone comes out clean, so the rule can say installed.
-    assert came_out_clean(said, before, after), (said, after)
-    # The round 3 gate's sequence: a second reviewed pack with the same service.
-    said = _install(gc_world, "svc2")
-    after_second = _read_config(gc_world)
-    assert "Added import" in said, said
-    assert not came_out_clean(said, after, after_second), after_second
-    assert any("duplicate name" in line for line in set(after_second) - set(after)), after_second
-
-
-@needs_gc
-def test_gc_removal_does_not_put_a_city_back_so_the_skill_puts_back_by_copies(
-        gc_world: dict) -> None:
-    yes = fold(sections(read(SKILL))["6. On the owner's yes"])
-    assert "does not put a city back, so never use it" in yes
-    assert "gc import remove" not in read(SKILL)
-    city = gc_world["city"]
-
-    def files() -> dict[str, bytes]:
-        return {str(p.relative_to(city)): p.read_bytes() for p in city.rglob("*") if p.is_file()}
-
-    before = files()
-    assert "Added import" in _install(gc_world, "svc")
-    removed = subprocess.run(["gc", "import", "remove", "svc"], cwd=city, env=gc_world["env"],
-                             capture_output=True, text=True, timeout=120)
-    assert removed.returncode == 0, removed.stdout + removed.stderr
-    after = files()
-    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
-    # Had gc's removal put every file back byte for byte, it could undo an
-    # install; it does not, so the skill puts back by its own copies (F4).
-    assert changed, "gc import remove put every city file back byte for byte"
-
-
 # ---- Round 5 ----------------------------------------------------------------
 
 
@@ -970,6 +900,12 @@ ADDRESS_ROWS = [
     ("price", "$12 per month www.example.com", None),
     ("publisher", "Example Works Inc.", "Example Works Inc."),
     ("publisher", "Example Works 2.0", "Example Works 2.0"),
+    # Round 6 (round 5 finding 16): a dotted address, and its controls.
+    ("publisher", "192.0.2.1", None),
+    ("publisher", "Example Works 192.0.2.1", None),
+    ("price", "$12 per month 192.0.2.1", None),
+    ("publisher", "Example Works 1.2.3", None),
+    ("price", "$9.99 per month", "9.99 dollars per month"),
 ]
 
 
@@ -993,149 +929,290 @@ def test_each_reply_goes_into_a_new_file_of_its_own() -> None:
 
 
 def test_no_reply_carries_gc_output() -> None:
-    # Order C1: nothing tells the mayor to quote gc, and the one-sentence
-    # fault rule names no path, hash or user name.
+    # Order C1, as round 6 words it (SCOPE 5): nothing tells the mayor to
+    # quote gc, no line of gc's output reaches a reply, standard error
+    # included, and no sentence but the installed one names a hash; none
+    # names a path or a user name.
     text = fold(outside_blocks(read(SKILL)))
     assert not re.search(r"\bquote\b[^.]*\bgc\b", text, re.IGNORECASE), "a quote of gc remains"
     yes = fold(sections(read(SKILL))["6. On the owner's yes"])
-    assert "Never a path, a hash or a user name." in yes
-    assert "Never copy a line of gc's output into a reply." in yes
+    assert "No other sentence names a path, a hash, a user name or a word of gc's." in yes
+    assert "Never copy a line of gc's output into a reply. Its standard error counts as its output." in yes
 
 
-LEGACY_TABLES = {
-    "header": '[packs]\nlocal = "x"\n',
-    "named header": '[packs.local]\nsource = "x"\n',
-    "spaced header": '[ packs . local ]\nsource = "x"\n',
-    "quoted header": '["packs".local]\nsource = "x"\n',
-    "array header": '[[packs]]\nsource = "x"\n',
-    "dotted key": 'packs.local.source = "x"\n',
-    "inline table": 'packs = { local = "x" }\n',
+# ---- Round 6: one gc command, one result word, one sentence -----------------
+
+
+def table_rows() -> list[tuple[str, str]]:
+    """Section 6's table as (result word, sentence) rows, in order: a word in
+    backticks, or the row for anything else."""
+    yes = sections(read(SKILL))["6. On the owner's yes"]
+    rows = [line for line in yes.splitlines() if line.startswith("|")]
+    assert len(rows) >= 3 and re.fullmatch(r"\|(\s*-{3,}\s*\|)+", rows[1].strip()), rows[:2]
+    out = []
+    for line in rows[2:]:
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        assert len(cells) == 2, line
+        word = cells[0][1:-1] if re.fullmatch(r"`[^`]+`", cells[0]) else cells[0]
+        out.append((word, cells[1]))
+    return out
+
+
+def test_the_table_has_one_row_per_result_word_and_one_for_everything_else() -> None:
+    # TEST 2: every result word of the gc pull request has exactly one row,
+    # plus one row for everything else; only the installed sentence holds a
+    # placeholder, the listing's own name and pin.commit, never gc's text; the
+    # installed row carries the keys line.
+    rows = table_rows()
+    words = [word for word, _ in rows]
+    assert sorted(words) == sorted([*RESULT_WORDS, EVERYTHING_ELSE])
+    assert len(words) == len(set(words))
+    assert dict(rows) == TABLE
+    for word, sentence in rows:
+        placeholders = re.findall(r"<[^>]*>", sentence)
+        if word == "installed":
+            assert placeholders == ["<name>", "<pin.commit>"], sentence
+            assert "owner page" in sentence and "never in chat" in sentence
+        else:
+            assert placeholders == [], (word, sentence)
+        # Safe on a command line too, by the Slack Mini rule: no quote mark of
+        # either kind, no dollar, no backtick, no backslash.
+        assert not set(sentence) & set("'\"$`\\"), (word, sentence)
+        # No sentence names a word of gc's own: none holds a result word.
+        assert not [w for w in RESULT_WORDS if "-" in w and w in sentence], (word, sentence)
+
+
+def result_word(stdout: str) -> str:
+    """Section 6's rule, read from the skill: the result field of a line whose
+    ok is true, or the code field inside error of a line whose ok is false;
+    anything else is the row for anything else."""
+    yes = fold(sections(read(SKILL))["6. On the owner's yes"])
+    assert ("Read only its result word: the `result` field of a line whose `ok` is "
+            "`true`, or the `code` field inside `error` of a line whose `ok` is `false`. "
+            "Read nothing else gc prints, its standard error included.") in yes
+    for line in stdout.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        if item.get("ok") is True and isinstance(item.get("result"), str):
+            return item["result"]
+        if item.get("ok") is False and isinstance(item.get("error"), dict) \
+                and isinstance(item["error"].get("code"), str):
+            return item["error"]["code"]
+    return EVERYTHING_ELSE
+
+
+def sentence_for(stdout: str, name: str, commit: str) -> str:
+    table = dict(table_rows())
+    word = result_word(stdout)
+    sentence = table.get(word, table[EVERYTHING_ELSE])
+    return sentence.replace("<name>", name).replace("<pin.commit>", commit)
+
+
+# Standard error a gc might print beside its line: synthetic words that must
+# never reach a reply.
+STDERR = ("gc import add: SYNTHETIC-MARKER /home/someone/city/pack.toml: "
+          "duplicate name svc-one (from /home/someone/.gc/cache/repos/0a1b2c3d)")
+
+
+def _envelope(word: str) -> str:
+    return json.dumps({"schema_version": "1", "ok": False,
+                       "error": {"code": word, "message": "A fixed sentence for the word.",
+                                 "exit_code": RESULT_WORDS.get(word, 1)}})
+
+
+def _result(word: str) -> str:
+    return json.dumps({"schema_version": "1", "ok": True, "result": word,
+                       "name": "example-pack",
+                       "source": "https://github.com/example-org/packs/tree/main/example-pack",
+                       "version": "sha:" + "0" * 40})
+
+
+STUBBED = {
+    **{word: (_result(word) if word in ("installed", "already-installed") else _envelope(word))
+       for word in RESULT_WORDS},
+    "no line at all": "",
+    "a line that is not JSON": "Added import example-pack",
+    "a line with neither field": json.dumps({"schema_version": "1", "ok": True}),
+    "ok true with an error code": json.dumps({"ok": True, "error": {"code": "installed"}}),
+    "an older gc's json_unsupported": _envelope("json_unsupported"),
+    "a word the table does not have": _result("installed-maybe"),
 }
-NOT_LEGACY = {
-    "imports": '[imports.local]\nsource = "x"\n',
-    "a longer key": '[daemon]\npacks_dir = "x"\n',
-    "a comment": '# [packs] went away\n',
-}
 
 
-def _gc_stand_in(tmp_path: Path) -> tuple[dict, Path]:
-    """A gc on PATH that records each call and does nothing else."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    log = tmp_path / "gc-calls.log"
-    (bin_dir / "gc").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n')
-    (bin_dir / "gc").chmod(0o755)
-    return {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}, log
+@pytest.mark.parametrize("case", list(STUBBED))
+def test_each_result_line_gets_its_rows_sentence_and_none_of_gcs_words(case: str) -> None:
+    # TEST 4, read by the skill's own rule: the sentence sent is the table's,
+    # the installed one with the listing's name and commit, and no word of
+    # the stubbed standard error (or of gc's message) reaches it.
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    stdout = STUBBED[case]
+    sent = sentence_for(stdout + "\n", "example-pack", commit)
+    expected_word = case if case in RESULT_WORDS else EVERYTHING_ELSE
+    expected = TABLE[expected_word].replace("<name>", "example-pack").replace("<pin.commit>", commit)
+    assert sent == expected
+    for word in re.findall(r"[A-Za-z0-9/._-]{6,}", STDERR) + ["fixed sentence", "message"]:
+        assert word not in sent, word
 
 
-def _first_steps(city: Path, env: dict) -> str:
-    """Section 6's steps 1 and 2 by the skill's own blocks: the legacy check,
-    then, only when its one line is `exit 1`, the first gc command."""
-    blocks = [fold(b) for b in code_blocks(sections(read(SKILL))["6. On the owner's yes"], "sh")]
-    assert blocks[:2] == [LEGACY_CHECK, IMPORTS]
-    check = subprocess.run(["bash", "--noprofile", "--norc", "-c", blocks[0]], cwd=city, env=env,
-                           capture_output=True, text=True, timeout=30)
-    if check.stdout.splitlines() != ["exit 1"]:
-        return "refused"
-    subprocess.run(["bash", "--noprofile", "--norc", "-c", blocks[1]], cwd=city, env=env,
-                   capture_output=True, text=True, timeout=30)
-    return "went on"
+def carries_flag(help_text: str) -> bool:
+    """Section 5's token rule: the flag whole, as a word of its own."""
+    return re.search(r"(?<![\w-])--no-new-warnings(?![\w-])", help_text) is not None
 
 
-@pytest.mark.parametrize("kind", list(LEGACY_TABLES) + ["no city.toml"])
-def test_a_city_with_a_legacy_packs_table_is_refused_before_any_gc_call(
-        kind: str, tmp_path: Path) -> None:
-    # Order E: refused, and the gc stand-in records zero calls.
-    env, log = _gc_stand_in(tmp_path)
-    city = tmp_path / "city"
-    city.mkdir()
-    if kind != "no city.toml":
-        (city / "city.toml").write_text('[workspace]\nname = "probe"\n\n' + LEGACY_TABLES[kind])
-    assert _first_steps(city, env) == "refused"
-    assert not log.exists()
+OLD_HELP = ("Flags:\n  -h, --help             help for add\n"
+            "      --name string      Local binding name override\n"
+            "      --version string   Version constraint for git-backed imports\n\n"
+            "Global Flags:\n      --city string   path to the city directory\n"
+            "      --json-schema string[=\"manifest\"]   emit JSON Schema for this command\n")
+NEW_HELP = OLD_HELP.replace("      --version", "      --json              Print one JSON result line\n"
+                            "      --no-new-warnings   Refuse the import when the city's load "
+                            "would carry a warning it does not carry today\n      --version")
 
 
-@pytest.mark.parametrize("kind", list(NOT_LEGACY))
-def test_a_city_without_one_goes_on_to_gc(kind: str, tmp_path: Path) -> None:
-    # The control: the same stand-in records the first gc command.
-    env, log = _gc_stand_in(tmp_path)
-    city = tmp_path / "city"
-    city.mkdir()
-    (city / "city.toml").write_text('[workspace]\nname = "probe"\n\n' + NOT_LEGACY[kind])
-    assert _first_steps(city, env) == "went on"
-    assert log.read_text().splitlines() == ["import list"]
+def test_the_help_read_finds_the_flag_whole_or_offers_nothing() -> None:
+    # TEST 3: the help read comes before the offer, and the not-open sentence
+    # is the one answer when the flag is absent (an older gc's help, a longer
+    # word that starts with the flag, a help that names only --json-schema).
+    offer = fold(sections(read(SKILL))["5. Offer at most three"])
+    assert offer.index(HELP_READ) < offer.index(NOT_OPEN) < offer.index("Offer only the gc packs")
+    assert offer.count(NOT_OPEN) == 1
+    assert "Tell the owner only this one sentence: " + NOT_OPEN in offer
+    assert carries_flag(NEW_HELP)
+    assert not carries_flag(OLD_HELP)
+    assert not carries_flag(NEW_HELP.replace(FLAG, FLAG + "-later"))
+    assert not carries_flag(NEW_HELP.replace(FLAG, "--no-new-warning"))
+    assert not carries_flag("")
 
 
-def _sh(world: dict, command: str, keep: str = "", env: dict | None = None) -> list[str]:
-    done = subprocess.run(["bash", "--noprofile", "--norc", "-c", command.replace("<keep>", keep)],
-                          cwd=world["city"], env=env or world["env"], capture_output=True,
-                          text=True, timeout=120)
-    return (done.stdout + done.stderr).splitlines()
+def _gc_help() -> str:
+    gc = shutil.which("gc")
+    if gc is None:
+        return ""
+    done = subprocess.run([gc, "import", "add", "--help"], capture_output=True, text=True,
+                          timeout=60, env={"PATH": os.environ.get("PATH", ""),
+                                           "HOME": os.environ.get("HOME", "/tmp")})
+    return done.stdout + done.stderr
 
 
-def _reply(world: dict) -> list[str]:
-    """The stand-in channel's reply command, found through the city's config."""
-    return _sh(world, "gc chan reply hello")
+GC_HELP = _gc_help()
+needs_old_gc = pytest.mark.skipif(
+    shutil.which("gc") is None or shutil.which("git") is None or carries_flag(GC_HELP),
+    reason="needs a gc on PATH without --no-new-warnings, and git")
+needs_new_gc = pytest.mark.skipif(
+    shutil.which("gc") is None or shutil.which("git") is None or not carries_flag(GC_HELP),
+    reason="needs a gc on PATH that carries --no-new-warnings, and git")
+
+SERVICE_PACK = ('[pack]\nname = "{name}"\nversion = "0.0.1"\nschema = 2\n\n'
+                '[[service]]\nname = "svc-one"\nkind = "proxy_process"\n\n'
+                '[service.publication]\nvisibility = "private"\n\n'
+                '[service.process]\ncommand = ["./run.sh"]\nhealth_path = "/healthz"\n')
 
 
-def _yes(world: dict, name: str, between=None) -> dict:
-    """Section 6 from the read before to the reply, by the skill's own blocks
-    and its ruled decisions. `between` runs right after the import."""
-    blocks = [fold(b) for b in code_blocks(sections(read(SKILL))["6. On the owner's yes"], "sh")]
-    assert blocks == SECTION6
-    before = _read_config(world)
-    assert before[-1:] == ["exit 0"], before
-    keep = _sh(world, KEEP_MAKE, env={**world["env"], "GC_DIR": str(world["mayor"])})[-1]
-    assert Path(keep).parent == world["mayor"], keep
-    copied = _sh(world, KEEP_COPY, keep)
-    said = _install(world, name)
-    seen = between() if between else None
-    after = _read_config(world) if "Added import" in said else []
-    if came_out_clean(said, before, after):
-        return {"result": "installed", "keep": Path(keep), "copied": copied, "seen": seen}
-    _sh(world, PUT_BACK, keep)
-    check = _sh(world, PUT_BACK_CHECK, keep)
-    once_more = _read_config(world)
-    put_back = (len(check) == 3 and all(line.startswith(("same: ", "absent as before: "))
-                                        for line in check) and once_more == before)
-    return {"result": "put back" if put_back else "not put back", "keep": Path(keep),
-            "check": check, "before": before, "once_more": once_more, "seen": seen}
+def _git(src: Path, env: dict, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(src), *args], env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
 
 
-@needs_gc
-def test_a_second_service_is_put_back_and_the_reply_goes_out(gc_world: dict) -> None:
-    # Order F5 (i): the city's own earlier pack holds the service.
-    assert "Added import" in _install(gc_world, "chan")
-    assert "Added import" in _install(gc_world, "svc")
-    got = _yes(gc_world, "svc2")
-    assert got["result"] == "put back", got
-    assert got["check"] == ["same: city.toml", "same: pack.toml", "same: packs.lock"]
-    assert _reply(gc_world) == ["sent: hello"]
+@pytest.fixture
+def gc_world(tmp_path: Path) -> dict:
+    """Two cities written by hand as an owner would, and a local git source of
+    packs. Its own HOME, no GC_ variable and no git repository selector, so gc
+    touches no real city and no shared pack cache, and git no other checkout."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GC_", "BEADS_", "GIT_"))}
+    env.update(HOME=str(home), GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
+               GIT_CONFIG_NOSYSTEM="1")
+    src = tmp_path / "src"
+    for name in ("svc", "svc2"):  # one service name in two packs
+        (src / name).mkdir(parents=True)
+        (src / name / "pack.toml").write_text(SERVICE_PACK.format(name=name))
+        (src / name / "run.sh").write_text("#!/bin/sh\necho svc\n")
+        (src / name / "run.sh").chmod(0o755)
+    for name in ("plain", "other"):
+        (src / name).mkdir()
+        (src / name / "pack.toml").write_text(
+            f'[pack]\nname = "{name}"\nversion = "0.0.1"\nschema = 2\n')
+    _git(src, env, "init", "-q")
+    _git(src, env, "add", ".")
+    _git(src, env, "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid",
+         "commit", "-qm", "packs for the round 6 tests")
+    sha = _git(src, env, "rev-parse", "HEAD")
+    cities = {}
+    for label in ("city", "elsewhere"):
+        city = tmp_path / label
+        city.mkdir()
+        (city / "city.toml").write_text('[workspace]\nname = "probe"\nprovider = "claude"\n\n'
+                                        '[providers]\n[providers.claude]\nbase = "builtin:claude"\n')
+        (city / "pack.toml").write_text('[pack]\nname = "probe"\nschema = 2\n')
+        cities[label] = city
+    return {"env": env, "src": src, "sha": sha, **cities}
 
 
-@needs_gc
-def test_an_import_that_breaks_command_discovery_is_put_back_and_the_reply_goes_out(
-        gc_world: dict) -> None:
-    # Order F5 (ii): the round 4 gate's finding 3, two packs with one runtime.
-    assert "Added import" in _install(gc_world, "chan")
-    assert "Added import" in _install(gc_world, "rt1")
-    assert _reply(gc_world) == ["sent: hello"]
-    got = _yes(gc_world, "rt2", between=lambda: _reply(gc_world))
-    assert "sent: hello" not in got["seen"], got["seen"]  # the import hid the command
-    assert got["result"] == "put back", got
-    assert _reply(gc_world) == ["sent: hello"]
+def _files(city: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(city)): p.read_bytes() for p in sorted(city.rglob("*"))
+            if p.is_file()}
 
 
-@needs_gc
-def test_a_clean_install_keeps_the_copies_and_changes_nothing_more(gc_world: dict) -> None:
-    # Order F5 (iii).
-    assert "Added import" in _install(gc_world, "chan")
+def _install(world: dict, name: str, *, pack: str | None = None, commit: str | None = None,
+             env: dict | None = None) -> subprocess.CompletedProcess:
+    """The skill's own command, from the city's directory, with a local source
+    in place of GitHub and the values filled in where the skill puts them."""
+    yes = sections(read(SKILL))["6. On the owner's yes"]
+    assert [fold(b) for b in code_blocks(yes, "sh")] == [INSTALL]
+    fill = {"<pin.source>": f"file://{world['src']}//{pack or name}", "<name>": name,
+            "sha:<pin.commit>": f"sha:{commit or world['sha']}",
+            "<the city directory>": str(world["city"])}
+    argv = [fill.get(a, a) for a in argv_of(INSTALL)]
+    assert argv[:3] == ["gc", "import", "add"] and argv[-2:] == [FLAG, "--json"], argv
+    return subprocess.run(argv, cwd=world["city"], env=env or world["env"],
+                          capture_output=True, text=True, timeout=180)
+
+
+@needs_old_gc
+def test_a_gc_without_the_flag_stops_before_it_writes_anything(gc_world: dict) -> None:
+    # SCOPE 2's guard: the command always carries the flag, so an older gc
+    # ends at flag parsing; nothing in the city changes, and its output holds
+    # no result line, so the owner gets the row for anything else.
     city = gc_world["city"]
-    files = {name: (city / name).read_bytes() for name in ("city.toml", "pack.toml", "packs.lock")}
-    got = _yes(gc_world, "plain")
-    assert got["result"] == "installed", got
-    kept = got["keep"] / "before"
-    assert {p.name: p.read_bytes() for p in kept.iterdir()} == files
-    assert not (got["keep"] / "made").exists()
-    assert any(line.startswith("plain\t") for line in _sh(gc_world, IMPORTS))
-    assert _reply(gc_world) == ["sent: hello"]
+    before = _files(city)
+    done = _install(gc_world, "plain")
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert result_word(done.stdout) == EVERYTHING_ELSE, done.stdout
+    assert _files(city) == before
+    assert not (city / "packs.lock").exists()
+
+
+@needs_new_gc
+def test_a_gc_with_the_flag_answers_with_the_words_the_table_knows(gc_world: dict) -> None:
+    # The skill's own command against a gc that carries the flag: each answer
+    # is one line the skill's rule reads, its word has a row in the table, its
+    # exit code is gc's, and a refusal leaves the city's files as they were.
+    city, other = gc_world["city"], gc_world["elsewhere"]
+    table = dict(table_rows())
+    elsewhere = _files(other)
+
+    def step(expected: str, name: str, **kw) -> None:
+        before = _files(city)
+        done = _install(gc_world, name, **kw)
+        word = result_word(done.stdout)
+        assert word == expected, (done.returncode, done.stdout, done.stderr)
+        assert word in table
+        assert done.returncode == RESULT_WORDS[word], done.returncode
+        assert len([line for line in done.stdout.splitlines() if line.strip()]) == 1, done.stdout
+        if word != "installed":
+            assert _files(city) == before, word
+
+    # A GC_CITY_PATH naming another city does not move the import: --city binds.
+    step("installed", "plain", env={**gc_world["env"], "GC_CITY_PATH": str(other)})
+    assert _files(other) == elsewhere
+    step("already-installed", "plain")
+    step("name-taken", "plain", pack="other")
+    step("fetch-failed", "late", pack="other", commit="f" * 40)
+    step("installed", "svc")
+    step("does-not-load", "svc2")
