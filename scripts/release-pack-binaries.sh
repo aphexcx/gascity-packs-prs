@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: scripts/release-pack-binaries.sh {gchat|slack-full} [--commit SHA] [--publish]' >&2
+  echo 'Usage: scripts/release-pack-binaries.sh {gchat|slack-full} [--os linux|darwin] [--commit SHA] [--publish]' >&2
 }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -16,8 +16,17 @@ case "$pack" in
 esac
 source_ref=HEAD
 publish=0
+goos=linux
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --os)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      case "$2" in
+        linux|darwin) goos=$2 ;;
+        *) usage; exit 2 ;;
+      esac
+      shift 2
+      ;;
     --commit)
       [[ $# -ge 2 && -n "$2" ]] || { usage; exit 2; }
       source_ref=$2
@@ -27,6 +36,18 @@ while [[ $# -gt 0 ]]; do
     *) usage; exit 2 ;;
   esac
 done
+# Linux releases cover both server architectures; macOS releases cover Apple
+# silicon only.
+case "$goos" in
+  linux)
+    arches=(amd64 arm64)
+    binaries_kind='Static Linux binaries'
+    ;;
+  darwin)
+    arches=(arm64)
+    binaries_kind='macOS arm64 binaries'
+    ;;
+esac
 
 repo_dir=$(cd "$(dirname "$0")/.." && pwd)
 commit=$(git -C "$repo_dir" rev-parse --verify --end-of-options "$source_ref^{commit}")
@@ -46,10 +67,10 @@ fi
 
 if (( publish )); then
   type -P gh >/dev/null || die 'gh is required for --publish'
-  # Check both tags before building or publishing either architecture. A failed
+  # Check every tag before building or publishing any architecture. A failed
   # API request is an error, never evidence that a tag is available.
-  for arch in amd64 arm64; do
-    release="$pack-linux-$arch-$short_commit"
+  for arch in "${arches[@]}"; do
+    release="$pack-$goos-$arch-$short_commit"
     if git -C "$repo_dir" show-ref --verify --quiet "refs/tags/$release"; then
       die "refusing existing tag $release"
     fi
@@ -80,15 +101,15 @@ case "$pack" in
 esac
 
 printf 'Building %s version %s from %s\n' "$pack" "$version" "$commit" >&2
-for arch in amd64 arm64; do
-  release="$pack-linux-$arch-$short_commit"
+for arch in "${arches[@]}"; do
+  release="$pack-$goos-$arch-$short_commit"
   asset_dir="$scratch/assets/$release"
   mkdir -p "$asset_dir"
   for i in "${!binaries[@]}"; do
     binary=${binaries[$i]}
     (
       cd "$scratch/source/$pack/${modules[$i]}"
-      CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOWORK=off GOFLAGS='' \
+      CGO_ENABLED=0 GOOS="$goos" GOARCH="$arch" GOWORK=off GOFLAGS='' \
         "$go_bin" build -trimpath -ldflags "-s -w -X main.Version=$version" \
         -o "$asset_dir/$binary" "${packages[$i]}"
     )
@@ -98,8 +119,8 @@ for arch in amd64 arm64; do
 done
 
 printf 'release\tasset\tsha256\tsize_bytes\n'
-for arch in amd64 arm64; do
-  release="$pack-linux-$arch-$short_commit"
+for arch in "${arches[@]}"; do
+  release="$pack-$goos-$arch-$short_commit"
   dest="$repo_dir/dist/$release"
   mkdir -p "$dest"
   assets=()
@@ -112,8 +133,8 @@ for arch in amd64 arm64; do
   done
   if (( publish )); then
     gh release create "$release" --repo "$release_repo" --target "$commit" \
-      --prerelease --title "$pack $version (linux/$arch)" \
-      --notes "Pack version $version. Source commit: $commit. Static Linux binaries with SHA-256 sidecars." \
+      --prerelease --title "$pack $version ($goos/$arch)" \
+      --notes "Pack version $version. Source commit: $commit. $binaries_kind with SHA-256 sidecars." \
       "${assets[@]}"
   fi
 done
