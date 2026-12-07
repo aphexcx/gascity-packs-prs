@@ -285,7 +285,8 @@ work beads, one of the five words `gc bd close` accepts:
   of naming the block again. If that send fails, pause 5 seconds and retry
   once; if the retry fails too, close `blocked` the same way, with the block
   and both errors in the close reason.
-  Before that close, write one postmortem note of at most 1,500 characters
+  Before a blocked or abandoned close, write one postmortem note
+  of at most 1,500 characters
   under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE
   (or "not known" and the read that would tell), WHAT CHANGED (a fix, a
   ticket, a papercut, or "nothing yet"), RULE (`PROPOSED:` one sentence of
@@ -296,7 +297,9 @@ work beads, one of the five words `gc bd close` accepts:
   city's prompt names a postmortem home, also copy it there as
   `<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close
   reason. The note is a record, not a rule: add no rule, memory or prompt
-  line for it. A guard-block close with no wait writes the same note.
+  line for it. A guard-block close with no wait writes the same note, with any
+  secret or private message text from the blocked command written as a
+  placeholder.
 
 A bead that names any other `gc.work_outcome` word, one that is neither these
 five nor `staged` (for example `prepared` or `investigated`), sets
