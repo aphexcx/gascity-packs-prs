@@ -80,31 +80,29 @@ listing's words goes by the channel's file form where the reply command
 has one, never typed on a command line, each reply in a new file of its
 own.
 
-On the owner's yes, from the city's own directory, it first reads the
-city's `city.toml` as data and installs nothing into a city that still
-has a legacy packs table (`[packs]`), so no gc command runs there. Then
-it reads the city's imports with `gc import list` and its configuration
-with `gc config show --validate`, copies the city's `city.toml`,
-`pack.toml` and `packs.lock` into a new folder of its own, runs gc's
-import verb at the listed commit, and reads the configuration again:
+A listing is installable only on a box whose gc carries
+`--no-new-warnings`. Before it offers anything, the mayor reads
+`gc import add --help`; when the flag is not there, it offers nothing and
+tells the owner that installing from the marketplace is not open on this
+box yet.
+
+On the owner's yes the mayor runs one command, from the city's own
+directory, and reads only its result word:
 
 ```sh
-gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>'
+gc import add '<pin.source>' --name '<name>' --version 'sha:<pin.commit>' --city '<the city directory>' --no-new-warnings --json
 ```
 
-It installs nothing under a name the city already imports. It says the
-pack is installed only when gc added the import and the city's
-configuration reads clean afterwards, with no warning or error that it did
-not print before. Otherwise it puts the city back: it copies the saved files back, moves a
-file the import made into its folder (it deletes nothing), checks each
-file byte for byte and reads the configuration once more. gc's own
-removal of an import does not put a city back, so it is never used. The
-owner is told the listing was not installed and the city is as it was,
-or, when the city could not be put back, that a person must look before
-anything more is approved. Either way the mayor says what went wrong in
-one plain sentence of its own and never copies gc's output, a path or a
-user name into a reply; gc's full words stay on the box. The mayor never asks for a key in chat: the owner hands
-a key over on the owner page.
+gc loads the city with the pack before it writes anything, and writes
+nothing when that load fails or carries a warning the city does not carry
+today. It holds one lock per city while it runs and ends with one result
+word. The command always carries that flag, so an older gc stops at it
+before it writes anything.
+
+The mayor sends the owner one fixed sentence for each result word, from
+the skill's table, and never copies gc's output, a path or a user name
+into a reply. The mayor never asks for a key in chat: the owner hands a
+key over on the owner page.
 
 ## Add it to a city
 
