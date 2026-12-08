@@ -596,7 +596,17 @@ func (m *Manager) persist(sub *api.Subscription, started time.Time) (ledger.Subs
 	if err != nil {
 		return previous, fmt.Errorf("events: persist subscription: %w", err)
 	}
-	if state.State == "ACTIVE" && (previous.Name != state.Name || previous.State == "SUSPENDED") {
+	// Google can make a subscription again under the name of the one it
+	// deleted at its expiry (gp-grf2), so a changed name is not the only sign
+	// of a lapse: so is a saved expiry that had passed when this subscription
+	// began, which is when the adapter asked for it or else when a read found
+	// it. A renewal is asked for before that expiry.
+	began := started
+	if began.IsZero() {
+		began = m.clock.Now()
+	}
+	lapsed := !previous.Expiry.IsZero() && !began.Before(previous.Expiry)
+	if state.State == "ACTIVE" && (previous.Name != state.Name || previous.State == "SUSPENDED" || lapsed) {
 		select {
 		case m.recoveryNeeded <- struct{}{}:
 		default:

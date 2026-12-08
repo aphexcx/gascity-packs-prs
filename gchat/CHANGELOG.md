@@ -13,6 +13,9 @@
   403 or 404 asks the List the same way. A 403 or 404 on a pending
   operation drops it (a dropped create first holds two minutes, as a
   failed create does), and the next attempt reads the subscription.
+  Google can make a subscription again under its old name, so one made
+  again after the saved expiry starts the lapse's catch-up at once, as a
+  new name does, not at the hourly sweep.
 - One `gchat: credentials` mail at the first refusal of each credential
   outage, not only at install. The mail's dedup key was the same for every
   outage, so gc held back every later mail while the install's mail was

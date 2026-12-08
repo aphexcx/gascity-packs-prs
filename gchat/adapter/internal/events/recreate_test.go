@@ -51,10 +51,11 @@ func (f *fixture) scopeRevoked(name string) {
 // Google deletes a subscription at its expiry, and the adapter makes it
 // again. Google can give the new one the old one's name (gp-grf2), so a
 // changed name is not the only sign that events were lost: a saved expiry
-// that had passed when the new subscription is saved signals recovery too.
+// that had passed when the new subscription began signals recovery too.
 // One table holds every way back, with how many signals each must give:
 // one for any mix of a changed name, a SUSPENDED saved state and a passed
-// expiry, none for a renewal, and never a second one later.
+// expiry; none for a renewal, or for a saved state with no expiry; and never
+// a second one later.
 func TestRecoverySignalWhenTheSubscriptionComesBack(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -95,6 +96,15 @@ func TestRecoverySignalWhenTheSubscriptionComesBack(t *testing.T) {
 			change: func(f *fixture, first ledger.SubscriptionState) {
 				f.scopeRevoked(first.Name)
 				f.clock.advance(5 * time.Hour)
+			}},
+		{name: "saved with no expiry, read live under the same name",
+			change: func(f *fixture, _ ledger.SubscriptionState) {
+				f.ledgerMu.Lock()
+				defer f.ledgerMu.Unlock()
+				f.ledger.Subscription.Expiry = time.Time{}
+				if err := f.ledger.Save(f.path); err != nil {
+					f.t.Fatal(err)
+				}
 			}},
 		{name: "startup after the saved expiry, made again under the same name", sameName: true, creates: 1, signalled: 1,
 			change: func(f *fixture, _ ledger.SubscriptionState) {

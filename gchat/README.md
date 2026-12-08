@@ -852,7 +852,10 @@ after rollback return to the released adapter's history behavior. Remove
 `first_start_history` from settings before rolling back.
 
 Catch-up runs on startup and subscription recovery, retries unfinished work
-with backoff, and stops when caught up. A recovered message that gc keeps
+with backoff, and stops when caught up. Subscription recovery is a
+subscription that comes back under a new name, from a saved SUSPENDED state,
+or after its saved expiry, since Google can make it again under its old name.
+A recovered message that gc keeps
 refusing, or that waits behind an earlier one of its space, does not keep
 catch-up open: once catch-up handed it over, the ledger holds it and the
 poll retries it. A receipt still pending at gc keeps its item open, for at
