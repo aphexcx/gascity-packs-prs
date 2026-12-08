@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -75,7 +76,8 @@ func TestDefaultNoticeUsesConfiguredAgentAndDedup(t *testing.T) {
 		t.Fatalf("recipient: %v", args)
 	}
 	i := slices.Index(args, "--dedup")
-	if i < 0 || i+1 == len(args) || args[i+1] != "gchat:examplecity:example:credentials" {
+	// One key per credential outage: the fixed prefix and the outage's digest.
+	if i < 0 || i+1 == len(args) || !regexp.MustCompile(`^gchat:examplecity:example:credentials:[0-9a-f]{64}$`).MatchString(args[i+1]) {
 		t.Fatalf("dedup: %v", args)
 	}
 }
