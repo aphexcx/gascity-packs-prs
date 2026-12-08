@@ -1,0 +1,51 @@
+# line — LINE as a door into a city's mayor. DRAFT: not proven against a real
+# LINE account (README, "What is not proven").
+#
+# LINE is another door into a city's mayor, the way slack-full, the Google
+# Chat adapter and the whatsapp pack are. The people of a business write to
+# a LINE Official Account, one-to-one or in a group it has joined, and the
+# mayor answers there.
+#
+# Pack-shipped adapter (./adapter, Node.js, no runtime dependency):
+#
+#   - Inbound: LINE's Messaging API posts a signed webhook to ONE public
+#     route of the adapter (LINE_WEBHOOK_LISTEN + LINE_WEBHOOK_PATH). The
+#     adapter checks x-line-signature over the raw bytes with the channel
+#     secret, journals each event write-ahead
+#     (<city>/.gc/line/inbound_journal.jsonl), answers 200, then POSTs the
+#     message to /v0/city/{city}/extmsg/inbound. Routing to the mayor comes
+#     from city-fragment.toml.
+#   - Outbound: binds a Unix socket at $GC_SERVICE_SOCKET for /publish,
+#     /signal, /invite, /status and /healthz; gc reverse-proxies /svc/line/*
+#     to it. An answer goes free by a live reply token, by push otherwise,
+#     and is held when a push is refused or switched off.
+#   - LINE gives a bot no reaction on a message: the arrival signal is the
+#     read mark, and a finished fact is one fixed line that quotes the
+#     message (signals.json, from the reaction catalog reactions.json).
+#
+# The service is published private: gc proxies only the internal socket. The
+# public listener is the adapter's own port, with one route and the
+# signature as its gate; the host's HTTPS edge stands in front of it.
+#
+# The env (names only) lives in the per-city secrets file adapter/run.sh
+# sources. See README.md "Setup for a city".
+
+[pack]
+name = "line"
+version = "0.0.1"
+schema = 2
+
+# NOTE: inbound routing needs [[extmsg.default_route]] in the CITY config —
+# pack.toml has no extmsg surface (unknown keys are fatal to the pack
+# parser). Add ./city-fragment.toml to city.toml's `include` list at setup.
+
+[[service]]
+name = "line"
+kind = "proxy_process"
+
+[service.publication]
+visibility = "private"
+
+[service.process]
+command = ["./adapter/run.sh"]
+health_path = "/healthz"

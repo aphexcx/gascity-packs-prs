@@ -1,0 +1,2 @@
+description = "Send text to an owner's LINE chat or an admitted group: free by a live reply token, by push otherwise, held when a push is refused or off"
+run = "../publish.sh"

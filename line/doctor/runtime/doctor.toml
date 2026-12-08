@@ -1,0 +1,2 @@
+description = 'the running line service answers /healthz on its socket'
+run = '../check-runtime.sh'

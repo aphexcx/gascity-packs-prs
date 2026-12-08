@@ -1,0 +1,2 @@
+description = "Send a reaction's fixed meaning as one short line that quotes the message (LINE has no reactions for a bot)"
+run = "../signal.sh"

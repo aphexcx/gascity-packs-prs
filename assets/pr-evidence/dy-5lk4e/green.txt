@@ -1,0 +1,86 @@
+✔ the limits are LINE's
+✔ units are UTF-16 code units: an emoji and a rare kanji count two
+✔ Japanese text of exactly the maximum length is one message, unchanged
+✔ one unit over the maximum makes two messages that join back to the text
+✔ a character of two units is never split at the cut
+✔ a joined emoji and a letter with its mark stay in one message
+✔ the cut prefers a line break in the second half of the message
+✔ a text that is only whitespace or empty makes no message
+✔ chunks go five to a request
+✔ a bad signature is refused: 401, nothing journaled, nothing sent to gc or LINE
+✔ the public listener serves one route and nothing else
+✔ a body over the size cap is refused before it is read whole
+✔ a one-to-one message from an owner reaches gc, is marked read, and starts the loading animation
+✔ a group message reaches gc as the group's conversation, is marked read, and gets no loading animation
+✔ the same event delivered twice reaches gc once
+✔ one webhook can carry events from different people; each is handled on its own
+✔ a stranger reaches nobody: no gc post, no read mark, one fixed line and then silence
+✔ an invite code binds the sender as an owner, once, and full-width digits count
+✔ an expired invite code binds nobody
+✔ a group nobody known has spoken in stays silent; an owner's message admits it
+✔ leaving a group forgets it
+✔ an event in standby mode is not answered and not passed on
+✔ an unsend reaches the mayor and removes the file saved for that message
+✔ gc says nobody is routed: the message goes to the dead letter, with its reason
+✔ gc is down: the message is tried again on the ladder, then dead-lettered, never dropped silently
+✔ gc answers on a later try: the message is delivered once
+✔ a restart finds what was journaled and not finished, and finishes it
+✔ the fixed lines exist in Japanese and English
+✔ off by default: an undelivered message sends the owner nothing
+✔ on: an undelivered message tells its sender once, in Japanese, and not again inside six hours
+✔ on: a delivered message sends the owner nothing
+✔ inside the reply window the answer goes by the reply token, free, quoting the message
+✔ a reply past its window falls to push, with a retry key
+✔ LINE refuses the token although the window looked open: the same answer goes by push, once
+✔ a reply token is used once: the second answer in the window is a push
+✔ the month's pushes are spent: the answer is held, and rides free with the mayor's answer to the person's next message
+✔ with push switched off a late answer waits for the next message and never spends; unanswered, it goes out ten seconds before the token lapses
+✔ two messages in a row: the held answer goes at once on the older token, and the newer one is left for the mayor
+✔ LINE gives no answer to a reply that carried a held answer: it is never sent again, and the mayor is told
+✔ a held answer older than a day goes to the dead letter and the mayor is told
+✔ Japanese text of the maximum length goes out whole, as one message
+✔ a longer answer is cut into messages of at most 5,000 units, five to a request, in order
+✔ a group answer goes to the group's id
+✔ nobody is written to who is not an owner or an admitted group
+✔ the same key again returns the first answer and sends nothing twice; other text under it is a conflict
+✔ LINE gives no answer to a push: the same key tries again under the same retry key, and LINE's 409 counts as sent
+✔ LINE gives no answer to a reply: nothing is sent a second time by itself
+✔ a permanent refusal by LINE is said as it is and dead-lettered
+✔ a publish from the command line is recorded in gc's transcript
+✔ the access token is minted from the channel id and secret, and reused
+✔ a webhook body parses to its events, and a body without events is the connection check
+✔ the conversation is the user for a one-to-one chat, the group for a group, the room for a room
+✔ a one-to-one message renders the right reminder
+✔ a group message renders the right reminder: the group as the conversation, the member as the sender
+✔ a group message that does not name the account says so
+✔ a sender with no name known is shown by the last four of the id, never the whole id
+✔ a quoted message carries the id it quotes
+✔ messages that are not text render as one plain line
+✔ an unsend and an edit name the message they are about, under their own ids
+✔ Japanese text passes through whole, byte for byte
+✔ every row of the reaction catalog has its fixed line in Japanese and in English
+✔ a signal line is the mark and its fixed words
+✔ the mayor's done signal goes out as one line quoting the message
+✔ a signal needs a mark from the catalog and a message this adapter has seen
+✔ a body signed with the channel secret is accepted
+✔ a bad signature is refused
+✔ a body changed by one byte is refused
+✔ a missing, empty, short, long or non-Base64 header is refused without throwing
+✔ an empty secret never verifies anything
+✔ the bytes are checked as they arrived: the same JSON spaced differently is another body
+✔ the journal keeps what is not finished, forgets a torn last line, and knows an id it has seen
+✔ a finished event's body is dropped from the journal at the next start; its id stays
+✔ a reply token lives fifty seconds, is given once, newest first, and never for an old event
+✔ the oldest live token can be taken, leaving the newer one
+✔ quote tokens outlive a restart; reply tokens do not
+✔ owners and groups are kept across a restart, in a file only the adapter's user can read
+✔ a stranger is told once a day at most
+✔ logs show the last four of an id, never the id
+ℹ tests 78
+ℹ suites 0
+ℹ pass 78
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+exit 0
