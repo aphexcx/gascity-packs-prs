@@ -104,7 +104,9 @@ LINE ──HTTPS──▶ the host's edge (TLS) ──▶ adapter: POST <LINE_WE
 ```
 
 - **The public listener serves one route.** `POST <LINE_WEBHOOK_PATH>` and
-  nothing else: every other path and method is 404. The publish and status
+  nothing else: every other path and method is 404. The request target is
+  compared as it came, never parsed, and nothing a caller sends can throw
+  out of the handler. The publish and status
   routes live on the private socket behind gc's `/svc/line` proxy and are
   not reachable from the public listener.
 - **The signature is the gate.** `x-line-signature` is the Base64 of

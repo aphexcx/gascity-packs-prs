@@ -82,18 +82,24 @@ export function createApp({ config, clock = () => Date.now(), log = () => {}, te
 
   const webhookMaxBytes = config.webhookMaxBytes ?? WEBHOOK_MAX_BYTES;
   async function webhook(req, res) {
-    const { pathname } = new URL(req.url, 'http://adapter');
-    if (req.method !== 'POST' || pathname !== config.webhookPath) { end(res, 404, { error: 'not found' }); return; }
-    let raw;
-    try { raw = await readBody(req, webhookMaxBytes); } catch (err) { end(res, err.status === 413 ? 413 : 400, {}); return; }
-    let result;
-    try { result = await inbound.intake(raw, req.headers['x-line-signature']); } catch (err) {
-      // Not journaled: no 200, so LINE can send it again.
-      log(`webhook not taken: ${err.message}`);
-      end(res, 500, {});
-      return;
+    try {
+      // The request target is compared as it came, never parsed: anyone can
+      // send this listener any bytes, and nothing they send may throw here.
+      if (req.method !== 'POST' || req.url !== config.webhookPath) { end(res, 404, { error: 'not found' }); return; }
+      let raw;
+      try { raw = await readBody(req, webhookMaxBytes); } catch (err) { end(res, err.status === 413 ? 413 : 400, {}); return; }
+      let result;
+      try { result = await inbound.intake(raw, req.headers['x-line-signature']); } catch (err) {
+        // Not journaled: no 200, so LINE can send it again.
+        log(`webhook not taken: ${err.message}`);
+        end(res, 500, {});
+        return;
+      }
+      end(res, result.status, {});
+    } catch {
+      // Whatever went wrong, the process stays up and the caller learns nothing.
+      try { if (!res.headersSent) end(res, 500, {}); else res.destroy(); } catch { /* the socket is gone */ }
     }
-    end(res, result.status, {});
   }
 
   // --- the private listener ---------------------------------------------------
@@ -108,7 +114,8 @@ export function createApp({ config, clock = () => Date.now(), log = () => {}, te
     'POST /invite': async () => ({ status: 200, json: access.createInvite() }),
   };
   async function internal(req, res) {
-    const { pathname } = new URL(req.url, 'http://adapter');
+    let pathname = '';
+    try { pathname = new URL(req.url, 'http://adapter').pathname; } catch { /* no route matches */ }
     const handler = routes[`${req.method} ${pathname}`];
     if (!handler) { end(res, 404, { error: 'not found' }); return; }
     try {

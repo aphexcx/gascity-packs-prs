@@ -7,17 +7,18 @@ invented ids. No run reached LINE, and no LINE account exists for this work.
 
 | File | What it shows |
 | --- | --- |
-| `green.txt` | The adapter's node suite at the head, in a clean environment: 80 of 80 pass, 9 files. |
-| `plants.tsv` | A control copy of the pack (green, 80 of 80), a copy with the tests alone (`adapter/src` moved away: all 9 files fail to load), and 13 copies with one fault planted each. Every planted fault turns the suite red, and the column names the tests that fail. |
+| `green.txt` | The adapter's node suite at the head, in a clean environment: 82 of 82 pass, 9 files. |
+| `plants.tsv` | A control copy of the pack (green, 82 of 82), a copy with the tests alone (`adapter/src` moved away: all 9 files fail to load), and 13 copies with one fault planted each. Every planted fault turns the suite red, and the column names the tests that fail. |
 
 ## The counts
 
 | Suite | Result |
 | --- | --- |
-| `line/adapter` node suite, macOS, Node 26 | 80 pass, 0 fail |
-| the same suite on Linux, Node 22, in a container with no network | 80 pass, 0 fail in 9 of 10 runs; in one run a test file's process ended in failure with none of its tests reported, cause not captured (the container is amd64 emulated on arm64, on a loaded host) |
+| `line/adapter` node suite, macOS, Node 26 | 82 pass, 0 fail |
+| the same suite on Linux, Node 22, in a container with no network | 82 pass, 0 fail in 5 of 5 runs, from a copy of the pack inside the container. Run straight from a read-only bind mount of the host's checkout, 2 of 13 runs failed with a test file's process ending before any of its tests. The one whose output was kept failed at loading a module that was read cut short (`SyntaxError: Unexpected end of input` at a line cut mid-word): the mount, not the code. The other's output was not kept. |
 | `line/tests` (pytest: discovery, three doctor rows, four verbs against a fake adapter, the catalog copy, the mayor's texts, the node suite) | 41 pass |
 | the repository's root `tests` directory with the pack present | 596 pass, 128 skipped |
+| all fifteen CI Python directories, on the working tree before the first push | 3302 pass, 153 skipped, 1 fail: this pack's own count of its test files, because a ninth test file was added to the checkout while the run was going. `line/tests` alone afterwards: 41 pass. The fourteen other directories pass with the pack present. |
 
 CI runs Node 20. The suite was not run on Node 20 here.
 
@@ -54,6 +55,18 @@ process, `src/index.js`, as a child on loopback: it serves its two listeners
 apart, refuses a bad signature, stops on SIGTERM, and refuses to start on a
 bad env. Both passed at their first run; the `signature-always-true` plant
 turns the first of them red.
+
+## A fault found by reading, and its red
+
+Re-reading the public listener after the first push found that it parsed the
+request target with `new URL`, which throws on a target such as `http://`.
+The throw was inside an async handler with nothing to catch it, so one such
+request could end the process. The listener now compares the request target
+as it came and catches everything; the private listener answers 404. Two
+tests cover it (`inbound.test.js`: "a request target that cannot be parsed…"
+and "the private listener answers 404…"). Run against the code before the
+fix, both fail with `Invalid URL` (18 of 20 pass in that file); at the head
+20 of 20 pass. The same commit caps the in-memory map of reply tokens.
 
 ## The signature check and LINE's own example
 

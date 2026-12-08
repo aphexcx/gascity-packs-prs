@@ -21,6 +21,7 @@ import { readJSON, writeFileAtomic } from './state.js';
 export const REPLY_WINDOW_MS = 50000;
 export const REDELIVERY_TOKEN_MAX_AGE_MS = 20 * 60 * 1000;
 export const MESSAGES_KEPT = 2000;
+export const CONVERSATIONS_WITH_TOKENS = 5000;
 
 export function createTokens({ stateDir, clock = () => Date.now(), replyWindowMs = REPLY_WINDOW_MS, log = () => {} } = {}) {
   const file = path.join(stateDir, 'quote-tokens.json');
@@ -42,9 +43,13 @@ export function createTokens({ stateDir, clock = () => Date.now(), replyWindowMs
         save();
       }
       if (replyToken && now - Number(eventAt ?? now) < REDELIVERY_TOKEN_MAX_AGE_MS) {
-        const list = reply.get(conversationId) ?? [];
+        // Lapsed tokens are dropped here, and the map is capped, so tokens of
+        // conversations nobody answers do not pile up.
+        const list = (reply.get(conversationId) ?? []).filter((item) => now - item.at < replyWindowMs);
         list.push({ token: replyToken, at: now });
+        reply.delete(conversationId);
         reply.set(conversationId, list);
+        if (reply.size > CONVERSATIONS_WITH_TOKENS) reply.delete(reply.keys().next().value);
       }
     },
     // The newest live token of the conversation, or null. Given once.
