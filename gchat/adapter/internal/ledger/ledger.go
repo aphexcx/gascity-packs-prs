@@ -77,6 +77,11 @@ type Ledger struct {
 	// MediaRoots remembers configured inbound stores across reloads/restarts,
 	// including stores containing legacy files without attachment links.
 	MediaRoots []string `json:"media_roots,omitempty"`
+	// CredentialOutage is when the identity's credential was first refused
+	// (or found missing) in the outage still running; zero while it works.
+	// It names the outage's one credentials mail, so a restart within the
+	// outage reuses the name and the next outage never shares it.
+	CredentialOutage time.Time `json:"credential_outage,omitzero"`
 }
 
 // MediaState stores resource IDs and file-name digests, never file names,

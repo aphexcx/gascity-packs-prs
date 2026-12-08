@@ -411,6 +411,8 @@ func (a *application) retry(ctx context.Context, op string, fn func() error) err
 		}
 		if err == nil {
 			if op == "subscription" {
+				// Google answered the subscription calls: the credential works.
+				a.credentialsRecovered()
 				a.subscriptionRecovered()
 			}
 			return nil
