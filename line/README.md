@@ -123,10 +123,12 @@ LINE ──HTTPS──▶ the host's edge (TLS) ──▶ adapter: POST <LINE_WE
   redelivery: a second copy is dropped. A finished event keeps its id for a
   week and loses its body at the next start.
 - **gc's answer decides the rest.** Delivered ends the event. A failure or
-  no answer is tried again on a ladder (1 s, 5 s, 15 s, then a minute, three
-  times). No route, a refusal, or a ladder run out ends in the **inbound
-  dead letter** (`<state>/inbound_dead_letter/<conversation>.jsonl`) with
-  the whole envelope. A repeat is safe: gc keeps one record per `dedup_key`.
+  no answer is tried again (after 1 s, 5 s, 15 s, then every minute) for a
+  day: LINE keeps no copy a bot can fetch again, so a gc that is down for an
+  hour must not cost a message. No route, a refusal, or a day of failures
+  ends in the **inbound dead letter**
+  (`<state>/inbound_dead_letter/<conversation>.jsonl`) with the whole
+  envelope. A repeat is safe: gc keeps one record per `dedup_key`.
 - **Other events.** An unsend reaches the mayor as
   `[unsent <id>: …]` and removes the file saved for that message. An edit
   (groups only) reaches the mayor as `[edited <id>: …]` and the new text.
@@ -232,6 +234,7 @@ is the WhatsApp module's, unchanged; see `whatsapp/README.md`, "Never silent".
 | `LINE_ACCOUNT_ID` | gc's account id for this official account, default `main` |
 | `LINE_REPLY_WINDOW_MS` | how long a reply token is used, default 50000, at most 60000 |
 | `LINE_HELD_MAX_AGE_MS` | how long an answer is held, default one day |
+| `LINE_INBOUND_MAX_AGE_MS` | how long a message gc will not take is tried again, default one day |
 | `LINE_MEDIA_DIR`, `LINE_MEDIA_MAX_BYTES` | the inbound file store and its per-file cap (default 25 MiB) |
 | `NEVER_SILENT`, `MAYOR_HEALTH_FILE`, `NEVER_SILENT_OPERATOR_CONTEXT`, `NEVER_SILENT_OPERATOR_AGENT` | never-silent, as in the WhatsApp pack |
 
@@ -294,5 +297,6 @@ proof on a real account must settle at least:
 Not in this draft: a road for a machine with no public address (the intake
 takes raw bytes and a signature from any source, so a pull from a relay can
 feed the same code); files and images out; voice messages transcribed;
-setting the webhook URL through LINE's API; the redaction and the
-arrival-choice piece the other channel packs carry.
+setting the webhook URL through LINE's API; a verb to send a dead letter
+again; the redaction and the arrival-choice piece the other channel packs
+carry.

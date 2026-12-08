@@ -26,7 +26,9 @@
 ✔ an event in standby mode is not answered and not passed on
 ✔ an unsend reaches the mayor and removes the file saved for that message
 ✔ gc says nobody is routed: the message goes to the dead letter, with its reason
-✔ gc is down: the message is tried again on the ladder, then dead-lettered, never dropped silently
+✔ gc is down for an hour: the message is kept and tried again, and delivered when gc is back
+✔ gc is down for a day: the message goes to the dead letter whole, never dropped silently
+✔ gc refuses the message outright: it is dead-lettered at once, with gc's status
 ✔ gc answers on a later try: the message is delivered once
 ✔ a restart finds what was journaled and not finished, and finishes it
 ✔ the fixed lines exist in Japanese and English
@@ -80,9 +82,9 @@
 ✔ owners and groups are kept across a restart, in a file only the adapter's user can read
 ✔ a stranger is told once a day at most
 ✔ logs show the last four of an id, never the id
-ℹ tests 82
+ℹ tests 84
 ℹ suites 0
-ℹ pass 82
+ℹ pass 84
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0

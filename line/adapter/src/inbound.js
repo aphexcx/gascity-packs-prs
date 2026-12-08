@@ -23,10 +23,12 @@
 // itself.
 //
 // WHAT gc ANSWERS decides the rest (gc.js verdictOf): delivered ends the
-// event; a failure or no answer is tried again on the ladder; no route, a
-// refusal, or a ladder run out ends it in the inbound dead letter, with the
-// envelope, so no message is dropped without a record. Repeating a post is
-// safe: gc keeps one transcript record per dedup_key.
+// event; a failure or no answer is tried again, on the ladder and then every
+// minute, for a day; no route, a refusal, or a day of failures ends it in
+// the inbound dead letter, with the envelope, so no message is dropped
+// without a record. LINE keeps no copy a bot can fetch again, so the journal
+// is the only one: a gc that is down for an hour must not cost a message.
+// Repeating a post is safe: gc keeps one transcript record per dedup_key.
 
 import { conversationOf, eventIdOf, parseWebhook, senderOf } from './events.js';
 import { verdictOf } from './gc.js';
@@ -34,7 +36,8 @@ import { renderMessage } from './render.js';
 import { verifySignature } from './signature.js';
 import { lastFour } from './state.js';
 
-export const DEFAULT_LADDER_MS = [1000, 5000, 15000, 60000, 60000, 60000];
+export const DEFAULT_LADDER_MS = [1000, 5000, 15000, 60000];
+export const INBOUND_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const LOADING_SECONDS = 60;
 export const LOADING_MAX_AGE_MS = 60000;
 const NAME_TTL_MS = 60 * 60 * 1000;
@@ -56,7 +59,7 @@ const QUIET_EVENTS = new Set(['join', 'memberJoined', 'memberLeft', 'unfollow', 
 
 export function createInbound({
   secret, journal, access, tokens, line, gc, city, accountId, deadLetters, media, notices, publisher,
-  language = 'ja', clock = () => Date.now(), log = () => {}, retryLadderMs = DEFAULT_LADDER_MS,
+  language = 'ja', clock = () => Date.now(), log = () => {}, retryLadderMs = DEFAULT_LADDER_MS, maxAgeMs = INBOUND_MAX_AGE_MS,
 } = {}) {
   const names = new Map(); // key -> {name, at}
   const saved = new Map(); // event id -> the media store's answer, kept across tries
@@ -240,10 +243,12 @@ export function createInbound({
 
     const attempts = entry.attempts + 1;
     const refused = Number.isInteger(failure?.status) && failure.status >= 400 && failure.status < 500 && ![404, 408, 429].includes(failure.status);
-    const reason = verdict === 'no_route' ? 'no_route' : refused ? 'rejected' : attempts > retryLadderMs.length ? 'undelivered' : '';
+    const tooOld = clock() - entry.at > maxAgeMs;
+    const reason = verdict === 'no_route' ? 'no_route' : refused ? 'rejected' : tooOld ? 'undelivered' : '';
     if (!reason) {
       notices?.result(entry.id, failure?.noAnswer ? 'unreachable' : 'failed');
-      journal.tried(entry.id, attempts, clock() + retryLadderMs[attempts - 1]);
+      // The ladder's last step repeats until the message is a day old.
+      journal.tried(entry.id, attempts, clock() + retryLadderMs[Math.min(attempts, retryLadderMs.length) - 1]);
       return undefined;
     }
     deadLetters.write(conversation.id, {

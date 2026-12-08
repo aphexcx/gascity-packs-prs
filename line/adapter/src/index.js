@@ -13,7 +13,7 @@
 //   LINE_PUSH (on)                      off: never push; late answers wait for the next message
 //   LINE_LANGUAGE (ja)                  the language of the adapter's own fixed lines: ja or en
 //   LINE_ACCOUNT_ID (main)              gc's account id for this official account
-//   LINE_REPLY_WINDOW_MS (50000), LINE_HELD_MAX_AGE_MS (86400000), LINE_TICK_MS (1000),
+//   LINE_REPLY_WINDOW_MS (50000), LINE_HELD_MAX_AGE_MS (86400000), LINE_INBOUND_MAX_AGE_MS (86400000), LINE_TICK_MS (1000),
 //   LINE_MEDIA_DIR (<city>/.gc/line-media/inbound), LINE_MEDIA_MAX_BYTES (26214400),
 //   LINE_STATE_DIR                      override of the state dir (tests)
 //   NEVER_SILENT (off), MAYOR_HEALTH_FILE, NEVER_SILENT_OPERATOR_CONTEXT, NEVER_SILENT_OPERATOR_AGENT
@@ -78,6 +78,7 @@ export function loadConfig(env = process.env) {
     accountId: getenv(env, 'LINE_ACCOUNT_ID', 'main'),
     replyWindowMs: intEnv(env, 'LINE_REPLY_WINDOW_MS', 50000),
     heldMaxAgeMs: intEnv(env, 'LINE_HELD_MAX_AGE_MS', 24 * 60 * 60 * 1000),
+    inboundMaxAgeMs: intEnv(env, 'LINE_INBOUND_MAX_AGE_MS', 24 * 60 * 60 * 1000),
     tickMs: intEnv(env, 'LINE_TICK_MS', 1000),
     neverSilent: onOff(env, 'NEVER_SILENT', 'off'),
     healthFile: getenv(env, 'MAYOR_HEALTH_FILE', path.join(cityPath, '.gc', 'mayor-health.json')),
