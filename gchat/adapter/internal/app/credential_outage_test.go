@@ -136,9 +136,11 @@ func TestCredentialsMailOncePerOutage(t *testing.T) {
 	f.health(t, "needs-sign-in", 5*time.Second)
 	waitFor(t, 5*time.Second, func() bool { return len(mailbox.lines("sent", subject)) == 1 })
 
-	// Sign-in, work, then Google ends the sign-in.
+	// Sign-in ends the install's outage with one line; work; then Google
+	// ends the sign-in.
 	f.replaceIdentityToken(t, "users/123456")
 	f.health(t, "ready", 10*time.Second)
+	waitFor(t, 5*time.Second, func() bool { return strings.Count(logs.String(), "credentials recovered") == 1 })
 	refuse(true)
 	nudge()
 	f.health(t, "needs-sign-in", 10*time.Second)
@@ -158,11 +160,11 @@ func TestCredentialsMailOncePerOutage(t *testing.T) {
 		t.Fatalf("a restart within one outage must reuse its key:\n%s", strings.Join(tries, "\n"))
 	}
 
-	// Sign in again: one recovery line.
+	// Sign in again: one more recovery line.
 	refuse(false)
 	f.replaceIdentityToken(t, "users/123456")
 	f.health(t, "ready", 10*time.Second)
-	waitFor(t, 5*time.Second, func() bool { return strings.Count(logs.String(), "credentials recovered") == 1 })
+	waitFor(t, 5*time.Second, func() bool { return strings.Count(logs.String(), "credentials recovered") == 2 })
 
 	// The next outage mails again, though every earlier mail is still live.
 	refuse(true)

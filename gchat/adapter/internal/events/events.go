@@ -100,7 +100,12 @@ type Manager struct {
 	renewAt         time.Time
 	statusMu        sync.Mutex
 	status          statusSnapshot
+	// gone is the saved subscription the last lookup proved absent, kept
+	// until a create replaces it so the log can say so in one line.
+	gone goneRecord
 }
+
+type goneRecord struct{ name, cause string }
 
 type statusSnapshot struct {
 	err      error
@@ -243,23 +248,41 @@ func (m *Manager) reconcile(ctx context.Context) (_ ledger.SubscriptionState, re
 	return m.reconcileExisting(ctx, sub)
 }
 
+// lookup reads the saved subscription, and the List when the Get cannot
+// show it live. Google deletes a subscription once it expires, and it checks
+// permission before existence (AIP-211), so a Get of a deleted one can answer
+// 403 "(or it may not exist)" as well as 404. Neither answer is absence on
+// its own: the List with this filter decides. A List that answers and shows
+// no live subscription proves the saved one gone; a refused List is a real
+// permission fault, and its error is the one returned.
 func (m *Manager) lookup(ctx context.Context, name string) (*api.Subscription, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	m.gone = goneRecord{}
+	var cause string
 	if name != "" {
 		sub, err := m.service.Subscriptions.Get(name).Context(ctx).Do()
-		if err == nil {
-			if !m.expiredOrDeleted(sub) {
-				if _, err := m.validate(sub); err != nil {
-					return nil, err
-				}
-				return sub, nil
+		switch {
+		case err == nil && !m.expiredOrDeleted(sub):
+			if _, err := m.validate(sub); err != nil {
+				return nil, err
 			}
-		} else if !isHTTP(err, http.StatusNotFound) {
+			return sub, nil
+		case err == nil:
+			cause = "get shows it expired or deleted"
+		case isHTTP(err, http.StatusNotFound):
+			cause = "get answered HTTP 404"
+		case isHTTP(err, http.StatusForbidden):
+			cause = "get answered HTTP 403"
+		default:
 			return nil, fmt.Errorf("events: get: %w", err)
 		}
 	}
-	return m.discover(ctx)
+	sub, err := m.discover(ctx)
+	if err == nil && sub == nil && name != "" {
+		m.gone = goneRecord{name: name, cause: cause + " and the list shows no live subscription"}
+	}
+	return sub, err
 }
 
 func (m *Manager) discover(ctx context.Context) (*api.Subscription, error) {
@@ -386,8 +409,9 @@ func (m *Manager) resume(ctx context.Context) (ledger.SubscriptionState, error) 
 	defer cancel()
 	op, err := m.service.Operations.Get(m.pending.Name).Context(ctx).Do()
 	if err != nil {
-		if isHTTP(err, http.StatusNotFound) {
+		if unreadable := unreadableOperation(m.pending.Name, err); unreadable != nil {
 			m.pending = nil
+			return ledger.SubscriptionState{}, unreadable
 		}
 		return ledger.SubscriptionState{}, fmt.Errorf("events: resume operation: %w", err)
 	}
@@ -419,10 +443,11 @@ func (m *Manager) finish(ctx context.Context, op *api.Operation) (ledger.Subscri
 		}
 		next, err := m.service.Operations.Get(op.Name).Context(ctx).Do()
 		if err != nil {
-			if isHTTP(err, http.StatusNotFound) {
+			if unreadable := unreadableOperation(op.Name, err); unreadable != nil {
 				// Operation retention is not subscription retention. The next
 				// attempt must reconcile the resource instead of polling forever.
 				m.pending = nil
+				return ledger.SubscriptionState{}, unreadable
 			}
 			return ledger.SubscriptionState{}, fmt.Errorf("events: poll %s: %w", op.Name, err)
 		}
@@ -456,8 +481,28 @@ func (m *Manager) finish(ctx context.Context, op *api.Operation) (ledger.Subscri
 	if m.pendingKind == "renew" && !m.clock.Now().Before(m.renewAt) {
 		return state, errors.New("events: renewal did not extend the subscription")
 	}
+	if m.pendingKind == "create" && m.gone.name != "" {
+		m.log.InfoContext(ctx, "subscription made again", "gone", m.gone.name, "cause", m.gone.cause, "name", state.Name)
+		m.gone = goneRecord{}
+	}
 	m.scopeReloaded = false
 	return state, nil
+}
+
+// unreadableOperation is the error for an operation Google no longer shows:
+// 404, or 403, which Google also answers for a record it has dropped, since
+// it checks permission before existence (AIP-211). Operations have no List
+// to tell the two apart, so the caller drops the operation and the next
+// attempt reads the subscription, whose List decides whether a permission
+// fault is real. The error keeps only the status, so it never reads as a
+// refusal of the subscription itself.
+func unreadableOperation(name string, err error) error {
+	for _, code := range []int{http.StatusNotFound, http.StatusForbidden} {
+		if isHTTP(err, code) {
+			return fmt.Errorf("events: operation %s is no longer readable (HTTP %d); the next attempt reads the subscription", name, code)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) validate(sub *api.Subscription) (time.Time, error) {

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- A subscription Google deleted after it expired is made again. Google
+  can answer a Get of a deleted subscription with 403 "(or it may not
+  exist)", not 404, and the adapter took that 403 as final: it never
+  created a new subscription and mailed a wrong IAM cause. Now a 403 or 404
+  on the saved subscription is checked against the List with the adapter's
+  filter: a List with no live subscription proves it gone, the adapter
+  creates one and logs `subscription made again` once; a refused List keeps
+  its permission error and IAM text. A 403 or 404 on a pending operation
+  drops it, and the next attempt reads the subscription the same way.
+- One `gchat: credentials` mail at the first refusal of each credential
+  outage, not only at install. The mail's dedup key was the same for every
+  outage, so gc held back every later mail while the install's mail was
+  still unread. The key now names the outage by its start, kept in the
+  state file (`credential_outage`), so a restart within one outage mails
+  nothing more. The mail carries Google's error code and error subtype
+  (`invalid_grant (invalid_rapt)`) and never the token or the client secret;
+  `credentials recovered` is logged once when a credential works again. The
+  README says what `invalid_rapt` means and Google's cures for it.
+
 - `gc gchat join --space spaces/ID` with no other flag joins a teammate's
   direct chat with no owner's code. It does so only after Google shows the
   identity invited, and only when Google types the conversation a direct

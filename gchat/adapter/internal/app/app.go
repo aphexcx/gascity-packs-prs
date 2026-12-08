@@ -407,7 +407,7 @@ func (a *application) run(ctx context.Context) error {
 		}
 		if source.State() != token.Ready {
 			a.health("needs-sign-in", "credential missing or revoked; run gc gchat auth")
-			a.notice("credentials")
+			a.credentialsRefused(source)
 			return
 		}
 		a.health("initializing", "connecting and reconciling subscriptions")
@@ -457,9 +457,7 @@ func (a *application) run(ctx context.Context) error {
 			a.credentialHold.Store(false)
 			lastCredentialFailure = time.Time{}
 			reloaded = true
-			a.noticeMu.Lock()
-			delete(a.notified, "credentials")
-			a.noticeMu.Unlock()
+			a.credentialsRecovered()
 			a.restartDelay = time.Second
 			start()
 		case err := <-generationDone:
@@ -517,7 +515,7 @@ func (a *application) run(ctx context.Context) error {
 					a.log.Warn("credential refresh recovery exhausted", "cause", safeReason("repeated credential rejection", err))
 				}
 				a.health("needs-sign-in", reason)
-				a.notice("credentials")
+				a.credentialsRefused(source)
 			} else {
 				a.health("initializing", safeReason("connection interrupted; retrying", err))
 				a.log.Warn("adapter connection interrupted", "operation", "connect", "cause", safeReason("retrying", err))
@@ -586,7 +584,7 @@ func (a *application) run(ctx context.Context) error {
 				a.health("needs-sign-in", "credential rejected; run gc gchat auth")
 				stopGeneration()
 				a.credentialHold.Store(true)
-				a.notice("credentials")
+				a.credentialsRefused(source)
 			}
 		}
 	}
