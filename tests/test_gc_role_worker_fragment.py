@@ -1083,3 +1083,380 @@ def test_staged_hand_back_and_bounded_wait_are_unchanged_byte_for_byte() -> None
         start = text.index(opener)
         stop = text.index(end, start) + (0 if end == "\n\n" else len(end))
         assert hashlib.sha256(text[start:stop].encode("utf-8")).hexdigest() == digest, opener
+
+
+# gp-tvcx: a lane's first two acts after a claim are proving its lane and
+# reading the bead. With the boundary test as a sentence and the read as the
+# whole JSON, lanes wrote a small Python program that ran git with an argument
+# list built at run time, and piped the JSON into a Python parser; the shell
+# guard refuses both. The fragment now gives both acts as literal commands the
+# guard passes, one per call.
+import json  # noqa: E402
+import os  # noqa: E402
+import shlex  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+import pytest  # noqa: E402
+
+BOUNDARY_BLOCK = r"""printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+git -C "$GC_DIR" rev-parse --show-prefix
+git -C "$GC_DIR" rev-parse --show-toplevel
+git -C "$GC_RIG_ROOT" rev-parse --show-toplevel
+git -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir
+"""
+CLAIM_READ_BLOCK = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+jq -r '.[0].description' .gc/claimed-bead.json
+jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+"""
+WAIT_READ_BLOCK = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+jq '.[0] | {id, status, assignee, "gc.session_id": .metadata["gc.session_id"]}' .gc/claimed-bead.json
+jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+"""
+NEW_BLOCKS = (BOUNDARY_BLOCK, CLAIM_READ_BLOCK, WAIT_READ_BLOCK)
+# The metadata keys the fragment reads elsewhere; the claim read names them all.
+READ_KEYS = ("gc.root_bead_id", "gc.continuation_group", "wait.gate", "gc.work_branch",
+             "gc.pr", "gc.session_id", "gc.routed_to", "gc.kind")
+# A word that starts a program the guard cannot read statically, or a loop,
+# matched on its basename so `/usr/bin/python3` and `python3.12` count.
+NOT_LITERAL = re.compile(
+    r"(?:python[0-9.]*|node|nodejs|ruby|perl|php|osascript|awk|gawk|sh|bash|zsh|dash|ksh"
+    r"|eval|exec|xargs|source|\.|for|while|until)")
+OPERATOR_CHARS = frozenset("();<>|&")
+PIPED_BEAD = re.compile(r"gc bd show[^\n]*\|")
+VARIABLE_REDIRECT = re.compile(r">>?\s*\"?\$")
+REFUSED_SHAPES = (
+    'gc bd show "$CLAIMED_BEAD_ID" --json | python3 -Ic "import json"',
+    "python3 -c 'import subprocess; subprocess.check_output(args)'",
+    "/usr/bin/python3 -c 'print(1)'",
+    "python3.12 -c x",
+    "awk -f lane.awk",
+    '[ "$(git rev-parse --show-toplevel)" = "$GC_DIR" ]',
+    'sh -c "git -C $GC_DIR rev-parse --show-toplevel"',
+    'gc bd show "$CLAIMED_BEAD_ID" --json > "$GC_DIR/.gc/bead.json"',
+    'git rev-parse --show-toplevel 2> "$LOG"',
+    'git rev-parse --show-toplevel &> "$LOG"',
+    "diff <(git -C a rev-parse --show-toplevel) b",
+    "for p in a b; do git -C $p rev-parse --show-toplevel; done",
+    "pwd -P; git rev-parse --show-toplevel",
+    "pwd -P && cd /",
+)
+
+
+def fenced(block: str) -> str:
+    return "```bash\n" + block + "```"
+
+
+def bash_blocks(text: str) -> list[str]:
+    """The body of every fenced bash block, each with its trailing newline."""
+    return re.findall(r"^```bash\n(.*?)^```$", text, re.M | re.S)
+
+
+def shell_words(line: str) -> list[str]:
+    """Words and operators of one shell line; quoted text stays one word."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def literal_line_faults(line: str) -> list[str]:
+    """Why a line is not one literal command. The only operator a line may
+    hold is a single `>` into a literal path."""
+    faults = []
+    if any(mark in line for mark in ("$(", "`", "<(", ">(")):
+        faults.append("command or process substitution")
+    words = shell_words(line)
+    redirects = 0
+    for i, word in enumerate(words):
+        if NOT_LITERAL.fullmatch(os.path.basename(word)):
+            faults.append(f"runs {word}")
+        if word and set(word) <= OPERATOR_CHARS:
+            if word == ">" and i + 1 < len(words):
+                redirects += 1
+                if "$" in words[i + 1]:
+                    faults.append(f"a redirect into a path held in a variable: {words[i + 1]}")
+            else:
+                faults.append(f"the shell operator {word!r}")
+    if redirects > 1:
+        faults.append("more than one redirect")
+    return faults
+
+
+def test_literal_line_check_catches_each_refused_shape() -> None:
+    """The check below would have caught what the lanes ran (shapes from the
+    cuts), and the forms a looser check let through."""
+    for shape in REFUSED_SHAPES:
+        assert literal_line_faults(shape), shape
+    for block in NEW_BLOCKS:
+        for line in block.splitlines():
+            assert literal_line_faults(line) == [], line
+
+
+def test_every_line_of_the_new_blocks_is_one_literal_command() -> None:
+    text = fragment()
+    for block in NEW_BLOCKS:
+        assert text.count(fenced(block)) == 1, block
+        for line in block.splitlines():
+            assert line and not line.startswith("#"), line
+            assert literal_line_faults(line) == [], f"{line!r}: {literal_line_faults(line)}"
+
+
+def test_no_bash_block_in_the_fragment_pipes_the_bead_or_redirects_into_a_variable_path() -> None:
+    # Raw lines, not shell words: the provenance discovery block holds a
+    # command that spans lines inside quotes.
+    assert PIPED_BEAD.search('gc bd show "$CLAIMED_BEAD_ID" --json | python3 -Ic "import json"')
+    for redirect in ('gc bd show gp-1 --json > "$GC_DIR/.gc/bead.json"', "printf x >>$EVIDENCE_DIR/log",
+                     'git status 2> "$LOG"'):
+        assert VARIABLE_REDIRECT.search(redirect), redirect
+    for literal in ("printf '%s\\n' 'No binding' >&2", "gc import list 2>/dev/null",
+                    'gc bd show "$CLAIMED_BEAD_ID" --json > .gc/claimed-bead.json'):
+        assert not VARIABLE_REDIRECT.search(literal), literal
+    blocks = bash_blocks(fragment())
+    assert len(blocks) >= 5
+    for block in blocks:
+        for line in block.splitlines():
+            assert not PIPED_BEAD.search(line), f"the bead's JSON is piped: {line!r}"
+            assert not VARIABLE_REDIRECT.search(line), f"redirect into a variable path: {line!r}"
+
+
+def boundary_window() -> tuple[str, int, int]:
+    """The Workspace section, the end of the no-lane paragraph, and the start
+    of the restamp paragraph: the new boundary text sits between them."""
+    workspace = workspace_section()
+    sentence = "Prove the lane before you write, with the three-part boundary test"
+    assert workspace.count(sentence) == 1
+    no_lane_end = workspace.index("runs unchanged.", workspace.index(sentence))
+    restamp = workspace.index("After the claim, compare the bead's `gc.work_branch`")
+    return workspace, no_lane_end, restamp
+
+
+def test_boundary_test_is_a_block_of_literal_commands_under_its_sentence() -> None:
+    workspace, no_lane_end, restamp = boundary_window()
+    assert fenced(BOUNDARY_BLOCK) in workspace, "Workspace has no boundary block"
+    block_at = workspace.index(fenced(BOUNDARY_BLOCK))
+    assert no_lane_end < block_at < restamp
+    # The block is introduced by its own paragraph, and followed by what each
+    # line must print for the test to pass, before the restamp paragraph.
+    intro = flat(workspace[no_lane_end:block_at])
+    assert intro == "runs unchanged. The three-part test is five read-only commands, each its own call:"
+    after = flat(workspace[block_at + len(fenced(BOUNDARY_BLOCK)):restamp])
+    clauses = (
+        "It passes when all of these hold: the first prints two lines, neither empty;",
+        "the second prints an empty line (`$GC_DIR` is its checkout's top level);",
+        "the third prints a path that is neither what the fourth printed nor under it "
+        "(it does not start with the fourth followed by `/`);",
+        "and the fifth prints the fourth followed by `/.git`.",
+        "Git prints each path resolved through symlinks (`--path-format` needs git 2.31 or later).",
+        "Compare the printed values by reading them, or with `test` on the values pasted in as "
+        "literals (`test '<one>' = '<other>'`), not by feeding one command's output into "
+        "another's arguments.",
+    )
+    for clause in clauses:
+        assert clause in after, clause
+    positions = [after.index(clause) for clause in clauses]
+    assert positions == sorted(positions)
+
+
+def test_read_only_git_standing_sentence_sits_beside_the_boundary_block() -> None:
+    workspace, _, restamp = boundary_window()
+    standing = ("Read-only git is called directly, one literal command per call, never through "
+                "an interpreter's subprocess with a built argument list; a recipe this prompt "
+                "gives as one block runs as one call, as written.")
+    assert flat(fragment()).count(standing) == 1
+    block_end = workspace.index(fenced(BOUNDARY_BLOCK)) + len(fenced(BOUNDARY_BLOCK))
+    assert standing in flat(workspace[block_end:restamp])
+
+
+def test_literal_redirect_path_standing_sentence_follows_the_git_one() -> None:
+    """The mayor's ruling (2026-12-08, scope option (b)): one sentence, pinned by one test."""
+    redirect = ("A file you write takes a literal path in its redirect: print a path held in a "
+                "variable first, then paste it.")
+    workspace, _, restamp = boundary_window()
+    flat_text = flat(fragment())
+    assert flat_text.count(redirect) == 1
+    assert flat_text.index("Read-only git is called directly") < flat_text.index(redirect)
+    assert redirect in flat(workspace[workspace.index(fenced(BOUNDARY_BLOCK)):restamp])
+
+
+def test_claim_read_saves_the_json_once_then_projects_it_with_jq() -> None:
+    text = fragment()
+    claim = text.split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+    order = "On `action=work`, read `gc bd show \"$CLAIMED_BEAD_ID\" --json` for the"
+    assert claim.count(order) == 1
+    assert fenced(CLAIM_READ_BLOCK) in claim, "Claim has no save-then-jq read block"
+    intro_at = claim.index("Read it in two steps, from `$GC_DIR`")
+    block_at = claim.index(fenced(CLAIM_READ_BLOCK))
+    next_at = claim.index("Use no bead id except one from immediately preceding claim.")
+    # Right after the paragraph that orders the read, before the bead-id rule.
+    assert claim.index(order) < claim.index("an absent continuation group is empty.") < intro_at < block_at < next_at
+    intro = flat(claim[intro_at:block_at])
+    for clause in (
+        "Read it in two steps, from `$GC_DIR`: save the JSON once into the lane's git-ignored "
+        "`.gc` folder, then project each field with `jq` on that file.",
+        "gc's store notice goes to stderr, so the file holds the JSON alone.",
+        "The JSON is never piped into an interpreter (`python`, `node`, `ruby` or `perl`): the "
+        "shell guard refuses that pipe.",
+    ):
+        assert clause in intro, clause
+    after = flat(claim[block_at + len(fenced(CLAIM_READ_BLOCK)):next_at])
+    for clause in (
+        "The first `jq` prints the description with its result contract; the second the bead's "
+        "id, status and assignee and all its metadata, among them every key this prompt reads "
+        "(`gc.root_bead_id`, `gc.continuation_group`, `wait.gate`, `gc.work_branch`, `gc.pr`, "
+        "`gc.session_id`, `gc.routed_to` and `gc.kind`); the third the comments, oldest first.",
+        "Every later read of the bead in this prompt takes the same steps, and reads the id "
+        "first: a file that names another bead is not yours to act on.",
+        "A save that exits non-zero leaves no bead in the file: read nothing from it.",
+        "When gc refuses `--include-comments` because the bead's store does not serve comments "
+        "(below), save without it and skip the comments `jq`.",
+        "Save nothing when `$GC_DIR` is the rig root itself (a session outside a gc-made lane, "
+        "see Workspace), when there is no `.gc` folder, or when `jq` is not on your PATH: read "
+        "the `gc bd show` output whole instead, still never through an interpreter.",
+    ):
+        assert clause in after, clause
+    # Each key the projection is said to carry is one the rest of the prompt reads.
+    rest = text.replace(claim[intro_at:next_at], "")
+    for key in READ_KEYS:
+        assert key in rest, key
+    # The store that does not serve comments is the one the holding paragraph names.
+    assert "When gc refuses the comment read or `gc bd comment` because the\nbead's store does not serve it" in rest
+
+
+def test_bounded_wait_reads_the_bead_with_the_steps_after_its_paragraph() -> None:
+    text = fragment()
+    wait_end = text.index("\n\n", text.index("BOUNDED WAIT:"))
+    assert fenced(WAIT_READ_BLOCK) in text, "the bounded wait has no save-then-jq read block"
+    block_at = text.index(fenced(WAIT_READ_BLOCK))
+    next_para = text.index("Before ending a turn, check your last paragraph.")
+    assert wait_end < block_at < next_para
+    intro = flat(text[wait_end:block_at])
+    assert intro == ("The wait reads the bead with the Claim section's steps, projecting the "
+                     "fields it checks (the bead's id, its status, its assignee and "
+                     "`gc.session_id`, and the comments):")
+    # The pinned wait paragraph itself is untouched (UNCHANGED above).
+    assert "jq" not in blocked_wait_paragraph()
+
+
+BEAD_FIXTURE = [{
+    "id": "gp-zz1",
+    "status": "in_progress",
+    "assignee": "rig/worker",
+    "description": "Do the thing.\nRESULT: set gc.outcome=pass.",
+    "metadata": {"gc.session_id": "s-1", "gc.routed_to": "rig/worker", "wait.gate": ""},
+    "comments": [
+        {"id": 1, "issue_id": "gp-zz1", "author": "mayor", "created_at": "2026-01-01T00:00:00Z",
+         "text": "first"},
+        {"id": 2, "issue_id": "gp-zz1", "author": "mayor", "created_at": "2026-01-02T00:00:00Z",
+         "text": "RULING: go on\nsecond line"},
+    ],
+}]
+
+
+def run_jq_line(line: str, cwd: Path) -> str:
+    """Run one projection line as written: its words, its relative path."""
+    return subprocess.run(shlex.split(line), cwd=cwd, capture_output=True, text=True,
+                          check=True, timeout=30).stdout
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not on PATH")
+def test_each_jq_projection_prints_its_fields_from_the_saved_bead(tmp_path: Path) -> None:
+    saved = tmp_path / ".gc" / "claimed-bead.json"
+    saved.parent.mkdir()
+    saved.write_text(json.dumps(BEAD_FIXTURE), encoding="utf-8")
+    description, record, comments = CLAIM_READ_BLOCK.splitlines()[1:]
+    wait_record, wait_comments = WAIT_READ_BLOCK.splitlines()[1:]
+    assert run_jq_line(description, tmp_path) == "Do the thing.\nRESULT: set gc.outcome=pass.\n"
+    bead = BEAD_FIXTURE[0]
+    assert json.loads(run_jq_line(record, tmp_path)) == {
+        key: bead[key] for key in ("id", "status", "assignee", "metadata")}
+    expected_comments = ("2026-01-01T00:00:00Z mayor: first\n"
+                         "2026-01-02T00:00:00Z mayor: RULING: go on\nsecond line\n")
+    assert run_jq_line(comments, tmp_path) == expected_comments
+    assert json.loads(run_jq_line(wait_record, tmp_path)) == {
+        "id": "gp-zz1", "status": "in_progress", "assignee": "rig/worker", "gc.session_id": "s-1"}
+    assert run_jq_line(wait_comments, tmp_path) == expected_comments
+    # A bead saved without `--include-comments` has no comments to print, and no error.
+    saved.write_text(json.dumps([{k: v for k, v in bead.items() if k != "comments"}]), encoding="utf-8")
+    assert run_jq_line(comments, tmp_path) == ""
+
+
+def git(*args: str, cwd: Path) -> None:
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   cwd=cwd, check=True, capture_output=True, timeout=60)
+
+
+def boundary_lines(gc_dir: str, rig_root: str, cwd: Path) -> list[str]:
+    """What each line of the block prints, run as written by a POSIX shell."""
+    env = {**os.environ, "GC_DIR": gc_dir, "GC_RIG_ROOT": rig_root}
+    printed = []
+    for line in BOUNDARY_BLOCK.splitlines():
+        done = subprocess.run(["sh", "-c", line], cwd=cwd, env=env, capture_output=True,
+                              text=True, timeout=30)
+        printed.append(done.stdout if done.returncode == 0 else f"<exit {done.returncode}>")
+    return printed
+
+
+def boundary_passes(printed: list[str]) -> bool:
+    """The pass rule the fragment states under the block, applied to the printed values."""
+    variables, prefix, top, rig, common = printed
+    if variables.count("\n") != 2 or "" in variables.split("\n")[:2]:
+        return False
+    if prefix != "\n":
+        return False
+    top, rig, common = (value.rstrip("\n") for value in (top, rig, common))
+    if top == rig or top.startswith(rig + "/"):
+        return False
+    return common == rig + "/.git"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+def test_the_boundary_block_passes_in_a_lane_and_fails_everywhere_else(tmp_path: Path) -> None:
+    rig = tmp_path / "rig"
+    rig.mkdir()
+    git("init", "-q", cwd=rig)
+    git("commit", "-q", "--allow-empty", "-m", "init", cwd=rig)
+    (rig / "sub").mkdir()
+    lane = tmp_path / "lane"
+    git("worktree", "add", "-q", str(lane), "-b", "gp-zz1", cwd=rig)
+    (lane / "sub").mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    git("init", "-q", cwd=other)
+    link = tmp_path / "lane-link"
+    link.symlink_to(lane)
+
+    assert boundary_passes(boundary_lines(str(lane), str(rig), cwd=lane))
+    assert boundary_passes(boundary_lines(str(link), str(rig), cwd=lane)), "a symlinked lane path"
+    for gc_dir, cwd, case in (
+        (rig, rig, "the rig root"),
+        (rig / "sub", rig, "a folder inside the rig root"),
+        (other, other, "a checkout of another repository"),
+        (lane / "sub", lane, "a folder inside the lane"),
+        ("", lane, "an empty GC_DIR in a lane"),
+    ):
+        assert not boundary_passes(boundary_lines(str(gc_dir), str(rig), cwd=cwd)), case
+    assert not boundary_passes(boundary_lines(str(lane), "", cwd=lane)), "an empty GC_RIG_ROOT"
+
+
+def test_readme_worker_workspaces_shows_the_boundary_block() -> None:
+    readme = README.read_text(encoding="utf-8")
+    section = readme[readme.index("## Worker workspaces"):readme.index("## Build Methodology Contract")]
+    assert section.count(fenced(BOUNDARY_BLOCK)) == 1
+    pin = section.index("otherwise it writes nothing and mails the mayor).")
+    block_at = section.index(fenced(BOUNDARY_BLOCK))
+    assert pin < block_at < section.index("The pack does not set these keys on its role agents by default.")
+    text = flat(section[pin:section.index("The pack does not set these keys")])
+    for clause in (
+        "A lane proves itself before its first write with the role prompt's three-part boundary "
+        "test, given there as five literal read-only commands, one call each.",
+        "A shell guard refuses git run through an interpreter's subprocess with an argument list "
+        "built at run time, so the prompt never asks for that form:",
+        "The first must print two non-empty lines and the second an empty line; the third must "
+        "print a path that is neither the fourth nor under it; and the fifth must print the "
+        "fourth followed by `/.git` (`--path-format` needs git 2.31 or later).",
+        "The prompt reads the claimed bead the same way: `gc bd show` saved once to "
+        "`.gc/claimed-bead.json` in the lane, then `jq` on that file, never a pipe into an "
+        "interpreter.",
+    ):
+        assert clause in text, clause
