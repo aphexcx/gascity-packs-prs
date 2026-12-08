@@ -35,16 +35,8 @@ const UserID = "users/123456789"
 // Configure while clients are running. Configure callbacks must not call methods
 // on Server. Fixtures are keyed by full resource name (spaces/room, etc.).
 type Server struct {
-	TokenError string
-	// TokenErrorSubtype adds Google's error_subtype (for example invalid_rapt)
-	// and a free-text error_description to a TokenError answer.
-	TokenErrorSubtype string
-	// MissingSubscriptionForbidden answers a call on a subscription the server
-	// does not hold with 403 PERMISSION_DENIED "(or it may not exist)", reason
-	// SUBSCRIPTION_ACCESS_DENIED, as Google answered a Get of an expired one.
-	// Off, such a call answers 404.
-	MissingSubscriptionForbidden bool
-	OperationDelay               time.Duration
+	TokenError                 string
+	OperationDelay             time.Duration
 	OperationError             *events.Status
 	CreateReturnsAlreadyExists bool
 	DropNextResponse           bool // accept the next mutation, then close without a response
@@ -88,6 +80,14 @@ type Server struct {
 	// verified live). Off by default: tests that place one emoji several
 	// times keep getting a new reaction each time.
 	RepeatedReactionConflicts bool
+	// TokenErrorSubtype adds Google's error_subtype (for example invalid_rapt)
+	// and a free-text error_description to a TokenError answer.
+	TokenErrorSubtype string
+	// MissingSubscriptionForbidden answers a call on a subscription the server
+	// does not hold with 403 PERMISSION_DENIED "(or it may not exist)", reason
+	// SUBSCRIPTION_ACCESS_DENIED, as Google answered a Get of an expired one.
+	// Off, such a call answers 404.
+	MissingSubscriptionForbidden bool
 
 	mu         sync.Mutex
 	http       *httptest.Server
