@@ -7,15 +7,15 @@ invented ids. No run reached LINE, and no LINE account exists for this work.
 
 | File | What it shows |
 | --- | --- |
-| `green.txt` | The adapter's node suite at the head, in a clean environment: 82 of 82 pass, 9 files. |
-| `plants.tsv` | A control copy of the pack (green, 82 of 82), a copy with the tests alone (`adapter/src` moved away: all 9 files fail to load), and 13 copies with one fault planted each. Every planted fault turns the suite red, and the column names the tests that fail. |
+| `green.txt` | The adapter's node suite at the head, in a clean environment: 84 of 84 pass, 9 files. |
+| `plants.tsv` | A control copy of the pack (green, 84 of 84), a copy with the tests alone (`adapter/src` moved away: all 9 files fail to load), and 15 copies with one fault planted each. Every planted fault turns the suite red, and the column names the tests that fail. |
 
 ## The counts
 
 | Suite | Result |
 | --- | --- |
-| `line/adapter` node suite, macOS, Node 26 | 82 pass, 0 fail |
-| the same suite on Linux, Node 22, in a container with no network | 82 pass, 0 fail in 5 of 5 runs, from a copy of the pack inside the container. Run straight from a read-only bind mount of the host's checkout, 2 of 13 runs failed with a test file's process ending before any of its tests. The one whose output was kept failed at loading a module that was read cut short (`SyntaxError: Unexpected end of input` at a line cut mid-word): the mount, not the code. The other's output was not kept. |
+| `line/adapter` node suite, macOS, Node 26 | 84 pass, 0 fail |
+| the same suite on Linux, Node 22, in a container with no network | 84 pass, 0 fail in 5 of 5 runs at this tree, the pack copied into the container first. Across the session, the first container run after a file was changed on the host failed four times, each time with a test file's process ending before its tests: the changed file reached the container cut at its old length (`SyntaxError: Unexpected end of input` at a line cut mid-word), which is the host's file sharing and not the code. With the file's hash equal inside and outside the container, every run passed. |
 | `line/tests` (pytest: discovery, three doctor rows, four verbs against a fake adapter, the catalog copy, the mayor's texts, the node suite) | 41 pass |
 | the repository's root `tests` directory with the pack present | 596 pass, 128 skipped |
 | all fifteen CI Python directories, on the working tree before the first push | 3302 pass, 153 skipped, 1 fail: this pack's own count of its test files, because a ninth test file was added to the checkout while the run was going. `line/tests` alone afterwards: 41 pass. The fourteen other directories pass with the pack present. |
@@ -47,6 +47,8 @@ So the red here is shown after the fact, two ways:
 | `max-length-4999` | a message holds 5,000 UTF-16 code units |
 | `cut-inside-a-character` | a cut never falls inside a character |
 | `no-journal-before-200` | an event is journaled before LINE gets its 200 |
+| `gives-up-after-the-ladder` | a message gc will not take is tried again for a day, not for a few minutes |
+| `request-target-parsed` | the public listener never parses the request target |
 | `stranger-reaches-mayor` | only a bound owner's one-to-one message reaches the mayor |
 
 Five tests were added after their code. Three are for the held-answer rules
@@ -65,8 +67,16 @@ request could end the process. The listener now compares the request target
 as it came and catches everything; the private listener answers 404. Two
 tests cover it (`inbound.test.js`: "a request target that cannot be parsed…"
 and "the private listener answers 404…"). Run against the code before the
-fix, both fail with `Invalid URL` (18 of 20 pass in that file); at the head
+fix, both fail with `Invalid URL` (18 of 20 pass in that file); with the fix
 20 of 20 pass. The same commit caps the in-memory map of reply tokens.
+
+A second re-reading found that a message gc would not take was dead-lettered
+after about three minutes of failures, and the draft has no verb to send a
+dead letter again. LINE keeps no copy a bot can fetch, so the journal is the
+only one. The adapter now tries again for a day (`LINE_INBOUND_MAX_AGE_MS`).
+Two tests cover it (gc down for an hour: kept and delivered when gc is back;
+gc down for a day: dead-lettered whole), and the `gives-up-after-the-ladder`
+plant is their red.
 
 ## The signature check and LINE's own example
 

@@ -225,15 +225,42 @@ test('gc says nobody is routed: the message goes to the dead letter, with its re
   assert.equal(h.app.inbound.status().pending, 0);
 });
 
-test('gc is down: the message is tried again on the ladder, then dead-lettered, never dropped silently', async (t) => {
-  const h = await setup(); t.after(h.close);
-  h.gc.script({ status: 503 }, { status: 503 }, { status: 503 }, { status: 503 });
+test('gc is down for an hour: the message is kept and tried again, and delivered when gc is back', async (t) => {
+  const h = await setup({ config: { retryLadderMs: [1000, 5000, 15000, 60000] } }); t.after(h.close);
+  h.gc.script(...Array.from({ length: 70 }, () => ({ status: 503 })));
   await h.deliver('text-user.json');
+  for (let minute = 0; minute < 60; minute++) { h.clock.advance(60000); await h.app.inbound.drain(); }
+  assert.equal(h.gc.inbound.length, 0);
+  assert.equal(h.app.deadLetters.count(), 0, 'an hour of failures is no reason to give up');
+  assert.equal(h.app.inbound.status().pending, 1);
+  // gc is back: the fake's script runs out and it answers again.
+  for (let minute = 0; minute < 12 && h.gc.inbound.length === 0; minute++) { h.clock.advance(60000); await h.app.inbound.drain(); }
+  assert.equal(h.gc.inbound.length, 1);
+  assert.equal(h.app.inbound.status().pending, 0);
+});
+
+test('gc is down for a day: the message goes to the dead letter whole, never dropped silently', async (t) => {
+  const h = await setup({ config: { retryLadderMs: [60000] } }); t.after(h.close);
+  h.gc.script({ status: 503 }, { status: 503 });
+  await h.deliver('text-user.json');
+  assert.equal(h.app.deadLetters.count(), 0);
+  h.clock.advance(24 * 60 * 60 * 1000 + 1);
+  await h.app.inbound.drain();
   assert.equal(h.gc.inbound.length, 0);
   const [dead] = h.app.deadLetters.entries();
   assert.equal(dead.reason, 'undelivered');
-  assert.equal(dead.attempts, 4);
+  assert.equal(dead.attempts, 2);
   assert.equal(dead.envelope.text, 'こんにちは。今日の予定を教えてください。');
+  assert.equal(h.app.inbound.status().pending, 0);
+});
+
+test('gc refuses the message outright: it is dead-lettered at once, with gc\'s status', async (t) => {
+  const h = await setup(); t.after(h.close);
+  h.gc.script({ status: 400 });
+  await h.deliver('text-user.json');
+  const [dead] = h.app.deadLetters.entries();
+  assert.equal(dead.reason, 'rejected');
+  assert.equal(dead.detail, 'gc: 400');
 });
 
 test('gc answers on a later try: the message is delivered once', async (t) => {

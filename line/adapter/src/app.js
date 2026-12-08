@@ -75,7 +75,7 @@ export function createApp({ config, clock = () => Date.now(), log = () => {}, te
   });
   const inbound = createInbound({
     secret: config.channelSecret, journal, access, tokens, line, gc, city, accountId, deadLetters, media, notices, publisher,
-    language: config.language, clock, log, retryLadderMs: config.retryLadderMs,
+    language: config.language, clock, log, retryLadderMs: config.retryLadderMs, maxAgeMs: config.inboundMaxAgeMs,
   });
 
   // --- the public listener ----------------------------------------------------

@@ -21,7 +21,7 @@ test('the fixed lines exist in Japanese and English', () => {
 });
 
 test('off by default: an undelivered message sends the owner nothing', async (t) => {
-  const h = await setup(); t.after(h.close);
+  const h = await setup({ config: { retryLadderMs: [60000] } }); t.after(h.close);
   h.gc.script({ status: 503 }, { status: 503 }, { status: 503 }, { status: 503 });
   await h.deliver('text-user.json');
   h.clock.advance(FAILURE_WAIT_MS + 1);
@@ -30,7 +30,7 @@ test('off by default: an undelivered message sends the owner nothing', async (t)
 });
 
 test('on: an undelivered message tells its sender once, in Japanese, and not again inside six hours', async (t) => {
-  const h = await setup({ config: { neverSilent: true } }); t.after(h.close);
+  const h = await setup({ config: { neverSilent: true, retryLadderMs: [60000] } }); t.after(h.close);
   h.gc.script(...Array.from({ length: 8 }, () => ({ status: 503 })));
   await h.deliver('text-user.json');
   assert.deepEqual(sentTexts(h), [], 'nothing before the wait is over');
