@@ -18,5 +18,13 @@ The Codex gate (class STANDARD) on `b8d1f568` gave no verdict. The hub
 answered HTTP 429 (model_cooldown), and the lane stopped the run after 13
 minutes. The record is kept with the city's private evidence.
 
-Home and temporary paths in the logs are written as `<work>`, `<lane>`,
-`<rig root>` or `<tmp>`.
+Home and temporary paths in the logs are written as `<work>`, `<home>`,
+`<lane>`, `<rig root>` or `<tmp>`.
+
+In the two red logs, every line where pytest printed the repr of an expected
+block is cut after the block's opening fence and marked `[repr trimmed]`:
+8 lines in `red-render.txt` and 4 in `red-static.txt`. The repr writes the
+fence's newline as `\n`, so the line reads `\ngc bd show`.
+`tests/test_no_bare_bd_commands.py` reads that as a bare `bd` command and
+fails on the evidence itself. The text those lines held is the claim-read
+block, which the tests pin.
