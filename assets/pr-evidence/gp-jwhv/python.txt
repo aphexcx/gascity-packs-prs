@@ -50,9 +50,9 @@ ssssssssssssssssssssssssssssssssssssssss................................ [  7%]
 =============================== warnings summary ===============================
 slack-full/tests/test_slack_company_outbound.py::test_two_process_flock_race
 slack-full/tests/test_slack_company_outbound.py::test_two_process_flock_race
-  <clone>/slack-full/tests/test_slack_company_outbound.py:698: DeprecationWarning: This process (pid=5549) is multi-threaded, use of fork() may lead to deadlocks in the child.
+  <clone>/slack-full/tests/test_slack_company_outbound.py:698: DeprecationWarning: This process (pid=59666) is multi-threaded, use of fork() may lead to deadlocks in the child.
     pid = os.fork()
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-3262 passed, 153 skipped, 2 warnings, 11049 subtests passed in 646.30s (0:10:46)
+3262 passed, 153 skipped, 2 warnings, 11049 subtests passed in 732.72s (0:12:12)
 rc=0
