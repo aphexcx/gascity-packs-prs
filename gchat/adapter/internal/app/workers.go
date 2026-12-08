@@ -158,6 +158,7 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 	workers.Go(func() { fatal <- a.catchup(ctx, r, m, &caught) })
 	monitor := time.NewTicker(time.Second)
 	defer monitor.Stop()
+	credentialProven := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -185,6 +186,13 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 			} else if c.IdentityUserID() == "" && a.lastEvent.Load() != 0 {
 				a.health("catching-up", "Chat identity not yet known; run gc gchat auth")
 			} else if caught.Load() {
+				if !credentialProven {
+					// Chat and Events both answered this credential: an
+					// outage the state still carries (a restart after a
+					// sign-in) is over. Events alone cannot prove it.
+					a.credentialsRecovered()
+					credentialProven = true
+				}
 				a.health("ready", "")
 			}
 		}
@@ -411,8 +419,6 @@ func (a *application) retry(ctx context.Context, op string, fn func() error) err
 		}
 		if err == nil {
 			if op == "subscription" {
-				// Google answered the subscription calls: the credential works.
-				a.credentialsRecovered()
 				a.subscriptionRecovered()
 			}
 			return nil

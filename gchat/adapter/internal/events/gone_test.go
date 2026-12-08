@@ -155,3 +155,69 @@ func TestUnreadableOperationIsDropped(t *testing.T) {
 		})
 	}
 }
+
+// A renewal or reactivation is sent on a name a Get or List has just shown
+// live, so a 403 there means gone only when Google deleted the subscription
+// in between, at its expiry. The List decides, as in the lookup: none live
+// and the subscription is made again at once; still live and the refusal is
+// real, held and returned.
+func TestRenewalRefusedWithA403AsksTheList(t *testing.T) {
+	for _, deleted := range []bool{true, false} {
+		t.Run(map[bool]string{true: "deleted in between", false: "still live"}[deleted], func(t *testing.T) {
+			f := setup(t)
+			first := f.reconcile()
+			var logs bytes.Buffer
+			f.manager.log = slog.New(slog.NewTextHandler(&logs, nil))
+			f.clock.advance(3 * time.Hour)
+			f.hook = func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPatch {
+					if !deleted {
+						return jsonResponse(403, `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"The caller does not have permission"}}`), nil
+					}
+					f.server.Configure(func(s *fakegoogle.Server) {
+						delete(s.Subscriptions, first.Name)
+						s.MissingSubscriptionForbidden = true
+					})
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			}
+			state, err := f.manager.Reconcile(context.Background())
+			if !deleted {
+				if !isHTTP(err, http.StatusForbidden) || f.count(http.MethodPost, "/v1/subscriptions") != 1 {
+					t.Fatalf("a real refusal must be kept: err=%v", err)
+				}
+				return
+			}
+			if err != nil || state.Name == first.Name || f.count(http.MethodPost, "/v1/subscriptions") != 2 {
+				t.Fatalf("not made again at once: err=%v state=%+v", err, state)
+			}
+			if line := logs.String(); strings.Count(line, "subscription made again") != 1 || !strings.Contains(line, "renew answered HTTP 403") {
+				t.Fatalf("want one line saying why:\n%s", line)
+			}
+		})
+	}
+}
+
+// A create whose operation Google no longer shows may still be running and
+// not yet listed: it holds, so no second Create follows a second later.
+func TestDroppedCreateHoldsBeforeCreatingAgain(t *testing.T) {
+	f := setup(t)
+	f.server.OperationDelay = 3 * time.Minute
+	f.hook = func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Path, "/v1/operations/") {
+			return jsonResponse(403, `{"error":{"code":403,"message":"operation is not readable"}}`), nil
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	if _, err := f.manager.Reconcile(context.Background()); err == nil {
+		t.Fatal("an unreadable create operation must fail the attempt")
+	}
+	f.clock.advance(2 * time.Second)
+	if _, err := f.manager.Reconcile(context.Background()); err == nil || f.count(http.MethodPost, "/v1/subscriptions") != 1 {
+		t.Fatalf("created again while the first create may still run: err=%v creates=%d", err, f.count(http.MethodPost, "/v1/subscriptions"))
+	}
+	f.clock.advance(3 * time.Minute)
+	if got := f.reconcile(); got.Name == "" || f.count(http.MethodPost, "/v1/subscriptions") != 1 {
+		t.Fatalf("the first create was not found: %+v", got)
+	}
+}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -182,4 +183,45 @@ func TestCredentialsMailOncePerOutage(t *testing.T) {
 		t.Fatal("a secret reached the log")
 	}
 	stop()
+}
+
+// Chat refuses the refreshed token twice in five minutes while the Events
+// API still accepts it. A restart within that outage must not end it on the
+// Events answer alone: the mail reuses the outage's key and no recovery
+// line is logged.
+func TestRestartInAChatRefusalOutageKeepsItsKey(t *testing.T) {
+	f := newFixture(t, false)
+	f.replaceIdentityToken(t, "users/123456")
+	mailbox := newGCMailbox(t)
+	since := time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC)
+	l := ledger.New()
+	l.IdentityUserID = "users/123456"
+	l.CredentialOutage = since
+	if err := l.Save(f.cfg.Endpoints.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	upstream, _ := url.Parse(f.cfg.Endpoints.ChatAPIBase)
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/spaces") {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":{"code":401,"message":"credential rejected","status":"UNAUTHENTICATED"}}`)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer google.Close()
+	f.cfg.Endpoints.ChatAPIBase, f.cfg.Endpoints.EventsAPIBase = google.URL, google.URL
+	var logs logBuffer
+	runAdapter(t, f, &logs)
+	f.health(t, "needs-sign-in", 10*time.Second)
+	waitFor(t, 5*time.Second, func() bool { return len(mailbox.lines("attempts", "gchat: credentials")) == 1 })
+	want := fmt.Sprintf(":credentials:%x", sha256.Sum256([]byte(since.Format(time.RFC3339Nano))))
+	if attempt := mailbox.lines("attempts", "gchat: credentials")[0]; !strings.HasSuffix(attempt, want) {
+		t.Fatalf("the restart started a new outage: %s, want a key ending %s", attempt, want)
+	}
+	if strings.Contains(logs.String(), "credentials recovered") {
+		t.Fatalf("an Events answer ended an outage Chat still refuses:\n%s", logs.String())
+	}
 }
