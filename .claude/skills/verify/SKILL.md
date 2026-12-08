@@ -271,6 +271,7 @@ The `test-reachable` and combined `test` Make targets include the excluded archi
 
 - `slack-full/adapter` — a registration test starts the adapter's main in a new environment. That child defaults to the real Slack address and the local function cannot require a fake inside it. CI runs the complete module. The earlier local result of 13,537 passes and three skips is carried from the [original run](../../../assets/pr-evidence/gp-me0t/slack-full-adapter-test.txt).
 - `wecom/adapter/test` — the SDK dependency must already be provisioned. This checkout has no installed adapter SDK. Its local WebSocket tests start a fixture process.
+- `line/adapter/test` — the pack's Python suite in `line/tests` starts every one of these files with Node and holds the result, so the full Python check and CI's Python step cover them. The adapter has no package to provision.
 - `assets/pr-evidence/gp-2awj/round2/base-hooks/gchat/adapter/internal/inbound` — archived Go comparison fixture from a different revision.
 - `assets/pr-evidence/gp-2awj/round2/base-hooks/slack-full/adapter` — archived Go comparison fixture from a different revision.
 - `assets/pr-evidence/gp-g02t/minor1` — archived TypeScript control outside the gateway test project.

@@ -79,7 +79,11 @@ with it. The example is not copied here.
 
 `Makefile`, `.github/workflows/ci.yml` and the verify skill each gain
 `line/tests` in the list of Python test directories (the three lists must
-agree, and `tests/test_verify_skill.py` holds them to it). No other pack is
+agree, and `tests/test_verify_skill.py` holds them to it). The verify skill
+also gains one line saying that `line/adapter/test` runs inside `line/tests`:
+the same root test wants every tracked test file to have a runner or a
+reason, and it reads tracked files only, so it first failed after the first
+push, not before it. No other pack is
 changed. `line/reactions.json` is a byte copy of `gchat/reactions.json`,
 held to it by `line/tests/test_line_pack.py`; the root catalog tests list
 the other copies and were left as they are.
