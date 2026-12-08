@@ -9,12 +9,12 @@ import (
 
 // An outage of the identity's credential runs from Google's first refusal
 // (or a missing token at install) until a credential works again: a
-// validated replacement, or a generation whose subscription calls Google
-// answered. Each outage sends one "gchat: credentials" mail. gc holds a
-// mail back while an earlier one with the same dedup key is still in the
-// mailbox, so the key names the outage by its start, kept in the state
-// file: a restart within the outage reuses it, and the next outage never
-// meets an unread mail of an earlier one.
+// validated replacement, or a generation that reached ready. Each outage
+// sends one "gchat: credentials" mail. gc holds a mail back while an
+// earlier one with the same dedup key is still in the mailbox, so the key
+// names the outage by its start, kept in the state file: a restart within
+// the outage reuses it, and the next outage never meets an unread mail of
+// an earlier one.
 
 // credentialsRefused starts an outage, if none is running, and mails once
 // for it with Google's answer when Google gave one.
@@ -48,14 +48,19 @@ func (a *application) credentialsRecovered() {
 	var saveErr error
 	if !since.IsZero() {
 		a.l.CredentialOutage = time.Time{}
-		saveErr = a.l.Save(a.cfg.Endpoints.StateFile)
+		if saveErr = a.l.Save(a.cfg.Endpoints.StateFile); saveErr != nil {
+			// Keep the outage open where the state file still has it; the
+			// next validated reload or ready generation ends it again.
+			a.l.CredentialOutage = since
+		}
 	}
 	a.mu.Unlock()
 	if since.IsZero() {
 		return
 	}
 	if saveErr != nil {
-		a.log.Warn("credential recovery not saved", "operation", "credentials")
+		a.log.Warn("credential recovery not saved; retried at the next proof", "operation", "credentials")
+		return
 	}
 	a.log.Info("credentials recovered", "operation", "credentials", "outage", time.Since(since).Round(time.Second).String())
 }

@@ -585,8 +585,8 @@ token at install included, with Google's error code and error subtype when
 Google gives them (never the token or the client secret). The mail's dedup key
 names the outage by its start, kept in the state file, so a restart within one
 outage mails nothing more and an unread mail from an earlier outage never holds
-back the next one. When a credential works again the log says `credentials
-recovered` once. Run `auth` again; accepted token replacements resume work. Old token
+back the next one. When a credential works again (a validated replacement,
+or a start that reaches `ready`) the log says `credentials recovered` once. Run `auth` again; accepted token replacements resume work. Old token
 files without `identity_user_id` warn once to re-run auth and can otherwise
 learn the identity from the first outbound response. An observed sender that
 disagrees with the consent seed wins, with one log entry.
@@ -599,9 +599,11 @@ answer 403 as well as 404: Google checks permission before existence. So a
 403 or 404 on the saved subscription is checked against the List with the
 adapter's filter. A List that answers with no live subscription proves it
 gone: the adapter creates a new one and logs `subscription made again` once,
-with no mail. A 403 or 404 on a pending operation drops it, and the next
-attempt reads the subscription the same way. Subscription 403/404 failures
-that remain (a refused List, create or renewal) immediately notify
+with no mail. A renewal or reactivation answered 403 or 404 asks the List
+the same way. A 403 or 404 on a pending operation drops it (a dropped create
+holds two minutes first, as a failed create does), and the next attempt reads
+the subscription. Subscription 403/404 failures that remain (a refused List,
+create, or a renewal of a subscription the List still shows) immediately notify
 `[[identity]].agent` (default `mayor`) with setup guidance and a sanitized cause. Other subscription failures,
 including quota errors, retry with backoff and notify after three consecutive
 failed reconciliation attempts; isolated transient failures stay quiet. Status

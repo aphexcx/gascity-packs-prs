@@ -9,8 +9,10 @@
   on the saved subscription is checked against the List with the adapter's
   filter: a List with no live subscription proves it gone, the adapter
   creates one and logs `subscription made again` once; a refused List keeps
-  its permission error and IAM text. A 403 or 404 on a pending operation
-  drops it, and the next attempt reads the subscription the same way.
+  its permission error and IAM text. A renewal or reactivation answered
+  403 or 404 asks the List the same way. A 403 or 404 on a pending
+  operation drops it (a dropped create first holds two minutes, as a
+  failed create does), and the next attempt reads the subscription.
 - One `gchat: credentials` mail at the first refusal of each credential
   outage, not only at install. The mail's dedup key was the same for every
   outage, so gc held back every later mail while the install's mail was
