@@ -88,6 +88,10 @@ type Server struct {
 	// SUBSCRIPTION_ACCESS_DENIED, as Google answered a Get of an expired one.
 	// Off, such a call answers 404.
 	MissingSubscriptionForbidden bool
+	// CreateName names the subscription a create makes, in place of a new
+	// name: Google once made a subscription again under the name of the one
+	// it had deleted at its expiry (gp-grf2). Empty, each create gets a new name.
+	CreateName string
 
 	mu         sync.Mutex
 	http       *httptest.Server
@@ -483,6 +487,9 @@ func (s *Server) subscriptions(w http.ResponseWriter, r *http.Request, path stri
 				return
 			}
 			sub.Name = "subscriptions/" + s.id()
+			if s.CreateName != "" {
+				sub.Name = s.CreateName
+			}
 			sub.State = "ACTIVE"
 			if !s.expiry(w, &sub) {
 				return
