@@ -1,0 +1,25 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "message",
+      "mode": "standby",
+      "timestamp": 1796698814000,
+      "source": {
+        "type": "user",
+        "userId": "U000000000000000000000000000000a1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000014",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "message": {
+        "id": "900000000000000014",
+        "type": "text",
+        "quoteToken": "quote-token-14",
+        "markAsReadToken": "read-token-14",
+        "text": "standby"
+      }
+    }
+  ]
+}

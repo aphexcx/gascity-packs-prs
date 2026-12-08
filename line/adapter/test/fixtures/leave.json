@@ -1,0 +1,18 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "leave",
+      "mode": "active",
+      "timestamp": 1796698811000,
+      "source": {
+        "type": "group",
+        "groupId": "C000000000000000000000000000000c1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000011",
+      "deliveryContext": {
+        "isRedelivery": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "join",
+      "mode": "active",
+      "timestamp": 1796698810000,
+      "source": {
+        "type": "group",
+        "groupId": "C000000000000000000000000000000c1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000010",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken10000000000000000000000"
+    }
+  ]
+}

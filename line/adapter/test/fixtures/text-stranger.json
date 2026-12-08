@@ -1,0 +1,26 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "message",
+      "mode": "active",
+      "timestamp": 1796698815000,
+      "source": {
+        "type": "user",
+        "userId": "U000000000000000000000000000000e9"
+      },
+      "webhookEventId": "01TESTEVENT000000000000015",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken15000000000000000000000",
+      "message": {
+        "id": "900000000000000015",
+        "type": "text",
+        "quoteToken": "quote-token-15",
+        "markAsReadToken": "read-token-15",
+        "text": "hello?"
+      }
+    }
+  ]
+}

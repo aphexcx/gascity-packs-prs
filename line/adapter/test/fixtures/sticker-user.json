@@ -1,0 +1,32 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "message",
+      "mode": "active",
+      "timestamp": 1796698807000,
+      "source": {
+        "type": "user",
+        "userId": "U000000000000000000000000000000a1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000007",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken07000000000000000000000",
+      "message": {
+        "id": "900000000000000007",
+        "type": "sticker",
+        "quoteToken": "quote-token-07",
+        "markAsReadToken": "read-token-07",
+        "packageId": "1",
+        "stickerId": "1",
+        "stickerResourceType": "STATIC",
+        "keywords": [
+          "ok",
+          "thanks"
+        ]
+      }
+    }
+  ]
+}

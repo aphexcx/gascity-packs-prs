@@ -1,0 +1,22 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "follow",
+      "mode": "active",
+      "timestamp": 1796698809000,
+      "source": {
+        "type": "user",
+        "userId": "U000000000000000000000000000000e9"
+      },
+      "webhookEventId": "01TESTEVENT000000000000009",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken09000000000000000000000",
+      "follow": {
+        "isUnblocked": false
+      }
+    }
+  ]
+}

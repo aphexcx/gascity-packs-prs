@@ -1,0 +1,27 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "message",
+      "mode": "active",
+      "timestamp": 1796698804000,
+      "source": {
+        "type": "user",
+        "userId": "U000000000000000000000000000000a1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000004",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken04000000000000000000000",
+      "message": {
+        "id": "900000000000000004",
+        "type": "text",
+        "quoteToken": "quote-token-04",
+        "markAsReadToken": "read-token-04",
+        "text": "これでお願いします",
+        "quotedMessageId": "800000000000000001"
+      }
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "message",
+      "mode": "active",
+      "timestamp": 1796698808000,
+      "source": {
+        "type": "user",
+        "userId": "U000000000000000000000000000000a1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000008",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken08000000000000000000000",
+      "message": {
+        "id": "900000000000000008",
+        "type": "location",
+        "markAsReadToken": "read-token-08",
+        "title": "事務所",
+        "address": "invented address 1-2-3",
+        "latitude": 35.0,
+        "longitude": 139.0
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "edit",
+      "mode": "active",
+      "timestamp": 1796698813000,
+      "source": {
+        "type": "group",
+        "groupId": "C000000000000000000000000000000c1",
+        "userId": "U000000000000000000000000000000a2"
+      },
+      "webhookEventId": "01TESTEVENT000000000000013",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken13000000000000000000000",
+      "message": {
+        "id": "900000000000000002",
+        "type": "text",
+        "quoteToken": "quote-token-13",
+        "text": "@box 会議のメモを2部作ってください"
+      }
+    }
+  ]
+}
