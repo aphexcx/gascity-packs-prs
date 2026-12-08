@@ -1,0 +1,78 @@
+=== RUN   TestSavedSubscriptionLookup
+=== RUN   TestSavedSubscriptionLookup/get_403_with_an_empty_list_creates
+    gone_test.go:67: a gone subscription was not made again: events: get: googleapi: Error 403: Permission denied on subscription (or it may not exist).
+        Details:
+        [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "reason": "SUBSCRIPTION_ACCESS_DENIED"
+          }
+        ]
+=== RUN   TestSavedSubscriptionLookup/get_403_with_a_refused_list_returns_the_permission_error
+    gone_test.go:60: want the List's permission error, got events: get: googleapi: Error 403: Permission denied on subscription (or it may not exist).
+        Details:
+        [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "reason": "SUBSCRIPTION_ACCESS_DENIED"
+          }
+        ]
+=== RUN   TestSavedSubscriptionLookup/get_404_creates
+    gone_test.go:76: want one line naming the gone subscription, its answer and the new one:
+        time=2026-12-08T08:01:21.480-06:00 level=INFO msg="subscription mutation" action=create name=subscriptions/3 state=ACTIVE expiry=2026-01-02T07:04:05.000Z
+=== RUN   TestSavedSubscriptionLookup/get_200_of_a_live_subscription_is_adopted
+--- FAIL: TestSavedSubscriptionLookup (0.35s)
+    --- FAIL: TestSavedSubscriptionLookup/get_403_with_an_empty_list_creates (0.06s)
+    --- FAIL: TestSavedSubscriptionLookup/get_403_with_a_refused_list_returns_the_permission_error (0.03s)
+    --- FAIL: TestSavedSubscriptionLookup/get_404_creates (0.14s)
+    --- PASS: TestSavedSubscriptionLookup/get_200_of_a_live_subscription_is_adopted (0.13s)
+=== RUN   TestUnreadableOperationIsDropped
+=== RUN   TestUnreadableOperationIsDropped/resumed_create_403
+    gone_test.go:117: want an error that is not Google's refusal, got events: resume operation: googleapi: Error 403: operation is not readable
+    gone_test.go:118: events: resume operation: googleapi: Error 403: operation is not readable
+=== RUN   TestUnreadableOperationIsDropped/polled_create_403
+    gone_test.go:128: want an error that is not Google's refusal, got events: poll operations/2: googleapi: Error 403: operation is not readable
+    gone_test.go:130: events: resume operation: googleapi: Error 403: operation is not readable
+=== RUN   TestUnreadableOperationIsDropped/resumed_renewal_403
+    gone_test.go:150: want an error that is not Google's refusal, got events: resume operation: googleapi: Error 403: operation is not readable
+    gone_test.go:151: events: resume operation: googleapi: Error 403: operation is not readable
+=== RUN   TestUnreadableOperationIsDropped/resumed_create_404
+    gone_test.go:117: want an error that is not Google's refusal, got events: resume operation: googleapi: Error 404: operation is not readable
+=== RUN   TestUnreadableOperationIsDropped/polled_create_404
+    gone_test.go:128: want an error that is not Google's refusal, got events: poll operations/2: googleapi: Error 404: operation is not readable
+=== RUN   TestUnreadableOperationIsDropped/resumed_renewal_404
+    gone_test.go:150: want an error that is not Google's refusal, got events: resume operation: googleapi: Error 404: operation is not readable
+--- FAIL: TestUnreadableOperationIsDropped (0.48s)
+    --- FAIL: TestUnreadableOperationIsDropped/resumed_create_403 (0.01s)
+    --- FAIL: TestUnreadableOperationIsDropped/polled_create_403 (0.01s)
+    --- FAIL: TestUnreadableOperationIsDropped/resumed_renewal_403 (0.07s)
+    --- FAIL: TestUnreadableOperationIsDropped/resumed_create_404 (0.03s)
+    --- FAIL: TestUnreadableOperationIsDropped/polled_create_404 (0.03s)
+    --- FAIL: TestUnreadableOperationIsDropped/resumed_renewal_404 (0.33s)
+FAIL
+FAIL	gchat-adapter/internal/events	1.126s
+=== RUN   TestRefusalKeepsGoogleErrorSubtype
+=== RUN   TestRefusalKeepsGoogleErrorSubtype/subtype
+    refusal_test.go:40: refusal="" error="OAuth credential needs sign-in: oauth2: \"invalid_grant\"" want "invalid_grant (invalid_rapt)"
+=== RUN   TestRefusalKeepsGoogleErrorSubtype/no_subtype
+    refusal_test.go:40: refusal="" error="OAuth credential needs sign-in: oauth2: \"invalid_grant\"" want "invalid_grant"
+=== RUN   TestRefusalKeepsGoogleErrorSubtype/free-text_subtype
+    refusal_test.go:40: refusal="" error="OAuth credential needs sign-in: oauth2: \"invalid_grant\"" want "invalid_grant"
+--- FAIL: TestRefusalKeepsGoogleErrorSubtype (0.13s)
+    --- FAIL: TestRefusalKeepsGoogleErrorSubtype/subtype (0.04s)
+    --- FAIL: TestRefusalKeepsGoogleErrorSubtype/no_subtype (0.07s)
+    --- FAIL: TestRefusalKeepsGoogleErrorSubtype/free-text_subtype (0.02s)
+FAIL
+FAIL	gchat-adapter/internal/token	0.336s
+=== RUN   TestCredentialsMailOncePerOutage
+    credential_outage_test.go:145: condition did not become true
+--- FAIL: TestCredentialsMailOncePerOutage (10.18s)
+=== RUN   TestGoneSubscriptionIsMadeAgainWithoutAnIAMNotice
+    gone_subscription_test.go:38: health did not become ready in 5s: {State:catching-up Reason:subscription refused: permission denied; check enabled APIs and topic Publisher IAM (HTTP 403)}
+--- FAIL: TestGoneSubscriptionIsMadeAgainWithoutAnIAMNotice (5.08s)
+=== RUN   TestRefusedListKeepsTheIAMText
+--- PASS: TestRefusedListKeepsTheIAMText (0.19s)
+FAIL
+FAIL	gchat-adapter/internal/app	15.724s
+FAIL
+rc=1
