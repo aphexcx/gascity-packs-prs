@@ -117,6 +117,9 @@ func (s *Source) State() State {
 	return s.state
 }
 
+// Refusal names what Google answered when it refused the credential for good.
+func (s *Source) Refusal() string { return "" }
+
 // IdentityUserID is the canonical Chat user learned during consent. An empty
 // value denotes a legacy credential; refreshing an access token preserves it.
 // Generation counts the credentials this source has installed: it moves on
