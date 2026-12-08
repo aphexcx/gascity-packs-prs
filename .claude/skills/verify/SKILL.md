@@ -125,10 +125,10 @@ For root tests, Gas City roles and worker scripts run the Gas City check (about 
 verify make test-gascity 'PYTEST_ARGS=-q -p no:cacheprovider'
 ```
 
-For handoff, run all fourteen Python directories selected by CI (about nine minutes). Start with a clean checkout if a previous run left a pytest cache inside a packaged skill. Every Python test command disables pytest’s cache because those files appear in the pack’s inventory.
+For handoff, run all fifteen Python directories selected by CI (about nine minutes). Start with a clean checkout if a previous run left a pytest cache inside a packaged skill. Every Python test command disables pytest’s cache because those files appear in the pack’s inventory.
 
 ```sh
-verify python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests scripts/tests follow-through/tests -q -p no:cacheprovider
+verify python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests line/tests gchat/tests scripts/tests follow-through/tests -q -p no:cacheprovider
 ```
 
 Follow-through's Linux CI Node suite takes about one minute.
@@ -271,6 +271,7 @@ The `test-reachable` and combined `test` Make targets include the excluded archi
 
 - `slack-full/adapter` — a registration test starts the adapter's main in a new environment. That child defaults to the real Slack address and the local function cannot require a fake inside it. CI runs the complete module. The earlier local result of 13,537 passes and three skips is carried from the [original run](../../../assets/pr-evidence/gp-me0t/slack-full-adapter-test.txt).
 - `wecom/adapter/test` — the SDK dependency must already be provisioned. This checkout has no installed adapter SDK. Its local WebSocket tests start a fixture process.
+- `line/adapter/test` — the pack's Python suite in `line/tests` starts every one of these files with Node and holds the result, so the full Python check and CI's Python step cover them. The adapter has no package to provision.
 - `assets/pr-evidence/gp-2awj/round2/base-hooks/gchat/adapter/internal/inbound` — archived Go comparison fixture from a different revision.
 - `assets/pr-evidence/gp-2awj/round2/base-hooks/slack-full/adapter` — archived Go comparison fixture from a different revision.
 - `assets/pr-evidence/gp-g02t/minor1` — archived TypeScript control outside the gateway test project.

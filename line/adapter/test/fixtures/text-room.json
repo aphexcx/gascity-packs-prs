@@ -1,0 +1,27 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "message",
+      "mode": "active",
+      "timestamp": 1796698803000,
+      "source": {
+        "type": "room",
+        "roomId": "R000000000000000000000000000000d1",
+        "userId": "U000000000000000000000000000000a1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000003",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken03000000000000000000000",
+      "message": {
+        "id": "900000000000000003",
+        "type": "text",
+        "quoteToken": "quote-token-03",
+        "markAsReadToken": "read-token-03",
+        "text": "room message"
+      }
+    }
+  ]
+}

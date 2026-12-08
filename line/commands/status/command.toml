@@ -1,0 +1,2 @@
+description = "LINE door status: webhooks, refused signatures, events in flight, dead letters, held answers, owners and groups"
+run = "../status.sh"

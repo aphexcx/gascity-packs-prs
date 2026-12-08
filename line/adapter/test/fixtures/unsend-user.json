@@ -1,0 +1,21 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "unsend",
+      "mode": "active",
+      "timestamp": 1796698812000,
+      "source": {
+        "type": "user",
+        "userId": "U000000000000000000000000000000a1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000012",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "unsend": {
+        "messageId": "900000000000000001"
+      }
+    }
+  ]
+}

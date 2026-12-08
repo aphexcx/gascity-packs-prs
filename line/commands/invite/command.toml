@@ -1,0 +1,2 @@
+description = "Mint a 6-digit invite code that binds one LINE user as an owner"
+run = "../invite.sh"

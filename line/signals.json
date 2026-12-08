@@ -1,0 +1,77 @@
+{
+  "about": "LINE gives a bot no reaction on a message, so each reaction of the catalog (reactions.json, a byte copy of gchat/reactions.json) has one fixed line here that says the same thing in words. en is the catalog's meaning, word for word; ja is its Japanese. gc line signal sends the mark and the line of the city's language, quoting the message it is about.",
+  "lines": {
+    "👀": {
+      "ja": "メッセージを受け取りました。対応します。",
+      "en": "I have your message and I am on it."
+    },
+    "🔍": {
+      "ja": "調べています。",
+      "en": "I am looking this up."
+    },
+    "👍": {
+      "ja": "承知しました。",
+      "en": "Understood. Nothing more needs saying."
+    },
+    "🤔": {
+      "ja": "考えをまとめてからお返事します。",
+      "en": "I am thinking this over before I give you my view."
+    },
+    "❤️": {
+      "ja": "どういたしまして。お役に立ててよかったです。",
+      "en": "You are welcome; I am glad it helped."
+    },
+    "👋": {
+      "ja": "こんにちは。または、ではまた。",
+      "en": "Hello to you too, or goodbye for now."
+    },
+    "🎉": {
+      "ja": "それは良い知らせですね。",
+      "en": "That is great news."
+    },
+    "😢": {
+      "ja": "それは残念です。お気持ちお察しします。",
+      "en": "I am sorry; that is sad news."
+    },
+    "😂": {
+      "ja": "思わず笑ってしまいました。",
+      "en": "That made me laugh."
+    },
+    "🤞": {
+      "ja": "うまくいきますように。",
+      "en": "Good luck; I hope it goes well."
+    },
+    "✅": {
+      "ja": "完了しました。確認済みです。",
+      "en": "Done, and checked."
+    },
+    "⏰": {
+      "ja": "リマインダーを設定しました。",
+      "en": "The reminder is set."
+    },
+    "📥": {
+      "ja": "添付ファイルを受け取り、開けることを確認しました。",
+      "en": "I have the attachment you sent, and it opens."
+    },
+    "📤": {
+      "ja": "送信しました。",
+      "en": "It is sent."
+    },
+    "📅": {
+      "ja": "予約しました。",
+      "en": "It is booked."
+    },
+    "💳": {
+      "ja": "支払いが完了しました。",
+      "en": "It is paid."
+    },
+    "📝": {
+      "ja": "メモして、あとで見つけられる場所に保存しました。",
+      "en": "Noted, and saved where I will find it again."
+    },
+    "⚠️": {
+      "ja": "うまくいきませんでした。理由は返信に書きます。",
+      "en": "It did not work; my reply says why."
+    }
+  }
+}
