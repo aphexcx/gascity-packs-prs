@@ -1,0 +1,814 @@
+FFFFFFFF                                                                 [100%]
+=================================== FAILURES ===================================
+_ test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi0')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'gc'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x7622044000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x7622044000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+_ test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi1')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'gascity'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x7621588000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x7621588000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+_ test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi2')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'custom'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x762159c000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x762159c000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+_ test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi3')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'bmad'
+pack_path = 'bmad', agent = 'bmad.story-implementer'
+persona_heading = '# BMAD Story Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# BMAD Story Implementer\n\n# GC Role Worker\n\nYou are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker ...nds, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.\n'
+persona_heading = '# BMAD Story Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x7623024000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x7623024000> = '# BMAD Story Implementer\n\n# GC Role Worker\n\nYou are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker ...nds, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.\n'.count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+_ test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi4')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+city_binding = 'superpowers', pack_path = 'superpowers'
+agent = 'superpowers.implementer', persona_heading = '# Superpowers Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# Superpowers Implementer\n\n# GC Role Worker\n\nYou are `fixture/superpowers.implementer`, Gas City `graph.v2` worke...s, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.\n'
+persona_heading = '# Superpowers Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x7623038000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x7623038000> = '# Superpowers Implementer\n\n# GC Role Worker\n\nYou are `fixture/superpowers.implementer`, Gas City `graph.v2` worke...s, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.\n'.count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+_ test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi5')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'gstack'
+pack_path = 'gstack', agent = 'gstack.implementer'
+persona_heading = '# gstack Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# gstack Implementer\n\n# GC Role Worker\n\nYou are `fixture/gstack.implementer`, Gas City `graph.v2` worker for\n`im...ider-native subagents, slash commands, task tools, or the\nupstream gstack runtime. You are the implementation lane.\n'
+persona_heading = '# gstack Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x762304c000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x762304c000> = '# gstack Implementer\n\n# GC Role Worker\n\nYou are `fixture/gstack.implementer`, Gas City `graph.v2` worker for\n`im...ider-native subagents, slash commands, task tools, or the\nupstream gstack runtime. You are the implementation lane.\n'.count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+_ test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi6')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+city_binding = 'compound-engineering', pack_path = 'compound-engineering'
+agent = 'compound-engineering.ce-work'
+persona_heading = '# Compound Engineering Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# Compound Engineering Worker\n\n# GC Role Worker\n\nYou are `fixture/compound-engineering.ce-work`, Gas City `graph....xt asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.\n"
+persona_heading = '# Compound Engineering Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x7623060000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x7623060000> = "# Compound Engineering Worker\n\n# GC Role Worker\n\nYou are `fixture/compound-engineering.ce-work`, Gas City `graph....xt asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.\n".count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+_ test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst] _
+
+tmp_path = PosixPath('<tmp>/pytest-of-<user>/pytest-2026/test_role_prompts_render_publi7')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'profiler'
+pack_path = 'profiler', agent = 'profiler.profile-analyst'
+persona_heading = '# Profile Analyst'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:451: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# Profile Analyst\n\n# GC Role Worker\n\nYou are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for\n... zero.\n\nThis is read-only analysis of capture data. Do not modify the profiled rig's\nsource, beads, or artifacts.\n"
+persona_heading = '# Profile Analyst'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        # gp-tvcx: the boundary test renders as a block of literal commands in
+        # Workspace, and the bead read as one saved file and jq, at the claim
+        # read in Claim and after the bounded wait.
+        for block, after, before in (
+            (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+            (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+            (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        ):
+            fenced_block = "```bash\n" + block + "```"
+>           assert prompt.count(fenced_block) == 1, block
+E           AssertionError: gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+E             jq -r '.[0].description' .gc/claimed-bead.json
+E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x7622418000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +    where <built-in method count of str object at 0x7622418000> = "# Profile Analyst\n\n# GC Role Worker\n\nYou are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for\n... zero.\n\nThis is read-only analysis of capture data. Do not modify the profiled rig's\nsource, beads, or artifacts.\n".count
+
+tests/test_gc_role_prompt_integration.py:231: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst]
+8 failed, 87 deselected in 4.22s
+rc=1
