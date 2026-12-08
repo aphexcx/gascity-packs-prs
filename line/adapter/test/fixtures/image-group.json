@@ -1,0 +1,29 @@
+{
+  "destination": "U000000000000000000000000000000b0",
+  "events": [
+    {
+      "type": "message",
+      "mode": "active",
+      "timestamp": 1796698806000,
+      "source": {
+        "type": "group",
+        "groupId": "C000000000000000000000000000000c1",
+        "userId": "U000000000000000000000000000000a1"
+      },
+      "webhookEventId": "01TESTEVENT000000000000006",
+      "deliveryContext": {
+        "isRedelivery": false
+      },
+      "replyToken": "replytoken06000000000000000000000",
+      "message": {
+        "id": "900000000000000006",
+        "type": "image",
+        "quoteToken": "quote-token-06",
+        "markAsReadToken": "read-token-06",
+        "contentProvider": {
+          "type": "line"
+        }
+      }
+    }
+  ]
+}
