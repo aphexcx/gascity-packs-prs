@@ -388,7 +388,7 @@ def test_the_adapter_node_suite_passes():
     if node is None:
         pytest.skip('node is not installed')
     tests = sorted(str(path) for path in (PACK / 'adapter' / 'test').glob('*.test.js'))
-    assert len(tests) == 8
+    assert len(tests) == 9
     # NODE_TEST_CONTEXT from an outer node --test would make this run report to it and exit 0.
     result = subprocess.run([node, '--test', *tests], cwd=PACK / 'adapter', env=clean_env(),
                             text=True, capture_output=True, timeout=300)

@@ -7,15 +7,15 @@ invented ids. No run reached LINE, and no LINE account exists for this work.
 
 | File | What it shows |
 | --- | --- |
-| `green.txt` | The adapter's node suite at the head, in a clean environment: 78 of 78 pass, 8 files. |
-| `plants.tsv` | A control copy of the pack (green, 78 of 78), a copy with the tests alone (`adapter/src` moved away: all 8 files fail to load), and 13 copies with one fault planted each. Every planted fault turns the suite red, and the column names the tests that fail. |
+| `green.txt` | The adapter's node suite at the head, in a clean environment: 80 of 80 pass, 9 files. |
+| `plants.tsv` | A control copy of the pack (green, 80 of 80), a copy with the tests alone (`adapter/src` moved away: all 9 files fail to load), and 13 copies with one fault planted each. Every planted fault turns the suite red, and the column names the tests that fail. |
 
 ## The counts
 
 | Suite | Result |
 | --- | --- |
-| `line/adapter` node suite, macOS, Node 26 | 78 pass, 0 fail |
-| the same suite on Linux, Node 22, in a container with no network | 78 pass, 0 fail |
+| `line/adapter` node suite, macOS, Node 26 | 80 pass, 0 fail |
+| the same suite on Linux, Node 22, in a container with no network | 80 pass, 0 fail in 9 of 10 runs; in one run a test file's process ended in failure with none of its tests reported, cause not captured (the container is amd64 emulated on arm64, on a loaded host) |
 | `line/tests` (pytest: discovery, three doctor rows, four verbs against a fake adapter, the catalog copy, the mayor's texts, the node suite) | 41 pass |
 | the repository's root `tests` directory with the pack present | 596 pass, 128 skipped |
 
@@ -48,8 +48,12 @@ So the red here is shown after the fact, two ways:
 | `no-journal-before-200` | an event is journaled before LINE gets its 200 |
 | `stranger-reaches-mayor` | only a bound owner's one-to-one message reaches the mayor |
 
-Three tests were added after their code, for the held-answer rules (the
-second, third and fourth plants above are their red).
+Five tests were added after their code. Three are for the held-answer rules
+(the second, third and fourth plants above are their red). Two start the real
+process, `src/index.js`, as a child on loopback: it serves its two listeners
+apart, refuses a bad signature, stops on SIGTERM, and refuses to start on a
+bad env. Both passed at their first run; the `signature-always-true` plant
+turns the first of them red.
 
 ## The signature check and LINE's own example
 
