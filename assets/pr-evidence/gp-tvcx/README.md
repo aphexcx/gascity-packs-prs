@@ -24,7 +24,7 @@ Home and temporary paths in the logs are written as `<work>`, `<home>`,
 In the two red logs, every line where pytest printed the repr of an expected
 block is cut after the block's opening fence and marked `[repr trimmed]`:
 8 lines in `red-render.txt` and 4 in `red-static.txt`. The repr writes the
-fence's newline as `\n`, so the line reads `\ngc bd show`.
-`tests/test_no_bare_bd_commands.py` reads that as a bare `bd` command and
-fails on the evidence itself. The text those lines held is the claim-read
+fence's newline as a backslash and an `n`, written right before the `gc` of
+`gc bd show`. `tests/test_no_bare_bd_commands.py` reads that as a bare `bd`
+command and fails on the evidence itself. The text those lines held is the claim-read
 block, which the tests pin.
