@@ -1,0 +1,15 @@
+{
+  "name": "gc-line-adapter",
+  "version": "0.0.1",
+  "description": "LINE box adapter for Gas City: takes LINE's signed webhook on the box, delivers each owner's messages to gc extmsg through a write-ahead journal, and publishes the mayor's replies by reply token or push.",
+  "type": "module",
+  "private": true,
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}
