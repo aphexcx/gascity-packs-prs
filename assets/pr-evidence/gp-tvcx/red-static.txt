@@ -1,0 +1,104 @@
+.....................................................F.FFFFF..F          [100%]
+=================================== FAILURES ===================================
+___________ test_every_line_of_the_new_blocks_is_one_literal_command ___________
+
+    def test_every_line_of_the_new_blocks_is_one_literal_command() -> None:
+        text = fragment()
+        for block in NEW_BLOCKS:
+>           assert text.count(fenced(block)) == 1, block
+E           AssertionError: printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+E             git -C "$GC_DIR" rev-parse --show-prefix
+E             git -C "$GC_DIR" rev-parse --show-toplevel
+E             git -C "$GC_RIG_ROOT" rev-parse --show-toplevel
+E             git -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir
+E             
+E           assert 0 == 1
+E            +  where 0 = <built-in method count of str object at 0x7cd1090000>('```bash\nprintf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-pa...t -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n```')
+E            +    where <built-in method count of str object at 0x7cd1090000> = '{{ define "gc-role-worker" -}}\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ ....heck|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n{{- end }}\n'.count
+E            +    and   '```bash\nprintf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-pa...t -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n```' = fenced('printf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-parse --sho...ngit -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n')
+
+tests/test_gc_role_worker_fragment.py:1199: AssertionError
+_____ test_boundary_test_is_a_block_of_literal_commands_under_its_sentence _____
+
+    def test_boundary_test_is_a_block_of_literal_commands_under_its_sentence() -> None:
+        workspace, no_lane_end, restamp = boundary_window()
+>       assert fenced(BOUNDARY_BLOCK) in workspace, "Workspace has no boundary block"
+E       AssertionError: Workspace has no boundary block
+E       assert '```bash\nprintf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-pa...t -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n```' in '\n\nWork in the directory your session started in (`$GC_DIR`). gc chose it from\nthe agent\'s `work_dir`, created it,..." \\\n  --set-metadata \'work_dir=<absolute worktree path>\' \\\n  --set-metadata \'gc.work_branch=<branch>\'\n```\n\n'
+E        +  where '```bash\nprintf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-pa...t -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n```' = fenced('printf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-parse --sho...ngit -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n')
+
+tests/test_gc_role_worker_fragment.py:1236: AssertionError
+_____ test_read_only_git_standing_sentence_sits_beside_the_boundary_block ______
+
+    def test_read_only_git_standing_sentence_sits_beside_the_boundary_block() -> None:
+        workspace, _, restamp = boundary_window()
+        standing = ("Read-only git is called directly, one literal command per call, never through "
+                    "an interpreter's subprocess with a built argument list; a recipe this prompt "
+                    "gives as one block runs as one call, as written.")
+>       assert flat(fragment()).count(standing) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7cd10b8000>("Read-only git is called directly, one literal command per call, never through an interpreter's subprocess with a built argument list; a recipe this prompt gives as one block runs as one call, as written.")
+E        +    where <built-in method count of str object at 0x7cd10b8000> = '{{ define "gc-role-worker" -}} # GC Role Worker You are `{{ .AgentName }}`, Gas City `graph.v2` worker for `{{ .Templ...kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work. {{- end }}'.count
+E        +      where '{{ define "gc-role-worker" -}} # GC Role Worker You are `{{ .AgentName }}`, Gas City `graph.v2` worker for `{{ .Templ...kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work. {{- end }}' = flat('{{ define "gc-role-worker" -}}\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ ....heck|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n{{- end }}\n')
+E        +        where '{{ define "gc-role-worker" -}}\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ ....heck|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n{{- end }}\n' = fragment()
+
+tests/test_gc_role_worker_fragment.py:1266: AssertionError
+_______ test_literal_redirect_path_standing_sentence_follows_the_git_one _______
+
+    def test_literal_redirect_path_standing_sentence_follows_the_git_one() -> None:
+        """The mayor's ruling (2026-12-08, scope option (b)): one sentence, pinned by one test."""
+        redirect = ("A file you write takes a literal path in its redirect: print a path held in a "
+                    "variable first, then paste it.")
+        workspace, _, restamp = boundary_window()
+        flat_text = flat(fragment())
+>       assert flat_text.count(redirect) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7cd10e0000>('A file you write takes a literal path in its redirect: print a path held in a variable first, then paste it.')
+E        +    where <built-in method count of str object at 0x7cd10e0000> = '{{ define "gc-role-worker" -}} # GC Role Worker You are `{{ .AgentName }}`, Gas City `graph.v2` worker for `{{ .Templ...kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work. {{- end }}'.count
+
+tests/test_gc_role_worker_fragment.py:1277: AssertionError
+_________ test_claim_read_saves_the_json_once_then_projects_it_with_jq _________
+
+    def test_claim_read_saves_the_json_once_then_projects_it_with_jq() -> None:
+        text = fragment()
+        claim = text.split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+        order = "On `action=work`, read `gc bd show \"$CLAIMED_BEAD_ID\" --json` for the"
+        assert claim.count(order) == 1
+>       assert fenced(CLAIM_READ_BLOCK) in claim, "Claim has no save-then-jq read block"
+E       AssertionError: Claim has no save-then-jq read block
+E       assert '```bash ... [repr trimmed]
+E        +  where '```bash ... [repr trimmed]
+
+tests/test_gc_role_worker_fragment.py:1287: AssertionError
+_____ test_bounded_wait_reads_the_bead_with_the_steps_after_its_paragraph ______
+
+    def test_bounded_wait_reads_the_bead_with_the_steps_after_its_paragraph() -> None:
+        text = fragment()
+        wait_end = text.index("\n\n", text.index("BOUNDED WAIT:"))
+>       assert fenced(WAIT_READ_BLOCK) in text, "the bounded wait has no save-then-jq read block"
+E       AssertionError: the bounded wait has no save-then-jq read block
+E       assert '```bash ... [repr trimmed]
+E        +  where '```bash ... [repr trimmed]
+
+tests/test_gc_role_worker_fragment.py:1329: AssertionError
+____________ test_readme_worker_workspaces_shows_the_boundary_block ____________
+
+    def test_readme_worker_workspaces_shows_the_boundary_block() -> None:
+        readme = README.read_text(encoding="utf-8")
+        section = readme[readme.index("## Worker workspaces"):readme.index("## Build Methodology Contract")]
+>       assert section.count(fenced(BOUNDARY_BLOCK)) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7cd10f4000>('```bash\nprintf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-pa...t -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n```')
+E        +    where <built-in method count of str object at 0x7cd10f4000> = '## Worker workspaces\n\nThe unit of isolation is the agent. A rig role agent starts in the rig root\nunless its `work...de;\nonly the normal `https://api.github.com` endpoint or an HTTP loopback URL with\nan explicit port is accepted.\n\n'.count
+E        +    and   '```bash\nprintf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-pa...t -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n```' = fenced('printf \'%s\\n\' "$GC_DIR" "$GC_RIG_ROOT"\ngit -C "$GC_DIR" rev-parse --show-prefix\ngit -C "$GC_DIR" rev-parse --sho...ngit -C "$GC_RIG_ROOT" rev-parse --show-toplevel\ngit -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir\n')
+
+tests/test_gc_role_worker_fragment.py:1445: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_every_line_of_the_new_blocks_is_one_literal_command
+FAILED tests/test_gc_role_worker_fragment.py::test_boundary_test_is_a_block_of_literal_commands_under_its_sentence
+FAILED tests/test_gc_role_worker_fragment.py::test_read_only_git_standing_sentence_sits_beside_the_boundary_block
+FAILED tests/test_gc_role_worker_fragment.py::test_literal_redirect_path_standing_sentence_follows_the_git_one
+FAILED tests/test_gc_role_worker_fragment.py::test_claim_read_saves_the_json_once_then_projects_it_with_jq
+FAILED tests/test_gc_role_worker_fragment.py::test_bounded_wait_reads_the_bead_with_the_steps_after_its_paragraph
+FAILED tests/test_gc_role_worker_fragment.py::test_readme_worker_workspaces_shows_the_boundary_block
+7 failed, 56 passed in 8.55s
