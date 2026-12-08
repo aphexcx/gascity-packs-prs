@@ -1,3 +1,5 @@
+✔ the process boots, serves its two listeners apart, refuses a bad signature, and stops on SIGTERM
+✔ the process refuses to start without its required names, on a short webhook path, or on a LINE base that is not loopback
 ✔ the limits are LINE's
 ✔ units are UTF-16 code units: an emoji and a rare kanji count two
 ✔ Japanese text of exactly the maximum length is one message, unchanged
@@ -76,9 +78,9 @@
 ✔ owners and groups are kept across a restart, in a file only the adapter's user can read
 ✔ a stranger is told once a day at most
 ✔ logs show the last four of an id, never the id
-ℹ tests 78
+ℹ tests 80
 ℹ suites 0
-ℹ pass 78
+ℹ pass 80
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
