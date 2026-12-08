@@ -413,6 +413,27 @@ agent's lane, and the role prompt has a worker pin its lane before its
 first write (`gc session list` shows it as the only live session with that
 work dir; otherwise it writes nothing and mails the mayor).
 
+A lane proves itself before its first write with the role prompt's
+three-part boundary test, given there as five literal read-only commands,
+one call each. A shell guard refuses git run through an interpreter's
+subprocess with an argument list built at run time, so the prompt never
+asks for that form:
+
+```bash
+printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+git -C "$GC_DIR" rev-parse --show-prefix
+git -C "$GC_DIR" rev-parse --show-toplevel
+git -C "$GC_RIG_ROOT" rev-parse --show-toplevel
+git -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir
+```
+
+The first must print two non-empty lines and the second an empty line; the
+third must print a path that is neither the fourth nor under it; and the
+fifth must print the fourth followed by `/.git` (`--path-format` needs git
+2.31 or later). The prompt reads the claimed bead the same way: `gc bd show`
+saved once to `.gc/claimed-bead.json` in the lane, then `jq` on that file,
+never a pipe into an interpreter.
+
 The pack does not set these keys on its role agents by default. The
 `pre_start` half needs the script installed in the city's `.gc/scripts`, and
 a `pre_start` that fails aborts the session start by design, so a pack-level

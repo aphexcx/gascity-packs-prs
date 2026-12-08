@@ -219,6 +219,17 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     # in one paragraph with the role's redaction sentence, just before the
     # bounded wait.
     assert prompt.count(GUARD_BLOCK_WORDS) == 1
+    # gp-tvcx: the boundary test renders as a block of literal commands in
+    # Workspace, and the bead read as one saved file and jq, at the claim
+    # read in Claim and after the bounded wait.
+    for block, after, before in (
+        (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
+        (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
+        (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+    ):
+        fenced_block = "```bash\n" + block + "```"
+        assert prompt.count(fenced_block) == 1, block
+        assert prompt.index(after) < prompt.index(fenced_block) < prompt.index(before), block
     guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
     assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
     assert after_guard.startswith("BOUNDED WAIT:")
@@ -763,6 +774,23 @@ GUARD_BLOCK_REDACT = (
     "write any secret or private message text in the blocked command (a token, "
     "a key, a password, a signed URL, the words of a message) as a placeholder."
 )
+# gp-tvcx: the literal forms the shell guard passes, as the worker renders them
+# (tests/test_gc_role_worker_fragment.py pins the same text in the fragment).
+RENDERED_BOUNDARY = r"""printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+git -C "$GC_DIR" rev-parse --show-prefix
+git -C "$GC_DIR" rev-parse --show-toplevel
+git -C "$GC_RIG_ROOT" rev-parse --show-toplevel
+git -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir
+"""
+RENDERED_CLAIM_READ = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+jq -r '.[0].description' .gc/claimed-bead.json
+jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+"""
+RENDERED_WAIT_READ = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+jq '.[0] | {id, status, assignee, "gc.session_id": .metadata["gc.session_id"]}' .gc/claimed-bead.json
+jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+"""
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "
     "and you'll keep building on it."

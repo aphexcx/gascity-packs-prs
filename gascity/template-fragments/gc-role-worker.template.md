@@ -37,6 +37,35 @@ description and result contract. If the claim result omits `root_bead_id` or
 `continuation_group`, read `gc.root_bead_id` or `gc.continuation_group` from
 that bead's metadata, respectively; an absent continuation group is empty.
 
+Read it in two steps, from `$GC_DIR`: save the JSON once into the lane's
+git-ignored `.gc` folder, then project each field with `jq` on that file.
+gc's store notice goes to stderr, so the file holds the JSON alone. The JSON
+is never piped into an interpreter (`python`, `node`, `ruby` or `perl`): the
+shell guard refuses that pipe.
+
+```bash
+gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+jq -r '.[0].description' .gc/claimed-bead.json
+jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
+jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+```
+
+The first `jq` prints the description with its result contract; the second
+the bead's id, status and assignee and all its metadata, among them every
+key this prompt reads (`gc.root_bead_id`, `gc.continuation_group`,
+`wait.gate`, `gc.work_branch`, `gc.pr`, `gc.session_id`, `gc.routed_to` and
+`gc.kind`); the third the comments, oldest first. Every later read of the
+bead in this prompt takes the same steps, and reads the id first: a file
+that names another bead is not yours to act on.
+
+A save that exits non-zero leaves no bead in the file: read nothing from it.
+When gc refuses `--include-comments` because the bead's store does not serve
+comments (below), save without it and skip the comments `jq`. Save nothing
+when `$GC_DIR` is the rig root itself (a session outside a gc-made lane, see
+Workspace), when there is no `.gc` folder, or when `jq` is not on your PATH:
+read the `gc bd show` output whole instead, still never through an
+interpreter.
+
 Use no bead id except one from immediately preceding claim. If terminal calls
 do not retain shell variables, substitute the exact saved values; never update
 or close with an empty id. Never choose or assign continuation work.
@@ -111,6 +140,16 @@ after the final reads find no ruling, follow the failure contract in Close
 with `gc.work_outcome=blocked` and a reason naming the wait and its elapsed
 length. "Instead of idling" forbids a silent idle; this bounded wait that
 reads its mail and comments is not idling.
+
+The wait reads the bead with the Claim section's steps, projecting the
+fields it checks (the bead's id, its status, its assignee and
+`gc.session_id`, and the comments):
+
+```bash
+gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
+jq '.[0] | {id, status, assignee, "gc.session_id": .metadata["gc.session_id"]}' .gc/claimed-bead.json
+jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+```
 
 Before ending a turn, check your last paragraph. If it is a plan, a list of
 next steps, or a promise about work not yet done, do that work now with tool
@@ -221,6 +260,30 @@ city must give this role a lane (`[[patches.agent]]` with `work_dir` and
 `pre_start` in `city.toml`; README, Worker workspaces). A formula step whose
 own text creates the item's worktree (`do-work/prepare-worktree` in the rig
 root) runs unchanged.
+
+The three-part test is five read-only commands, each its own call:
+
+```bash
+printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+git -C "$GC_DIR" rev-parse --show-prefix
+git -C "$GC_DIR" rev-parse --show-toplevel
+git -C "$GC_RIG_ROOT" rev-parse --show-toplevel
+git -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir
+```
+
+It passes when all of these hold: the first prints two lines, neither
+empty; the second prints an empty line (`$GC_DIR` is its checkout's top
+level); the third prints a path that is neither what the fourth printed nor
+under it (it does not start with the fourth followed by `/`); and the fifth
+prints the fourth followed by `/.git`. Git prints each path resolved through
+symlinks (`--path-format` needs git 2.31 or later). Compare the printed
+values by reading them, or with `test` on the values pasted in as literals
+(`test '<one>' = '<other>'`), not by feeding one command's output into
+another's arguments. Read-only git is called directly, one literal command
+per call, never through an interpreter's subprocess with a built argument
+list; a recipe this prompt gives as one block runs as one call, as written.
+A file you write takes a literal path in its redirect: print a path held in
+a variable first, then paste it.
 
 After the claim, compare the bead's `gc.work_branch` with your branch and
 restamp it when they differ (older `gc` builds stamp the rig root's branch).
