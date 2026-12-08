@@ -35,8 +35,16 @@ const UserID = "users/123456789"
 // Configure while clients are running. Configure callbacks must not call methods
 // on Server. Fixtures are keyed by full resource name (spaces/room, etc.).
 type Server struct {
-	TokenError                 string
-	OperationDelay             time.Duration
+	TokenError string
+	// TokenErrorSubtype adds Google's error_subtype (for example invalid_rapt)
+	// and a free-text error_description to a TokenError answer.
+	TokenErrorSubtype string
+	// MissingSubscriptionForbidden answers a call on a subscription the server
+	// does not hold with 403 PERMISSION_DENIED "(or it may not exist)", reason
+	// SUBSCRIPTION_ACCESS_DENIED, as Google answered a Get of an expired one.
+	// Off, such a call answers 404.
+	MissingSubscriptionForbidden bool
+	OperationDelay               time.Duration
 	OperationError             *events.Status
 	CreateReturnsAlreadyExists bool
 	DropNextResponse           bool // accept the next mutation, then close without a response
@@ -199,7 +207,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.TokenError != "" {
-			s.respond(w, r, 400, map[string]string{"error": s.TokenError})
+			body := map[string]string{"error": s.TokenError}
+			if s.TokenErrorSubtype != "" {
+				body["error_subtype"], body["error_description"] = s.TokenErrorSubtype, "reauth related error"
+			}
+			s.respond(w, r, 400, body)
 			return
 		}
 		s.respond(w, r, 200, map[string]any{"access_token": "fake", "expires_in": 3600, "token_type": "Bearer", "scope": r.Form.Get("scope")})
@@ -507,6 +519,12 @@ func (s *Server) subscriptions(w http.ResponseWriter, r *http.Request, path stri
 	}
 	name := strings.TrimSuffix(path, ":reactivate")
 	existing := s.Subscriptions[name]
+	if existing == nil && s.MissingSubscriptionForbidden {
+		s.respond(w, r, 403, map[string]any{"error": map[string]any{"code": 403, "status": "PERMISSION_DENIED",
+			"message": "Permission denied on subscription (or it may not exist).",
+			"details": []any{map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SUBSCRIPTION_ACCESS_DENIED"}}}})
+		return
+	}
 	if existing == nil {
 		s.fail(w, 404, "NOT_FOUND", "subscription not found")
 		return
