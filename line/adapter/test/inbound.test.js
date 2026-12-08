@@ -49,6 +49,37 @@ test('the public listener serves one route and nothing else', async (t) => {
   assert.equal(await post(base + WEBHOOK_PATH, raw, { 'X-Line-Signature': signature }), 200);
 });
 
+test('a request target that cannot be parsed, a query string and a longer path are all 404, and the listener stays up', async (t) => {
+  const h = await setup(); t.after(h.close);
+  const base = await served(t, h.app);
+  const { raw, signature } = signed('empty.json');
+  const { port } = new URL(base);
+  const odd = (target) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: target, headers: { 'x-line-signature': signature, 'content-length': raw.length } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    req.end(raw);
+  });
+  for (const target of ['http://', '//', `${WEBHOOK_PATH}?x=1`, `${WEBHOOK_PATH}/more`, `http://elsewhere.invalid${WEBHOOK_PATH}`, '*']) {
+    assert.equal(await odd(target), 404, target);
+  }
+  assert.equal(await odd(WEBHOOK_PATH), 200, 'the listener still serves its one route');
+  assert.equal(h.app.inbound.status().webhooks, 1);
+});
+
+test('the private listener answers 404 to a request target that cannot be parsed', async (t) => {
+  const h = await setup(); t.after(h.close);
+  const server = http.createServer(h.app.internal);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections?.(); server.close(); });
+  const status = (target) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: server.address().port, method: 'GET', path: target }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(await status('http://'), 404);
+  assert.equal(await status('/healthz'), 200);
+});
+
 test('a body over the size cap is refused before it is read whole', async (t) => {
   const h = await setup({ config: { webhookMaxBytes: 2048 } }); t.after(h.close);
   const base = await served(t, h.app);

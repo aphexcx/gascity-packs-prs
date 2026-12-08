@@ -11,6 +11,8 @@
 ✔ chunks go five to a request
 ✔ a bad signature is refused: 401, nothing journaled, nothing sent to gc or LINE
 ✔ the public listener serves one route and nothing else
+✔ a request target that cannot be parsed, a query string and a longer path are all 404, and the listener stays up
+✔ the private listener answers 404 to a request target that cannot be parsed
 ✔ a body over the size cap is refused before it is read whole
 ✔ a one-to-one message from an owner reaches gc, is marked read, and starts the loading animation
 ✔ a group message reaches gc as the group's conversation, is marked read, and gets no loading animation
@@ -78,9 +80,9 @@
 ✔ owners and groups are kept across a restart, in a file only the adapter's user can read
 ✔ a stranger is told once a day at most
 ✔ logs show the last four of an id, never the id
-ℹ tests 80
+ℹ tests 82
 ℹ suites 0
-ℹ pass 80
+ℹ pass 82
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
