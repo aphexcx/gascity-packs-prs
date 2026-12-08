@@ -8,11 +8,15 @@ bead's read as literal commands that the shell guard passes.
 | `01-measure.md` | The measure-first pass. (a) each candidate form under the installed guard, with its verdict; (b) the fields read at each place the fragment orders a read, with their projections; (c) jq on citadel and in the box image, and the fallback; (d) the roles that render the fragment and the tests that pin it. |
 | `02-real-use.md` | The block and the projections run in a lane as written, one call per line, under the live hook. |
 | `03-review.md` | The independent read before the commit (a fresh Claude subagent; the Codex hub was cooling down), its findings and what changed for each. |
-| `red-static.txt` | Before: the new tests against the base fragment (`0f5ec0a7`), 7 failed and 54 passed. |
-| `red-render.txt` | Before: the real-gc render test against the base fragment. |
-| `green-test-gascity.txt` | After: `make test-gascity` through the verify function, in a clean clone. |
-| `green-python.txt` | After: the full Python suite of the verify skill, in a clean clone. |
-| `green-render.txt` | After: the real-gc render tests (`GC_TEST_BIN`), in a clean clone. |
+| `red-static.txt` | Before: the new tests against the base fragment (`0f5ec0a7`). 7 failed and 56 passed; each failure is an assertion that names the missing text. |
+| `red-render.txt` | Before: the role render cases of the real-gc render test against the base fragment. 8 failed, each on the missing claim-read block. |
+| `green-test-gascity.txt` | After: `make test-gascity` through the verify function, in a clean clone of the working copy. 1227 passed, 149 skipped, rc 0. |
+| `green-python.txt` | After: the verify skill's full Python suite (fourteen directories), in a clean clone at `b8d1f568`. 3273 passed, 153 skipped, rc 0. |
+| `green-render.txt` | After: the real-gc render tests (`GC_TEST_BIN`), in a clean clone at `b8d1f568`. 95 passed, rc 0. |
+
+The Codex gate (class STANDARD) on `b8d1f568` gave no verdict. The hub
+answered HTTP 429 (model_cooldown), and the lane stopped the run after 13
+minutes. The record is kept with the city's private evidence.
 
 Home and temporary paths in the logs are written as `<work>`, `<lane>`,
 `<rig root>` or `<tmp>`.
