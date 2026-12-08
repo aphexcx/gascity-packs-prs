@@ -96,7 +96,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x7622044000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x7622044000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x7622044000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError
@@ -196,7 +196,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x7621588000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x7621588000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x7621588000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError
@@ -296,7 +296,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x762159c000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x762159c000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x762159c000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError
@@ -396,7 +396,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x7623024000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x7623024000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x7623024000> = '# BMAD Story Implementer\n\n# GC Role Worker\n\nYou are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker ...nds, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.\n'.count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError
@@ -496,7 +496,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x7623038000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x7623038000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x7623038000> = '# Superpowers Implementer\n\n# GC Role Worker\n\nYou are `fixture/superpowers.implementer`, Gas City `graph.v2` worke...s, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.\n'.count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError
@@ -596,7 +596,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x762304c000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x762304c000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x762304c000> = '# gstack Implementer\n\n# GC Role Worker\n\nYou are `fixture/gstack.implementer`, Gas City `graph.v2` worker for\n`im...ider-native subagents, slash commands, task tools, or the\nupstream gstack runtime. You are the implementation lane.\n'.count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError
@@ -697,7 +697,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x7623060000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x7623060000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x7623060000> = "# Compound Engineering Worker\n\n# GC Role Worker\n\nYou are `fixture/compound-engineering.ce-work`, Gas City `graph....xt asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.\n".count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError
@@ -797,7 +797,7 @@ E             jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
 E             jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
 E             
 E           assert 0 == 1
-E            +  where 0 = <built-in method count of str object at 0x7622418000>('```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```')
+E            +  where 0 = <built-in method count of str object at 0x7622418000>('```bash ... [repr trimmed]
 E            +    where <built-in method count of str object at 0x7622418000> = "# Profile Analyst\n\n# GC Role Worker\n\nYou are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for\n... zero.\n\nThis is read-only analysis of capture data. Do not modify the profiled rig's\nsource, beads, or artifacts.\n".count
 
 tests/test_gc_role_prompt_integration.py:231: AssertionError

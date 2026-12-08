@@ -66,8 +66,8 @@ _________ test_claim_read_saves_the_json_once_then_projects_it_with_jq _________
         assert claim.count(order) == 1
 >       assert fenced(CLAIM_READ_BLOCK) in claim, "Claim has no save-then-jq read block"
 E       AssertionError: Claim has no save-then-jq read block
-E       assert '```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```' in '\n\nFirst action. Before skills, files, runtime state, or repository inspection:\n\n```bash\ngc hook --claim --drain-...ta set first (see Close). After `action=drain`\nor a failed claim command, follow the Claim section above instead.\n\n'
-E        +  where '```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' ...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```' = fenced('gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq -r \'.[0].description\' .gc/claim...' .gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n')
+E       assert '```bash ... [repr trimmed]
+E        +  where '```bash ... [repr trimmed]
 
 tests/test_gc_role_worker_fragment.py:1287: AssertionError
 _____ test_bounded_wait_reads_the_bead_with_the_steps_after_its_paragraph ______
@@ -77,8 +77,8 @@ _____ test_bounded_wait_reads_the_bead_with_the_steps_after_its_paragraph ______
         wait_end = text.index("\n\n", text.index("BOUNDED WAIT:"))
 >       assert fenced(WAIT_READ_BLOCK) in text, "the bounded wait has no save-then-jq read block"
 E       AssertionError: the bounded wait has no save-then-jq read block
-E       assert '```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq \'.[0] | {id, status, as...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```' in '{{ define "gc-role-worker" -}}\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ ....heck|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n{{- end }}\n'
-E        +  where '```bash\ngc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq \'.[0] | {id, status, as...gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n```' = fenced('gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json\njq \'.[0] | {id, status, assignee, "...' .gc/claimed-bead.json\njq -r \'.[0].comments[]? | "\\(.created_at) \\(.author): \\(.text)"\' .gc/claimed-bead.json\n')
+E       assert '```bash ... [repr trimmed]
+E        +  where '```bash ... [repr trimmed]
 
 tests/test_gc_role_worker_fragment.py:1329: AssertionError
 ____________ test_readme_worker_workspaces_shows_the_boundary_block ____________
