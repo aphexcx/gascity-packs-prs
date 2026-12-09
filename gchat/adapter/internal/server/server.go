@@ -1973,6 +1973,13 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 				problem(w, 400, err)
 				return
 			}
+			// A hidden direct chat's delivered evidence (gp-d23m) comes only
+			// from Google through inbound, never from a supplied ledger.
+			for _, space := range l.Spaces {
+				if space != nil {
+					space.DirectPeer = nil
+				}
+			}
 			if err = catchup.InitializeHistory(l, &cfg, time.Now(), s.opts.Logger); err != nil {
 				problem(w, 400, err)
 				return

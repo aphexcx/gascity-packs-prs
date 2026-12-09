@@ -20,7 +20,9 @@ type JoinAttempt struct {
 	Result       string    `json:"result"`
 	// Basis is the road an attempt took to the join's one write (C7):
 	// "owner_yes" once an owner's yes was used, "teammate_direct" once the
-	// bare form, with no --request and no --yes, met all five conditions.
-	// Every other attempt has none, and the file then leaves the key out.
+	// bare form, with no --request and no --yes, met all five conditions,
+	// "teammate_delivered" once it met them on the evidence Google delivered
+	// with a hidden direct chat's turns (gp-d23m). Every other attempt has
+	// none, and the file then leaves the key out.
 	Basis string `json:"basis,omitempty"`
 }

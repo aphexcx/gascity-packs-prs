@@ -1120,17 +1120,45 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	save := claimEvent
+	if peer := deliveredPeer(c, s.Kind, p.identity()); peer != nil {
+		save = func(l *ledger.Ledger) {
+			claimEvent(l)
+			v := l.Spaces[c.Space]
+			if v == nil {
+				v = s
+				l.Spaces[c.Space] = v
+			}
+			v.NoteDirectPeer(*peer)
+		}
+	}
 	if err := p.opts.NeverSilent.WithHistory(func() error {
 		if local == "" && c.Kind == "message.created" && !catchUp && m.Sender != nil && m.Sender.Type == "HUMAN" && (s.Kind == "dm" || mentions(m, p.identity())) {
 			if err := p.opts.NeverSilent.Track(neversilent.Message{ID: id, Conversation: c.Space, Thread: state.Thread, Created: p.opts.Now()}); err != nil {
 				return err
 			}
 		}
-		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, claimEvent)
+		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, save)
 	}); err != nil {
 		return err
 	}
 	return p.admit(ctx, c, id, catchUp)
+}
+
+// deliveredPeer is the sender of a message Google delivered in a direct chat,
+// in Google's own fields as the change carried them: c is the change as the
+// puller or catch-up took it from Google, before any fill from a later read,
+// and the message's text is never read. The join consults it only when Google
+// hides that chat from the identity (gp-d23m).
+func deliveredPeer(c puller.Change, kind, identity string) *ledger.DirectPeer {
+	if kind != "dm" || identity == "" || (c.Kind != "message.created" && c.Kind != "message.updated") || c.Message == nil || c.Message.Sender == nil {
+		return nil
+	}
+	u := c.Message.Sender
+	if u.Name == "" || u.Name == identity {
+		return nil
+	}
+	return &ledger.DirectPeer{Identity: identity, User: u.Name, Type: u.Type, DomainID: u.DomainId}
 }
 
 func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool) error {

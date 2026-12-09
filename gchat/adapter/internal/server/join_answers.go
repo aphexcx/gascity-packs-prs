@@ -11,6 +11,14 @@ const joinAdminStep = "This box cannot accept invitations yet. A Workspace super
 const joinSoftwareStep = "This box is not set up to hand out that permission yet. Whoever runs the box updates it or turns the permission on; the admin's step alone will not help."
 const joinUncertain = "The join outcome is unknown; run it again to read membership before any new write."
 
+// joinHidden opens every answer short of a join in a direct chat Google hides
+// from the identity until it joins (gp-d23m).
+const joinHidden = "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED)."
+const joinHiddenOwnersCode = "The join could not confirm a teammate's direct chat, so the owner's code decides."
+
+// joinHiddenBare is the bare form's answer there, with the room's id.
+const joinHiddenBare = joinHiddenOwnersCode + " Nothing changed; run gc gchat join --space %s --request and ask an owner for the code."
+
 // joinNoCodeNeeded is the answer no_code_needed (C7), with the room's id.
 const joinNoCodeNeeded = "This is a direct chat with a person of this organization; it needs no owner's code. Nothing changed; run gc gchat join --space %s with no other flag."
 
