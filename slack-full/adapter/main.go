@@ -4967,6 +4967,17 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	if busyEligible {
 		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS)
 	}
+	// A guaranteed line's target is the acknowledged-delivery ledger's to
+	// hand over (gp-67i4): by its own route, after its older owed lines, once.
+	// The lane leaves that session to the copy that writes the line ahead
+	// (below), and to a twin of it whose channel copy is skipped once the
+	// ledger holds the line. ackedLaneHeld goes back to the lane if the line
+	// cannot be written ahead.
+	var ackedLaneHeld []mentionOnlyTarget
+	if ackedGuaranteed && cfg.ackedDelivery != nil && (!skipChannelPost || cfg.ackedDelivery.HandsOverDirect(msg.Channel, msg.TS, inbound.ExplicitTarget)) {
+		mentionOnlyTargets, ackedLaneHeld = cfg.ackedDelivery.SplitMentionTargets(
+			cfg.ackedDelivery.resolveTargetSession(msg.Channel, aliasedSessionID), mentionOnlyTargets)
+	}
 	// Mention-only injections, now that the busy mark exists (codex r2
 	// P2): a session replying before the channel copy lands clears the
 	// mark instead of stranding the hourglass the add below would leave.
@@ -5030,7 +5041,37 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		ackedRunning := true
 		ackedCanonical := ""
 		ackedClaimed := false
+		ackedRoute, ackedHandle := ackedRouteRoom, ""
 		if ackedGuaranteed && cfg.ackedDelivery != nil {
+			ackedRoute, ackedHandle = cfg.ackedDelivery.DirectRoute(msg.Channel,
+				cfg.ackedDelivery.resolveTargetSession(msg.Channel, aliasedSessionID),
+				aliasedSessionID != "" && !aliasSuppressed, target)
+		}
+		if ackedGuaranteed && cfg.ackedDelivery != nil && ackedRoute == ackedRouteSession {
+			// The room's route does not reach the line's target (gp-67i4):
+			// the ledger hands the line to it by the target's own route, as
+			// the alias leg or the mention-only lane would have, and those
+			// leave the target to it. The channel copy below is the room
+			// audience's alone, exactly as with the feature off.
+			directInbound := inbound
+			if ackedHandle == "" {
+				directInbound = mentionOnlyInbound(inbound, msg.Files, filesBlock)
+			}
+			id, _, alreadyAcked, admitErr := cfg.ackedDelivery.AdmitRoute(
+				directInbound, nil, msg.User, ackedClass, aliasedSessionID, "", ackedRoute, ackedHandle,
+			)
+			if admitErr != nil {
+				// Not written ahead: the live lanes deliver it as they do
+				// with the feature off.
+				log.Printf("acked-delivery: write-ahead failed chan=%s ts=%s: %v", msg.Channel, msg.TS, admitErr)
+				if len(ackedLaneHeld) > 0 {
+					mentionOnlyTargets, ackedLaneHeld = ackedLaneHeld, nil
+					runMentionOnly()
+				}
+			} else if !alreadyAcked {
+				cfg.ackedDelivery.HandOffDirect(context.Background(), id)
+			}
+		} else if ackedGuaranteed && cfg.ackedDelivery != nil {
 			parts := captureRecoveryParts(pendingChannelInbound{
 				inbound: inboundForChannel, threadAnchor: anchor, preamble: preamble, body: text, files: filesBlock,
 			})
@@ -5491,6 +5532,15 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// reminder lands (codex r1 P2 + r3 P2); rolled back below
 				// when gc rejects the injection.
 				if cfg.inboundRecovery.knownAlias(inbound, aliasedSessionID) {
+					cfg.channelClaims.commit(aliasKey)
+					concludeEvent()
+					return
+				}
+				// The acknowledged-delivery ledger hands this line to the
+				// aliased session by the same route, after the session's
+				// older owed lines (gp-67i4); a copy here would arrive ahead
+				// of them and then again.
+				if cfg.ackedDelivery.HandsOverDirect(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget) {
 					cfg.channelClaims.commit(aliasKey)
 					concludeEvent()
 					return
