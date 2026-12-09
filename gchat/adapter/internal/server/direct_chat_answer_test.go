@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/fakes/fakegoogle"
 	"gchat-adapter/internal/inbound"
 	"gchat-adapter/internal/ledger"
@@ -323,4 +326,63 @@ func TestDirectChatAnswerOnlyADeliveredDirectChat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// refuseSpaceRead gives the join a client whose read of spaces/AAA itself
+// Google refuses with 403 PERMISSION_DENIED, as it may refuse every read in
+// a hidden chat. The members read is then never made.
+func (f *teammateFixture) refuseSpaceRead(t *testing.T) {
+	t.Helper()
+	h := &http.Client{Transport: teammateTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/v1/spaces/AAA") {
+			body := `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"permission denied"}}`
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	c, err := chat.New(context.Background(), h, f.cfg.Endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SetIdentityUserID(fakegoogle.UserID); err != nil {
+		t.Fatal(err)
+	}
+	f.c = c
+	f.s.SetClients(c, f.options.GC)
+}
+
+// Google refuses the space read itself: the delivered evidence decides, and
+// no members read is made. A failure that is not Google's refusal never lets
+// the delivered evidence speak.
+func TestDirectChatAnswerEveryTeammateReadRefused(t *testing.T) {
+	t.Run("space_read_refused_teammate_joins", func(t *testing.T) {
+		f := hiddenTeammateChat(t)
+		f.refuseSpaceRead(t)
+		v := f.join(t, map[string]any{"space": "spaces/AAA"})
+		if v["result"] != "joined" || len(f.writes()) != 1 {
+			t.Fatalf("got %v with %d writes, want joined with one", v, len(f.writes()))
+		}
+		f.basis(t, v, basisDelivered)
+		if reads := f.memberReads(); len(reads) != 0 {
+			t.Errorf("a members read was made: %q", reads)
+		}
+	})
+	t.Run("space_read_refused_another_domain", func(t *testing.T) {
+		f := setupTeammate(t)
+		f.deliver(t, senderAs(teammateMessage("spaces/AAA", "DIRECT_MESSAGE"), func(u *api.User) { u.DomainId = "domain-b" }), false)
+		f.g.Configure(refuseReads)
+		f.refuseSpaceRead(t)
+		f.today(t, f.join(t, map[string]any{"space": "spaces/AAA"}), "no_owner_yes", hiddenBareForm)
+		f.nothingTaken(t)
+	})
+	t.Run("members_read_fails_unrefused", func(t *testing.T) {
+		f := setupTeammate(t)
+		f.deliver(t, teammateMessage("spaces/AAA", "DIRECT_MESSAGE"), false)
+		f.g.Configure(func(g *fakegoogle.Server) {
+			g.MembershipReadError = &fakegoogle.MembershipError{HTTP: 403, Status: "PERMISSION_DENIED"}
+			g.MemberListError = &fakegoogle.MembershipError{HTTP: 503, Status: "UNAVAILABLE"}
+		})
+		f.today(t, f.join(t, map[string]any{"space": "spaces/AAA"}), "no_owner_yes", hiddenBareForm)
+		f.nothingTaken(t)
+	})
 }
