@@ -7,10 +7,22 @@ scripts/release-pack-binaries.sh gchat
 scripts/release-pack-binaries.sh slack-full --commit <full-commit-sha>
 ```
 
-The default is HEAD. Builds use a temporary archive of that commit, including
-its `pack.toml`; uncommitted edits are excluded. Go must be installed on the
-build host. All binaries use `CGO_ENABLED=0`, `-trimpath`, and stripped symbols.
-The script prints release, asset, SHA-256 and size columns and writes:
+Add `--os darwin` to build for macOS instead, Apple silicon (arm64) only:
+
+```bash
+scripts/release-pack-binaries.sh gchat --os darwin --commit <full-commit-sha>
+scripts/release-pack-binaries.sh slack-full --os darwin --commit <full-commit-sha>
+```
+
+The default commit is HEAD and the default OS is `linux`. Builds use a
+temporary archive of that commit, including its `pack.toml`; uncommitted edits
+are excluded. Go must be installed on the build host. All binaries use
+`CGO_ENABLED=0`, `-trimpath`, and stripped symbols. The Linux binaries are
+static. The macOS binaries load only the system's own libraries
+(`/usr/lib/libSystem.B.dylib`, `/usr/lib/libresolv.9.dylib`, and the
+CoreFoundation and Security frameworks under `/System/Library/`), and the Go
+linker signs them ad hoc. The script prints release, asset, SHA-256 and size
+columns and writes:
 
 | Release directory/tag | Assets (each also has `<binary>.sha256`) |
 | --- | --- |
@@ -18,6 +30,8 @@ The script prints release, asset, SHA-256 and size columns and writes:
 | `gchat-linux-arm64-<short-commit>` | `gc-gchat-adapter` |
 | `slack-full-linux-amd64-<short-commit>` | `gc-slack-adapter`, `gc-slack-cli` |
 | `slack-full-linux-arm64-<short-commit>` | `gc-slack-adapter`, `gc-slack-cli` |
+| `gchat-darwin-arm64-<short-commit>` (`--os darwin`) | `gc-gchat-adapter` |
+| `slack-full-darwin-arm64-<short-commit>` (`--os darwin`) | `gc-slack-adapter`, `gc-slack-cli` |
 
 Directories live under `dist/`. Short commits use `git rev-parse --short=8`
 (longer only if necessary for uniqueness). Sidecars use `sha256sum` format
@@ -27,12 +41,16 @@ Its `PACKS_PIN`, `GCHAT_COMMIT` and `SLACK_FULL_COMMIT` must identify the source
 commit used here, with the release tag's short commit for asset lookup.
 
 After the approved PR is merged, a maintainer may add `--publish --commit
-<merge-sha>` to create both architecture releases on
-`aphexcx/gascity-packs-prs`. They are prereleases; existing local or remote
-tags are refused. `gh` must be authenticated for that repository. Build-only
-runs need no GitHub credentials. Publishing is separate from opening a PR.
-If publishing stops between amd64 and arm64, delete the first release and its
-tag by hand before re-running; the existing tag otherwise blocks the retry.
+<merge-sha>` to create the releases of the chosen OS on
+`aphexcx/gascity-packs-prs`: both Linux architectures, or with `--os darwin`
+the one macOS release. They are prereleases titled
+`<pack> <version> (<os>/<arch>)`; existing local or remote tags are refused.
+A run checks only its own OS's tags, so the Linux releases of a commit do not
+block its macOS release. `gh` must be authenticated for that repository.
+Build-only runs need no GitHub credentials. Publishing is separate from
+opening a PR. If a Linux publish stops between amd64 and arm64, delete the
+first release and its tag by hand before re-running; the existing tag
+otherwise blocks the retry.
 
 Install the adapter on PATH to start either pack without Go. Each `adapter/run.sh`
 loads its existing secrets configuration, then chooses the corresponding
