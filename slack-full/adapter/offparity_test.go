@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -318,6 +319,32 @@ func TestOffParityWithTheBaseNeverSilentOn(t *testing.T) {
 }
 
 func offParityScript(t *testing.T, neverSilent bool) {
+	// Run the script in an isolated test subprocess so captureLog observes
+	// only log lines emitted by this script itself, never background timers
+	// (such as retrying coalescers) left running by earlier tests in the same
+	// package test binary.
+	if os.Getenv("GO_OFF_PARITY_SUBPROCESS") != "1" {
+		target := "^TestOffParityWithTheBase$"
+		if neverSilent {
+			target = "^TestOffParityWithTheBaseNeverSilentOn$"
+		}
+		args := []string{"-test.run=" + target, "-test.count=1"}
+		if testing.Verbose() {
+			args = append(args, "-test.v")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+		cmd.Env = append(os.Environ(), "GO_OFF_PARITY_SUBPROCESS=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("isolated off-parity run (%s) failed: %v\n%s", target, err, string(out))
+		}
+		if testing.Verbose() {
+			t.Logf("\n%s", strings.TrimSpace(string(out)))
+		}
+		return
+	}
 	now := time.Now()
 	sec := strconv.FormatInt(now.Unix(), 10)
 	ts := func(n int) string { return fmt.Sprintf("%s.%06d", sec, n) }

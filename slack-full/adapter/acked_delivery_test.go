@@ -391,6 +391,8 @@ func newMockAckedSlack(t *testing.T) *mockAckedSlack {
 			_, _ = io.WriteString(w, `{"ok":true,"user":{"id":"U0EXAMPLE1","real_name":"Example Founder","name":"founder"}}`)
 		case "conversations.info":
 			_, _ = io.WriteString(w, `{"ok":true,"channel":{"id":"C0EXAMPLE1","name":"example-room"}}`)
+		case "bots.info":
+			_, _ = io.WriteString(w, `{"ok":true,"bot":{"id":"B0EXAMPLE1","app_id":"A0OTHERAPP","user_id":"U0BOTOTHER","name":"example-app"}}`)
 		default:
 			_, _ = io.WriteString(w, `{"ok":true}`)
 		}
@@ -1652,4 +1654,214 @@ func TestAckedDeliveryN1HookFailOpenPollDrains(t *testing.T) {
 		t.Fatalf("N1 poll fallback order/count wrong: %+v", got)
 	}
 	assertZeroMessageText(t, cityDir, []string{"N1_POLL_ONE", "N1_POLL_TWO"})
+}
+
+func ackedDeliveredTSSuffixes(items []ackedDeliveredItem) []string {
+	out := make([]string, 0, len(items))
+	for _, d := range items {
+		if len(d.MessageTS) >= 6 {
+			out = append(out, d.MessageTS[len(d.MessageTS)-6:])
+		} else {
+			out = append(out, d.MessageTS)
+		}
+	}
+	return out
+}
+
+// runAckedDeliveryOrderLiveLineProbe verifies that when lines are held during a
+// handoff gap and a new session incarnation comes up, a live line arriving
+// before the poll tick or late SessionStart hook is delivered AFTER the held
+// lines, strictly in chronological order and once.
+func runAckedDeliveryOrderLiveLineProbe(t *testing.T, poll string, hookAfter time.Duration) {
+	cityDir := t.TempDir()
+	writeGuaranteedPolicy(t, cityDir, map[string]any{
+		"priority_users": []string{"U0EXAMPLE1"},
+		"target_session": "session-example",
+	})
+	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock()
+	gcMock.running = false
+	gcMock.state = "asleep"
+	gcMock.mu.Unlock()
+	slackMock := newMockAckedSlack(t)
+	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, map[string]string{
+		"SLACK_ACKED_DELIVERY_POLL_INTERVAL": poll,
+	})
+	nowSec := time.Now().Unix()
+	ts1 := fmt.Sprintf("%d.000701", nowSec)
+	ts2 := fmt.Sprintf("%d.000702", nowSec)
+	ts3 := fmt.Sprintf("%d.000703", nowSec)
+	adapter.sendSignedEvent(t, "EvO-1", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts1, Text: "ORDER_LIVE_ONE"})
+	time.Sleep(150 * time.Millisecond)
+	adapter.sendSignedEvent(t, "EvO-2", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts2, Text: "ORDER_LIVE_TWO"})
+	waitAckedUntil(t, 8*time.Second, "2 rows held pending during the gap", func() bool {
+		return ledgerEntriesByState(readLedgerMap(t, cityDir))["pending"] == 2
+	})
+	// Let one poll tick pass with the session still down, so the next tick is a
+	// full interval away at most.
+	time.Sleep(300 * time.Millisecond)
+
+	gcMock.mu.Lock()
+	gcMock.running = true
+	gcMock.state = "awake"
+	gcMock.instanceToken = "tok-order-next"
+	gcMock.generation = 2
+	gcMock.mu.Unlock()
+	flipped := time.Now()
+
+	// Priority user writes again just after the next session came up.
+	adapter.sendSignedEvent(t, "EvO-3", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts3, Text: "ORDER_LIVE_THREE"})
+	sentAfter := time.Since(flipped)
+	if hookAfter > 0 {
+		time.Sleep(hookAfter)
+		_, _, _ = adapter.postInternal("/internal/inbound/session-start", map[string]string{
+			"session_id": "session-example", "incarnation_key": "tok-order-next",
+		})
+	}
+	waitAckedUntil(t, 20*time.Second, "all 3 rows acked", func() bool {
+		counts := ledgerEntriesByState(readLedgerMap(t, cityDir))
+		return counts["acked"] == 3
+	})
+	time.Sleep(500 * time.Millisecond)
+	got := ackedDeliveredTSSuffixes(gcMock.deliveriesFor("tok-order-next"))
+	t.Logf("order live-line poll=%s hook_after=%s third_line_after=%s got=%v want=[000701 000702 000703]",
+		poll, hookAfter, sentAfter.Round(time.Millisecond), got)
+	if strings.Join(got, ",") != "000701,000702,000703" {
+		t.Errorf("OUT OF ORDER or not once: next session received %v (want [000701 000702 000703])", got)
+	}
+}
+
+func TestAckedDeliveryOrderLiveLineAfterStart(t *testing.T) {
+	t.Parallel()
+	t.Run("poll_5s_no_hook", func(t *testing.T) {
+		t.Parallel()
+		runAckedDeliveryOrderLiveLineProbe(t, "5s", 0)
+	})
+	t.Run("poll_5s_hook_after_1s", func(t *testing.T) {
+		t.Parallel()
+		runAckedDeliveryOrderLiveLineProbe(t, "5s", time.Second)
+	})
+}
+
+// runAckedDeliveryOrderKillProbe verifies the same ordering contract in the
+// kill form: two lines are pasted into a busy session's queue (never rendered),
+// the session is killed and a replacement process starts with a new instance
+// token, and a third line arrives `wait` after the replacement is up before the
+// next poll tick.
+func runAckedDeliveryOrderKillProbe(t *testing.T, wait time.Duration) {
+	cityDir := t.TempDir()
+	writeGuaranteedPolicy(t, cityDir, map[string]any{
+		"priority_users": []string{"U0EXAMPLE1"},
+		"target_session": "session-example",
+	})
+	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock()
+	gcMock.busyQueueOnly = true
+	gcMock.activity = "in-turn"
+	gcMock.mu.Unlock()
+	slackMock := newMockAckedSlack(t)
+	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, map[string]string{
+		"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "5s",
+	})
+	session1 := spawnRealSessionChild(t, cityDir)
+	sec := time.Now().Unix()
+	ts1 := fmt.Sprintf("%d.000771", sec)
+	ts2 := fmt.Sprintf("%d.000772", sec)
+	ts3 := fmt.Sprintf("%d.000773", sec)
+	adapter.sendSignedEvent(t, "EvOK-1", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts1, Text: "ORDER_KILL_ONE"})
+	time.Sleep(150 * time.Millisecond)
+	adapter.sendSignedEvent(t, "EvOK-2", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts2, Text: "ORDER_KILL_TWO"})
+	waitAckedUntil(t, 8*time.Second, "2 rows in_flight", func() bool {
+		return ledgerEntriesByState(readLedgerMap(t, cityDir))["in_flight"] == 2
+	})
+	if err := session1.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = session1.Process.Wait()
+	_ = spawnRealSessionChild(t, cityDir)
+	gcMock.mu.Lock()
+	gcMock.busyQueueOnly = false
+	gcMock.activity = "idle"
+	gcMock.instanceToken = "tok-orderk-next"
+	gcMock.generation = 2
+	gcMock.transcript = nil
+	gcMock.mu.Unlock()
+	time.Sleep(wait)
+	adapter.sendSignedEvent(t, "EvOK-3", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts3, Text: "ORDER_KILL_THREE"})
+	waitAckedUntil(t, 20*time.Second, "all 3 rows acked", func() bool {
+		return ledgerEntriesByState(readLedgerMap(t, cityDir))["acked"] == 3
+	})
+	time.Sleep(500 * time.Millisecond)
+	got := ackedDeliveredTSSuffixes(gcMock.deliveriesFor("tok-orderk-next"))
+	t.Logf("order kill-form wait=%s poll=5s got=%v want=[000771 000772 000773]", wait, got)
+	if strings.Join(got, ",") != "000771,000772,000773" {
+		t.Errorf("OUT OF ORDER or not once: new process received %v (want [000771 000772 000773])", got)
+	}
+}
+
+func TestAckedDeliveryOrderKillForm(t *testing.T) {
+	t.Parallel()
+	t.Run("third_line_after_10ms", func(t *testing.T) {
+		t.Parallel()
+		runAckedDeliveryOrderKillProbe(t, 10*time.Millisecond)
+	})
+	t.Run("third_line_after_1500ms", func(t *testing.T) {
+		t.Parallel()
+		runAckedDeliveryOrderKillProbe(t, 1500*time.Millisecond)
+	})
+}
+
+// TestAckedDeliveryOrderPriorityBotPostAfterStart covers case (b): a priority
+// user's bot-shaped post arriving via deliverPriorityUserBotPost right after a
+// new incarnation comes up must also wait behind unacked held lines.
+func TestAckedDeliveryOrderPriorityBotPostAfterStart(t *testing.T) {
+	t.Parallel()
+	cityDir := t.TempDir()
+	writeGuaranteedPolicy(t, cityDir, map[string]any{
+		"priority_users": []string{"U0EXAMPLE1"},
+		"target_session": "session-example",
+	})
+	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock()
+	gcMock.running = false
+	gcMock.state = "asleep"
+	gcMock.mu.Unlock()
+	slackMock := newMockAckedSlack(t)
+	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, map[string]string{
+		"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "5s",
+	})
+	nowSec := time.Now().Unix()
+	ts1 := fmt.Sprintf("%d.000791", nowSec)
+	ts2 := fmt.Sprintf("%d.000792", nowSec)
+	ts3 := fmt.Sprintf("%d.000793", nowSec)
+	adapter.sendSignedEvent(t, "EvOB-1", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts1, Text: "ORDER_BOT_ONE"})
+	time.Sleep(150 * time.Millisecond)
+	adapter.sendSignedEvent(t, "EvOB-2", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts2, Text: "ORDER_BOT_TWO"})
+	waitAckedUntil(t, 8*time.Second, "2 rows held pending during the gap", func() bool {
+		return ledgerEntriesByState(readLedgerMap(t, cityDir))["pending"] == 2
+	})
+	time.Sleep(300 * time.Millisecond)
+
+	gcMock.mu.Lock()
+	gcMock.running = true
+	gcMock.state = "awake"
+	gcMock.instanceToken = "tok-orderb-next"
+	gcMock.generation = 2
+	gcMock.mu.Unlock()
+
+	// Third line arrives via a bot-shaped post carrying the priority user id.
+	adapter.sendSignedEvent(t, "EvOB-3", slackMessageEvent{
+		Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1",
+		User: "U0EXAMPLE1", BotID: "B0EXAMPLE1", AppID: "A0OTHERAPP",
+		TS: ts3, Text: "ORDER_BOT_THREE",
+	})
+	waitAckedUntil(t, 20*time.Second, "all 3 rows acked", func() bool {
+		return ledgerEntriesByState(readLedgerMap(t, cityDir))["acked"] == 3
+	})
+	time.Sleep(500 * time.Millisecond)
+	got := ackedDeliveredTSSuffixes(gcMock.deliveriesFor("tok-orderb-next"))
+	t.Logf("order priority-bot poll=5s got=%v want=[000791 000792 000793]", got)
+	if strings.Join(got, ",") != "000791,000792,000793" {
+		t.Errorf("OUT OF ORDER or not once on priority bot post: next session received %v (want [000791 000792 000793])", got)
+	}
 }
