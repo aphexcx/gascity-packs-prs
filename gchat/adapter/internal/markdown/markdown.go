@@ -147,10 +147,11 @@ func space(c byte) bool {
 }
 
 // link writes "label: address", or the bare address when the label is empty
-// or is the address. The label arrives formatted, with its own emphasis.
+// or is the address (as written, before the address's own encoding). The label
+// arrives formatted, with its own emphasis.
 func (r *renderer) link(label, address string) {
 	label = strings.TrimRight(label, " \t\r\n")
-	if label == "" || label == address {
+	if label == "" || addressBytes.Replace(label) == address {
 		r.write(address)
 		r.from = len(r.buf) - len(address)
 	} else {
