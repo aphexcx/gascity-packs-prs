@@ -6922,6 +6922,9 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		if cfg.inboundRecovery != nil && result.landedUnconfirmed() {
 			cfg.inboundJournal.recordDirect(cfg, msg, result, sessionID, body, "concluded")
 		}
+		if cfg.inboundRecovery != nil {
+			cfg.inboundRecovery.rememberHandoffCarry(cfg, msg, result, sessionID, body)
+		}
 		msg.Text, msg.injectionDirect = body, true
 		result.submission = captureRecoverySubmission(msg)
 		result.targetSessionID = sessionID
@@ -7149,6 +7152,9 @@ func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt del
 			cfg.inboundJournal.record(cfg, msg, receipt)
 			if cfg.inboundRecovery != nil && receipt.landedUnconfirmed() {
 				cfg.inboundJournal.record(cfg, msg, receipt, "concluded")
+			}
+			if cfg.inboundRecovery != nil {
+				cfg.inboundRecovery.rememberHandoffCarry(cfg, msg, receipt, "", "")
 			}
 			if cfg.receiptObserver != nil {
 				cfg.receiptObserver(receipt)
