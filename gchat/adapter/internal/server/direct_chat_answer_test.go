@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -385,4 +387,104 @@ func TestDirectChatAnswerEveryTeammateReadRefused(t *testing.T) {
 		f.today(t, f.join(t, map[string]any{"space": "spaces/AAA"}), "no_owner_yes", hiddenBareForm)
 		f.nothingTaken(t)
 	})
+}
+
+// The delivered evidence belongs to the identity that received it. After
+// the box changes identity, the evidence another identity received never
+// joins a chat with no code.
+func TestDirectChatAnswerEvidenceBelongsToItsIdentity(t *testing.T) {
+	f := hiddenTeammateChat(t)
+	c, err := chat.New(context.Background(), http.DefaultClient, f.cfg.Endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SetIdentityUserID("users/999"); err != nil {
+		t.Fatal(err)
+	}
+	f.c = c
+	f.s.SetClients(c, f.options.GC)
+	f.setOwnDomain("users/999", "domain-a")
+	f.today(t, f.join(t, map[string]any{"space": "spaces/AAA"}), "no_owner_yes", hiddenBareForm)
+	f.nothingTaken(t)
+}
+
+// A state restore never brings the delivered evidence: only inbound, from
+// what Google delivered, writes it.
+func TestDirectChatAnswerRestoreDropsTheEvidence(t *testing.T) {
+	f := setupTeammate(t)
+	backup := ledger.New()
+	backup.IdentityUserID, backup.IdentityDomainID = fakegoogle.UserID, "domain-a"
+	backup.Spaces["spaces/AAA"] = &ledger.SpaceState{Kind: "dm", Wake: "all"}
+	backup.Messages["spaces/AAA/messages/hello"] = &ledger.MessageState{}
+	raw, err := json.Marshal(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hand map[string]any
+	if err = json.Unmarshal(raw, &hand); err != nil {
+		t.Fatal(err)
+	}
+	// What a hand-made backup might try: a teammate's evidence of its own.
+	hand["spaces"].(map[string]any)["spaces/AAA"].(map[string]any)["direct_peer"] = map[string]any{"identity": fakegoogle.UserID, "user": "users/1001", "type": "HUMAN", "domain_id": "domain-a"}
+	raw, _ = json.Marshal(hand)
+	f.s.SetHealth(Health{State: "recovery-required"})
+	status, b, _ := f.call(t, "/state", map[string]string{"action": "restore", "ledger": string(raw)})
+	if status != 200 {
+		t.Fatalf("restore: %d %s", status, shownBody(b))
+	}
+	f.s.SetHealth(Health{State: "ready"})
+	saved, err := os.ReadFile(f.options.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(saved), "direct_peer") || !strings.Contains(string(saved), "spaces/AAA") {
+		t.Errorf("the restored state kept the backup's evidence or lost the chat")
+	}
+	f.g.Configure(refuseReads)
+	f.today(t, f.join(t, map[string]any{"space": "spaces/AAA"}), "no_owner_yes", hiddenBareForm)
+	f.nothingTaken(t)
+}
+
+// Inbound records only another person's sender, as Google delivered it:
+// the identity's own message records nothing, and an edit or a deletion of
+// the teammate's message leaves the record as it was.
+func TestDirectChatAnswerInboundRecordsOnlyTheOtherSender(t *testing.T) {
+	f := setupTeammate(t)
+	p, err := inbound.New(inbound.Options{Config: f.cfg, Ledger: f.l, LedgerMu: f.mu, LedgerPath: f.options.LedgerPath, Chat: f.c, GC: f.options.GC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := func(kind string, m *api.Message) {
+		t.Helper()
+		if _, err := p.Handle(context.Background(), &puller.Event{PubSubID: kind + m.Name, Changes: []puller.Change{{Kind: kind, Space: "spaces/AAA", Message: m}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	peer := func() *ledger.DirectPeer {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if v := f.l.Spaces["spaces/AAA"]; v != nil && v.DirectPeer != nil {
+			copied := *v.DirectPeer
+			return &copied
+		}
+		return nil
+	}
+	own := teammateMessage("spaces/AAA", "DIRECT_MESSAGE")
+	own.Name = "spaces/AAA/messages/own"
+	own.Sender = &api.User{Name: fakegoogle.UserID, Type: "HUMAN", DomainId: "domain-a"}
+	handle("message.created", own)
+	if got := peer(); got != nil {
+		t.Fatalf("the identity's own message was recorded: %+v", got)
+	}
+	m := teammateMessage("spaces/AAA", "DIRECT_MESSAGE")
+	handle("message.created", m)
+	edited := *m
+	edited.Text = "edited"
+	edited.LastUpdateTime = time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)
+	handle("message.updated", &edited)
+	handle("message.deleted", &api.Message{Name: m.Name, Space: m.Space})
+	got := peer()
+	if got == nil || got.User != "users/1001" || got.Type != "HUMAN" || got.DomainID != "domain-a" || got.Mixed {
+		t.Fatalf("record: %+v, want the teammate, not mixed", got)
+	}
 }
