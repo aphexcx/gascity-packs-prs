@@ -443,6 +443,7 @@ type inboundRecovery struct {
 	coalescer          *inboundCoalescer
 	busyMarks          *busyReactionRegistry
 	mu, runMu, ackMu   sync.Mutex
+	retireMu           sync.Mutex // see retire; taken before mu, never inside it
 	state              inboundRecoveryState
 	path               string
 	deadDir            string
@@ -1562,10 +1563,16 @@ func (r *inboundRecovery) tick(startup bool) {
 	r.mu.Unlock()
 }
 
+// retire holds retireMu from its arrived check until the dead letter is
+// written and saved, and settleEntryBySessionProof holds it too, so the two
+// are one step: a settle lands before the check (retire stands down) or after
+// the dead letter is saved (the settle then writes its completion row).
 func (r *inboundRecovery) retire(key string, e inboundRecoveryEntry) {
+	r.retireMu.Lock()
 	r.mu.Lock()
 	if cur, exists := r.state.Entries[key]; exists && !cur.DeliveredAt.IsZero() {
 		r.mu.Unlock()
+		r.retireMu.Unlock()
 		return
 	}
 	r.mu.Unlock()
@@ -1584,6 +1591,7 @@ func (r *inboundRecovery) retire(key string, e inboundRecoveryEntry) {
 		log.Printf("inbound HOLD dead-letter write: %v; retrying the write in %s", err, e.NextAttemptAt.Sub(r.now()))
 	}
 	r.put(key, e)
+	r.retireMu.Unlock()
 	if !e.Retiring {
 		path := filepath.Join(r.deadDir, safePathComponent(e.Inbound.Conversation.ConversationID)+".jsonl")
 		r.deadLetterAlerts.notify(path, e.Inbound, deadLetterMailReason(e.Reason))

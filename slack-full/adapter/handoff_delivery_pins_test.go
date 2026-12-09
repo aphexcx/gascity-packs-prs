@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -316,4 +318,144 @@ func TestHandoffCarryForgottenAtIngestion(t *testing.T) {
 	if stateHoldsText() {
 		t.Fatal("recovery state on disk still holds the line's text after it was proven ingested")
 	}
+}
+
+// TestRetireAndSessionProofSettleAreOneStep pins that retire's check that a
+// line has arrived, its dead-letter write and its saved state are one step
+// against a settle by session proof. A session act that proves the line while
+// retire is between its check and its write must leave either no dead letter
+// or a dead letter followed by its completion row, never a dead letter alone
+// for a line that arrived.
+func TestRetireAndSessionProofSettleAreOneStep(t *testing.T) {
+	base := time.Date(2026, 1, 16, 14, 0, 0, 0, time.UTC)
+	now := base
+
+	const (
+		sessionBead = "sess-mayor-pin-race"
+		conv        = "conv-live-pin-race"
+		channel     = "DTEST02"
+		msgTS       = "1700001000.000200"
+		msgText     = "pebbles counted under the cedar bridge"
+	)
+
+	city := newFakeHandoffCity(sessionBead, conv, func() time.Time { return now })
+	city.inboundReceipts[msgTS] = fmt.Sprintf(
+		`{"delivery":{"receipt_id":"rcpt-pin-race","status":"pending","members":[{"session_id":%q,"status":"pending"}]}}`,
+		sessionBead,
+	)
+	city.pollResponses["rcpt-pin-race"] = fmt.Sprintf(
+		`{"receipt_id":"rcpt-pin-race","state":"concluded","delivery":{"receipt_id":"rcpt-pin-race","status":"pending","members":[{"session_id":%q,"status":"pending"}]}}`,
+		sessionBead,
+	)
+	city.appendEntry(conv, fakeUserEntry(conv, "live-boot-pin-race", base.Add(-10*time.Minute), "living boot prompt"))
+	city.appendEntry(conv, fakeAssistantEntry(conv, "live-boot-done-pin-race", base.Add(-9*time.Minute), "end_turn"))
+
+	cfg, _, _ := newHandoffTestHarness(t, city, &now)
+	r := cfg.inboundRecovery
+
+	msg := externalInboundMessage{
+		ProviderMessageID:  msgTS,
+		Conversation:       conversationRef{Provider: "slack", ConversationID: channel, Kind: "dm"},
+		Actor:              externalActor{ID: "UEXAMPLE2", DisplayName: "Person Two"},
+		Text:               msgText,
+		DedupKey:           "slack-" + msgTS,
+		ReceivedAt:         now,
+		injectionStartedAt: now,
+	}
+	rcpt, err := postInboundWithReceipt(cfg, msg)
+	if err != nil {
+		t.Fatalf("post msg: %v", err)
+	}
+	if err := r.hold(pendingChannelInbound{inbound: msg}, rcpt, true); err != nil {
+		t.Fatalf("hold msg: %v", err)
+	}
+	now = base.Add(6 * time.Second)
+	r.tick(false)
+	key := recoveryKey(msg)
+	if e := r.state.Entries[key]; e.UncertainSince.IsZero() || !e.DeadLetteredAt.IsZero() {
+		t.Fatalf("setup: entry should be uncertain and not dead-lettered: %+v", e)
+	}
+
+	// retire reads the clock after its arrived check and before its
+	// dead-letter write. At that first read, the session's reaction to this
+	// line lands from another goroutine, as a Slack event would. The clock
+	// waits up to a second for that settle; a settle that has to wait for
+	// retire to finish is the order this test asks for.
+	clock := r.now
+	var fired atomic.Bool
+	settled := make(chan struct{})
+	r.now = func() time.Time {
+		if replayCalledFromRetire() && fired.CompareAndSwap(false, true) {
+			go func() {
+				defer close(settled)
+				cfg.inboundJournal.recordSessionAct(ingestionSessionAct{
+					Kind:      "reaction",
+					Source:    "session_react",
+					Channel:   channel,
+					MessageTS: msgTS,
+					SessionID: sessionBead,
+					Emoji:     "eyes",
+					Timestamp: clock(),
+				})
+			}()
+			select {
+			case <-settled:
+			case <-time.After(time.Second):
+			}
+		}
+		return clock()
+	}
+
+	now = base.Add(4 * time.Minute)
+	r.tick(false)
+	if !fired.Load() {
+		t.Fatal("setup: retire never ran at the end of the 3-minute wait")
+	}
+	select {
+	case <-settled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session act's settle never finished")
+	}
+
+	r.mu.Lock()
+	e := r.state.Entries[key]
+	r.mu.Unlock()
+	if e.DeliveredAt.IsZero() {
+		t.Fatalf("line proven by the session's reaction is not marked arrived: %+v", e)
+	}
+	dead, done := 0, 0
+	for _, rec := range readDeadLetterRecords(t, cfg.inboundDeadLetterDir) {
+		if rec.Inbound.ProviderMessageID != msgTS {
+			continue
+		}
+		if rec.ReplayedAt.IsZero() {
+			dead++
+		} else {
+			done++
+		}
+	}
+	if dead != done {
+		t.Fatalf("dead-letter rows for a line that arrived: dead=%d completion=%d; a dead letter needs its completion row", dead, done)
+	}
+
+	reloaded, err := newInboundRecovery(r.path, cfg.inboundDeadLetterDir)
+	if err != nil {
+		t.Fatalf("reload recovery: %v", err)
+	}
+	if err := reloaded.importDeadLetters(); err != nil {
+		t.Fatalf("reload importDeadLetters: %v", err)
+	}
+	if counts := reloaded.counts()[channel]; counts.ByHand != 0 || counts.Dead != 0 || counts.Held != 0 {
+		t.Fatalf("after a reload the arrived line still counts as held or dead-lettered: %+v", counts)
+	}
+}
+
+// replayCalledFromRetire reports whether the function that called the clock
+// is inboundRecovery.retire.
+func replayCalledFromRetire() bool {
+	pcs := make([]uintptr, 4)
+	// Skip runtime.Callers, this function and the clock that called it.
+	n := runtime.Callers(3, pcs)
+	frame, _ := runtime.CallersFrames(pcs[:n]).Next()
+	return strings.HasSuffix(frame.Function, ".(*inboundRecovery).retire")
 }

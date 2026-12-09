@@ -34,6 +34,7 @@ var handoffReplayInventedTexts = []string{
 	"the walnut cart needs a new wheel",
 	"a different note about the orchard gate",
 	"ring the brass bell twice at noon",
+	"pebbles counted under the cedar bridge",
 
 	// Prompts a fake conversation starts with.
 	"mayor boot prompt",

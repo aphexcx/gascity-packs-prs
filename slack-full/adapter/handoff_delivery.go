@@ -908,10 +908,14 @@ func (r *inboundRecovery) settleEntryBySessionProof(key string, proof *ingestion
 	if r == nil || proof == nil {
 		return false
 	}
+	// One step against retire (see retireMu): a dead letter retire has
+	// written is always seen here and gets its completion row.
+	r.retireMu.Lock()
 	r.mu.Lock()
 	e, ok := r.state.Entries[key]
 	if !ok || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.ManualRecovery || e.Reaction {
 		r.mu.Unlock()
+		r.retireMu.Unlock()
 		return false
 	}
 	arrivedAt := proof.Timestamp
@@ -945,6 +949,7 @@ func (r *inboundRecovery) settleEntryBySessionProof(key string, proof *ingestion
 			r.historyWritten(key, e)
 		}
 	}
+	r.retireMu.Unlock()
 	if r.finished != nil {
 		r.finished(e)
 	}
