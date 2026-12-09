@@ -1,0 +1,6 @@
+gp-5qjn: go vet at the head, 95b1e2a9, in a clean clone
+
+  verify -C gchat/adapter go vet ./...
+
+Output, with the exit line this script appends:
+vet rc=0
