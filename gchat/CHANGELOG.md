@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A teammate's direct chat that Google hides until the identity joins can be
+  joined. On a real box Google refused every call there with HTTP 403
+  PERMISSION_DENIED, the join's read of the identity's own membership
+  included, though the teammate's message arrived as a turn; the join
+  stopped at `google_unknown`, so no answer could reach that chat. Now that
+  refused read, in a chat where Google delivered someone else's message and
+  typed it a direct chat, goes on: the teammate test by its reads first,
+  then, if Google refuses those too, the same rule on the sender's type and
+  domain id Google delivered with the messages (basis `teammate_delivered`),
+  then the owner's code. Every answer there short of a join says Google
+  hides the chat. Other refused reads keep their answer. The state file
+  gains `direct_peer` per direct chat; older adapters ignore it.
 - A subscription Google deleted after it expired is made again. Google
   can answer a Get of a deleted subscription with 403 "(or it may not
   exist)", not 404, and the adapter took that 403 as final: it never

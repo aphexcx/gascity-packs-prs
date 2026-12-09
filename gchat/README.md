@@ -206,7 +206,8 @@ reports Google's answer and says the cause is not known yet; it does not
 promise that an organization setting will fix it.
 
 A teammate's direct chat needs no code. After Google shows the identity
-INVITED, and only then, `gc gchat join --space spaces/ID` with no other flag
+INVITED, or hides a direct chat that delivered a message as described
+below, and only then, `gc gchat join --space spaces/ID` with no other flag
 joins when all five of these hold: Google types the conversation
 DIRECT_MESSAGE; one read of its members gives exactly one member who is not
 the identity, and that member is a human; that member's domain id, as Google
@@ -218,19 +219,46 @@ before the write. A box with no owner joins such a chat too. With `--request`
 or `--yes` there, nothing is minted, used or sent, and the answer is
 `no_code_needed`. In every other case the join above is unchanged and the
 owner's code decides: a room, a group chat, a direct chat with a person
-outside the organization, a failed or empty read of the members, more than
-one other member, or an empty domain id on either side. Google's domain id
+outside the organization, a failed or empty read of the members (save
+Google's refusal in a hidden chat, below), more than one other member, or an
+empty domain id on either side. Google's domain id
 alone decides; `GCHAT_ORGANIZATION_DOMAIN` and addresses play no part. The
 join's attempt record and its `gchat join` log line carry `basis`:
 `owner_yes` once an owner's yes was used, `teammate_direct` once the bare
-form met the five conditions. Other attempts carry none, a `no_code_needed`
+form met the five conditions, `teammate_delivered` once it met them on the
+evidence below. Other attempts carry none, a `no_code_needed`
 answer included, and the command's answer never carries it. UNPROVEN: that a
 teammate's new direct chat shows the identity INVITED, that one read of its
 members answers an invited identity and carries the other member's domain
-id, and that a box has learned its own domain id. If Google does not show
-such a chat INVITED, this rule never fires. If the read of its members fails
-or gives no domain id, or the box has not learned its own, the chat needs the
-owner's code.
+id, and that a box has learned its own domain id. A real box showed the
+first false: Google hid the chat instead, as below. If the read of its
+members fails or gives no domain id, or the box has not learned its own, the
+chat needs the owner's code, unless Google refused that read in a hidden chat.
+
+When Google hides the chat. On a real box in December 2026, Google refused
+the identity every call in a teammate's new direct chat with HTTP 403
+PERMISSION_DENIED, the read of its own membership included, though the
+teammate's message arrived as a turn, so the join stopped at
+`google_unknown`. The join now also goes on when that read is refused 403
+PERMISSION_DENIED and the adapter holds a message Google delivered in that
+chat from someone other than the identity, with Google's type for a direct
+chat. It asks the five conditions above by their reads first. If Google
+refuses those reads too (HTTP 403), it asks the same conditions of what
+Google delivered with the chat's messages: one sender other than the
+identity across the messages inbound recorded there, its fields never
+differing, a human, whose domain id is not empty and equals the identity's
+own learned one. Only where C7's evidence is read from changes, not who may
+reach a mayor. That evidence is Google's own sender fields as inbound took
+them from the adapter's subscription or catch-up reads for this identity,
+before any fill from a later read; no message text is read, and a state
+restore drops it. The state file keeps it per direct chat as `direct_peer`,
+which older adapters ignore. Anything else there takes the owner's code,
+and every answer short of a join begins "Google hides this direct chat from
+this identity until it joins". A refused read with no such message keeps
+its old answer. UNPROVEN: that Google delivers the sender's type and domain
+id with the message. One box's live senders arrived with no domain id, which
+is why the sender fill exists; in a hidden chat that fill's read is likely
+refused too, and without the domain id this road ends at the owner's code.
 
 UNPROVEN: Google's pages do not say that creating one's own membership
 accepts an invitation. This command has only fake coverage and awaits a real
