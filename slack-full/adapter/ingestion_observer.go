@@ -24,6 +24,11 @@ import (
 
 const ingestionWindow = 3 * time.Minute
 
+// submitRetryVerifyWindow bounds how long the observer waits after a single
+// idle-boundary submit retry before concluding the paste still did not submit
+// and writing a dead letter.
+const submitRetryVerifyWindow = 30 * time.Second
+
 // The measured consolidator tool call lasts 60-90 minutes. Allow two hours
 // from handoff for rendered input to appear, while still alerting at 3 minutes.
 const ingestionLateWindow = 2 * time.Hour
@@ -50,10 +55,28 @@ type ingestionEvidence struct {
 type ingestionObserver struct {
 	cfg             config
 	now             func() time.Time
+	window          time.Duration
+	retryVerifyWait time.Duration
 	fetch           func(context.Context, string) ([]json.RawMessage, error)
 	notify          func(context.Context, []inboundJournalRecord) error
+	sessionIdle     func(context.Context, string) (bool, error)
+	submitRetry     func(context.Context, string, inboundJournalRecord) (bool, error)
 	resolved        map[string]string
 	preparedBatches []ingestionAlertBatch
+}
+
+func (o *ingestionObserver) observationWindow() time.Duration {
+	if o != nil && o.window > 0 {
+		return o.window
+	}
+	return ingestionWindow
+}
+
+func (o *ingestionObserver) retryVerifyDuration() time.Duration {
+	if o != nil && o.retryVerifyWait > 0 {
+		return o.retryVerifyWait
+	}
+	return submitRetryVerifyWindow
 }
 
 func ingestionDigest(text string) string {
@@ -328,10 +351,15 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 				if copy.DeliveredAt.IsZero() {
 					copy.DeliveredAt = copy.TS
 				}
+				if receiptStatusPending(copy.Status) {
+					copy.UnconfirmedSubmit = true
+				}
 				if old, ok := rows[key]; ok {
 					// Transport polls cannot undo a session-side verdict or
 					// restart a handoff's original observation deadline.
 					handoff := earlierIngestionTime(old.DeliveredAt, copy.DeliveredAt)
+					retriedAt := earlierIngestionTime(old.SubmitRetriedAt, copy.SubmitRetriedAt)
+					unconfirmedSubmit := old.UnconfirmedSubmit || copy.UnconfirmedSubmit
 					canonical := old.CanonicalSessionID
 					completion := copy.Status == "delivered_unseen" && copy.Alerted && copy.Phase == "ingestion_alert"
 					if old.Status == "ingested" ||
@@ -341,6 +369,8 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 						recordDays.selected = days[key].selected
 					}
 					copy.DeliveredAt = handoff
+					copy.SubmitRetriedAt = retriedAt
+					copy.UnconfirmedSubmit = unconfirmedSubmit
 					if canonical != "" {
 						copy.CanonicalSessionID = canonical
 					}
@@ -468,7 +498,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 		if proof == nil {
-			proof, _, err = o.cfg.inboundJournal.sessionActProof(r)
+			proof, _, err = o.sessionActProofFor(r, messages)
 			if err != nil {
 				return err
 			}
@@ -479,11 +509,49 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 			continue
 		}
-		if o.now().Before(r.DeliveredAt.Add(ingestionWindow)) {
+		win := o.observationWindow()
+		if o.now().Before(r.DeliveredAt.Add(win)) {
 			continue
 		}
 		if r.Alerted && r.Status == "delivered_unseen" {
 			continue // Keep looking for late proof without another alert or row.
+		}
+		// Optional single idle-boundary submit retry before dead-lettering.
+		// Persisting submit_retry first ensures a crash cannot retry twice.
+		if o.submitRetry != nil && r.SubmitRetriedAt.IsZero() {
+			idle := true
+			if o.sessionIdle != nil {
+				var idleErr error
+				idle, idleErr = o.sessionIdle(ctx, session)
+				if idleErr != nil {
+					idle = false
+				}
+			}
+			if !idle {
+				if o.now().Before(r.DeliveredAt.Add(win + o.retryVerifyDuration())) {
+					continue
+				}
+			} else {
+				retryRow := r
+				retryRow.Phase = "submit_retry"
+				retryRow.SubmitRetriedAt = o.now()
+				if err := o.cfg.inboundJournal.append(retryRow); err != nil {
+					return err
+				}
+				r.SubmitRetriedAt = retryRow.SubmitRetriedAt
+				submitted, retryErr := o.submitRetry(ctx, session, r)
+				if retryErr == nil && submitted {
+					continue
+				}
+				log.Printf("ingestion observer: submit retry channel=%s ts=%s session=%s submitted=%t err=%v",
+					sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64),
+					sanitizeReceiptLogValue(session, 100), submitted, retryErr)
+				if retryErr != nil {
+					continue
+				}
+			}
+		} else if !r.SubmitRetriedAt.IsZero() && o.now().Before(r.SubmitRetriedAt.Add(o.retryVerifyDuration())) {
+			continue
 		}
 		if r.Status != "delivered_unseen" {
 			r.Status, r.Phase = "delivered_unseen", "ingestion"
@@ -492,6 +560,19 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 		if !r.Alerted {
+			if o.cfg.inboundRecovery != nil {
+				handled, dlErr := o.cfg.inboundRecovery.deadLetterUnconfirmedSubmit(r, unsubmittedSubmitReason(r))
+				if dlErr != nil {
+					failures = append(failures, fmt.Errorf("dead-letter unsubmitted delivery: %w", dlErr))
+					continue
+				}
+				if handled {
+					if err := o.recordAlertResult(r, ingestionCoverageFor([]inboundJournalRecord{r}), messages...); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			batches[r.Channel] = append(batches[r.Channel], r)
 		}
 	}
@@ -508,9 +589,13 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 	for _, channel := range channels {
 		var unseen []inboundJournalRecord
 		for _, r := range batches[channel] {
+			session := r.TargetSessions[0]
+			if r.CanonicalSessionID != "" {
+				session = r.CanonicalSessionID
+			}
 			// Transcript fetches for other targets may have taken time. Observe
 			// successful acts arriving during this pass before sending mail.
-			proof, missing, err := o.cfg.inboundJournal.sessionActProof(r)
+			proof, missing, err := o.sessionActProofFor(r, cache[session])
 			if err != nil {
 				return err
 			}
@@ -527,7 +612,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				}
 			}
 			if len(r.UnseenWindows) == 0 {
-				if err := o.recordAlertResult(r, nil); err != nil {
+				if err := o.recordAlertResult(r, nil, cache[session]...); err != nil {
 					return err
 				}
 				continue
@@ -572,7 +657,11 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			continue
 		}
 		for _, r := range unseen {
-			if err := o.recordAlertResult(r, ingestionCoverageFor([]inboundJournalRecord{r})); err != nil {
+			session := r.TargetSessions[0]
+			if r.CanonicalSessionID != "" {
+				session = r.CanonicalSessionID
+			}
+			if err := o.recordAlertResult(r, ingestionCoverageFor([]inboundJournalRecord{r}), cache[session]...); err != nil {
 				return err
 			}
 		}
@@ -580,16 +669,144 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+func unsubmittedSubmitReason(r inboundJournalRecord) string {
+	if receiptStatusPending(r.Status) || r.UnconfirmedSubmit {
+		return "verify by hand: pasted into the input line but not submitted (no transcript ingestion proof)"
+	}
+	return "verify by hand: delivery not ingested in session transcript"
+}
+
+// sessionActProofFor guards reaction-based proof against hand-read false
+// positives: when the transcript shows no adapter ingestion (caller already
+// checked ingestionProof), a reaction is disqualified if the receipt concluded
+// pending, if the paste is still sitting unconsumed in a queue-operation, or if
+// a prior tool_result hand-read returned the message ts.
+func (o *ingestionObserver) sessionActProofFor(r inboundJournalRecord, messages []json.RawMessage) (*ingestionEvidence, []injectionWindow, error) {
+	pendingSubmit := receiptStatusPending(r.Status) || r.UnconfirmedSubmit
+	unconsumedQueue := len(messages) > 0 && transcriptShowsUnconsumedQueue(messages, r)
+	allow := func(act ingestionSessionAct, msg inboundJournalRecord) bool {
+		if act.Kind != "reaction" {
+			return true
+		}
+		if pendingSubmit || unconsumedQueue {
+			return false
+		}
+		if len(messages) > 0 && transcriptShowsHandRead(messages, msg, act.Timestamp) {
+			return false
+		}
+		return true
+	}
+	return o.cfg.inboundJournal.sessionActProofFiltered(r, allow)
+}
+
+func transcriptShowsUnconsumedQueue(messages []json.RawMessage, r inboundJournalRecord) bool {
+	start := r.StartedAt
+	if start.IsZero() {
+		start = r.DeliveredAt
+	}
+	windows := ingestionMessageWindows(r)
+	for _, raw := range messages {
+		var entry struct {
+			Type        string          `json:"type"`
+			Operation   string          `json:"operation"`
+			Timestamp   time.Time       `json:"timestamp"`
+			IsSidechain bool            `json:"isSidechain"`
+			Content     json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &entry) != nil || entry.IsSidechain || entry.Type != "queue-operation" || entry.Operation != "enqueue" {
+			continue
+		}
+		if !entry.Timestamp.IsZero() && (entry.Timestamp.Before(start.Add(-30*time.Second)) || entry.Timestamp.After(r.DeliveredAt.Add(ingestionLateWindow))) {
+			continue
+		}
+		var text string
+		if json.Unmarshal(entry.Content, &text) != nil {
+			text = string(entry.Content)
+		}
+		if text == "" {
+			continue
+		}
+		if ingestionMatches(text, r) {
+			return true
+		}
+		for _, w := range windows {
+			if w.MessageTS != "" && strings.Contains(text, w.MessageTS) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func transcriptShowsHandRead(messages []json.RawMessage, r inboundJournalRecord, before time.Time) bool {
+	if r.MessageTS == "" {
+		return false
+	}
+	start := r.StartedAt
+	if start.IsZero() {
+		start = r.DeliveredAt
+	}
+	for _, raw := range messages {
+		var entry struct {
+			Type        string    `json:"type"`
+			Timestamp   time.Time `json:"timestamp"`
+			IsSidechain bool      `json:"isSidechain"`
+			Message     struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(raw, &entry) != nil || entry.IsSidechain || entry.Type != "user" {
+			continue
+		}
+		if !entry.Timestamp.IsZero() {
+			if entry.Timestamp.Before(start.Add(-30*time.Second)) || entry.Timestamp.After(r.DeliveredAt.Add(ingestionLateWindow)) {
+				continue
+			}
+			if !before.IsZero() && entry.Timestamp.After(before) {
+				continue
+			}
+		}
+		var blocks []struct {
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(entry.Message.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type != "tool_result" || len(b.Content) == 0 {
+				continue
+			}
+			var s string
+			if json.Unmarshal(b.Content, &s) == nil {
+				if strings.Contains(s, r.MessageTS) {
+					return true
+				}
+			} else if strings.Contains(string(b.Content), r.MessageTS) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestionEvidence) error {
 	if r.CanonicalSessionID != "" {
 		proof.SessionID = r.CanonicalSessionID
 	}
-	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindow))
+	r.Late = !o.now().Before(r.DeliveredAt.Add(o.observationWindow()))
 	r.Status, r.Phase, r.Evidence = "ingested", "ingestion", proof
 	if proof.Kind == "reaction" || proof.Kind == "reply" {
 		r.ProofKind = proof.Kind
 	}
-	return o.cfg.inboundJournal.append(r)
+	if err := o.cfg.inboundJournal.append(r); err != nil {
+		return err
+	}
+	if o.cfg.inboundRecovery != nil {
+		o.cfg.inboundRecovery.clearUnconfirmedSubmit(r.Channel, r.MessageTS, r.ReceiptID)
+	}
+	return nil
 }
 
 // One line per receipt, even when several fanout targets lack proof. Sorting

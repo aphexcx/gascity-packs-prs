@@ -167,7 +167,7 @@ func (cfg config) observeNeverSilent(m externalInboundMessage, r deliveryReceipt
 		} else if errors.As(postErr, &dial) && dial.Op == "dial" {
 			kind = "unreachable"
 		}
-	} else if r.status == "pending" && len(r.members) > 0 && len(concluded) > 0 && concluded[0] {
+	} else if r.status == "pending" && len(r.members) > 0 && len(concluded) > 0 && concluded[0] && !r.terminalHold() {
 		whole := true
 		for _, member := range r.members {
 			if !member.landedWhole() {
