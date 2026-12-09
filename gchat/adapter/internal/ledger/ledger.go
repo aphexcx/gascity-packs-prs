@@ -120,14 +120,16 @@ type SpaceState struct {
 	PageToken     string    `json:"page_token"`
 	FrozenUpper   time.Time `json:"frozen_upper"`
 	// DirectPeer is a direct chat's other person, as Google gave the sender
-	// of the messages it delivered there. Only inbound writes it. Older
-	// readers ignore it.
+	// of the messages it delivered there. Only inbound writes it; a state
+	// restore drops it. Older readers ignore it.
 	DirectPeer *DirectPeer `json:"direct_peer,omitempty"`
 }
 
 // DirectPeer holds Google's own fields for the sender of a delivered message,
-// never its text. Mixed means two deliveries disagreed, so none of it counts.
+// never its text, and the identity that received it. Mixed means two
+// deliveries to that identity disagreed, so none of it counts.
 type DirectPeer struct {
+	Identity string `json:"identity"`
 	User     string `json:"user"`
 	Type     string `json:"type,omitempty"`
 	DomainID string `json:"domain_id,omitempty"`
@@ -135,16 +137,17 @@ type DirectPeer struct {
 }
 
 // NoteDirectPeer records one delivered sender. The record is replaced, never
-// edited in place. A sender that differs in any field from the one already
-// recorded marks the record Mixed for good.
+// edited in place. A delivery to another identity starts the record again.
+// A sender that differs in any field from the one already recorded for the
+// same identity marks the record Mixed for good.
 func (s *SpaceState) NoteDirectPeer(seen DirectPeer) {
 	seen.Mixed = false
 	switch {
-	case s.DirectPeer == nil:
+	case s.DirectPeer == nil || s.DirectPeer.Identity != seen.Identity:
 		s.DirectPeer = &seen
 	case s.DirectPeer.Mixed || *s.DirectPeer == seen:
 	default:
-		s.DirectPeer = &DirectPeer{User: s.DirectPeer.User, Mixed: true}
+		s.DirectPeer = &DirectPeer{Identity: seen.Identity, User: s.DirectPeer.User, Mixed: true}
 	}
 }
 

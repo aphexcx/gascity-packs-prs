@@ -13,7 +13,9 @@
   domain id Google delivered with the messages (basis `teammate_delivered`),
   then the owner's code. Every answer there short of a join says Google
   hides the chat. Other refused reads keep their answer. The state file
-  gains `direct_peer` per direct chat; older adapters ignore it.
+  gains `direct_peer` per direct chat, for the identity that received the
+  messages; a state restore drops it, and older adapters ignore it.
+  UNPROVEN: that Google delivers the sender's domain id with the message.
 - A subscription Google deleted after it expired is made again. Google
   can answer a Get of a deleted subscription with 403 "(or it may not
   exist)", not 404, and the adapter took that 403 as final: it never

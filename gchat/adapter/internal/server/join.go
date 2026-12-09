@@ -406,15 +406,16 @@ func (s *Server) teammateDirect(ctx context.Context, c *chat.Client, space, iden
 	return teammateNo
 }
 
-// refusedOrNo tells Google's refusal of a teammate read (HTTP 403) from any
-// other failure: only a refusal lets a hidden chat's delivered evidence speak.
+// refusedOrNo tells Google's refusal of a teammate read (HTTP 403, on the
+// space read and the members read alike) from any other failure: only a
+// refusal lets a hidden chat's delivered evidence speak.
 func refusedOrNo(err error) teammateAnswer {
 	var g *googleapi.Error
 	if errors.As(err, &g) && g.Code == http.StatusForbidden {
 		return teammateRefused
 	}
 	var m *chat.MembershipError
-	if errors.As(err, &m) && m.HTTP == http.StatusForbidden && m.Status == "PERMISSION_DENIED" {
+	if errors.As(err, &m) && m.HTTP == http.StatusForbidden {
 		return teammateRefused
 	}
 	return teammateNo
@@ -430,8 +431,8 @@ func hiddenRead(err error) bool {
 
 // deliveredDirectChat holds when the state names the identity the join read
 // and holds, for that chat, Google's type DIRECT_MESSAGE and a message Google
-// delivered there from someone other than the identity. Only inbound records
-// either, from what Google delivered.
+// delivered there from someone other than the identity. Both come from what
+// Google answered; neither decides more than which road the join takes.
 func (s *Server) deliveredDirectChat(ctx context.Context, space, identity string) bool {
 	l, err := s.snapshot(ctx)
 	if err != nil || l.IdentityUserID != identity {
@@ -452,12 +453,12 @@ func (s *Server) deliveredDirectChat(ctx context.Context, space, identity string
 // teammateDelivered is C7's test on the evidence Google delivered with a
 // hidden direct chat's turns, asked only after Google refused the teammate
 // test's reads there (gp-d23m). It holds when ALL hold: the chat is a direct
-// chat by Google's type; every message Google delivered there from anyone
-// but the identity came from one sender, whose fields never disagreed; that
-// sender is a human; its domain id, as Google delivered it, is not empty; the
-// identity's own learned domain id is not empty; the two are equal. The
-// sender's fields are Google's, as inbound received them before any fill;
-// no message text is read.
+// chat by Google's type; every message inbound recorded there for this
+// identity from anyone but the identity came from one sender, whose fields
+// never disagreed; that sender is a human; its domain id, as Google
+// delivered it, is not empty; the identity's own learned domain id is not
+// empty; the two are equal. The sender's fields are Google's, as inbound
+// received them before any fill; no message text is read.
 func (s *Server) teammateDelivered(ctx context.Context, space, identity string) bool {
 	l, err := s.snapshot(ctx)
 	if err != nil || l.IdentityUserID != identity || l.IdentityDomainID == "" {
@@ -468,7 +469,7 @@ func (s *Server) teammateDelivered(ctx context.Context, space, identity string) 
 		return false
 	}
 	p := v.DirectPeer
-	return !p.Mixed && p.User != "" && p.User != identity && p.Type == "HUMAN" && p.DomainID != "" && p.DomainID == l.IdentityDomainID
+	return p.Identity == identity && !p.Mixed && p.User != "" && p.User != identity && p.Type == "HUMAN" && p.DomainID != "" && p.DomainID == l.IdentityDomainID
 }
 
 // joinTeammate is the teammate's road (C7, F5), taken on basis. The bare form
