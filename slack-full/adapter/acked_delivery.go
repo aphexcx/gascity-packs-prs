@@ -294,15 +294,16 @@ func (e *ackedDeliveryEntry) lastAttemptTime() time.Time {
 }
 
 type incarnationTrack struct {
-	CanonicalID     string    `json:"canonical_id,omitempty"`
-	Alias           string    `json:"alias,omitempty"`
-	SessionName     string    `json:"session_name,omitempty"`
-	BaseIncarnation string    `json:"base_incarnation,omitempty"`
-	RestartSeq      int       `json:"restart_seq,omitempty"`
-	EffectiveKey    string    `json:"effective_key,omitempty"`
-	Running         bool      `json:"running"`
-	SessionState    string    `json:"session_state,omitempty"` // in_turn | idle | stopped | no_session
-	LastCheckedAt   time.Time `json:"last_checked_at,omitempty"`
+	CanonicalID        string    `json:"canonical_id,omitempty"`
+	Alias              string    `json:"alias,omitempty"`
+	SessionName        string    `json:"session_name,omitempty"`
+	BaseIncarnation    string    `json:"base_incarnation,omitempty"`
+	RestartSeq         int       `json:"restart_seq,omitempty"`
+	EffectiveKey       string    `json:"effective_key,omitempty"`
+	DrainedIncarnation string    `json:"drained_incarnation,omitempty"`
+	Running            bool      `json:"running"`
+	SessionState       string    `json:"session_state,omitempty"` // in_turn | idle | stopped | no_session
+	LastCheckedAt      time.Time `json:"last_checked_at,omitempty"`
 }
 
 type ackedDeliveryState struct {
@@ -809,30 +810,109 @@ func (m *ackedDeliveryManager) retryDelay(attempt int) time.Duration {
 	return d
 }
 
-// CurrentIncarnation probes the target session so live admission knows whether
-// the session is currently running and what its incarnation key is.
-func (m *ackedDeliveryManager) CurrentIncarnation(ctx context.Context, target string) (incarnation string, running bool, canonical string, probeOK bool) {
-	if m == nil {
-		return "", false, "", false
+func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, incarnationKey, deliveryID string) bool {
+	if target == "" || incarnationKey == "" {
+		return false
 	}
-	res, err := m.probeSession(ctx, target)
+	aliases := m.targetAliasesLocked(target)
+	cur := m.state.Entries[deliveryID]
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || e.ReplayInbound == nil {
+			continue
+		}
+		if e.DeliveryID == deliveryID {
+			continue
+		}
+		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
+			continue
+		}
+		if e.hasAttempt(incarnationKey) {
+			continue
+		}
+		if cur == nil {
+			return true
+		}
+		if e.SlackSeq != cur.SlackSeq {
+			if e.SlackSeq < cur.SlackSeq {
+				return true
+			}
+			continue
+		}
+		if e.Channel != cur.Channel {
+			if e.Channel < cur.Channel {
+				return true
+			}
+			continue
+		}
+		if compareSlackTS(e.MessageTS, cur.MessageTS) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// PrepareLiveDispatch probes the target session and enforces the ordered
+// startup drain barrier before any live guaranteed dispatch (both
+// processSlackEvent and deliverPriorityUserBotPost). On the first sight of a
+// new running incarnation — or whenever the current running incarnation has not
+// yet completed its startup drain while earlier unacked rows for the target
+// remain undrained — it runs the ordered startup drain synchronously so held
+// lines always precede new live lines, in order and once.
+//
+// When drainedSelf is true, the startup drain already attempted deliveryID for
+// incarnation (dispatching it in order or recording a deferred retry), so the
+// caller must not post it again on the live path.
+func (m *ackedDeliveryManager) PrepareLiveDispatch(ctx context.Context, target, deliveryID string) (incarnation string, running bool, canonical string, probeOK bool, drainedSelf bool) {
+	if m == nil {
+		return "", false, "", false, false
+	}
+	m.WaitDrainGate(ctx, target)
+	probeCtx, cancel := context.WithTimeout(ctx, ackedDeliveryProbeTimeout)
+	res, err := m.probeSession(probeCtx, target)
+	cancel()
 	if err != nil {
 		// On probe transport error, fall back to cached state if any, else allow live post attempt.
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		if tr := m.findTrackLocked(target); tr != nil {
-			return tr.EffectiveKey, tr.Running, tr.CanonicalID, false
+			return tr.EffectiveKey, tr.Running, tr.CanonicalID, false, false
 		}
-		return "", true, target, false
+		return "", true, target, false, false
 	}
 	m.mu.Lock()
-	tr, _ := m.updateTrackLocked(target, res, m.now())
-	_ = m.saveLedgerLocked()
+	tr, changed := m.updateTrackLocked(target, res, m.now())
 	inc := tr.EffectiveKey
 	run := tr.Running
 	can := tr.CanonicalID
+	needsDrain := false
+	if run && inc != "" {
+		unackedAhead := m.hasEarlierUnackedForIncarnationLocked(can, inc, deliveryID)
+		if changed || tr.DrainedIncarnation != inc {
+			if unackedAhead {
+				needsDrain = true
+			} else if tr.DrainedIncarnation != inc {
+				tr.DrainedIncarnation = inc
+			}
+		}
+	}
+	_ = m.saveLedgerLocked()
 	m.mu.Unlock()
-	return inc, run, can, true
+
+	if !run || inc == "" {
+		return inc, run, can, true, false
+	}
+	if needsDrain {
+		trigger := "live_order_barrier"
+		if changed {
+			trigger = "live_incarnation_change"
+		}
+		_, attempted := m.drainForIncarnationTracked(ctx, can, inc, trigger, deliveryID)
+		return inc, run, can, true, attempted || m.AlreadyDispatchedTo(deliveryID, inc)
+	}
+	// If a drain started on canonical while our probe was in flight, wait for it
+	// before releasing this live line.
+	m.WaitDrainGate(ctx, can)
+	return inc, run, can, true, m.AlreadyDispatchedTo(deliveryID, inc)
 }
 
 func (m *ackedDeliveryManager) AlreadyDispatchedTo(deliveryID, incarnation string) bool {
@@ -1160,8 +1240,13 @@ func (m *ackedDeliveryManager) HandleSessionStart(ctx context.Context, sessionID
 // selects all unacked rows lacking incarnationKey, sorts strictly by
 // (slack_seq ASC, channel ASC, message_ts ASC), and dispatches each once.
 func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, incarnationKey, trigger string) int {
+	drained, _ := m.drainForIncarnationTracked(ctx, target, incarnationKey, trigger, "")
+	return drained
+}
+
+func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, target, incarnationKey, trigger, watchDeliveryID string) (int, bool) {
 	if target == "" || incarnationKey == "" {
-		return 0
+		return 0, false
 	}
 	release := m.acquireDrainGate(ctx, target)
 	defer release()
@@ -1210,11 +1295,15 @@ func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, 
 	})
 
 	drained := 0
+	failed := 0
+	skippedActive := 0
+	watchedAttempted := false
 	for _, item := range queue {
 		if ctx.Err() != nil {
 			break
 		}
 		if !m.AcquireDispatchClaim(item.id) {
+			skippedActive++
 			continue
 		}
 		// Re-check under lock that entry was not acked or dispatched concurrently.
@@ -1227,10 +1316,14 @@ func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, 
 			continue
 		}
 
+		if item.id == watchDeliveryID {
+			watchedAttempted = true
+		}
 		msg := item.replay
 		msg.Text = appendAckedDeliveryTag(msg.Text, item.id)
 		msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnationKey
 		msg.ReceivedAt = m.now()
+		msg.ackedIncarnationKey = incarnationKey
 
 		receipt, err := postInboundWithReceipt(m.cfg, msg)
 		verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
@@ -1240,6 +1333,7 @@ func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, 
 		if ok && e.State != "acked" {
 			now := m.now()
 			if err != nil || verdict == receiptUnconfirmed {
+				failed++
 				e.RetryCount++
 				e.NextRetryAt = now.Add(m.retryDelay(e.RetryCount - 1))
 				_ = m.saveLedgerLocked()
@@ -1284,7 +1378,15 @@ func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, 
 		m.mu.Unlock()
 		m.ReleaseDispatchClaim(item.id)
 	}
-	return drained
+	if ctx.Err() == nil && failed == 0 && skippedActive == 0 {
+		m.mu.Lock()
+		if tr := m.findTrackLocked(target); tr != nil && tr.EffectiveKey == incarnationKey && tr.DrainedIncarnation != incarnationKey {
+			tr.DrainedIncarnation = incarnationKey
+			_ = m.saveLedgerLocked()
+		}
+		m.mu.Unlock()
+	}
+	return drained, watchedAttempted
 }
 
 func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnationKey, ackKind string, now time.Time) (acked bool, healthFlipped bool) {
@@ -1498,12 +1600,13 @@ func (m *ackedDeliveryManager) tick(ctx context.Context) {
 		tr, incarnationChanged := m.updateTrackLocked(target, res, m.now())
 		canonical := tr.CanonicalID
 		effKey := tr.EffectiveKey
+		drainedInc := tr.DrainedIncarnation
 		running := tr.Running
 		_ = m.saveLedgerLocked()
 		m.mu.Unlock()
 
 		if running && effKey != "" {
-			if incarnationChanged || m.hasDuePendingForIncarnation(canonical, effKey) {
+			if incarnationChanged || drainedInc != effKey || m.hasDuePendingForIncarnation(canonical, effKey) {
 				m.drainForIncarnation(ctx, canonical, effKey, "poll")
 			}
 			m.verifyRenderedTranscripts(ctx, canonical, effKey)
