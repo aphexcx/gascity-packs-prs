@@ -2392,3 +2392,400 @@ def test_reply_to_trims_whitespace_before_publishing(monkeypatch):
                     "--reply-to", " 100.000001 ", "--body", "thread this"]) == 0
     assert len(posts) == 1
     assert posts[0]["reply_to_message_id"] == "100.000001"
+
+
+# --------------------------------------------------------------------------
+# Named-step errors, HTTP status surfacing, and no fallback on timeout / 5xx
+# (gp-6wn3 / reply-current hang fix slice 2A).
+# --------------------------------------------------------------------------
+
+import http.server  # noqa: E402
+import socketserver  # noqa: E402
+import threading  # noqa: E402
+
+
+class _OutboundErrorServer:
+    """Real loopback HTTP server modeling gc /extmsg/outbound + adapter fallback."""
+
+    def __init__(
+        self,
+        *,
+        outbound_status: int = 504,
+        outbound_body: bytes = b"",
+        outbound_content_type: str = "application/problem+json",
+        stall_outbound: bool = False,
+        mention_only_channels: dict[str, list[dict[str, str]]] | None = None,
+    ) -> None:
+        self.outbound_status = outbound_status
+        self.outbound_body = outbound_body
+        self.outbound_content_type = outbound_content_type
+        self.stall_outbound = stall_outbound
+        self.mention_only_channels = mention_only_channels or {}
+        self.requests: list[str] = []
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        outer = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def _record(self, method: str) -> str:
+                path = urllib.parse.urlsplit(self.path).path
+                with outer._lock:
+                    outer.requests.append(f"{method} {path}")
+                return path
+
+            def _read_body(self) -> bytes:
+                length = int(self.headers.get("Content-Length") or "0")
+                return self.rfile.read(length) if length > 0 else b""
+
+            def _send(self, code: int, payload: bytes, content_type: str = "application/json") -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = self._record("POST")
+                self._read_body()
+                if path.endswith("/extmsg/outbound"):
+                    if outer.stall_outbound:
+                        outer._stop.wait(timeout=5.0)
+                        return
+                    self._send(
+                        outer.outbound_status,
+                        outer.outbound_body,
+                        content_type=outer.outbound_content_type,
+                    )
+                    return
+                if path.endswith("/svc/slack/publish"):
+                    self._send(200, json.dumps({
+                        "delivered": True,
+                        "message_id": "1700000.999999",
+                    }).encode("utf-8"))
+                    return
+                self._send(404, b'{"detail":"unexpected path"}')
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = self._record("GET")
+                if path.endswith("/svc/slack/mention-only"):
+                    self._send(200, json.dumps({
+                        "channels": outer.mention_only_channels,
+                    }).encode("utf-8"))
+                    return
+                if path.endswith("/sessions"):
+                    self._send(200, json.dumps({"items": []}).encode("utf-8"))
+                    return
+                self._send(404, b'{"detail":"unexpected path"}')
+
+            def log_message(self, *_args: Any, **_kwargs: Any) -> None:
+                return
+
+        class _ThreadingServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._server = _ThreadingServer(("127.0.0.1", 0), _Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @property
+    def base_url(self) -> str:
+        host, port = self._server.server_address
+        return f"http://{host}:{port}"
+
+    def close(self) -> None:
+        self._stop.set()
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2)
+
+
+def test_reply_current_504_with_step_prints_step_and_status_without_fallback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """504 with step=<name> surfaces step and http_status in JSON and stderr,
+    and runs no mention-only fallback HTTP calls."""
+    rc, _common = _import_modules()
+    monkeypatch.delenv("GC_SESSION_NAME", raising=False)
+    body = json.dumps({
+        "title": "Gateway Timeout",
+        "status": 504,
+        "detail": "outbound failed (step=binding-resolve): context deadline exceeded",
+    }).encode("utf-8")
+    srv = _OutboundErrorServer(
+        outbound_status=504,
+        outbound_body=body,
+        mention_only_channels={"D0TESTDM": [{"session_id": "gc-test-session"}]},
+    )
+    try:
+        monkeypatch.setenv("GC_API_BASE_URL", srv.base_url)
+        exit_code = rc.main([
+            "--session", "gc-test-session",
+            "--conversation-id", "D0TESTDM",
+            "--reply-to", "1700000.000100",
+            "--body", "hello",
+        ])
+    finally:
+        srv.close()
+
+    assert exit_code == 1
+    out = capsys.readouterr()
+    envelope = json.loads(out.out)
+    assert envelope["delivered"] is False
+    assert envelope["stage"] == "publish"
+    assert envelope["step"] == "binding-resolve"
+    assert envelope["http_status"] == 504
+    assert envelope["conversation_id"] == "D0TESTDM"
+    assert envelope["session_id"] == "gc-test-session"
+    assert envelope["via"] == "gc"
+    assert "step=binding-resolve" in out.err
+    assert "http_status=504" in out.err
+    assert srv.requests == ["POST /v0/city/test-city/extmsg/outbound"]
+
+
+def test_reply_current_socket_timeout_prints_named_step_without_fallback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Client socket timeout names step=gc-outbound-http-timeout and runs no fallback."""
+    rc, common = _import_modules()
+    monkeypatch.delenv("GC_SESSION_NAME", raising=False)
+    assert common.GC_OUTBOUND_TIMEOUT == 35.0
+    srv = _OutboundErrorServer(
+        stall_outbound=True,
+        mention_only_channels={"D0TESTDM": [{"session_id": "gc-test-session"}]},
+    )
+    try:
+        monkeypatch.setenv("GC_API_BASE_URL", srv.base_url)
+        monkeypatch.setattr(common, "GC_OUTBOUND_TIMEOUT", 0.2)
+        exit_code = rc.main([
+            "--session", "gc-test-session",
+            "--conversation-id", "D0TESTDM",
+            "--reply-to", "1700000.000100",
+            "--body", "hello",
+        ])
+    finally:
+        srv.close()
+
+    assert exit_code == 1
+    out = capsys.readouterr()
+    envelope = json.loads(out.out)
+    assert envelope["delivered"] is False
+    assert envelope["stage"] == "publish"
+    assert envelope["step"] == "gc-outbound-http-timeout"
+    assert "http_status" not in envelope
+    assert "step=gc-outbound-http-timeout" in out.err
+    assert srv.requests == ["POST /v0/city/test-city/extmsg/outbound"]
+
+
+def test_reply_current_urlopen_timeout_skips_fallback_and_prints_named_step(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Direct TimeoutError out of urlopen surfaces step=gc-outbound-http-timeout
+    and never invokes session_is_mention_only_in."""
+    rc, common = _import_modules()
+    monkeypatch.delenv("GC_SESSION_NAME", raising=False)
+    urls_called: list[str] = []
+
+    def timed_out_urlopen(req, timeout=None):
+        urls_called.append(req.full_url)
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", timed_out_urlopen)
+    exit_code = rc.main([
+        "--session", "gc-test-session",
+        "--conversation-id", "D0TESTDM",
+        "--reply-to", "1700000.000100",
+        "--body", "hello",
+    ])
+    assert exit_code == 1
+    out = capsys.readouterr()
+    envelope = json.loads(out.out)
+    assert envelope["delivered"] is False
+    assert envelope["step"] == "gc-outbound-http-timeout"
+    assert "http_status" not in envelope
+    assert "step=gc-outbound-http-timeout" in out.err
+    assert urls_called == ["http://127.0.0.1:8372/v0/city/test-city/extmsg/outbound"]
+
+
+@pytest.mark.parametrize("status,body,expected_step", [
+    (
+        503,
+        json.dumps({
+            "title": "Service Unavailable",
+            "status": 503,
+            "detail": "step=binding-resolve: store temporarily unavailable",
+        }).encode("utf-8"),
+        "binding-resolve",
+    ),
+    (500, b'{"title":"Internal Server Error","status":500,"detail":"boom"}', ""),
+    (502, b"bad gateway", ""),
+])
+def test_reply_current_5xx_skips_mention_only_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    body: bytes,
+    expected_step: str,
+) -> None:
+    """No fallback HTTP call follows any 5xx error from gc outbound."""
+    rc, _common = _import_modules()
+    monkeypatch.delenv("GC_SESSION_NAME", raising=False)
+    srv = _OutboundErrorServer(
+        outbound_status=status,
+        outbound_body=body,
+        mention_only_channels={"C0TESTCHAN": [{"session_id": "gc-test-session"}]},
+    )
+    try:
+        monkeypatch.setenv("GC_API_BASE_URL", srv.base_url)
+        exit_code = rc.main([
+            "--session", "gc-test-session",
+            "--conversation-id", "C0TESTCHAN",
+            "--reply-to", "1700000.000100",
+            "--body", "hello",
+        ])
+    finally:
+        srv.close()
+
+    assert exit_code == 1
+    out = capsys.readouterr()
+    envelope = json.loads(out.out)
+    assert envelope["delivered"] is False
+    assert envelope["http_status"] == status
+    assert f"http_status={status}" in out.err
+    if expected_step:
+        assert envelope["step"] == expected_step
+        assert f"step={expected_step}" in out.err
+    else:
+        assert "step" not in envelope
+        assert "step=" not in out.err
+    assert srv.requests == ["POST /v0/city/test-city/extmsg/outbound"]
+
+
+@pytest.mark.parametrize("detail,expected_step", [
+    ("no active binding for conversation", ""),
+    ("step=binding-resolve: no active binding for conversation", "binding-resolve"),
+    ("step=session-authorize: session does not own conversation", "session-authorize"),
+])
+def test_reply_current_422_binding_or_ownership_still_runs_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    detail: str,
+    expected_step: str,
+) -> None:
+    """422 binding-not-found or ownership refusals still run the mention-only
+    fallback (and preserve step/http_status when the room is not mention-only)."""
+    rc, _common = _import_modules()
+    monkeypatch.delenv("GC_SESSION_NAME", raising=False)
+    body = json.dumps({
+        "title": "Unprocessable Entity",
+        "status": 422,
+        "detail": detail,
+    }).encode("utf-8")
+
+    # Mention-only room: fallback checks adapter and publishes via adapter.
+    srv_mo = _OutboundErrorServer(
+        outbound_status=422,
+        outbound_body=body,
+        mention_only_channels={"C0TESTCHAN": [{"session_id": "gc-test-session"}]},
+    )
+    try:
+        monkeypatch.setenv("GC_API_BASE_URL", srv_mo.base_url)
+        exit_code = rc.main([
+            "--session", "gc-test-session",
+            "--conversation-id", "C0TESTCHAN",
+            "--reply-to", "1700000.000100",
+            "--body", "hello",
+        ])
+    finally:
+        srv_mo.close()
+
+    assert exit_code == 0
+    capsys.readouterr()
+    assert "POST /v0/city/test-city/extmsg/outbound" in srv_mo.requests
+    assert "GET /v0/city/test-city/svc/slack/mention-only" in srv_mo.requests
+    assert "POST /v0/city/test-city/svc/slack/publish" in srv_mo.requests
+
+    # Non-mention-only room: fallback checks adapter, finds no match, and
+    # preserves gc's 422 status (and step when present) on the failure envelope.
+    srv_plain = _OutboundErrorServer(
+        outbound_status=422,
+        outbound_body=body,
+        mention_only_channels={},
+    )
+    try:
+        monkeypatch.setenv("GC_API_BASE_URL", srv_plain.base_url)
+        exit_code = rc.main([
+            "--session", "gc-test-session",
+            "--conversation-id", "C0TESTCHAN",
+            "--reply-to", "1700000.000100",
+            "--body", "hello",
+        ])
+    finally:
+        srv_plain.close()
+
+    assert exit_code == 1
+    out = capsys.readouterr()
+    envelope = json.loads(out.out)
+    assert envelope["delivered"] is False
+    assert envelope["http_status"] == 422
+    assert "http_status=422" in out.err
+    if expected_step:
+        assert envelope["step"] == expected_step
+        assert f"step={expected_step}" in out.err
+    else:
+        assert "step" not in envelope
+        assert "step=" not in out.err
+    assert "GET /v0/city/test-city/svc/slack/mention-only" in srv_plain.requests
+    assert "POST /v0/city/test-city/svc/slack/publish" not in srv_plain.requests
+
+
+@pytest.mark.parametrize("body,content_type", [
+    (
+        b'{"title":"Unprocessable Entity","status":422,"detail":"no active binding"}',
+        "application/problem+json",
+    ),
+    (b"no active binding", "text/plain"),
+])
+def test_reply_current_error_body_with_no_step_behaves_as_today(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    body: bytes,
+    content_type: str,
+) -> None:
+    """An older gc error body with no step leaves 'step' absent from both the
+    JSON envelope and stderr while keeping the existing error contract."""
+    rc, _common = _import_modules()
+    monkeypatch.delenv("GC_SESSION_NAME", raising=False)
+    srv = _OutboundErrorServer(
+        outbound_status=422,
+        outbound_body=body,
+        outbound_content_type=content_type,
+        mention_only_channels={},
+    )
+    try:
+        monkeypatch.setenv("GC_API_BASE_URL", srv.base_url)
+        exit_code = rc.main([
+            "--session", "gc-test-session",
+            "--conversation-id", "C0TESTCHAN",
+            "--reply-to", "1700000.000100",
+            "--body", "hello",
+        ])
+    finally:
+        srv.close()
+
+    assert exit_code == 1
+    out = capsys.readouterr()
+    envelope = json.loads(out.out)
+    assert envelope["delivered"] is False
+    assert envelope["stage"] == "publish"
+    assert envelope["conversation_id"] == "C0TESTCHAN"
+    assert envelope["session_id"] == "gc-test-session"
+    assert envelope["via"] == "gc"
+    assert envelope["http_status"] == 422
+    assert "step" not in envelope
+    assert "-> 422:" in envelope["error"]
+    assert "no active binding" in envelope["error"]
+    assert "publish failed" in out.err
+    assert "http_status=422" in out.err
+    assert "step=" not in out.err
+    assert "GET /v0/city/test-city/svc/slack/mention-only" in srv.requests
