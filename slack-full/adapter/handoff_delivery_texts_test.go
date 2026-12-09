@@ -30,6 +30,10 @@ var handoffReplayInventedTexts = []string{
 	"message after failed handoff",
 	"real deferred body",
 	"different body",
+	"seven paper boats sail past the mill",
+	"the walnut cart needs a new wheel",
+	"a different note about the orchard gate",
+	"ring the brass bell twice at noon",
 
 	// Prompts a fake conversation starts with.
 	"mayor boot prompt",
