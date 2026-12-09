@@ -1158,7 +1158,7 @@ func deliveredPeer(c puller.Change, kind, identity string) *ledger.DirectPeer {
 	if u.Name == "" || u.Name == identity {
 		return nil
 	}
-	return &ledger.DirectPeer{User: u.Name, Type: u.Type, DomainID: u.DomainId}
+	return &ledger.DirectPeer{Identity: identity, User: u.Name, Type: u.Type, DomainID: u.DomainId}
 }
 
 func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool) error {
