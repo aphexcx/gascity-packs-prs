@@ -773,10 +773,14 @@ func deliverPriorityUserBotPost(cfg config, env slackEventEnvelope, msg slackMes
 		DedupKey:         "slack-" + msg.TS,
 		ReceivedAt:       time.Now().UTC(),
 	}
-	id, taggedInbound, alreadyAcked, err := cfg.ackedDelivery.Admit(
+	targetSession := cfg.ackedDelivery.resolveTargetSession(msg.Channel, "")
+	// A room binding the target mention-only is not on the target's gc route:
+	// the post goes by the target's own route (gp-67i4).
+	route, _ := cfg.ackedDelivery.DirectRoute(msg.Channel, targetSession, false, "")
+	id, taggedInbound, alreadyAcked, err := cfg.ackedDelivery.AdmitRoute(
 		inbound,
 		captureRecoveryParts(pendingChannelInbound{inbound: inbound, body: taggedBody, files: files}),
-		msg.User, "priority_user", "", prov,
+		msg.User, "priority_user", "", prov, route, "",
 	)
 	if err != nil {
 		log.Printf("peer-bot priority user write-ahead failed chan=%s ts=%s: %v", msg.Channel, msg.TS, err)
@@ -785,7 +789,12 @@ func deliverPriorityUserBotPost(cfg config, env slackEventEnvelope, msg slackMes
 	if alreadyAcked {
 		return
 	}
-	targetSession := cfg.ackedDelivery.resolveTargetSession(msg.Channel, "")
+	if route == ackedRouteSession {
+		cfg.ackedDelivery.HandOffDirect(context.Background(), id)
+		log.Printf("peer-bot: admitted priority user post with provenance=%q chan=%s ts=%s user=%s delivery_id=%s route=session",
+			prov, msg.Channel, msg.TS, msg.User, id)
+		return
+	}
 	inc, running, canonical, probeOK, drainedSelf := cfg.ackedDelivery.PrepareLiveDispatch(context.Background(), targetSession, id)
 	if probeOK && !running {
 		cfg.ackedDelivery.RecordDispatchResult(id, canonical, "", false, deliveryReceipt{}, nil)
