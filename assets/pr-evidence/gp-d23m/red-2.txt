@@ -1,0 +1,51 @@
+TestDirectChatAnswer (internal/server) at 1a1882ec: the first and second tests on START's code
+counts: FAIL 21, PASS 8
+FAIL TestDirectChatAnswerDeliveredTeammateJoinsWithNoCode (3.54s)
+    direct_chat_answer_test.go:102: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_code_needed "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). This is a direct chat with a person of this organization; it needs no owner'
+    direct_chat_answer_test.go:102: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_code_needed "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). This is a direct chat with a person of this organization; it needs no owner'
+    direct_chat_answer_test.go:107: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want joined
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses/another_domain (0.33s)
+    direct_chat_answer_test.go:170: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses/sender_domain_empty (0.28s)
+    direct_chat_answer_test.go:170: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses/own_domain_empty (0.23s)
+    direct_chat_answer_test.go:170: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses/sender_is_a_bot (0.2s)
+    direct_chat_answer_test.go:170: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses/sender_type_unknown_and_text_claims_one (0.18s)
+    direct_chat_answer_test.go:170: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses/two_senders (0.18s)
+    direct_chat_answer_test.go:170: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses/domain_only_filled_in_by_a_later_read (0.12s)
+    direct_chat_answer_test.go:170: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerDeliveredEvidenceRefuses (1.53s)
+FAIL TestDirectChatAnswerHiddenChatStillAsksTheTeammateTest/members_read_answers_a_teammate (0.11s)
+    direct_chat_answer_test.go:188: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown] with 0 writes, want joined with one
+FAIL TestDirectChatAnswerHiddenChatStillAsksTheTeammateTest/members_read_answers_another_domain (0.09s)
+    direct_chat_answer_test.go:199: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerHiddenChatStillAsksTheTeammateTest (0.2s)
+FAIL TestDirectChatAnswerHiddenChatTakesTheOwnersRoad (0.11s)
+    direct_chat_answer_test.go:211: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+    direct_chat_answer_test.go:216: --request: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want requested with a code and the hidden chat named
+FAIL TestDirectChatAnswerHiddenChatWithNoOwner/teammate_joins (0.09s)
+    direct_chat_answer_test.go:246: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown] with 0 writes, want joined with one
+FAIL TestDirectChatAnswerHiddenChatWithNoOwner/another_domain_refused (0.16s)
+    direct_chat_answer_test.go:255: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerHiddenChatWithNoOwner (0.26s)
+FAIL TestDirectChatAnswerRefusalNamesTheHiddenChat (0.09s)
+    direct_chat_answer_test.go:268: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want permission_missing naming the hidden chat
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat/nothing_delivered (0.02s)
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat/delivered_in_a_room (0.1s)
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat/delivered_in_a_group_chat (0.1s)
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat/delivered_in_another_direct_chat (0.1s)
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat/only_the_identitys_own_message (0.03s)
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat/state_learned_for_another_account (0.09s)
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat/refused_with_another_status (0.12s)
+PASS TestDirectChatAnswerOnlyADeliveredDirectChat (0.55s)
+FAIL TestDirectChatAnswerEveryTeammateReadRefused/space_read_refused_teammate_joins (0.18s)
+    direct_chat_answer_test.go:363: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown] with 0 writes, want joined with one
+FAIL TestDirectChatAnswerEveryTeammateReadRefused/space_read_refused_another_domain (0.15s)
+    direct_chat_answer_test.go:375: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerEveryTeammateReadRefused/members_read_fails_unrefused (0.09s)
+    direct_chat_answer_test.go:385: got map[message:Google answered HTTP 403 PERMISSION_DENIED. Nothing changed. recorded:true result:google_unknown], want START's no_owner_yes "Google hides this direct chat from this identity until it joins: it refused the read of the identity's own membership (HTTP 403 PERMISSION_DENIED). The join could not confirm a teammate's direct chat, so the owner's code decid
+FAIL TestDirectChatAnswerEveryTeammateReadRefused (0.43s)
