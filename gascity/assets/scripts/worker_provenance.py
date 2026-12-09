@@ -18,8 +18,10 @@ SCHEMA = "gc.worker-close.v1"
 SOURCE = "gc-worker-close/v1/"
 # The first five are the words the core close gate accepts. staged is not a
 # closing word: it records finished work handed back open for a read, and the
-# recorder, as for every word, closes nothing.
-OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned", "staged")
+# recorder, as for every word, closes nothing. waits is not one either: it
+# records work handed over and a bead given back open, blocked by a gate until
+# an event that is not the worker's to make.
+OUTCOMES = ("shipped", "ran", "no-op", "blocked", "abandoned", "staged", "waits")
 GC_BIN = os.environ.get("GC_BIN") or "gc"
 
 

@@ -1,0 +1,30 @@
+=== RUN   TestRenewalRefusedWithA403AsksTheList
+=== RUN   TestRenewalRefusedWithA403AsksTheList/deleted_in_between
+    gone_test.go:192: not made again at once: err=events: reconcile subscriptions/1: googleapi: Error 403: Permission denied on subscription (or it may not exist).
+        Details:
+        [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "reason": "SUBSCRIPTION_ACCESS_DENIED"
+          }
+        ] state={Name:subscriptions/1 State:ACTIVE Expiry:2026-01-02 07:04:05 +0000 UTC Target://chat.googleapis.com/spaces/-}
+=== RUN   TestRenewalRefusedWithA403AsksTheList/still_live
+--- FAIL: TestRenewalRefusedWithA403AsksTheList (0.07s)
+    --- FAIL: TestRenewalRefusedWithA403AsksTheList/deleted_in_between (0.04s)
+    --- PASS: TestRenewalRefusedWithA403AsksTheList/still_live (0.03s)
+=== RUN   TestDroppedCreateHoldsBeforeCreatingAgain
+    gone_test.go:217: created again while the first create may still run: err=events: ALREADY_EXISTS but subscription is not yet discoverable creates=2
+--- FAIL: TestDroppedCreateHoldsBeforeCreatingAgain (0.00s)
+FAIL
+FAIL	gchat-adapter/internal/events	0.278s
+=== RUN   TestRestartInAChatRefusalOutageKeepsItsKey
+    credential_outage_test.go:222: the restart started a new outage: gchat: credentials|gchat:examplecity:default:credentials:18f30a2b3cc052341ff6570ff3336506791320e0873e17257edbd6158ec36785, want a key ending :credentials:bf65be4429a02ec8eb32afed7dd455892e6fd6593c91ce692042703afb03b4e0
+--- FAIL: TestRestartInAChatRefusalOutageKeepsItsKey (0.37s)
+=== RUN   TestStateHandlerRefusesLostLockBeforeRecovery
+2026/12/08 08:55:24 ERROR state lock ownership lost operation=state_lock
+    state_lock_test.go:92: refused recovery changed the ledger: <nil>
+--- FAIL: TestStateHandlerRefusesLostLockBeforeRecovery (0.12s)
+FAIL
+FAIL	gchat-adapter/internal/app	0.774s
+FAIL
+rc=1

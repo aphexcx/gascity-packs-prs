@@ -1,0 +1,2872 @@
+HEAD e6ebcd8fa72f36ac2d67c332feadbf32b493b0d4 with tests/test_gc_role_worker_fragment.py and tests/test_gc_role_prompt_integration.py from b2bf54bc7c419bde5be1608e35f9a3fa03762596
+changed against HEAD:
+M  tests/test_gc_role_prompt_integration.py
+M  tests/test_gc_role_worker_fragment.py
+gascity/ against HEAD: unchanged
+start 2026-12-03T23:34:21Z
+== rows
+1a who ends a card wait, row in waits paragraph: False
+1b mail sentence + card road, row in waits paragraph: False
+1b card road alone in waits paragraph: False
+1c read-back row in returning paragraph: False
+card service test: FAIL (the role fragment)
+== fragment
+...........................................F...FF..                      [100%]
+=================================== FAILURES ===================================
+________________ test_waits_paragraph_names_each_step_in_order _________________
+
+    def test_waits_paragraph_names_each_step_in_order() -> None:
+        waits = waits_paragraph()
+        at = 0
+        for row in WAIT_HAND_BACK:
+>           assert row in waits, row
+E           AssertionError: A mail to your session has no reader once the session ends, so for a mail, send its recipient one mail naming the bead and the gate, asking for the answer as a comment on the bead followed by `gc bd gate resolve <gate id>`. For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.
+E           assert 'A mail to your session has no reader once the session ends, so for a mail, send its recipient one mail naming the bea...ing that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.' in '`waits` is not one of the five and closes nothing either. A bead waits, given back open with a gate that blocks it, w...on the bead is not yours: no heartbeat, update, or close. Then end the turn by the Continue section, as after a close.'
+
+tests/test_gc_role_worker_fragment.py:965: AssertionError
+_______________ test_no_card_service_is_said_to_end_a_card_wait ________________
+
+    def test_no_card_service_is_said_to_end_a_card_wait() -> None:
+        # Whoever answers a card resolves its gate, as for a mail; nothing else does. Read flattened,
+        # so the two words broken across a line are found too.
+        docstring = ast.get_docstring(ast.parse(WAIT_SWEEP.read_text(encoding="utf-8")), clean=False)
+        assert docstring
+        for name, text in (
+            ("the role fragment", fragment()),
+            ("the pack README", README.read_text(encoding="utf-8")),
+            ("the wait-sweep docstring", docstring),
+        ):
+>           assert "card service" not in flat(text).lower(), name
+E           AssertionError: the role fragment
+E           assert 'card service' not in '{{ define ".... {{- end }}'
+E             
+E             'card service' is contained here:
+E             ?           ^^^^^^ ^^^^                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      ...
+E             
+E             ...Full output truncated, use '-vv' to show
+
+tests/test_gc_role_worker_fragment.py:1011: AssertionError
+__ test_returning_session_reads_the_newest_waits_comment_and_checks_the_event __
+
+    def test_returning_session_reads_the_newest_waits_comment_and_checks_the_event() -> None:
+        back = return_paragraph()
+        rows = (
+            "Before any other step, read its newest comment that starts with `WAITS` and every "
+            "comment after it, check that the event its `waits for:` line names really came (the PR "
+            "merged, the ticket closed, or the answer to the card or the mail on the bead), "
+            'and end the old wait with `gc bd update "$CLAIMED_BEAD_ID" --unset-metadata wait.gate '
+            "--unset-metadata wait.since --unset-metadata wait.missed_at`.",
+            # The old keys go either way, so a new wait starts with no miss recorded.
+            "When the event came, take up again what its `held:` line names and go on from its "
+            "`first step:` line.",
+            "When it did not come, give the bead back to wait again by that paragraph, with a new "
+            "`WAITS` comment and a new gate, mail the mayor once naming the bead and the event, and end.",
+        )
+        at = 0
+        for row in rows:
+>           assert row in back, row
+E           AssertionError: Before any other step, read its newest comment that starts with `WAITS` and every comment after it, check that the event its `waits for:` line names really came (the PR merged, the ticket closed, or the answer to the card or the mail on the bead), and end the old wait with `gc bd update "$CLAIMED_BEAD_ID" --unset-metadata wait.gate --unset-metadata wait.since --unset-metadata wait.missed_at`.
+E           [one line held back here: pytest's short repr of the row above cut off the gc in front of the store command, and tests/test_no_bare_bd_commands.py refuses that text in a tracked file; the line above carries the whole row]
+
+tests/test_gc_role_worker_fragment.py:1030: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_waits_paragraph_names_each_step_in_order
+FAILED tests/test_gc_role_worker_fragment.py::test_no_card_service_is_said_to_end_a_card_wait
+FAILED tests/test_gc_role_worker_fragment.py::test_returning_session_reads_the_newest_waits_comment_and_checks_the_event
+3 failed, 48 passed in 0.15s
+fragment exit=1
+== render
+..FFFFFFFF.............................................................. [ 75%]
+............FFFFFFF..FF                                                  [100%]
+=================================== FAILURES ===================================
+_ test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), city_binding = 'gc'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7984418000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7984418000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), city_binding = 'gascity'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7983d04000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7983d04000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), city_binding = 'custom'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7984c4c000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7984c4c000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), city_binding = 'bmad'
+pack_path = 'bmad', agent = 'bmad.story-implementer'
+persona_heading = '# BMAD Story Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# BMAD Story Implementer\n\n# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, G...nds, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.\n'
+persona_heading = '# BMAD Story Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7983d3c000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7983d3c000> = '# BMAD Story Implementer # GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas Cit...mands, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>')
+city_binding = 'superpowers', pack_path = 'superpowers'
+agent = 'superpowers.implementer', persona_heading = '# Superpowers Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# Superpowers Implementer\n\n# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, ...s, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.\n'
+persona_heading = '# Superpowers Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7983d50000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7983d50000> = '# Superpowers Implementer # GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas Ci...nds, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), city_binding = 'gstack'
+pack_path = 'gstack', agent = 'gstack.implementer'
+persona_heading = '# gstack Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# gstack Implementer\n\n# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas C...ider-native subagents, slash commands, task tools, or the\nupstream gstack runtime. You are the implementation lane.\n'
+persona_heading = '# gstack Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7984418000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7984418000> = '# gstack Implementer # GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `g...rovider-native subagents, slash commands, task tools, or the upstream gstack runtime. You are the implementation lane.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>')
+city_binding = 'compound-engineering', pack_path = 'compound-engineering'
+agent = 'compound-engineering.ce-work'
+persona_heading = '# Compound Engineering Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# Compound Engineering Worker\n\n# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-...xt asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.\n"
+persona_heading = '# Compound Engineering Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7983d88000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7983d88000> = "# Compound Engineering Worker # GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Ga...text asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.".count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), city_binding = 'profiler'
+pack_path = 'profiler', agent = 'profiler.profile-analyst'
+persona_heading = '# Profile Analyst'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:438: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# Profile Analyst\n\n# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City... zero.\n\nThis is read-only analysis of capture data. Do not modify the profiled rig's\nsource, beads, or artifacts.\n"
+persona_heading = '# Profile Analyst'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7983534000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7983534000> = "# Profile Analyst # GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `grap... not a zero. This is read-only analysis of capture data. Do not modify the profiled rig's source, beads, or artifacts.".count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_city_lane_renders_the_standing_notes_once_after_the_role_text[gascity] __
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), binding = 'gascity'
+
+    @pytest.mark.parametrize("binding", ["gascity", "gc", "custom"])
+    def test_city_lane_renders_the_standing_notes_once_after_the_role_text(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n", binding=binding,
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n", binding=binding,
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:851: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7983d58000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7983d58000> = "# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...the risk line of the PR body lines above, and never invent one. Until that list exists, your city's merge rule stands.".count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+____ test_city_lane_renders_the_standing_notes_once_after_the_role_text[gc] ____
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), binding = 'gc'
+
+    @pytest.mark.parametrize("binding", ["gascity", "gc", "custom"])
+    def test_city_lane_renders_the_standing_notes_once_after_the_role_text(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n", binding=binding,
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n", binding=binding,
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:851: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7984c20000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7984c20000> = "# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...the risk line of the PR body lines above, and never invent one. Until that list exists, your city's merge rule stands.".count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+__ test_city_lane_renders_the_standing_notes_once_after_the_role_text[custom] __
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), binding = 'custom'
+
+    @pytest.mark.parametrize("binding", ["gascity", "gc", "custom"])
+    def test_city_lane_renders_the_standing_notes_once_after_the_role_text(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n", binding=binding,
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n", binding=binding,
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:851: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x79834e0000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x79834e0000> = "# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...the risk line of the PR body lines above, and never invent one. Until that list exists, your city's merge rule stands.".count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_________ test_city_lane_renders_the_pr_body_lines_once_each_in_order __________
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>')
+
+    def test_city_lane_renders_the_pr_body_lines_once_each_in_order(
+        tmp_path: Path, gc_test_bin: Path,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n",
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n",
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:898: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x798349c000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x798349c000> = "# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...the risk line of the PR body lines above, and never invent one. Until that list exists, your city's merge rule stands.".count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_city_lane_renders_the_code_ownership_sentence_once_where_called[gascity] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), binding = 'gascity'
+
+    @pytest.mark.parametrize("binding", ["gascity", "custom"])
+    def test_city_lane_renders_the_code_ownership_sentence_once_where_called(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        head = REPO_ROOT / "gascity"
+        assert fragment_text(CODE_OWNERSHIP_FRAGMENT) == CODE_OWNERSHIP_SENTENCE
+        renders = {
+            name: render_city_lane(gc_test_bin, tmp_path / name, gascity_pack=head, prompt=prompt, binding=binding)
+            for name, prompt in (
+                ("role", f"{ROLE_CALL}\n"),
+                ("ownership", f"{ROLE_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+                ("notes", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n"),
+                ("all", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+            )
+        }
+        for result in renders.values():
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>           assert_clean_worker_render(result.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:937: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x79834f8000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x79834f8000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_city_lane_renders_the_code_ownership_sentence_once_where_called[custom] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>'), binding = 'custom'
+
+    @pytest.mark.parametrize("binding", ["gascity", "custom"])
+    def test_city_lane_renders_the_code_ownership_sentence_once_where_called(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        head = REPO_ROOT / "gascity"
+        assert fragment_text(CODE_OWNERSHIP_FRAGMENT) == CODE_OWNERSHIP_SENTENCE
+        renders = {
+            name: render_city_lane(gc_test_bin, tmp_path / name, gascity_pack=head, prompt=prompt, binding=binding)
+            for name, prompt in (
+                ("role", f"{ROLE_CALL}\n"),
+                ("ownership", f"{ROLE_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+                ("notes", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n"),
+                ("all", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+            )
+        }
+        for result in renders.values():
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>           assert_clean_worker_render(result.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:937: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7984c50000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7984c50000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_city_lane_without_the_calls_renders_byte_identical_to_the_pack_without_the_fragments _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>')
+
+    def test_city_lane_without_the_calls_renders_byte_identical_to_the_pack_without_the_fragments(
+        tmp_path: Path, gc_test_bin: Path,
+    ) -> None:
+        prompt = f"{ROLE_CALL}\n"
+        with_fragments = render_city_lane(
+            gc_test_bin, tmp_path / "with", gascity_pack=REPO_ROOT / "gascity", prompt=prompt,
+        )
+        without_fragments = render_city_lane(
+            gc_test_bin, tmp_path / "without",
+            gascity_pack=gascity_pack_without_new_fragments(tmp_path / "base-pack"), prompt=prompt,
+        )
+    
+        for result in (with_fragments, without_fragments):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+        # Anchored to a real render: two raw-source fallbacks would also be equal.
+>       assert_clean_worker_render(with_fragments.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:966: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x798442c000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x798442c000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-standing-notes" }}] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>')
+call = '{{ templateFirst . "gc-standing-notes" }}'
+
+    @pytest.mark.parametrize("call", [STANDING_NOTES_CALL, CODE_OWNERSHIP_CALL])
+    def test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text(
+        tmp_path: Path, gc_test_bin: Path, call: str,
+    ) -> None:
+        """The README's form: on an import below the fragment's commit the call
+        renders nothing, silently, and the lane renders its role text."""
+        old_pin = gascity_pack_without_new_fragments(tmp_path / "base-pack")
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n",
+        )
+        rendered = render_city_lane(
+            gc_test_bin, tmp_path / "render", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n\n{call}\n",
+        )
+    
+        for result in (role_only, rendered):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(rendered.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:1016: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...c.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n\n\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7983d7c000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7983d7c000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+_ test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-code-ownership" }}] _
+
+tmp_path = PosixPath('<tmp>')
+gc_test_bin = PosixPath('<home-path>')
+call = '{{ templateFirst . "gc-code-ownership" }}'
+
+    @pytest.mark.parametrize("call", [STANDING_NOTES_CALL, CODE_OWNERSHIP_CALL])
+    def test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text(
+        tmp_path: Path, gc_test_bin: Path, call: str,
+    ) -> None:
+        """The README's form: on an import below the fragment's commit the call
+        renders nothing, silently, and the lane renders its role text."""
+        old_pin = gascity_pack_without_new_fragments(tmp_path / "base-pack")
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n",
+        )
+        rendered = render_city_lane(
+            gc_test_bin, tmp_path / "render", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n\n{call}\n",
+        )
+    
+        for result in (role_only, rendered):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(rendered.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:1016: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker fo...c.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n\n\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The five gc.work_outcome words the close gate accepts, one bullet each
+        # (blocked and abandoned share one), and the recorder's ran and artifact forms.
+        for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
+            assert prompt.count(bullet) == 1, bullet
+        assert "shipped|no-op|blocked|abandoned" not in prompt
+        assert "sets `gc.work_commit` to that path instead (no `gc.work_branch` is needed)" in close
+        assert "It records all five words" in close
+        # staged renders once, as a paragraph after the five bullets and never as a
+        # bullet: the work is done and the bead is handed back open, not closed.
+        assert prompt.count("`staged` is not one of the five and closes nothing.") == 1
+        assert prompt.count("- `staged`") == 0
+        assert close.index("- `blocked` or `abandoned`:") < close.index(
+            "`staged` is not one of the five and closes nothing.")
+        assert '"$CLAIMED_BEAD_ID" --outcome staged`' in close
+        assert "Close nothing unless the bead's own contract says close; then close as it says." in close
+        assert "--unset-metadata gc.routed_to" in close
+        # A staged bead goes back only to a named session: a pool, or a recipient
+        # the worker cannot place, goes to `mayor` with a line saying so. The pool
+        # way of the round before renders nowhere.
+        named_only = ("A staged bead goes back only to a named session: when the recipient the bead "
+                      "names is a pool, or one you cannot tell to be a named session (a role, a route, "
+                      "a name you cannot place), or when the give-back form the bead names does not "
+                      "give the bead to a named session (a form that would leave the bead open and "
+                      "unassigned, or on a pool's route), the recipient is `mayor`, the bead goes back "
+                      "by the form below and not by its own, and the hand-back message says so, "
+                      "naming the recipient or the form the bead named.")
+        pool_sentence = ("If the recipient is a pool, not a named session, leave the assignee empty "
+                         "and set `gc.routed_to` to that pool, as pool dispatch does:")
+        assert " ".join(prompt.split()).count(named_only) == 1
+        assert named_only in close
+        assert " ".join(prompt.split()).count(pool_sentence) == 0
+        assert "gc.routed_to=<pool>" not in prompt
+        assert "The staged hand-back is the second exception to this end-of-turn rule" in " ".join(prompt.split())
+        # The wait hand-back (gp-cds2): the third exception, its paragraph once in
+        # Close after the staged one, and the returning session's paragraph once in
+        # Claim; the bead is blocked before it is given back.
+        flat_prompt = " ".join(prompt.split())
+        assert flat_prompt.count("The wait hand-back is the third exception to this end-of-turn rule") == 1
+        assert prompt.count("`waits` is not one of the five and closes nothing either.") == 1
+        assert close.index("`staged` is not one of the five and closes nothing.") < close.index(
+            "`waits` is not one of the five and closes nothing either.") < close.index(
+            "Do not substitute `gc.outcome` for `gc.work_outcome`.")
+        raw_close = prompt.split("## Close", 1)[1].split("## Continue", 1)[0]
+        waits = " ".join(raw_close.split("`waits` is not one of the five and closes nothing either.", 1)[1]
+                         .split("\n\n", 1)[0].split())
+        assert waits.index("(c) Block the bead before you let go of it") < waits.index(
+            '--status open --assignee ""')
+        assert '"$CLAIMED_BEAD_ID" --outcome waits`' in waits
+        # A card's wait goes the mail road, once, in that paragraph.
+        card_road = ("For a card, take the same road: mail `mayor` one mail naming the card id, the "
+                     "bead and the gate, asking that whoever answers the card put the answer on the "
+                     "bead as a comment and then run `gc bd gate resolve <gate id>`.")
+>       assert flat_prompt.count(card_road) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7984470000>('For a card, take the same road: mail `mayor` one mail naming the card id, the bead and the gate, asking that whoever answers the card put the answer on the bead as a comment and then run `gc bd gate resolve <gate id>`.')
+E        +    where <built-in method count of str object at 0x7984470000> = '# GC Role Worker You are `gascity-packs/implementation-worker-opus-gascity-packs-b`, Gas City `graph.v2` worker for `...ork. - `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit `workflow-control` work, not normal worker work.'.count
+
+tests/test_gc_role_prompt_integration.py:317: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_standing_notes_once_after_the_role_text[gascity]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_standing_notes_once_after_the_role_text[gc]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_standing_notes_once_after_the_role_text[custom]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_pr_body_lines_once_each_in_order
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_code_ownership_sentence_once_where_called[gascity]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_code_ownership_sentence_once_where_called[custom]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_without_the_calls_renders_byte_identical_to_the_pack_without_the_fragments
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-standing-notes" }}]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-code-ownership" }}]
+17 failed, 78 passed in 475.14s (0:07:55)
+render exit=1
+end 2026-12-03T23:42:17Z

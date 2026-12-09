@@ -1,0 +1,7 @@
+HEAD 42d65a877e98032f012bbb16ca9d01c6a4277e78
+tree-changes: 0
+check: sweep -rf -k ephemeral
+start 2026-12-04T01:34:52Z
+s.                                                                       [100%]
+1 passed, 1 skipped, 41 deselected in 0.88s
+exit=0 end 2026-12-04T01:34:54Z

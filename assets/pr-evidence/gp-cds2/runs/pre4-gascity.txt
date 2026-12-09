@@ -1,0 +1,50 @@
+HEAD d00e26cceafcd9d6f688198a6b953bf85dc175a8
+tree-changes: 1
+start 2026-12-03T07:47:12Z
+env -u GC_TEMPLATE $(if python3 -c 'import pytest, yaml, jsonschema' >/dev/null 2>&1; then echo 'python3 -m pytest'; else echo 'uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest'; fi) tests gascity/tests -q -p no:cacheprovider
+.................. [  1%]
+....................................... [  4%]
+........................................................................ [  9%]
+...............sssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 14%]
+ssssssssssssssssssssssssssssssssssssssss................................ [ 20%]
+........................................................................ [ 25%]
+..sssssssssssssssssssssssssF...ssssssss................................. [ 30%]
+........................................................................ [ 36%]
+........................................................................ [ 41%]
+........................................................................ [ 46%]
+........................................................................ [ 52%]
+.................................................................. [ 56%]
+.............................................................................................................................................. [ 67%]
+........... [ 68%]
+.................................. [ 70%]
+....................... [ 72%]
+................................................................................................. [ 79%]
+....................................................................s.s.ssss....s.s.s.s.s.s.s.s............ [ 87%]
+........................................................................ [ 92%]
+............................................... [ 96%]
+................................................            [100%]
+=================================== FAILURES ===================================
+___________ test_shipped_pack_assets_route_beads_commands_through_gc ___________
+
+    def test_shipped_pack_assets_route_beads_commands_through_gc() -> None:
+        violations = []
+        for path in tracked_files():
+            if path.resolve() == THIS_FILE:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            violations.extend(bare_bd_violations(path, text))
+    
+>       assert not violations, "bare bd commands bypass store-aware routing:\n" + "\n".join(violations)
+E       AssertionError: bare bd commands bypass store-aware routing:
+E         gascity/tests/test_wait_sweep.py:456: argv starts with bd
+E       assert not ['gascity/tests/test_wait_sweep.py:456: argv starts with bd']
+
+tests/test_no_bare_bd_commands.py:286: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_no_bare_bd_commands.py::test_shipped_pack_assets_route_beads_commands_through_gc
+1 failed, 1207 passed, 142 skipped, 10807 subtests passed in 490.85s (0:08:10)
+make: *** [test-gascity] Error 1
+exit=2 end 2026-12-03T07:55:24Z

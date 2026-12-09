@@ -1,0 +1,39 @@
+HEAD e49697bdce69394aecda4766efc7f63223dd5f06
+tree-changes: 0
+check: sweep -rf -k unowned
+start 2026-12-04T01:21:03Z
+sssF..                                                                   [100%]
+=================================== FAILURES ===================================
+_ test_an_unowned_bead_whose_gate_closed_is_mailed_once[shaped-store-no assignee and no route] _
+
+stores = <test_wait_sweep.Stores object at 0x1073ae480>
+owner = 'no assignee and no route'
+
+    @pytest.mark.parametrize("owner", ["no assignee and no route", "an assignee, no route", "a route, no assignee"])
+    def test_an_unowned_bead_whose_gate_closed_is_mailed_once(stores: Stores, owner: str) -> None:
+        # A bead given back with neither an assignee nor gc.routed_to: once its gate closes no
+        # session takes it up, so the sweep tells the mayor once instead of logging it forever.
+        # A bead with either one is left to its next session, as before.
+        bead, gate = waiting_ticket(stores, "rigb", "human", title="waits for card 4",
+                                    routed=owner == "a route, no assignee")
+        if owner == "an assignee, no route":
+            stores.assign("rigb", bead, "fixture-session")
+        stores.resolve("rigb", gate)
+        first = stores.sweep()
+        assert first.returncode == 0, first.stderr
+        second = stores.sweep(NOW + timedelta(minutes=2))
+        assert second.returncode == 0, second.stderr
+        mails = stores.mails()
+        if owner != "no assignee and no route":
+            assert mails == []
+            assert f"{bead}: gate {gate} is already closed; its next session ends the wait" in second.stdout
+            return
+>       assert len(mails) == 1 and mails[0][0] == "mayor"
+E       assert (0 == 1)
+E        +  where 0 = len([])
+
+gascity/tests/test_wait_sweep.py:646: AssertionError
+=========================== short test summary info ============================
+FAILED gascity/tests/test_wait_sweep.py::test_an_unowned_bead_whose_gate_closed_is_mailed_once[shaped-store-no assignee and no route]
+1 failed, 2 passed, 3 skipped, 37 deselected in 7.13s
+exit=1 end 2026-12-04T01:21:11Z
