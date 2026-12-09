@@ -269,6 +269,7 @@ var errRecoveryOrder = errors.New("receipt resolved; new send waits for an older
 var errRecoveryRetarget = errors.New("receipt resolved; alias destination and FIFO must be refreshed")
 var errRecoveryReaction = errors.New("receipt resolved; reaction returns to its no-wake buffer")
 var errRecoveryUncertain = errors.New("concluded receipt still has no delivery proof")
+var errRecoveryNotSubmitted = errors.New("pasted into the input line but not submitted")
 var errRecoveryExpired = errors.New("dead letter exceeds the replay age limit")
 var errRecoveryInactive = errors.New("recovery ownership ended before a replacement send")
 
@@ -313,6 +314,8 @@ type inboundRecoveryEntry struct {
 	ManualRecovery            bool                   `json:"manual_recovery,omitempty"`
 	TrustedFilePaths          []string               `json:"trusted_file_paths,omitempty"`
 	Landed                    bool                   `json:"landed,omitempty"`
+	TerminalHold              bool                   `json:"terminal_hold,omitempty"`
+	NotSubmitted              bool                   `json:"not_submitted,omitempty"`
 	Parts                     *recoveryParts         `json:"parts,omitempty"`
 	LegacyUncertain           bool                   `json:"legacy_uncertain,omitempty"`
 	Submission                *recoverySubmission    `json:"submission,omitempty"`
@@ -418,9 +421,26 @@ func compactRecoveryEntry(e inboundRecoveryEntry) inboundRecoveryEntry {
 	return e
 }
 
+const maxUnconfirmedSubmitWatches = 256
+
+// unconfirmedSubmitWatch keeps a bounded redacted copy of a delivered or
+// landed-unconfirmed message until transcript ingestion proves the submit took
+// or the observation bound expires and dead-letters it.
+type unconfirmedSubmitWatch struct {
+	ReceiptID         string                 `json:"receipt_id,omitempty"`
+	OriginalReceiptID string                 `json:"original_receipt_id,omitempty"`
+	Inbound           externalInboundMessage `json:"inbound"`
+	TargetSessions    []string               `json:"target_sessions,omitempty"`
+	AliasSessionID    string                 `json:"alias_session_id,omitempty"`
+	AliasHandle       string                 `json:"alias_handle,omitempty"`
+	AliasBody         string                 `json:"alias_body,omitempty"`
+	RecordedAt        time.Time              `json:"recorded_at"`
+}
+
 type inboundRecoveryState struct {
-	Entries map[string]inboundRecoveryEntry `json:"entries"`
-	Notices map[string]inboundHoldNotice    `json:"notices"`
+	Entries            map[string]inboundRecoveryEntry   `json:"entries"`
+	Notices            map[string]inboundHoldNotice      `json:"notices"`
+	UnconfirmedSubmits map[string]unconfirmedSubmitWatch `json:"unconfirmed_submits,omitempty"`
 }
 
 type inboundRecovery struct {
@@ -463,7 +483,7 @@ func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
 		bound: 30 * time.Minute, replayMaxAge: 24 * time.Hour, gated: true, now: time.Now, wake: make(chan struct{}, 1),
 		counted: map[string]bool{}, queuedReactions: map[string]bool{},
 		sessions: map[string]bool{}, manual: map[string]bool{},
-		state: inboundRecoveryState{Entries: map[string]inboundRecoveryEntry{}, Notices: map[string]inboundHoldNotice{}}}
+		state: inboundRecoveryState{Entries: map[string]inboundRecoveryEntry{}, Notices: map[string]inboundHoldNotice{}, UnconfirmedSubmits: map[string]unconfirmedSubmitWatch{}}}
 	if path != "" {
 		created, err := missingAncestors(filepath.Dir(path))
 		if err != nil {
@@ -486,6 +506,9 @@ func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
 				log.Printf("inbound HOLD: LOSS invalid state %s; recovering from history only", path)
 			} else {
 				r.state = *loaded
+				if r.state.UnconfirmedSubmits == nil {
+					r.state.UnconfirmedSubmits = map[string]unconfirmedSubmitWatch{}
+				}
 			}
 			for key, e := range r.state.Entries {
 				if e.RetryStep == 0 {
@@ -721,6 +744,8 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	e.Submission, e.ComposerHold = receipt.submission, receipt.composerHold()
 	e.TrustedFilePaths = append([]string(nil), e.Inbound.trustedFilePaths...)
 	e.Landed = receipt.landedUnconfirmed()
+	e.TerminalHold = receipt.terminalHold()
+	e.NotSubmitted = receipt.notSubmitted()
 	if e.HeldAt.IsZero() {
 		e.HeldAt = now
 	}
@@ -728,7 +753,10 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	if deadline := e.HeldAt.Add(r.bound); e.NextAttemptAt.After(deadline) {
 		e.NextAttemptAt = deadline
 	}
-	if receipt.verdict(r.gated) == receiptHeld {
+	if e.TerminalHold {
+		e.PendingReceiptID, e.PendingReceipt = "", false
+		e.NextAttemptAt = now
+	} else if receipt.verdict(r.gated) == receiptHeld {
 		e.PendingReceiptID = receipt.id
 		e.PendingReceipt = true
 		e.PendingSince, e.NextPollAt = now, now.Add(5*time.Second)
@@ -1301,7 +1329,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			}
 			continue
 		}
-		due := atBound || e.Landed || clockDue
+		due := atBound || e.Landed || e.TerminalHold || clockDue
 		if e.PendingReceipt {
 			due = due || !now.Before(e.NextPollAt)
 		} else {
@@ -1331,7 +1359,7 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		// clearPending means attempt crossed into a new POST, except for
 		// the explicit order/reaction/uncertain sentinels below.
-		sent := clearPending && !errors.Is(err, errRecoveryOrder) && !errors.Is(err, errRecoveryRetarget) && !errors.Is(err, errRecoveryReaction) && !errors.Is(err, errRecoveryUncertain) && !errors.Is(err, errRecoveryExpired)
+		sent := clearPending && !errors.Is(err, errRecoveryOrder) && !errors.Is(err, errRecoveryRetarget) && !errors.Is(err, errRecoveryReaction) && !errors.Is(err, errRecoveryUncertain) && !errors.Is(err, errRecoveryNotSubmitted) && !errors.Is(err, errRecoveryExpired)
 		if sent {
 			e.Attempts++
 			e.RetryStep++
@@ -1388,9 +1416,11 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		verdict := receipt.verdict(r.gated)
 		log.Printf("inbound HOLD attempt: chan=%s ts=%s alias=%s receipt=%s poll=%t outcome=%s error=%v", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, e.AliasSessionID, receiptLogID(receipt.id), wasPending, receipt.logField(verdict), err)
-		if errors.Is(err, errRecoveryUncertain) || (err == nil && verdict == receiptUnsupported && !receipt.followUpLanded && !receipt.landedUnconfirmed()) {
+		if errors.Is(err, errRecoveryNotSubmitted) || errors.Is(err, errRecoveryUncertain) || (err == nil && verdict == receiptUnsupported && !receipt.followUpLanded && !receipt.landedUnconfirmed()) {
 			e.ReplayBlockedReason = "verify by hand: delivery proof unavailable"
-			if !r.gated {
+			if errors.Is(err, errRecoveryNotSubmitted) {
+				e.ReplayBlockedReason = "verify by hand: pasted into the input line but not submitted"
+			} else if !r.gated {
 				e.ReplayBlockedReason = "verify by hand: receipt gate is off"
 			}
 			e.Reason = e.ReplayBlockedReason
@@ -1402,6 +1432,9 @@ func (r *inboundRecovery) tick(startup bool) {
 			continue
 		}
 		if err == nil && (verdict == receiptVouched || receipt.followUpLanded || receipt.landedUnconfirmed()) {
+			if !e.Reaction && !e.Inbound.Actor.IsBot {
+				r.trackUnconfirmedSubmitEntry(e, receipt)
+			}
 			e.DeliveredAt = r.now()
 			e.Reason = "terminal handoff confirmed"
 			if receipt.followUpLanded || receipt.landedUnconfirmed() {
@@ -1822,6 +1855,12 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 	if e.Landed {
 		return deliveryReceipt{followUpLanded: true}, nil, false
 	}
+	if e.TerminalHold {
+		if e.NotSubmitted {
+			return deliveryReceipt{present: true, id: e.OriginalReceiptID, status: "pending", terminal: true}, errRecoveryNotSubmitted, false
+		}
+		return deliveryReceipt{present: true, id: e.OriginalReceiptID, status: "pending", terminal: true}, errRecoveryUncertain, false
+	}
 	if !r.gated && (e.PendingReceipt || e.DeadLetteredAt.IsZero()) {
 		// Acceptance is not proof of delivery. With checking disabled,
 		// retain uncertainty without another possibly duplicate POST.
@@ -1836,6 +1875,9 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 			r.journal(e, receipt)
 		}
 		if state == receiptPollConcluded && receipt.verdict(r.gated) == receiptHeld && !receipt.landedUnconfirmed() {
+			if receipt.notSubmitted() {
+				return receipt, errRecoveryNotSubmitted, false
+			}
 			return receipt, errRecoveryUncertain, false
 		}
 		if err != nil || state == receiptPollUnavailable || state == receiptPollPending {

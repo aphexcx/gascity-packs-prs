@@ -111,6 +111,9 @@ var (
 	// concluded: the message MAY have landed, and nobody can say. Not a
 	// loss claim — a "verify by hand" marker.
 	errReceiptFollowUpStuck = errors.New("gc never concluded the held delivery — state unknown, verify by hand")
+	// errReceiptFollowUpNotSubmitted marks a terminal hold where gc observed
+	// the paste still sitting unsubmitted in the input line.
+	errReceiptFollowUpNotSubmitted = errors.New("pasted into the input line but not submitted")
 )
 
 // receiptFollowUpInterval is the poll cadence. gc's fan-out concludes
@@ -542,6 +545,14 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 					where, time.Since(started).Round(time.Millisecond), receipt.logField(verdict))
 				return
 			case receiptHeld:
+				if receipt.terminalHold() {
+					cause := errReceiptFollowUpStuck
+					if receipt.notSubmitted() {
+						cause = errReceiptFollowUpNotSubmitted
+					}
+					f.stuck(h, fmt.Errorf("%w: receipt=%s terminal hold — %s", cause, logID, receipt.logField(verdict)))
+					return
+				}
 				// Concluded, still pending, and landedUnconfirmed said the
 				// members carry no landing evidence: gc finished trying
 				// and cannot say the payload reached the pane. Not a loss
@@ -650,6 +661,14 @@ func (f *receiptFollowUps) lost(h heldDelivery, repostsLeft int, cause error) {
 	case receiptVouched:
 		log.Printf("receipt follow-up: RECOVERED %s the recovery copy landed — %s", where, receipt.logField(verdict))
 	case receiptHeld:
+		if receipt.terminalHold() {
+			kind := errReceiptFollowUpStuck
+			if receipt.notSubmitted() {
+				kind = errReceiptFollowUpNotSubmitted
+			}
+			f.deadLetter(h, fmt.Errorf("%w: %v; recovery re-post hit terminal hold — %s", kind, cause, receipt.logField(verdict)))
+			return
+		}
 		// The session is still busy; the recovery copy is in the same
 		// position the original was. Follow IT, with one fewer copy left.
 		if receipt.id == "" {
@@ -731,7 +750,7 @@ func describeReceiptErr(err error) string {
 // shape — the caller falls through to the deadline (STUCK, recorded),
 // never to a re-post.
 func (r deliveryReceipt) landedUnconfirmed() bool {
-	if len(r.members) == 0 {
+	if len(r.members) == 0 || r.terminalHold() {
 		return false
 	}
 	// The summary must be one gc actually produces for this shape:

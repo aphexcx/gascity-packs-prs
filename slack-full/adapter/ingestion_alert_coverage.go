@@ -138,13 +138,13 @@ func selectIngestionCoverage(rows []inboundJournalRecord, coverage []ingestionAl
 	return selected
 }
 
-func (o *ingestionObserver) recordAlertResult(r inboundJournalRecord, sent []ingestionAlertCoverage) error {
+func (o *ingestionObserver) recordAlertResult(r inboundJournalRecord, sent []ingestionAlertCoverage, messages ...json.RawMessage) error {
 	for i := range sent {
 		sent[i].BatchID = r.AlertBatchID
 	}
 	r.AlertVersion = ingestionAlertCoverageVersion
 	r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, sent)
-	proof, missing, err := o.cfg.inboundJournal.sessionActProof(r)
+	proof, missing, err := o.sessionActProofFor(r, messages)
 	if err != nil {
 		return err
 	}

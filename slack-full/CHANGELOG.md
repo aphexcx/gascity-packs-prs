@@ -194,6 +194,23 @@ deliveries also log their registry label.
 
 ### Fixed
 
+- **Unsubmitted pastes and concluded pending receipts are no longer left silent**
+  (gp-f07k): when gc returns a terminal not-submitted hold (`terminal: true` or
+  a `not submitted` error on a `pending` receipt), receipt follow-up and inbound
+  recovery stop re-posting, dead-letter the message immediately with a
+  hand-check replay block, and send one deduplicated mayor mail instead of
+  silently settling it as landed. For any `delivered` or concluded `pending`
+  human delivery that does not appear in the session transcript within the
+  observation window (three minutes), the adapter retains a bounded redacted
+  watch (and supports a single crash-safe idle-boundary submit retry hook when
+  a submit-only endpoint is wired), then writes a dead-letter row with
+  `ReplayBlockedReason` and sends one deduplicated mayor mail while followers
+  queued behind the occupied input line continue retrying in FIFO order once it
+  clears. Bare session reactions no longer prove adapter delivery when the
+  receipt concluded pending, the paste is still unconsumed in a transcript
+  `queue-operation` enqueue entry, or a prior transcript `tool_result` shows a
+  manual read of the message timestamp.
+
 - **A reply in an older thread is no longer lost during a live-delivery
   outage** (gp-y1sa): the liveness probe's thread listing reads one page of
   channel history, so a reply under an older parent was never read and

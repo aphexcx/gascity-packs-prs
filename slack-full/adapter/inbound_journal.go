@@ -60,6 +60,8 @@ type inboundJournalRecord struct {
 	ProofKind          string                   `json:"proof_kind,omitempty"`
 	DeliveredAt        time.Time                `json:"delivered_at,omitempty"`
 	StartedAt          time.Time                `json:"started_at,omitempty"`
+	SubmitRetriedAt    time.Time                `json:"submit_retried_at,omitempty"`
+	UnconfirmedSubmit  bool                     `json:"unconfirmed_submit,omitempty"`
 	Evidence           *ingestionEvidence       `json:"ingestion_evidence,omitempty"`
 	Alerted            bool                     `json:"alerted,omitempty"`
 	Late               bool                     `json:"late,omitempty"`
@@ -117,6 +119,9 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 				(m.Status == "" && receiptStatusPositive(r.Status) && !receipt.shortfall()) ||
 				(receiptStatusPending(m.Status) && m.landedWhole()) {
 				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
+				if receiptStatusPending(m.Status) || receiptStatusPending(r.Status) {
+					r.UnconfirmedSubmit = true
+				}
 			}
 		}
 	}
