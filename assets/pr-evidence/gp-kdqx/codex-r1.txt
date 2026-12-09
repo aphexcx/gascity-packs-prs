@@ -1,0 +1,15 @@
+OpenAI Codex v0.170.0
+--------
+workdir: <lane>
+model: gpt-6.2-astra
+provider: hub
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR] (network access enabled)
+reasoning effort: xhigh
+reasoning summaries: none
+session id: <session id>
+--------
+user
+changes against 'origin/main'
+ERROR: Reconnecting... 1/5
+[transcript ends here: the lane stopped the run at 14:14:11Z on the hub's HTTP 429; see codex-r1-429.txt]

@@ -1,0 +1,1961 @@
+start 2026-12-07T14:50:58Z
+..FFFFFFFF.............................................................. [ 75%]
+............FFFFFFF..FF                                                  [100%]
+=================================== FAILURES ===================================
+_ test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi0')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'gc'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7883490000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7883490000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi1')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'gascity'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7881910000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7881910000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi2')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'custom'
+pack_path = 'gascity', agent = 'gc.implementation-worker'
+persona_heading = '# GC Role Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7881934000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7881934000> = '# GC Role Worker\n\nYou are `fixture/gc.implementation-worker`, Gas City `graph.v2` worker for\n`implementation-worke...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi3')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'bmad'
+pack_path = 'bmad', agent = 'bmad.story-implementer'
+persona_heading = '# BMAD Story Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# BMAD Story Implementer\n\n# GC Role Worker\n\nYou are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker ...nds, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.\n'
+persona_heading = '# BMAD Story Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7881958000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7881958000> = '# BMAD Story Implementer\n\n# GC Role Worker\n\nYou are `fixture/bmad.story-implementer`, Gas City `graph.v2` worker ...nds, task tools, or the upstream BMAD runtime. You are the implementation lane; do not dispatch another implementer.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi4')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+city_binding = 'superpowers', pack_path = 'superpowers'
+agent = 'superpowers.implementer', persona_heading = '# Superpowers Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# Superpowers Implementer\n\n# GC Role Worker\n\nYou are `fixture/superpowers.implementer`, Gas City `graph.v2` worke...s, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.\n'
+persona_heading = '# Superpowers Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x788197c000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x788197c000> = '# Superpowers Implementer\n\n# GC Role Worker\n\nYou are `fixture/superpowers.implementer`, Gas City `graph.v2` worke...s, task tools, or the upstream plugin runtime. You are the implementation lane; do not dispatch another implementer.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi5')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'gstack'
+pack_path = 'gstack', agent = 'gstack.implementer'
+persona_heading = '# gstack Implementer'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# gstack Implementer\n\n# GC Role Worker\n\nYou are `fixture/gstack.implementer`, Gas City `graph.v2` worker for\n`im...ider-native subagents, slash commands, task tools, or the\nupstream gstack runtime. You are the implementation lane.\n'
+persona_heading = '# gstack Implementer'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882824000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882824000> = '# gstack Implementer\n\n# GC Role Worker\n\nYou are `fixture/gstack.implementer`, Gas City `graph.v2` worker for\n`im...ider-native subagents, slash commands, task tools, or the\nupstream gstack runtime. You are the implementation lane.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi6')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+city_binding = 'compound-engineering', pack_path = 'compound-engineering'
+agent = 'compound-engineering.ce-work'
+persona_heading = '# Compound Engineering Worker'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# Compound Engineering Worker\n\n# GC Role Worker\n\nYou are `fixture/compound-engineering.ce-work`, Gas City `graph....xt asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.\n"
+persona_heading = '# Compound Engineering Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x788242c000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x788242c000> = "# Compound Engineering Worker\n\n# GC Role Worker\n\nYou are `fixture/compound-engineering.ce-work`, Gas City `graph....xt asks for subagents, translate that work into this Gas City lane's output or record that a graph lane is required.\n".count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_role_prompts_render_publi7')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), city_binding = 'profiler'
+pack_path = 'profiler', agent = 'profiler.profile-analyst'
+persona_heading = '# Profile Analyst'
+
+    @pytest.mark.parametrize(
+        ("city_binding", "pack_path", "agent", "persona_heading"),
+        (
+            ("gc", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("gascity", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("custom", "gascity", "gc.implementation-worker", "# GC Role Worker"),
+            ("bmad", "bmad", "bmad.story-implementer", "# BMAD Story Implementer"),
+            (
+                "superpowers",
+                "superpowers",
+                "superpowers.implementer",
+                "# Superpowers Implementer",
+            ),
+            ("gstack", "gstack", "gstack.implementer", "# gstack Implementer"),
+            (
+                "compound-engineering",
+                "compound-engineering",
+                "compound-engineering.ce-work",
+                "# Compound Engineering Worker",
+            ),
+            ("profiler", "profiler", "profiler.profile-analyst", "# Profile Analyst"),
+        ),
+    )
+    def test_role_prompts_render_public_worker_fragment(
+        tmp_path: Path,
+        gc_test_bin: Path,
+        city_binding: str,
+        pack_path: str,
+        agent: str,
+        persona_heading: str,
+    ) -> None:
+        workspace = write_prompt_workspace(
+            tmp_path,
+            city_binding=city_binding,
+            city_pack=REPO_ROOT / pack_path,
+        )
+    
+        result = run_gc(
+            gc_test_bin,
+            workspace,
+            "--city",
+            str(workspace.city_dir),
+            "prime",
+            "--strict",
+            f"fixture/{agent}",
+            cwd=workspace.city_dir,
+        )
+    
+        assert result.returncode == 0, result.stderr
+>       assert_clean_worker_render(result.stdout, persona_heading)
+
+tests/test_gc_role_prompt_integration.py:448: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# Profile Analyst\n\n# GC Role Worker\n\nYou are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for\n... zero.\n\nThis is read-only analysis of capture data. Do not modify the profiled rig's\nsource, beads, or artifacts.\n"
+persona_heading = '# Profile Analyst'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882450000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882450000> = "# Profile Analyst\n\n# GC Role Worker\n\nYou are `fixture/profiler.profile-analyst`, Gas City `graph.v2` worker for\n... zero.\n\nThis is read-only analysis of capture data. Do not modify the profiled rig's\nsource, beads, or artifacts.\n".count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_city_lane_renders_the_standing_notes_once_after_the_role_text[gascity] __
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_renders_the_sta0')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), binding = 'gascity'
+
+    @pytest.mark.parametrize("binding", ["gascity", "gc", "custom"])
+    def test_city_lane_renders_the_standing_notes_once_after_the_role_text(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n", binding=binding,
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n", binding=binding,
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:881: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882838000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882838000> = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n".count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+____ test_city_lane_renders_the_standing_notes_once_after_the_role_text[gc] ____
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_renders_the_sta1')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), binding = 'gc'
+
+    @pytest.mark.parametrize("binding", ["gascity", "gc", "custom"])
+    def test_city_lane_renders_the_standing_notes_once_after_the_role_text(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n", binding=binding,
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n", binding=binding,
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:881: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882474000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882474000> = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n".count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+__ test_city_lane_renders_the_standing_notes_once_after_the_role_text[custom] __
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_renders_the_sta2')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), binding = 'custom'
+
+    @pytest.mark.parametrize("binding", ["gascity", "gc", "custom"])
+    def test_city_lane_renders_the_standing_notes_once_after_the_role_text(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n", binding=binding,
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n", binding=binding,
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:881: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7883818000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7883818000> = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n".count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_________ test_city_lane_renders_the_pr_body_lines_once_each_in_order __________
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_renders_the_pr_0')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+
+    def test_city_lane_renders_the_pr_body_lines_once_each_in_order(
+        tmp_path: Path, gc_test_bin: Path,
+    ) -> None:
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n",
+        )
+        both = render_city_lane(
+            gc_test_bin, tmp_path / "both", gascity_pack=REPO_ROOT / "gascity",
+            prompt=f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n",
+        )
+    
+        for result in (role_only, both):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(both.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:928: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n"
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882890000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882890000> = "# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...ine of the PR body lines above,\n   and never invent one. Until that list exists, your city's merge rule\n   stands.\n".count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_city_lane_renders_the_code_ownership_sentence_once_where_called[gascity] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_renders_the_cod0')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), binding = 'gascity'
+
+    @pytest.mark.parametrize("binding", ["gascity", "custom"])
+    def test_city_lane_renders_the_code_ownership_sentence_once_where_called(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        head = REPO_ROOT / "gascity"
+        assert fragment_text(CODE_OWNERSHIP_FRAGMENT) == CODE_OWNERSHIP_SENTENCE
+        renders = {
+            name: render_city_lane(gc_test_bin, tmp_path / name, gascity_pack=head, prompt=prompt, binding=binding)
+            for name, prompt in (
+                ("role", f"{ROLE_CALL}\n"),
+                ("ownership", f"{ROLE_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+                ("notes", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n"),
+                ("all", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+            )
+        }
+        for result in renders.values():
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>           assert_clean_worker_render(result.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:967: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882820000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882820000> = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_city_lane_renders_the_code_ownership_sentence_once_where_called[custom] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_renders_the_cod1')
+gc_test_bin = PosixPath('<home>/go/bin/gc'), binding = 'custom'
+
+    @pytest.mark.parametrize("binding", ["gascity", "custom"])
+    def test_city_lane_renders_the_code_ownership_sentence_once_where_called(
+        tmp_path: Path, gc_test_bin: Path, binding: str,
+    ) -> None:
+        head = REPO_ROOT / "gascity"
+        assert fragment_text(CODE_OWNERSHIP_FRAGMENT) == CODE_OWNERSHIP_SENTENCE
+        renders = {
+            name: render_city_lane(gc_test_bin, tmp_path / name, gascity_pack=head, prompt=prompt, binding=binding)
+            for name, prompt in (
+                ("role", f"{ROLE_CALL}\n"),
+                ("ownership", f"{ROLE_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+                ("notes", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n"),
+                ("all", f"{ROLE_CALL}\n\n{STANDING_NOTES_CALL}\n\n{CODE_OWNERSHIP_CALL}\n"),
+            )
+        }
+        for result in renders.values():
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>           assert_clean_worker_render(result.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:967: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882c4c000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882c4c000> = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_city_lane_without_the_calls_renders_byte_identical_to_the_pack_without_the_fragments _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_without_the_cal0')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+
+    def test_city_lane_without_the_calls_renders_byte_identical_to_the_pack_without_the_fragments(
+        tmp_path: Path, gc_test_bin: Path,
+    ) -> None:
+        prompt = f"{ROLE_CALL}\n"
+        with_fragments = render_city_lane(
+            gc_test_bin, tmp_path / "with", gascity_pack=REPO_ROOT / "gascity", prompt=prompt,
+        )
+        without_fragments = render_city_lane(
+            gc_test_bin, tmp_path / "without",
+            gascity_pack=gascity_pack_without_new_fragments(tmp_path / "base-pack"), prompt=prompt,
+        )
+    
+        for result in (with_fragments, without_fragments):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+        # Anchored to a real render: two raw-source fallbacks would also be equal.
+>       assert_clean_worker_render(with_fragments.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:996: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7882cc0000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7882cc0000> = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...- `gc.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-standing-notes" }}] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_calling_a_new_f2')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+call = '{{ templateFirst . "gc-standing-notes" }}'
+
+    @pytest.mark.parametrize("call", [STANDING_NOTES_CALL, CODE_OWNERSHIP_CALL])
+    def test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text(
+        tmp_path: Path, gc_test_bin: Path, call: str,
+    ) -> None:
+        """The README's form: on an import below the fragment's commit the call
+        renders nothing, silently, and the lane renders its role text."""
+        old_pin = gascity_pack_without_new_fragments(tmp_path / "base-pack")
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n",
+        )
+        rendered = render_city_lane(
+            gc_test_bin, tmp_path / "render", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n\n{call}\n",
+        )
+    
+        for result in (role_only, rendered):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(rendered.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:1046: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...c.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n\n\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7881944000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7881944000> = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...c.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n\n\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+_ test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-code-ownership" }}] _
+
+tmp_path = PosixPath('<tmp>/pytest/pytest-1883/test_city_lane_calling_a_new_f3')
+gc_test_bin = PosixPath('<home>/go/bin/gc')
+call = '{{ templateFirst . "gc-code-ownership" }}'
+
+    @pytest.mark.parametrize("call", [STANDING_NOTES_CALL, CODE_OWNERSHIP_CALL])
+    def test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text(
+        tmp_path: Path, gc_test_bin: Path, call: str,
+    ) -> None:
+        """The README's form: on an import below the fragment's commit the call
+        renders nothing, silently, and the lane renders its role text."""
+        old_pin = gascity_pack_without_new_fragments(tmp_path / "base-pack")
+        role_only = render_city_lane(
+            gc_test_bin, tmp_path / "role-only", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n",
+        )
+        rendered = render_city_lane(
+            gc_test_bin, tmp_path / "render", gascity_pack=old_pin, prompt=f"{ROLE_CALL}\n\n{call}\n",
+        )
+    
+        for result in (role_only, rendered):
+            assert result.returncode == 0, result.stderr
+            assert "gc: prompt template" not in result.stderr, result.stderr
+>       assert_clean_worker_render(rendered.stdout, "# GC Role Worker")
+
+tests/test_gc_role_prompt_integration.py:1046: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+prompt = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...c.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n\n\n'
+persona_heading = '# GC Role Worker'
+
+    def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
+        assert persona_heading in prompt
+        assert prompt.count("# GC Role Worker") == 1
+        assert '{{ template "gc-role-worker" . }}' not in prompt
+        assert "gc hook --claim --drain-ack --json" in prompt
+        assert "gc gc claim" not in prompt
+        assert "CLAIMED_BEAD_ID" in prompt
+        assert "CLAIMED_ROOT_BEAD_ID" in prompt
+        assert "CLAIMED_CONTINUATION_GROUP" in prompt
+        assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
+        assert "An absent key is an empty value, never a failed claim." in prompt
+        assert prompt.count("BOUNDED WAIT") == 1
+        # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
+        # in one paragraph with the role's redaction sentence, just before the
+        # bounded wait.
+        assert prompt.count(GUARD_BLOCK_WORDS) == 1
+        guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
+        assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
+        assert after_guard.startswith("BOUNDED WAIT:")
+        assert '{{ template "guard-block" . }}' not in prompt
+        wait = " ".join(prompt.split("BOUNDED WAIT", 1)[1].split("\n\n", 1)[0].split())
+        for instruction in (
+            "takes precedence over the immediate-close instruction above",
+            "resolve the recipient from the bead's escalation contract in its description or metadata",
+            "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
+            "Send that recipient a BLOCKED message naming the wall and the staged state",
+            "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+            "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
+            "still run the wait and keep the lease as below",
+            "Never close on send failure alone or retry again",
+            "the retry does not restart the clock",
+            "keep the claimed bead open and the session active",
+            "at most 20 minutes from the first send attempt",
+            'gc bd heartbeat "$CLAIMED_BEAD_ID"',
+            "every 2 minutes",
+            "gc mail inbox --json",
+            'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
+            "a ruling for this bead is the next step",
+            "continue, re-scope, or close as ruled",
+            "unrelated messages do not restart the clock",
+            "gc.work_outcome=blocked",
+            "reason naming the wait and its elapsed length",
+            "forbids a silent idle",
+        ):
+            assert instruction in wait
+        assert wait.index("resolve the recipient") < wait.index("Send that recipient")
+        assert wait.index("Send that recipient") < wait.index("then keep the claimed bead open")
+        assert "mail `mayor` a BLOCKED message" not in wait
+        close = " ".join(prompt.split("## Close", 1)[1].split("## Continue", 1)[0].split())
+        assert "perform the remaining acts of the bead's escalation contract after the bounded wait of the BLOCKED paragraph" in close
+        assert "The recipient notification happens at the start of that wait; do not repeat it at close" in close
+        assert "include any failed notification recorded by that paragraph in the close reason" in close
+        assert (
+            "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
+            "to the mayor is sent, with no wait, and the close reason (and any report the step "
+            "still writes) cites that mail instead of naming the block again. If that send fails, "
+            "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
+            "with the block and both errors in the close reason."
+        ) in close
+        # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+        # blocked or abandoned bullet: after the guard-block clause, and the blank
+        # line after it ends the bullet list.
+>       assert prompt.count(POSTMORTEM_LINES) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7883858000>('  Before a blocked or abandoned close, write one postmortem note\n  of at most 1,500 characters\n  under six heads: W...ites the same note, with any\n  secret or private message text from the blocked command written as a\n  placeholder.\n')
+E        +    where <built-in method count of str object at 0x7883858000> = '# GC Role Worker\n\nYou are `lane`, Gas City `graph.v2` worker for\n`lane`.\n\n## Claim\n\nFirst action. Before skill...c.kind=check|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n\n\n'.count
+
+tests/test_gc_role_prompt_integration.py:268: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker]
+FAILED tests/test_gc_role_prompt_integration.py::test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_standing_notes_once_after_the_role_text[gascity]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_standing_notes_once_after_the_role_text[gc]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_standing_notes_once_after_the_role_text[custom]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_pr_body_lines_once_each_in_order
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_code_ownership_sentence_once_where_called[gascity]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_renders_the_code_ownership_sentence_once_where_called[custom]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_without_the_calls_renders_byte_identical_to_the_pack_without_the_fragments
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-standing-notes" }}]
+FAILED tests/test_gc_role_prompt_integration.py::test_city_lane_calling_a_new_fragment_with_templatefirst_on_a_pack_without_it_keeps_its_role_text[{{ templateFirst . "gc-code-ownership" }}]
+17 failed, 78 passed in 502.62s (0:08:22)
+exit 1 at 2026-12-07T14:59:22Z

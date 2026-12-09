@@ -262,6 +262,14 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
         "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
         "with the block and both errors in the close reason."
     ) in close
+    # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+    # blocked or abandoned bullet: after the guard-block clause, and the blank
+    # line after it ends the bullet list.
+    assert prompt.count(POSTMORTEM_LINES) == 1
+    assert ("  and both errors in the close reason.\n" + POSTMORTEM_LINES
+            + "\nA bead that names any other `gc.work_outcome` word") in prompt
+    blocked = close.split("- `blocked` or `abandoned`:", 1)[1].split(" A bead that names any other", 1)[0]
+    assert blocked.endswith(" ".join(POSTMORTEM_LINES.split()))
     # The five gc.work_outcome words the close gate accepts, one bullet each
     # (blocked and abandoned share one), and the recorder's ran and artifact forms.
     for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
@@ -762,6 +770,26 @@ GUARD_BLOCK_REDACT = (
     "step publishes. In that report or mail, and in any error text it quotes, "
     "write any secret or private message text in the blocked command (a token, "
     "a key, a password, a signed URL, the words of a message) as a placeholder."
+)
+# The postmortem note's lines at the end of the blocked or abandoned bullet
+# (gp-kdqx), byte for byte, with the two phrases the mayor's ruling changed;
+# tests/test_gc_role_worker_fragment.py pins the fragment to them.
+POSTMORTEM_LINES = (
+    "  Before a blocked or abandoned close, write one postmortem note\n"
+    "  of at most 1,500 characters\n"
+    "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
+    '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
+    '  ticket, a papercut, or "nothing yet"), RULE (`PROPOSED:` one sentence of\n'
+    "  manner for the mayor, or `none, because ...`), and SOURCES. Its first line\n"
+    "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
+    "  (your evidence folder when you have one) and add it to the bead as one\n"
+    '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'
+    "  city's prompt names a postmortem home, also copy it there as\n"
+    "  `<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close\n"
+    "  reason. The note is a record, not a rule: add no rule, memory or prompt\n"
+    "  line for it. A guard-block close with no wait writes the same note, with any\n"
+    "  secret or private message text from the blocked command written as a\n"
+    "  placeholder.\n"
 )
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "

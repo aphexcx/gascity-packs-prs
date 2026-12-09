@@ -1,0 +1,11 @@
+--- PACKS-STEP.md (the staged twelve lines)
++++ f53b5d84 (the ruled lines in the template)
+@@ -1 +1,2 @@
+-  Before that close, write one postmortem note of at most 1,500 characters
++  Before a blocked or abandoned close, write one postmortem note
++  of at most 1,500 characters
+@@ -12 +13,3 @@
+-  line for it. A guard-block close with no wait writes the same note.
++  line for it. A guard-block close with no wait writes the same note, with any
++  secret or private message text from the blocked command written as a
++  placeholder.
