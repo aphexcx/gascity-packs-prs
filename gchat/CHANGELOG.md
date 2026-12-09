@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A Markdown link in a message reads `label: address`, or the bare address
+  when the label is empty or is the address. It was sent as Chat's
+  `<url|label>`, which Chat was seen to show as plain text in a message
+  sent as a person (the adapter sends as one); Chat's own linking then took
+  the address with `|` and the label's first word on its end, so a reader
+  opened a wrong address. The rule: an address is always followed by
+  whitespace or the end of its line. Emphasis that would close right after
+  a link closes before the address (`**[a](https://example.com/a)**` reads
+  `*a*: https://example.com/a`), and any other character right after a link
+  gets one space first (`[a](https://example.com/a).` reads
+  `a: https://example.com/a .`). The address is written byte for byte
+  (`|` no longer becomes `%7C`), except `<` and `>` (still `%3C` and `%3E`)
+  and a space or tab inside `<...>` (now `%20` or `%09`). A link whose label
+  holds `>`, once left as Markdown, now converts too.
+- A line-start list number (`1. `, `2) `) is sent with a no-break space after
+  it. Chat markup has no numbered list, so the line was already plain text
+  there; a reader that takes the message as Markdown made it a list item
+  and dropped its number from the text. The adapter sent the numbers before
+  this change too. Whether the line now shows its number on screen in every
+  case is unproven until a person reads a real message.
+
 - A subscription Google deleted after it expired is made again. Google
   can answer a Get of a deleted subscription with 403 "(or it may not
   exist)", not 404, and the adapter took that 403 as final: it never

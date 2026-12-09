@@ -99,7 +99,7 @@ multiple identities are outside this version.
 - [ ] A Google Cloud project in the company's Workspace, with the Google Chat API, Google Workspace Events API and Cloud Pub/Sub API enabled.
 - [ ] OAuth consent screen: user type Internal; an app name chosen with care.
 - [ ] Chat API configuration (Google Chat API, Configuration tab): application name (25 characters at most), an avatar URL (HTTPS, square PNG or JPEG, 256 pixels or more) and a description (40 characters at most); interactive features left off. Google requires this before any create, update or delete call, even as a user, and attributes those writes to this name.
-- [ ] Markup syntax (same Configuration tab): either value. Google gives a newly created Chat app Markdown and an older one Chat, and every message the adapter sends states Chat markup (`MARKUP_SYNTAX_CHAT`), so its formatting and `<users/ID>` tags read the same under both. Numbered lists and tables have no Chat markup, so they show as plain text, as in every project saved as Chat.
+- [ ] Markup syntax (same Configuration tab): either value. Google gives a newly created Chat app Markdown and an older one Chat, and every message the adapter sends states Chat markup (`MARKUP_SYNTAX_CHAT`), so its formatting and `<users/ID>` tags read the same under both. Numbered lists and tables have no Chat markup, so they show as plain text, as in every project saved as Chat; a list number (`1. `) is sent with a no-break space after it, so a reader that takes the message as Markdown does not make it a list and drop the number. A Markdown link reads `label: address`, or the bare address when the label is the address: Chat shows the `<url|label>` form as plain text in a message sent as a person, and the adapter sends as one (see Text formatting).
 - [ ] An OAuth client of type Desktop app; its JSON placed on the city machine at the path in `GCHAT_OAUTH_CLIENT_FILE` (mode 600), never sent through chat.
 - [ ] A Pub/Sub topic; `chat-api-push@system.gserviceaccount.com` granted Pub/Sub Publisher on it.
 - [ ] A pull subscription on the topic, acknowledgement deadline 60 seconds.
@@ -975,6 +975,22 @@ code spans, fences, links, lists and block quotes, and split/rejoin tests for
 each. A per-message setting is safer than changing a shared app default across
 cities, so every message the adapter creates states `MARKUP_SYNTAX_CHAT`
 whatever the project saved; the Markdown mode is not enabled by the adapter.
+
+Links. The adapter sends as the city's Workspace user. In a message sent as
+a person, Chat was seen to show the `<url|label>` form as plain text, and its
+own linking took the text up to the next space as the address:
+`<https://example.com/a|the page>` linked `https://example.com/a|the`.
+A link therefore reads `label: address` (`[the page](https://example.com/a)`
+reads `the page: https://example.com/a`), or the bare address when the label
+is empty or is the address. The label keeps its own formatting. The address
+is written byte for byte, except that `<` and `>` become `%3C` and `%3E`
+(Chat markup reads `<...>`) and a space or tab inside `<...>` becomes `%20`
+or `%09`. The rule: an address is always followed by whitespace or the end of
+its line. Emphasis that would close right after a link closes before the
+address (`**[the page](https://example.com/a)**` reads
+`*the page*: https://example.com/a`; bold around a bare address is dropped),
+and any other character right after a link gets one space first
+(`[the page](https://example.com/a).` reads `the page: https://example.com/a .`).
 
 The converter is a subset, not a full CommonMark parser. Quoted fences are
 ordinary text: markers inside them can be converted, and splitting does not
