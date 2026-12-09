@@ -121,6 +121,21 @@ this Workspace deployment. Consent requests `chat.messages`,
 The last scope supplies the identity's numeric user ID at sign-in, allowing
 inbound delivery before the first outbound message.
 
+The `pubsub` scope is a Google Cloud scope, so this sign-in falls under a
+Workspace's Google Cloud session control (Google's page: "Set session length
+for Google Cloud services", support.google.com/a/answer/9368756). When the
+session length the admin set runs out, Google refuses the next refresh with
+`invalid_grant`, error subtype `invalid_rapt` ("reauth related error"); the
+adapter enters `needs-sign-in` and mails `gchat: credentials` naming
+`invalid_rapt`. Google's page gives these cures: sign in again (`gc gchat
+auth`) to start a new session; have the admin add this OAuth client to the
+trusted apps list and tick "Exempt Trusted apps" when setting the session
+length; or have the admin pick a longer reauthentication frequency (one hour
+at least, 24 hours at most), which can differ by organizational unit or group.
+A service account is the road that does not lapse: the key holder below (a
+service account with domain-wide delegation) mints each token from its own key,
+with no user session for this control to end.
+
 ## Managed credentials (a key holder)
 
 A headless machine can use desktop consent with a browser elsewhere and a
@@ -564,8 +579,14 @@ shows.
 A rejected access token gets one forced refresh and client restart, counted
 under `credential_refresh_restarts`. Permanent refresh failures such as
 `invalid_grant`, or two credential failures within five minutes despite
-refreshes, enter `needs-sign-in`. The configured agent receives one mail notice
-per cause. Run `auth` again; accepted token replacements resume work. Old token
+refreshes, enter `needs-sign-in`. The configured agent receives one
+`gchat: credentials` mail at the first refusal of each outage, the missing
+token at install included, with Google's error code and error subtype when
+Google gives them (never the token or the client secret). The mail's dedup key
+names the outage by its start, kept in the state file, so a restart within one
+outage mails nothing more and an unread mail from an earlier outage never holds
+back the next one. When a credential works again (a validated replacement,
+or a start that reaches `ready`) the log says `credentials recovered` once. Run `auth` again; accepted token replacements resume work. Old token
 files without `identity_user_id` warn once to re-run auth and can otherwise
 learn the identity from the first outbound response. An observed sender that
 disagrees with the consent seed wins, with one log entry.
@@ -573,8 +594,17 @@ On the first upgrade from a ledger without `identity_seed`, the token seeds
 the identity once, replacing any old observed identity. Later starts retain
 an observed identity until the consent subject changes.
 
-Subscription 403/404 failures immediately notify `[[identity]].agent` (default
-`mayor`) with setup guidance and a sanitized cause. Other subscription failures,
+Google deletes a subscription once it expires, and a Get of a deleted one can
+answer 403 as well as 404: Google checks permission before existence. So a
+403 or 404 on the saved subscription is checked against the List with the
+adapter's filter. A List that answers with no live subscription proves it
+gone: the adapter creates a new one and logs `subscription made again` once,
+with no mail. A renewal or reactivation answered 403 or 404 asks the List
+the same way. A 403 or 404 on a pending operation drops it (a dropped create
+holds two minutes first, as a failed create does), and the next attempt reads
+the subscription. Subscription 403/404 failures that remain (a refused List,
+create, or a renewal of a subscription the List still shows) immediately notify
+`[[identity]].agent` (default `mayor`) with setup guidance and a sanitized cause. Other subscription failures,
 including quota errors, retry with backoff and notify after three consecutive
 failed reconciliation attempts; isolated transient failures stay quiet. Status
 polls do not count as attempts. Notices deduplicate by cause until subscription
@@ -822,7 +852,10 @@ after rollback return to the released adapter's history behavior. Remove
 `first_start_history` from settings before rolling back.
 
 Catch-up runs on startup and subscription recovery, retries unfinished work
-with backoff, and stops when caught up. A recovered message that gc keeps
+with backoff, and stops when caught up. Subscription recovery is a
+subscription that comes back under a new name, from a saved SUSPENDED state,
+or after its saved expiry, since Google can make it again under its old name.
+A recovered message that gc keeps
 refusing, or that waits behind an earlier one of its space, does not keep
 catch-up open: once catch-up handed it over, the ledger holds it and the
 poll retries it. A receipt still pending at gc keeps its item open, for at

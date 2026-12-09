@@ -1,0 +1,685 @@
+HEAD 734063adeb60a4ab161d93285ed472b4a3b86ce3
+..........F..............................FFFFFFFF....................... [ 39%]
+...............................................................F........ [ 78%]
+.............FFFFFFFFFFFFFFFFFFFFFFFFFF                                  [100%]
+=================================== FAILURES ===================================
+______________ test_close_says_the_recorder_takes_all_five_words _______________
+
+    def test_close_says_the_recorder_takes_all_five_words() -> None:
+        close = flat(close_section())
+        assert ("It records all five words: `shipped` with a commit or an artifact, `ran`, `no-op`, "
+                "`blocked`, and `abandoned`.") in close
+        assert "Before any close write for one of the five, discover its binding once." in close
+        assert "all four outcomes" not in close
+        assert "It has no `ran`" not in close
+        # The words hold only while the recorder's own list has all five.
+        # It has one word more, staged, which the Close section names apart from them.
+>       assert set(re.findall(r'"([a-z-]+)"', re.search(r"OUTCOMES = \(([^)]*)\)",
+                   RECORDER.read_text(encoding="utf-8")).group(1))) == set(GATE_OUTCOMES) | {"staged", "waits"}
+E       AssertionError: assert {'abandoned',...ed', 'staged'} == {'abandoned',...'staged', ...}
+E         
+E         Extra items in the right set:
+E         'waits'
+E         Use -v to get more diff
+
+tests/test_gc_role_worker_fragment.py:136: AssertionError
+____ test_end_of_turn_rule_names_the_wait_hand_back_as_its_third_exception _____
+
+    def test_end_of_turn_rule_names_the_wait_hand_back_as_its_third_exception() -> None:
+        claim = flat(fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0])
+        third = ("The wait hand-back is the third exception to this end-of-turn rule: when the "
+                 "bead's only next step is an event that is not yours to make, end the turn once "
+                 "you have given it back to wait by the `waits` paragraph in Close, and follow the "
+                 "Continue section as after a close.")
+>       assert claim.count(third) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7cc7c85000>("The wait hand-back is the third exception to this end-of-turn rule: when the bead's only next step is an event that i...ce you have given it back to wait by the `waits` paragraph in Close, and follow the Continue section as after a close.")
+E        +    where <built-in method count of str object at 0x7cc7c85000> = 'First action. Before skills, files, runtime state, or repository inspection: ```bash gc hook --claim --drain-ack --js...etadata set first (see Close). After `action=drain` or a failed claim command, follow the Claim section above instead.'.count
+
+tests/test_gc_role_worker_fragment.py:881: AssertionError
+_______ test_waits_paragraph_is_in_close_once_after_the_staged_paragraph _______
+
+    def test_waits_paragraph_is_in_close_once_after_the_staged_paragraph() -> None:
+        close = close_section()
+>       assert fragment().count(WAITS_OPENER) == 1
+E       assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x7cc8c0c000>('`waits` is not one of the five and closes nothing either.')
+E        +    where <built-in method count of str object at 0x7cc8c0c000> = '{{ define "gc-role-worker" -}}\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ ....heck|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n{{- end }}\n'.count
+E        +      where '{{ define "gc-role-worker" -}}\n# GC Role Worker\n\nYou are `{{ .AgentName }}`, Gas City `graph.v2` worker for\n`{{ ....heck|fanout|scope-check|workflow-finalize`: implicit\n  `workflow-control` work, not normal worker work.\n{{- end }}\n' = fragment()
+
+tests/test_gc_role_worker_fragment.py:891: AssertionError
+________________ test_waits_paragraph_names_each_step_in_order _________________
+
+    def test_waits_paragraph_names_each_step_in_order() -> None:
+>       waits = waits_paragraph()
+                ^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:949: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def waits_paragraph() -> str:
+        paras = [para for para in paragraphs(close_section()) if para.startswith(WAITS_OPENER)]
+>       assert len(paras) == 1, "exactly one waits paragraph in Close"
+E       AssertionError: exactly one waits paragraph in Close
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/test_gc_role_worker_fragment.py:864: AssertionError
+_________ test_waits_paragraph_blocks_the_bead_before_it_gives_it_back _________
+
+    def test_waits_paragraph_blocks_the_bead_before_it_gives_it_back() -> None:
+>       waits = waits_paragraph()
+                ^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:958: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def waits_paragraph() -> str:
+        paras = [para for para in paragraphs(close_section()) if para.startswith(WAITS_OPENER)]
+>       assert len(paras) == 1, "exactly one waits paragraph in Close"
+E       AssertionError: exactly one waits paragraph in Close
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/test_gc_role_worker_fragment.py:864: AssertionError
+_______ test_waits_paragraph_names_the_four_waits_that_never_go_this_way _______
+
+    def test_waits_paragraph_names_the_four_waits_that_never_go_this_way() -> None:
+>       waits = waits_paragraph()
+                ^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:974: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def waits_paragraph() -> str:
+        paras = [para for para in paragraphs(close_section()) if para.startswith(WAITS_OPENER)]
+>       assert len(paras) == 1, "exactly one waits paragraph in Close"
+E       AssertionError: exactly one waits paragraph in Close
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/test_gc_role_worker_fragment.py:864: AssertionError
+_________________ test_the_wait_never_writes_gcs_own_park_keys _________________
+
+    def test_the_wait_never_writes_gcs_own_park_keys() -> None:
+        # gc.parked_at means a session that failed to start five times; a healthy wait is not one.
+>       for text in (waits_paragraph(), return_paragraph()):
+                     ^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:983: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def waits_paragraph() -> str:
+        paras = [para for para in paragraphs(close_section()) if para.startswith(WAITS_OPENER)]
+>       assert len(paras) == 1, "exactly one waits paragraph in Close"
+E       AssertionError: exactly one waits paragraph in Close
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/test_gc_role_worker_fragment.py:864: AssertionError
+__ test_returning_session_reads_the_newest_waits_comment_and_checks_the_event __
+
+    def test_returning_session_reads_the_newest_waits_comment_and_checks_the_event() -> None:
+>       back = return_paragraph()
+               ^^^^^^^^^^^^^^^^^^
+
+tests/test_gc_role_worker_fragment.py:989: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def return_paragraph() -> str:
+        claim = fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+        paras = [para for para in paragraphs(claim) if para.startswith(RETURN_OPENER)]
+>       assert len(paras) == 1, "exactly one returning-session paragraph in Claim"
+E       AssertionError: exactly one returning-session paragraph in Claim
+E       assert 0 == 1
+E        +  where 0 = len([])
+
+tests/test_gc_role_worker_fragment.py:871: AssertionError
+_______________ test_close_says_the_recorder_also_records_waits ________________
+
+    def test_close_says_the_recorder_also_records_waits() -> None:
+        close = flat(close_section())
+>       assert ("It records `waits`, the wait above, too; discover the binding the same way before "
+                "a `waits` record.") in close
+E       assert 'It records `waits`, the wait above, too; discover the binding the same way before a `waits` record.' in "`gc.outcome=pass|fail` is the run/step result; honor the bead's requested contract. `gc.work_outcome` is the separate...he failure contract (default `gc.outcome=fail`, `gc.failure_class=pr_handoff_failed`, PR URL in the reason) and close."
+
+tests/test_gc_role_worker_fragment.py:1012: AssertionError
+_____________________ test_ran_and_fork_outcome_vocabulary _____________________
+
+fixture = (PosixPath('<tmp>'), {'SHELL': '/bin/zsh', 'COREPACK_ENABLE_AUTO_PIN': '0', 'COLORTERM': 'truecolor', 'DISABLE_AUTO_COMPACT': '1', ...})
+
+    def test_ran_and_fork_outcome_vocabulary(fixture):
+        # Pinned vocabulary from the fork's internal/workrecord.ValidOutcome.
+        # And staged and waits, the words more: recorded and left open, never closing words.
+>       assert set(module.OUTCOMES) == {'shipped', 'ran', 'no-op', 'blocked', 'abandoned', 'staged', 'waits'}
+E       AssertionError: assert {'abandoned',...ed', 'staged'} == {'abandoned',...'staged', ...}
+E         
+E         Extra items in the right set:
+E         'waits'
+E         Use -v to get more diff
+
+gascity/tests/test_worker_provenance.py:598: AssertionError
+________ test_a_waiting_ticket_whose_pr_merged_is_unblocked[real-store] ________
+
+stores = <test_wait_sweep.Stores object at 0x10aedd1f0>
+
+    def test_a_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143")
+        assert bead not in stores.ready("rigb")
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:363: AssertionError
+_______ test_a_waiting_ticket_whose_pr_merged_is_unblocked[shaped-store] _______
+
+stores = <test_wait_sweep.Stores object at 0x10af9e090>
+
+    def test_a_waiting_ticket_whose_pr_merged_is_unblocked(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143")
+        assert bead not in stores.ready("rigb")
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:363: AssertionError
+_______ test_a_waiting_ticket_whose_pr_is_open_stays_blocked[real-store] _______
+
+stores = <test_wait_sweep.Stores object at 0x10af9f0e0>
+
+    def test_a_waiting_ticket_whose_pr_is_open_stays_blocked(stores: Stores) -> None:
+        stores.pr(139, "OPEN")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "139")
+        before = stores.snapshot("rigb", [bead, gate])
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:379: AssertionError
+______ test_a_waiting_ticket_whose_pr_is_open_stays_blocked[shaped-store] ______
+
+stores = <test_wait_sweep.Stores object at 0x10af9e660>
+
+    def test_a_waiting_ticket_whose_pr_is_open_stays_blocked(stores: Stores) -> None:
+        stores.pr(139, "OPEN")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "139")
+        before = stores.snapshot("rigb", [bead, gate])
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:379: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no repository] _
+
+stores = <test_wait_sweep.Stores object at 0x10af9cdd0>, shape = 'no repository'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            named = stores.gate("rigb", other, "human") if shape == "gate not blocking" else "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:399: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-gate not blocking] _
+
+stores = <test_wait_sweep.Stores object at 0x10af87830>
+shape = 'gate not blocking'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            named = stores.gate("rigb", other, "human") if shape == "gate not blocking" else "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:399: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no such gate] _
+
+stores = <test_wait_sweep.Stores object at 0x10af878f0>, shape = 'no such gate'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            named = stores.gate("rigb", other, "human") if shape == "gate not blocking" else "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:399: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no repository] _
+
+stores = <test_wait_sweep.Stores object at 0x10af9b0e0>, shape = 'no repository'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            named = stores.gate("rigb", other, "human") if shape == "gate not blocking" else "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:399: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-gate not blocking] _
+
+stores = <test_wait_sweep.Stores object at 0x10af99580>
+shape = 'gate not blocking'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            named = stores.gate("rigb", other, "human") if shape == "gate not blocking" else "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:399: AssertionError
+_ test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no such gate] _
+
+stores = <test_wait_sweep.Stores object at 0x10af9a7e0>, shape = 'no such gate'
+
+    @pytest.mark.parametrize("shape", ["no repository", "gate not blocking", "no such gate"])
+    def test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked(stores: Stores, shape: str) -> None:
+        if shape == "no repository":
+            bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "143", repo=None)
+            stores.pr(143, "MERGED")
+            blocking = gate
+        else:
+            bead, blocking = waiting_ticket(stores, "rigb", "human", title="waits for card 7")
+            other = stores.ticket("rigb", "an unrelated ticket")
+            named = stores.gate("rigb", other, "human") if shape == "gate not blocking" else "zr-nosuch"
+            stores.set_meta("rigb", bead, "wait.gate", named)
+        result = stores.sweep()
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:399: AssertionError
+________ test_a_ticket_that_does_not_wait_is_never_touched[real-store] _________
+
+stores = <test_wait_sweep.Stores object at 0x10af98800>
+
+    def test_a_ticket_that_does_not_wait_is_never_touched(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        # Blocked by a merged PR's gate, overdue by any clock, but never given back to wait.
+        bead = stores.ticket("rigb", "blocked, not waiting", repo=REPO)
+        gate = stores.gate("rigb", bead, "gh:pr", "143")
+        card = stores.ticket("city", "blocked on a card, not waiting")
+        card_gate = stores.gate("city", card, "human", title="CARD WAIT")
+        before = (stores.snapshot("rigb", [bead, gate]), stores.snapshot("city", [card, card_gate]))
+        result = stores.sweep(NOW + timedelta(days=30))
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:420: AssertionError
+_______ test_a_ticket_that_does_not_wait_is_never_touched[shaped-store] ________
+
+stores = <test_wait_sweep.Stores object at 0x10af990a0>
+
+    def test_a_ticket_that_does_not_wait_is_never_touched(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        # Blocked by a merged PR's gate, overdue by any clock, but never given back to wait.
+        bead = stores.ticket("rigb", "blocked, not waiting", repo=REPO)
+        gate = stores.gate("rigb", bead, "gh:pr", "143")
+        card = stores.ticket("city", "blocked on a card, not waiting")
+        card_gate = stores.gate("city", card, "human", title="CARD WAIT")
+        before = (stores.snapshot("rigb", [bead, gate]), stores.snapshot("city", [card, card_gate]))
+        result = stores.sweep(NOW + timedelta(days=30))
+>       assert result.returncode == 0, result.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:420: AssertionError
+________________ test_a_second_run_changes_nothing[real-store] _________________
+
+stores = <test_wait_sweep.Stores object at 0x10af878f0>
+
+    def test_a_second_run_changes_nothing(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        stores.pr(139, "OPEN")
+        merged, merged_gate = waiting_ticket(stores, "rigb", "gh:pr", "143")
+        still, still_gate = waiting_ticket(stores, "rigb", "gh:pr", "139")
+        late, late_gate = waiting_ticket(stores, "city", "human", title="waits for card 9",
+                                         since=NOW - timedelta(hours=30))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:435: AssertionError
+_______________ test_a_second_run_changes_nothing[shaped-store] ________________
+
+stores = <test_wait_sweep.Stores object at 0x10af876e0>
+
+    def test_a_second_run_changes_nothing(stores: Stores) -> None:
+        stores.pr(143, "MERGED")
+        stores.pr(139, "OPEN")
+        merged, merged_gate = waiting_ticket(stores, "rigb", "gh:pr", "143")
+        still, still_gate = waiting_ticket(stores, "rigb", "gh:pr", "139")
+        late, late_gate = waiting_ticket(stores, "city", "human", title="waits for card 9",
+                                         since=NOW - timedelta(hours=30))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:435: AssertionError
+_ test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[real-store] _
+
+stores = <test_wait_sweep.Stores object at 0x10af9d9d0>
+
+    def test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice(stores: Stores) -> None:
+        late, late_gate = waiting_ticket(stores, "rigb", "human", title='waits for mail "ruling on X"',
+                                         since=NOW - timedelta(hours=24, minutes=1))
+        young, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 3",
+                                  since=NOW - timedelta(hours=23))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:454: AssertionError
+_ test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[shaped-store] _
+
+stores = <test_wait_sweep.Stores object at 0x10af9c500>
+
+    def test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice(stores: Stores) -> None:
+        late, late_gate = waiting_ticket(stores, "rigb", "human", title='waits for mail "ruling on X"',
+                                         since=NOW - timedelta(hours=24, minutes=1))
+        young, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 3",
+                                  since=NOW - timedelta(hours=23))
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:454: AssertionError
+______ test_a_ticket_close_in_another_store_ends_a_bead_wait[real-store] _______
+
+stores = <test_wait_sweep.Stores object at 0x10af9cd40>
+
+    def test_a_ticket_close_in_another_store_ends_a_bead_wait(stores: Stores) -> None:
+        awaited = stores.ticket("city", "the awaited ticket")
+        bead, gate = waiting_ticket(stores, "rigb", "bead", awaited)
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:478: AssertionError
+_____ test_a_ticket_close_in_another_store_ends_a_bead_wait[shaped-store] ______
+
+stores = <test_wait_sweep.Stores object at 0x10af9ad80>
+
+    def test_a_ticket_close_in_another_store_ends_a_bead_wait(stores: Stores) -> None:
+        awaited = stores.ticket("city", "the awaited ticket")
+        bead, gate = waiting_ticket(stores, "rigb", "bead", awaited)
+        first = stores.sweep()
+>       assert first.returncode == 0, first.stderr
+E       AssertionError: <home-path>: can't open file '<scratch>': [Errno 2] No such file or directory
+E         
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:478: AssertionError
+_ test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[real-store] _
+
+stores = <test_wait_sweep.Stores object at 0x10af9b5c0>
+
+    def test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked(stores: Stores) -> None:
+        stores.pr(150, "CLOSED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "150")
+>       assert stores.sweep().returncode == 0
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+E        +    where CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n") = sweep()
+E        +      where sweep = <test_wait_sweep.Stores object at 0x10af9b5c0>.sweep
+
+gascity/tests/test_wait_sweep.py:491: AssertionError
+_ test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[shaped-store] _
+
+stores = <test_wait_sweep.Stores object at 0x10af98a40>
+
+    def test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked(stores: Stores) -> None:
+        stores.pr(150, "CLOSED")
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "150")
+>       assert stores.sweep().returncode == 0
+E       assert 2 == 0
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+E        +    where CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n") = sweep()
+E        +      where sweep = <test_wait_sweep.Stores object at 0x10af98a40>.sweep
+
+gascity/tests/test_wait_sweep.py:491: AssertionError
+____________ test_a_failed_read_is_no_event_and_no_miss[real-store] ____________
+
+stores = <test_wait_sweep.Stores object at 0x10af98770>
+
+    def test_a_failed_read_is_no_event_and_no_miss(stores: Stores) -> None:
+        # gh cannot read the PR: nothing is resolved, nothing is mailed, the run exits 1.
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "404", since=NOW - timedelta(days=3))
+        result = stores.sweep()
+>       assert result.returncode == 1
+E       assert 2 == 1
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:503: AssertionError
+___________ test_a_failed_read_is_no_event_and_no_miss[shaped-store] ___________
+
+stores = <test_wait_sweep.Stores object at 0x10af97170>
+
+    def test_a_failed_read_is_no_event_and_no_miss(stores: Stores) -> None:
+        # gh cannot read the PR: nothing is resolved, nothing is mailed, the run exits 1.
+        bead, gate = waiting_ticket(stores, "rigb", "gh:pr", "404", since=NOW - timedelta(days=3))
+        result = stores.sweep()
+>       assert result.returncode == 1
+E       assert 2 == 1
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:503: AssertionError
+____ test_a_failed_miss_mail_is_not_recorded_and_fails_the_run[real-store] _____
+
+stores = <test_wait_sweep.Stores object at 0x10af943e0>
+
+    def test_a_failed_miss_mail_is_not_recorded_and_fails_the_run(stores: Stores) -> None:
+        late, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 1",
+                                 since=NOW - timedelta(days=2))
+        result = stores.sweep(WS_MAIL_EXIT="1")
+>       assert result.returncode == 1
+E       assert 2 == 1
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:513: AssertionError
+___ test_a_failed_miss_mail_is_not_recorded_and_fails_the_run[shaped-store] ____
+
+stores = <test_wait_sweep.Stores object at 0x10af957f0>
+
+    def test_a_failed_miss_mail_is_not_recorded_and_fails_the_run(stores: Stores) -> None:
+        late, _ = waiting_ticket(stores, "rigb", "human", title="waits for card 1",
+                                 since=NOW - timedelta(days=2))
+        result = stores.sweep(WS_MAIL_EXIT="1")
+>       assert result.returncode == 1
+E       assert 2 == 1
+E        +  where 2 = CompletedProcess(args=['<home-path>', '-I', '<path> file '<scratch>': [Errno 2] No such file or directory\n").returncode
+
+gascity/tests/test_wait_sweep.py:513: AssertionError
+__________ test_the_order_runs_the_script_once_per_city_on_a_cooldown __________
+
+    def test_the_order_runs_the_script_once_per_city_on_a_cooldown() -> None:
+        import tomllib
+>       order = tomllib.loads(ORDER.read_text(encoding="utf-8"))["order"]
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+gascity/tests/test_wait_sweep.py:522: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+<home-path>:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('<scratch>')
+mode = 'r', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: '<scratch>'
+
+<home-path>:1013: FileNotFoundError
+________________ test_the_script_never_writes_gcs_own_park_keys ________________
+
+    def test_the_script_never_writes_gcs_own_park_keys() -> None:
+>       text = SCRIPT.read_text(encoding="utf-8")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+gascity/tests/test_wait_sweep.py:531: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+<home-path>:1027: in read_text
+    with self.open(mode='r', encoding=encoding, errors=errors) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = PosixPath('<scratch>')
+mode = 'r', buffering = -1, encoding = 'utf-8', errors = None, newline = None
+
+    def open(self, mode='r', buffering=-1, encoding=None,
+             errors=None, newline=None):
+        """
+        Open the file pointed to by this path and return a file object, as
+        the built-in open() function does.
+        """
+        if "b" not in mode:
+            encoding = io.text_encoding(encoding)
+>       return io.open(self, mode, buffering, encoding, errors, newline)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       FileNotFoundError: [Errno 2] No such file or directory: '<scratch>'
+
+<home-path>:1013: FileNotFoundError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_close_says_the_recorder_takes_all_five_words
+FAILED tests/test_gc_role_worker_fragment.py::test_end_of_turn_rule_names_the_wait_hand_back_as_its_third_exception
+FAILED tests/test_gc_role_worker_fragment.py::test_waits_paragraph_is_in_close_once_after_the_staged_paragraph
+FAILED tests/test_gc_role_worker_fragment.py::test_waits_paragraph_names_each_step_in_order
+FAILED tests/test_gc_role_worker_fragment.py::test_waits_paragraph_blocks_the_bead_before_it_gives_it_back
+FAILED tests/test_gc_role_worker_fragment.py::test_waits_paragraph_names_the_four_waits_that_never_go_this_way
+FAILED tests/test_gc_role_worker_fragment.py::test_the_wait_never_writes_gcs_own_park_keys
+FAILED tests/test_gc_role_worker_fragment.py::test_returning_session_reads_the_newest_waits_comment_and_checks_the_event
+FAILED tests/test_gc_role_worker_fragment.py::test_close_says_the_recorder_also_records_waits
+FAILED gascity/tests/test_worker_provenance.py::test_ran_and_fork_outcome_vocabulary
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_whose_pr_merged_is_unblocked[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_whose_pr_merged_is_unblocked[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_whose_pr_is_open_stays_blocked[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_whose_pr_is_open_stays_blocked[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no repository]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-gate not blocking]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[real-store-no such gate]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no repository]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-gate not blocking]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_that_names_no_event_is_reported_and_left_blocked[shaped-store-no such gate]
+FAILED gascity/tests/test_wait_sweep.py::test_a_ticket_that_does_not_wait_is_never_touched[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_ticket_that_does_not_wait_is_never_touched[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_second_run_changes_nothing[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_second_run_changes_nothing[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_waiting_ticket_past_the_limit_is_mailed_once_and_not_twice[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_ticket_close_in_another_store_ends_a_bead_wait[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_ticket_close_in_another_store_ends_a_bead_wait[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_pr_closed_without_a_merge_is_mailed_once_and_left_blocked[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_failed_read_is_no_event_and_no_miss[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_failed_read_is_no_event_and_no_miss[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_failed_miss_mail_is_not_recorded_and_fails_the_run[real-store]
+FAILED gascity/tests/test_wait_sweep.py::test_a_failed_miss_mail_is_not_recorded_and_fails_the_run[shaped-store]
+FAILED gascity/tests/test_wait_sweep.py::test_the_order_runs_the_script_once_per_city_on_a_cooldown
+FAILED gascity/tests/test_wait_sweep.py::test_the_script_never_writes_gcs_own_park_keys
+36 failed, 147 passed in 145.43s (0:02:25)
+exit=1

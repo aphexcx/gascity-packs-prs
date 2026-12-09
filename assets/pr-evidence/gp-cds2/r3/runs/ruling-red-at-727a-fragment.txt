@@ -1,0 +1,35 @@
+HEAD a685c308c4398ec87237fc294b35a015eebe925d
+tree-changes: 0
+check: file tests/test_gc_role_worker_fragment.py -rf
+start 2026-12-04T02:53:54Z
+..............................................F.....                     [100%]
+=================================== FAILURES ===================================
+______ test_waits_paragraph_reads_the_route_before_it_clears_the_assignee ______
+
+    def test_waits_paragraph_reads_the_route_before_it_clears_the_assignee() -> None:
+        # A bead claimed by direct assignment has no gc.routed_to: clearing its assignee would
+        # leave it with no owner, and after its event no session would take it up (gp-f4g8 R3).
+        waits = waits_paragraph()
+        step_d = waits[waits.index("(d) After the same non-empty binding guard"):]
+        route = step_d.index("read the bead's `gc.routed_to` (`gc bd show \"$CLAIMED_BEAD_ID\" --json`)")
+        clear = step_d.index('--status open --assignee ""')
+        assert route < clear
+        assert "only when it is set, give the bead back open on its own route with" in step_d[route:clear]
+        keep = ("When it is empty, clearing the assignee would leave the bead with no owner, so keep "
+                'it: give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open` and mail '
+                "`mayor` once naming the bead, its gate and that it has no route.")
+        assert waits.count(keep) == 1
+        assert clear < step_d.index(keep) < step_d.index("A failed record does not hold the bead")
+        # Nothing fails silently: the escalation mail is retried once, then left on the bead.
+        retry = ("If that mail fails, retry it once; if the retry fails too, add a bead comment "
+                 "naming the error.")
+>       assert waits.count(retry) == 1
+E       AssertionError: assert 0 == 1
+E        +  where 0 = <built-in method count of str object at 0x759287a000>('If that mail fails, retry it once; if the retry fails too, add a bead comment naming the error.')
+E        +    where <built-in method count of str object at 0x759287a000> = '`waits` is not one of the five and closes nothing either. A bead waits, given back open with a gate that blocks it, w...on the bead is not yours: no heartbeat, update, or close. Then end the turn by the Continue section, as after a close.'.count
+
+tests/test_gc_role_worker_fragment.py:1012: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_gc_role_worker_fragment.py::test_waits_paragraph_reads_the_route_before_it_clears_the_assignee
+1 failed, 51 passed in 0.13s
+exit=1 end 2026-12-04T02:53:54Z

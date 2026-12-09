@@ -1,0 +1,7 @@
+tree f42ebdf32ec00a96c882d9b7632c2ad2cd56faa7
+1a who ends a card wait, row in waits paragraph: True
+1b mail sentence + card road, row in waits paragraph: True
+1b card road alone in waits paragraph: True
+1c read-back row in returning paragraph: True
+card service test: PASS
+exit=0
