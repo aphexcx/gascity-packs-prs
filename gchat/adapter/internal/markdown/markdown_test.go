@@ -152,6 +152,8 @@ func TestToChatLinkReadsLabelAndAddress(t *testing.T) {
 		{"label and address", "[text](https://example.com/a?state=s1)", "text: https://example.com/a?state=s1", []string{"https://example.com/a?state=s1"}},
 		{"label is the address", "[https://example.com](https://example.com)", "https://example.com", []string{"https://example.com"}},
 		{"label is the address with a pipe", "[https://example.com/a|b](https://example.com/a|b)", "https://example.com/a|b", []string{"https://example.com/a|b"}},
+		{"label is the address with a space", "[https://example.com/a b](<https://example.com/a b>)", "https://example.com/a%20b", []string{"https://example.com/a%20b"}},
+		{"label is the address with a closing angle", "[https://example.com/a>b](https://example.com/a>b)", "https://example.com/a%3Eb", []string{"https://example.com/a%3Eb"}},
 		{"empty label", "[](https://example.com/a)", a, []string{a}},
 		{"blank label", "[ \t](https://example.com/a)", a, []string{a}},
 		{"label with a trailing space", "[the page ](https://example.com/a)", "the page: " + a, []string{a}},
