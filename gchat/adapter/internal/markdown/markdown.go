@@ -121,24 +121,32 @@ func orderedMarker(body string) int {
 //   - a write that starts with anything but whitespace gets one space first
 //     ("[a](u)." becomes "a: u .");
 //   - an emphasis that would close right after the address closes before it
-//     ("**[a](u)**" becomes "*a*: u"), and one that holds nothing but a bare
-//     address loses its markers.
+//     ("**[a](u)**" becomes "*a*: u"), and one that holds nothing but bare
+//     addresses loses its markers. The closer goes before every link tail
+//     (a ": address" or a bare address) and the whitespace between them at
+//     the span's end ("**[a](u) [](v)**" becomes "*a*: u v").
 type renderer struct {
 	buf []byte
-	// open is true while the address a link wrote ends buf. from is where
-	// the link's ": " (or its bare address) starts.
-	open bool
-	from int
+	// tails are where each link's ": address", or its bare address, starts
+	// and ends in buf, in order.
+	tails []tail
+}
+
+type tail struct{ from, end int }
+
+// open is true while an address a link wrote ends buf.
+func (r *renderer) open() bool {
+	n := len(r.tails)
+	return n > 0 && r.tails[n-1].end == len(r.buf)
 }
 
 func (r *renderer) write(s string) {
 	if s == "" {
 		return
 	}
-	if r.open && !space(s[0]) {
+	if r.open() && !space(s[0]) {
 		r.buf = append(r.buf, ' ')
 	}
-	r.open = false
 	r.buf = append(r.buf, s...)
 }
 
@@ -151,38 +159,49 @@ func space(c byte) bool {
 // arrives formatted, with its own emphasis.
 func (r *renderer) link(label, address string) {
 	label = strings.TrimRight(label, " \t\r\n")
-	if label == "" || addressBytes.Replace(label) == address {
+	if bare := strings.TrimLeft(label, " \t\r\n"); bare == "" || addressBytes.Replace(bare) == address {
 		r.write(address)
-		r.from = len(r.buf) - len(address)
-	} else {
-		r.write(label)
-		r.from = len(r.buf)
-		r.buf = append(r.buf, ": "...)
-		r.buf = append(r.buf, address...)
+		r.tails = append(r.tails, tail{len(r.buf) - len(address), len(r.buf)})
+		return
 	}
-	r.open = true
+	r.write(label)
+	from := len(r.buf)
+	r.buf = append(r.buf, ": "...)
+	r.buf = append(r.buf, address...)
+	r.tails = append(r.tails, tail{from, len(r.buf)})
 }
 
-// close ends the emphasis whose opener was written at open. When an address
-// ends the span, the closer goes before the address and the whitespace before
-// it instead; with nothing else in the span, the opener is removed.
+// close ends the emphasis whose opener was written at open. When link tails
+// end the span, the closer goes before them and the whitespace before them
+// instead; with nothing else in the span, the opener is removed.
 func (r *renderer) close(open int, opener, closer string) {
-	if !r.open {
-		r.write(closer)
-		return
-	}
 	start := open + len(opener)
-	at := r.from
-	for at > start && space(r.buf[at-1]) {
-		at--
+	at, moved := len(r.buf), false
+	for i := len(r.tails) - 1; i >= 0 && r.tails[i].end == at && r.tails[i].from >= start; i-- {
+		at, moved = r.tails[i].from, true
+		for at > start && space(r.buf[at-1]) {
+			at--
+		}
 	}
-	if at <= start {
+	switch {
+	case !moved:
+		r.write(closer)
+	case at <= start:
 		r.buf = append(r.buf[:open], r.buf[start:]...)
-		r.from -= len(opener)
-		return
+		r.shift(start, -len(opener))
+	default:
+		r.buf = slices.Insert(r.buf, at, []byte(closer)...)
+		r.shift(at, len(closer))
 	}
-	r.buf = slices.Insert(r.buf, at, []byte(closer)...)
-	r.from += len(closer)
+}
+
+// shift moves the tails that start at or after offset by n bytes. Only the
+// tails inside the span being closed qualify.
+func (r *renderer) shift(offset, n int) {
+	for i := len(r.tails) - 1; i >= 0 && r.tails[i].from >= offset; i-- {
+		r.tails[i].from += n
+		r.tails[i].end += n
+	}
 }
 
 func lineEnd(s string, start int) int {
