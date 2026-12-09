@@ -386,7 +386,7 @@ func TestHandoffReplaySequenceRows708To713(t *testing.T) {
 		msgAText    = "is the map status check live yet?"
 		chanPerson  = "DTEST02"
 		msgBTS      = "1700000120.000200"
-		msgBText    = "do you work in a private session like this too?"
+		msgBText    = "copper kites and plum lanterns arrive by tuesday"
 	)
 
 	city := newFakeHandoffCity(sessionBead, convOld, func() time.Time { return now })
