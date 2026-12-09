@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Session handoff delivery continuity and false dead-letter prevention** (gp-9nvo):
+  during a session handoff (while the bound session bead stays the same but its
+  underlying conversation changes), a `queued_command` entry in an ending or
+  restarting conversation no longer counts as ingestion proof unless that
+  conversation completes a turn (`end_turn`/`stop_sequence`) after it or records
+  a session act. The adapter retains a private carry copy of delivered messages
+  until ingestion is proven and re-delivers uningested lines exactly once to the
+  successor conversation once it reaches its first prompt (living conversations
+  that ingest a line are never duplicated). Deferred-reminder `hook_success`
+  injections now count as transcript ingestion proof. Pending receipts that
+  conclude still pending without byte proof wait through the 3-minute ingestion
+  window checking session transcript and session-act proof before dead-lettering,
+  and an already dead-lettered entry is cleared and marked arrived (with
+  persisted completion history) whenever proof arrives later.
+
 ### Added
 
 - **Inbound HOLD review corrections** (gp-k1vn, PR 85 round 2): alias replay

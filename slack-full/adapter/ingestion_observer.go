@@ -413,6 +413,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 	}
 	// One bounded request per target per pass, not one per Slack message.
 	cache := make(map[string][]json.RawMessage)
+	fetchErr := make(map[string]error)
 	// Resolution results describe this pass only. Each delivery's durable
 	// CanonicalSessionID remains pinned, but a new delivery may use a name
 	// reassigned to a different session since the previous pass.
@@ -454,6 +455,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				log.Printf("ingestion observer: session=%s transcript unavailable: %v", sanitizeReceiptLogValue(session, 100), err)
 			}
 			cache[session] = messages
+			fetchErr[session] = err
 		}
 		if canonical := o.resolved[session]; canonical != "" && r.CanonicalSessionID == "" {
 			r.CanonicalSessionID, r.Phase = canonical, "ingestion_target"
@@ -461,12 +463,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 		}
-		var proof *ingestionEvidence
-		for _, raw := range messages {
-			if proof = ingestionProof(raw, r); proof != nil {
-				break
-			}
-		}
+		proof := ingestionTranscriptProof(messages, r)
 		if proof == nil {
 			proof, _, err = o.cfg.inboundJournal.sessionActProof(r)
 			if err != nil {
@@ -477,7 +474,11 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			if err := o.markIngested(r, proof); err != nil {
 				return err
 			}
+			o.cfg.inboundRecovery.forgetHandoffCarry(r)
 			continue
+		}
+		if fetchErr[session] == nil {
+			o.maybeCarryAcrossHandoff(ctx, r, session, messages)
 		}
 		if o.now().Before(r.DeliveredAt.Add(ingestionWindow)) {
 			continue
@@ -577,6 +578,8 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 	}
+	o.settleRecoveryBySessionProof(ctx, cache, fetchErr)
+	o.cfg.inboundRecovery.pruneHandoffCarry(o.currentTime())
 	return errors.Join(failures...)
 }
 
@@ -626,7 +629,7 @@ func ingestionAlertRows(rows []inboundJournalRecord) []inboundJournalRecord {
 func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string) ([]json.RawMessage, error) {
 	base := fmt.Sprintf("%s/v0/city/%s/session/", o.cfg.gcAPIBase, url.PathEscape(o.cfg.cityName))
 	canonical := session
-	var messages []json.RawMessage
+	var pages [][]json.RawMessage
 	remaining := int64(ingestionReadLimit)
 	cursor := ""
 	seen := map[string]bool{}
@@ -637,7 +640,7 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 		}
 		b, err := ingestionRead(ctx, base+url.PathEscape(canonical)+"/transcript?"+q.Encode(), remaining)
 		if err != nil {
-			return messages, err
+			return flattenTranscriptPages(pages), err
 		}
 		remaining -= int64(len(b))
 		var result struct {
@@ -650,14 +653,14 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 			} `json:"pagination"`
 		}
 		if err := json.Unmarshal(b, &result); err != nil {
-			return messages, err
+			return flattenTranscriptPages(pages), err
 		}
 		if result.ID != canonical && page == 0 {
 			// Name bindings are supported by gc; authenticate their resolution
 			// separately, then pin all transcript pages to the canonical ID.
 			body, err := ingestionRead(ctx, base+url.PathEscape(session), remaining)
 			if err != nil {
-				return messages, err
+				return flattenTranscriptPages(pages), err
 			}
 			remaining -= int64(len(body))
 			var info struct {
@@ -670,23 +673,23 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 			}
 		}
 		if result.ID == "" || result.ID != canonical || result.Format != "raw" {
-			return messages, fmt.Errorf("transcript identity/format mismatch")
+			return flattenTranscriptPages(pages), fmt.Errorf("transcript identity/format mismatch")
 		}
 		if o.resolved == nil {
 			o.resolved = map[string]string{}
 		}
 		o.resolved[session] = canonical
-		messages = append(messages, result.Messages...)
+		pages = append(pages, result.Messages)
 		if !result.Pagination.HasOlder {
-			return messages, nil
+			return flattenTranscriptPages(pages), nil
 		}
 		cursor = result.Pagination.Before
 		if cursor == "" || seen[cursor] {
-			return messages, fmt.Errorf("transcript older-page cursor missing or repeated")
+			return flattenTranscriptPages(pages), fmt.Errorf("transcript older-page cursor missing or repeated")
 		}
 		seen[cursor] = true
 	}
-	return messages, fmt.Errorf("transcript exceeds 64-page observation budget")
+	return flattenTranscriptPages(pages), fmt.Errorf("transcript exceeds 64-page observation budget")
 }
 
 func ingestionRead(ctx context.Context, u string, limit int64) ([]byte, error) {
@@ -962,13 +965,21 @@ writeLines:
 	return subject, body.String()
 }
 
-// Accept actual user input and rendered queued-command attachments only.
-// Queue enqueue/remove, API snapshots, assistant quotations and tool results
-// (including a manual Slack read) are not evidence that an injection surfaced.
+// Accept actual user input, rendered queued-command attachments, and
+// deferred-reminder hook_success attachments only. Queue enqueue/remove, API
+// snapshots, assistant quotations and tool results (including a manual Slack
+// read) are not evidence that an injection surfaced.
 func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvidence {
+	proof, _, _ := ingestionEntryProof(raw, r)
+	return proof
+}
+
+func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestionEvidence, string, string) {
 	var entry struct {
 		Type        string    `json:"type"`
 		UUID        string    `json:"uuid"`
+		SessionID   string    `json:"sessionId"`
+		SessionID2  string    `json:"session_id"`
 		Timestamp   time.Time `json:"timestamp"`
 		IsSidechain bool      `json:"isSidechain"`
 		Message     struct {
@@ -976,7 +987,12 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
-			Type string `json:"type"`
+			Type      string `json:"type"`
+			HookName  string `json:"hookName"`
+			HookEvent string `json:"hookEvent"`
+			Content   string `json:"content"`
+			Stdout    string `json:"stdout"`
+			ExitCode  int    `json:"exitCode"`
 		} `json:"attachment"`
 		Rendered []struct {
 			Content string `json:"content"`
@@ -991,7 +1007,11 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		} `json:"payload"`
 	}
 	if json.Unmarshal(raw, &entry) != nil || entry.IsSidechain || entry.Timestamp.IsZero() {
-		return nil
+		return nil, "", ""
+	}
+	convID := entry.SessionID
+	if convID == "" {
+		convID = entry.SessionID2
 	}
 	// The receipt may wait for gc's bounded fanout before returning. Claude's
 	// attachment timestamp is input creation time, a few seconds before it.
@@ -1000,16 +1020,18 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		start = r.DeliveredAt
 	}
 	if entry.Timestamp.Before(start.Add(-30*time.Second)) || entry.Timestamp.After(r.DeliveredAt.Add(ingestionLateWindow)) {
-		return nil
+		return nil, "", convID
 	}
 	var texts []string
+	proofSubtype := entry.Type
+	deferredHook := false
 	if entry.Type == "response_item" && entry.Payload.Type == "message" && entry.Payload.Role == "user" {
 		// Native Codex records have no UUID or ordinal. Hash the complete
 		// record after removing insignificant JSON whitespace for a stable
 		// evidence identifier across raw transcript formatting changes.
 		var compact bytes.Buffer
 		if json.Compact(&compact, raw) != nil {
-			return nil
+			return nil, "", convID
 		}
 		entry.UUID = "codex-sha256:" + ingestionDigest(compact.String())
 		for _, b := range entry.Payload.Content {
@@ -1018,8 +1040,17 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			}
 		}
 	} else if entry.Type == "attachment" && entry.Attachment.Type == "queued_command" {
+		proofSubtype = "queued_command"
 		for _, rendered := range entry.Rendered {
 			texts = append(texts, rendered.Content)
+		}
+	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" && entry.Attachment.ExitCode == 0 && isDeferredReminderHook(entry.Attachment.HookEvent, entry.Attachment.HookName) {
+		proofSubtype = "hook_success"
+		deferredHook = true
+		if entry.Attachment.Content != "" {
+			texts = append(texts, entry.Attachment.Content)
+		} else if entry.Attachment.Stdout != "" {
+			texts = append(texts, entry.Attachment.Stdout)
 		}
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string
@@ -1031,7 +1062,7 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 				Text string `json:"text"`
 			}
 			if json.Unmarshal(entry.Message.Content, &blocks) != nil {
-				return nil
+				return nil, "", convID
 			}
 			for _, b := range blocks {
 				if b.Type == "text" {
@@ -1041,14 +1072,20 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		}
 	}
 	if entry.UUID == "" {
-		return nil
+		return nil, "", convID
 	}
 	for _, text := range texts {
-		if ingestionMatches(text, r) {
-			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}
+		matched := false
+		if deferredHook {
+			matched = ingestionMatchesDeferred(text, r)
+		} else {
+			matched = ingestionMatches(text, r)
+		}
+		if matched {
+			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}, proofSubtype, convID
 		}
 	}
-	return nil
+	return nil, "", convID
 }
 
 func ingestionMatches(text string, r inboundJournalRecord) bool {
