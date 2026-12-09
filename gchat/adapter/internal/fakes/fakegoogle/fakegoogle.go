@@ -80,6 +80,18 @@ type Server struct {
 	// verified live). Off by default: tests that place one emoji several
 	// times keep getting a new reaction each time.
 	RepeatedReactionConflicts bool
+	// TokenErrorSubtype adds Google's error_subtype (for example invalid_rapt)
+	// and a free-text error_description to a TokenError answer.
+	TokenErrorSubtype string
+	// MissingSubscriptionForbidden answers a call on a subscription the server
+	// does not hold with 403 PERMISSION_DENIED "(or it may not exist)", reason
+	// SUBSCRIPTION_ACCESS_DENIED, as Google answered a Get of an expired one.
+	// Off, such a call answers 404.
+	MissingSubscriptionForbidden bool
+	// CreateName names the subscription a create makes, in place of a new
+	// name: Google once made a subscription again under the name of the one
+	// it had deleted at its expiry (gp-grf2). Empty, each create gets a new name.
+	CreateName string
 
 	mu         sync.Mutex
 	http       *httptest.Server
@@ -199,7 +211,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if s.TokenError != "" {
-			s.respond(w, r, 400, map[string]string{"error": s.TokenError})
+			body := map[string]string{"error": s.TokenError}
+			if s.TokenErrorSubtype != "" {
+				body["error_subtype"], body["error_description"] = s.TokenErrorSubtype, "reauth related error"
+			}
+			s.respond(w, r, 400, body)
 			return
 		}
 		s.respond(w, r, 200, map[string]any{"access_token": "fake", "expires_in": 3600, "token_type": "Bearer", "scope": r.Form.Get("scope")})
@@ -471,6 +487,9 @@ func (s *Server) subscriptions(w http.ResponseWriter, r *http.Request, path stri
 				return
 			}
 			sub.Name = "subscriptions/" + s.id()
+			if s.CreateName != "" {
+				sub.Name = s.CreateName
+			}
 			sub.State = "ACTIVE"
 			if !s.expiry(w, &sub) {
 				return
@@ -507,6 +526,12 @@ func (s *Server) subscriptions(w http.ResponseWriter, r *http.Request, path stri
 	}
 	name := strings.TrimSuffix(path, ":reactivate")
 	existing := s.Subscriptions[name]
+	if existing == nil && s.MissingSubscriptionForbidden {
+		s.respond(w, r, 403, map[string]any{"error": map[string]any{"code": 403, "status": "PERMISSION_DENIED",
+			"message": "Permission denied on subscription (or it may not exist).",
+			"details": []any{map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "SUBSCRIPTION_ACCESS_DENIED"}}}})
+		return
+	}
 	if existing == nil {
 		s.fail(w, 404, "NOT_FOUND", "subscription not found")
 		return
