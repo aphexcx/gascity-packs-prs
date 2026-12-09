@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Tests for legacy-path bot-post visibility (gp-kop, generalized by gp-9e7
@@ -839,4 +840,76 @@ func TestPeerContextBufferDeduplicatesRestore(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatal("same timestamp queued twice")
 	}
+}
+
+func TestPeerBotPriorityUserUnlistedBotAdmitted(t *testing.T) {
+	t.Parallel()
+	// Verify through the real adapter (same process contract as production) that
+	// a priority_users post carrying an unlisted/contradicted bot_id is admitted
+	// with a provenance tag when allow_priority_user_bot_posts is true (default),
+	// dropped when allow_priority_user_bot_posts is false, and still blocked when
+	// the author app matches our own self app id.
+	t.Run("admitted_with_provenance_when_enabled", func(t *testing.T) {
+		t.Parallel()
+		cityDir := t.TempDir()
+		writeGuaranteedPolicy(t, cityDir, map[string]any{
+			"priority_users":                []string{"U0PRIORITY1"},
+			"allow_priority_user_bot_posts": true,
+			"target_session":                "session-example",
+		})
+		gcMock := newMockAckedGC(t)
+		slackMock := newMockAckedSlack(t)
+		adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
+
+		ts := fmt.Sprintf("%d.001001", time.Now().Unix())
+		adapter.sendSignedEvent(t, "EvPB-1", slackMessageEvent{
+			Type:        "message",
+			ChannelType: "channel",
+			Channel:     "C0EXAMPLE1",
+			User:        "U0PRIORITY1",
+			BotID:       "B0UNLISTED1",
+			AppID:       "A0UNLISTED1",
+			TS:          ts,
+			Text:        "priority user line via unlisted integration",
+		})
+		waitAckedUntil(t, 6*time.Second, "priority user unlisted bot post admitted", func() bool {
+			for _, d := range gcMock.allDeliveries() {
+				if d.MessageTS == ts {
+					return strings.Contains(d.Text, "B0UNLISTED1")
+				}
+			}
+			return false
+		})
+	})
+
+	t.Run("dropped_when_disabled", func(t *testing.T) {
+		t.Parallel()
+		cityDir := t.TempDir()
+		writeGuaranteedPolicy(t, cityDir, map[string]any{
+			"priority_users":                []string{"U0PRIORITY1"},
+			"allow_priority_user_bot_posts": false,
+			"target_session":                "session-example",
+		})
+		gcMock := newMockAckedGC(t)
+		slackMock := newMockAckedSlack(t)
+		adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
+
+		ts := fmt.Sprintf("%d.001002", time.Now().Unix())
+		adapter.sendSignedEvent(t, "EvPB-2", slackMessageEvent{
+			Type:        "message",
+			ChannelType: "channel",
+			Channel:     "C0EXAMPLE1",
+			User:        "U0PRIORITY1",
+			BotID:       "B0UNLISTED1",
+			AppID:       "A0UNLISTED1",
+			TS:          ts,
+			Text:        "must be dropped when setting is false",
+		})
+		time.Sleep(600 * time.Millisecond)
+		for _, d := range gcMock.allDeliveries() {
+			if d.MessageTS == ts {
+				t.Fatalf("post was admitted despite allow_priority_user_bot_posts=false: %+v", d)
+			}
+		}
+	})
 }

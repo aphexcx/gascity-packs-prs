@@ -8,6 +8,7 @@ Examples:
   gc slack status                                # global summary
   gc slack status --session gc-83347             # detail for cos's DM session
   gc slack status --since 5m --limit 100         # last 5 minutes, scan up to 100/dir
+  gc slack status --unacked                      # unacked guaranteed deliveries & overdue counts
   gc slack status --json                         # machine-readable
 
 Sources:
