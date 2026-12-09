@@ -3,6 +3,7 @@
 package markdown
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -12,8 +13,17 @@ import (
 // text (including whitespace) intact. Generated Chat markers are never parsed
 // again as Markdown. Only unquoted fences protect their contents from conversion;
 // fences nested in block quotes are outside this subset and remain ordinary text.
+//
+// The adapter sends as a person (the city's Workspace user), and Chat shows
+// the <url|label> form as plain text in a message sent as a person; Chat's own
+// linking then reads an address up to the next whitespace. So a link becomes
+// "label: address", or the bare address when the label is empty or is the
+// address, and an address is always followed by whitespace or the end of its
+// line (see renderer). A line-start list number ("1. ") is followed by a
+// no-break space: Chat markup has no numbered list, and a reader that took the
+// message as Markdown would make the line a list item and drop its number.
 func ToChat(md string) string {
-	var out strings.Builder
+	var out renderer
 	var fence *codeFence
 	source := md
 	paragraphStop := 0
@@ -24,7 +34,7 @@ func ToChat(md string) string {
 		if fence != nil {
 			md = md[end:]
 			paragraphStop = 0
-			out.WriteString(line)
+			out.write(line)
 			if fence.closes(line) {
 				fence = nil
 			}
@@ -33,7 +43,7 @@ func ToChat(md string) string {
 		if fence = openingFence(line); fence != nil {
 			md = md[end:]
 			paragraphStop = 0
-			out.WriteString(line)
+			out.write(line)
 			continue
 		}
 		// Code spans may cross physical lines, but never a block boundary.
@@ -63,25 +73,115 @@ func ToChat(md string) string {
 		body := strings.TrimRight(line, "\r\n")
 		ending := line[len(body):]
 		indent := len(body) - len(strings.TrimLeft(body, " \t"))
-		out.WriteString(body[:indent])
+		out.write(body[:indent])
 		body = body[indent:]
 		heading := 0
 		for heading < len(body) && body[heading] == '#' {
 			heading++
 		}
-		switch {
+		switch marker := orderedMarker(body); {
 		case heading > 0 && heading <= 6 && heading < len(body) && (body[heading] == ' ' || body[heading] == '\t'):
 			if content := headingContent(body[heading+1:]); content != "" {
-				out.WriteString("*" + inline(content, true) + "*")
+				out.write("*")
+				open := len(out.buf) - 1
+				out.inline(content, true, true)
+				out.close(open, "*", "*")
 			}
 		case !thematicBreakLine(body) && (strings.HasPrefix(body, "- ") || strings.HasPrefix(body, "* ")):
-			out.WriteString("* " + inline(body[2:], false))
+			out.write("* ")
+			out.inline(body[2:], false, true)
+		case marker > 0:
+			out.write(body[:marker] + " ")
+			out.inline(body[marker+1:], false, true)
 		default:
-			out.WriteString(inline(body, false))
+			out.inline(body, false, true)
 		}
-		out.WriteString(ending)
+		out.write(ending)
 	}
-	return out.String()
+	return string(out.buf)
+}
+
+// orderedMarker gives the length of a line-start list number of one to nine
+// digits with its "." or ")" when a space or tab follows them, and 0 for any
+// other line.
+func orderedMarker(body string) int {
+	n := 0
+	for n < len(body) && n < 10 && body[n] >= '0' && body[n] <= '9' {
+		n++
+	}
+	if n == 0 || n > 9 || n+1 >= len(body) || (body[n] != '.' && body[n] != ')') || (body[n+1] != ' ' && body[n+1] != '\t') {
+		return 0
+	}
+	return n + 1
+}
+
+// renderer collects Chat text. It remembers the last address a link wrote
+// until the next write, so that every address is followed by whitespace or
+// the end of its line, where Chat's own linking ends it:
+//   - a write that starts with anything but whitespace gets one space first
+//     ("[a](u)." becomes "a: u .");
+//   - an emphasis that would close right after the address closes before it
+//     ("**[a](u)**" becomes "*a*: u"), and one that holds nothing but a bare
+//     address loses its markers.
+type renderer struct {
+	buf []byte
+	// open is true while the address a link wrote ends buf. from is where
+	// the link's ": " (or its bare address) starts.
+	open bool
+	from int
+}
+
+func (r *renderer) write(s string) {
+	if s == "" {
+		return
+	}
+	if r.open && !space(s[0]) {
+		r.buf = append(r.buf, ' ')
+	}
+	r.open = false
+	r.buf = append(r.buf, s...)
+}
+
+func space(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}
+
+// link writes "label: address", or the bare address when the label is empty
+// or is the address. The label arrives formatted, with its own emphasis.
+func (r *renderer) link(label, address string) {
+	label = strings.TrimRight(label, " \t\r\n")
+	if label == "" || label == address {
+		r.write(address)
+		r.from = len(r.buf) - len(address)
+	} else {
+		r.write(label)
+		r.from = len(r.buf)
+		r.buf = append(r.buf, ": "...)
+		r.buf = append(r.buf, address...)
+	}
+	r.open = true
+}
+
+// close ends the emphasis whose opener was written at open. When an address
+// ends the span, the closer goes before the address and the whitespace before
+// it instead; with nothing else in the span, the opener is removed.
+func (r *renderer) close(open int, opener, closer string) {
+	if !r.open {
+		r.write(closer)
+		return
+	}
+	start := open + len(opener)
+	at := r.from
+	for at > start && space(r.buf[at-1]) {
+		at--
+	}
+	if at <= start {
+		r.buf = append(r.buf[:open], r.buf[start:]...)
+		r.from -= len(opener)
+		return
+	}
+	r.buf = slices.Insert(r.buf, at, []byte(closer)...)
+	r.from += len(closer)
 }
 
 func lineEnd(s string, start int) int {
@@ -194,12 +294,7 @@ func headingContent(s string) string {
 	return s
 }
 
-func inline(s string, heading bool) string {
-	return formatInline(s, heading, true)
-}
-
-func formatInline(s string, heading, allowLinks bool) string {
-	var out strings.Builder
+func (r *renderer) inline(s string, heading, allowLinks bool) {
 	// Cache failed emphasis searches and index bracket pairs so unmatched
 	// openers do not repeatedly scan the suffix. Known subset limitation:
 	// code-run and bracket indexes see link destinations, while rendering skips them.
@@ -214,32 +309,27 @@ func formatInline(s string, heading, allowLinks bool) string {
 		if s[i] == '\\' && i+1 < len(s) {
 			escapedByte = i + 1
 			end := escapedEnd(s, i)
-			out.WriteString(s[i:end])
+			r.write(s[i:end])
 			i = end
 			continue
 		}
 		if s[i] == '`' {
 			end := codeSpanEnd(s, i, lastCodeRun)
-			out.WriteString(s[i:end])
+			r.write(s[i:end])
 			i = end
 			continue
 		}
 		if s[i] == '[' {
 			if label, url, end, ok := link(s, i, labels, destinations); end > 0 {
 				if !ok || !allowLinks || (i > 0 && s[i-1] == '!' && escapedByte != i-1) {
-					out.WriteString(s[i:end])
+					r.write(s[i:end])
 				} else {
 					// Links cannot nest in link text. Keep nested link syntax
 					// literal while still formatting emphasis and code in the
 					// rest of the label, without recursing into nested links.
-					label = formatInline(label, heading, false)
-					if strings.Contains(label, ">") {
-						// Chat would end the label early; encoding it would
-						// change displayed text, including literal code bytes.
-						out.WriteString(s[i:end])
-					} else {
-						out.WriteString("<" + url + "|" + label + ">")
-					}
+					var text renderer
+					text.inline(label, heading, false)
+					r.link(string(text.buf), url)
 				}
 				i = end
 				continue
@@ -260,7 +350,10 @@ func formatInline(s string, heading, allowLinks bool) string {
 					if chat == "*_" {
 						close = "_*"
 					}
-					out.WriteString(chat + formatInline(s[i+n:end], heading, allowLinks) + close)
+					r.write(chat)
+					open := len(r.buf) - len(chat)
+					r.inline(s[i+n:end], heading, allowLinks)
+					r.close(open, chat, close)
 					i = end + n
 					continue
 				}
@@ -268,14 +361,13 @@ func formatInline(s string, heading, allowLinks bool) string {
 					noCloser[marker] = true
 				}
 			}
-			out.WriteString(marker)
+			r.write(marker)
 			i += n
 			continue
 		}
-		out.WriteByte(s[i])
+		r.write(s[i : i+1])
 		i++
 	}
-	return out.String()
 }
 
 func runLength(s string) int {
@@ -494,11 +586,14 @@ func chatDestination(s string) (string, bool) {
 	if destination == "" || !linkTitle(strings.Trim(title, " \t")) {
 		return "", false
 	}
-	// These delimiters have structural meaning in Chat's <url|label> syntax.
-	destination = strings.ReplaceAll(destination, "|", "%7C")
-	destination = strings.ReplaceAll(destination, "<", "%3C")
-	return strings.ReplaceAll(destination, ">", "%3E"), true
+	return addressBytes.Replace(destination), true
 }
+
+// An address is written as plain text, byte for byte, except: "<" and ">"
+// would open or close Chat markup (a <users/ID> tag or a link), and Chat's own
+// linking ends an address at whitespace, which only an angle destination or an
+// escaped space can hold.
+var addressBytes = strings.NewReplacer("<", "%3C", ">", "%3E", " ", "%20", "\t", "%09")
 
 // A title is optional, but arbitrary trailing destination text is never one.
 // Recognize quoted or parenthesized titles with backslash-escaped delimiters.
