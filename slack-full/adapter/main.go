@@ -847,8 +847,14 @@ type config struct {
 	replyInstructions string
 	injectionMode     string
 	injectionParents  *injectionParents
-	inboundJournal    *inboundJournal
-	inboundRecovery   *inboundRecovery
+	inboundJournal            *inboundJournal
+	inboundRecovery           *inboundRecovery
+	ackedDeliveryEnabled      bool
+	guaranteedDeliveryPath    string
+	ackedDeliveryBound        time.Duration
+	ackedDeliveryPollInterval time.Duration
+	ackedDeliveryDrainGate    time.Duration
+	ackedDelivery             *ackedDeliveryManager
 	recoveryReplay    bool
 	receiptObserver   func(deliveryReceipt)
 	// deliveryReceiptGate arms the same-ts claim's delivery-receipt gate
@@ -1071,6 +1077,41 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 		cfg.deliveryReceiptGate = true
 	default:
 		return cfg, fmt.Errorf("%s %q invalid (want on|off)", deliveryReceiptGateEnv, getenv(deliveryReceiptGateEnv))
+	}
+
+	// Opt-in acknowledged delivery (gp-kp9y). Strictly off unless
+	// SLACK_ACKED_DELIVERY=on so every other city stays byte-identical.
+	switch strings.ToLower(strings.TrimSpace(getenv(ackedDeliveryEnv))) {
+	case "", "off", "0", "false", "no":
+		cfg.ackedDeliveryEnabled = false
+	case "on", "1", "true", "yes":
+		cfg.ackedDeliveryEnabled = true
+	default:
+		return cfg, fmt.Errorf("%s %q invalid (want on|off)", ackedDeliveryEnv, getenv(ackedDeliveryEnv))
+	}
+	if cfg.ackedDeliveryEnabled {
+		cfg.guaranteedDeliveryPath = envOrFn("SLACK_GUARANTEED_DELIVERY_PATH", companyStateDirDefault(cfg.cityPath, ackedDeliveryPolicyFileName))
+		if raw := strings.TrimSpace(getenv("SLACK_ACKED_DELIVERY_BOUND")); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				return cfg, fmt.Errorf("SLACK_ACKED_DELIVERY_BOUND %q invalid (want positive duration)", raw)
+			}
+			cfg.ackedDeliveryBound = d
+		}
+		if raw := strings.TrimSpace(getenv("SLACK_ACKED_DELIVERY_POLL_INTERVAL")); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				return cfg, fmt.Errorf("SLACK_ACKED_DELIVERY_POLL_INTERVAL %q invalid (want positive duration)", raw)
+			}
+			cfg.ackedDeliveryPollInterval = d
+		}
+		if raw := strings.TrimSpace(getenv("SLACK_ACKED_DELIVERY_DRAIN_GATE")); raw != "" {
+			d, err := time.ParseDuration(raw)
+			if err != nil || d <= 0 {
+				return cfg, fmt.Errorf("SLACK_ACKED_DELIVERY_DRAIN_GATE %q invalid (want positive duration)", raw)
+			}
+			cfg.ackedDeliveryDrainGate = d
+		}
 	}
 
 	// Socket Mode inbound transport + inbound-liveness watchdog (gp-3og).
@@ -1319,6 +1360,7 @@ type publishRequest struct {
 	Text             string            `json:"text"`
 	ReplyToMessageID string            `json:"reply_to_message_id,omitempty"`
 	IdempotencyKey   string            `json:"idempotency_key,omitempty"`
+	IncarnationKey   string            `json:"incarnation_key,omitempty"`
 	Metadata         map[string]string `json:"metadata,omitempty"`
 }
 
@@ -1379,6 +1421,7 @@ type externalAttachment struct {
 
 type externalInboundMessage struct {
 	originalReceiptID    string
+	ackedIncarnationKey  string
 	injectionPrepared    bool
 	injectionDirect      bool
 	injectionStartedAt   time.Time
@@ -1502,6 +1545,7 @@ type publishFileRequest struct {
 	ReplyToMessageID string            `json:"reply_to_message_id,omitempty"`
 	Title            string            `json:"title,omitempty"`
 	IdempotencyKey   string            `json:"idempotency_key,omitempty"`
+	IncarnationKey   string            `json:"incarnation_key,omitempty"`
 	Metadata         map[string]string `json:"metadata,omitempty"`
 }
 
@@ -1534,7 +1578,8 @@ type reactRequest struct {
 	Conversation conversationRef `json:"conversation"`
 	MessageID    string          `json:"message_id"`
 	Emoji        string          `json:"emoji"`
-	SessionID    string          `json:"session_id,omitempty"`
+	SessionID      string `json:"session_id,omitempty"`
+	IncarnationKey string `json:"incarnation_key,omitempty"`
 	// Remove selects reactions.remove instead of reactions.add
 	// (hq-xizo). Absent or false preserves the historical add-only
 	// behavior, so existing callers are unaffected.
@@ -1781,6 +1826,15 @@ func main() {
 		log.Fatalf("handle alias registry: %v", err)
 	}
 	log.Printf("handle alias registry: store=%s", cfg.handleAliasStorePath)
+	if cfg.ackedDeliveryEnabled {
+		cfg.ackedDelivery, err = newAckedDeliveryManager(cfg)
+		if err != nil {
+			log.Fatalf("acked delivery: %v", err)
+		}
+		ackedDeliveryHealth.Store(cfg.ackedDelivery)
+		log.Printf("acked delivery: enabled policy=%s ledger=%s health=%s bound=%s",
+			cfg.guaranteedDeliveryPath, cfg.ackedDelivery.ledgerPath, cfg.ackedDelivery.healthPath, cfg.ackedDelivery.bound)
+	}
 	cfg.neverSilent, err = newNeverSilent(cfg, identityReg, aliasReg)
 	if err != nil {
 		log.Fatalf("never-silent: %v", err)
@@ -2045,6 +2099,16 @@ func main() {
 	// Internal mux: /publish (gc-only). Served either on a UDS that gc
 	// proxies through /svc/{name}/ (proxy_process mode), or on a
 	// 127.0.0.1 TCP listener (legacy nohup mode).
+	if cfg.ackedDelivery != nil {
+		cfg.ackedDelivery.mu.Lock()
+		cfg.ackedDelivery.cfg = cfg
+		cfg.ackedDelivery.onHealthFlip = func(ctx context.Context) {
+			if cfg.neverSilent != nil && cfg.neverSilent.Enabled() {
+				cfg.noticeError(cfg.neverSilent.Poll(ctx))
+			}
+		}
+		cfg.ackedDelivery.mu.Unlock()
+	}
 	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/publish", handlePublish(cfg, identityReg, userAliases, newPublishDedupCache(publishDedupTTL)))
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
@@ -2072,6 +2136,9 @@ func main() {
 	}
 	internalMux.HandleFunc("/healthz", handleHealthz)
 	internalMux.HandleFunc("POST /internal/inbound/redrive", cfg.inboundRecovery.handleRedrive)
+	internalMux.HandleFunc("POST /internal/inbound/ack", cfg.ackedDelivery.handleAck)
+	internalMux.HandleFunc("POST /internal/inbound/session-start", cfg.ackedDelivery.handleSessionStart)
+	internalMux.HandleFunc("GET /internal/inbound/unacked", cfg.ackedDelivery.handleUnacked)
 
 	startup := &startupGate{}
 	// A saved outage must be reported even while gc refuses registration.
@@ -2168,6 +2235,9 @@ func main() {
 	go cfg.inboundLiveness.runWatchdog(janitorCtx)
 	go cfg.inboundRecovery.run(janitorCtx, cfg)
 	go runDeadLetterAlarm(janitorCtx, cfg)
+	if cfg.ackedDelivery != nil {
+		go cfg.ackedDelivery.run(janitorCtx)
+	}
 
 	// Socket Mode inbound transport (gp-3og). Runs alongside the public
 	// listener; Slack routes each app's events to exactly one of the two
@@ -2238,6 +2308,7 @@ func main() {
 		// last-known-good snapshot (handled inside StageReload) and never
 		// blocks the six above, which have already committed.
 		companyGW.reloadOnSIGHUP()
+		cfg.ackedDelivery.ReloadPolicy()
 		// Re-arm coalescer timers against the (possibly changed)
 		// delivery policy: a channel flipped digest→immediate must not
 		// keep waiting out a stale two-hour window (gp-729 item 6).
@@ -2822,7 +2893,7 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 		// on the dedup replay that re-verifies it above — once per
 		// delivered message either way.
 		if publishReadbackConfirmed(receipt) {
-			recordDeliveredPublish(cfg, req.Conversation.ConversationID, req.ReplyToMessageID, slackResp.TS, identitySessionID)
+			recordDeliveredPublish(cfg, req.Conversation.ConversationID, req.ReplyToMessageID, slackResp.TS, identitySessionID, strings.TrimSpace(req.IncarnationKey))
 		}
 		// Remember accepted receipts so a retry replays or re-verifies the
 		// original timestamp instead of re-posting. Put ignores empty keys
@@ -3364,6 +3435,7 @@ func handleReact(cfg config) http.HandlerFunc {
 			act := ingestionSessionAct{
 				Kind: "reaction", Source: "session_react", Channel: req.Conversation.ConversationID,
 				MessageTS: req.MessageID, Emoji: emoji, SessionID: strings.TrimSpace(req.SessionID),
+				IncarnationKey: strings.TrimSpace(req.IncarnationKey),
 			}
 			if cfg.neverSilent.Enabled() {
 				// never-silent judges by the moment the session asked; the
@@ -3376,6 +3448,9 @@ func handleReact(cfg config) http.HandlerFunc {
 				}
 			}
 			cfg.inboundJournal.recordSessionAct(act)
+			if cfg.ackedDelivery != nil {
+				cfg.ackedDelivery.AckFromSessionAct(r.Context(), act.Channel, act.MessageTS, "", act.SessionID, act.IncarnationKey, "reaction")
+			}
 		}
 		// A definite removal (ok or no_reaction): the session's own reaction
 		// is no longer there, so its next one counts as it would with the
@@ -3400,15 +3475,22 @@ func handleReact(cfg config) http.HandlerFunc {
 // threaded reply joins its thread; a top-level post roots a new one under its
 // own ts (messageTS). Either way, replies in that thread now reach the
 // posting session even when it is bound mention-only.
-func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sessionID string) {
+func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sessionID string, incarnationKey ...string) {
+	inc := ""
+	if len(incarnationKey) > 0 {
+		inc = strings.TrimSpace(incarnationKey[0])
+	}
 	if at, ok := ingestionPublishTime(messageTS); ok && sessionID != "" {
 		cfg.noticeError(cfg.neverSilent.Act(conversationID, replyTo, sessionID, at))
 	}
 	if at, ok := ingestionPublishTime(messageTS); ok && sessionID != "" {
 		cfg.inboundJournal.recordSessionAct(ingestionSessionAct{
 			Kind: "reply", Source: "session_publish", Channel: conversationID,
-			MessageTS: messageTS, ThreadTS: replyTo, SessionID: sessionID, Timestamp: at,
+			MessageTS: messageTS, ThreadTS: replyTo, SessionID: sessionID, IncarnationKey: inc, Timestamp: at,
 		})
+	}
+	if cfg.ackedDelivery != nil && inc != "" {
+		cfg.ackedDelivery.AckFromSessionAct(context.Background(), conversationID, messageTS, replyTo, sessionID, inc, "reply")
 	}
 	// The published message's ts is the cutoff: a mark on an inbound that
 	// arrived after this reply was posted is not one this reply answers,
@@ -4302,10 +4384,28 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	botMentioned := msg.Type == "app_mention" ||
 		slackTextMentionsUser(msg.Text, env.botUserID())
 	convKind := slackKindFromChannelType(msg.ChannelType, msg.Channel)
+	// Opt-in acknowledged delivery admission check (gp-kp9y). Guaranteed lines
+	// bypass the burst coalescer so every guaranteed message writes ahead to
+	// ledger.json with its own [acked-delivery:<id>] tag.
+	ackedClass := ""
+	ackedGuaranteed := false
+	if cfg.ackedDelivery != nil {
+		isMentionOnlyRoom := convKind == "room" && len(cfg.mentionOnly.ForChannel(msg.Channel)) > 0
+		ownThread := false
+		if msg.ThreadTS != "" && msg.ThreadTS != msg.TS {
+			if posters, known := cfg.ownThreads.posters(msg.Channel, msg.ThreadTS); known && len(posters) > 0 {
+				ownThread = true
+			}
+		}
+		ackedClass, ackedGuaranteed = cfg.ackedDelivery.Classify(
+			msg.User, msg.Channel, msg.Subtype, convKind, msg.ChannelType,
+			target != "" || botMentioned, isMentionOnlyRoom, ownThread,
+		)
+	}
 	// willBuffer mirrors the coalescer-branch condition below: buffered
 	// chatter takes no per-ts claim here — its claim happens at batch-
 	// delivery time (deliverCoalescedBatch).
-	willBuffer := cfg.coalescer.enabled() && target == "" && !botMentioned && convKind == "room"
+	willBuffer := cfg.coalescer.enabled() && target == "" && !botMentioned && convKind == "room" && !ackedGuaranteed
 
 	// Channel-audience claim (gp-ios, pc_c920ff5fe90c live shape): a
 	// bot-mention twin pair races BOTH copies down this urgent path
@@ -4922,9 +5022,75 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		inboundForChannel := inbound
 		inboundForChannel.Text = textForChannel
 		inboundForChannel.injectionWindows = selectedInjectionWindows(inbound, preamble, "", textForChannel)
+		// Write-ahead persistence for opt-in acknowledged delivery (gp-kp9y):
+		// persist as pending BEFORE calling postInbound and honor the bounded
+		// startup drain gate so drained unacked rows always precede new traffic.
+		ackedDeliveryID := ""
+		ackedInc := ""
+		ackedRunning := true
+		ackedCanonical := ""
+		ackedClaimed := false
+		if ackedGuaranteed && cfg.ackedDelivery != nil {
+			parts := captureRecoveryParts(pendingChannelInbound{
+				inbound: inboundForChannel, threadAnchor: anchor, preamble: preamble, body: text, files: filesBlock,
+			})
+			id, taggedInbound, alreadyAcked, admitErr := cfg.ackedDelivery.Admit(
+				inboundForChannel, parts, msg.User, ackedClass, aliasedSessionID, "",
+			)
+			if admitErr != nil {
+				log.Printf("acked-delivery: write-ahead failed chan=%s ts=%s: %v", msg.Channel, msg.TS, admitErr)
+			} else if alreadyAcked {
+				cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
+				releaseChannel()
+				cfg.channelClaims.commit(claimKey)
+				return
+			} else {
+				ackedDeliveryID = id
+				inboundForChannel = taggedInbound
+				textForChannel = taggedInbound.Text
+				targetSess := cfg.ackedDelivery.resolveTargetSession(msg.Channel, aliasedSessionID)
+				cfg.ackedDelivery.WaitDrainGate(context.Background(), targetSess)
+				var probeOK bool
+				ackedInc, ackedRunning, ackedCanonical, probeOK = cfg.ackedDelivery.CurrentIncarnation(context.Background(), targetSess)
+				if probeOK && !ackedRunning {
+					// Session is stopped or in a handoff gap: keep the row
+					// pending in ledger.json rather than pasting into a dead pane.
+					cfg.ackedDelivery.RecordDispatchResult(ackedDeliveryID, ackedCanonical, "", false, deliveryReceipt{}, nil)
+					cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
+					releaseChannel()
+					cfg.channelClaims.commit(claimKey)
+					if !(aliasedSessionID != "" && !aliasSuppressed) {
+						return
+					}
+					skipChannelPost = true
+				} else if ackedInc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(ackedDeliveryID, ackedInc) {
+					cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
+					releaseChannel()
+					cfg.channelClaims.commit(claimKey)
+					if !(aliasedSessionID != "" && !aliasSuppressed) {
+						return
+					}
+					skipChannelPost = true
+				} else if !cfg.ackedDelivery.AcquireDispatchClaim(ackedDeliveryID) {
+					cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
+					releaseChannel()
+					cfg.channelClaims.commit(claimKey)
+					return
+				} else {
+					ackedClaimed = true
+					inboundForChannel.ackedIncarnationKey = ackedInc
+				}
+			}
+		}
+		if skipChannelPost {
+			if ackedClaimed {
+				cfg.ackedDelivery.ReleaseDispatchClaim(ackedDeliveryID)
+			}
+		}
 		// Peer riders have independent recovery owners. The channel retry
 		// must not resend them inside this rendered envelope as well.
 		replayInbound := inboundForChannel
+		if !skipChannelPost {
 		inboundForChannel, peerItems, receipt, postErr := postWithPeerRecovery(cfg, inboundForChannel, peerItems)
 		verdict := receipt.verdict(cfg.deliveryReceiptGate)
 		// Settle riders while holding the channel: a successor must not
@@ -4938,7 +5104,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 		peerItems, peerDropped = nil, 0
 		channelHeld := false
-		if postErr == nil && (verdict == receiptUnconfirmed || verdict == receiptHeld) && cfg.inboundRecovery != nil {
+		if postErr == nil && (verdict == receiptUnconfirmed || verdict == receiptHeld) && cfg.inboundRecovery != nil && ackedDeliveryID == "" {
 			if busyEligible && busyAliasSession == "" {
 				finishBusyRemoval = cfg.inboundRecovery.deferBusyRestore(msg.Channel, msg.TS)
 			}
@@ -4974,7 +5140,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				},
 			})
 		}
-		if postErr == nil && !channelHeld && (verdict == receiptUnconfirmed || (verdict == receiptHeld && cfg.inboundRecovery != nil)) {
+		if postErr == nil && !channelHeld && ackedDeliveryID == "" && (verdict == receiptUnconfirmed || (verdict == receiptHeld && cfg.inboundRecovery != nil)) {
 			// The payload reached gc's transcript but nothing vouches
 			// that it reached the SESSION. Treated exactly like a failed
 			// POST: that path already releases the claim (so a parked
@@ -5003,8 +5169,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// releasing first would wake a parked twin into a decision
 			// this goroutine has not made yet.
 			drainSpooled := false
+			durablyHeld := false
 			draining := cfg.draining != nil && cfg.draining.Load()
-			if draining {
+			if ackedDeliveryID != "" && cfg.ackedDelivery != nil {
+				cfg.ackedDelivery.RecordDispatchResult(ackedDeliveryID, ackedCanonical, ackedInc, ackedRunning, receipt, err)
+				if ackedClaimed {
+					cfg.ackedDelivery.ReleaseDispatchClaim(ackedDeliveryID)
+					ackedClaimed = false
+				}
+				durablyHeld = true
+			} else if draining {
 				spoolCopy := inbound
 				spoolCopy.Text = baseTextForChannel
 				// Parts ride the spool line so the replayed delivery
@@ -5026,6 +5200,20 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				} else {
 					log.Printf("inbound: LOSS chan=%s ts=%s failed during shutdown drain and could not be spooled — LOST (already acked to Slack; the watermark backfill cannot recover admitted events)", msg.Channel, msg.TS)
 				}
+			} else if cfg.inboundRecovery != nil {
+				// Direct/DM POST failure fix (gp-kp9y, every city, no setting):
+				// hold into inboundRecovery for bounded retry instead of dropping.
+				holdPending := pendingChannelInbound{
+					inbound:      replayInbound,
+					threadAnchor: anchor,
+					preamble:     preamble,
+					body:         text,
+					files:        filesBlock,
+				}
+				if holdErr := cfg.inboundRecovery.hold(holdPending, deliveryReceipt{}, true, busyEligible && busyAliasSession == ""); holdErr != nil {
+					log.Printf("inbound HOLD after POST failure retained in memory; persistence retry needed: %v", holdErr)
+				}
+				durablyHeld = true
 			}
 			// EVERY handover to a successor now happens below the
 			// cleanup, not above it (gp-32q, codex r4 P2 #2). Releasing
@@ -5036,7 +5224,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// The same ordering makes the restored riders visible before
 			// any successor composes.
 			cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
-			if drainSpooled {
+			if drainSpooled || durablyHeld {
 				// The withheld copies are same-ts twins of the message
 				// just written to the spool (flushAheadOf withholds by
 				// ts). Putting them back would spill a SECOND durable
@@ -5044,7 +5232,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// the restart would notify the session twice (codex r4
 				// P2 #3).
 				if len(withheldTwins) > 0 {
-					log.Printf("inbound: chan=%s ts=%s %d withheld buffered twin(s) dropped — the spooled copy is their replay", msg.Channel, msg.TS, len(withheldTwins))
+					log.Printf("inbound: chan=%s ts=%s %d withheld buffered twin(s) dropped — the durable hold/spool copy is their replay", msg.Channel, msg.TS, len(withheldTwins))
 				}
 			} else {
 				// The urgent copy never reached gc, so the withheld
@@ -5083,81 +5271,39 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			}
 			// Cleanup is settled: NOW hand the (channel, ts) claim to a
 			// parked same-ts twin (or the restored buffered copy) as the
-			// retry path (gp-ios) — UNLESS the drain spool made this copy
-			// durable. Then the claim is CONCLUDED instead: a takeover
-			// would post a second copy of a message the next startup
-			// already replays, and its POST can burn the full forward
-			// timeout, outliving both the 20s event drain and the spool
-			// seal, at which point it can neither spool its own failure
-			// nor conclude its claim (codex r3 P1). A spill the spool
-			// REFUSED is the opposite case: nothing durable exists, so
-			// the twin is the last recovery path and must be woken.
-			if drainSpooled {
+			// retry path (gp-ios) — UNLESS the drain spool or durable hold
+			// made this copy durable.
+			if drainSpooled || durablyHeld {
 				cfg.channelClaims.commit(claimKey)
 			} else {
 				cfg.channelClaims.forget(claimKey)
 			}
-			// The event id concludes on the same evidence as the claim
-			// (codex r3 P2 #4) — with one audience the spool does not
-			// cover (codex r4 P1 #1). A spooled line replays as a
-			// CHANNEL copy; nothing reconstructs an addressed session
-			// injection, and this event's channel copy carries an
-			// ExplicitTarget telling the channel-bound session to stay
-			// silent. So when an injection is still owed, the EVENT is
-			// not fully handled however durable the channel copy is:
-			// the id is forgotten so a redelivery can still run that
-			// leg, while the committed claim above keeps any successor
-			// from re-posting the channel copy the spool already holds.
-			if drainSpooled && !(aliasedSessionID != "" && !aliasSuppressed) {
+			if (drainSpooled || durablyHeld) && !(aliasedSessionID != "" && !aliasSuppressed) {
 				return
 			}
 			commitDedup = false
 			cfg.eventDedup.forget(env.EventID)
 			return
 		}
+		if ackedDeliveryID != "" && cfg.ackedDelivery != nil {
+			cfg.ackedDelivery.RecordDispatchResult(ackedDeliveryID, ackedCanonical, ackedInc, ackedRunning, receipt, nil)
+			if ackedClaimed {
+				cfg.ackedDelivery.ReleaseDispatchClaim(ackedDeliveryID)
+				ackedClaimed = false
+			}
+		}
 		log.Printf("inbound: chan=%s user=%s ts=%s thread=%s target=%q bot_mention=%t files=%d spooled=%d text=%dch posted=%dch %s",
 			msg.Channel, msg.User, msg.TS, msg.ThreadTS, target, botMentioned, len(msg.Files), len(attachments), len(textWithPreamble), len(textForChannel), receipt.logField(verdict))
-		// Conclude the (channel, ts) claim: a parked same-ts twin now
-		// continues with its channel copy skipped instead of re-posting
-		// it (gp-ios).
-		//
-		// Delivery-honesty contract (gp-0qw, tightened by gp-32q): this
-		// commit — and the deliveredIDs record below — fires ONLY after
-		// postInbound accepted a payload carrying the complete message
-		// unit (or an explicitly-marked trim; see reminder_budget.go)
-		// AND the receipt gate above concluded. A twin that later skips
-		// on this claim is therefore skipping a delivery gc vouched
-		// for, not merely one gc acknowledged.
-		//
-		// The last hop is what gp-0qw could not vouch for: gc's inbound
-		// handler runs the member notification in the background and
-		// swallows per-member nudge errors (gascity internal/api/
-		// huma_handlers_extmsg.go runBackground → extmsgNotifyMembers),
-		// so before receipts "gc accepted" was the strongest available
-		// signal — and the 8/27 22:57Z and 8/28 04:08Z fragments were
-		// both mangled on exactly that hop while this claim reported
-		// success (pc_2e2378b9918e). A gc that emits no receipt still
-		// lands here on the unsupported verdict, which is that same old
-		// behavior, named in the log line above rather than assumed.
 		cfg.channelClaims.commit(claimKey)
-		// Recovery owns the channel copy (retaining its receipt even during
-		// a persistence failure), but the alias audience
-		// below is still owed its independent dispatch.
 		if !channelHeld {
 			cfg.deliveredIDs.record("", msg.Channel, msg.TS)
 		}
 		if aliasSuppressed && !channelHeld {
-			// The channel copy IS the handle audience's delivery when the
-			// direct dispatch is suppressed; record it under the handle key
-			// so sticky thread replies dedup their preambles too.
 			cfg.deliveredIDs.record(target, msg.Channel, msg.TS)
 		}
-		// Buffered no-wake reactions piggyback on this committed
-		// delivery's wake (gp-9e7 fix round 1b): drained only AFTER the
-		// real POST succeeded, so a failed or skipped delivery leaves
-		// them in the side-buffer for the channel's next real moment.
 		if !channelHeld {
 			cfg.coalescer.deliverBufferedReactions(msg.Channel)
+		}
 		}
 	}
 

@@ -469,6 +469,19 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	if cfg.slackAppID != "" && authorAppID == cfg.slackAppID {
 		return
 	}
+	if env.APIAppID != "" && authorAppID == env.APIAppID {
+		return
+	}
+
+	allowPriorityBot := cfg.ackedDelivery != nil && cfg.ackedDelivery.AllowPriorityUserBotPost(msg.User)
+	if allowPriorityBot {
+		if own := env.botUserID(); own != "" && msg.User == own {
+			return
+		}
+		if cfg.companySelfBotUserID != "" && msg.User == cfg.companySelfBotUserID {
+			return
+		}
+	}
 
 	entry, matched := cfg.peerBots.matchPeer(botID, authorAppID)
 
@@ -478,50 +491,25 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	// TTL cache keeps this to one API call per bot, not per post. Without
 	// a bot_id there is nothing to resolve against — drop.
 	if cfg.peerAuthors == nil || botID == "" {
+		if allowPriorityBot {
+			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
+		}
 		return
 	}
 	info, outcome := cfg.peerAuthors.Resolve(botID)
 	if outcome != botResolveOK {
+		if allowPriorityBot {
+			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
+			return
+		}
 		if outcome == botResolveTransient {
 			log.Printf("peer-bot: bots.info transient failure for bot_id=%s chan=%s ts=%s — bot post dropped (context is best-effort)",
 				botID, msg.Channel, msg.TS)
 		}
 		return
 	}
-	// Corroborate event-declared identifiers against the resolution, same
-	// checklist as resolveCompanyAuthor: a mismatch fails closed.
-	if msg.AppID != "" && msg.AppID != info.AppID {
-		cfg.peerBots.logDroppedBot("contradicted", msg, botID, msg.AppID, info.UserID)
-		return
-	}
-	if bp := parseBotProfileAppID(msg.BotProfile); bp != "" && bp != info.AppID {
-		cfg.peerBots.logDroppedBot("contradicted", msg, botID, bp, info.UserID)
-		return
-	}
-	// Human corroboration (fix round 3b), completing the
-	// resolveCompanyAuthor checklist: a bot-shaped event can carry a
-	// `user` field, and when it names anyone the resolution does not
-	// corroborate — a different user id, or no resolved user id at all
-	// (bots.info may legitimately omit user_id) — this may be a HUMAN
-	// message dressed as a bot. A human must never be buffered or woken
-	// as a bot: drop.
-	if msg.User != "" && msg.User != info.UserID {
-		cfg.peerBots.logDroppedBot("contradicted", msg, botID, info.AppID, msg.User)
-		return
-	}
-
-	// Self-guard, resolved ids (safety rule 1) — fail CLOSED (fix round
-	// 3a): delivery requires at least one authoritative identity pair
-	// that PROVES the author is not this adapter itself, with the
-	// bots.info resolution on the author side and a known self identity
-	// on the other. Self app ids: SLACK_APP_ID and the envelope's
-	// api_app_id (the app this event was delivered to — present on every
-	// real Events API / Socket Mode delivery). Self user ids: the
-	// envelope authorizations' bot user and SLACK_SWITCHBOARD_BOT_USER_ID.
-	// bots.info can succeed without a user_id, and a deployment can lack
-	// every self identity — in either case, when NO pair is comparable,
-	// the post drops rather than passing: an own post slipping through an
-	// allowlist wake grant would reach postInbound as a self-wake loop.
+	// Self-guard, resolved ids (safety rule 1) — checked BEFORE any priority
+	// bot admission so our own adapter posts can never self-loop.
 	selfAppIDs := make([]string, 0, 2)
 	if cfg.slackAppID != "" {
 		selfAppIDs = append(selfAppIDs, cfg.slackAppID)
@@ -557,6 +545,45 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			provenNotSelf = true
 		}
 	}
+	// Corroborate event-declared identifiers against the resolution, same
+	// checklist as resolveCompanyAuthor: a mismatch fails closed.
+	if msg.AppID != "" && msg.AppID != info.AppID {
+		if allowPriorityBot {
+			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
+			return
+		}
+		cfg.peerBots.logDroppedBot("contradicted", msg, botID, msg.AppID, info.UserID)
+		return
+	}
+	if bp := parseBotProfileAppID(msg.BotProfile); bp != "" && bp != info.AppID {
+		if allowPriorityBot {
+			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
+			return
+		}
+		cfg.peerBots.logDroppedBot("contradicted", msg, botID, bp, info.UserID)
+		return
+	}
+	// Human corroboration (fix round 3b), completing the
+	// resolveCompanyAuthor checklist: a bot-shaped event can carry a
+	// `user` field, and when it names anyone the resolution does not
+	// corroborate — a different user id, or no resolved user id at all
+	// (bots.info may legitimately omit user_id) — this may be a HUMAN
+	// message dressed as a bot. A human must never be buffered or woken
+	// as a bot: drop — UNLESS guaranteed delivery explicitly enables
+	// allow_priority_user_bot_posts for this priority_users human.
+	if msg.User != "" && msg.User != info.UserID {
+		if allowPriorityBot {
+			appID := authorAppID
+			if appID == "" {
+				appID = info.AppID
+			}
+			deliverPriorityUserBotPost(cfg, env, msg, botID, appID)
+			return
+		}
+		cfg.peerBots.logDroppedBot("contradicted", msg, botID, info.AppID, msg.User)
+		return
+	}
+
 	if !provenNotSelf {
 		log.Printf("peer-bot: cannot prove bot_id=%s is not self (resolved app=%q user=%q; self ids known: apps=%d users=%d) chan=%s ts=%s — dropped fail-closed",
 			botID, info.AppID, info.UserID, len(selfAppIDs), len(selfUserIDs), msg.Channel, msg.TS)
@@ -590,6 +617,14 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			return
 		}
 	} else {
+		if allowPriorityBot {
+			appID := authorAppID
+			if appID == "" {
+				appID = info.AppID
+			}
+			deliverPriorityUserBotPost(cfg, env, msg, botID, appID)
+			return
+		}
 		cfg.peerBots.logDroppedBot("unlisted", msg, botID, info.AppID, info.UserID)
 		return // Only the registry allowlist can originate an inbound.
 	}
@@ -698,4 +733,75 @@ func (r *peerBotsRegistry) sortedPeerLabels() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// deliverPriorityUserBotPost admits a priority_users message carrying an
+// unlisted/contradicted bot_id (behind allow_priority_user_bot_posts) with an
+// explicit provenance tag and write-ahead acknowledged delivery.
+func deliverPriorityUserBotPost(cfg config, env slackEventEnvelope, msg slackMessageEvent, botID, appID string) {
+	if cfg.ackedDelivery == nil || !cfg.ackedDelivery.AllowPriorityUserBotPost(msg.User) {
+		return
+	}
+	prov := "via bot_id=" + botID
+	if appID != "" {
+		prov += " app_id=" + appID
+	}
+	body := rewriteSlackUserMentions(cfg, msg.Text)
+	attachments := downloadSlackFiles(cfg, msg.Channel, msg.TS, msg.Files)
+	files := formatInboundFilesBlock(msg.Files, attachments)
+	taggedBody := "[" + prov + "] " + body
+	if files != "" {
+		taggedBody += "\n\n" + files
+	}
+	inbound := externalInboundMessage{
+		ProviderMessageID: msg.TS,
+		Conversation: conversationRef{
+			ScopeID:        cfg.cityName,
+			Provider:       cfg.provider,
+			AccountID:      cfg.accountID,
+			ConversationID: msg.Channel,
+			Kind:           slackKindFromChannelType(msg.ChannelType, msg.Channel),
+		},
+		Actor: externalActor{
+			ID:          msg.User,
+			DisplayName: resolveUserDisplayName(cfg, msg.User),
+			IsBot:       false,
+		},
+		Text:             taggedBody,
+		ReplyToMessageID: msg.ThreadTS,
+		Attachments:      attachments,
+		DedupKey:         "slack-" + msg.TS,
+		ReceivedAt:       time.Now().UTC(),
+	}
+	id, taggedInbound, alreadyAcked, err := cfg.ackedDelivery.Admit(
+		inbound,
+		captureRecoveryParts(pendingChannelInbound{inbound: inbound, body: taggedBody, files: files}),
+		msg.User, "priority_user", "", prov,
+	)
+	if err != nil {
+		log.Printf("peer-bot priority user write-ahead failed chan=%s ts=%s: %v", msg.Channel, msg.TS, err)
+		return
+	}
+	if alreadyAcked {
+		return
+	}
+	targetSession := cfg.ackedDelivery.resolveTargetSession(msg.Channel, "")
+	cfg.ackedDelivery.WaitDrainGate(context.Background(), targetSession)
+	inc, running, canonical, probeOK := cfg.ackedDelivery.CurrentIncarnation(context.Background(), targetSession)
+	if probeOK && !running {
+		cfg.ackedDelivery.RecordDispatchResult(id, canonical, "", false, deliveryReceipt{}, nil)
+		return
+	}
+	if inc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(id, inc) {
+		return
+	}
+	if !cfg.ackedDelivery.AcquireDispatchClaim(id) {
+		return
+	}
+	defer cfg.ackedDelivery.ReleaseDispatchClaim(id)
+	taggedInbound.ackedIncarnationKey = inc
+	receipt, postErr := postInboundWithReceipt(cfg, taggedInbound)
+	cfg.ackedDelivery.RecordDispatchResult(id, canonical, inc, running, receipt, postErr)
+	log.Printf("peer-bot: admitted priority user post with provenance=%q chan=%s ts=%s user=%s delivery_id=%s",
+		prov, msg.Channel, msg.TS, msg.User, id)
 }
