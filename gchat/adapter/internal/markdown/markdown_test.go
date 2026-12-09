@@ -177,6 +177,18 @@ func TestToChatLinkReadsLabelAndAddress(t *testing.T) {
 		{"bold sentence ending in a bare address", "**see [https://example.com/a](https://example.com/a)**", "*see* " + a, []string{a}},
 		{"italic around a bold bare address", "_**[https://example.com/a](https://example.com/a)**_", a, []string{a}},
 		{"heading ending in a link", "# Sign in at [the page](https://example.com/a)", "*Sign in at the page*: " + a, []string{a}},
+		// A bare address right after another link's address joins it: the
+		// closer goes before both.
+		{"bold around a link then a bare address", "**[a](https://example.com/1) [](https://example.com/2)**", "*a*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"bold around a link then its own address", "**[a](https://example.com/1)[https://example.com/2](https://example.com/2)**", "*a*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"bold around two bare addresses", "**[](https://example.com/1) [](https://example.com/2)**", "https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"strike around a link then a bare address", "~~[a](https://example.com/1) [](https://example.com/2)~~", "~a~: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"heading ending in a link then a bare address", "# See [guide](https://example.com/1) [](https://example.com/2)", "*See guide*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"bold around a link, a word and a bare address", "**[a](https://example.com/1) and [](https://example.com/2)**", "*a: https://example.com/1 and* https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		// A span that loses its markers can bring two addresses together.
+		{"heading of an address then a struck bare address", "# [](https://example.com/1)~~[](https://example.com/2)~~", "https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"heading of a link then an italic bare address", "# [l](https://example.com/1)___[](https://example.com/2)___", "*l*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"label with a leading space that is the address", "[ https://example.com/a](https://example.com/a)", a, []string{a}},
 		{"heading of a bare address", "# [https://example.com/a](https://example.com/a)", a, []string{a}},
 		{"bullet with a link", "- [the page](https://example.com/a).", "* the page: " + a + " .", []string{a}},
 		{"label keeps its emphasis", "[**the page**](https://example.com/a)", "*the page*: " + a, []string{a}},
