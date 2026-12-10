@@ -1,0 +1,2 @@
+description = "Explicitly acknowledge an acked-delivery Slack message"
+run = "../ack.sh"
