@@ -656,8 +656,9 @@ def test_the_older_short_reply_lines_stay() -> None:
     assert "Keep replies short and plain; Chat is conversation, not a report." in gchat
     whatsapp = read("whatsapp")
     assert (
-        'Answer promptly, even if it is only "on it". The owner sees the blue ticks\n'
-        'and "typing…" as soon as the message reaches you, so silence after that\n'
-        "reads as being ignored. Answer in the language they write in.\n"
+        'Answer at once with a reaction, and with words such as "on it" only when\n'
+        'the reaction is refused. The owner sees the blue ticks and "typing…" as\n'
+        "soon as the message reaches you, so silence after that reads as being\n"
+        "ignored. Answer in the language they write in.\n"
     ) in whatsapp
     assert "## Write for a phone\n\n- Short: a few lines, one question at a time.\n" in whatsapp
