@@ -1,0 +1,31 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.2.0, pluggy-1.7.0 -- <venv>/bin/python3
+rootdir: <clone red2>
+collecting ... collected 2 items
+
+tests/test_texting_rules.py::test_whatsapp_the_rule_on_the_update_template_is_the_templates FAILED [ 50%]
+tests/test_texting_rules.py::test_whatsapp_the_window_keeper_still_sends_its_nudges PASSED [100%]
+
+=================================== FAILURES ===================================
+________ test_whatsapp_the_rule_on_the_update_template_is_the_templates ________
+
+    def test_whatsapp_the_rule_on_the_update_template_is_the_templates() -> None:
+        window = skill_section("whatsapp", "## The 24-hour window")
+        skill = normalized(read("whatsapp"))
+        problems = []
+        if normalized(window).count(TEMPLATE_RULE) != 1:
+            problems.append(f"the 24-hour window carries {TEMPLATE_RULE!r} {normalized(window).count(TEMPLATE_RULE)} times")
+        if skill.count(TEMPLATE_RULE) != 1:
+            problems.append(f"the skill carries {TEMPLATE_RULE!r} {skill.count(TEMPLATE_RULE)} times")
+        if window.count(TEMPLATE_RULE_LINES) != 1:
+            problems.append(f"the 24-hour window does not end the rule with {TEMPLATE_RULE_LINES!r} once")
+        if OLD_TEMPLATE_RULE.lower() in skill.lower():
+            problems.append(f"the skill still carries {OLD_TEMPLATE_RULE!r}")
+>       assert not problems, "; ".join(problems)
+E       AssertionError: the 24-hour window carries 'A template is never a nudge, a reminder or a check-in.' 0 times; the skill carries 'A template is never a nudge, a reminder or a check-in.' 0 times; the 24-hour window does not end the rule with '\nactual update is a finished task, a report that is ready, or a failure they\nmust know about. A template is never a nudge, a reminder or a check-in.\n' once; the skill still carries 'Never a nudge, never a reminder, never a check-in.'
+E       assert not ["the 24-hour window carries 'A template is never a nudge, a reminder or a check-in.' 0 times", "the skill carries 'A template is never a nudge, a reminder or a check-in.' 0 times", "the 24-hour window does not end the rule with '\\nactual update is a finished task, a report that is ready, or a failure they\\nmust know about. A template is never a nudge, a reminder or a check-in.\\n' once", "the skill still carries 'Never a nudge, never a reminder, never a check-in.'"]
+
+tests/test_texting_rules.py:709: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_texting_rules.py::test_whatsapp_the_rule_on_the_update_template_is_the_templates
+========================= 1 failed, 1 passed in 0.06s ==========================
