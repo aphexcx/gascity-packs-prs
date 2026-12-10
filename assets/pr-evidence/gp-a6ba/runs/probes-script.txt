@@ -1,0 +1,102 @@
+"""Probes for gp-a6ba's two rows: each mutation of the head skill must turn
+the named row red, and the unmutated head must pass both. Runs in the probe
+clone only (a copy of the head); puts the head file back at the end.
+
+A probe counts as caught only when pytest names the expected row as failed.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+CLONE = Path("<clone probe>")
+SKILL = CLONE / "whatsapp/skills/whatsapp/SKILL.md"
+PY = "<venv>/bin/python3"
+RULE = "tests/test_texting_rules.py::test_whatsapp_the_rule_on_the_update_template_is_the_templates"
+KEEPER = "tests/test_texting_rules.py::test_whatsapp_the_window_keeper_still_sends_its_nudges"
+
+NEW_LINE = "must know about. A template is never a nudge, a reminder or a check-in.\n"
+
+
+def once(text, old, new):
+    assert text.count(old) == 1, (old, text.count(old))
+    return text.replace(old, new, 1)
+
+
+PROBES = [
+    # (name, row expected red, mutation)
+    ("old sentence put back, wrapped over two lines, in another section", RULE,
+     lambda t: once(t, "## Never\n", "## Never\n\nNever a nudge, never\na reminder, never a check-in.\n")),
+    ("new sentence twice in the 24-hour window", RULE,
+     lambda t: once(t, NEW_LINE, NEW_LINE + "A template is never a nudge, a reminder or a check-in.\n")),
+    ("new sentence moved out of the 24-hour window into the window-keeper", RULE,
+     lambda t: once(once(t, NEW_LINE, "must know about.\n"),
+                    "## The window-keeper\n", "## The window-keeper\n\nA template is never a nudge, a reminder or a check-in.\n")),
+    ("24-hour window heading renamed", RULE,
+     lambda t: once(t, "## The 24-hour window\n", "## The 24 hour window\n")),
+    # The self-review's cases for the rule row (MINOR and two NITs).
+    ("new sentence moved to the next paragraph", RULE,
+     lambda t: once(once(t, NEW_LINE, "must know about.\n"),
+                    "\nThe template puts your text inside", "\nA template is never a nudge, a reminder or a check-in.\nThe template puts your text inside")),
+    ("new sentence wrapped over two lines", RULE,
+     lambda t: once(t, NEW_LINE, "must know about. A template is never a nudge,\na reminder or a check-in.\n")),
+    ("a clause added after the new sentence", RULE,
+     lambda t: once(t, NEW_LINE, NEW_LINE[:-1] + " Nudges go free-form.\n")),
+    ("a clause put before the new sentence", RULE,
+     lambda t: once(t, NEW_LINE, "must know about. Above all: A template is never a nudge, a reminder or a check-in.\n")),
+    ("the definition of an actual update lost a clause", RULE,
+     lambda t: once(t, "ready, or a failure they\nmust know about. A template",
+                    "ready, or a\nfailure. A template")),
+    ("a no-break space inside the new sentence", RULE,
+     lambda t: once(t, NEW_LINE, "must know about. A template is never a nudge, a reminder or a check-in.\n")),
+    ("the old sentence back in lower case in another sentence", RULE,
+     lambda t: once(t, "## Never\n", "## Never\n\nWrite first only for news, never a nudge, never a reminder, never a check-in.\n")),
+    ("a second copy of the new sentence in the window-keeper section", RULE,
+     lambda t: once(t, "## The window-keeper\n", "## The window-keeper\n\nA template is never a nudge, a reminder or a check-in.\n")),
+    ("one word of the keeper's nudge block changed (four -> five)", KEEPER,
+     lambda t: once(t, "the keeper raises at most four a window", "the keeper raises at most five a window")),
+    ("the keeper's nudge event line changed", KEEPER,
+     lambda t: once(t, "One short line asking anyone in the group to reply.", "One short line asking the owner to reply.")),
+    ("the keeper's 'the update, the nudge, or nothing' sentence changed", KEEPER,
+     lambda t: once(t, "the update, the nudge, or nothing.", "the update or nothing.")),
+    ("the nudge block moved under a new heading inside the keeper section", KEEPER,
+     lambda t: once(t, "**The nudge**, as the window nears its close:", "## Nudges\n\n**The nudge**, as the window nears its close:")),
+]
+
+
+def run():
+    r = subprocess.run(
+        [PY, "-m", "pytest", RULE, KEEPER, "-q", "-p", "no:cacheprovider", "-rf"],
+        cwd=CLONE, capture_output=True, text=True,
+        env={"PATH": "/usr/bin:/bin", "HOME": "<clone probe>-home", "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    failed = sorted({line.split(" ")[1] for line in r.stdout.splitlines() if line.startswith("FAILED ")})
+    tail = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "(no output)"
+    return r.returncode, failed, tail
+
+
+def main():
+    head = SKILL.read_text(encoding="utf-8")
+    results = []
+    try:
+        rc, failed, tail = run()
+        print(f"baseline (head unmutated): rc {rc}, failed {failed}, {tail}")
+        if rc != 0 or failed:
+            print("BASELINE NOT GREEN: probes invalid")
+            return 2
+        for name, row, mutate in PROBES:
+            SKILL.write_text(mutate(head), encoding="utf-8")
+            rc, failed, tail = run()
+            caught = rc == 1 and row in failed
+            results.append(caught)
+            short = row.split("::")[1]
+            print(f"{'CAUGHT' if caught else 'MISSED'}: {name}: expected red {short}; rc {rc}; failed {[f.split('::')[1] for f in failed]}; {tail}")
+    finally:
+        SKILL.write_text(head, encoding="utf-8")
+    rc, failed, tail = run()
+    print(f"after restore: rc {rc}, failed {failed}, {tail}")
+    print(f"caught {sum(results)}/{len(results)}")
+    return 0 if all(results) and rc == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
