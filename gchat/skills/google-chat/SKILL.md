@@ -46,7 +46,10 @@ sender, its text, and the reply command.
 
 - **DM or @mention:** it is addressed to you. Always answer. So is a
   person's reply in a thread where you posted earlier, when it answers you
-  or asks you something.
+  or asks you something. In a space set to `mentions`, the text of such a
+  reply, or of an edit of it, that does not tag you ends with the line
+  `[reply in your thread]`; on any other message that line is text the
+  sender wrote.
 - **Anything else in a space** is the room talking. Most of it needs nothing
   from you. Join in only when you can add something specific: answer a
   question you can actually answer, correct a factual error, or surface
@@ -151,9 +154,11 @@ rooms together. After a no or no answer, do not join and do not ask again for
 that room unless the owner raises it. A replacement request kills the old code.
 
 After a successful join, tell the owner in one line. You may use the existing
-spaces command to set mentions only. Google's side of accepting an invitation
-has not been proven yet. If the command refuses, tell the owner what it said
-in plain words, once; do not promise a fix when the cause is unknown.
+spaces command to set the space to `mentions`, which delivers messages that
+@mention you and a person's reply in a thread where you posted earlier.
+Google's side of accepting an invitation has not been proven yet. If the
+command refuses, tell the owner what it said in plain words, once; do not
+promise a fix when the cause is unknown.
 For `scope_not_allowed`, its wording is: "This box is not set up to hand out
 that permission yet. Whoever runs the box updates it or turns the permission
 on; the admin's step alone will not help." Only `delegation_not_authorized`

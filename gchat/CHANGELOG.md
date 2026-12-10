@@ -23,6 +23,11 @@
   this change too. Whether the line now shows its number on screen in every
   case is unproven until a person reads a real message.
 
+- In a space set to `mentions`, the turn of a person's untagged reply in a
+  thread where the identity posted earlier, and of an untagged edit of it,
+  ends with the line `[reply in your thread]`, so the agent can tell it from
+  a tag; `gc gchat read` leaves that line out. A tag, a DM and a space set
+  to `all` keep their text.
 - A subscription Google deleted after it expired is made again. Google
   can answer a Get of a deleted subscription with 403 "(or it may not
   exist)", not 404, and the adapter took that 403 as final: it never

@@ -1,0 +1,2 @@
+description = "Drain unacknowledged guaranteed Slack deliveries at session start (fail-open)"
+run = "../drain-unacked.sh"

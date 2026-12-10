@@ -1,0 +1,2134 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjarmak/gc-slack-adapter/internal/neversilent"
+)
+
+const (
+	ackedDeliveryEnv                = "SLACK_ACKED_DELIVERY"
+	defaultGuaranteedDeliveryBound  = 180 * time.Second
+	defaultAckedDeliveryPoll        = 5 * time.Second
+	defaultAckedDeliveryDrainGate   = 15 * time.Second
+	ackedDeliveryRetention          = 7 * 24 * time.Hour
+	maxGuaranteedDeliveryBytes      = 1 << 20
+	ackedDeliveryProbeTimeout       = 3 * time.Second
+	ackedDeliveryEventsDirName      = "acked-delivery"
+	ackedDeliveryHealthFileName     = "never-silent-health.json"
+	ackedDeliveryPolicyFileName     = "guaranteed_delivery.json"
+	ackedDeliveryLedgerFileName     = "ledger.json"
+	ackedDeliveryTagPrefix          = "[acked-delivery:"
+	ackedDeliveryTagSuffix          = "]"
+)
+
+var ackedDeliveryRetryBackoff = []time.Duration{
+	time.Second,
+	2 * time.Second,
+	5 * time.Second,
+	10 * time.Second,
+	15 * time.Second,
+	30 * time.Second,
+}
+
+// ackedDeliveryHealth is published on /healthz ONLY when SLACK_ACKED_DELIVERY=on
+// so cities with the feature unset/off emit zero extra /healthz lines.
+var ackedDeliveryHealth atomic.Pointer[ackedDeliveryManager]
+
+var excludedGuaranteedSubtypes = map[string]bool{
+	"channel_join":    true,
+	"channel_leave":   true,
+	"channel_topic":   true,
+	"channel_purpose": true,
+	"message_changed": true,
+	"message_deleted": true,
+}
+
+type guaranteedDeliveryFile struct {
+	PriorityUsers             []string          `json:"priority_users,omitempty"`
+	AddressedUsers            []string          `json:"addressed_users,omitempty"`
+	OverrideMentionOnly       bool              `json:"override_mention_only,omitempty"`
+	AllowPriorityUserBotPosts *bool             `json:"allow_priority_user_bot_posts,omitempty"`
+	TargetSession             string            `json:"target_session,omitempty"`
+	ChannelTargets            map[string]string `json:"channel_targets,omitempty"`
+}
+
+type guaranteedDeliverySnapshot struct {
+	priorityUsers             map[string]bool
+	addressedUsers            map[string]bool
+	overrideMentionOnly       bool
+	allowPriorityUserBotPosts bool
+	targetSession             string
+	channelTargets            map[string]string
+}
+
+type guaranteedDeliveryRegistry struct {
+	mu       sync.RWMutex
+	diskPath string
+	snap     guaranteedDeliverySnapshot
+}
+
+func defaultGuaranteedSnapshot() guaranteedDeliverySnapshot {
+	return guaranteedDeliverySnapshot{
+		priorityUsers:             map[string]bool{},
+		addressedUsers:            map[string]bool{},
+		allowPriorityUserBotPosts: true,
+		channelTargets:            map[string]string{},
+	}
+}
+
+func newGuaranteedDeliveryRegistry(diskPath string) (*guaranteedDeliveryRegistry, error) {
+	r := &guaranteedDeliveryRegistry{
+		diskPath: diskPath,
+		snap:     defaultGuaranteedSnapshot(),
+	}
+	snap, err := parseGuaranteedDeliveryFile(diskPath)
+	if err != nil {
+		return nil, fmt.Errorf("load guaranteed delivery policy from %s: %w", diskPath, err)
+	}
+	if snap != nil {
+		r.snap = *snap
+	}
+	return r, nil
+}
+
+func parseGuaranteedDeliveryFile(diskPath string) (*guaranteedDeliverySnapshot, error) {
+	if diskPath == "" {
+		return nil, nil
+	}
+	f, err := openRegistryFile(diskPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxGuaranteedDeliveryBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", diskPath, err)
+	}
+	if int64(len(data)) > maxGuaranteedDeliveryBytes {
+		return nil, fmt.Errorf("guaranteed delivery policy %s exceeds %d bytes", diskPath, maxGuaranteedDeliveryBytes)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var stored guaranteedDeliveryFile
+	if err := dec.Decode(&stored); err != nil {
+		return nil, fmt.Errorf("decode guaranteed delivery policy: %w", err)
+	}
+	snap := defaultGuaranteedSnapshot()
+	snap.overrideMentionOnly = stored.OverrideMentionOnly
+	if stored.AllowPriorityUserBotPosts != nil {
+		snap.allowPriorityUserBotPosts = *stored.AllowPriorityUserBotPosts
+	}
+	snap.targetSession = strings.TrimSpace(stored.TargetSession)
+	for i, u := range stored.PriorityUsers {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return nil, fmt.Errorf("guaranteed delivery policy: priority_users[%d] is empty", i)
+		}
+		snap.priorityUsers[u] = true
+	}
+	for i, u := range stored.AddressedUsers {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			return nil, fmt.Errorf("guaranteed delivery policy: addressed_users[%d] is empty", i)
+		}
+		snap.addressedUsers[u] = true
+	}
+	for ch, sess := range stored.ChannelTargets {
+		ch = strings.TrimSpace(ch)
+		sess = strings.TrimSpace(sess)
+		if ch == "" || sess == "" {
+			return nil, fmt.Errorf("guaranteed delivery policy: channel_targets entry has empty key or session")
+		}
+		snap.channelTargets[ch] = sess
+	}
+	return &snap, nil
+}
+
+func (r *guaranteedDeliveryRegistry) Stage() (*guaranteedDeliverySnapshot, error) {
+	if r == nil {
+		return nil, nil
+	}
+	return parseGuaranteedDeliveryFile(r.diskPath)
+}
+
+func (r *guaranteedDeliveryRegistry) Commit(snap *guaranteedDeliverySnapshot) {
+	if r == nil || snap == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.snap = *snap
+}
+
+func (r *guaranteedDeliveryRegistry) Reload() error {
+	if r == nil {
+		return nil
+	}
+	snap, err := r.Stage()
+	if err != nil {
+		return err
+	}
+	r.Commit(snap)
+	return nil
+}
+
+func (r *guaranteedDeliveryRegistry) snapshot() guaranteedDeliverySnapshot {
+	if r == nil {
+		return defaultGuaranteedSnapshot()
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.snap
+}
+
+func (r *guaranteedDeliveryRegistry) Classify(userID, channel, subtype, convKind, channelType string, addressed, isMentionOnlyRoom, ownThread bool) (string, bool) {
+	if r == nil || userID == "" {
+		return "", false
+	}
+	if excludedGuaranteedSubtypes[subtype] || (subtype != "" && subtype != "file_share") {
+		return "", false
+	}
+	snap := r.snapshot()
+	if snap.priorityUsers[userID] {
+		if isMentionOnlyRoom && !addressed && !ownThread && !snap.overrideMentionOnly {
+			return "", false
+		}
+		return "priority_user", true
+	}
+	if snap.addressedUsers[userID] {
+		if convKind == "dm" || channelType == "mpim" || addressed || ownThread {
+			return "addressed_user", true
+		}
+	}
+	return "", false
+}
+
+func (r *guaranteedDeliveryRegistry) AllowPriorityUserBotPost(userID string) bool {
+	if r == nil || userID == "" {
+		return false
+	}
+	snap := r.snapshot()
+	return snap.priorityUsers[userID] && snap.allowPriorityUserBotPosts
+}
+
+func (r *guaranteedDeliveryRegistry) TargetForChannel(channel string) string {
+	if r == nil {
+		return ""
+	}
+	snap := r.snapshot()
+	if s := snap.channelTargets[channel]; s != "" {
+		return s
+	}
+	return snap.targetSession
+}
+
+type ackedDeliveryAttempt struct {
+	IncarnationKey string    `json:"incarnation_key"`
+	ReceiptID      string    `json:"receipt_id,omitempty"`
+	DispatchedAt   time.Time `json:"dispatched_at"`
+}
+
+type ackedDeliveryEntry struct {
+	DeliveryID     string                  `json:"delivery_id"`
+	Channel        string                  `json:"channel"`
+	MessageTS      string                  `json:"message_ts"`
+	ThreadTS       string                  `json:"thread_ts,omitempty"`
+	SlackSeq       uint64                  `json:"slack_seq"`
+	AuthorID       string                  `json:"author_id"`
+	PriorityClass  string                  `json:"priority_class"`
+	TargetSession  string                  `json:"target_session"`
+	State          string                  `json:"state"` // pending | in_flight | acked | overdue
+	CreatedAt      time.Time               `json:"created_at"`
+	Attempts       []ackedDeliveryAttempt  `json:"attempts,omitempty"`
+	AckedAt        time.Time               `json:"acked_at,omitempty"`
+	AckIncarnation string                  `json:"ack_incarnation,omitempty"`
+	AckKind        string                  `json:"ack_kind,omitempty"` // explicit | rendered_transcript
+	PayloadSHA256  string                  `json:"payload_sha256,omitempty"`
+	ProvenanceTag  string                  `json:"provenance_tag,omitempty"`
+	ReplayInbound  *externalInboundMessage `json:"replay_inbound,omitempty"`
+	ReplayParts    *recoveryParts          `json:"replay_parts,omitempty"`
+	OverdueSince   time.Time               `json:"overdue_since,omitempty"`
+	NextRetryAt    time.Time               `json:"next_retry_at,omitempty"`
+	RetryCount     int                     `json:"retry_count,omitempty"`
+}
+
+func (e *ackedDeliveryEntry) hasAttempt(incarnation string) bool {
+	if incarnation == "" {
+		return false
+	}
+	for _, a := range e.Attempts {
+		if a.IncarnationKey == incarnation {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *ackedDeliveryEntry) lastAttemptTime() time.Time {
+	if len(e.Attempts) == 0 {
+		return e.CreatedAt
+	}
+	return e.Attempts[len(e.Attempts)-1].DispatchedAt
+}
+
+type incarnationTrack struct {
+	CanonicalID        string    `json:"canonical_id,omitempty"`
+	Alias              string    `json:"alias,omitempty"`
+	SessionName        string    `json:"session_name,omitempty"`
+	BaseIncarnation    string    `json:"base_incarnation,omitempty"`
+	RestartSeq         int       `json:"restart_seq,omitempty"`
+	EffectiveKey       string    `json:"effective_key,omitempty"`
+	DrainedIncarnation string    `json:"drained_incarnation,omitempty"`
+	Running            bool      `json:"running"`
+	SessionState       string    `json:"session_state,omitempty"` // in_turn | idle | stopped | no_session
+	LastCheckedAt      time.Time `json:"last_checked_at,omitempty"`
+}
+
+type ackedDeliveryState struct {
+	NextSeq       uint64                         `json:"next_seq"`
+	Entries       map[string]*ackedDeliveryEntry `json:"entries"`
+	Incarnations  map[string]*incarnationTrack   `json:"incarnations,omitempty"`
+	OverdueActive bool                           `json:"overdue_active,omitempty"`
+	OverdueSince  time.Time                      `json:"overdue_since,omitempty"`
+	OverdueCounts map[string]int                 `json:"overdue_counts,omitempty"`
+}
+
+// ackedDeliveryEvent is one text-free audit line in events-YYYY-MM-DD.jsonl.
+// No message text, display name, or secret ever appears here.
+type ackedDeliveryEvent struct {
+	TS               time.Time `json:"ts"`
+	Event            string    `json:"event"`
+	DeliveryID       string    `json:"delivery_id,omitempty"`
+	DeliveryIDs      []string  `json:"delivery_ids,omitempty"`
+	Channel          string    `json:"channel,omitempty"`
+	Channels         []string  `json:"channels,omitempty"`
+	MessageTS        string    `json:"message_ts,omitempty"`
+	ThreadTS         string    `json:"thread_ts,omitempty"`
+	SlackSeq         uint64    `json:"slack_seq,omitempty"`
+	PriorityClass    string    `json:"priority_class,omitempty"`
+	TargetSession    string    `json:"target_session,omitempty"`
+	TargetSessions   []string  `json:"target_sessions,omitempty"`
+	IncarnationKey   string    `json:"incarnation_key,omitempty"`
+	ReceiptID        string    `json:"receipt_id,omitempty"`
+	AckKind          string    `json:"ack_kind,omitempty"`
+	Trigger          string    `json:"trigger,omitempty"`
+	SessionState     string    `json:"session_state,omitempty"`
+	OldestAgeSeconds int64     `json:"oldest_age_seconds,omitempty"`
+	DurationSeconds  int64     `json:"duration_seconds,omitempty"`
+	OverdueCount     int       `json:"overdue_count,omitempty"`
+	UnackedCount     int       `json:"unacked_count,omitempty"`
+	BoundSeconds     int       `json:"bound_seconds,omitempty"`
+	LatencySeconds   int64     `json:"latency_seconds,omitempty"`
+	Reason           string    `json:"reason,omitempty"`
+}
+
+type sessionProbeResult struct {
+	Exists          bool
+	CanonicalID     string
+	Alias           string
+	SessionName     string
+	Running         bool
+	State           string
+	Activity        string
+	SessionState    string // in_turn | idle | stopped | no_session
+	BaseIncarnation string
+}
+
+type ackedDeliveryManager struct {
+	mu           sync.Mutex
+	gateMu       sync.Mutex
+	drainGates   map[string]chan struct{}
+	inDispatch   map[string]bool
+	cfg          config
+	dir          string
+	ledgerPath   string
+	healthPath   string
+	policy       *guaranteedDeliveryRegistry
+	bound        time.Duration
+	pollInterval time.Duration
+	drainGate    time.Duration
+	now          func() time.Time
+	httpClient   *http.Client
+	state        ackedDeliveryState
+	lastHealth   neversilent.AckedDeliveryStatus
+	onHealthFlip func(context.Context)
+}
+
+func newAckedDeliveryManager(cfg config) (*ackedDeliveryManager, error) {
+	dir := companyStateDirDefault(cfg.cityPath, ackedDeliveryEventsDirName)
+	healthPath := companyStateDirDefault(cfg.cityPath, ackedDeliveryHealthFileName)
+	policyPath := cfg.guaranteedDeliveryPath
+	if policyPath == "" {
+		policyPath = companyStateDirDefault(cfg.cityPath, ackedDeliveryPolicyFileName)
+	}
+	policy, err := newGuaranteedDeliveryRegistry(policyPath)
+	if err != nil {
+		return nil, err
+	}
+	bound := cfg.ackedDeliveryBound
+	if bound <= 0 {
+		bound = defaultGuaranteedDeliveryBound
+	}
+	poll := cfg.ackedDeliveryPollInterval
+	if poll <= 0 {
+		poll = defaultAckedDeliveryPoll
+	}
+	gate := cfg.ackedDeliveryDrainGate
+	if gate <= 0 {
+		gate = defaultAckedDeliveryDrainGate
+	}
+	m := &ackedDeliveryManager{
+		drainGates:   map[string]chan struct{}{},
+		inDispatch:   map[string]bool{},
+		cfg:          cfg,
+		dir:          dir,
+		ledgerPath:   filepath.Join(dir, ackedDeliveryLedgerFileName),
+		healthPath:   healthPath,
+		policy:       policy,
+		bound:        bound,
+		pollInterval: poll,
+		drainGate:    gate,
+		now:          func() time.Time { return time.Now().UTC() },
+		httpClient:   &http.Client{Timeout: ackedDeliveryProbeTimeout},
+		state: ackedDeliveryState{
+			Entries:       map[string]*ackedDeliveryEntry{},
+			Incarnations:  map[string]*incarnationTrack{},
+			OverdueCounts: emptyOverdueCounts(),
+		},
+	}
+	if err := m.loadLedger(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	_ = m.refreshHealthLocked(m.now())
+	m.mu.Unlock()
+	return m, nil
+}
+
+func emptyOverdueCounts() map[string]int {
+	return map[string]int{
+		"in_turn":    0,
+		"idle":       0,
+		"stopped":    0,
+		"no_session": 0,
+	}
+}
+
+func (m *ackedDeliveryManager) loadLedger() error {
+	b, err := os.ReadFile(m.ledgerPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("read acked delivery ledger %s: %w", m.ledgerPath, err)
+	}
+	var loaded ackedDeliveryState
+	if err := json.Unmarshal(b, &loaded); err != nil {
+		return fmt.Errorf("parse acked delivery ledger %s: %w", m.ledgerPath, err)
+	}
+	if loaded.Entries == nil {
+		loaded.Entries = map[string]*ackedDeliveryEntry{}
+	}
+	if loaded.Incarnations == nil {
+		loaded.Incarnations = map[string]*incarnationTrack{}
+	}
+	counts := emptyOverdueCounts()
+	for k, v := range loaded.OverdueCounts {
+		counts[k] = v
+	}
+	loaded.OverdueCounts = counts
+	m.state = loaded
+	return nil
+}
+
+func (m *ackedDeliveryManager) saveLedgerLocked() error {
+	b, err := json.MarshalIndent(m.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return ackedAtomicSave(m.ledgerPath, b)
+}
+
+func ackedAtomicSave(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".acked-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(b)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(name, path); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func (m *ackedDeliveryManager) appendEventLocked(ev ackedDeliveryEvent) {
+	if ev.TS.IsZero() {
+		ev.TS = m.now()
+	}
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		log.Printf("acked-delivery: mkdir events dir: %v", err)
+		return
+	}
+	path := filepath.Join(m.dir, "events-"+ev.TS.UTC().Format("2006-01-02")+".jsonl")
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	line = append(line, '\n')
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		log.Printf("acked-delivery: open events log: %v", err)
+		return
+	}
+	_, werr := f.Write(line)
+	if werr == nil {
+		werr = f.Sync()
+	}
+	cerr := f.Close()
+	if werr != nil {
+		log.Printf("acked-delivery: write events log: %v", werr)
+	} else if cerr != nil {
+		log.Printf("acked-delivery: close events log: %v", cerr)
+	}
+}
+
+func ackedDeliveryID(channel, messageTS, explicitTarget string) string {
+	h := sha256.Sum256([]byte(channel + "\x00" + messageTS + "\x00" + explicitTarget))
+	return "ad-" + hex.EncodeToString(h[:8])
+}
+
+func ackedDeliveryTag(id string) string {
+	return ackedDeliveryTagPrefix + id + ackedDeliveryTagSuffix
+}
+
+func appendAckedDeliveryTag(text, id string) string {
+	tag := ackedDeliveryTag(id)
+	if strings.Contains(text, tag) {
+		return text
+	}
+	if strings.TrimSpace(text) == "" {
+		return tag
+	}
+	return text + "\n" + tag
+}
+
+func (m *ackedDeliveryManager) Classify(userID, channel, subtype, convKind, channelType string, addressed, isMentionOnlyRoom, ownThread bool) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+	return m.policy.Classify(userID, channel, subtype, convKind, channelType, addressed, isMentionOnlyRoom, ownThread)
+}
+
+func (m *ackedDeliveryManager) AllowPriorityUserBotPost(userID string) bool {
+	if m == nil {
+		return false
+	}
+	return m.policy.AllowPriorityUserBotPost(userID)
+}
+
+func (m *ackedDeliveryManager) ReloadPolicy() {
+	if m == nil {
+		return
+	}
+	if err := m.policy.Reload(); err != nil {
+		log.Printf("WARN: guaranteed delivery policy reload failed (live state preserved): %v", err)
+		return
+	}
+	snap := m.policy.snapshot()
+	log.Printf("guaranteed delivery policy reload OK: priority_users=%d addressed_users=%d override_mention_only=%t allow_priority_user_bot_posts=%t",
+		len(snap.priorityUsers), len(snap.addressedUsers), snap.overrideMentionOnly, snap.allowPriorityUserBotPosts)
+}
+
+func (m *ackedDeliveryManager) resolveTargetSession(channel, explicitAliasSession string) string {
+	if explicitAliasSession != "" {
+		return explicitAliasSession
+	}
+	if t := m.policy.TargetForChannel(channel); t != "" {
+		return t
+	}
+	if m.cfg.handleAliases != nil {
+		if sid, ok := m.cfg.handleAliases.Get("mayor"); ok && sid != "" {
+			return sid
+		}
+	}
+	return "mayor"
+}
+
+// Admit persists a guaranteed message write-ahead BEFORE calling postInbound.
+// Returns the delivery ID, updated inbound with [acked-delivery:<id>] appended,
+// whether the row was already terminally acked (caller should skip), and error.
+func (m *ackedDeliveryManager) Admit(
+	inbound externalInboundMessage,
+	parts *recoveryParts,
+	authorID, priorityClass, explicitAliasSession, provenanceTag string,
+) (string, externalInboundMessage, bool, error) {
+	id := ackedDeliveryID(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget)
+	tagged := inbound
+	tagged.Text = appendAckedDeliveryTag(inbound.Text, id)
+	redacted := redactInboundMessage(tagged)
+	payloadSHA := ingestionDigest(ingestionSanitize(redacted.Text))
+	target := m.resolveTargetSession(inbound.Conversation.ConversationID, explicitAliasSession)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.state.Entries[id]; ok {
+		if existing.State == "acked" {
+			return id, tagged, true, nil
+		}
+		return id, tagged, false, nil
+	}
+	now := m.now()
+	m.state.NextSeq++
+	entry := &ackedDeliveryEntry{
+		DeliveryID:    id,
+		Channel:       inbound.Conversation.ConversationID,
+		MessageTS:     inbound.ProviderMessageID,
+		ThreadTS:      inbound.ReplyToMessageID,
+		SlackSeq:      m.state.NextSeq,
+		AuthorID:      authorID,
+		PriorityClass: priorityClass,
+		TargetSession: target,
+		State:         "pending",
+		CreatedAt:     now,
+		PayloadSHA256: payloadSHA,
+		ProvenanceTag: provenanceTag,
+		ReplayInbound: &redacted,
+		ReplayParts:   parts,
+	}
+	m.state.Entries[id] = entry
+	if err := m.saveLedgerLocked(); err != nil {
+		delete(m.state.Entries, id)
+		return "", inbound, false, err
+	}
+	m.appendEventLocked(ackedDeliveryEvent{
+		TS:            now,
+		Event:         "admitted",
+		DeliveryID:    id,
+		Channel:       entry.Channel,
+		MessageTS:     entry.MessageTS,
+		ThreadTS:      entry.ThreadTS,
+		SlackSeq:      entry.SlackSeq,
+		PriorityClass: entry.PriorityClass,
+		TargetSession: entry.TargetSession,
+	})
+	_ = m.refreshHealthLocked(now)
+	return id, tagged, false, nil
+}
+
+// AcquireDispatchClaim guards against concurrent dispatch of the same delivery
+// ID across live arrival, SessionStart drain, and 5 s poll ticks.
+func (m *ackedDeliveryManager) AcquireDispatchClaim(deliveryID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.inDispatch[deliveryID] {
+		return false
+	}
+	m.inDispatch[deliveryID] = true
+	return true
+}
+
+func (m *ackedDeliveryManager) ReleaseDispatchClaim(deliveryID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.inDispatch, deliveryID)
+}
+
+func (m *ackedDeliveryManager) targetAliasesLocked(target string) []string {
+	seen := map[string]bool{}
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+		}
+	}
+	add(target)
+	for _, tr := range m.state.Incarnations {
+		if tr == nil {
+			continue
+		}
+		if target == tr.CanonicalID || target == tr.Alias || target == tr.SessionName {
+			add(tr.CanonicalID)
+			add(tr.Alias)
+			add(tr.SessionName)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *ackedDeliveryManager) entryMatchesTargetLocked(entryTarget string, aliases []string) bool {
+	if entryTarget == "" {
+		return true
+	}
+	for _, a := range aliases {
+		if entryTarget == a {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *ackedDeliveryManager) gateKeys(target string) []string {
+	m.mu.Lock()
+	aliases := m.targetAliasesLocked(target)
+	m.mu.Unlock()
+	if len(aliases) == 0 && target != "" {
+		return []string{target}
+	}
+	return aliases
+}
+
+// acquireDrainGate installs a per-target startup drain barrier so new live
+// traffic waits behind the bounded startup drain gate (default 15 s).
+func (m *ackedDeliveryManager) acquireDrainGate(ctx context.Context, target string) func() {
+	keys := m.gateKeys(target)
+	for {
+		m.gateMu.Lock()
+		var existing chan struct{}
+		for _, k := range keys {
+			if ch, ok := m.drainGates[k]; ok {
+				existing = ch
+				break
+			}
+		}
+		if existing == nil {
+			ch := make(chan struct{})
+			for _, k := range keys {
+				m.drainGates[k] = ch
+			}
+			m.gateMu.Unlock()
+			return func() {
+				m.gateMu.Lock()
+				for _, k := range keys {
+					if m.drainGates[k] == ch {
+						delete(m.drainGates, k)
+					}
+				}
+				close(ch)
+				m.gateMu.Unlock()
+			}
+		}
+		m.gateMu.Unlock()
+		select {
+		case <-existing:
+		case <-time.After(m.drainGate):
+			return func() {}
+		case <-ctx.Done():
+			return func() {}
+		}
+	}
+}
+
+// WaitDrainGate blocks live traffic for target while a startup drain is active,
+// strictly bounded by m.drainGate (default 15 s).
+func (m *ackedDeliveryManager) WaitDrainGate(ctx context.Context, target string) {
+	if m == nil {
+		return
+	}
+	keys := m.gateKeys(target)
+	m.gateMu.Lock()
+	var ch chan struct{}
+	for _, k := range keys {
+		if c, ok := m.drainGates[k]; ok {
+			ch = c
+			break
+		}
+	}
+	m.gateMu.Unlock()
+	if ch == nil {
+		return
+	}
+	timer := time.NewTimer(m.drainGate)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
+func (m *ackedDeliveryManager) retryDelay(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt >= len(ackedDeliveryRetryBackoff) {
+		attempt = len(ackedDeliveryRetryBackoff) - 1
+	}
+	d := ackedDeliveryRetryBackoff[attempt]
+	if m.pollInterval > 0 && m.pollInterval < d && m.pollInterval < time.Second {
+		// In fast test configurations, keep retry delay responsive.
+		d = m.pollInterval
+	}
+	return d
+}
+
+func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, incarnationKey, deliveryID string) bool {
+	if target == "" || incarnationKey == "" {
+		return false
+	}
+	aliases := m.targetAliasesLocked(target)
+	cur := m.state.Entries[deliveryID]
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || e.ReplayInbound == nil {
+			continue
+		}
+		if e.DeliveryID == deliveryID {
+			continue
+		}
+		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
+			continue
+		}
+		if e.hasAttempt(incarnationKey) {
+			continue
+		}
+		if cur == nil {
+			return true
+		}
+		if e.SlackSeq != cur.SlackSeq {
+			if e.SlackSeq < cur.SlackSeq {
+				return true
+			}
+			continue
+		}
+		if e.Channel != cur.Channel {
+			if e.Channel < cur.Channel {
+				return true
+			}
+			continue
+		}
+		if compareSlackTS(e.MessageTS, cur.MessageTS) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// PrepareLiveDispatch probes the target session and enforces the ordered
+// startup drain barrier before any live guaranteed dispatch (both
+// processSlackEvent and deliverPriorityUserBotPost). On the first sight of a
+// new running incarnation — or whenever the current running incarnation has not
+// yet completed its startup drain while earlier unacked rows for the target
+// remain undrained — it runs the ordered startup drain synchronously so held
+// lines always precede new live lines, in order and once.
+//
+// When drainedSelf is true, the startup drain already attempted deliveryID for
+// incarnation (dispatching it in order or recording a deferred retry), so the
+// caller must not post it again on the live path.
+func (m *ackedDeliveryManager) PrepareLiveDispatch(ctx context.Context, target, deliveryID string) (incarnation string, running bool, canonical string, probeOK bool, drainedSelf bool) {
+	if m == nil {
+		return "", false, "", false, false
+	}
+	m.WaitDrainGate(ctx, target)
+	probeCtx, cancel := context.WithTimeout(ctx, ackedDeliveryProbeTimeout)
+	res, err := m.probeSession(probeCtx, target)
+	cancel()
+	if err != nil {
+		// On probe transport error, fall back to cached state if any, else allow live post attempt.
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if tr := m.findTrackLocked(target); tr != nil {
+			return tr.EffectiveKey, tr.Running, tr.CanonicalID, false, false
+		}
+		return "", true, target, false, false
+	}
+	m.mu.Lock()
+	tr, changed := m.updateTrackLocked(target, res, m.now())
+	inc := tr.EffectiveKey
+	run := tr.Running
+	can := tr.CanonicalID
+	needsDrain := false
+	if run && inc != "" {
+		unackedAhead := m.hasEarlierUnackedForIncarnationLocked(can, inc, deliveryID)
+		if changed || tr.DrainedIncarnation != inc {
+			if unackedAhead {
+				needsDrain = true
+			} else if tr.DrainedIncarnation != inc {
+				tr.DrainedIncarnation = inc
+			}
+		}
+	}
+	_ = m.saveLedgerLocked()
+	m.mu.Unlock()
+
+	if !run || inc == "" {
+		return inc, run, can, true, false
+	}
+	if needsDrain {
+		trigger := "live_order_barrier"
+		if changed {
+			trigger = "live_incarnation_change"
+		}
+		_, attempted := m.drainForIncarnationTracked(ctx, can, inc, trigger, deliveryID)
+		return inc, run, can, true, attempted || m.AlreadyDispatchedTo(deliveryID, inc)
+	}
+	// If a drain started on canonical while our probe was in flight, wait for it
+	// before releasing this live line.
+	m.WaitDrainGate(ctx, can)
+	return inc, run, can, true, m.AlreadyDispatchedTo(deliveryID, inc)
+}
+
+func (m *ackedDeliveryManager) AlreadyDispatchedTo(deliveryID, incarnation string) bool {
+	if m == nil || incarnation == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.state.Entries[deliveryID]
+	if !ok {
+		return false
+	}
+	return e.State == "acked" || e.hasAttempt(incarnation)
+}
+
+func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession, incarnation string, running bool, receipt deliveryReceipt, postErr error) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.state.Entries[deliveryID]
+	if !ok || e.State == "acked" {
+		return
+	}
+	now := m.now()
+	if resolvedSession != "" {
+		e.TargetSession = resolvedSession
+	} else if len(receipt.members) > 0 && receipt.members[0].SessionID != "" {
+		e.TargetSession = receipt.members[0].SessionID
+	}
+	verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
+	if postErr != nil || verdict == receiptUnconfirmed || !running || incarnation == "" {
+		if e.State != "overdue" {
+			e.State = "pending"
+		}
+		e.RetryCount++
+		e.NextRetryAt = now.Add(m.retryDelay(e.RetryCount - 1))
+		_ = m.saveLedgerLocked()
+		reason := "not_running"
+		if postErr != nil {
+			reason = "post_error"
+		} else if verdict == receiptUnconfirmed {
+			reason = "receipt_unconfirmed"
+		}
+		m.appendEventLocked(ackedDeliveryEvent{
+			TS:             now,
+			Event:          "dispatch_deferred",
+			DeliveryID:     e.DeliveryID,
+			Channel:        e.Channel,
+			MessageTS:      e.MessageTS,
+			TargetSession:  e.TargetSession,
+			IncarnationKey: incarnation,
+			Reason:         reason,
+		})
+		_ = m.refreshHealthLocked(now)
+		return
+	}
+	if !e.hasAttempt(incarnation) {
+		e.Attempts = append(e.Attempts, ackedDeliveryAttempt{
+			IncarnationKey: incarnation,
+			ReceiptID:      receipt.id,
+			DispatchedAt:   now,
+		})
+	}
+	if e.State == "pending" {
+		e.State = "in_flight"
+	}
+	e.NextRetryAt = time.Time{}
+	_ = m.saveLedgerLocked()
+	m.appendEventLocked(ackedDeliveryEvent{
+		TS:             now,
+		Event:          "dispatched",
+		DeliveryID:     e.DeliveryID,
+		Channel:        e.Channel,
+		MessageTS:      e.MessageTS,
+		TargetSession:  e.TargetSession,
+		IncarnationKey: incarnation,
+		ReceiptID:      receipt.id,
+	})
+	_ = m.refreshHealthLocked(now)
+}
+
+func (m *ackedDeliveryManager) findTrackLocked(target string) *incarnationTrack {
+	if target == "" {
+		return nil
+	}
+	if tr, ok := m.state.Incarnations[target]; ok {
+		return tr
+	}
+	for _, tr := range m.state.Incarnations {
+		if tr != nil && (tr.CanonicalID == target || tr.Alias == target || tr.SessionName == target) {
+			return tr
+		}
+	}
+	return nil
+}
+
+func (m *ackedDeliveryManager) updateTrackLocked(target string, res sessionProbeResult, now time.Time) (*incarnationTrack, bool) {
+	key := res.CanonicalID
+	if key == "" {
+		key = target
+	}
+	prev := m.findTrackLocked(key)
+	if prev == nil {
+		prev = m.findTrackLocked(target)
+	}
+	if prev == nil {
+		prev = &incarnationTrack{CanonicalID: key}
+	}
+	wasRunning := prev.Running
+	prevKey := prev.EffectiveKey
+
+	if res.CanonicalID != "" {
+		prev.CanonicalID = res.CanonicalID
+	}
+	if res.Alias != "" {
+		prev.Alias = res.Alias
+	}
+	if res.SessionName != "" {
+		prev.SessionName = res.SessionName
+	}
+	prev.Running = res.Running
+	prev.SessionState = res.SessionState
+	prev.LastCheckedAt = now
+
+	if res.BaseIncarnation != "" {
+		if prev.BaseIncarnation != "" && prev.BaseIncarnation == res.BaseIncarnation {
+			if !wasRunning && res.Running {
+				// Stopped -> running without base token rotation (e.g. direct
+				// chat.go resume outside reconciler): synthesize a fresh
+				// incarnation suffix so stranded rows still drain once.
+				prev.RestartSeq++
+				prev.EffectiveKey = fmt.Sprintf("%s#r%d", res.BaseIncarnation, prev.RestartSeq)
+			} else if prev.EffectiveKey == "" {
+				prev.EffectiveKey = res.BaseIncarnation
+			}
+		} else {
+			prev.BaseIncarnation = res.BaseIncarnation
+			prev.RestartSeq = 0
+			prev.EffectiveKey = res.BaseIncarnation
+		}
+	} else if res.Running {
+		if !wasRunning || prev.EffectiveKey == "" {
+			prev.RestartSeq++
+			prev.EffectiveKey = fmt.Sprintf("live#r%d", prev.RestartSeq)
+		}
+	}
+
+	if m.state.Incarnations == nil {
+		m.state.Incarnations = map[string]*incarnationTrack{}
+	}
+	m.state.Incarnations[key] = prev
+	if target != "" && target != key {
+		delete(m.state.Incarnations, target)
+	}
+	// Canonicalize entry target_session when an alias resolves to canonical ID.
+	if res.CanonicalID != "" && res.Alias != "" {
+		for _, e := range m.state.Entries {
+			if e.TargetSession == res.Alias || e.TargetSession == res.SessionName {
+				e.TargetSession = res.CanonicalID
+			}
+		}
+	}
+	changed := res.Running && prev.EffectiveKey != "" && (prev.EffectiveKey != prevKey || !wasRunning)
+	return prev, changed
+}
+
+func (m *ackedDeliveryManager) probeSession(ctx context.Context, target string) (sessionProbeResult, error) {
+	if m.cfg.gcAPIBase == "" || m.cfg.cityName == "" || target == "" {
+		return sessionProbeResult{SessionState: "no_session"}, errors.New("gc API config missing")
+	}
+	sessionURL := fmt.Sprintf("%s/v0/city/%s/session/%s", m.cfg.gcAPIBase, url.PathEscape(m.cfg.cityName), url.PathEscape(target))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sessionURL, nil)
+	if err != nil {
+		return sessionProbeResult{}, err
+	}
+	req.Header.Set("X-GC-Request", "gc-slack-acked-delivery")
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return sessionProbeResult{}, err
+	}
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	_ = resp.Body.Close()
+	if rerr != nil {
+		return sessionProbeResult{}, rerr
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return sessionProbeResult{Exists: false, Running: false, SessionState: "no_session"}, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return sessionProbeResult{}, fmt.Errorf("session probe HTTP %d", resp.StatusCode)
+	}
+	var sinfo struct {
+		ID            string `json:"id"`
+		Alias         string `json:"alias"`
+		SessionName   string `json:"session_name"`
+		Running       bool   `json:"running"`
+		State         string `json:"state"`
+		Activity      string `json:"activity"`
+		InstanceToken string `json:"instance_token"`
+		SessionKey    string `json:"session_key"`
+	}
+	if err := json.Unmarshal(body, &sinfo); err != nil {
+		return sessionProbeResult{}, err
+	}
+	canonical := sinfo.ID
+	if canonical == "" {
+		canonical = target
+	}
+	res := sessionProbeResult{
+		Exists:      true,
+		CanonicalID: canonical,
+		Alias:       sinfo.Alias,
+		SessionName: sinfo.SessionName,
+		Running:     sinfo.Running,
+		State:       sinfo.State,
+		Activity:    sinfo.Activity,
+	}
+	// Normalize receiving session state for N3 countable overdue events.
+	stLower := strings.ToLower(strings.TrimSpace(sinfo.State))
+	actLower := strings.ToLower(strings.TrimSpace(sinfo.Activity))
+	if !sinfo.Running || stLower == "asleep" || stLower == "suspended" || stLower == "stopped" || stLower == "closed" {
+		res.Running = false
+		res.SessionState = "stopped"
+	} else if actLower == "in-turn" || actLower == "in_turn" || actLower == "busy" {
+		res.SessionState = "in_turn"
+	} else {
+		res.SessionState = "idle"
+	}
+
+	// CHECK FIRST: GET /v0/city/{city}/session/{id} omits session_key and
+	// instance_token in gc (f2300f8c48), and session_key is preserved across
+	// kill+resume. Read GET /v0/city/{city}/bead/{canonical} for instance_token
+	// (minted fresh on every reconciler wake, matching $GC_INSTANCE_TOKEN).
+	beadURL := fmt.Sprintf("%s/v0/city/%s/bead/%s", m.cfg.gcAPIBase, url.PathEscape(m.cfg.cityName), url.PathEscape(canonical))
+	var beadMeta map[string]string
+	if breq, berr := http.NewRequestWithContext(ctx, http.MethodGet, beadURL, nil); berr == nil {
+		breq.Header.Set("X-GC-Request", "gc-slack-acked-delivery")
+		if bresp, berr := m.httpClient.Do(breq); berr == nil {
+			bbody, _ := io.ReadAll(io.LimitReader(bresp.Body, 256*1024))
+			_ = bresp.Body.Close()
+			if bresp.StatusCode == http.StatusOK {
+				var bdoc struct {
+					Metadata map[string]string `json:"metadata"`
+				}
+				if json.Unmarshal(bbody, &bdoc) == nil {
+					beadMeta = bdoc.Metadata
+				}
+			}
+		}
+	}
+	switch {
+	case strings.TrimSpace(beadMeta["instance_token"]) != "":
+		res.BaseIncarnation = strings.TrimSpace(beadMeta["instance_token"])
+	case strings.TrimSpace(sinfo.InstanceToken) != "":
+		res.BaseIncarnation = strings.TrimSpace(sinfo.InstanceToken)
+	case strings.TrimSpace(beadMeta["generation"]) != "":
+		res.BaseIncarnation = "gen:" + strings.TrimSpace(beadMeta["generation"])
+	case strings.TrimSpace(sinfo.SessionKey) != "":
+		res.BaseIncarnation = strings.TrimSpace(sinfo.SessionKey)
+	case strings.TrimSpace(beadMeta["session_key"]) != "":
+		res.BaseIncarnation = strings.TrimSpace(beadMeta["session_key"])
+	case strings.TrimSpace(beadMeta["awake_started_at"]) != "":
+		res.BaseIncarnation = "awake:" + strings.TrimSpace(beadMeta["awake_started_at"])
+	}
+	return res, nil
+}
+
+// HandleSessionStart executes the fast-path ordered startup drain for a newly
+// started session incarnation (POST /internal/inbound/session-start).
+func (m *ackedDeliveryManager) HandleSessionStart(ctx context.Context, sessionID, incarnationKey string) (int, error) {
+	if m == nil {
+		return 0, errors.New("acked delivery disabled")
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	incarnationKey = strings.TrimSpace(incarnationKey)
+	if sessionID == "" {
+		return 0, errors.New("session_id is required")
+	}
+	// Probe session best-effort to resolve canonical id/alias and fallback incarnation.
+	probeCtx, cancel := context.WithTimeout(ctx, ackedDeliveryProbeTimeout)
+	res, err := m.probeSession(probeCtx, sessionID)
+	cancel()
+	if err == nil && res.Exists {
+		if incarnationKey == "" {
+			incarnationKey = res.BaseIncarnation
+		}
+		if res.CanonicalID != "" {
+			sessionID = res.CanonicalID
+		}
+		res.Running = true
+		if incarnationKey != "" {
+			res.BaseIncarnation = incarnationKey
+		}
+		m.mu.Lock()
+		tr, _ := m.updateTrackLocked(sessionID, res, m.now())
+		if incarnationKey != "" {
+			tr.EffectiveKey = incarnationKey
+		}
+		_ = m.saveLedgerLocked()
+		m.mu.Unlock()
+	} else if incarnationKey != "" {
+		m.mu.Lock()
+		tr := m.findTrackLocked(sessionID)
+		if tr == nil {
+			tr = &incarnationTrack{CanonicalID: sessionID}
+			m.state.Incarnations[sessionID] = tr
+		}
+		tr.Running = true
+		tr.EffectiveKey = incarnationKey
+		tr.BaseIncarnation = incarnationKey
+		tr.SessionState = "idle"
+		tr.LastCheckedAt = m.now()
+		_ = m.saveLedgerLocked()
+		m.mu.Unlock()
+	}
+	if incarnationKey == "" {
+		return 0, errors.New("incarnation_key unavailable")
+	}
+	return m.drainForIncarnation(ctx, sessionID, incarnationKey, "session_start_hook"), nil
+}
+
+// drainForIncarnation holds live traffic behind the bounded startup drain gate,
+// selects all unacked rows lacking incarnationKey, sorts strictly by
+// (slack_seq ASC, channel ASC, message_ts ASC), and dispatches each once.
+func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, incarnationKey, trigger string) int {
+	drained, _ := m.drainForIncarnationTracked(ctx, target, incarnationKey, trigger, "")
+	return drained
+}
+
+func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, target, incarnationKey, trigger, watchDeliveryID string) (int, bool) {
+	if target == "" || incarnationKey == "" {
+		return 0, false
+	}
+	release := m.acquireDrainGate(ctx, target)
+	defer release()
+
+	// Snapshot eligible rows under lock BEFORE dispatching.
+	m.mu.Lock()
+	aliases := m.targetAliasesLocked(target)
+	type candidate struct {
+		id         string
+		slackSeq   uint64
+		channel    string
+		messageTS  string
+		replay     externalInboundMessage
+		provenance string
+	}
+	var queue []candidate
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || e.ReplayInbound == nil {
+			continue
+		}
+		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
+			continue
+		}
+		if e.hasAttempt(incarnationKey) {
+			continue
+		}
+		queue = append(queue, candidate{
+			id:         e.DeliveryID,
+			slackSeq:   e.SlackSeq,
+			channel:    e.Channel,
+			messageTS:  e.MessageTS,
+			replay:     *e.ReplayInbound,
+			provenance: e.ProvenanceTag,
+		})
+	}
+	m.mu.Unlock()
+
+	sort.Slice(queue, func(i, j int) bool {
+		if queue[i].slackSeq != queue[j].slackSeq {
+			return queue[i].slackSeq < queue[j].slackSeq
+		}
+		if queue[i].channel != queue[j].channel {
+			return queue[i].channel < queue[j].channel
+		}
+		return compareSlackTS(queue[i].messageTS, queue[j].messageTS) < 0
+	})
+
+	drained := 0
+	failed := 0
+	skippedActive := 0
+	watchedAttempted := false
+	for _, item := range queue {
+		if ctx.Err() != nil {
+			break
+		}
+		if !m.AcquireDispatchClaim(item.id) {
+			skippedActive++
+			continue
+		}
+		// Re-check under lock that entry was not acked or dispatched concurrently.
+		m.mu.Lock()
+		e, ok := m.state.Entries[item.id]
+		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey)
+		m.mu.Unlock()
+		if skip {
+			m.ReleaseDispatchClaim(item.id)
+			continue
+		}
+
+		if item.id == watchDeliveryID {
+			watchedAttempted = true
+		}
+		msg := item.replay
+		msg.Text = appendAckedDeliveryTag(msg.Text, item.id)
+		msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnationKey
+		msg.ReceivedAt = m.now()
+		msg.ackedIncarnationKey = incarnationKey
+
+		receipt, err := postInboundWithReceipt(m.cfg, msg)
+		verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
+
+		m.mu.Lock()
+		e, ok = m.state.Entries[item.id]
+		if ok && e.State != "acked" {
+			now := m.now()
+			if err != nil || verdict == receiptUnconfirmed {
+				failed++
+				e.RetryCount++
+				e.NextRetryAt = now.Add(m.retryDelay(e.RetryCount - 1))
+				_ = m.saveLedgerLocked()
+				m.appendEventLocked(ackedDeliveryEvent{
+					TS:             now,
+					Event:          "drain_failed",
+					DeliveryID:     e.DeliveryID,
+					Channel:        e.Channel,
+					MessageTS:      e.MessageTS,
+					TargetSession:  e.TargetSession,
+					IncarnationKey: incarnationKey,
+					Trigger:        trigger,
+				})
+			} else {
+				if !e.hasAttempt(incarnationKey) {
+					e.Attempts = append(e.Attempts, ackedDeliveryAttempt{
+						IncarnationKey: incarnationKey,
+						ReceiptID:      receipt.id,
+						DispatchedAt:   now,
+					})
+				}
+				if e.State == "pending" {
+					e.State = "in_flight"
+				}
+				e.NextRetryAt = time.Time{}
+				_ = m.saveLedgerLocked()
+				m.appendEventLocked(ackedDeliveryEvent{
+					TS:             now,
+					Event:          "drained",
+					DeliveryID:     e.DeliveryID,
+					Channel:        e.Channel,
+					MessageTS:      e.MessageTS,
+					SlackSeq:       e.SlackSeq,
+					TargetSession:  e.TargetSession,
+					IncarnationKey: incarnationKey,
+					ReceiptID:      receipt.id,
+					Trigger:        trigger,
+				})
+				drained++
+			}
+		}
+		m.mu.Unlock()
+		m.ReleaseDispatchClaim(item.id)
+	}
+	if ctx.Err() == nil && failed == 0 && skippedActive == 0 {
+		m.mu.Lock()
+		if tr := m.findTrackLocked(target); tr != nil && tr.EffectiveKey == incarnationKey && tr.DrainedIncarnation != incarnationKey {
+			tr.DrainedIncarnation = incarnationKey
+			_ = m.saveLedgerLocked()
+		}
+		m.mu.Unlock()
+	}
+	return drained, watchedAttempted
+}
+
+func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnationKey, ackKind string, now time.Time) (acked bool, healthFlipped bool) {
+	if e == nil || e.State == "acked" {
+		return false, false
+	}
+	e.State = "acked"
+	e.AckedAt = now
+	e.AckIncarnation = incarnationKey
+	e.AckKind = ackKind
+	// Immediate compaction to coordinates-only: zero message text retained.
+	e.ReplayInbound = nil
+	e.ReplayParts = nil
+	e.NextRetryAt = time.Time{}
+	_ = m.saveLedgerLocked()
+	latency := int64(max(0, now.Sub(e.CreatedAt).Seconds()))
+	m.appendEventLocked(ackedDeliveryEvent{
+		TS:             now,
+		Event:          "acked",
+		DeliveryID:     e.DeliveryID,
+		Channel:        e.Channel,
+		MessageTS:      e.MessageTS,
+		ThreadTS:       e.ThreadTS,
+		SlackSeq:       e.SlackSeq,
+		TargetSession:  e.TargetSession,
+		IncarnationKey: incarnationKey,
+		AckKind:        ackKind,
+		LatencySeconds: latency,
+	})
+	flipped := m.refreshHealthLocked(now)
+	return true, flipped
+}
+
+// AckExplicit records an explicit session ack (POST /internal/inbound/ack).
+func (m *ackedDeliveryManager) AckExplicit(ctx context.Context, deliveryID, sessionID, incarnationKey string) (bool, error) {
+	if m == nil {
+		return false, errors.New("acked delivery disabled")
+	}
+	deliveryID = strings.TrimSpace(deliveryID)
+	if deliveryID == "" {
+		return false, errors.New("delivery_id is required")
+	}
+	m.mu.Lock()
+	e, ok := m.state.Entries[deliveryID]
+	if !ok {
+		m.mu.Unlock()
+		return false, os.ErrNotExist
+	}
+	if e.State == "acked" {
+		m.mu.Unlock()
+		return true, nil
+	}
+	if incarnationKey == "" {
+		if tr := m.findTrackLocked(e.TargetSession); tr != nil {
+			incarnationKey = tr.EffectiveKey
+		}
+	}
+	_, flipped := m.ackEntryLocked(e, incarnationKey, "explicit", m.now())
+	m.mu.Unlock()
+	if flipped && m.onHealthFlip != nil {
+		go m.onHealthFlip(ctx)
+	}
+	return true, nil
+}
+
+// AckFromTranscript records a verified rendered-transcript proof for any
+// unacked entry matching (channel, messageTS).
+func (m *ackedDeliveryManager) AckFromTranscript(ctx context.Context, channel, messageTS, sessionID string, evidence *ingestionEvidence) {
+	if m == nil || evidence == nil {
+		return
+	}
+	m.mu.Lock()
+	now := m.now()
+	flipped := false
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || e.Channel != channel || e.MessageTS != messageTS {
+			continue
+		}
+		inc := ""
+		if tr := m.findTrackLocked(e.TargetSession); tr != nil {
+			inc = tr.EffectiveKey
+		}
+		if inc == "" && len(e.Attempts) > 0 {
+			inc = e.Attempts[len(e.Attempts)-1].IncarnationKey
+		}
+		_, fl := m.ackEntryLocked(e, inc, "rendered_transcript", now)
+		if fl {
+			flipped = true
+		}
+	}
+	m.mu.Unlock()
+	if flipped && m.onHealthFlip != nil {
+		go m.onHealthFlip(ctx)
+	}
+}
+
+// AckFromSessionAct records an explicit ack ONLY when the SAME live incarnation
+// that actually received the adapter dispatch calls /react or /publish.
+// Out-of-band sweep reactions from a different incarnation (or missing
+// incarnation proof) are strictly rejected.
+func (m *ackedDeliveryManager) AckFromSessionAct(ctx context.Context, channel, messageTS, threadTS, sessionID, incarnationKey, kind string) bool {
+	if m == nil || strings.TrimSpace(incarnationKey) == "" {
+		return false
+	}
+	m.mu.Lock()
+	now := m.now()
+	ackedAny := false
+	flipped := false
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || e.Channel != channel {
+			continue
+		}
+		// Must prove THIS incarnation was dispatched this entry by the adapter.
+		if !e.hasAttempt(incarnationKey) {
+			continue
+		}
+		// Must also match the live incarnation if tracked.
+		if tr := m.findTrackLocked(e.TargetSession); tr != nil && tr.EffectiveKey != "" && tr.EffectiveKey != incarnationKey {
+			continue
+		}
+		if sessionID != "" {
+			aliases := m.targetAliasesLocked(e.TargetSession)
+			if !m.entryMatchesTargetLocked(sessionID, aliases) {
+				continue
+			}
+		}
+		switch kind {
+		case "reaction":
+			if e.MessageTS != messageTS {
+				continue
+			}
+		case "reply":
+			thread := e.ThreadTS
+			if thread == "" {
+				thread = e.MessageTS
+			}
+			matchesThread := threadTS == thread || threadTS == e.MessageTS
+			if !matchesThread || compareSlackTS(messageTS, e.MessageTS) <= 0 {
+				continue
+			}
+		default:
+			continue
+		}
+		ok, fl := m.ackEntryLocked(e, incarnationKey, "explicit", now)
+		if ok {
+			ackedAny = true
+		}
+		if fl {
+			flipped = true
+		}
+	}
+	m.mu.Unlock()
+	if flipped && m.onHealthFlip != nil {
+		go m.onHealthFlip(ctx)
+	}
+	return ackedAny
+}
+
+func (m *ackedDeliveryManager) run(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	ticker := time.NewTicker(m.pollInterval)
+	defer ticker.Stop()
+	// Run an immediate startup pass so reloaded ledger entries drain promptly.
+	m.tick(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			m.tick(ctx)
+		}
+	}
+}
+
+func (m *ackedDeliveryManager) tick(ctx context.Context) {
+	if m == nil || (m.cfg.draining != nil && m.cfg.draining.Load()) {
+		return
+	}
+	// 1. Collect targets with unacked rows (plus default policy target).
+	m.mu.Lock()
+	targetSet := map[string]bool{}
+	for _, e := range m.state.Entries {
+		if e.State != "acked" && e.TargetSession != "" {
+			targetSet[e.TargetSession] = true
+		}
+	}
+	if def := m.policy.TargetForChannel(""); def != "" {
+		targetSet[def] = true
+	}
+	targets := make([]string, 0, len(targetSet))
+	for t := range targetSet {
+		targets = append(targets, t)
+	}
+	sort.Strings(targets)
+	m.mu.Unlock()
+
+	// 2. For each target: probe incarnation, drain on change or pending retry, verify rendered transcripts.
+	for _, target := range targets {
+		if ctx.Err() != nil {
+			return
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, ackedDeliveryProbeTimeout)
+		res, err := m.probeSession(probeCtx, target)
+		cancel()
+		if err != nil {
+			continue
+		}
+		m.mu.Lock()
+		tr, incarnationChanged := m.updateTrackLocked(target, res, m.now())
+		canonical := tr.CanonicalID
+		effKey := tr.EffectiveKey
+		drainedInc := tr.DrainedIncarnation
+		running := tr.Running
+		_ = m.saveLedgerLocked()
+		m.mu.Unlock()
+
+		if running && effKey != "" {
+			if incarnationChanged || drainedInc != effKey || m.hasDuePendingForIncarnation(canonical, effKey) {
+				m.drainForIncarnation(ctx, canonical, effKey, "poll")
+			}
+			m.verifyRenderedTranscripts(ctx, canonical, effKey)
+		}
+	}
+
+	// 3. Recompute overdue state, emit overdue_open / overdue_clear events, write health file, prune old acked rows.
+	m.mu.Lock()
+	now := m.now()
+	flipped := m.refreshHealthLocked(now)
+	m.pruneOldAckedLocked(now)
+	m.mu.Unlock()
+
+	if flipped && m.onHealthFlip != nil {
+		m.onHealthFlip(ctx)
+	}
+}
+
+func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKey string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	aliases := m.targetAliasesLocked(target)
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || e.ReplayInbound == nil {
+			continue
+		}
+		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
+			continue
+		}
+		if e.hasAttempt(incarnationKey) {
+			continue
+		}
+		if e.NextRetryAt.IsZero() || !now.Before(e.NextRetryAt) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, canonicalSession, incarnationKey string) {
+	m.mu.Lock()
+	aliases := m.targetAliasesLocked(canonicalSession)
+	var unacked []*ackedDeliveryEntry
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || e.PayloadSHA256 == "" {
+			continue
+		}
+		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
+			continue
+		}
+		// Copy value needed for proof matching.
+		cp := *e
+		unacked = append(unacked, &cp)
+	}
+	m.mu.Unlock()
+	if len(unacked) == 0 {
+		return
+	}
+	o := &ingestionObserver{cfg: m.cfg, now: m.now}
+	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	rawMsgs, err := o.fetchTranscript(fetchCtx, canonicalSession)
+	cancel()
+	if err != nil || len(rawMsgs) == 0 {
+		return
+	}
+	provider := m.cfg.provider
+	if provider == "" {
+		provider = "slack"
+	}
+	var matchedIDs []string
+	for _, e := range unacked {
+		r := inboundJournalRecord{
+			Provider:       provider,
+			Channel:        e.Channel,
+			MessageTS:      e.MessageTS,
+			ThreadTS:       e.ThreadTS,
+			TargetSessions: []string{canonicalSession},
+			PayloadSHA256:  e.PayloadSHA256,
+			ProofKind:      "extmsg",
+			StartedAt:      e.CreatedAt,
+			DeliveredAt:    e.lastAttemptTime(),
+		}
+		for _, raw := range rawMsgs {
+			if proof := ingestionProof(raw, r); proof != nil {
+				matchedIDs = append(matchedIDs, e.DeliveryID)
+				break
+			}
+		}
+	}
+	if len(matchedIDs) == 0 {
+		return
+	}
+	m.mu.Lock()
+	now := m.now()
+	flipped := false
+	for _, id := range matchedIDs {
+		if e, ok := m.state.Entries[id]; ok {
+			_, fl := m.ackEntryLocked(e, incarnationKey, "rendered_transcript", now)
+			if fl {
+				flipped = true
+			}
+		}
+	}
+	m.mu.Unlock()
+	if flipped && m.onHealthFlip != nil {
+		m.onHealthFlip(ctx)
+	}
+}
+
+func (m *ackedDeliveryManager) refreshHealthLocked(now time.Time) (flipped bool) {
+	unackedCount := 0
+	overdueCount := 0
+	var oldestUnacked time.Time
+	var oldestOverdueEntry *ackedDeliveryEntry
+	targetSet := map[string]bool{}
+	channelSet := map[string]bool{}
+	var overdueIDs []string
+	ledgerChanged := false
+
+	for _, e := range m.state.Entries {
+		if e.State == "acked" {
+			continue
+		}
+		unackedCount++
+		if oldestUnacked.IsZero() || e.CreatedAt.Before(oldestUnacked) {
+			oldestUnacked = e.CreatedAt
+		}
+		if !now.Before(e.CreatedAt.Add(m.bound)) {
+			overdueCount++
+			if e.State != "overdue" {
+				e.State = "overdue"
+				ledgerChanged = true
+			}
+			if e.OverdueSince.IsZero() {
+				e.OverdueSince = now
+				ledgerChanged = true
+			}
+			if oldestOverdueEntry == nil || e.CreatedAt.Before(oldestOverdueEntry.CreatedAt) {
+				oldestOverdueEntry = e
+			}
+			if e.TargetSession != "" {
+				targetSet[e.TargetSession] = true
+			}
+			if e.Channel != "" {
+				channelSet[e.Channel] = true
+			}
+			overdueIDs = append(overdueIDs, e.DeliveryID)
+		}
+	}
+	sort.Strings(overdueIDs)
+
+	targets := make([]string, 0, len(targetSet))
+	for t := range targetSet {
+		targets = append(targets, t)
+	}
+	sort.Strings(targets)
+	channels := make([]string, 0, len(channelSet))
+	for c := range channelSet {
+		channels = append(channels, c)
+	}
+	sort.Strings(channels)
+
+	sessionStateFor := func(target string) (state string, inc string) {
+		if tr := m.findTrackLocked(target); tr != nil {
+			st := tr.SessionState
+			if st == "" {
+				if tr.Running {
+					st = "idle"
+				} else {
+					st = "stopped"
+				}
+			}
+			return st, tr.EffectiveKey
+		}
+		return "no_session", ""
+	}
+
+	oldestAge := int64(0)
+	if !oldestUnacked.IsZero() {
+		oldestAge = int64(max(0, now.Sub(oldestUnacked).Seconds()))
+	}
+	boundSec := int(m.bound.Seconds())
+	if boundSec <= 0 {
+		boundSec = 1
+	}
+
+	primaryTarget := ""
+	if oldestOverdueEntry != nil {
+		primaryTarget = oldestOverdueEntry.TargetSession
+	} else if len(targets) > 0 {
+		primaryTarget = targets[0]
+	}
+	primaryState, primaryInc := sessionStateFor(primaryTarget)
+
+	// N3: log every overdue open and clear row in text-free events-*.jsonl with
+	// receiving session state (in_turn, idle, stopped, no_session) and oldest age.
+	if overdueCount > 0 && !m.state.OverdueActive {
+		m.state.OverdueActive = true
+		m.state.OverdueSince = now
+		if m.state.OverdueCounts == nil {
+			m.state.OverdueCounts = emptyOverdueCounts()
+		}
+		m.state.OverdueCounts[primaryState]++
+		ledgerChanged = true
+		flipped = true
+		m.appendEventLocked(ackedDeliveryEvent{
+			TS:               now,
+			Event:            "overdue_open",
+			SessionState:     primaryState,
+			OldestAgeSeconds: oldestAge,
+			OverdueCount:     overdueCount,
+			UnackedCount:     unackedCount,
+			BoundSeconds:     boundSec,
+			TargetSessions:   targets,
+			IncarnationKey:   primaryInc,
+			Channels:         channels,
+			DeliveryIDs:      overdueIDs,
+		})
+	} else if overdueCount == 0 && m.state.OverdueActive {
+		dur := int64(max(0, now.Sub(m.state.OverdueSince).Seconds()))
+		// Capture clear age from the most recently acked overdue entry if any.
+		clearAge := oldestAge
+		clearTarget := primaryTarget
+		for _, e := range m.state.Entries {
+			if e.State == "acked" && !e.OverdueSince.IsZero() && !e.AckedAt.IsZero() && !e.AckedAt.Before(m.state.OverdueSince) {
+				age := int64(max(0, e.AckedAt.Sub(e.CreatedAt).Seconds()))
+				if age > clearAge {
+					clearAge = age
+					clearTarget = e.TargetSession
+				}
+			}
+		}
+		clearState, clearInc := sessionStateFor(clearTarget)
+		m.state.OverdueActive = false
+		m.state.OverdueSince = time.Time{}
+		ledgerChanged = true
+		flipped = true
+		m.appendEventLocked(ackedDeliveryEvent{
+			TS:               now,
+			Event:            "overdue_clear",
+			SessionState:     clearState,
+			OldestAgeSeconds: clearAge,
+			DurationSeconds:  dur,
+			OverdueCount:     0,
+			UnackedCount:     unackedCount,
+			BoundSeconds:     boundSec,
+			TargetSessions:   targets,
+			IncarnationKey:   clearInc,
+		})
+	}
+
+	if ledgerChanged {
+		_ = m.saveLedgerLocked()
+	}
+
+	status := neversilent.AckedDeliveryStatus{
+		State:        "ok",
+		CheckedAt:    now,
+		BoundSeconds: boundSec,
+		UnackedCount: unackedCount,
+		OverdueCount: overdueCount,
+	}
+	if overdueCount > 0 {
+		status.State = "unacked_overdue"
+		status.Since = m.state.OverdueSince
+		status.OldestUnackedAt = oldestUnacked
+		status.OldestAgeSeconds = oldestAge
+		status.TargetSessions = targets
+		status.IncarnationKey = primaryInc
+		status.Channels = channels
+		status.Reason = fmt.Sprintf("%d guaranteed message(s) unacknowledged past %ds bound", overdueCount, boundSec)
+	}
+	m.lastHealth = status
+
+	if b, err := json.MarshalIndent(status, "", "  "); err == nil {
+		if err := ackedAtomicSave(m.healthPath, b); err != nil {
+			log.Printf("acked-delivery: write health file: %v", err)
+		}
+	}
+	return flipped
+}
+
+func (m *ackedDeliveryManager) pruneOldAckedLocked(now time.Time) {
+	cutoff := now.Add(-ackedDeliveryRetention)
+	changed := false
+	for id, e := range m.state.Entries {
+		if e.State == "acked" && !e.AckedAt.IsZero() && e.AckedAt.Before(cutoff) {
+			delete(m.state.Entries, id)
+			changed = true
+		}
+	}
+	if changed {
+		_ = m.saveLedgerLocked()
+	}
+}
+
+// HealthStatus returns the latest zero-text AckedDeliveryStatus snapshot.
+func (m *ackedDeliveryManager) HealthStatus() *neversilent.AckedDeliveryStatus {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := m.lastHealth
+	cp.TargetSessions = slices.Clone(m.lastHealth.TargetSessions)
+	cp.Channels = slices.Clone(m.lastHealth.Channels)
+	return &cp
+}
+
+func (m *ackedDeliveryManager) healthzLine() string {
+	if m == nil {
+		return ""
+	}
+	st := m.HealthStatus()
+	if st != nil && st.OverdueCount > 0 {
+		return "acked_delivery=overdue\n"
+	}
+	return "acked_delivery=ok\n"
+}
+
+// OverdueForNeverSilent supplies neversilent.Engine with both the status block
+// and zero-text Message coordinates for overdue guaranteed deliveries.
+func (m *ackedDeliveryManager) OverdueForNeverSilent(now time.Time) (*neversilent.AckedDeliveryStatus, []neversilent.Message) {
+	if m == nil {
+		return nil, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := m.lastHealth
+	cp.TargetSessions = slices.Clone(m.lastHealth.TargetSessions)
+	cp.Channels = slices.Clone(m.lastHealth.Channels)
+	var overdue []neversilent.Message
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || now.Before(e.CreatedAt.Add(m.bound)) {
+			continue
+		}
+		thread := e.ThreadTS
+		if thread == "" {
+			thread = e.MessageTS
+		}
+		var targets []string
+		if e.TargetSession != "" {
+			targets = []string{e.TargetSession}
+		}
+		overdue = append(overdue, neversilent.Message{
+			ID:           "acked:" + e.DeliveryID,
+			Conversation: e.Channel,
+			Thread:       thread,
+			Created:      e.CreatedAt,
+			Targets:      targets,
+		})
+	}
+	sort.Slice(overdue, func(i, j int) bool {
+		if overdue[i].Created.Equal(overdue[j].Created) {
+			return overdue[i].ID < overdue[j].ID
+		}
+		return overdue[i].Created.Before(overdue[j].Created)
+	})
+	return &cp, overdue
+}
+
+// --- Internal HTTP routes ---
+
+func (m *ackedDeliveryManager) handleAck(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if m == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"acked delivery disabled"}`)
+		return
+	}
+	var req struct {
+		DeliveryID     string `json:"delivery_id"`
+		SessionID      string `json:"session_id"`
+		IncarnationKey string `json:"incarnation_key"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid JSON"}`)
+		return
+	}
+	if strings.TrimSpace(req.DeliveryID) == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"delivery_id is required"}`)
+		return
+	}
+	ok, err := m.AckExplicit(r.Context(), req.DeliveryID, req.SessionID, req.IncarnationKey)
+	if errors.Is(err, os.ErrNotExist) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"delivery_id not found"}`)
+		return
+	}
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":          true,
+		"delivery_id": req.DeliveryID,
+		"acked":       ok,
+		"state":       "acked",
+	})
+}
+
+func (m *ackedDeliveryManager) handleSessionStart(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if m == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"acked delivery disabled"}`)
+		return
+	}
+	var req struct {
+		SessionID      string `json:"session_id"`
+		IncarnationKey string `json:"incarnation_key"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"ok":false,"error":"invalid JSON"}`)
+		return
+	}
+	drained, err := m.HandleSessionStart(r.Context(), req.SessionID, req.IncarnationKey)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"ok":              true,
+		"session_id":      req.SessionID,
+		"incarnation_key": req.IncarnationKey,
+		"drained":         drained,
+	})
+}
+
+// handleUnacked serves GET /internal/inbound/unacked (zero message text).
+func (m *ackedDeliveryManager) handleUnacked(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if m == nil {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"enabled":                           false,
+			"bound_seconds":                     int(defaultGuaranteedDeliveryBound.Seconds()),
+			"unacked":                           []any{},
+			"overdue_episodes_by_session_state": emptyOverdueCounts(),
+		})
+		return
+	}
+	filterSession := strings.TrimSpace(r.URL.Query().Get("session"))
+	m.mu.Lock()
+	now := m.now()
+	type rowSummary struct {
+		DeliveryID      string    `json:"delivery_id"`
+		Channel         string    `json:"channel"`
+		MessageTS       string    `json:"message_ts"`
+		ThreadTS        string    `json:"thread_ts,omitempty"`
+		SlackSeq        uint64    `json:"slack_seq"`
+		AuthorID        string    `json:"author_id"`
+		PriorityClass   string    `json:"priority_class"`
+		TargetSession   string    `json:"target_session"`
+		State           string    `json:"state"`
+		CreatedAt       time.Time `json:"created_at"`
+		AgeSeconds      int64     `json:"age_seconds"`
+		AttemptCount    int       `json:"attempt_count"`
+		LastIncarnation string    `json:"last_incarnation,omitempty"`
+	}
+	var rows []rowSummary
+	var filterAliases []string
+	if filterSession != "" {
+		filterAliases = m.targetAliasesLocked(filterSession)
+	}
+	for _, e := range m.state.Entries {
+		if e.State == "acked" {
+			continue
+		}
+		if filterSession != "" && !m.entryMatchesTargetLocked(e.TargetSession, filterAliases) {
+			continue
+		}
+		lastInc := ""
+		if len(e.Attempts) > 0 {
+			lastInc = e.Attempts[len(e.Attempts)-1].IncarnationKey
+		}
+		rows = append(rows, rowSummary{
+			DeliveryID:      e.DeliveryID,
+			Channel:         e.Channel,
+			MessageTS:       e.MessageTS,
+			ThreadTS:        e.ThreadTS,
+			SlackSeq:        e.SlackSeq,
+			AuthorID:        e.AuthorID,
+			PriorityClass:   e.PriorityClass,
+			TargetSession:   e.TargetSession,
+			State:           e.State,
+			CreatedAt:       e.CreatedAt,
+			AgeSeconds:      int64(max(0, now.Sub(e.CreatedAt).Seconds())),
+			AttemptCount:    len(e.Attempts),
+			LastIncarnation: lastInc,
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].SlackSeq != rows[j].SlackSeq {
+			return rows[i].SlackSeq < rows[j].SlackSeq
+		}
+		if rows[i].Channel != rows[j].Channel {
+			return rows[i].Channel < rows[j].Channel
+		}
+		return compareSlackTS(rows[i].MessageTS, rows[j].MessageTS) < 0
+	})
+	if rows == nil {
+		rows = []rowSummary{}
+	}
+	counts := emptyOverdueCounts()
+	for k, v := range m.state.OverdueCounts {
+		counts[k] = v
+	}
+	health := m.lastHealth
+	boundSec := int(m.bound.Seconds())
+	m.mu.Unlock()
+
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"enabled":                           true,
+		"bound_seconds":                     boundSec,
+		"health":                            health,
+		"unacked":                           rows,
+		"overdue_episodes_by_session_state": counts,
+	})
+}
