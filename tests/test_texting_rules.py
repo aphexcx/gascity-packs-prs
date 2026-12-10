@@ -686,13 +686,25 @@ def skill_section(name: str, heading: str) -> str:
 TEMPLATE_RULE = "A template is never a nudge, a reminder or a check-in."
 OLD_TEMPLATE_RULE = "Never a nudge, never a reminder, never a check-in."
 
+# The last two lines of the rule, byte for byte: the sentence stands on the
+# line that ends the definition of an actual update, with nothing added.
+TEMPLATE_RULE_LINES = (
+    "\nactual update is a finished task, a report that is ready, or a failure they\n"
+    "must know about. A template is never a nudge, a reminder or a check-in.\n"
+)
+
 
 def test_whatsapp_the_rule_on_the_update_template_is_the_templates() -> None:
-    window = normalized(skill_section("whatsapp", "## The 24-hour window"))
+    window = skill_section("whatsapp", "## The 24-hour window")
+    skill = normalized(read("whatsapp"))
     problems = []
-    if window.count(TEMPLATE_RULE) != 1:
-        problems.append(f"the 24-hour window carries {TEMPLATE_RULE!r} {window.count(TEMPLATE_RULE)} times")
-    if OLD_TEMPLATE_RULE in normalized(read("whatsapp")):
+    if normalized(window).count(TEMPLATE_RULE) != 1:
+        problems.append(f"the 24-hour window carries {TEMPLATE_RULE!r} {normalized(window).count(TEMPLATE_RULE)} times")
+    if skill.count(TEMPLATE_RULE) != 1:
+        problems.append(f"the skill carries {TEMPLATE_RULE!r} {skill.count(TEMPLATE_RULE)} times")
+    if window.count(TEMPLATE_RULE_LINES) != 1:
+        problems.append(f"the 24-hour window does not end the rule with {TEMPLATE_RULE_LINES!r} once")
+    if OLD_TEMPLATE_RULE.lower() in skill.lower():
         problems.append(f"the skill still carries {OLD_TEMPLATE_RULE!r}")
     assert not problems, "; ".join(problems)
 
@@ -721,6 +733,11 @@ At most one update and four nudges a window.
 
 
 def test_whatsapp_the_window_keeper_still_sends_its_nudges() -> None:
+    """The rule on the template took nothing from the keeper.
+
+    A later change to these lines is a change to the keeper: change this
+    test with it.
+    """
     keeper = skill_section("whatsapp", "## The window-keeper")
-    assert keeper.count(KEEPER_NUDGE) == 1
+    assert keeper.count(KEEPER_NUDGE) == 1, "the window-keeper section's nudge instructions changed"
     assert "Whatever you send is for the owner: the update, the nudge, or nothing." in normalized(keeper)
