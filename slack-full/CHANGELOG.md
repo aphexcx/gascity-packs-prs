@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window checking session transcript and session-act proof before dead-lettering,
   and an already dead-lettered entry is cleared and marked arrived (with
   persisted completion history) whenever proof arrives later.
+  With `SLACK_ACKED_DELIVERY=on`, a line in its ledger is left to its own drain.
 
 ### Added
 
