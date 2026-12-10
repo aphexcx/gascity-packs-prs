@@ -1,0 +1,16 @@
+gp-5qjn: the gchat Python suite at the head, 95b1e2a9, in a clean clone
+
+This suite reads the skill (tests/test_join_skill.py, tests/test_tag_skill.py).
+
+  verify python3 -m pytest gchat/tests -q -p no:cacheprovider
+
+The interpreter is Python 3.12 with pytest 9.2.0, PyYAML and jsonschema, from a provisioned venv.
+
+Output, with the exit line this script appends:
+...................... [ 36%]
+.......................................                                         [100%]
+61 passed, 115 subtests passed in 24.19s
+python rc=0
+
+Not run here: the fourteen-directory Python check. The verify function requires
+Node 24 for it, and this host has Node 26. Hosted CI runs those suites.

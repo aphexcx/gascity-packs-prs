@@ -18,7 +18,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pathlib
 import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
 from typing import Any
 
 import slack_intake_common as common
@@ -298,6 +302,138 @@ def format_status(status: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _fetch_unacked_status(session: str) -> dict[str, Any]:
+    """Read unacked guaranteed deliveries from GET /internal/inbound/unacked
+    (with a fast local-ledger fallback if the adapter is unreachable). Zero
+    Slack API calls and zero message text."""
+    path = "/internal/inbound/unacked"
+    if session:
+        path += "?" + urllib.parse.urlencode({"session": session})
+    adapter_url = os.environ.get("SLACK_ADAPTER_URL", "").strip()
+    if adapter_url:
+        url = adapter_url.rstrip("/") + path
+        req = urllib.request.Request(
+            url,
+            method="GET",
+            headers={"Accept": "application/json", "X-GC-Request": "gc-slack-status"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        try:
+            data = common._adapter_json("GET", path)
+            if isinstance(data, dict) and "unacked" in data:
+                return data
+        except (common.AdapterError, common.GCAPIError):
+            pass
+
+    # Local read-only fallback (<100 ms, zero Slack scan, zero message text).
+    city_path = os.environ.get("GC_CITY_PATH", "").strip()
+    counts = {"in_turn": 0, "idle": 0, "stopped": 0, "no_session": 0}
+    rows: list[dict[str, Any]] = []
+    health: dict[str, Any] = {"state": "unknown", "unacked_count": 0, "overdue_count": 0}
+    enabled = os.environ.get("SLACK_ACKED_DELIVERY") == "on"
+    bound_sec = 180
+    if city_path:
+        slack_dir = pathlib.Path(city_path) / ".gc" / "slack"
+        health_file = slack_dir / "never-silent-health.json"
+        if health_file.is_file():
+            try:
+                loaded_health = json.loads(health_file.read_text(encoding="utf-8"))
+                if isinstance(loaded_health, dict):
+                    health = loaded_health
+                    bound_sec = int(loaded_health.get("bound_seconds") or bound_sec)
+                    enabled = True
+            except Exception:  # noqa: BLE001
+                pass
+        ledger_file = slack_dir / "acked-delivery" / "ledger.json"
+        if ledger_file.is_file():
+            try:
+                doc = json.loads(ledger_file.read_text(encoding="utf-8"))
+                if isinstance(doc, dict):
+                    enabled = True
+                    for k, v in (doc.get("overdue_counts") or {}).items():
+                        if k in counts:
+                            counts[k] = int(v)
+                    now = datetime.now(timezone.utc)
+                    for e in (doc.get("entries") or {}).values():
+                        if not isinstance(e, dict) or e.get("state") == "acked":
+                            continue
+                        target = str(e.get("target_session") or "")
+                        if session and target != session:
+                            continue
+                        age = 0
+                        created_raw = str(e.get("created_at") or "")
+                        if created_raw:
+                            try:
+                                dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                                age = max(0, int((now - dt).total_seconds()))
+                            except ValueError:
+                                age = 0
+                        attempts = e.get("attempts") or []
+                        last_inc = attempts[-1].get("incarnation_key", "") if attempts and isinstance(attempts[-1], dict) else ""
+                        rows.append({
+                            "delivery_id": e.get("delivery_id", ""),
+                            "channel": e.get("channel", ""),
+                            "message_ts": e.get("message_ts", ""),
+                            "thread_ts": e.get("thread_ts", ""),
+                            "slack_seq": e.get("slack_seq", 0),
+                            "author_id": e.get("author_id", ""),
+                            "priority_class": e.get("priority_class", ""),
+                            "target_session": target,
+                            "state": e.get("state", ""),
+                            "created_at": created_raw,
+                            "age_seconds": age,
+                            "attempt_count": len(attempts),
+                            "last_incarnation": last_inc,
+                        })
+            except Exception:  # noqa: BLE001
+                pass
+    rows.sort(key=lambda r: (int(r.get("slack_seq") or 0), str(r.get("channel") or ""), str(r.get("message_ts") or "")))
+    return {
+        "enabled": enabled,
+        "bound_seconds": bound_sec,
+        "health": health,
+        "unacked": rows,
+        "overdue_episodes_by_session_state": counts,
+    }
+
+
+def format_unacked_status(data: dict[str, Any]) -> str:
+    health = data.get("health") or {}
+    state = health.get("state") or ("ok" if data.get("enabled") else "disabled")
+    bound = int(data.get("bound_seconds") or health.get("bound_seconds") or 180)
+    rows = data.get("unacked") or []
+    unacked_count = int(health.get("unacked_count") if health.get("unacked_count") is not None else len(rows))
+    overdue_count = int(health.get("overdue_count") or 0)
+    lines = [
+        f"Acknowledged delivery: state={state} enabled={bool(data.get('enabled'))} bound={bound}s unacked={unacked_count} overdue={overdue_count}",
+    ]
+    if health.get("oldest_age_seconds"):
+        lines.append(f"Oldest unacked age: {int(health['oldest_age_seconds'])}s")
+    counts = data.get("overdue_episodes_by_session_state") or {}
+    lines.append("")
+    lines.append("Overdue episodes by session state:")
+    for st in ("in_turn", "idle", "stopped", "no_session"):
+        lines.append(f"  {st:10s} {int(counts.get(st) or 0)}")
+    lines.append("")
+    if not rows:
+        lines.append("Unacked deliveries: (none)")
+    else:
+        lines.append("Unacked deliveries:")
+        for r in rows:
+            lines.append(
+                f"  {r.get('delivery_id', '?')}  state={r.get('state', '?')}  age={int(r.get('age_seconds') or 0)}s  "
+                f"chan={r.get('channel', '?')}  ts={r.get('message_ts', '?')}  target={r.get('target_session', '?')}"
+            )
+    return "\n".join(lines)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Show slack pack status: adapters, bindings, recent traffic",
@@ -312,9 +448,19 @@ def main(argv: list[str]) -> int:
                              "Pass --since '' to read the full history.")
     parser.add_argument("--limit", type=int, default=50,
                         help="Max events to scan per direction. Default: 50")
+    parser.add_argument("--unacked", action="store_true",
+                        help="Show unacknowledged guaranteed deliveries and overdue counts by session state")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="Emit machine-readable JSON")
     args = parser.parse_args(argv)
+
+    if args.unacked:
+        unacked = _fetch_unacked_status(args.session.strip())
+        if args.as_json:
+            print(json.dumps(unacked, indent=2, sort_keys=True))
+        else:
+            print(format_unacked_status(unacked))
+        return 0
 
     if args.limit < 1:
         raise SystemExit("--limit must be a positive integer")

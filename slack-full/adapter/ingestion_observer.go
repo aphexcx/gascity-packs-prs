@@ -467,6 +467,9 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				break
 			}
 		}
+		if proof != nil && o.cfg.ackedDelivery != nil {
+			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
+		}
 		if proof == nil {
 			proof, _, err = o.cfg.inboundJournal.sessionActProof(r)
 			if err != nil {
@@ -976,7 +979,8 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
-			Type string `json:"type"`
+			Type   string          `json:"type"`
+			Prompt json.RawMessage `json:"prompt"`
 		} `json:"attachment"`
 		Rendered []struct {
 			Content string `json:"content"`
@@ -1018,6 +1022,26 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			}
 		}
 	} else if entry.Type == "attachment" && entry.Attachment.Type == "queued_command" {
+		if len(entry.Attachment.Prompt) > 0 {
+			var promptText string
+			if json.Unmarshal(entry.Attachment.Prompt, &promptText) == nil {
+				if promptText != "" {
+					texts = append(texts, promptText)
+				}
+			} else {
+				var blocks []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(entry.Attachment.Prompt, &blocks) == nil {
+					for _, b := range blocks {
+						if b.Type == "text" && b.Text != "" {
+							texts = append(texts, b.Text)
+						}
+					}
+				}
+			}
+		}
 		for _, rendered := range entry.Rendered {
 			texts = append(texts, rendered.Content)
 		}

@@ -492,3 +492,30 @@ func TestIngestionChannelBurstOneMail(t *testing.T) {
 		t.Fatalf("only %d receipts marked alerted", alerted)
 	}
 }
+
+func TestIngestionProofReadsQueuedCommandAttachmentPrompt(t *testing.T) {
+	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	body := "synthetic queued prompt line"
+	r := ingestionTestRecord("1796427685.211689", at, body)
+	reminder := ingestionTestReminder(r, body)
+	raw, err := json.Marshal(map[string]any{
+		"type":      "attachment",
+		"uuid":      "qc-prompt-1",
+		"timestamp": at.Add(5 * time.Second).UTC().Format(time.RFC3339Nano),
+		"attachment": map[string]any{
+			"type":   "queued_command",
+			"prompt": reminder,
+		},
+		"rendered": []any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := ingestionProof(raw, r)
+	if proof == nil {
+		t.Fatalf("ingestionProof missed <system-reminder> in attachment.prompt when rendered is empty")
+	}
+	if proof.EntryID != "qc-prompt-1" || proof.Kind != "attachment" {
+		t.Fatalf("unexpected proof: %+v", proof)
+	}
+}
