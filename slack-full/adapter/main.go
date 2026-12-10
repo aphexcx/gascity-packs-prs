@@ -7068,6 +7068,11 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		if cfg.inboundRecovery != nil && result.landedUnconfirmed() {
 			cfg.inboundJournal.recordDirect(cfg, msg, result, sessionID, body, "concluded")
 		}
+		if cfg.inboundRecovery != nil && !msg.Actor.IsBot && (result.verdict(true) == receiptVouched || result.landedUnconfirmed()) {
+			aliasMsg := msg
+			aliasMsg.Text = body
+			cfg.inboundRecovery.trackUnconfirmedSubmit(aliasMsg, result, sessionID, handle, body)
+		}
 		msg.Text, msg.injectionDirect = body, true
 		result.submission = captureRecoverySubmission(msg)
 		result.targetSessionID = sessionID
@@ -7295,6 +7300,9 @@ func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt del
 			cfg.inboundJournal.record(cfg, msg, receipt)
 			if cfg.inboundRecovery != nil && receipt.landedUnconfirmed() {
 				cfg.inboundJournal.record(cfg, msg, receipt, "concluded")
+			}
+			if cfg.inboundRecovery != nil && !msg.Actor.IsBot && (receipt.verdict(true) == receiptVouched || receipt.landedUnconfirmed()) {
+				cfg.inboundRecovery.trackUnconfirmedSubmit(msg, receipt)
 			}
 			if cfg.receiptObserver != nil {
 				cfg.receiptObserver(receipt)

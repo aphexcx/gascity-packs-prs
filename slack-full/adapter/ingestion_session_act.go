@@ -147,6 +147,10 @@ func ingestionMessageWindows(r inboundJournalRecord) []injectionWindow {
 // its own qualifying act. A partial cache hit must still scan the durable
 // journal on overflow; the returned missing members are only a mail snapshot.
 func (j *inboundJournal) sessionActProof(r inboundJournalRecord) (*ingestionEvidence, []injectionWindow, error) {
+	return j.sessionActProofFiltered(r, nil)
+}
+
+func (j *inboundJournal) sessionActProofFiltered(r inboundJournalRecord, allow func(ingestionSessionAct, inboundJournalRecord) bool) (*ingestionEvidence, []injectionWindow, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	members := ingestionMessageWindows(r)
@@ -155,6 +159,9 @@ func (j *inboundJournal) sessionActProof(r inboundJournalRecord) (*ingestionEvid
 		for i, member := range members {
 			message := r
 			message.MessageTS, message.ThreadTS = member.MessageTS, member.ThreadTS
+			if allow != nil && !allow(act, message) {
+				continue
+			}
 			if p := sessionActEvidence(act, message); p != nil && (proofs[i] == nil || p.Timestamp.Before(proofs[i].Timestamp)) {
 				proofs[i] = p
 			}

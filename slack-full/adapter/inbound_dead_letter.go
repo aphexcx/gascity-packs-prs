@@ -142,7 +142,7 @@ func deadLetterMailReason(reason string) string {
 		code, _ := strconv.Atoi(reason[:3])
 		return strings.TrimSpace(fmt.Sprintf("%d %s", code, http.StatusText(code)))
 	}
-	for _, cause := range []error{errReceiptFollowUpLost, errReceiptFollowUpStuck, errDeliveryUnvouched} {
+	for _, cause := range []error{errReceiptFollowUpLost, errReceiptFollowUpStuck, errReceiptFollowUpNotSubmitted, errDeliveryUnvouched} {
 		if strings.HasPrefix(reason, cause.Error()) {
 			return cause.Error()
 		}
@@ -154,7 +154,10 @@ func deadLetterMailReason(reason string) string {
 		}
 	}
 	switch reason {
-	case "verify by hand: no pollable receipt", "verify by hand: delivery proof unavailable", "verify by hand: receipt gate is off":
+	case "verify by hand: no pollable receipt", "verify by hand: delivery proof unavailable", "verify by hand: receipt gate is off",
+		"verify by hand: pasted into the input line but not submitted",
+		"verify by hand: pasted into the input line but not submitted (no transcript ingestion proof)",
+		"verify by hand: delivery not ingested in session transcript":
 		return reason
 	}
 	return "delivery refused (see file for details)"
