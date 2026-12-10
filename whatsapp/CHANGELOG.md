@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (gp-dlr3)
+
+- The skill and the prompt fragment now give one first answer to an owner:
+  a reaction at once, and words such as "on it" only when the reaction is
+  refused. The older line that asked for words, even if only "on it", is
+  gone.
+
 ## Unreleased (gp-urx1)
 
 - A box whose safety read finds a delivery that no wake announced reads at
