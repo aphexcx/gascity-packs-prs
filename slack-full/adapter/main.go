@@ -5542,6 +5542,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// of them and then again.
 				if cfg.ackedDelivery.HandsOverDirect(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget) {
 					cfg.channelClaims.commit(aliasKey)
+					// The ledger's hand-off is this event's addressed
+					// delivery: conclude as the success branch does.
+					cfg.deliveredIDs.record(target, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
+					for _, d := range displaced {
+						go removeBusyReaction(cfg, inbound.Conversation.ConversationID, d.mark)
+					}
 					concludeEvent()
 					return
 				}
