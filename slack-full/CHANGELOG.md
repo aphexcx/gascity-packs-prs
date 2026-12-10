@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and an already dead-lettered entry is cleared and marked arrived (with
   persisted completion history) whenever proof arrives later.
   With `SLACK_ACKED_DELIVERY=on`, a line its ledger still owes is left to its drain.
+  So is a line the ledger records as posted to another incarnation, acked or not.
 
 ### Added
 

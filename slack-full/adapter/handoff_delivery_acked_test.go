@@ -12,20 +12,27 @@ import (
 )
 
 // ackedHandoffGC answers acknowledged delivery's session probe for the fake
-// city's one session bead, by its id or its alias: the session is running and
-// its instance token names the current incarnation. Every other request goes
-// to the fake city.
+// city's one session bead, by its id or its alias: the session is running
+// (unless stopped) and its instance token names the current incarnation.
+// Every other request goes to the fake city.
 type ackedHandoffGC struct {
 	city        *fakeHandoffCity
 	inner       http.Handler
 	mu          sync.Mutex
 	incarnation string
+	stopped     bool
 }
 
 func (g *ackedHandoffGC) setIncarnation(inc string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.incarnation = inc
+}
+
+func (g *ackedHandoffGC) setStopped(stopped bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.stopped = stopped
 }
 
 func (g *ackedHandoffGC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -35,10 +42,10 @@ func (g *ackedHandoffGC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			g.mu.Lock()
-			inc := g.incarnation
+			inc, running := g.incarnation, !g.stopped
 			g.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"id":%q,"alias":"mayor","session_name":"mayor","running":true,"state":"active","activity":"idle","instance_token":%q}`, g.city.sessionBead, inc)
+			fmt.Fprintf(w, `{"id":%q,"alias":"mayor","session_name":"mayor","running":%v,"state":"active","activity":"idle","instance_token":%q}`, g.city.sessionBead, running, inc)
 			return
 		}
 	}
@@ -266,6 +273,213 @@ func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 				if !m.AlreadyDispatchedTo(id, "inc-new") {
 					t.Fatalf("the ledger has no attempt of %s at the new incarnation", id)
 				}
+			}
+		})
+	}
+}
+
+// TestHandoffCarryStandsDownForLineDrainedToLaterIncarnation pins the carry's
+// stand-down with acknowledged delivery's poll live. The line is queued in
+// the ending conversation after the poll's last pass over the old
+// incarnation, and the session stops. The new incarnation starts while gc
+// still serves the ending conversation: the drain posts the line to it, and
+// the poll then acks the line off the ending conversation's queued command.
+// The transcript switches to the successor only after that. The entry is
+// acked, so it is not a line the ledger owes, but the ledger records the
+// drain's post to the new incarnation: neither the live dispatch's row nor
+// the drain's own row is carried, and the successor holds the line once. The
+// poll runs before every observer pass. A line acked off the ending
+// conversation and never drained, in a new incarnation or in a new
+// conversation of the same one, and a line the ledger does not hold, are
+// still carried once.
+func TestHandoffCarryStandsDownForLineDrainedToLaterIncarnation(t *testing.T) {
+	const (
+		sessionBead = "sess-mayor-drained"
+		convOld     = "conv-old-drained"
+		convNew     = "conv-new-drained"
+		channel     = "DTEST02"
+		msgTS       = "1700000950.000100"
+		msgText     = "second dm during handoff restart"
+	)
+	cases := []struct {
+		name        string
+		admitted    bool
+		ackedBefore bool   // the poll acks the line off the ending conversation while the old incarnation runs
+		sameInc     bool   // the conversation changes and the incarnation does not
+		drainBy     string // "hook": the session start hook; "tick": the poll sees the new incarnation
+		runs        bool   // the drained paste runs in the successor one pass after the switch
+		wantDrain   int
+		wantCarry   int
+	}{
+		{name: "06 drain at session start, a poll pass, then the switch", admitted: true, drainBy: "hook", wantDrain: 1},
+		{name: "07 one poll pass drains and acks off the ending conversation, then the switch", admitted: true, drainBy: "tick", wantDrain: 1},
+		{name: "08 as 07, the drained paste runs in the successor one pass later", admitted: true, drainBy: "tick", runs: true, wantDrain: 1},
+		{name: "acked off the ending conversation before the handoff and never drained is carried once", admitted: true, ackedBefore: true, drainBy: "hook", wantCarry: 1},
+		{name: "acked off the ending conversation in the same incarnation is carried once", admitted: true, ackedBefore: true, sameInc: true, drainBy: "tick", wantCarry: 1},
+		{name: "line the ledger does not hold is carried once", drainBy: "hook", wantCarry: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			base := time.Date(2026, 1, 17, 10, 0, 0, 0, time.UTC)
+			now := base
+
+			city := newFakeHandoffCity(sessionBead, convOld, func() time.Time { return now })
+			city.autoAppendNewConv = false
+			city.appendEntry(convOld, fakeUserEntry(convOld, "old-start-drained", base.Add(-10*time.Minute), "mayor boot prompt"))
+			city.appendEntry(convOld, fakeAssistantEntry(convOld, "old-boot-done-drained", base.Add(-9*time.Minute), "end_turn"))
+			for _, e := range fakeHandoffRequestEntries(convOld, base.Add(-2*time.Second)) {
+				city.appendEntry(convOld, e)
+			}
+
+			cfg, obs, fakeGC := newAckedHandoffHarness(t, city, &now, "inc-old")
+			m := cfg.ackedDelivery
+			state := func(id string) string {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				if e, ok := m.state.Entries[id]; ok {
+					return e.State
+				}
+				return "none"
+			}
+			attempts := func(id string) []string {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				var keys []string
+				if e, ok := m.state.Entries[id]; ok {
+					for _, a := range e.Attempts {
+						keys = append(keys, a.IncarnationKey)
+					}
+				}
+				return keys
+			}
+			pass := func(label string) {
+				m.tick(ctx)
+				if err := obs.step(ctx); err != nil {
+					t.Fatalf("obs.step (%s): %v", label, err)
+				}
+			}
+			// The posts of the line gc has received so far, by road.
+			posts := func() (drain, carry int) {
+				city.mu.Lock()
+				defer city.mu.Unlock()
+				for _, p := range city.extmsgPosts {
+					if p.ProviderMessageID == msgTS && p.Conversation.ConversationID == channel {
+						drain++
+					}
+				}
+				for _, body := range city.sessionDirectPosts {
+					if strings.Contains(body, msgTS) && strings.Contains(body, "slack/"+channel+":") {
+						carry++
+					}
+				}
+				return drain, carry
+			}
+
+			// The poll's last pass over the old incarnation, before the line.
+			m.tick(ctx)
+			msg := externalInboundMessage{
+				ProviderMessageID:  msgTS,
+				Conversation:       conversationRef{Provider: "slack", ConversationID: channel, Kind: "dm"},
+				Actor:              externalActor{ID: "UEXAMPLE2", DisplayName: "Founder Two"},
+				Text:               msgText,
+				DedupKey:           "slack-" + msgTS,
+				ReceivedAt:         now,
+				injectionStartedAt: now,
+			}
+			id := ""
+			if tc.admitted {
+				id = ackedLiveDispatch(t, cfg, msg)
+			} else if _, err := postInboundWithReceipt(cfg, msg); err != nil {
+				t.Fatalf("post msg: %v", err)
+			}
+			// The ending conversation queues the line and never runs it. gc
+			// renders the text it was given, the ledger's tag included.
+			rendered := fakeExtmsgReminder(channel, "Founder Two", msgText, msgTS, "")
+			if tc.admitted {
+				rendered = strings.Replace(rendered, msgText, msgText+"\n"+ackedDeliveryTag(id), 1)
+			}
+			city.appendEntry(convOld, fakeQueuedCommandEntry(convOld, "old-queued-drained", now.Add(time.Second), rendered))
+
+			now = base.Add(5 * time.Second)
+			if tc.ackedBefore {
+				m.tick(ctx)
+				if got := state(id); got != "acked" {
+					t.Fatalf("the poll left the line %q while the old incarnation ran, want it acked off the queued command", got)
+				}
+			}
+			if !tc.sameInc {
+				// The handoff begins: the session stops, and the poll neither
+				// drains nor verifies a stopped session.
+				fakeGC.setStopped(true)
+			}
+			pass("old conv")
+			if row, ok := journalHasStatus(t, cfg.inboundJournal, channel, msgTS, "ingested"); ok {
+				t.Fatalf("line marked ingested in the ending conversation: %+v", row)
+			}
+			beforeDrain, beforeCarry := posts()
+			if beforeDrain != 1 || beforeCarry != 0 {
+				t.Fatalf("posts before the handoff: drain road %d, carry road %d, want 1 and 0", beforeDrain, beforeCarry)
+			}
+
+			// The new incarnation starts while gc still serves the ending
+			// conversation's transcript.
+			now = base.Add(30 * time.Second)
+			if !tc.sameInc {
+				fakeGC.setIncarnation("inc-new")
+				fakeGC.setStopped(false)
+			}
+			if tc.drainBy == "hook" {
+				if !tc.sameInc {
+					if _, err := m.HandleSessionStart(ctx, sessionBead, "inc-new"); err != nil {
+						t.Fatalf("HandleSessionStart: %v", err)
+					}
+				}
+				now = base.Add(32 * time.Second)
+			}
+			pass("old conv, new incarnation")
+			if tc.admitted && !tc.ackedBefore {
+				if got := state(id); got != "acked" {
+					t.Fatalf("the line is %q before the switch, want it acked off the ending conversation's queued command", got)
+				}
+				if got := fmt.Sprint(attempts(id)); got != "[inc-old inc-new]" {
+					t.Fatalf("the ledger's attempts of %s are %s, want the live dispatch's and the drain's [inc-old inc-new]", id, got)
+				}
+			}
+			if tc.admitted && tc.ackedBefore {
+				if got := fmt.Sprint(attempts(id)); got != "[inc-old]" {
+					t.Fatalf("the ledger's attempts of %s are %s, want the live dispatch's alone [inc-old]", id, got)
+				}
+			}
+
+			// The transcript gc serves switches to the successor, which shows
+			// its first prompt. The poll runs before every observer pass.
+			now = base.Add(34 * time.Second)
+			city.setActiveConv(convNew)
+			city.appendEntry(convNew, fakeUserEntry(convNew, "new-boot-drained", now, "new mayor startup prompt"))
+			for i := 1; i <= 6; i++ {
+				now = base.Add(34*time.Second + time.Duration(i)*5*time.Second)
+				if i == 2 && tc.runs {
+					city.appendEntry(convNew, fakeQueuedCommandEntry(convNew, "new-queued-drained", now, rendered))
+					city.appendEntry(convNew, fakeAssistantEntry(convNew, "new-turn-done-drained", now.Add(time.Second), "end_turn"))
+				}
+				pass(fmt.Sprintf("new conv #%d", i))
+			}
+
+			afterDrain, afterCarry := posts()
+			drain, carry := afterDrain-beforeDrain, afterCarry-beforeCarry
+			redelivered := 0
+			for _, row := range ingestionJournalRows(t, cfg.inboundJournal) {
+				if row.Channel == channel && row.MessageTS == msgTS && row.Status == "handoff_redelivered" {
+					redelivered++
+				}
+			}
+			if got := drain + carry; got != 1 {
+				t.Fatalf("the line reached the successor %d times (drain %d, carry %d), want exactly 1", got, drain, carry)
+			}
+			if drain != tc.wantDrain || carry != tc.wantCarry || redelivered != tc.wantCarry {
+				t.Fatalf("posts after the handoff: drain=%d carry=%d handoff_redelivered rows=%d, want drain=%d carry=%d rows=%d",
+					drain, carry, redelivered, tc.wantDrain, tc.wantCarry, tc.wantCarry)
 			}
 		})
 	}
