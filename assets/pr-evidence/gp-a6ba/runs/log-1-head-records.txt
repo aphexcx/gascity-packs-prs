@@ -1,0 +1,10 @@
+red2 at ad2e70185bdcd78d41456a3e52af475236ec8d94 skill blob b3a68470609558814daa13ffe57a46405be6eb34 03:18:11Z GC_TEMPLATE=unset
+red2 rows rc 1
+red2 file rc 1
+head at ad2e70185bdcd78d41456a3e52af475236ec8d94 03:18:13Z
+green rows rc 0
+green file rc 0
+test-gascity rc 2 03:32:23Z
+python full rc 0 03:47:01Z
+reachable rc 1 03:47:18Z
+done
