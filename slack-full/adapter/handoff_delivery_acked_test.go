@@ -299,7 +299,7 @@ func TestHandoffCarryStandsDownForLineDrainedToLaterIncarnation(t *testing.T) {
 		convNew     = "conv-new-drained"
 		channel     = "DTEST02"
 		msgTS       = "1700000950.000100"
-		msgText     = "second dm during handoff restart"
+		msgText     = "first dm during handoff restart"
 	)
 	cases := []struct {
 		name        string
