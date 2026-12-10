@@ -1147,3 +1147,25 @@ func TestMentionOnlyRegistry_RebindUnderOtherIdentifierReplaces(t *testing.T) {
 		t.Fatalf("targets = %d, want one per session (no double injection)", len(targets))
 	}
 }
+
+// postMentionOnlyReminder with no hook to await gc's report reads a 202 as
+// not delivered (gp-prdt; pinned in gp-4sje, read r2 note 5): the request
+// has not reached the session yet, and nothing would learn whether it does.
+func TestPostMentionOnlyReminderA202WithNoHookIsNotDelivered(t *testing.T) {
+	original := gcForwardClient
+	t.Cleanup(func() { gcForwardClient = original })
+	posts := 0
+	gcForwardClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		posts++
+		body := `{"status":"accepted","request_id":"sm-req-1","event_cursor":"1"}`
+		return &http.Response{StatusCode: http.StatusAccepted, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: req}, nil
+	})}
+	cfg := config{gcAPIBase: "http://fixture.invalid", cityName: "test-city"}
+	receipt, delivered := postMentionOnlyReminder(cfg, "session-example", "a reminder", nil)
+	if posts != 1 {
+		t.Fatalf("posts = %d, want 1", posts)
+	}
+	if delivered {
+		t.Errorf("a 202 with no hook reads delivered (receipt %+v), want not delivered", receipt)
+	}
+}

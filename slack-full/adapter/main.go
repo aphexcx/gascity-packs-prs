@@ -5091,8 +5091,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				textForChannel = taggedInbound.Text
 				targetSess := cfg.ackedDelivery.resolveTargetSession(msg.Channel, aliasedSessionID)
 				var probeOK bool
-				var drainedSelf bool
-				ackedInc, ackedRunning, ackedCanonical, probeOK, drainedSelf = cfg.ackedDelivery.PrepareLiveDispatch(context.Background(), targetSess, ackedDeliveryID)
+				var leaveToDrain bool
+				ackedInc, ackedRunning, ackedCanonical, probeOK, leaveToDrain = cfg.ackedDelivery.PrepareLiveDispatch(context.Background(), targetSess, ackedDeliveryID)
 				if probeOK && !ackedRunning {
 					// Session is stopped or in a handoff gap: keep the row
 					// pending in ledger.json rather than pasting into a dead pane.
@@ -5104,7 +5104,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 						return
 					}
 					skipChannelPost = true
-				} else if drainedSelf || (ackedInc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(ackedDeliveryID, ackedInc)) {
+				} else if leaveToDrain || (ackedInc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(ackedDeliveryID, ackedInc)) {
 					cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
 					releaseChannel()
 					cfg.channelClaims.commit(claimKey)

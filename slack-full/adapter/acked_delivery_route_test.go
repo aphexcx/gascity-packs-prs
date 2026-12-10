@@ -726,3 +726,456 @@ func TestAckedDeliveryDirectRouteInARoomBoundToAnotherSession(t *testing.T) {
 		})
 	}
 }
+
+// ackedOrderCity is a city whose policy target, session-example, is bound
+// mention-only in C0MENTION1, a room gc binds to no session (as in T4).
+func ackedOrderCity(t *testing.T) string {
+	t.Helper()
+	cityDir := t.TempDir()
+	writeGuaranteedPolicy(t, cityDir, map[string]any{
+		"priority_users": []string{"U0EXAMPLE1"},
+		"target_session": "session-example",
+	})
+	writeMentionOnlyBindingsFile(t, cityDir, map[string][]map[string]string{
+		"C0MENTION1": {{"session_id": "session-example", "handle": "mayor"}},
+	})
+	return cityDir
+}
+
+// newOrderGC is the fake gc for the order tests: the session's own route
+// answers 202 and reports later, the mention-only room has no gc route.
+func newOrderGC(t *testing.T) *mockAckedGC {
+	t.Helper()
+	m := newMockAckedGC(t)
+	m.mu.Lock()
+	m.noRoute = map[string]bool{"C0MENTION1": true}
+	m.sessionAsync = true
+	m.mu.Unlock()
+	return m
+}
+
+func ackedOrderMention(ts, marker string) slackMessageEvent {
+	return slackMessageEvent{Type: "app_mention", ChannelType: "channel", Channel: "C0MENTION1", User: "U0EXAMPLE1", TS: ts, Text: "<@U0BOTSELF> " + marker}
+}
+
+func ackedOrderDM(ts, marker string) slackMessageEvent {
+	return slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts, Text: marker}
+}
+
+// waitAckedIncarnationDrained waits for the adapter's first tick to mark the
+// running incarnation drained: the steady state, in which a live line runs
+// no barrier drain of its own.
+func waitAckedIncarnationDrained(t *testing.T, cityDir string) {
+	t.Helper()
+	waitAckedUntil(t, 8*time.Second, "the running incarnation marked drained", func() bool {
+		doc := readLedgerMap(t, cityDir)
+		incs, _ := doc["incarnations"].(map[string]any)
+		for _, raw := range incs {
+			tr, _ := raw.(map[string]any)
+			if d, _ := tr["drained_incarnation"].(string); d != "" {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// ackedOrderGot returns the deliveries of the given lines, in the order the
+// fake gc delivered them, with each one described as ts/route/incarnation
+// and its time after sent.
+func ackedOrderGot(m *mockAckedGC, sent time.Time, tss ...string) (got []ackedDeliveredItem, described []string) {
+	for _, d := range m.allDeliveries() {
+		for _, ts := range tss {
+			if d.MessageTS == ts {
+				got = append(got, d)
+				described = append(described, fmt.Sprintf("%s/%s/%s at %.1fs", ts[len(ts)-6:], d.Route, d.Incarnation, d.At.Sub(sent).Seconds()))
+			}
+		}
+	}
+	return got, described
+}
+
+// ackedOrderPostedTS is the Slack ts each post to the session's own route
+// carried, as suffixes.
+func ackedOrderPostedTS(m *mockAckedGC) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.sessionPostTS))
+	for _, ts := range m.sessionPostTS {
+		if len(ts) >= 6 {
+			ts = ts[len(ts)-6:]
+		}
+		out = append(out, ts)
+	}
+	return out
+}
+
+func ackedOrderIncarnations(items []ackedDeliveredItem) []string {
+	out := make([]string, 0, len(items))
+	for _, d := range items {
+		out = append(out, d.Incarnation)
+	}
+	return out
+}
+
+// The one order rule (gp-4sje): a row is handed to an incarnation of its
+// target only when every earlier row of that target has a concluded
+// hand-off to it, whatever the earlier row's state: written ahead, under a
+// dispatch claim, or accepted by gc for later and not reported on yet. The
+// drain stops at its first unconcluded row and the live path waits behind
+// it. Three ways a later line passed a row gc had accepted and not reported
+// on: the target's next incarnation starts while it awaits and a live line
+// follows; gc fails the earlier request after a later live line; gc fails
+// one request of several the drain posted back to back. In each the target
+// receives the lines in order, once each.
+func TestAckedDeliveryOneOrderRuleWhileARequestAwaitsGC(t *testing.T) {
+	t.Parallel()
+
+	t.Run("next_incarnation_then_a_live_line", func(t *testing.T) {
+		t.Parallel()
+		cityDir := ackedOrderCity(t)
+		gcMock := newOrderGC(t)
+		gcMock.mu.Lock()
+		gcMock.sessionBusy = make(chan struct{})
+		gcMock.mu.Unlock()
+		slackMock := newMockAckedSlack(t)
+		adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "5s"})
+		waitAckedIncarnationDrained(t, cityDir)
+		sec := time.Now().Unix()
+		ts1 := fmt.Sprintf("%d.000711", sec)
+		ts2 := fmt.Sprintf("%d.000712", sec)
+		sent := time.Now()
+		adapter.sendSignedEvent(t, "EvOR-A1", ackedOrderMention(ts1, "ORDER_RULE_AWAITED"))
+		posted := pollRouteUntil(8*time.Second, func() bool { return gcMock.sessionPostCount() >= 1 })
+		time.Sleep(300 * time.Millisecond)
+		row1Held := ackedRouteRow(ackedRouteEntry(t, cityDir, ts1))
+		// The busy incarnation is replaced by its next one, which is idle,
+		// and a live line follows while gc has not reported on the first.
+		gcMock.mu.Lock()
+		gcMock.instanceToken = "tok-order-next"
+		gcMock.generation = 2
+		gcMock.sessionBusy = nil
+		gcMock.mu.Unlock()
+		adapter.sendSignedEvent(t, "EvOR-A2", ackedOrderDM(ts2, "ORDER_RULE_LIVE_DM"))
+		time.Sleep(3 * time.Second)
+		_, before := ackedOrderGot(gcMock, sent, ts1, ts2)
+		// gc reports the request it held for the old incarnation failed.
+		failed := gcMock.failHeldRequest(1)
+		pollRouteUntil(20*time.Second, func() bool {
+			return len(gcMock.deliveriesOfTS(ts1)) > 0 && len(gcMock.deliveriesOfTS(ts2)) > 0
+		})
+		// Two more seconds, so a second copy on its way lands.
+		time.Sleep(2 * time.Second)
+		got, described := ackedOrderGot(gcMock, sent, ts1, ts2)
+		t.Logf("ORDER-RULE next_incarnation | line 1 posted: %v, held then: %s | before gc reported on it the target received %v | gc failed request 1: %v | then the target received %v | posts to the own route %v | rows: [1: %s] [2: %s]",
+			posted, row1Held, before, failed, described, ackedOrderPostedTS(gcMock),
+			ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)), ackedRouteRow(ackedRouteEntry(t, cityDir, ts2)))
+		if got := strings.Join(ackedDeliveredTSSuffixes(got), ","); got != "000711,000712" {
+			t.Errorf("the target received [%s], want [000711,000712]: in order, once each", got)
+		}
+		for _, inc := range ackedOrderIncarnations(got) {
+			if inc != "tok-order-next" {
+				t.Errorf("a line reached incarnation %s, want the next incarnation only (gc failed the old request)", inc)
+			}
+		}
+	})
+
+	t.Run("failed_after_a_later_live_line", func(t *testing.T) {
+		t.Parallel()
+		cityDir := ackedOrderCity(t)
+		gcMock := newOrderGC(t)
+		gcMock.mu.Lock()
+		gcMock.sessionBusy = make(chan struct{})
+		gcMock.mu.Unlock()
+		slackMock := newMockAckedSlack(t)
+		adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s"})
+		waitAckedIncarnationDrained(t, cityDir)
+		sec := time.Now().Unix()
+		ts1 := fmt.Sprintf("%d.000701", sec)
+		ts2 := fmt.Sprintf("%d.000702", sec)
+		sent := time.Now()
+		adapter.sendSignedEvent(t, "EvOR-B1", ackedOrderMention(ts1, "ORDER_RULE_FIRST"))
+		pollRouteUntil(8*time.Second, func() bool { return gcMock.sessionPostCount() >= 1 })
+		time.Sleep(300 * time.Millisecond)
+		adapter.sendSignedEvent(t, "EvOR-B2", ackedOrderMention(ts2, "ORDER_RULE_SECOND"))
+		time.Sleep(1500 * time.Millisecond)
+		postedBefore := ackedOrderPostedTS(gcMock)
+		held := gcMock.heldRequests()
+		rowsBefore := fmt.Sprintf("[1: %s] [2: %s]", ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)), ackedRouteRow(ackedRouteEntry(t, cityDir, ts2)))
+		// gc gives the first request up while the second line waits.
+		gcMock.failHeldRequest(1)
+		resent := pollRouteUntil(10*time.Second, func() bool { return gcMock.sessionPostCount() > len(postedBefore) })
+		time.Sleep(500 * time.Millisecond)
+		postedAfterFail := ackedOrderPostedTS(gcMock)
+		gcMock.releaseSessionBusy()
+		pollRouteUntil(15*time.Second, func() bool {
+			return len(gcMock.deliveriesOfTS(ts1)) > 0 && len(gcMock.deliveriesOfTS(ts2)) > 0
+		})
+		time.Sleep(3 * time.Second)
+		got, described := ackedOrderGot(gcMock, sent, ts1, ts2)
+		t.Logf("ORDER-RULE failed_after_a_later_line | while line 1 awaited gc: posts %v, gc holds %d, rows %s | gc failed request 1, sent again: %v, posts %v | after the idle boundary the target received %v | posts %v | rows: [1: %s] [2: %s]",
+			postedBefore, held, rowsBefore, resent, postedAfterFail, described, ackedOrderPostedTS(gcMock),
+			ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)), ackedRouteRow(ackedRouteEntry(t, cityDir, ts2)))
+		if strings.Join(postedBefore, ",") != "000701" {
+			t.Errorf("while gc had not reported on line 1 the own route was posted %v, want [000701] alone: the later line waits behind it", postedBefore)
+		}
+		if n := len(postedBefore); len(postedAfterFail) <= n || postedAfterFail[n] != "000701" {
+			t.Errorf("after gc failed request 1 the own route was posted %v, want line 1 again first", postedAfterFail)
+		}
+		if got := strings.Join(ackedDeliveredTSSuffixes(got), ","); got != "000701,000702" {
+			t.Errorf("the target received [%s], want [000701,000702]: in order, once each", got)
+		}
+	})
+
+	t.Run("drain_one_of_three_failed", func(t *testing.T) {
+		t.Parallel()
+		cityDir := ackedOrderCity(t)
+		gcMock := newOrderGC(t)
+		gcMock.mu.Lock()
+		gcMock.running = false
+		gcMock.state = "asleep"
+		gcMock.mu.Unlock()
+		slackMock := newMockAckedSlack(t)
+		adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s"})
+		sec := time.Now().Unix()
+		ts1 := fmt.Sprintf("%d.000721", sec)
+		ts2 := fmt.Sprintf("%d.000722", sec)
+		ts3 := fmt.Sprintf("%d.000723", sec)
+		for i, ev := range []slackMessageEvent{
+			ackedOrderMention(ts1, "ORDER_RULE_DRAIN_ONE"),
+			ackedOrderDM(ts2, "ORDER_RULE_DRAIN_TWO"),
+			ackedOrderMention(ts3, "ORDER_RULE_DRAIN_THREE"),
+		} {
+			adapter.sendSignedEvent(t, fmt.Sprintf("EvOR-C%d", i+1), ev)
+			want := i + 1
+			waitAckedUntil(t, 8*time.Second, "the line held pending while the target is stopped", func() bool {
+				return ledgerEntriesByState(readLedgerMap(t, cityDir))["pending"] == want
+			})
+		}
+		// The target's next incarnation starts, busy: the drain hands the
+		// three owed lines to it.
+		sent := time.Now()
+		gcMock.mu.Lock()
+		gcMock.running = true
+		gcMock.state = "awake"
+		gcMock.instanceToken = "tok-drain-next"
+		gcMock.generation = 2
+		gcMock.sessionBusy = make(chan struct{})
+		gcMock.mu.Unlock()
+		pollRouteUntil(10*time.Second, func() bool { return gcMock.sessionPostCount() >= 1 })
+		time.Sleep(1500 * time.Millisecond)
+		postedBefore := ackedOrderPostedTS(gcMock)
+		_, before := ackedOrderGot(gcMock, sent, ts1, ts2, ts3)
+		// gc gives the first request up; the others wait.
+		gcMock.failHeldRequest(1)
+		resent := pollRouteUntil(10*time.Second, func() bool { return gcMock.sessionPostCount() > len(postedBefore) })
+		time.Sleep(500 * time.Millisecond)
+		gcMock.releaseSessionBusy()
+		pollRouteUntil(20*time.Second, func() bool {
+			return len(gcMock.deliveriesFor("tok-drain-next")) >= 3
+		})
+		time.Sleep(3 * time.Second)
+		got, described := ackedOrderGot(gcMock, sent, ts1, ts2, ts3)
+		t.Logf("ORDER-RULE drain_one_of_three_failed | while line 1 awaited gc: posts %v, the target received %v | gc failed request 1, sent again: %v | after the idle boundary the target received %v | posts %v | rows: [1: %s] [2: %s] [3: %s]",
+			postedBefore, before, resent, described, ackedOrderPostedTS(gcMock),
+			ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)), ackedRouteRow(ackedRouteEntry(t, cityDir, ts2)), ackedRouteRow(ackedRouteEntry(t, cityDir, ts3)))
+		if strings.Join(postedBefore, ",") != "000721" || len(before) != 0 {
+			t.Errorf("while gc had not reported on line 1 the own route was posted %v and the target received %v, want [000721] posted and nothing received: the drain stops at the row gc has not reported on", postedBefore, before)
+		}
+		if got := strings.Join(ackedDeliveredTSSuffixes(got), ","); got != "000721,000722,000723" {
+			t.Errorf("the target received [%s], want [000721,000722,000723]: in order, once each", got)
+		}
+	})
+}
+
+// A post gc accepted for later is written on its row (gp-4sje): an adapter
+// killed and restarted while gc holds the request confirms that request on
+// gc's event stream before it posts the row again. While gc may still hold
+// it, the row is not posted a second time; a report gc made while the
+// adapter was down is read on restart; a request gc no longer holds (gc
+// restarted and lost it, so no report comes within gc's own bound) leaves
+// the row owed, and it goes again. The session receives the line once.
+func TestAckedDeliveryAcceptedRequestOutlivesAnAdapterRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// whileDown is what gc does while the adapter is down.
+		whileDown func(m *mockAckedGC)
+		// release ends the busy turn after the restart.
+		release   bool
+		env       map[string]string
+		wantPosts int
+	}{
+		{name: "gc_still_holds_it", whileDown: func(*mockAckedGC) {}, release: true, wantPosts: 1},
+		{name: "gc_reported_while_the_adapter_was_down", whileDown: func(m *mockAckedGC) { m.releaseSessionBusy() }, wantPosts: 1},
+		{name: "gc_lost_it", whileDown: func(m *mockAckedGC) { m.loseHeldRequests() },
+			env: map[string]string{"TEST_ACKED_GC_REQUEST_BOUND": "8s"}, wantPosts: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cityDir := ackedOrderCity(t)
+			gcMock := newOrderGC(t)
+			gcMock.mu.Lock()
+			gcMock.sessionBusy = make(chan struct{})
+			gcMock.mu.Unlock()
+			slackMock := newMockAckedSlack(t)
+			env := map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s"}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			adapter1 := startRouteAdapter(t, cityDir, gcMock, slackMock, env)
+			waitAckedIncarnationDrained(t, cityDir)
+			ts1 := fmt.Sprintf("%d.000731", time.Now().Unix())
+			sent := time.Now()
+			adapter1.sendSignedEvent(t, "EvAR-"+tc.name, ackedOrderMention(ts1, "ACCEPTED_ACROSS_RESTART"))
+			posted := pollRouteUntil(8*time.Second, func() bool { return gcMock.sessionPostCount() >= 1 })
+			// gc holds the request: killed once the adapter has had it, which
+			// is when its row holds the accepted request (a kill between gc's
+			// 202 and that save is the one moment a restart posts again).
+			pollRouteUntil(8*time.Second, func() bool {
+				e := ackedRouteEntry(t, cityDir, ts1)
+				return e != nil && e["accepted_request"] != nil
+			})
+			rowBefore := ackedRouteEntry(t, cityDir, ts1)
+			adapter1.killSIGKILL(t)
+			tc.whileDown(gcMock)
+			startRouteAdapter(t, cityDir, gcMock, slackMock, env)
+			time.Sleep(3 * time.Second)
+			postsAfterRestart := gcMock.sessionPostCount()
+			heldAfterRestart := gcMock.heldRequests()
+			rowAfter := ackedRouteRow(ackedRouteEntry(t, cityDir, ts1))
+			if tc.release {
+				gcMock.releaseSessionBusy()
+			}
+			acked := pollRouteUntil(20*time.Second, func() bool {
+				e := ackedRouteEntry(t, cityDir, ts1)
+				return len(gcMock.deliveriesOfTS(ts1)) > 0 && e != nil && e["state"] == "acked"
+			})
+			time.Sleep(3 * time.Second)
+			_, described := ackedOrderGot(gcMock, sent, ts1)
+			row := ackedRouteEntry(t, cityDir, ts1)
+			t.Logf("ACCEPTED-RESTART %s | posted before the kill: %v, row: %s, accepted request on the row: %v | 3 s after the restart: posts=%d, gc holds %d, row: %s | the session received the line %d time(s) %v | posts=%d | row: %s",
+				tc.name, posted, ackedRouteRow(rowBefore), rowBefore["accepted_request"] != nil, postsAfterRestart, heldAfterRestart, rowAfter,
+				len(described), described, gcMock.sessionPostCount(), ackedRouteRow(row))
+			if rowBefore["accepted_request"] == nil {
+				t.Errorf("the row gc accepted a post for does not hold the accepted request: %s", ackedRouteRow(rowBefore))
+			}
+			if postsAfterRestart != 1 {
+				t.Errorf("3 s after the restart the own route was posted %d time(s), want 1: a request gc may still hold is not posted again", postsAfterRestart)
+			}
+			if len(described) != 1 {
+				t.Errorf("the session received the line %d time(s) %v, want once", len(described), described)
+			}
+			if n := gcMock.sessionPostCount(); n != tc.wantPosts {
+				t.Errorf("the own route was posted %d time(s), want %d", n, tc.wantPosts)
+			}
+			if !acked {
+				t.Errorf("the row is %s, want acked", ackedRouteRow(row))
+			}
+		})
+	}
+}
+
+// A request gc accepted and then failed is posted again on the row's own
+// retry ladder (gp-4sje, read r2 finding 3), not at every poll: gc fails
+// every request for 12 s from the first post, with a 1 s poll. Each post
+// comes at least its ladder step (1, 2, 5, 10 s) after the one before, so
+// four posts in that time where the poll would make twelve. Once gc stops
+// failing, the session receives the line once.
+func TestAckedDeliveryFailedRequestGoesAgainOnItsLadder(t *testing.T) {
+	t.Parallel()
+	cityDir := ackedOrderCity(t)
+	gcMock := newOrderGC(t)
+	gcMock.mu.Lock()
+	gcMock.sessionFailNext = 1000
+	gcMock.mu.Unlock()
+	slackMock := newMockAckedSlack(t)
+	adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s"})
+	waitAckedIncarnationDrained(t, cityDir)
+	ts1 := fmt.Sprintf("%d.000741", time.Now().Unix())
+	sent := time.Now()
+	adapter.sendSignedEvent(t, "EvLadder-1", ackedOrderMention(ts1, "LADDER_LINE"))
+	if !pollRouteUntil(15*time.Second, func() bool { return gcMock.sessionPostCount() >= 1 }) {
+		t.Fatalf("the line was not posted to the session's own route within 15 s")
+	}
+	first := gcMock.sessionPostTimes()[0]
+	time.Sleep(time.Until(first.Add(12 * time.Second)))
+	var times []time.Time
+	for _, p := range gcMock.sessionPostTimes() {
+		if p.Before(first.Add(12 * time.Second)) {
+			times = append(times, p)
+		}
+	}
+	gcMock.mu.Lock()
+	gcMock.sessionFailNext = 0
+	gcMock.mu.Unlock()
+	rowFailing := ackedRouteRow(ackedRouteEntry(t, cityDir, ts1))
+	pollRouteUntil(40*time.Second, func() bool { return len(gcMock.deliveriesOfTS(ts1)) > 0 })
+	time.Sleep(2 * time.Second)
+	var at []string
+	for _, p := range times {
+		at = append(at, fmt.Sprintf("%.1fs", p.Sub(sent).Seconds()))
+	}
+	t.Logf("LADDER gc fails every request for 12 s from the first post, poll 1 s | posts at %v | row: %s | once gc stops failing the session received the line %d time(s) | row: %s",
+		at, rowFailing, len(gcMock.deliveriesOfTS(ts1)), ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)))
+	if len(times) < 2 || len(times) > 5 {
+		t.Errorf("in 12 s of failed requests the own route was posted %d time(s) at %v, want 2 to 5 (the ladder's 1, 2, 5, 10 s)", len(times), at)
+	}
+	ladder := []time.Duration{time.Second, 2 * time.Second, 5 * time.Second, 10 * time.Second}
+	for i := 1; i < len(times) && i <= len(ladder); i++ {
+		if gap := times[i].Sub(times[i-1]); gap < ladder[i-1]-300*time.Millisecond {
+			t.Errorf("post %d came %.1fs after the one before, want at least the ladder's %s", i+1, gap.Seconds(), ladder[i-1])
+		}
+	}
+	if n := len(gcMock.deliveriesOfTS(ts1)); n != 1 {
+		t.Errorf("once gc stopped failing the session received the line %d time(s), want once", n)
+	}
+}
+
+// The one order rule carries a live line behind an earlier line's hand-off
+// that is still in flight (gp-4sje, read r2 finding 4): T5's sequence, with
+// the session's own route slow to answer. The no_route line moves to the
+// target's own route, which takes 800 ms to answer, or 7 s, longer than the
+// harness's 5 s drain gate; the DM written 150 ms after the first waits
+// behind it, and at the gate's bound is left to the drain, which hands it
+// over after the first. Red with the rule planted out, at no load.
+func TestAckedDeliveryLiveLineWaitsBehindASlowEarlierHandOff(t *testing.T) {
+	t.Parallel()
+	for _, delay := range []time.Duration{800 * time.Millisecond, 7 * time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			t.Parallel()
+			cityDir := t.TempDir()
+			writeGuaranteedPolicy(t, cityDir, map[string]any{
+				"priority_users": []string{"U0EXAMPLE1"},
+				"target_session": "session-example",
+			})
+			gcMock := newMockAckedGC(t)
+			gcMock.mu.Lock()
+			gcMock.noRoute = map[string]bool{"C0NOROUTE1": true}
+			gcMock.sessionAsync = true
+			gcMock.sessionPostDelay = delay
+			gcMock.mu.Unlock()
+			slackMock := newMockAckedSlack(t)
+			adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "5s"})
+			waitAckedIncarnationDrained(t, cityDir)
+			sec := time.Now().Unix()
+			ts1 := fmt.Sprintf("%d.000751", sec)
+			ts2 := fmt.Sprintf("%d.000752", sec)
+			sent := time.Now()
+			adapter.sendSignedEvent(t, "EvSlow-1"+delay.String(), slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0NOROUTE1", User: "U0EXAMPLE1", TS: ts1, Text: "SLOW_ROUTE_ONE"})
+			waitAckedUntil(t, 8*time.Second, "the first line written ahead", func() bool { return ackedRouteEntry(t, cityDir, ts1) != nil })
+			time.Sleep(150 * time.Millisecond)
+			adapter.sendSignedEvent(t, "EvSlow-2"+delay.String(), ackedOrderDM(ts2, "SLOW_ROUTE_TWO"))
+			pollRouteUntil(delay+12*time.Second, func() bool {
+				return len(gcMock.deliveriesOfTS(ts1)) > 0 && len(gcMock.deliveriesOfTS(ts2)) > 0
+			})
+			time.Sleep(2 * time.Second)
+			got, described := ackedOrderGot(gcMock, sent, ts1, ts2)
+			t.Logf("SLOW-ROUTE the own route answers in %s; a no_route live line, then a live DM 150 ms later | the session received %v | rows: [1: %s] [2: %s]",
+				delay, described, ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)), ackedRouteRow(ackedRouteEntry(t, cityDir, ts2)))
+			if got := strings.Join(ackedDeliveredTSSuffixes(got), ","); got != "000751,000752" {
+				t.Errorf("the session received [%s], want [000751,000752]: in order, once each", got)
+			}
+		})
+	}
+}
