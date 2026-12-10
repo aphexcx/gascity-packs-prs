@@ -22,8 +22,9 @@ type ingestionSessionAct struct {
 	MessageTS string    `json:"message_ts"`
 	ThreadTS  string    `json:"thread_ts,omitempty"`
 	SessionID string    `json:"session_id,omitempty"`
-	Emoji     string    `json:"emoji,omitempty"`
-	Timestamp time.Time `json:"timestamp"`
+	Emoji          string    `json:"emoji,omitempty"`
+	IncarnationKey string    `json:"incarnation_key,omitempty"`
+	Timestamp      time.Time `json:"timestamp"`
 	// NoticeNoActivity keeps a provider no-op as ingestion proof without
 	// importing it as fresh notice-engine activity. Omitted with the switch off.
 	NoticeNoActivity bool `json:"notice_no_activity,omitempty"`
@@ -110,6 +111,12 @@ func sessionActEvidence(act ingestionSessionAct, r inboundJournalRecord) *ingest
 	session := r.CanonicalSessionID
 	if session == "" && len(r.TargetSessions) > 0 {
 		session = r.TargetSessions[0]
+	}
+	// Reject an out-of-band sweep reaction/reply from a DIFFERENT incarnation
+	// when both dispatch and act carry incarnation identity; preserves gp-74i1's
+	// same-incarnation and legacy guard unchanged.
+	if r.IncarnationKey != "" && act.IncarnationKey != "" && act.IncarnationKey != r.IncarnationKey {
+		return nil
 	}
 	if act.Kind == "reaction" {
 		if act.MessageTS != r.MessageTS || act.SessionID != session {

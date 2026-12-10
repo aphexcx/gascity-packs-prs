@@ -236,4 +236,13 @@ synthesis; use it only when you have decided not to wait.
 If the conversation id starts with `D`, it is a 1:1 DM — only you and
 the human see it. Company delegation never happens in DMs; requests and
 results stay visible in the room.
+
+## Acknowledged delivery (opt-in)
+
+In cities that enable `SLACK_ACKED_DELIVERY=on` with a guaranteed-delivery
+policy, guaranteed reminders carry an `[acked-delivery:<id>]` tag. Ingestion is
+confirmed automatically from the live session's rendered transcript or
+explicitly via `gc slack ack --delivery-id <id>`. A `SessionStart` hook may run
+`gc slack drain-unacked` (fail-open, bounded) to drain any unacknowledged lines
+from a prior session incarnation in chronological order before new traffic.
 {{- end }}
