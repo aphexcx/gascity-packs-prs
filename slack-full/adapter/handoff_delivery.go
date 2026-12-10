@@ -785,6 +785,33 @@ func (m *ackedDeliveryManager) owesLine(channel, messageTS string) bool {
 	return false
 }
 
+// postedToAnotherIncarnation reports whether acknowledged delivery's ledger
+// records a post of the line with this channel and message ts to an
+// incarnation other than postedTo, the incarnation the carried row's own post
+// went to (its journal row's incarnation key), whatever the entry's state.
+// For the live dispatch's row that other post is the drain's, to a later
+// incarnation; for the drain's own row it is the live dispatch's, and the
+// drain's row went to the later incarnation itself. A row with no
+// incarnation key (an alias post, a line outside the ledger) is never matched.
+func (m *ackedDeliveryManager) postedToAnotherIncarnation(channel, messageTS, postedTo string) bool {
+	if m == nil || channel == "" || messageTS == "" || postedTo == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.state.Entries {
+		if e.Channel != channel || e.MessageTS != messageTS {
+			continue
+		}
+		for _, a := range e.Attempts {
+			if a.IncarnationKey != "" && a.IncarnationKey != postedTo {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inboundJournalRecord, session string, messages []json.RawMessage) {
 	if o.cfg.inboundRecovery == nil || o.cfg.gcAPIBase == "" || (o.cfg.draining != nil && o.cfg.draining.Load()) {
 		return
@@ -792,11 +819,13 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	// With SLACK_ACKED_DELIVERY on, a line its ledger still owes is that
 	// ledger's to redeliver: its drain posts the line to the new incarnation at
 	// session start, and a carry of the same line would paste it into the
-	// successor a second time. The drain's own post records a carry too, so
-	// this covers it. A line acknowledged delivery acked, which its drain never
-	// posts again, stays with the carry: its transcript check takes a queued
-	// command in an ending conversation as an ack.
-	if o.cfg.ackedDelivery != nil && o.cfg.ackedDelivery.owesLine(r.Channel, r.MessageTS) {
+	// successor a second time. A line the ledger records as posted to an
+	// incarnation other than this row's is one the drain has already given to
+	// a later incarnation, acked since or not: the poll can ack it off the
+	// ending conversation's queued command after the drain posted it. Any
+	// other line acknowledged delivery acked, which its drain never posts
+	// again, stays with the carry.
+	if m := o.cfg.ackedDelivery; m != nil && (m.owesLine(r.Channel, r.MessageTS) || m.postedToAnotherIncarnation(r.Channel, r.MessageTS, r.IncarnationKey)) {
 		return
 	}
 	info := analyzeTranscript(messages)
