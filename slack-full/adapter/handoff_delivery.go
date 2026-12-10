@@ -768,16 +768,17 @@ func (o *ingestionObserver) currentTime() time.Time {
 	return time.Now()
 }
 
-// holdsLine reports whether acknowledged delivery's ledger holds an entry, in
-// any state, for the line with this channel and message ts.
-func (m *ackedDeliveryManager) holdsLine(channel, messageTS string) bool {
+// owesLine reports whether acknowledged delivery's ledger holds an entry not
+// yet acked for the line with this channel and message ts: a line its drain
+// still owes. An acked entry is one the drain never posts again.
+func (m *ackedDeliveryManager) owesLine(channel, messageTS string) bool {
 	if m == nil || channel == "" || messageTS == "" {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.state.Entries {
-		if e.Channel == channel && e.MessageTS == messageTS {
+		if e.Channel == channel && e.MessageTS == messageTS && e.State != "acked" {
 			return true
 		}
 	}
@@ -788,11 +789,14 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	if o.cfg.inboundRecovery == nil || o.cfg.gcAPIBase == "" || (o.cfg.draining != nil && o.cfg.draining.Load()) {
 		return
 	}
-	// With SLACK_ACKED_DELIVERY on, a line its ledger holds is that ledger's
-	// to redeliver: its drain posts the line to the new incarnation at session
-	// start, and a carry of the same line would paste it into the successor a
-	// second time. The drain's own post records a carry too, so this covers it.
-	if o.cfg.ackedDelivery != nil && o.cfg.ackedDelivery.holdsLine(r.Channel, r.MessageTS) {
+	// With SLACK_ACKED_DELIVERY on, a line its ledger still owes is that
+	// ledger's to redeliver: its drain posts the line to the new incarnation at
+	// session start, and a carry of the same line would paste it into the
+	// successor a second time. The drain's own post records a carry too, so
+	// this covers it. A line acknowledged delivery acked, which its drain never
+	// posts again, stays with the carry: its transcript check takes a queued
+	// command in an ending conversation as an ack.
+	if o.cfg.ackedDelivery != nil && o.cfg.ackedDelivery.owesLine(r.Channel, r.MessageTS) {
 		return
 	}
 	info := analyzeTranscript(messages)

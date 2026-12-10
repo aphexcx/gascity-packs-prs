@@ -102,7 +102,10 @@ func ackedLiveDispatch(t *testing.T, cfg config, msg externalInboundMessage) str
 // incarnation's start and the carry posts nothing, whichever runs first. The
 // paste never shows in a transcript here, so no proof settles the line early
 // and every observer pass sees it owed. A line the ledger does not hold is
-// still carried once, so the stand-down is per line, not a switch.
+// still carried once, so the stand-down is per line, not a switch. A line
+// acknowledged delivery's own transcript check acked off the ending
+// conversation's queued command is one its drain no longer owes: the carry
+// takes it to the successor once.
 func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 	const (
 		sessionBead = "sess-mayor-acked"
@@ -113,13 +116,17 @@ func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 		msgText     = "first dm during handoff restart"
 	)
 	cases := []struct {
-		name       string
-		admitted   bool
-		drainFirst bool
+		name           string
+		admitted       bool
+		ackedOffEnding bool
+		drainFirst     bool
+		wantDrain      int
+		wantCarry      int
 	}{
-		{name: "admitted line, drain at session start then carry passes", admitted: true, drainFirst: true},
-		{name: "admitted line, carry passes then drain", admitted: true, drainFirst: false},
-		{name: "line the ledger does not hold is carried once", admitted: false},
+		{name: "admitted line, drain at session start then carry passes", admitted: true, drainFirst: true, wantDrain: 1},
+		{name: "admitted line, carry passes then drain", admitted: true, wantDrain: 1},
+		{name: "line the ledger does not hold is carried once", wantCarry: 1},
+		{name: "admitted line acked off the ending conversation is carried once", admitted: true, ackedOffEnding: true, drainFirst: true, wantCarry: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,13 +163,26 @@ func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 			} else if _, err := postInboundWithReceipt(cfg, msg); err != nil {
 				t.Fatalf("post msg: %v", err)
 			}
-			if got := m.holdsLine(channel, msgTS); got != tc.admitted {
-				t.Fatalf("ledger holds the line = %v, want %v", got, tc.admitted)
-			}
+			// The ending conversation queues the line and never runs it. gc
+			// renders the text it was given, the ledger's tag included.
 			rendered := fakeExtmsgReminder(channel, "Founder One", msgText, msgTS, "")
+			if tc.admitted {
+				rendered = strings.Replace(rendered, msgText, msgText+"\n"+ackedDeliveryTag(id), 1)
+			}
 			city.appendEntry(convOld, fakeQueuedCommandEntry(convOld, "old-queued-acked", now.Add(time.Second), rendered))
 
 			now = base.Add(5 * time.Second)
+			if tc.ackedOffEnding {
+				// Acknowledged delivery's poll checks the transcript of the
+				// incarnation it dispatched to, before the restart.
+				m.verifyRenderedTranscripts(context.Background(), sessionBead, "inc-old")
+				m.mu.Lock()
+				state := m.state.Entries[id].State
+				m.mu.Unlock()
+				if state != "acked" {
+					t.Fatalf("acknowledged delivery left the line %q, want it acked off the ending conversation's queued command", state)
+				}
+			}
 			if err := obs.step(context.Background()); err != nil {
 				t.Fatalf("obs.step (old conv): %v", err)
 			}
@@ -203,8 +223,8 @@ func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 				if err != nil {
 					t.Fatalf("HandleSessionStart: %v", err)
 				}
-				if want := map[bool]int{true: 1, false: 0}[tc.admitted]; drained != want {
-					t.Fatalf("drained %d lines at the new incarnation's start, want %d", drained, want)
+				if drained != tc.wantDrain {
+					t.Fatalf("drained %d lines at the new incarnation's start, want %d", drained, tc.wantDrain)
 				}
 			}
 			passes := func(from time.Duration, n int) {
@@ -235,18 +255,17 @@ func TestHandoffCarryStandsDownForAckedDelivery(t *testing.T) {
 			if got := len(drainPosts) + len(afterDirect); got != 1 {
 				t.Fatalf("the line reached the successor %d times (drain %d, carry %d), want exactly 1", got, len(drainPosts), len(afterDirect))
 			}
-			if tc.admitted {
-				if len(afterDirect) != 0 || redelivered != 0 {
-					t.Fatalf("the carry posted a line the ledger holds: carry posts=%d handoff_redelivered rows=%d", len(afterDirect), redelivered)
-				}
+			if len(drainPosts) != tc.wantDrain || len(afterDirect) != tc.wantCarry || redelivered != tc.wantCarry {
+				t.Fatalf("posts after the handoff: drain=%d carry=%d handoff_redelivered rows=%d, want drain=%d carry=%d rows=%d",
+					len(drainPosts), len(afterDirect), redelivered, tc.wantDrain, tc.wantCarry, tc.wantCarry)
+			}
+			if tc.wantDrain == 1 {
 				if want := "slack-" + msgTS + "-inc-inc-new"; drainPosts[0] != want {
 					t.Fatalf("the one post after the handoff has dedup key %q, want the drain's %q", drainPosts[0], want)
 				}
 				if !m.AlreadyDispatchedTo(id, "inc-new") {
 					t.Fatalf("the ledger has no attempt of %s at the new incarnation", id)
 				}
-			} else if len(afterDirect) != 1 || redelivered != 1 {
-				t.Fatalf("a line the ledger does not hold: carry posts=%d handoff_redelivered rows=%d, want 1 and 1", len(afterDirect), redelivered)
 			}
 		})
 	}
