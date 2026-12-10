@@ -49,6 +49,7 @@ type inboundJournalRecord struct {
 	TargetSessions     []string                 `json:"target_sessions,omitempty"`
 	HandoffSessions    []string                 `json:"handoff_sessions"`
 	CanonicalSessionID string                   `json:"canonical_session_id,omitempty"`
+	IncarnationKey     string                   `json:"incarnation_key,omitempty"`
 	Bytes              int                      `json:"bytes"`
 	Mode               string                   `json:"mode"`
 	ReceiptID          string                   `json:"receipt_id,omitempty"`
@@ -80,6 +81,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 	r := inboundJournalRecord{Channel: msg.Conversation.ConversationID, ThreadTS: msg.ReplyToMessageID, MessageTS: msg.ProviderMessageID, Target: msg.ExplicitTarget, Bytes: len(msg.Text), Mode: cfg.injectionMode, ReceiptID: receipt.id, Status: receipt.status, Windows: msg.injectionWindows, HandoffSessions: []string{}}
 	r.StartedAt = msg.injectionStartedAt
 	r.OriginalReceiptID = msg.originalReceiptID
+	r.IncarnationKey = msg.ackedIncarnationKey
 	r.Provider = msg.Conversation.Provider
 	if r.Provider == "" {
 		r.Provider = cfg.provider

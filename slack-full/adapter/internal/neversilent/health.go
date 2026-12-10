@@ -26,6 +26,24 @@ type Health struct {
 	Reason     string    `json:"reason,omitempty"`
 }
 
+// AckedDeliveryStatus is the zero-text health summary emitted by the opt-in
+// acknowledged delivery ledger into .gc/slack/never-silent-health.json and
+// GET /never-silent/status (omitted when the feature is disabled).
+type AckedDeliveryStatus struct {
+	State            string    `json:"state"`
+	Since            time.Time `json:"since,omitempty"`
+	CheckedAt        time.Time `json:"checked_at"`
+	BoundSeconds     int       `json:"bound_seconds"`
+	UnackedCount     int       `json:"unacked_count"`
+	OverdueCount     int       `json:"overdue_count"`
+	OldestUnackedAt  time.Time `json:"oldest_unacked_at,omitempty"`
+	OldestAgeSeconds int64     `json:"oldest_age_seconds,omitempty"`
+	TargetSessions   []string  `json:"target_sessions,omitempty"`
+	IncarnationKey   string    `json:"incarnation_key,omitempty"`
+	Channels         []string  `json:"channels,omitempty"`
+	Reason           string    `json:"reason,omitempty"`
+}
+
 // ReadHealth never includes file contents or filesystem errors in diagnostics.
 // A partial write, unrecognized state or stale writer is unknown, not down.
 func ReadHealth(path string, now time.Time, maxAge time.Duration) Health {
