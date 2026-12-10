@@ -181,6 +181,17 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 // interruption is retryable and never causes another POST because RequestID
 // remains on the target.
 func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery) companyPostResult {
+	timeout := g.asyncResultTimeout
+	if timeout <= 0 {
+		timeout = companyAsyncResultTimeout
+	}
+	return g.awaitCompanyMessageResultWithin(td, timeout)
+}
+
+// awaitCompanyMessageResultWithin is awaitCompanyMessageResult with the
+// wait bounded by timeout (gp-4sje: the acknowledged-delivery ledger bounds
+// it by what is left of gc's own bound on the request).
+func (g *companyGateway) awaitCompanyMessageResultWithin(td TargetDelivery, timeout time.Duration) companyPostResult {
 	if strings.TrimSpace(td.RequestID) == "" {
 		return companyPostResult{disposition: postDefinitive, detail: "missing async request_id"}
 	}
@@ -194,10 +205,6 @@ func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery) companyPos
 	}
 	target := fmt.Sprintf("%s/v0/city/%s/events/stream?after_seq=%s",
 		strings.TrimRight(apiBase, "/"), url.PathEscape(targetCity), url.QueryEscape(cursor))
-	timeout := g.asyncResultTimeout
-	if timeout <= 0 {
-		timeout = companyAsyncResultTimeout
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

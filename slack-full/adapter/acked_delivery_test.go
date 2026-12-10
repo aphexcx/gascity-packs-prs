@@ -35,6 +35,13 @@ func TestAckedDeliveryHelperProcess(t *testing.T) {
 		if base := os.Getenv("TEST_SLACK_API_BASE"); base != "" {
 			slackAPIBase = base
 		}
+		// gc's own bound on a request it accepted, shortened so a test can
+		// reach it (gp-4sje).
+		if raw := os.Getenv("TEST_ACKED_GC_REQUEST_BOUND"); raw != "" {
+			if d, err := time.ParseDuration(raw); err == nil {
+				ackedGCRequestBound = d
+			}
+		}
 		main()
 		os.Exit(0)
 	case "session":
@@ -125,8 +132,20 @@ type mockAckedGC struct {
 	sessionReqHold   map[int]chan struct{}
 	sessionQueued    []ackedDeliveredItem
 	sessionQueuedTr  []json.RawMessage
-	// sessionPosts is the time of every post to the session's own route.
-	sessionPosts []time.Time
+	// sessionQueuedReq is the request number of each queued post;
+	// sessionReqEnd[n] ends request n's wait on the events stream before
+	// the idle boundary (failHeldRequest, loseHeldRequests), and
+	// sessionReqLost marks a request gc no longer holds (gp-4sje).
+	sessionQueuedReq []int
+	sessionReqEnd    map[int]chan struct{}
+	sessionReqLost   map[int]bool
+	// sessionPostDelay: the session's own route takes this long to answer
+	// a post (gp-4sje).
+	sessionPostDelay time.Duration
+	// sessionPosts is the time of every post to the session's own route,
+	// and sessionPostTS the Slack ts each one carried.
+	sessionPosts  []time.Time
+	sessionPostTS []string
 	// roomSession maps a conversation to the one session gc binds there,
 	// which is not the guaranteed target: the room's route delivers to that
 	// session alone, and only its transcript shows the line.
@@ -345,7 +364,18 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &req)
 		m.mu.Lock()
+		delay := m.sessionPostDelay
+		m.mu.Unlock()
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		m.mu.Lock()
 		m.sessionPosts = append(m.sessionPosts, time.Now())
+		postTS := ""
+		if sub := ackedSessionTSRe.FindStringSubmatch(req.Message); len(sub) == 2 {
+			postTS = sub[1]
+		}
+		m.sessionPostTS = append(m.sessionPostTS, postTS)
 		if !m.running {
 			m.sessionMessageRejects++
 			m.mu.Unlock()
@@ -395,6 +425,7 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 				m.sessionReqHold[n] = m.sessionBusy
 				m.sessionQueued = append(m.sessionQueued, item)
 				m.sessionQueuedTr = append(m.sessionQueuedTr, raw)
+				m.sessionQueuedReq = append(m.sessionQueuedReq, n)
 			default:
 				m.deliveries = append(m.deliveries, item)
 				m.transcript = append(m.transcript, raw)
@@ -426,8 +457,8 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 		// follows the session's next idle boundary (releaseSessionBusy).
 		n, _ := strconv.Atoi(r.URL.Query().Get("after_seq"))
 		m.mu.Lock()
-		failed := m.sessionReqFailed[n]
 		hold := m.sessionReqHold[n]
+		end := m.sessionReqEndLocked(n)
 		m.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -437,9 +468,19 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 		if hold != nil {
 			select {
 			case <-hold:
+			case <-end:
 			case <-r.Context().Done():
 				return
 			}
+		}
+		m.mu.Lock()
+		failed := m.sessionReqFailed[n]
+		lost := m.sessionReqLost[n]
+		m.mu.Unlock()
+		if lost {
+			// gc no longer holds the request: it never reports on it.
+			<-r.Context().Done()
+			return
 		}
 		if failed {
 			_, _ = fmt.Fprintf(w, "event: event\nid: %d\ndata: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"sm-req-%d\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"queued=false\"}}\n\n", n+1, n)
@@ -566,11 +607,95 @@ func (m *mockAckedGC) releaseSessionBusy() {
 	}
 	m.deliveries = append(m.deliveries, m.sessionQueued...)
 	m.transcript = append(m.transcript, m.sessionQueuedTr...)
-	m.sessionQueued, m.sessionQueuedTr = nil, nil
+	m.sessionQueued, m.sessionQueuedTr, m.sessionQueuedReq = nil, nil, nil
 	if m.sessionBusy != nil {
 		close(m.sessionBusy)
 		m.sessionBusy = nil
 	}
+}
+
+func (m *mockAckedGC) sessionReqEndLocked(n int) chan struct{} {
+	if m.sessionReqEnd == nil {
+		m.sessionReqEnd = map[int]chan struct{}{}
+	}
+	ch := m.sessionReqEnd[n]
+	if ch == nil {
+		ch = make(chan struct{})
+		m.sessionReqEnd[n] = ch
+	}
+	return ch
+}
+
+// endHeldRequestLocked takes held request n out of the busy session's
+// queue, so it never reaches the session, and ends its wait on the events
+// stream; it reports whether n was held.
+func (m *mockAckedGC) endHeldRequestLocked(n int) bool {
+	for i, q := range m.sessionQueuedReq {
+		if q != n {
+			continue
+		}
+		m.sessionQueued = append(m.sessionQueued[:i:i], m.sessionQueued[i+1:]...)
+		m.sessionQueuedTr = append(m.sessionQueuedTr[:i:i], m.sessionQueuedTr[i+1:]...)
+		m.sessionQueuedReq = append(m.sessionQueuedReq[:i:i], m.sessionQueuedReq[i+1:]...)
+		ch := m.sessionReqEndLocked(n)
+		select {
+		case <-ch:
+		default:
+			close(ch)
+		}
+		return true
+	}
+	return false
+}
+
+// failHeldRequest is gc giving held request n up (its own bound on a busy
+// session's turn, or a send that errs): the post never reaches the
+// session, and the events stream reports request.failed (gp-4sje).
+func (m *mockAckedGC) failHeldRequest(n int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessionReqFailed == nil {
+		m.sessionReqFailed = map[int]bool{}
+	}
+	m.sessionReqFailed[n] = true
+	return m.endHeldRequestLocked(n)
+}
+
+// loseHeldRequests is gc restarting while it holds requests for the busy
+// session: they never reach the session and gc never reports on them; the
+// session, restarted with gc, is idle (gp-4sje).
+func (m *mockAckedGC) loseHeldRequests() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessionReqLost == nil {
+		m.sessionReqLost = map[int]bool{}
+	}
+	lost := 0
+	for _, n := range append([]int(nil), m.sessionQueuedReq...) {
+		m.sessionReqLost[n] = true
+		if m.endHeldRequestLocked(n) {
+			lost++
+		}
+	}
+	if m.sessionBusy != nil {
+		close(m.sessionBusy)
+		m.sessionBusy = nil
+	}
+	return lost
+}
+
+// heldRequests is the number of posts gc holds for the busy session.
+func (m *mockAckedGC) heldRequests() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.sessionQueued)
+}
+
+// sessionPostTimes is the time of every post to the session's own route.
+func (m *mockAckedGC) sessionPostTimes() []time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]time.Time(nil), m.sessionPosts...)
 }
 
 func (m *mockAckedGC) sessionPostCount() int {

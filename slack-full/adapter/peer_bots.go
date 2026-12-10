@@ -795,12 +795,12 @@ func deliverPriorityUserBotPost(cfg config, env slackEventEnvelope, msg slackMes
 			prov, msg.Channel, msg.TS, msg.User, id)
 		return
 	}
-	inc, running, canonical, probeOK, drainedSelf := cfg.ackedDelivery.PrepareLiveDispatch(context.Background(), targetSession, id)
+	inc, running, canonical, probeOK, leaveToDrain := cfg.ackedDelivery.PrepareLiveDispatch(context.Background(), targetSession, id)
 	if probeOK && !running {
 		cfg.ackedDelivery.RecordDispatchResult(id, canonical, "", false, deliveryReceipt{}, nil)
 		return
 	}
-	if drainedSelf || (inc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(id, inc)) {
+	if leaveToDrain || (inc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(id, inc)) {
 		return
 	}
 	if !cfg.ackedDelivery.AcquireDispatchClaim(id) {
