@@ -548,6 +548,8 @@ For each message that gets a dead-letter row, one mail in the local mayor's mail
 
 When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
 
+With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger holds: that line's own drain posts it to the new incarnation when the session starts, so the successor receives it once, not twice.
+
 These posts use `chat.postMessage`/`chat.update` outside the session act
 journal. They cannot count as session acknowledgement or own-thread evidence.
 The hourglass is removed on HOLD and restored after confirmed recovery of an

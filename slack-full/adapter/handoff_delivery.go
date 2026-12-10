@@ -768,8 +768,31 @@ func (o *ingestionObserver) currentTime() time.Time {
 	return time.Now()
 }
 
+// holdsLine reports whether acknowledged delivery's ledger holds an entry, in
+// any state, for the line with this channel and message ts.
+func (m *ackedDeliveryManager) holdsLine(channel, messageTS string) bool {
+	if m == nil || channel == "" || messageTS == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.state.Entries {
+		if e.Channel == channel && e.MessageTS == messageTS {
+			return true
+		}
+	}
+	return false
+}
+
 func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inboundJournalRecord, session string, messages []json.RawMessage) {
 	if o.cfg.inboundRecovery == nil || o.cfg.gcAPIBase == "" || (o.cfg.draining != nil && o.cfg.draining.Load()) {
+		return
+	}
+	// With SLACK_ACKED_DELIVERY on, a line its ledger holds is that ledger's
+	// to redeliver: its drain posts the line to the new incarnation at session
+	// start, and a carry of the same line would paste it into the successor a
+	// second time. The drain's own post records a carry too, so this covers it.
+	if o.cfg.ackedDelivery != nil && o.cfg.ackedDelivery.holdsLine(r.Channel, r.MessageTS) {
 		return
 	}
 	info := analyzeTranscript(messages)
