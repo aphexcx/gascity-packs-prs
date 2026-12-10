@@ -383,3 +383,46 @@ func TestFakeGCBinaryRecordsRemoteMailArguments(t *testing.T) {
 	}
 	t.Log(string(args))
 }
+
+func TestUnackedDeliveryOutageMailAndOwnerCooldown(t *testing.T) {
+	f := setup(t)
+	overdue := true
+	f.opts.UnackedOverdue = func(now time.Time) (*AckedDeliveryStatus, []Message) {
+		if !overdue {
+			return &AckedDeliveryStatus{State: "ok", CheckedAt: now, BoundSeconds: 180, UnackedCount: 0, OverdueCount: 0}, nil
+		}
+		return &AckedDeliveryStatus{
+				State: "unacked_overdue", Since: f.now, CheckedAt: now, BoundSeconds: 180,
+				UnackedCount: 1, OverdueCount: 1, OldestUnackedAt: f.now.Add(-4 * time.Minute),
+				OldestAgeSeconds: 240, Channels: []string{"D0EXAMPLE1"}, Reason: "overdue",
+			}, []Message{{
+				ID: "acked:ad-001", Conversation: "D0EXAMPLE1", Thread: "100.1",
+				Created: f.now.Add(-4 * time.Minute), Targets: []string{"session-example"},
+			}}
+	}
+	f.restart()
+	f.poll()
+	if len(f.posts) != 1 || len(f.mails) != 1 {
+		t.Fatalf("posts=%d mails=%d want 1/1", len(f.posts), len(f.mails))
+	}
+	if !strings.Contains(f.mails[0].Subject, "unacked_delivery") || strings.Contains(f.mails[0].Subject, "cleared") {
+		t.Fatalf("unexpected open mail subject: %q", f.mails[0].Subject)
+	}
+	st := f.e.Status()
+	if st.AckedDelivery == nil || st.AckedDelivery.State != "unacked_overdue" || st.AckedDelivery.OverdueCount != 1 {
+		t.Fatalf("unexpected AckedDelivery status: %+v", st.AckedDelivery)
+	}
+	// Repeat poll inside OwnerCooldown must not send duplicate owner notice or mail.
+	f.now = f.now.Add(10 * time.Minute)
+	f.poll()
+	if len(f.posts) != 1 || len(f.mails) != 1 {
+		t.Fatalf("duplicate notice/mail within cooldown: posts=%d mails=%d", len(f.posts), len(f.mails))
+	}
+	// Clear overdue -> :cleared mail fires.
+	overdue = false
+	f.now = f.now.Add(time.Minute)
+	f.poll()
+	if len(f.mails) != 2 || !strings.HasSuffix(f.mails[1].Subject, "unacked_delivery cleared") || !strings.HasSuffix(f.mails[1].Key, ":cleared") {
+		t.Fatalf("expected cleared mail, got %+v", f.mails)
+	}
+}

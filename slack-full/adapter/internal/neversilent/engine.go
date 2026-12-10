@@ -24,10 +24,11 @@ const NoSeatLine = "I can't answer yet because no Claude account is signed in fo
 const CapLine = "I've reached my usage limit for now and can't answer until it resets. The team that runs me has been told."
 
 var meanings = map[string]string{
-	"not_delivered": "the message did not land and will not without recovery",
-	"no_seat":       "no seat is signed in",
-	"seat_at_cap":   "the seat has reached its usage cap",
-	"session_down":  "the session cannot answer",
+	"not_delivered":    "the message did not land and will not without recovery",
+	"no_seat":          "no seat is signed in",
+	"seat_at_cap":      "the seat has reached its usage cap",
+	"session_down":     "the session cannot answer",
+	"unacked_delivery": "a guaranteed message has waited unacknowledged past its bound",
 }
 
 type Message struct {
@@ -101,8 +102,9 @@ type Options struct {
 	Now                                                                 func() time.Time
 	Post                                                                func(context.Context, Message, string) error
 	Send                                                                func(context.Context, Mail) error
-	SendLocal                                                           func(context.Context, Message, string, string) error
-	Log                                                                 func(string)
+	SendLocal      func(context.Context, Message, string, string) error
+	Log            func(string)
+	UnackedOverdue func(time.Time) (*AckedDeliveryStatus, []Message)
 }
 
 type Engine struct {
@@ -113,10 +115,11 @@ type Engine struct {
 }
 
 type Status struct {
-	Enabled             bool     `json:"enabled"`
-	Health              Health   `json:"health"`
-	Outages             []Outage `json:"outages"`
-	OwnerLinesSevenDays int      `json:"owner_lines_seven_days"`
+	Enabled             bool                 `json:"enabled"`
+	Health              Health               `json:"health"`
+	Outages             []Outage             `json:"outages"`
+	OwnerLinesSevenDays int                  `json:"owner_lines_seven_days"`
+	AckedDelivery       *AckedDeliveryStatus `json:"acked_delivery,omitempty"`
 }
 
 func New(opts Options) (*Engine, error) {
@@ -449,6 +452,17 @@ func (e *Engine) Poll(ctx context.Context) error {
 			ready[m.ID] = post
 		}
 	}
+	if e.opts.UnackedOverdue != nil {
+		if _, overdueMsgs := e.opts.UnackedOverdue(now); len(overdueMsgs) > 0 {
+			for _, m := range overdueMsgs {
+				if existing, ok := e.state.Messages[m.ID]; ok {
+					m.Notified = existing.Notified
+				}
+				groups["unacked_delivery"] = append(groups["unacked_delivery"], m)
+				ready[m.ID] = true
+			}
+		}
+	}
 	for cause := range groups {
 		sort.Slice(groups[cause], func(i, j int) bool {
 			a, b := groups[cause][i], groups[cause][j]
@@ -461,6 +475,7 @@ func (e *Engine) Poll(ctx context.Context) error {
 	type ownerPost struct {
 		message Message
 		line    string
+		cause   string
 	}
 	var posts []ownerPost
 	newOutages := 0
@@ -471,7 +486,7 @@ func (e *Engine) Poll(ctx context.Context) error {
 				o.End = now
 			}
 		}
-		for _, cause := range []string{"not_delivered", "no_seat", "seat_at_cap", "session_down"} {
+		for _, cause := range []string{"not_delivered", "no_seat", "seat_at_cap", "session_down", "unacked_delivery"} {
 			messages := groups[cause]
 			if len(messages) == 0 {
 				continue
@@ -502,7 +517,7 @@ func (e *Engine) Poll(ctx context.Context) error {
 					if !exists || now.Sub(mark.At) >= OwnerCooldown {
 						text := line(cause)
 						s.Owners[m.Conversation] = ownerMark{At: now, Line: text, Message: m}
-						posts = append(posts, ownerPost{m, text})
+						posts = append(posts, ownerPost{m, text, cause})
 					}
 				}
 			}
@@ -521,16 +536,26 @@ func (e *Engine) Poll(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		cause, ready := e.cause(e.state.Messages[p.message.ID], ReadHealth(e.opts.HealthFile, e.opts.Now(), HealthMaxAge), e.opts.Now())
-		if cause == "" || !ready || line(cause) != p.line {
+		isStillDue := func(at time.Time) bool {
+			if p.cause == "unacked_delivery" && e.opts.UnackedOverdue != nil {
+				_, overdueMsgs := e.opts.UnackedOverdue(at)
+				for _, om := range overdueMsgs {
+					if om.ID == p.message.ID {
+						return true
+					}
+				}
+				return false
+			}
+			cause, ready := e.cause(e.state.Messages[p.message.ID], ReadHealth(e.opts.HealthFile, at, HealthMaxAge), at)
+			return ready && cause != "" && line(cause) == p.line
+		}
+		if !isStillDue(e.opts.Now()) {
 			continue
 		}
 		p.message.CanPost = func() bool {
 			e.mu.Lock()
 			defer e.mu.Unlock()
-			now := e.opts.Now()
-			cause, ready := e.cause(e.state.Messages[p.message.ID], ReadHealth(e.opts.HealthFile, now, HealthMaxAge), now)
-			return ready && cause != "" && line(cause) == p.line
+			return isStillDue(e.opts.Now())
 		}
 		if err := e.effect(func() error { return e.opts.Post(ctx, p.message, p.line) }); err != nil {
 			e.opts.Log("never-silent: owner post refused or uncertain; reserved mark retained")
@@ -676,7 +701,9 @@ func (e *Engine) mail(o Outage, cleared bool, now time.Time) Mail {
 		fmt.Fprintf(&b, "ended: %s\n", o.End.UTC().Format(time.RFC3339))
 	} else {
 		fmt.Fprintf(&b, "conversations: %d\nmessages: %d\noldest_age_seconds: %.0f\nowners_told: %t (%d conversations)\n", o.Conversations, o.Messages, max(0, now.Sub(o.Oldest).Seconds()), o.OwnersTold > 0, o.OwnersTold)
-		if o.Cause != "not_delivered" {
+		if o.Cause == "unacked_delivery" {
+			fmt.Fprintf(&b, "acked_delivery: unacked_overdue\nchecked_at: %s\n", now.UTC().Format(time.RFC3339))
+		} else if o.Cause != "not_delivered" {
 			fmt.Fprintf(&b, "health: %s\nchecked_at: %s\n", o.Health.State, o.Health.CheckedAt.UTC().Format(time.RFC3339))
 		}
 		fmt.Fprintf(&b, "status: gc %s status --json\n", e.opts.Channel)
@@ -701,6 +728,9 @@ func (e *Engine) Status() Status {
 		if now.Sub(at) <= 7*24*time.Hour {
 			s.OwnerLinesSevenDays++
 		}
+	}
+	if e.opts.UnackedOverdue != nil {
+		s.AckedDelivery, _ = e.opts.UnackedOverdue(now)
 	}
 	return s
 }

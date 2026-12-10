@@ -186,6 +186,11 @@ type ChangeState struct {
 	// door's answer to an owner code. History leaves that line out; older
 	// readers ignore the field.
 	FixedLine bool `json:"fixed_line,omitempty"`
+	// ThreadLine marks a turn whose last line the adapter added because a
+	// room set to mentions delivered it only as a person's untagged reply in
+	// a thread where the identity posted earlier. History leaves that line
+	// out; older readers ignore the field.
+	ThreadLine bool `json:"thread_line,omitempty"`
 	// HeldUntil marks an unsent act in a durable coalescing window. Older
 	// readers ignore it and deliver the retained single turn through intent.
 	HeldUntil time.Time `json:"held_until,omitzero"`

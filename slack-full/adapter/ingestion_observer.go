@@ -464,6 +464,9 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 		proof := ingestionTranscriptProof(messages, r)
+		if proof != nil && o.cfg.ackedDelivery != nil {
+			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
+		}
 		if proof == nil {
 			proof, _, err = o.cfg.inboundJournal.sessionActProof(r)
 			if err != nil {
@@ -987,12 +990,13 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
-			Type      string `json:"type"`
-			HookName  string `json:"hookName"`
-			HookEvent string `json:"hookEvent"`
-			Content   string `json:"content"`
-			Stdout    string `json:"stdout"`
-			ExitCode  int    `json:"exitCode"`
+			Type      string          `json:"type"`
+			Prompt    json.RawMessage `json:"prompt"`
+			HookName  string          `json:"hookName"`
+			HookEvent string          `json:"hookEvent"`
+			Content   string          `json:"content"`
+			Stdout    string          `json:"stdout"`
+			ExitCode  int             `json:"exitCode"`
 		} `json:"attachment"`
 		Rendered []struct {
 			Content string `json:"content"`
@@ -1041,6 +1045,26 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 		}
 	} else if entry.Type == "attachment" && entry.Attachment.Type == "queued_command" {
 		proofSubtype = "queued_command"
+		if len(entry.Attachment.Prompt) > 0 {
+			var promptText string
+			if json.Unmarshal(entry.Attachment.Prompt, &promptText) == nil {
+				if promptText != "" {
+					texts = append(texts, promptText)
+				}
+			} else {
+				var blocks []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if json.Unmarshal(entry.Attachment.Prompt, &blocks) == nil {
+					for _, b := range blocks {
+						if b.Type == "text" && b.Text != "" {
+							texts = append(texts, b.Text)
+						}
+					}
+				}
+			}
+		}
 		for _, rendered := range entry.Rendered {
 			texts = append(texts, rendered.Content)
 		}
