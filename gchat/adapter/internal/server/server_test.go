@@ -1017,7 +1017,7 @@ func TestPublishLogsSanitizedFailureAndRecovery(t *testing.T) {
 	f := setup(t)
 	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
-			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"60"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":429,"message":"secret-response-token"}}`)), Request: r}, nil
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"60"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for Bearer secret-response-token"}}`)), Request: r}, nil
 		}
 		return http.DefaultTransport.RoundTrip(r)
 	})}
@@ -1042,7 +1042,7 @@ func TestPublishLogsSanitizedFailureAndRecovery(t *testing.T) {
 	}
 	failure := decode[map[string]any](t, []byte(lines[0]))
 	recovery := decode[map[string]any](t, []byte(lines[1]))
-	if failure["level"] != "WARN" || failure["space"] != "spaces/room" || failure["key"] != "log-key" || failure["cause_kind"] != "rate_limited" || failure["http_status"] != float64(429) || recovery["level"] != "INFO" {
+	if failure["level"] != "WARN" || failure["space"] != "spaces/room" || failure["key"] != "log-key" || failure["cause_kind"] != "rate_limited" || failure["http_status"] != float64(429) || failure["google_http_status"] != float64(429) || failure["google_status"] != "RESOURCE_EXHAUSTED" || failure["google_message"] != "Quota exceeded for [REDACTED:bearer]" || recovery["level"] != "INFO" {
 		t.Fatalf("unexpected records: %s", logs.String())
 	}
 	if strings.Contains(logs.String(), p.Text) || strings.Contains(logs.String(), "secret-response-token") {

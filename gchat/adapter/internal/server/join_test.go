@@ -194,8 +194,8 @@ func TestJoinAnswersTable(t *testing.T) {
 		{"ASSUMED_U4_policy_400", "INVITED", nil, &fakegoogle.MembershipError{HTTP: 400, Status: "FAILED_PRECONDITION"}, "refused_invited"},
 		{"ASSUMED_U4_policy_403", "INVITED", nil, &fakegoogle.MembershipError{HTTP: 403, Status: "PERMISSION_DENIED"}, "refused_invited"},
 		{"ASSUMED_U3_invitation_gone", "INVITED", nil, &fakegoogle.MembershipError{HTTP: 404, Status: "NOT_FOUND"}, "no_invitation"},
-		{"ASSUMED_U3_unknown_create", "INVITED", nil, &fakegoogle.MembershipError{HTTP: 409, Status: "ALREADY_EXISTS", Detail: "private-body"}, "google_unknown"},
-		{"ASSUMED_U2_unreadable", "INVITED", &fakegoogle.MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", Detail: "private-body"}, nil, "google_unknown"},
+		{"ASSUMED_U3_unknown_create", "INVITED", nil, &fakegoogle.MembershipError{HTTP: 409, Status: "ALREADY_EXISTS", Detail: "Conflict for Bearer private-body-token person@example.com"}, "google_unknown"},
+		{"ASSUMED_U2_unreadable", "INVITED", &fakegoogle.MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", Detail: "Policy denial for Bearer private-body-token person@example.com"}, nil, "google_unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setupJoin(t)
@@ -216,8 +216,10 @@ func TestJoinAnswersTable(t *testing.T) {
 			if v["result"] != tc.want {
 				t.Fatalf("got %v want %s", v, tc.want)
 			}
-			if strings.Contains(f.logs.String(), "private-body") {
-				t.Fatal("Google body logged")
+			for _, secret := range []string{"private-body-token", "person@example.com"} {
+				if strings.Contains(f.logs.String(), secret) || strings.Contains(fmt.Sprint(v["google_message"]), secret) {
+					t.Fatalf("sensitive detail %q leaked", secret)
+				}
 			}
 			if tc.want == "google_unknown" {
 				ending := "Nothing changed"
