@@ -52,6 +52,11 @@ const (
 	ackedRouteSession = "session"
 )
 
+// ackedTriggerSessionStart is the trigger of the drain the session's own
+// start hook runs: the incarnation it drains for is the session's own word,
+// not a read of gc's that can go stale (gp-2nw3).
+const ackedTriggerSessionStart = "session_start_hook"
+
 var errAckedSessionRouteRefused = errors.New("the target's own message route refused the hand-off")
 
 // errAckedSessionRouteUndelivered: gc accepted a hand-off to the target's own
@@ -1073,7 +1078,8 @@ func (m *ackedDeliveryManager) dueLocked(e *ackedDeliveryEntry, incarnation stri
 // path: the drain attempted it already (dispatching it in order or recording
 // a deferred retry), or it is still behind an earlier row at the wait's
 // bound and stays owed, written ahead, for the drain to hand over after that
-// row (gp-4sje).
+// row (gp-4sje), or the target no longer runs the incarnation the line
+// waited for (waitTurn, gp-2nw3).
 func (m *ackedDeliveryManager) PrepareLiveDispatch(ctx context.Context, target, deliveryID string) (incarnation string, running bool, canonical string, probeOK bool, leaveToDrain bool) {
 	if m == nil {
 		return "", false, "", false, false
@@ -1096,10 +1102,7 @@ func (m *ackedDeliveryManager) PrepareLiveDispatch(ctx context.Context, target, 
 		if !run || inc == "" {
 			return inc, run, can, false, false
 		}
-		if !m.waitInOrder(ctx, can, inc, deliveryID) {
-			return inc, run, can, false, true
-		}
-		return inc, run, can, false, m.AlreadyDispatchedTo(deliveryID, inc)
+		return inc, run, can, false, m.waitTurn(ctx, can, inc, deliveryID)
 	}
 	m.mu.Lock()
 	tr, changed := m.updateTrackLocked(target, res, m.now())
@@ -1131,10 +1134,45 @@ func (m *ackedDeliveryManager) PrepareLiveDispatch(ctx context.Context, target, 
 	// If a drain started on canonical while our probe was in flight, wait for
 	// it; then behind every earlier row still without a concluded hand-off.
 	m.WaitDrainGate(ctx, can)
-	if !m.waitInOrder(ctx, can, inc, deliveryID) {
-		return inc, run, can, true, true
+	return inc, run, can, true, m.waitTurn(ctx, can, inc, deliveryID)
+}
+
+// waitTurn is the last step of every live sender (gp-2nw3): it holds the
+// line for incarnation until the one order rule lets it go (waitInOrder),
+// then reads the target's incarnation again from gc, as it is after the
+// wait. It reports true, leave the line to the drain, at the wait's bound,
+// when gc does not say the target still runs incarnation (it moved on,
+// stopped, or gc's session read failed), and when the line was handed to
+// incarnation meanwhile. A line left to the drain stays owed, written ahead
+// at its place (slack_seq, channel, ts); the drain hands it to the
+// incarnation gc names next, after every earlier row of the target, under
+// the same rule, and is woken for it at once.
+func (m *ackedDeliveryManager) waitTurn(ctx context.Context, target, incarnation, deliveryID string) (leaveToDrain bool) {
+	if !m.waitInOrder(ctx, target, incarnation, deliveryID) {
+		return true
 	}
-	return inc, run, can, true, m.AlreadyDispatchedTo(deliveryID, inc)
+	if !m.stillRuns(ctx, target, incarnation) {
+		m.wakeDrain()
+		return true
+	}
+	return m.AlreadyDispatchedTo(deliveryID, incarnation)
+}
+
+// stillRuns reads target's incarnation again from gc (gp-2nw3) and reports
+// whether gc says target still runs incarnation. A failed read is not a
+// yes: the kept track may predate a replacement during the wait.
+func (m *ackedDeliveryManager) stillRuns(ctx context.Context, target, incarnation string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, ackedDeliveryProbeTimeout)
+	res, err := m.probeSession(probeCtx, target)
+	cancel()
+	if err != nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tr, _ := m.updateTrackLocked(target, res, m.now())
+	_ = m.saveLedgerLocked()
+	return tr.Running && tr.EffectiveKey == incarnation
 }
 
 func (m *ackedDeliveryManager) AlreadyDispatchedTo(deliveryID, incarnation string) bool {
@@ -1297,11 +1335,14 @@ type ackedSendResult struct {
 // incarnationKey sends: the line as the target's own route renders it, and
 // the reminder the live lanes would have sent this session, the
 // address-by-handle form for an alias row and the mention-only form else.
-func (m *ackedDeliveryManager) sessionRouteMessage(h ackedHandOff, incarnationKey string) (externalInboundMessage, string) {
+// receivedAt stamps the line, and so its mention-only record: the time of
+// the post, or, for a request resumed after a restart, the time gc accepted
+// it (gp-2nw3).
+func (m *ackedDeliveryManager) sessionRouteMessage(h ackedHandOff, incarnationKey string, receivedAt time.Time) (externalInboundMessage, string) {
 	msg := h.replay
 	msg.Text = appendAckedDeliveryTag(msg.Text, h.id)
 	msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnationKey
-	msg.ReceivedAt = m.now()
+	msg.ReceivedAt = receivedAt
 	msg.ackedIncarnationKey = incarnationKey
 	if h.handle != "" {
 		return msg, renderAliasDispatch(m.cfg, msg, h.handle)
@@ -1353,7 +1394,7 @@ func (m *ackedDeliveryManager) send(h ackedHandOff, incarnationKey string) acked
 		receipt, err := postInboundWithReceipt(m.cfg, msg)
 		return ackedSendResult{receipt: receipt, err: err}
 	}
-	msg, body := m.sessionRouteMessage(h, incarnationKey)
+	msg, body := m.sessionRouteMessage(h, incarnationKey, m.now())
 	digest := ingestionDigest(body)
 	channel := msg.Conversation.ConversationID
 	bindings := m.recordProvisional(h.target, msg)
@@ -1438,7 +1479,11 @@ func (m *ackedDeliveryManager) resumeAccepted() {
 		log.Printf("acked-delivery: delivery_id=%s confirming request %s gc accepted before this adapter started — not posting it again meanwhile", r.h.id, r.a.RequestID)
 		// What the previous adapter posted, for the records the report
 		// settles; the row's digest is the one written with the request.
-		msg, body := m.sessionRouteMessage(r.h, r.a.IncarnationKey)
+		// The record keeps the time gc accepted the line (gp-2nw3): the
+		// restart's time would make this older line the session's newest
+		// inbound, and a reply by the current-conversation shortcut would
+		// go to its room.
+		msg, body := m.sessionRouteMessage(r.h, r.a.IncarnationKey, r.a.AcceptedAt)
 		bindings := m.recordProvisional(r.a.SessionID, msg)
 		go m.awaitReport(r.h.id, r.a, bindings, msg, body)
 	}
@@ -1460,13 +1505,22 @@ const (
 	ackedReportFailed                       // gc reported it failed, or no longer holds it
 )
 
+// ackedGCReportReplay is the least time a read of gc's event stream from a
+// request's cursor is given (gp-2nw3): gc replays what it recorded after
+// the cursor at once, so a report it made while this adapter was down is
+// read within it.
+var ackedGCReportReplay = 10 * time.Second
+
 // awaitAccepted reads gc's report on accepted request a from gc's durable
 // event stream, from the request's own cursor, so a report gc made while
-// this adapter was not running is read at once (gp-4sje). An interrupted
-// read is read again from the same cursor; nothing is posted meanwhile.
-// While a request is within gc's own bound and unreported, gc may still
-// hold it: the wait goes on. Past that bound with no report, gc does not
-// hold it: failed, so the row is owed and goes again.
+// this adapter was not running is read at once (gp-4sje). While a request
+// is within gc's own bound and unreported, gc may still hold it: the wait
+// goes on. A request is called lost only on what gc's stream says (gp-2nw3):
+// a read from the request's cursor that gc answered, that ran past gc's own
+// bound, and that held no report on it, however long ago the bound passed.
+// While gc's stream does not answer, gc may still hold the request or have
+// delivered it: it stays on the row, nothing is posted, and the stream is
+// read again from the same cursor on the retry ladder, every step bounded.
 func (m *ackedDeliveryManager) awaitAccepted(a ackedAcceptedRequest) (ackedReport, string) {
 	g := m.cfg.companyGateway
 	if g == nil {
@@ -1474,24 +1528,27 @@ func (m *ackedDeliveryManager) awaitAccepted(a ackedAcceptedRequest) (ackedRepor
 	}
 	td := TargetDelivery{RequestID: a.RequestID, EventCursor: a.EventCursor}
 	deadline := a.AcceptedAt.Add(ackedGCRequestBound)
-	for {
+	for unanswered := 0; ; {
 		if m.cfg.draining != nil && m.cfg.draining.Load() {
 			return ackedReportNone, "the adapter is stopping"
 		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			return ackedReportFailed, "no report from gc within its own bound: gc no longer holds the request"
-		}
-		res := g.awaitCompanyMessageResultWithin(td, left)
-		switch res.disposition {
-		case postDelivered:
+		res := g.awaitCompanyMessageResultWithin(td, max(time.Until(deadline), ackedGCReportReplay))
+		switch {
+		case res.disposition == postDelivered:
 			return ackedReportDelivered, ""
-		case postRetryable:
-			time.Sleep(min(time.Second, left))
-			continue
-		default:
+		case res.disposition != postRetryable:
 			return ackedReportFailed, res.detail
+		case res.quiet && !time.Now().Before(deadline):
+			return ackedReportFailed, "gc's event stream, read from the request's cursor past gc's own bound, has no report on it: gc no longer holds the request"
+		case res.quiet:
+			unanswered = 0
+			continue
 		}
+		if unanswered == 0 {
+			log.Printf("acked-delivery: request %s: gc's event stream did not answer (%s) — the request stays on its row and nothing is posted; reading again", a.RequestID, res.detail)
+		}
+		time.Sleep(m.retryDelay(unanswered))
+		unanswered++
 	}
 }
 
@@ -1845,7 +1902,7 @@ func (m *ackedDeliveryManager) HandleSessionStart(ctx context.Context, sessionID
 	if incarnationKey == "" {
 		return 0, errors.New("incarnation_key unavailable")
 	}
-	return m.drainForIncarnation(ctx, sessionID, incarnationKey, "session_start_hook"), nil
+	return m.drainForIncarnation(ctx, sessionID, incarnationKey, ackedTriggerSessionStart), nil
 }
 
 // drainForIncarnation holds live traffic behind the bounded startup drain gate,
@@ -1854,7 +1911,10 @@ func (m *ackedDeliveryManager) HandleSessionStart(ctx context.Context, sessionID
 // that order, under the one order rule (gp-4sje): it stops at its first row
 // it cannot conclude now (under another hand-off, accepted by gc and not
 // reported on, not due on its ladder, or failed now), and goes on when that
-// row concludes (awaitReport wakes it; the poll retries a failed row).
+// row concludes (awaitReport wakes it; the poll retries a failed row). Each
+// row goes only after gc says, read just before it, that the target still
+// runs incarnationKey (gp-2nw3); a drain the session's start hook runs keeps
+// the hook's key.
 func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, incarnationKey, trigger string) int {
 	drained, _ := m.drainForIncarnationTracked(ctx, target, incarnationKey, trigger, "")
 	return drained
@@ -1929,11 +1989,31 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		}
 		// Re-check under lock that entry was not acked or dispatched
 		// concurrently, and the one order rule.
-		m.mu.Lock()
-		e, ok := m.state.Entries[item.id]
-		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey)
-		hold := !skip && (m.earlierUnconcludedLocked(target, incarnationKey, item.id) || !m.dueLocked(e, incarnationKey, m.now()))
-		m.mu.Unlock()
+		check := func() (skip, hold bool) {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			e, ok := m.state.Entries[item.id]
+			skip = !ok || e.State == "acked" || e.hasAttempt(incarnationKey)
+			hold = !skip && (m.earlierUnconcludedLocked(target, incarnationKey, item.id) || !m.dueLocked(e, incarnationKey, m.now()))
+			return skip, hold
+		}
+		skip, hold := check()
+		// The incarnation the caller read before the drain gate, and before
+		// the rows ahead went, is read again from gc before this row goes
+		// (gp-2nw3): the drain stops unless gc says the target still runs
+		// it, and the next drain takes the row to the incarnation gc names
+		// then. The row is checked again after the read, so the last check
+		// is the one just before the send. A drain the session's start hook
+		// runs keeps the hook's key.
+		if !skip && !hold && trigger != ackedTriggerSessionStart {
+			if !m.stillRuns(ctx, target, incarnationKey) {
+				m.ReleaseDispatchClaim(item.id)
+				stopped = true
+				m.wakeDrain()
+				break
+			}
+			skip, hold = check()
+		}
 		if skip {
 			m.ReleaseDispatchClaim(item.id)
 			continue
@@ -1978,7 +2058,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		}
 
 		m.mu.Lock()
-		e, ok = m.state.Entries[item.id]
+		e, ok := m.state.Entries[item.id]
 		if ok && e.State != "acked" {
 			now := m.now()
 			if movedToSession {

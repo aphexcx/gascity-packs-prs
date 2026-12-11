@@ -31,6 +31,11 @@ type companyPostResult struct {
 	requestID   string
 	eventCursor string
 	noticeKind  string
+	// quiet is set with postRetryable when gc's event stream answered and
+	// stayed open until the wait's bound with no result for the request
+	// (gp-2nw3): gc was asked and had no report, which a stream gc did not
+	// answer cannot say.
+	quiet bool
 }
 
 type companyAsyncAccepted struct {
@@ -255,12 +260,12 @@ func (g *companyGateway) awaitCompanyMessageResultWithin(td TargetDelivery, time
 	}
 	if err := scanner.Err(); err != nil {
 		if ctx.Err() != nil {
-			return companyPostResult{disposition: postRetryable, detail: "event stream: " + ctx.Err().Error()}
+			return companyPostResult{disposition: postRetryable, detail: "event stream: " + ctx.Err().Error(), quiet: true}
 		}
 		return companyPostResult{disposition: postRetryable, detail: "event stream read: " + err.Error()}
 	}
 	if ctx.Err() != nil {
-		return companyPostResult{disposition: postRetryable, detail: "event stream: " + ctx.Err().Error()}
+		return companyPostResult{disposition: postRetryable, detail: "event stream: " + ctx.Err().Error(), quiet: true}
 	}
 	return companyPostResult{disposition: postRetryable, detail: "event stream closed before request result"}
 }

@@ -1179,3 +1179,377 @@ func TestAckedDeliveryLiveLineWaitsBehindASlowEarlierHandOff(t *testing.T) {
 		})
 	}
 }
+
+// ackedRouteAcceptedAt is the time gc accepted the request written on row e.
+func ackedRouteAcceptedAt(t *testing.T, e map[string]any) time.Time {
+	t.Helper()
+	a, _ := e["accepted_request"].(map[string]any)
+	raw, _ := a["accepted_at"].(string)
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		t.Fatalf("the row's accepted request has no accepted_at: %v (%s)", err, ackedRouteRow(e))
+	}
+	return at
+}
+
+// A live line that waited in order is handed over for the target as it is
+// after the wait (gp-2nw3, read r3 finding 1). gc accepted line A for the
+// busy incarnation and has not reported on it; a live DM, B, waits behind A.
+// While B waits, the target is replaced by its next incarnation, which is
+// mid-turn (a room-route line shows in its transcript only as queued, so the
+// transcript does not acknowledge it), and gc fails A's request or reports
+// it delivered. The next incarnation's drain hands A and then B to it. B's
+// waiter, woken when A concludes, must not post B a second time, or ahead of
+// A. B reaches the target once, after A, and after A in the next incarnation
+// when that incarnation is handed A; when gc failed A, the next incarnation
+// receives A and then B, once each. The same when gc's session read fails
+// as B's waiter wakes: a target the waiter cannot read again is not taken
+// to run the incarnation it waited for.
+func TestAckedDeliveryTargetReplacedWhileALiveLineWaits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// answer is gc's answer on A's request, given as the next
+		// incarnation takes over.
+		answer func(m *mockAckedGC)
+		failed bool
+		// readsDown: gc's session read fails from the replacement until
+		// this long after gc answers, so the waiter cannot read the
+		// target again when it wakes.
+		readsDown time.Duration
+	}{
+		{name: "gc_failed_the_earlier_request", failed: true, answer: func(m *mockAckedGC) {
+			m.mu.Lock()
+			m.sessionBusy = nil
+			m.mu.Unlock()
+			m.failHeldRequest(1)
+		}},
+		{name: "gc_delivered_the_earlier_request", answer: func(m *mockAckedGC) { m.releaseSessionBusy() }},
+		{name: "gc_delivered_while_gc_session_reads_fail", answer: func(m *mockAckedGC) { m.releaseSessionBusy() }, readsDown: 3 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cityDir := ackedOrderCity(t)
+			gcMock := newOrderGC(t)
+			gcMock.mu.Lock()
+			gcMock.sessionBusy = make(chan struct{})
+			gcMock.busyQueueOnly = true
+			gcMock.mu.Unlock()
+			slackMock := newMockAckedSlack(t)
+			adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s"})
+			waitAckedIncarnationDrained(t, cityDir)
+			sec := time.Now().Unix()
+			tsA := fmt.Sprintf("%d.000901", sec)
+			tsB := fmt.Sprintf("%d.000902", sec)
+			sent := time.Now()
+			adapter.sendSignedEvent(t, "EvRW-A-"+tc.name, ackedOrderMention(tsA, "REPLACED_WHILE_WAITING_A"))
+			waitAckedUntil(t, 8*time.Second, "gc's accepted request written on line A's row", func() bool {
+				e := ackedRouteEntry(t, cityDir, tsA)
+				return e != nil && e["accepted_request"] != nil
+			})
+			adapter.sendSignedEvent(t, "EvRW-B-"+tc.name, ackedOrderDM(tsB, "REPLACED_WHILE_WAITING_B"))
+			time.Sleep(700 * time.Millisecond)
+			_, before := ackedOrderGot(gcMock, sent, tsA, tsB)
+			// The target is replaced while B waits (the harness's drain gate
+			// is 5 s), and gc answers on A's request.
+			const next = "tok-replaced-next"
+			gcMock.mu.Lock()
+			gcMock.instanceToken = next
+			gcMock.generation = 2
+			gcMock.sessionReadsDown = tc.readsDown > 0
+			gcMock.mu.Unlock()
+			tc.answer(gcMock)
+			if tc.readsDown > 0 {
+				time.Sleep(tc.readsDown)
+				gcMock.mu.Lock()
+				gcMock.sessionReadsDown = false
+				gcMock.mu.Unlock()
+			}
+			pollRouteUntil(10*time.Second, func() bool { return len(gcMock.deliveriesOfTS(tsB)) > 0 })
+			// Past B's wait bound, so a second copy on its way lands.
+			time.Sleep(7 * time.Second)
+			got, described := ackedOrderGot(gcMock, sent, tsA, tsB)
+			var toNext []ackedDeliveredItem
+			for _, d := range got {
+				if d.Incarnation == next {
+					toNext = append(toNext, d)
+				}
+			}
+			t.Logf("REPLACED-WHILE-WAITING %s | before the replacement the target had received %v | then it received %v | the next incarnation received %v | posts to the own route %v | rows: [A: %s] [B: %s]",
+				tc.name, before, described, ackedDeliveredTSSuffixes(toNext), ackedOrderPostedTS(gcMock),
+				ackedRouteRow(ackedRouteEntry(t, cityDir, tsA)), ackedRouteRow(ackedRouteEntry(t, cityDir, tsB)))
+			if len(before) != 0 {
+				t.Errorf("before the replacement the target received %v, want nothing: B waits behind A", before)
+			}
+			if n := len(gcMock.deliveriesOfTS(tsB)); n != 1 {
+				t.Errorf("B reached the target %d time(s), want once", n)
+			}
+			firstA := -1
+			for i, d := range got {
+				if d.MessageTS == tsA && firstA < 0 {
+					firstA = i
+				}
+				if d.MessageTS == tsB && (firstA < 0 || firstA > i) {
+					t.Errorf("B reached the target ahead of A: %v", described)
+				}
+			}
+			// When the next incarnation is handed A, B comes after it there.
+			nextA := -1
+			for i, d := range toNext {
+				if d.MessageTS == tsA {
+					nextA = i
+					break
+				}
+			}
+			for i, d := range toNext {
+				if d.MessageTS == tsB && nextA > i {
+					t.Errorf("the next incarnation received B ahead of A: %v", ackedDeliveredTSSuffixes(toNext))
+				}
+			}
+			if tc.failed {
+				if got := strings.Join(ackedDeliveredTSSuffixes(toNext), ","); got != "000901,000902" {
+					t.Errorf("the next incarnation received [%s], want [000901,000902]: A then B, once each", got)
+				}
+			}
+		})
+	}
+}
+
+// A request a restarted adapter resumes keeps, in the line's mention-only
+// delivery record, the time gc accepted it (gp-2nw3, read r3 finding 3). A
+// listed person's mention in a public room is accepted by gc for the busy
+// session; 1.5 s later someone's private DM reaches the session by gc's room
+// route; the adapter is killed and restarted while gc holds the mention;
+// then the idle boundary. The record carries the request's accepted_at,
+// older than the DM, so the pack's reply-current, which takes the newest
+// inbound (find_latest_inbound_for_session), picks the private DM and not
+// the public room.
+func TestAckedDeliveryResumedRecordKeepsTheAcceptedTime(t *testing.T) {
+	t.Parallel()
+	cityDir := ackedOrderCity(t)
+	gcMock := newOrderGC(t)
+	gcMock.mu.Lock()
+	gcMock.sessionBusy = make(chan struct{})
+	gcMock.mu.Unlock()
+	slackMock := newMockAckedSlack(t)
+	env := map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s"}
+	adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, env)
+	waitAckedIncarnationDrained(t, cityDir)
+	sec := time.Now().Unix()
+	tsA := fmt.Sprintf("%d.000921", sec)
+	tsDM := fmt.Sprintf("%d.000922", sec)
+	adapter.sendSignedEvent(t, "EvRR-1", ackedOrderMention(tsA, "RESUMED_RECORD_MENTION"))
+	waitAckedUntil(t, 8*time.Second, "gc's accepted request written on the mention's row", func() bool {
+		e := ackedRouteEntry(t, cityDir, tsA)
+		return e != nil && e["accepted_request"] != nil
+	})
+	acceptedAt := ackedRouteAcceptedAt(t, ackedRouteEntry(t, cityDir, tsA))
+	time.Sleep(1500 * time.Millisecond)
+	adapter.sendSignedEvent(t, "EvRR-2", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0OTHER001", TS: tsDM, Text: "RESUMED_RECORD_PRIVATE_DM"})
+	waitAckedUntil(t, 8*time.Second, "the private DM delivered", func() bool { return len(gcMock.deliveriesOfTS(tsDM)) > 0 })
+	dmAt := gcMock.deliveriesOfTS(tsDM)[0].At
+	time.Sleep(1500 * time.Millisecond)
+	adapter.killSIGKILL(t)
+	adapter = startRouteAdapter(t, cityDir, gcMock, slackMock, env)
+	time.Sleep(time.Second)
+	gcMock.releaseSessionBusy()
+	waitAckedUntil(t, 10*time.Second, "the mention acked", func() bool {
+		e := ackedRouteEntry(t, cityDir, tsA)
+		return e != nil && e["state"] == "acked"
+	})
+	time.Sleep(time.Second)
+	_, body, _ := adapter.getInternal("/mention-only/deliveries?session_id=session-example")
+	var doc struct {
+		Items []mentionOnlyDelivery `json:"items"`
+	}
+	_ = json.Unmarshal(body, &doc)
+	var rec *mentionOnlyDelivery
+	for i := range doc.Items {
+		if doc.Items[i].TS == tsA {
+			rec = &doc.Items[i]
+		}
+	}
+	if rec == nil {
+		t.Fatalf("no mention-only record for the mention after the restart: %s", body)
+	}
+	facts, _ := json.Marshal(map[string]any{
+		"dm_event": map[string]any{"ts": dmAt.UTC().Format(time.RFC3339Nano), "conversation_id": "D0EXAMPLE1"},
+		"record":   map[string]any{"channel_id": rec.ChannelID, "ts": rec.TS, "received_at": rec.ReceivedAt.UTC().Format(time.RFC3339Nano), "provisional": rec.Provisional},
+	})
+	t.Logf("RESUMED-RECORD gc accepted the mention at %s | the private DM reached the session at %s | after the restart the record reads received_at=%s provisional=%v | the session received the mention %d time(s) | FACTS %s",
+		acceptedAt.Format("15:04:05.000000"), dmAt.UTC().Format("15:04:05.000000"), rec.ReceivedAt.UTC().Format("15:04:05.000000"), rec.Provisional, len(gcMock.deliveriesOfTS(tsA)), facts)
+	if !rec.ReceivedAt.Equal(acceptedAt) {
+		t.Errorf("the resumed record's received_at is %s, want the time gc accepted the request, %s", rec.ReceivedAt.UTC().Format(time.RFC3339Nano), acceptedAt.Format(time.RFC3339Nano))
+	}
+	if !rec.ReceivedAt.Before(dmAt) {
+		t.Errorf("the resumed record (%s) is newer than the private DM (%s): reply-current would pick the public room", rec.ReceivedAt.UTC().Format(time.RFC3339Nano), dmAt.UTC().Format(time.RFC3339Nano))
+	}
+	if rec.Provisional {
+		t.Errorf("the record is still provisional after gc reported the mention delivered")
+	}
+	if n := len(gcMock.deliveriesOfTS(tsA)); n != 1 {
+		t.Errorf("the session received the mention %d time(s), want once", n)
+	}
+}
+
+// A restarted adapter asks gc before it calls a request lost (gp-2nw3, read
+// r3 finding 2). gc accepted the line for the busy session, the adapter was
+// killed, and gc delivered the line and reported it while the adapter was
+// down. The adapter starts again after the request's bound (4 s in the
+// child) has passed. It reads gc's stream from the request's own cursor,
+// whatever the clock says, finds gc's report and does not post the line
+// again. While gc's stream does not answer, it posts nothing and reads again
+// on its ladder. When gc answers and has no report (gc restarted and lost
+// the request), the line goes again, once. The session receives the line
+// once.
+func TestAckedDeliveryRestartPastTheBoundAsksGCFirst(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// whileDown is what gc does with the held request while the
+		// adapter is down.
+		whileDown func(m *mockAckedGC)
+		// streamDown is how long gc's events stream does not answer after
+		// the restart.
+		streamDown time.Duration
+		wantPosts  int
+	}{
+		{name: "gc_answers_at_the_restart", whileDown: func(m *mockAckedGC) { m.releaseSessionBusy() }, wantPosts: 1},
+		{name: "gc_stream_unreachable_at_the_restart", whileDown: func(m *mockAckedGC) { m.releaseSessionBusy() }, streamDown: 6 * time.Second, wantPosts: 1},
+		{name: "gc_lost_it", whileDown: func(m *mockAckedGC) { m.loseHeldRequests() }, wantPosts: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cityDir := ackedOrderCity(t)
+			gcMock := newOrderGC(t)
+			gcMock.mu.Lock()
+			gcMock.sessionBusy = make(chan struct{})
+			gcMock.mu.Unlock()
+			slackMock := newMockAckedSlack(t)
+			env := map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s", "TEST_ACKED_GC_REQUEST_BOUND": "4s"}
+			adapter1 := startRouteAdapter(t, cityDir, gcMock, slackMock, env)
+			waitAckedIncarnationDrained(t, cityDir)
+			ts1 := fmt.Sprintf("%d.000911", time.Now().Unix())
+			sent := time.Now()
+			adapter1.sendSignedEvent(t, "EvPB-"+tc.name, ackedOrderMention(ts1, "PAST_THE_BOUND"))
+			waitAckedUntil(t, 8*time.Second, "gc's accepted request written on the row", func() bool {
+				e := ackedRouteEntry(t, cityDir, ts1)
+				return e != nil && e["accepted_request"] != nil
+			})
+			acceptedAt := ackedRouteAcceptedAt(t, ackedRouteEntry(t, cityDir, ts1))
+			adapter1.killSIGKILL(t)
+			tc.whileDown(gcMock)
+			if tc.streamDown > 0 {
+				gcMock.mu.Lock()
+				gcMock.eventsUnavailable = true
+				gcMock.mu.Unlock()
+			}
+			// The adapter starts again 6 s after the accept, past the bound.
+			time.Sleep(time.Until(acceptedAt.Add(6 * time.Second)))
+			startRouteAdapter(t, cityDir, gcMock, slackMock, env)
+			restartedAfter := time.Since(acceptedAt)
+			postsWhileDown := -1
+			if tc.streamDown > 0 {
+				time.Sleep(tc.streamDown)
+				postsWhileDown = gcMock.sessionPostCount()
+				gcMock.mu.Lock()
+				gcMock.eventsUnavailable = false
+				gcMock.mu.Unlock()
+			}
+			acked := pollRouteUntil(20*time.Second, func() bool {
+				e := ackedRouteEntry(t, cityDir, ts1)
+				return e != nil && e["state"] == "acked"
+			})
+			time.Sleep(4 * time.Second)
+			_, described := ackedOrderGot(gcMock, sent, ts1)
+			t.Logf("PAST-THE-BOUND %s | bound 4 s, the adapter restarted %.1fs after the accept | posts while gc's stream did not answer: %d (-1: it answered) | the session received the line %d time(s) %v | posts to the own route=%d | row: %s",
+				tc.name, restartedAfter.Seconds(), postsWhileDown, len(described), described, gcMock.sessionPostCount(), ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)))
+			if tc.streamDown > 0 && postsWhileDown != 1 {
+				t.Errorf("while gc's stream did not answer the own route was posted %d time(s), want 1 (the first post alone): a request gc may have delivered is not posted again", postsWhileDown)
+			}
+			if n := gcMock.sessionPostCount(); n != tc.wantPosts {
+				t.Errorf("the own route was posted %d time(s), want %d", n, tc.wantPosts)
+			}
+			if len(described) != 1 {
+				t.Errorf("the session received the line %d time(s) %v, want once", len(described), described)
+			}
+			if !acked {
+				t.Errorf("the row is %s, want acked", ackedRouteRow(ackedRouteEntry(t, cityDir, ts1)))
+			}
+		})
+	}
+}
+
+// The drain reads the target again before each row it hands over (gp-2nw3).
+// Two owed DMs, X then Y, wait while the target is stopped; the target
+// starts, and the poll's drain posts X. gc holds that post while the target
+// is replaced by its next incarnation, then lets it go. The next
+// incarnation is mid-turn, so its transcript shows a room-route line only
+// as queued and acknowledges nothing. The drain must not go on to post Y
+// for the incarnation it read before X: Y reaches the target once, after
+// X. (X's own post, made while the first incarnation ran and let go into
+// the next, is the at-least-once case of a post gc carries across a
+// replacement; it is logged, not asserted.)
+func TestAckedDeliveryDrainReadsTheTargetBeforeEachRow(t *testing.T) {
+	t.Parallel()
+	cityDir := ackedOrderCity(t)
+	gcMock := newOrderGC(t)
+	gcMock.mu.Lock()
+	gcMock.running = false
+	gcMock.state = "asleep"
+	gcMock.mu.Unlock()
+	slackMock := newMockAckedSlack(t)
+	adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "1s"})
+	sec := time.Now().Unix()
+	tsX := fmt.Sprintf("%d.000931", sec)
+	tsY := fmt.Sprintf("%d.000932", sec)
+	for i, ev := range []slackMessageEvent{ackedOrderDM(tsX, "DRAIN_READS_X"), ackedOrderDM(tsY, "DRAIN_READS_Y")} {
+		adapter.sendSignedEvent(t, fmt.Sprintf("EvDR-%d", i+1), ev)
+		want := i + 1
+		waitAckedUntil(t, 8*time.Second, "the line held pending while the target is stopped", func() bool {
+			return ledgerEntriesByState(readLedgerMap(t, cityDir))["pending"] == want
+		})
+	}
+	// The target starts; the drain's first post (X) is held by gc.
+	sent := time.Now()
+	gcMock.mu.Lock()
+	gcMock.drainHoldCh = make(chan struct{})
+	gcMock.drainStartedCh = make(chan struct{}, 1)
+	gcMock.drainHolding = true
+	gcMock.busyQueueOnly = true
+	gcMock.running = true
+	gcMock.state = "awake"
+	gcMock.instanceToken = "tok-drain-reads-first"
+	gcMock.generation = 2
+	gcMock.mu.Unlock()
+	select {
+	case <-gcMock.drainStartedCh:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the drain did not post X within 10 s of the target's start")
+	}
+	// The target is replaced while gc holds X's post, then gc lets it go.
+	const next = "tok-drain-reads-next"
+	gcMock.mu.Lock()
+	gcMock.instanceToken = next
+	gcMock.generation = 3
+	gcMock.drainHolding = false
+	close(gcMock.drainHoldCh)
+	gcMock.mu.Unlock()
+	pollRouteUntil(10*time.Second, func() bool { return len(gcMock.deliveriesOfTS(tsY)) > 0 })
+	time.Sleep(4 * time.Second)
+	got, described := ackedOrderGot(gcMock, sent, tsX, tsY)
+	t.Logf("DRAIN-READS the target replaced while gc held the drain's post of X | the target received %v | rows: [X: %s] [Y: %s]",
+		described, ackedRouteRow(ackedRouteEntry(t, cityDir, tsX)), ackedRouteRow(ackedRouteEntry(t, cityDir, tsY)))
+	if n := len(gcMock.deliveriesOfTS(tsY)); n != 1 {
+		t.Errorf("Y reached the target %d time(s), want once", n)
+	}
+	firstX := -1
+	for i, d := range got {
+		if d.MessageTS == tsX && firstX < 0 {
+			firstX = i
+		}
+		if d.MessageTS == tsY && (firstX < 0 || firstX > i) {
+			t.Errorf("Y reached the target ahead of X: %v", described)
+		}
+	}
+}
