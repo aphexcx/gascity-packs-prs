@@ -146,6 +146,12 @@ type mockAckedGC struct {
 	// and sessionPostTS the Slack ts each one carried.
 	sessionPosts  []time.Time
 	sessionPostTS []string
+	// eventsUnavailable: gc's events stream does not answer (503), as
+	// while gc restarts (gp-2nw3).
+	eventsUnavailable bool
+	// sessionReadsDown: gc's session read (GET /session/{id}) fails
+	// (500), so the adapter's probe of the target errs (gp-2nw3).
+	sessionReadsDown bool
 	// roomSession maps a conversation to the one session gc binds there,
 	// which is not the guaranteed target: the room's route delivers to that
 	// session alone, and only its transcript shows the line.
@@ -457,6 +463,12 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 		// follows the session's next idle boundary (releaseSessionBusy).
 		n, _ := strconv.Atoi(r.URL.Query().Get("after_seq"))
 		m.mu.Lock()
+		if m.eventsUnavailable {
+			m.mu.Unlock()
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"code":"events_unavailable"}`)
+			return
+		}
 		hold := m.sessionReqHold[n]
 		end := m.sessionReqEndLocked(n)
 		m.mu.Unlock()
@@ -510,6 +522,12 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(path, "/session/"):
 		m.mu.Lock()
 		m.sessionPolls++
+		if m.sessionReadsDown {
+			m.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"code":"session_read_failed"}`)
+			return
+		}
 		if m.noSession {
 			m.mu.Unlock()
 			w.WriteHeader(http.StatusNotFound)
