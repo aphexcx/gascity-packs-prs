@@ -63,18 +63,18 @@ func TestJoinTeammateMembersRead(t *testing.T) {
 		script *fakegoogle.MembershipError
 		want   MembershipError
 	}{
-		{"refusal_keeps_only_its_status", &fakegoogle.MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", Detail: "private-detail"}, MembershipError{HTTP: 403, Status: "PERMISSION_DENIED"}},
-		{"unknown_status_word", &fakegoogle.MembershipError{HTTP: 500, Status: "not a status", Detail: "private-detail"}, MembershipError{HTTP: 500, Status: "UNKNOWN"}},
+		{"refusal_keeps_sanitized_fields", &fakegoogle.MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", Detail: "Access denied for Bearer secret-detail-token person@example.com"}, MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", Message: "Access denied for [REDACTED:bearer] [REDACTED:email]"}},
+		{"unknown_status_word", &fakegoogle.MembershipError{HTTP: 500, Status: "not a status", Detail: "Upstream error Bearer secret-detail-token"}, MembershipError{HTTP: 500, Status: "UNKNOWN", Message: "Upstream error [REDACTED:bearer]"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			c, seen := setup(t, func(s *fakegoogle.Server) { s.MemberListError = row.script })
 			got, err := c.ReadMembers(context.Background(), "spaces/AAA")
 			var e *MembershipError
 			if got != nil || !errors.As(err, &e) || *e != row.want {
-				t.Fatalf("members=%v error=%v, want %+v", got, err, row.want)
+				t.Fatalf("members=%v error=%v (%+v), want %+v", got, err, e, row.want)
 			}
-			if strings.Contains(err.Error(), "private-detail") || len(*seen) != 1 {
-				t.Fatalf("error %q after %d requests", err, len(*seen))
+			if strings.Contains(err.Error(), "secret-detail-token") || strings.Contains(e.Message, "secret-detail-token") || strings.Contains(e.Message, "person@example.com") || len(*seen) != 1 {
+				t.Fatalf("error %q msg %q after %d requests", err, e.Message, len(*seen))
 			}
 		})
 	}
