@@ -463,7 +463,8 @@ func validSpace(space string) bool {
 func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
 	kind, delay := chat.Classify(err)
 	var gcErr *gcclient.HTTPError
-	if errors.As(err, &gcErr) {
+	isGC := errors.As(err, &gcErr)
+	if isGC {
 		kind, delay = chat.Classify(&googleapi.Error{Code: gcErr.StatusCode, Header: http.Header{"Retry-After": []string{gcErr.RetryAfter}}})
 		if gcErr.StatusCode == http.StatusRequestTimeout || s.isNoAdapter(err) || gcclient.IsCityNotRunning(err) {
 			kind = "transient"
@@ -472,10 +473,119 @@ func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
 	if kind == "transient" && delay == 0 {
 		delay = time.Second
 	}
-	return wire.PublishReceipt{Conversation: p.Conversation, FailureKind: kind, RetryAfter: int64(delay)}
+	receipt := wire.PublishReceipt{Conversation: p.Conversation, FailureKind: kind, RetryAfter: int64(delay)}
+	if !isGC {
+		if ge, ok := chat.ExtractGoogleError(err); ok {
+			receipt.Metadata = googleMetadata(ge)
+		}
+	}
+	return receipt
 }
 func permanent(p wire.PublishRequest) wire.PublishReceipt {
 	return wire.PublishReceipt{Conversation: p.Conversation, FailureKind: "permanent"}
+}
+
+func googleMetadata(ge chat.GoogleError) map[string]string {
+	m := make(map[string]string, 4)
+	if ge.HTTPStatus > 0 {
+		m["google_http_status"] = strconv.Itoa(ge.HTTPStatus)
+	}
+	if ge.Status != "" {
+		m["google_status"] = ge.Status
+	}
+	if ge.Reason != "" {
+		m["google_reason"] = ge.Reason
+	}
+	if ge.Message != "" {
+		m["google_message"] = ge.Message
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func googleErrorFromMetadata(m map[string]string) (chat.GoogleError, bool) {
+	if len(m) == 0 {
+		return chat.GoogleError{}, false
+	}
+	var ge chat.GoogleError
+	if raw := m["google_http_status"]; raw != "" {
+		if code, err := strconv.Atoi(raw); err == nil && code > 0 {
+			ge.HTTPStatus = code
+		}
+	}
+	ge.Status = m["google_status"]
+	ge.Reason = m["google_reason"]
+	ge.Message = m["google_message"]
+	if ge.HTTPStatus == 0 && ge.Status == "" && ge.Reason == "" && ge.Message == "" {
+		return chat.GoogleError{}, false
+	}
+	return ge, true
+}
+
+func googleErrorForLog(err error, metadata map[string]string) (chat.GoogleError, bool) {
+	var gcErr *gcclient.HTTPError
+	if errors.As(err, &gcErr) {
+		return chat.GoogleError{}, false
+	}
+	if ge, ok := chat.ExtractGoogleError(err); ok {
+		return ge, true
+	}
+	return googleErrorFromMetadata(metadata)
+}
+
+func appendGoogleLogAttrs(attrs []any, ge chat.GoogleError) []any {
+	if ge.HTTPStatus > 0 {
+		attrs = append(attrs, "google_http_status", ge.HTTPStatus)
+	}
+	if ge.Status != "" {
+		attrs = append(attrs, "google_status", ge.Status)
+	}
+	if ge.Reason != "" {
+		attrs = append(attrs, "google_reason", ge.Reason)
+	}
+	if ge.Message != "" {
+		attrs = append(attrs, "google_message", ge.Message)
+	}
+	return attrs
+}
+
+func applyGoogleMetadata(result *CommandResult, metadata map[string]string) {
+	ge, ok := googleErrorFromMetadata(metadata)
+	if !ok {
+		return
+	}
+	result.GoogleHTTPStatus = ge.HTTPStatus
+	result.GoogleStatus = ge.Status
+	result.GoogleReason = ge.Reason
+	result.GoogleMessage = ge.Message
+}
+
+func clearGoogleFields(result *CommandResult) {
+	result.GoogleHTTPStatus = 0
+	result.GoogleStatus = ""
+	result.GoogleReason = ""
+	result.GoogleMessage = ""
+}
+
+func googleMetadataFromCommand(result CommandResult) map[string]string {
+	return googleMetadata(chat.GoogleError{
+		HTTPStatus: result.GoogleHTTPStatus,
+		Status:     result.GoogleStatus,
+		Reason:     result.GoogleReason,
+		Message:    result.GoogleMessage,
+	})
+}
+
+func safeErrorReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if ge, ok := chat.ExtractGoogleError(err); ok {
+		return ge.Summary()
+	}
+	return err.Error()
 }
 
 // No caller has accepted responsibility for an automatic attempt's transient
@@ -543,7 +653,15 @@ func (s *Server) logOutcome(operation string, p wire.PublishRequest, receipt wir
 	attrs := []any{"operation", operation, "space", p.Conversation.ConversationID, "key", p.IdempotencyKey, "message_id", receipt.MessageID}
 	if failed {
 		_, status := logCause(err)
-		s.opts.Logger.Warn(operation+" failed", append(attrs, "cause_kind", receipt.FailureKind, "http_status", status)...)
+		ge, hasGoogle := googleErrorForLog(err, receipt.Metadata)
+		if status == 0 && hasGoogle {
+			status = ge.HTTPStatus
+		}
+		attrs = append(attrs, "cause_kind", receipt.FailureKind, "failure_kind", receipt.FailureKind, "http_status", status)
+		if hasGoogle {
+			attrs = appendGoogleLogAttrs(attrs, ge)
+		}
+		s.opts.Logger.Warn(operation+" failed", attrs...)
 	} else if recovered {
 		s.opts.Logger.Info(operation+" recovered", append(attrs, "cause_kind", "", "http_status", http.StatusOK)...)
 	}
@@ -820,17 +938,21 @@ type commandRequest struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 type CommandResult struct {
-	ConversationID string `json:"conversation_id"`
-	SpaceName      string `json:"space_name"`
-	Thread         string `json:"thread"`
-	InReplyTo      string `json:"in_reply_to"`
-	Delivered      bool   `json:"delivered"`
-	Recorded       bool   `json:"recorded"`
-	MessageID      string `json:"message_id"`
-	Key            string `json:"key"`
-	Reason         string `json:"reason,omitempty"`
-	FailureKind    string `json:"failure_kind,omitempty"`
-	RetryAfter     int64  `json:"retry_after,omitempty"`
+	ConversationID   string `json:"conversation_id"`
+	SpaceName        string `json:"space_name"`
+	Thread           string `json:"thread"`
+	InReplyTo        string `json:"in_reply_to"`
+	Delivered        bool   `json:"delivered"`
+	Recorded         bool   `json:"recorded"`
+	MessageID        string `json:"message_id"`
+	Key              string `json:"key"`
+	Reason           string `json:"reason,omitempty"`
+	FailureKind      string `json:"failure_kind,omitempty"`
+	RetryAfter       int64  `json:"retry_after,omitempty"`
+	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
+	GoogleStatus     string `json:"google_status,omitempty"`
+	GoogleReason     string `json:"google_reason,omitempty"`
+	GoogleMessage    string `json:"google_message,omitempty"`
 }
 
 func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
@@ -850,7 +972,9 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 			if apiErr != nil && (apiErr.Code == http.StatusNotFound || apiErr.Code == http.StatusForbidden) {
 				reason = "--to message does not exist or cannot be read"
 			}
-			respond(w, 200, CommandResult{Key: cmd.IdempotencyKey, Reason: reason, FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter})
+			res := CommandResult{Key: cmd.IdempotencyKey, Reason: reason, FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
+			applyGoogleMetadata(&res, receipt.Metadata)
+			respond(w, 200, res)
 		} else {
 			problem(w, 400, err)
 		}
@@ -894,7 +1018,10 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 		// A DM's gc binding is distinct from a room binding.
 		if _, err := s.named(r.Context(), p.Conversation.ConversationID); err != nil {
 			r := s.failure(p, err)
-			respond(w, 200, CommandResult{Key: p.IdempotencyKey, Reason: err.Error(), FailureKind: r.FailureKind, RetryAfter: r.RetryAfter})
+			s.logPublish(p, r, err)
+			res := CommandResult{Key: p.IdempotencyKey, Reason: safeErrorReason(err), FailureKind: r.FailureKind, RetryAfter: r.RetryAfter}
+			applyGoogleMetadata(&res, r.Metadata)
+			respond(w, 200, res)
 			return
 		}
 		l, err = s.snapshot(r.Context())
@@ -938,6 +1065,9 @@ func commandOutcome(send *ledger.SendState) CommandResult {
 		result.Delivered, result.MessageID = r.Delivered, r.MessageID
 		result.FailureKind, result.RetryAfter = r.FailureKind, r.RetryAfter
 		receiptAddress(&result, r.Metadata)
+		if !r.Delivered {
+			applyGoogleMetadata(&result, r.Metadata)
+		}
 	}
 	if send.RecordingFailureKind != "" {
 		result.FailureKind = send.RecordingFailureKind
@@ -1036,9 +1166,14 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		result.MessageID = r.MessageID
 		result.FailureKind = r.FailureKind
 		result.RetryAfter = r.RetryAfter
+		if r.Delivered {
+			clearGoogleFields(&result)
+		} else {
+			applyGoogleMetadata(&result, r.Metadata)
+		}
 		if e != nil || !r.Delivered {
 			if e != nil {
-				result.Reason = e.Error()
+				result.Reason = safeErrorReason(e)
 			}
 			if retryAutomatically(automatic, r) {
 				return result, e
@@ -1047,12 +1182,14 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		}
 	}
 	_, g := s.clients()
+	var outReceiptMeta map[string]string
 	if g == nil {
 		err = errors.New("gc client is initializing")
 	} else {
 		var out wire.OutboundResult
 		out, err = g.Outbound(ctx, wire.OutboundRequest{SessionID: p.SessionID, Conversation: p.Conversation, Text: p.Text, ReplyToMessageID: p.ReplyToMessageID, IdempotencyKey: p.IdempotencyKey})
 		if err == nil {
+			outReceiptMeta = out.Receipt.Metadata
 			// Direct uploads are already delivered, even when gc's recording
 			// callback cannot retrieve their receipt. Keep the durable outcome.
 			if !result.Delivered {
@@ -1061,6 +1198,11 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 				result.MessageID = out.Receipt.MessageID
 				result.FailureKind = out.Receipt.FailureKind
 				result.RetryAfter = out.Receipt.RetryAfter
+				if out.Receipt.Delivered {
+					clearGoogleFields(&result)
+				} else {
+					applyGoogleMetadata(&result, out.Receipt.Metadata)
+				}
 			}
 			result.Recorded = out.TranscriptEntry != nil
 		}
@@ -1071,7 +1213,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		} else {
 			// A 200 result can carry a failed callback even when that callback
 			// never reached this process. Account for every failed attempt.
-			s.logOutcome("gc_outbound", p, wire.PublishReceipt{Delivered: result.Delivered, MessageID: result.MessageID, FailureKind: result.FailureKind}, nil)
+			s.logOutcome("gc_outbound", p, wire.PublishReceipt{Delivered: result.Delivered, MessageID: result.MessageID, FailureKind: result.FailureKind, Metadata: outReceiptMeta}, nil)
 		}
 	}
 	if gcclient.IsNoBinding(err) {
@@ -1091,10 +1233,12 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 				result.Delivered = true
 				result.MessageID = r.MessageID
 				result.FailureKind, result.RetryAfter = "", 0
+				clearGoogleFields(&result)
 			}
 			if !result.Delivered {
 				r := s.failure(p, err)
 				result.FailureKind, result.RetryAfter = r.FailureKind, r.RetryAfter
+				applyGoogleMetadata(&result, r.Metadata)
 				if !retryAutomatically(automatic, r) {
 					v.Receipt, v.RecordPending, v.RecordingReason = &r, false, result.Reason
 				}
@@ -1124,6 +1268,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 			receiptAddress(&result, r.Metadata)
 			result.Delivered, result.MessageID = true, r.MessageID
 			result.FailureKind, result.RetryAfter = "", 0
+			clearGoogleFields(&result)
 		}
 		result.Recorded = result.Recorded || v.Recorded
 		result.Reason = ""
@@ -1145,7 +1290,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		v.RecordingFailureKind = ""
 		v.RecordingReason = result.Reason
 		if !result.Delivered {
-			v.Receipt = &wire.PublishReceipt{Conversation: p.Conversation, FailureKind: result.FailureKind, RetryAfter: result.RetryAfter}
+			v.Receipt = &wire.PublishReceipt{Conversation: p.Conversation, FailureKind: result.FailureKind, RetryAfter: result.RetryAfter, Metadata: googleMetadataFromCommand(result)}
 		}
 		return nil
 	})
@@ -1159,7 +1304,8 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 // including cancellation just after prepare saved the intent.
 func (s *Server) failPreparedCommand(ctx context.Context, p wire.PublishRequest, cause error, automatic bool) (CommandResult, error) {
 	receipt := s.failure(p, cause)
-	result := CommandResult{Key: p.IdempotencyKey, Reason: cause.Error(), FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
+	result := CommandResult{Key: p.IdempotencyKey, Reason: safeErrorReason(cause), FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
+	applyGoogleMetadata(&result, receipt.Metadata)
 	s.logOutcome("command_prepare", p, receipt, cause)
 	err := s.settle(ctx, func(l *ledger.Ledger) error {
 		v := l.Sends[p.IdempotencyKey]
@@ -1221,6 +1367,7 @@ func (s *Server) direct(ctx context.Context, p wire.PublishRequest, upload *ledg
 	}
 	if result.Delivered {
 		result.FailureKind, result.RetryAfter = "", 0
+		clearGoogleFields(&result)
 		return result, nil
 	}
 	r, err := s.publish(ctx, p, upload)
@@ -1229,8 +1376,13 @@ func (s *Server) direct(ctx context.Context, p wire.PublishRequest, upload *ledg
 	result.MessageID = r.MessageID
 	result.FailureKind = r.FailureKind
 	result.RetryAfter = r.RetryAfter
+	if r.Delivered {
+		clearGoogleFields(&result)
+	} else {
+		applyGoogleMetadata(&result, r.Metadata)
+	}
 	if err != nil {
-		result.Reason = err.Error()
+		result.Reason = safeErrorReason(err)
 	}
 	if !retryAutomatically(automatic, r) {
 		err = errors.Join(err, s.stopRetry(ctx, p, r, result.Reason))
@@ -1425,7 +1577,7 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		problem(w, 502, err)
+		s.reactProblem(w, v.Message, v.Remove, err)
 		return
 	}
 	if !v.Remove {
@@ -1440,6 +1592,40 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respond(w, 200, map[string]any{"name": name, "removed": v.Remove})
+}
+
+type reactionProblem struct {
+	Error            string `json:"error"`
+	FailureKind      string `json:"failure_kind,omitempty"`
+	RetryAfter       int64  `json:"retry_after,omitempty"`
+	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
+	GoogleStatus     string `json:"google_status,omitempty"`
+	GoogleReason     string `json:"google_reason,omitempty"`
+	GoogleMessage    string `json:"google_message,omitempty"`
+}
+
+func (s *Server) reactProblem(w http.ResponseWriter, message string, remove bool, err error) {
+	space, _, _ := strings.Cut(message, "/messages/")
+	if !validSpace(space) {
+		space = ""
+	}
+	kind, delay := chat.Classify(err)
+	resp := reactionProblem{
+		Error:       safeErrorReason(err),
+		FailureKind: kind,
+		RetryAfter:  int64(delay),
+	}
+	attrs := []any{"operation", "react", "space", space, "remove", remove, "cause_kind", kind, "failure_kind", kind}
+	if ge, ok := chat.ExtractGoogleError(err); ok {
+		resp.GoogleHTTPStatus = ge.HTTPStatus
+		resp.GoogleStatus = ge.Status
+		resp.GoogleReason = ge.Reason
+		resp.GoogleMessage = ge.Message
+		attrs = append(attrs, "http_status", ge.HTTPStatus)
+		attrs = appendGoogleLogAttrs(attrs, ge)
+	}
+	s.opts.Logger.Warn("react failed", attrs...)
+	respond(w, 502, resp)
 }
 
 func (s *Server) read(w http.ResponseWriter, r *http.Request) {

@@ -38,13 +38,18 @@ type joinInput struct {
 }
 
 type joinResult struct {
-	Result          string `json:"result"`
-	Message         string `json:"message"`
-	Code            string `json:"code,omitempty"`
-	ExpiresAt       string `json:"expires_at,omitempty"`
-	Recorded        bool   `json:"recorded"`
-	RecordError     string `json:"record_error,omitempty"`
-	PermissionError string `json:"permission_error,omitempty"`
+	Result           string `json:"result"`
+	Message          string `json:"message"`
+	Code             string `json:"code,omitempty"`
+	ExpiresAt        string `json:"expires_at,omitempty"`
+	Recorded         bool   `json:"recorded"`
+	RecordError      string `json:"record_error,omitempty"`
+	PermissionError  string `json:"permission_error,omitempty"`
+	FailureKind      string `json:"failure_kind,omitempty"`
+	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
+	GoogleStatus     string `json:"google_status,omitempty"`
+	GoogleReason     string `json:"google_reason,omitempty"`
+	GoogleMessage    string `json:"google_message,omitempty"`
 	// basis is the road the attempt took to the one write, for the record
 	// and the log line only; unexported, the answer never carries it.
 	basis string
@@ -160,6 +165,21 @@ func (s *Server) joinHTTP(w http.ResponseWriter, r *http.Request) {
 	line := []any{"operation", "join", "at", at, "space", space, "owner_message", owner, "result", result.Result}
 	if result.basis != "" {
 		line = append(line, "basis", result.basis)
+	}
+	if result.FailureKind != "" {
+		line = append(line, "cause_kind", result.FailureKind, "failure_kind", result.FailureKind)
+	}
+	if result.GoogleHTTPStatus > 0 {
+		line = append(line, "http_status", result.GoogleHTTPStatus, "google_http_status", result.GoogleHTTPStatus)
+	}
+	if result.GoogleStatus != "" {
+		line = append(line, "google_status", result.GoogleStatus)
+	}
+	if result.GoogleReason != "" {
+		line = append(line, "google_reason", result.GoogleReason)
+	}
+	if result.GoogleMessage != "" {
+		line = append(line, "google_message", result.GoogleMessage)
 	}
 	s.opts.Logger.Info("gchat join", line...)
 	respond(w, status, result)
@@ -343,6 +363,7 @@ func (s *Server) teammateDirect(ctx context.Context, c *chat.Client, space, iden
 	}
 	members, err := c.ReadMembers(ctx, space)
 	if err != nil {
+		s.logMembershipReadFailure(space, err)
 		return false
 	}
 	var other *api.User
@@ -358,6 +379,17 @@ func (s *Server) teammateDirect(ctx context.Context, c *chat.Client, space, iden
 		other = m.Member
 	}
 	return other != nil && other.Type == "HUMAN" && other.DomainId != "" && other.DomainId == own
+}
+
+func (s *Server) logMembershipReadFailure(space string, err error) {
+	ge, ok := chat.ExtractGoogleError(err)
+	if !ok {
+		return
+	}
+	kind, _ := chat.Classify(err)
+	attrs := []any{"operation", "membership_read", "space", space, "cause_kind", kind, "failure_kind", kind, "http_status", ge.HTTPStatus}
+	attrs = appendGoogleLogAttrs(attrs, ge)
+	s.opts.Logger.Warn("membership read failed", attrs...)
 }
 
 // joinTeammate is the teammate's road (C7, F5). The bare form asks for the

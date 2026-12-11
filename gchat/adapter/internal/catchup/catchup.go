@@ -154,6 +154,22 @@ func (r *Runner) FreezeFrom(ctx context.Context, now time.Time, foundBy string) 
 		}
 		member, err := r.opts.Chat.GetMembership(ctx, space.Name, identity)
 		var apiErr *googleapi.Error
+		if err != nil && errors.As(err, &apiErr) && apiErr.Code == http.StatusForbidden && r.opts.Logger != nil {
+			if ge, ok := chat.ExtractGoogleError(err); ok {
+				kind, _ := chat.Classify(err)
+				attrs := []any{"operation", "membership_read", "space", space.Name, "cause_kind", kind, "failure_kind", kind, "http_status", ge.HTTPStatus, "google_http_status", ge.HTTPStatus}
+				if ge.Status != "" {
+					attrs = append(attrs, "google_status", ge.Status)
+				}
+				if ge.Reason != "" {
+					attrs = append(attrs, "google_reason", ge.Reason)
+				}
+				if ge.Message != "" {
+					attrs = append(attrs, "google_message", ge.Message)
+				}
+				r.opts.Logger.Warn("membership read failed", attrs...)
+			}
+		}
 		if err != nil && !(errors.As(err, &apiErr) && (apiErr.Code == 403 || apiErr.Code == 404)) {
 			return fmt.Errorf("catchup: read membership for %s: %w", space.Name, err)
 		}

@@ -45,32 +45,55 @@ var joinAnswers = []struct {
 
 func joinAnswer(phase, state string, err error) joinResult {
 	code, status := 200, ""
+	var ge chat.GoogleError
+	var hasGoogle bool
+	var kind string
 	if err != nil {
+		kind, _ = chat.Classify(err)
 		var e *chat.MembershipError
 		if !errors.As(err, &e) {
 			if phase == "create" {
-				return joinResult{Result: "google_no_answer", Message: "Google did not answer. " + joinUncertain}
+				return joinResult{Result: "google_no_answer", Message: "Google did not answer. " + joinUncertain, FailureKind: kind}
 			}
-			return joinReply("google_no_answer")
+			r := joinReply("google_no_answer")
+			r.FailureKind = kind
+			return r
 		}
 		code, status = e.HTTP, e.Status
+		ge, hasGoogle = chat.ExtractGoogleError(e)
 	}
+	var answer joinResult
+	matched := false
 	for _, row := range joinAnswers {
 		if row.phase == phase && row.http == code && row.status == status && row.state == state {
 			if row.result == "refused_invited" && err != nil {
-				return joinResult{Result: row.result, Message: fmt.Sprintf("An invitation exists, but Google refused the join. Google answered HTTP %d %s. The cause is not known yet.", code, status)}
+				answer = joinResult{Result: row.result, Message: fmt.Sprintf("An invitation exists, but Google refused the join. Google answered HTTP %d %s. The cause is not known yet.", code, status)}
+			} else {
+				answer = joinReply(row.result)
 			}
-			return joinReply(row.result)
+			matched = true
+			break
 		}
 	}
-	if phase == "read" && err == nil {
-		return joinReply("no_invitation")
+	if !matched {
+		if phase == "read" && err == nil {
+			answer = joinReply("no_invitation")
+		} else {
+			ending := "Nothing changed."
+			if phase == "create" {
+				ending = joinUncertain
+			}
+			answer = joinResult{Result: "google_unknown", Message: fmt.Sprintf("Google answered HTTP %d %s. %s", code, statusWord(status), ending)}
+		}
 	}
-	ending := "Nothing changed."
-	if phase == "create" {
-		ending = joinUncertain
+	if hasGoogle {
+		answer.FailureKind = kind
+		answer.GoogleHTTPStatus = ge.HTTPStatus
+		answer.GoogleStatus = ge.Status
+		answer.GoogleReason = ge.Reason
+		answer.GoogleMessage = ge.Message
 	}
-	return joinResult{Result: "google_unknown", Message: fmt.Sprintf("Google answered HTTP %d %s. %s", code, statusWord(status), ending)}
+	return answer
 }
 
 func statusWord(s string) string {
