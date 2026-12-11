@@ -817,31 +817,66 @@ func mentionOnlyInbound(inbound externalInboundMessage, files []slackFile, files
 // none) and whether gc ACCEPTED the injection — mirrors
 // dispatchToAliasedSession's transport contract. A 202 is gc's ASYNCHRONOUS
 // acceptance (status accepted + request_id + event_cursor): the injection
-// has not reached the session yet. With a confirm hook the terminal result
-// is awaited and a failed one reads as not accepted (codex r6 P1). Both
-// lanes pass one (mentionOnlyConfirmFor); a nil hook lets acceptance stand.
+// has not reached the session yet, so the confirm hook awaits the terminal
+// result and a failed one reads as not accepted (codex r6 P1). Both lanes
+// pass one (mentionOnlyConfirmFor); without one a 202 reads as not
+// delivered, never as delivered (gp-prdt).
 func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mentionOnlyAsyncConfirm, journalMessages ...externalInboundMessage) (result deliveryReceipt, delivered bool) {
 	started := time.Now().UTC()
-	acceptedTransport, confirmed := false, false
+	post := postSessionRoute(cfg, sessionID, body)
+	if !post.answered {
+		return deliveryReceipt{}, false
+	}
+	confirmed := false
 	defer func() {
-		if !acceptedTransport || len(journalMessages) == 0 {
-			return
+		if len(journalMessages) > 0 {
+			journalSessionMessage(cfg, journalMessages[0], started, result, confirmed, sessionID, body)
 		}
-		r := result
-		if confirmed {
-			r.status = "delivered"
-		}
-		msg := journalMessages[0]
-		msg.injectionStartedAt = started
-		cfg.inboundJournal.recordDirect(cfg, msg, r, sessionID, body)
 	}()
+	if !post.async {
+		return post.receipt, true
+	}
+	if post.requestID == "" {
+		return deliveryReceipt{}, false
+	}
+	if confirm == nil {
+		log.Printf("mention-only dispatch: session=%s async request %s with no hook to await its outcome — treated as not delivered", sessionID, post.requestID)
+		return deliveryReceipt{}, false
+	}
+	if detail, ok := confirm(post.requestID, post.eventCursor); !ok {
+		log.Printf("mention-only dispatch: session=%s async request %s did not conclude delivered: %s", sessionID, post.requestID, detail)
+		return deliveryReceipt{}, false
+	}
+	confirmed = true
+	return deliveryReceipt{}, true
+}
+
+// sessionMessagePost is gc's immediate answer to one post to a session's
+// own message route.
+type sessionMessagePost struct {
+	// answered: gc took the post (2xx). A transport error or an HTTP error
+	// status is not an answer.
+	answered bool
+	// async: gc accepted the post for later (202). The message has not
+	// reached the session yet; gc reports the request's outcome later on
+	// its event stream. requestID and eventCursor name the request, and are
+	// empty when the acceptance is not usable.
+	async                  bool
+	requestID, eventCursor string
+	// receipt is a synchronous answer's delivery receipt.
+	receipt deliveryReceipt
+}
+
+// postSessionRoute posts body to sessionID's own message route and returns
+// gc's immediate answer, without awaiting an accepted request's outcome.
+func postSessionRoute(cfg config, sessionID, body string) sessionMessagePost {
 	payload, _ := json.Marshal(gcSessionMessageRequest{Message: body})
 	target := fmt.Sprintf("%s/v0/city/%s/session/%s/messages",
 		cfg.gcAPIBase, url.PathEscape(cfg.cityName), url.PathEscape(sessionID))
 	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(payload))
 	if err != nil {
 		log.Printf("mention-only dispatch: build request: %v", err)
-		return deliveryReceipt{}, false
+		return sessionMessagePost{}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GC-Request", "gc-slack-adapter-mention-only")
@@ -849,16 +884,16 @@ func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mention
 	resp, err := gcForwardClient.Do(req)
 	if err != nil {
 		log.Printf("mention-only dispatch: POST %s: %v", target, err)
-		return deliveryReceipt{}, false
+		return sessionMessagePost{}
 	}
 	defer resp.Body.Close()
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, deliveryReceiptBodyLimit))
 	if resp.StatusCode >= 400 {
 		log.Printf("mention-only dispatch: %s -> %s: %s", target, resp.Status, string(respBody))
-		return deliveryReceipt{}, false
+		return sessionMessagePost{}
 	}
-	if resp.StatusCode == http.StatusAccepted && confirm != nil {
-		acceptedTransport = true
+	if resp.StatusCode == http.StatusAccepted {
+		post := sessionMessagePost{answered: true, async: true}
 		var accepted companyAsyncAccepted
 		if readErr == nil {
 			readErr = json.Unmarshal(respBody, &accepted)
@@ -866,21 +901,27 @@ func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mention
 		requestID, cursor, err := normalizeCompanyAsyncAcceptance(accepted)
 		if readErr != nil || err != nil {
 			log.Printf("mention-only dispatch: session=%s 202 without a usable acceptance (%v / %v) — treated as not delivered", sessionID, readErr, err)
-			return deliveryReceipt{}, false
+			return post
 		}
-		if detail, ok := confirm(requestID, cursor); !ok {
-			log.Printf("mention-only dispatch: session=%s async request %s did not conclude delivered: %s", sessionID, requestID, detail)
-			return deliveryReceipt{}, false
-		}
-		confirmed = true
-		return deliveryReceipt{}, true
+		post.requestID, post.eventCursor = requestID, cursor
+		return post
 	}
-	acceptedTransport = true
 	if readErr != nil {
 		log.Printf("mention-only dispatch: session=%s accepted; receipt unreadable: %v", sessionID, readErr)
-		return deliveryReceipt{}, true
+		return sessionMessagePost{answered: true}
 	}
-	return parseDeliveryReceipt(respBody), true
+	return sessionMessagePost{answered: true, receipt: parseDeliveryReceipt(respBody)}
+}
+
+// journalSessionMessage writes the inbound journal's record of one post to
+// a session's own route as gc answered it; delivered marks a request gc
+// reported delivered.
+func journalSessionMessage(cfg config, msg externalInboundMessage, started time.Time, receipt deliveryReceipt, delivered bool, sessionID, body string) {
+	if delivered {
+		receipt.status = "delivered"
+	}
+	msg.injectionStartedAt = started
+	cfg.inboundJournal.recordDirect(cfg, msg, receipt, sessionID, body)
 }
 
 // mentionOnlyAsyncConfirm awaits the terminal result of a 202-accepted
