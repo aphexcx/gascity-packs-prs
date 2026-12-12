@@ -14,10 +14,15 @@ GUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 
 
 def pack_files():
-    """Every file of the pack Git would ship: tracked plus untracked, ignored left out."""
+    """Every file of the pack Git would ship: tracked plus untracked, ignored left out.
+
+    Python's own caches are left out too, even where no ignore file covers them:
+    a .pyc records its source's absolute path.
+    """
     out = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
                                   cwd=PACK)
-    return [PACK / p for p in out.decode().split("\0") if p and (PACK / p).is_file()]
+    paths = [PACK / p for p in out.decode().split("\0") if p]
+    return [p for p in paths if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"]
 
 
 def verbs():
