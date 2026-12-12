@@ -425,7 +425,20 @@ The script makes `$GC_DIR` a worktree of `$GC_RIG_ROOT`'s repository and
 never touches the rig root's working tree; the rig root, anything inside it,
 and any ancestor of it are refused up front. Runs on one repository are
 serialized by a lock in its git dir, so concurrent sessions cannot race on a
-branch or a lane. With a trigger bead it reuses the one branch whose name
+branch or a lane. A trigger bead chooses the branch only when it is an open
+ticket of this lane: the script reads it once (`gc bd show <bead> --json`
+from the rig root, bounded by `WORKER_WORKTREE_BEAD_READ_WAIT` seconds,
+default 2; `WORKER_WORKTREE_GC` names the gc) and requires status `open` or
+`in_progress` and either an assignee that is the session's `GC_SESSION_ID`,
+`GC_SESSION_NAME`, `GC_ALIAS` or `GC_AGENT`, or a `gc.routed_to` equal to its
+`GC_TEMPLATE`. gc can hand a start the id of a ticket that has since closed,
+and a lane left on that ticket's branch makes the claim bind to it and skip
+the work it was woken for. Any other answer, or a read that fails, takes the
+no-bead path: the lane is detached at the base, no branch is made for the
+bead, and one WARN says why; the worker takes the claimed bead's branch after
+the claim. A lane with tracked modifications is then left exactly where it is,
+and the WARN also gives the bead's status and the count of modified files.
+For an open ticket of this lane it reuses the one branch whose name
 contains the bead id as a whole token (local or on the remote) or creates
 `<bead id>` from a resolved base. When several branches name the bead, a clean
 lane already on a candidate keeps that branch; otherwise the branch named
