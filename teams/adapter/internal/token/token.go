@@ -79,9 +79,10 @@ type Source struct {
 	opts Options
 	gate chan struct{}
 
-	mu     sync.Mutex
-	tok    keyholder.Token
-	status Status
+	mu       sync.Mutex
+	tok      keyholder.Token
+	servedAt time.Time
+	status   Status
 }
 
 // New returns a Source in initializing; Run or Token asks the key holder.
@@ -115,8 +116,20 @@ func (s *Source) Status() Status {
 	return s.status
 }
 
+// renewAt is when the current token is asked for again: Margin before it
+// expires, or halfway through its life when it was served with less than
+// twice Margin left (a key holder may hand out its own cached token near its
+// end), so a short token is not asked for again at once and on every retry.
+func (s *Source) renewAt() time.Time {
+	margin := s.opts.Margin
+	if half := s.tok.ExpiresAt.Sub(s.servedAt) / 2; half < margin {
+		margin = half
+	}
+	return s.tok.ExpiresAt.Add(-margin)
+}
+
 func (s *Source) fresh() bool {
-	return s.tok.AccessToken != "" && s.opts.Now().Before(s.tok.ExpiresAt.Add(-s.opts.Margin))
+	return s.tok.AccessToken != "" && s.opts.Now().Before(s.renewAt())
 }
 
 func (s *Source) usable() bool {
@@ -201,7 +214,7 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) {
 	}
 	s.mu.Lock()
 	was := s.status
-	s.tok = tok
+	s.tok, s.servedAt = tok, s.opts.Now()
 	next := Status{State: Ready, Reason: "the key holder serves Graph tokens", Since: was.Since,
 		ExpiresAt: tok.ExpiresAt.UTC(), Account: was.Account}
 	if was.State != Ready {
@@ -264,14 +277,14 @@ func (s *Source) Run(ctx context.Context) {
 			return
 		}
 		s.mu.Lock()
-		state, fresh, expires := s.status.State, s.fresh(), s.tok.ExpiresAt
+		state, fresh, renewAt := s.status.State, s.fresh(), s.renewAt()
 		s.mu.Unlock()
 		var wait time.Duration
 		switch {
 		case state == NeedsSignIn:
 			wait, backoff = s.opts.Retry, s.opts.MinBackoff
 		case state == Ready && fresh:
-			wait, backoff = max(expires.Add(-s.opts.Margin).Sub(s.opts.Now()), time.Second), s.opts.MinBackoff
+			wait, backoff = max(renewAt.Sub(s.opts.Now()), time.Second), s.opts.MinBackoff
 		default:
 			wait, backoff = backoff, min(2*backoff, s.opts.MaxBackoff)
 		}

@@ -93,6 +93,28 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// A key holder may hand out a token with less life than the margin (its own
+// cached one near its end). It is used for half of what it has left, not
+// asked for again at once and on every retry.
+func TestAShortLivedTokenIsReusedForHalfItsLife(t *testing.T) {
+	kh := fakekeyholder.Start(t)
+	c := &clock{now: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}
+	kh.SetLifetime(4*time.Minute, c.Now)
+	s := New(client(t, kh.Socket), Options{Scopes: keyholder.GraphScopes, Margin: 5 * time.Minute, Now: c.Now, Log: quiet})
+	first, err := s.Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Advance(2*time.Minute - time.Second)
+	if again, err := s.Token(context.Background()); err != nil || again != first || kh.Mints() != 1 {
+		t.Fatalf("a 4-minute token was not reused for 2 minutes: %d mints, %v", kh.Mints(), err)
+	}
+	c.Advance(2 * time.Second)
+	if again, err := s.Token(context.Background()); err != nil || again == first || kh.Mints() != 2 {
+		t.Fatalf("no new token after half of a 4-minute life: %d mints, %v", kh.Mints(), err)
+	}
+}
+
 func TestATokenIsServedAndReusedUntilNearItsExpiry(t *testing.T) {
 	kh := fakekeyholder.Start(t)
 	c := &clock{now: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}
