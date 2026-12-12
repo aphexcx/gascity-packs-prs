@@ -148,6 +148,16 @@ class AuthCommandTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"secrets={secrets}\n", result.stdout)
 
+    def test_enroll_uses_the_service_launcher(self):
+        env = self.root / "env"
+        env.write_text("TEAMS_KEYHOLDER_SOCKET=/run/example/keyholder.sock\n")
+        self.env["GC_TEAMS_ADAPTER_ENV"] = str(env)
+        self.env["GC_TEAMS_ADAPTER_BIN"] = str(self.pack / "adapter/gc-teams-adapter")
+        result = subprocess.run(["sh", str(self.pack / "commands/enroll.sh"), "--name", "test box"],
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("LOCAL\nenroll\n--name\ntest box\n"))
+
     def test_missing_secrets_name_the_file_and_key(self):
         self.env["GC_TEAMS_ADAPTER_ENV"] = str(self.root / "missing")
         result = self.run_auth("--check")
@@ -199,6 +209,16 @@ class StatusCommandTest(ProxyFixture):
     def run_status(self, *args):
         return subprocess.run(["sh", str(PACK / "commands/status.sh"), *args],
                               env=self.env, text=True, capture_output=True, timeout=10)
+
+    def test_inbound_status(self):
+        self.respond("/status", {"state": "ready", "inbound": {"enabled": False}})
+        self.assertIn("Inbound: off", self.run_status().stdout)
+        self.respond("/status", {"state": "ready", "inbound": {"enabled": True, "enrolled": True,
+                                 "held": 2, "dropped": 3, "rejected": 1, "expires": "soon",
+                                 "last_notice": "earlier", "last_ack": "later"}})
+        output = self.run_status().stdout
+        for detail in ("enrolled", "held 2", "dropped 3", "soon", "earlier", "later"):
+            self.assertIn(detail, output)
 
     def test_needs_sign_in_shows_the_app_and_the_lapse(self):
         self.respond("/status", {"state": "needs-sign-in", "reason": "the key holder refused the sign-in (sign_in_lapsed)",
@@ -304,14 +324,16 @@ class DoctorTest(ProxyFixture):
 class CommandHelpTest(unittest.TestCase):
     def test_every_command_has_gc_help_with_its_options(self):
         commands = sorted(c.parent.name for c in (PACK / "commands").glob("*/command.toml"))
-        self.assertEqual(commands, ["auth", "status"])
+        self.assertEqual(commands, ["auth", "enroll", "status"])
         for name in commands:
             with self.subTest(command=name):
                 declared = tomllib.loads((PACK / "commands" / name / "command.toml").read_text())
                 self.assertEqual(declared["run"], f"../{name}.sh")
                 self.assertTrue(os.access(PACK / "commands" / f"{name}.sh", os.X_OK))
                 text = (PACK / "commands" / name / "help.md").read_text()
-                usage = {"auth": "Usage: gc teams auth --check", "status": "Usage: gc teams status [--json]"}[name]
+                usage = {"auth": "Usage: gc teams auth --check",
+                         "enroll": "Usage: gc teams enroll --code <code> --name <box name>",
+                         "status": "Usage: gc teams status [--json]"}[name]
                 self.assertEqual(text.splitlines()[0], usage)
 
 

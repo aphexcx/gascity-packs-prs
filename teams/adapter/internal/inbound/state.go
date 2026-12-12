@@ -1,0 +1,144 @@
+package inbound
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type retiring struct {
+	State string
+	Until time.Time
+}
+
+// No message text, display names, tokens or transport responses go to disk.
+type state struct {
+	Key, Certificate                                           []byte
+	ClientState, Subscription, Account                         string
+	Retiring                                                   []retiring
+	Expires, Started, LastRead, LastDaily, LastAck, LastNotice time.Time
+	Gap                                                        bool
+	Cursor                                                     map[string]time.Time
+	Results                                                    map[string]string
+	Order                                                      []string
+	Rows                                                       map[int64]bool
+	Drops                                                      map[string]int
+}
+
+func writePrivate(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".teams-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func randomState() string {
+	b := make([]byte, 32)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+func digest(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (r *Reader) load() error {
+	if r.key != nil {
+		return nil
+	}
+	var s state
+	fi, err := os.Lstat(r.path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return err
+		}
+		now := r.now()
+		template := &x509.Certificate{SerialNumber: new(big.Int).SetBytes(key.N.Bytes()[:16]), NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(2, 0, 0), KeyUsage: x509.KeyUsageKeyEncipherment}
+		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		if err != nil {
+			return err
+		}
+		s = state{Key: x509.MarshalPKCS1PrivateKey(key), Certificate: der, ClientState: randomState(), Started: now, Gap: true,
+			Cursor: map[string]time.Time{}, Results: map[string]string{}, Rows: map[int64]bool{}, Drops: map[string]int{}}
+	case err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600:
+		return errors.New("untrusted inbound state")
+	default:
+		data, err := os.ReadFile(r.path)
+		if err != nil || json.Unmarshal(data, &s) != nil || s.ClientState == "" || len(s.Certificate) == 0 || s.Cursor == nil || s.Rows == nil || s.Results == nil || s.Drops == nil {
+			return errors.New("invalid inbound state")
+		}
+	}
+	key, err := x509.ParsePKCS1PrivateKey(s.Key)
+	if err != nil {
+		return err
+	}
+	r.s = s
+	if err = r.save(); err != nil {
+		return err
+	}
+	r.key = key
+	return nil
+}
+
+func (r *Reader) save() error {
+	b, err := json.Marshal(r.s)
+	if err != nil {
+		return err
+	}
+	return writePrivate(r.path, b)
+}
+
+const maxVersions = 16384
+
+func (r *Reader) remember(key, result string) error {
+	s := &r.s
+	if _, ok := s.Results[key]; !ok {
+		s.Order = append(s.Order, key)
+	}
+	s.Results[key] = result
+	if len(s.Order) > maxVersions {
+		delete(s.Results, s.Order[0])
+		s.Order = s.Order[1:]
+	}
+	return r.save()
+}
+
+func (r *Reader) drop(reason string) {
+	r.s.Drops[reason]++
+	r.log.Warn("Teams item dropped", "reason", reason)
+}
