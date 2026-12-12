@@ -311,8 +311,8 @@ class CommandHelpTest(unittest.TestCase):
                 self.assertEqual(declared["run"], f"../{name}.sh")
                 self.assertTrue(os.access(PACK / "commands" / f"{name}.sh", os.X_OK))
                 text = (PACK / "commands" / name / "help.md").read_text()
-                self.assertIn("gc teams " + name, text)
-                self.assertIn("--", text)
+                usage = {"auth": "Usage: gc teams auth --check", "status": "Usage: gc teams status [--json]"}[name]
+                self.assertEqual(text.splitlines()[0], usage)
 
 
 if __name__ == "__main__":
