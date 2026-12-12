@@ -185,6 +185,12 @@ verify -C whatsapp/adapter node --test --test-concurrency=2
 verify -C whatsapp/gateway node_modules/.bin/vitest run test
 ```
 
+The Teams ingress is a second Worker with its own Vitest project. Its suite took under one minute.
+
+```sh
+verify -C teams/gateway node_modules/.bin/vitest run test
+```
+
 ## Go modules
 
 Use Go 1.22 or later for the root. The Slack modules, board-watcher and Cloudflare runtime specify 1.25.9. Google Chat specifies 1.27.2. The cache probe honors existing absolute cache directories and resolves their locations with downloads disabled. Stop when a compatible local toolchain or cached dependency is missing. Run the blocks listed for the module you touched. The test command disables result caching and emits JSON events for counting passes, skips and failures.
@@ -281,6 +287,6 @@ The `registry-validate` and `registry-validate-all` Make targets can fetch the r
 
 Pull requests to main run the Check workflow on the synthetic merge commit. A skill-only change runs the root pytest directory. The workflow also runs the configured Python suites, follow-through Node tests, Gastown shell scripts, the root and four Slack Go modules and the Cloudflare runtime Go tests and vet. CI's installed gc exercises pack lint, composition, order scopes, maintained-pack stand-up, the Gastown baseline and runtime conformance.
 
-No hosted workflow runs Reachable’s Node suite, the Google Chat or board-watcher Go suites, the additional Python suites above, or the WhatsApp and WeCom adapter or gateway JavaScript suites. Root and Slack vet and the format-only registry target also run locally. Go puts binaries in its cache and temporary directory. These checks need no persistent listener. For a test that prints a local port, use lsof with the reported port to check for a remaining listener after exit.
+No hosted workflow runs Reachable’s Node suite, the Google Chat or board-watcher Go suites, the additional Python suites above, or the WhatsApp and WeCom adapter or the WhatsApp and Teams gateway JavaScript suites. Root and Slack vet and the format-only registry target also run locally. Go puts binaries in its cache and temporary directory. These checks need no persistent listener. For a test that prints a local port, use lsof with the reported port to check for a remaining listener after exit.
 
 Use a founder-provisioned scratch box for deployed checks. Never use a customer's box. Keep operational adapters, chat services, credentials and running cities outside verification. Consult the [repository inventory](../../../assets/pr-evidence/gp-me0t/operational-commands.md) before running an unfamiliar entry point.

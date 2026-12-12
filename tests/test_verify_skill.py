@@ -18,6 +18,8 @@ LOOP = 'for script in gastown/tests/test_*.sh; do bash "$script"; done'
 REPLAY = "^review 4: archive replay advances in bounded chunks without dropping rows$"
 PYTHON_DIRS = ["board-watcher/tests", "wecom/tests", "oversight-rig/assets/scripts",
                "oversight-rig/skills/city-executive-status/tests"]
+# Each Cloudflare Worker with its own Vitest project; its test/ tree is collected recursively.
+GATEWAYS = ("whatsapp/gateway", "teams/gateway")
 SECRETS = [
     ".env", ".env.local", "env", ".netrc", "credentials.json", "service-account-ci.json",
     ".gc/slack/install.env", "secrets/bot-token.txt", "secrets/bot-token-worker.txt",
@@ -99,8 +101,9 @@ def required_commands(text):
             if pack == "whatsapp":
                 assert args.pop() == "test/*.test.js"
             commands.append(["-C", directory, *args])
-    if not excluded(text, "whatsapp/gateway/test"):
-        commands.append(["-C", "whatsapp/gateway", "node_modules/.bin/vitest", "run", "test"])
+    for gateway in GATEWAYS:
+        if not excluded(text, f"{gateway}/test"):
+            commands.append(["-C", gateway, "node_modules/.bin/vitest", "run", "test"])
     return Counter(tuple(c) for c in commands)
 
 
@@ -150,11 +153,12 @@ def test_script_resolves_from_requested_directory():
 
 
 def javascript_runner_covers(path, blocks):
-    recursive = {"whatsapp/gateway/test", "reachable/test", "follow-through/test"}
+    recursive = {*(f"{gateway}/test" for gateway in GATEWAYS), "reachable/test", "follow-through/test"}
     directory = next((str(p) for p in path.parents if str(p) in recursive), None)
-    if directory == "whatsapp/gateway/test":
+    if directory in {f"{gateway}/test" for gateway in GATEWAYS}:
+        gateway = directory.removesuffix("/test")
         return (path.suffix in {".js", ".ts", ".tsx", ".jsx", ".cjs", ".mjs"}
-                and "verify -C whatsapp/gateway node_modules/.bin/vitest run test" in blocks)
+                and f"verify -C {gateway} node_modules/.bin/vitest run test" in blocks)
     if directory in {"reachable/test", "follow-through/test"}:
         command = f"verify -C {directory} node --test"
         if directory == "reachable/test":
@@ -180,7 +184,8 @@ def test_adapter_node_glob_excludes_uncollected_files(name):
 
 def test_recursive_suite_roots(monkeypatch):
     nested = [Path(name) for name in ("tests/unit/test_example.py", "follow-through/test/nested/more.test.js",
-                                      "whatsapp/gateway/test/nested/more.test.ts")]
+                                      "whatsapp/gateway/test/nested/more.test.ts",
+                                      "teams/gateway/test/nested/more.test.ts")]
     tracked = files
     monkeypatch.setitem(globals(), "files", lambda *patterns: (
         nested if ":(glob)**/*_test.go" in patterns else tracked(*patterns)))
@@ -447,7 +452,7 @@ def test_each_block_returns_first_failure(harness):
     for block in blocks:
         log.with_suffix(".dispatched").unlink(missing_ok=True)
         if "vitest" in block:
-            target = repo / "whatsapp/gateway/node_modules/.bin/vitest"
+            target = repo / shlex.split(block)[2] / "node_modules/.bin/vitest"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.symlink_to(tools / "make")
         result = run(block)
