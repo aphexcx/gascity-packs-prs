@@ -17,11 +17,13 @@ const RequiredKeys = "TEAMS_KEYHOLDER_SOCKET"
 // id or secret: the app registration a sign-in goes through is the key
 // holder's configuration.
 type Config struct {
-	KeyholderSocket string // TEAMS_KEYHOLDER_SOCKET (required)
-	Agent           string // TEAMS_AGENT, who gets the sign-in notice (default mayor)
-	StateFile       string // TEAMS_STATE_FILE (default beside the secrets)
-	ServiceSocket   string // GC_SERVICE_SOCKET, set by gc (default beside the state file)
-	GraphBase       string // TEAMS_GRAPH_API_BASE (default Microsoft Graph)
+	KeyholderSocket                string // TEAMS_KEYHOLDER_SOCKET (required)
+	Agent                          string // TEAMS_AGENT, who gets the sign-in notice (default mayor)
+	StateFile                      string // TEAMS_STATE_FILE (default beside the secrets)
+	ServiceSocket                  string // GC_SERVICE_SOCKET, set by gc (default beside the state file)
+	GraphBase                      string // TEAMS_GRAPH_API_BASE (default Microsoft Graph)
+	GatewayURL, Credential, Owners string // ingress origin and local file paths
+	City, GCBase                   string
 }
 
 // Load reads the configuration through getenv.
@@ -40,6 +42,10 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.GraphBase = base
+	c.GatewayURL = strings.TrimRight(value("TEAMS_GATEWAY_URL"), "/")
+	c.Credential = value("TEAMS_GATEWAY_CREDENTIAL")
+	c.Owners = value("TEAMS_OWNERS_FILE")
+	c.City, c.GCBase = value("GC_CITY_NAME"), strings.TrimRight(value("GC_API_BASE_URL"), "/")
 	if c.StateFile == "" {
 		switch {
 		case value("GC_TEAMS_ADAPTER_ENV") != "":

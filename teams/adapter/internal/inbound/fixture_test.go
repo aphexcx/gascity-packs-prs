@@ -1,0 +1,278 @@
+package inbound
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"teams-adapter/internal/config"
+	"teams-adapter/internal/fakes/fakekeyholder"
+	"teams-adapter/internal/keyholder"
+	"teams-adapter/internal/token"
+)
+
+type object = map[string]any
+
+const chat = "19:room@thread.v2"
+const caller = "0bf30f3b-4a52-48df-9a82-234910c4a086"
+
+type fixture struct {
+	t                             *testing.T
+	r                             *Reader
+	cfg                           config.Config
+	src                           *token.Source
+	signer                        *rsa.PrivateKey
+	now                           time.Time
+	log                           bytes.Buffer
+	sub                           object
+	hashes                        []string
+	events                        []string
+	rows, sent, messages, members []object
+	fail                          string
+	pending                       bool
+	single                        object
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setup(t *testing.T) *fixture {
+	f := &fixture{t: t, now: time.Now().UTC().Truncate(time.Second)}
+	var err error
+	f.signer, err = rsa.GenerateKey(rand.Reader, 2048)
+	must(t, err)
+	kh := fakekeyholder.Start(t)
+	kh.SetInfo(object{"client_id": "our-app", "tenant": "local", "signed_in": true})
+	client, err := keyholder.New(kh.Socket)
+	must(t, err)
+	f.src = token.New(client, token.Options{Scopes: keyholder.GraphScopes})
+	server := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	f.cfg = config.Config{KeyholderSocket: kh.Socket, StateFile: filepath.Join(dir, "state.json"), GraphBase: server.URL,
+		GatewayURL: server.URL, Credential: filepath.Join(dir, "credential"), City: "test", GCBase: server.URL, Owners: filepath.Join(dir, "owners.json")}
+	must(t, Enroll(t.Context(), f.cfg, "one-time", "box"))
+	f.restart()
+	f.poll()
+	return f
+}
+
+func (f *fixture) restart() {
+	f.r = New(f.cfg, f.src, slog.New(slog.NewTextHandler(&f.log, nil)))
+	f.r.now = func() time.Time { return f.now }
+	f.r.keys.endpoint = f.cfg.GraphBase + "/keys"
+}
+func (f *fixture) poll() {
+	f.t.Helper()
+	if err := f.r.cycle(f.t.Context()); err != nil {
+		f.t.Fatalf("cycle failed: %v", err)
+	}
+}
+func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	event := r.Method + " " + p
+	f.events = append(f.events, event)
+	if event == f.fail {
+		http.Error(w, "private body", 503)
+		return
+	}
+	if strings.HasPrefix(p, "/v1/") && p != "/v1/enroll" {
+		if r.Header.Get("Authorization") != "Bearer tgc_"+strings.Repeat("x", 43) {
+			w.WriteHeader(401)
+			return
+		}
+	} else if strings.HasPrefix(p, "/v1.0/") {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			w.WriteHeader(401)
+			return
+		}
+	} else if r.Header.Get("Authorization") != "" {
+		f.t.Error("unexpected bearer")
+	}
+	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	decode := func(v any) {
+		if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+			f.t.Error("bad request body")
+		}
+	}
+	switch event {
+	case "GET /v1/wake":
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			f.t.Error("wake handshake")
+			return
+		}
+		defer conn.CloseNow()
+		_, ping, err := conn.Read(r.Context())
+		if err != nil || string(ping) != "ping" {
+			f.t.Error("missing ping")
+			return
+		}
+		for _, word := range []string{"pong", "wake"} {
+			if conn.Write(r.Context(), websocket.MessageText, []byte(word)) != nil {
+				f.t.Error("wake failed")
+			}
+		}
+	case "POST /v1/enroll":
+		var req object
+		decode(&req)
+		if req["code"] != "one-time" || req["name"] != "box" {
+			f.t.Error("wrong enrollment")
+		}
+		send(object{"credential": "tgc_" + strings.Repeat("x", 43), "city_id": "box"})
+	case "GET /v1/addresses":
+		send(object{"notification_url": "https://ingress.invalid/notifications", "lifecycle_url": "https://ingress.invalid/lifecycle"})
+	case "PUT /v1/client-states":
+		var req struct{ SHA256 []string }
+		decode(&req)
+		f.hashes = req.SHA256
+		send(object{"ok": true, "count": len(f.hashes)})
+	case "GET /v1/status":
+		send(object{"held": len(f.rows), "dropped": 7})
+	case "GET /v1/inbox":
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		var page = []object{}
+		size := 0
+		for _, row := range f.rows {
+			if row["id"].(int) <= after {
+				continue
+			}
+			page = append(page, row)
+			after = row["id"].(int)
+			data, _ := json.Marshal(row)
+			size += len(data)
+			if size > 100 {
+				break
+			} // same byte stop as the ingress, scaled down
+		}
+		send(object{"notifications": page, "cursor": after})
+	case "POST /v1/inbox/ack":
+		var req struct{ IDs []int }
+		decode(&req)
+		f.rows = slices.DeleteFunc(f.rows, func(row object) bool { return slices.Contains(req.IDs, row["id"].(int)) })
+		send(object{"ok": true})
+	case "GET /v1.0/me":
+		send(object{"id": "self", "userPrincipalName": "box@example.invalid"})
+	case "POST /v1.0/subscriptions":
+		f.sub = object{}
+		decode(&f.sub)
+		if !slices.Contains(f.hashes, fmt.Sprintf("%x", sha256.Sum256([]byte(f.sub["clientState"].(string))))) {
+			f.t.Error("subscription before registration")
+		}
+		send(object{"id": "sub", "expirationDateTime": f.sub["expirationDateTime"]})
+	case "PATCH /v1.0/subscriptions/sub":
+		var patch object
+		decode(&patch)
+		for key, v := range patch {
+			f.sub[key] = v
+		}
+		send(object{"id": "sub", "expirationDateTime": patch["expirationDateTime"]})
+	case "GET /v1.0/me/chats":
+		send(object{"value": []object{{"id": chat}}})
+	case "GET /v1.0/chats/" + chat + "/members":
+		send(object{"value": f.members})
+	case "GET /v1.0/chats/" + chat + "/messages":
+		if !strings.HasPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ") {
+			f.t.Error("missing cursor")
+		}
+		send(object{"value": f.messages})
+	case "GET /v1.0/chats/" + chat + "/messages/42":
+		send(f.single)
+	case "GET /keys":
+		enc := base64.RawURLEncoding.EncodeToString
+		send(object{"keys": []object{{"kty": "RSA", "kid": "signing", "n": enc(f.signer.N.Bytes()), "e": enc(big.NewInt(int64(f.signer.E)).Bytes())}}})
+	case "POST /v0/city/test/extmsg/inbound":
+		var body struct{ Message object }
+		decode(&body)
+		if r.Header.Get("X-GC-Request") == "" {
+			f.t.Error("missing gc request header")
+		}
+		f.sent = append(f.sent, body.Message)
+		if f.pending {
+			send(object{"delivery": object{"status": "pending", "receipt_id": "receipt"}})
+			return
+		}
+		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
+	case "GET /v0/city/test/extmsg/inbound/receipts/receipt":
+		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
+	default:
+		f.t.Errorf("unexpected %s", event)
+		w.WriteHeader(404)
+	}
+}
+
+func (f *fixture) jwt(change object) string {
+	claims := object{"ver": "1.0", "appid": caller, "aud": "our-app", "iss": "https://sts.windows.net/local/", "tid": "local", "exp": f.now.Add(time.Hour).Unix()}
+	for k, v := range change {
+		claims[k] = v
+	}
+	part := func(o object) string { b, _ := json.Marshal(o); return base64.RawURLEncoding.EncodeToString(b) }
+	msg := part(object{"alg": "RS256", "kid": "signing"}) + "." + part(claims)
+	sum := sha256.Sum256([]byte(msg))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, f.signer, crypto.SHA256, sum[:])
+	must(f.t, err)
+	return msg + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func (f *fixture) message(id string) object {
+	return object{"chatId": chat, "id": id, "messageType": "message", "lastModifiedDateTime": f.now.Format(time.RFC3339Nano),
+		"from": object{"user": object{"id": "member", "displayName": "Test | [member]", "tenantId": "local", "userIdentityType": "aadUser"}},
+		"body": object{"contentType": "html", "content": "<p>private &amp; <a href=\"https://example.invalid/\">link</a></p>"}}
+}
+
+// Seal independently, with the public DER certificate from POST /subscriptions.
+func (f *fixture) notice(id int, m object, change string) object {
+	b64 := base64.StdEncoding
+	der, err := b64.DecodeString(f.sub["encryptionCertificate"].(string))
+	must(f.t, err)
+	cert, err := x509.ParseCertificate(der)
+	must(f.t, err)
+	key := make([]byte, 32)
+	_, err = rand.Read(key)
+	must(f.t, err)
+	wrapped, err := rsa.EncryptOAEP(sha1.New(), rand.Reader, cert.PublicKey.(*rsa.PublicKey), key, nil)
+	must(f.t, err)
+	data, _ := json.Marshal(m)
+	pad := 16 - len(data)%16
+	data = append(data, bytes.Repeat([]byte{byte(pad)}, pad)...)
+	block, _ := aes.NewCipher(key)
+	cipher.NewCBCEncrypter(block, key[:16]).CryptBlocks(data, data)
+	mac := hmac.New(sha256.New, key)
+	mac.Write(data)
+	item := object{"changeType": change, "tenantId": "local", "subscriptionId": "sub", "clientState": f.sub["clientState"],
+		"resource":         fmt.Sprintf("chats('%s')/messages('%s')", chat, m["id"]),
+		"encryptedContent": object{"encryptionCertificateId": f.sub["encryptionCertificateId"], "data": b64.EncodeToString(data), "dataKey": b64.EncodeToString(wrapped), "dataSignature": b64.EncodeToString(mac.Sum(nil))}}
+	f.rows = append(f.rows, object{"id": id, "kind": "notification", "received_at": f.now.Unix(), "payload": object{"value": []object{item}, "validationTokens": []string{f.jwt(nil)}}})
+	return item
+}
+
+func (f *fixture) lifecycle(id int, kind string) {
+	item := object{"clientState": f.sub["clientState"], "subscriptionId": "sub", "tenantId": "local", "lifecycleEvent": kind}
+	f.rows = append(f.rows, object{"id": id, "kind": "lifecycle", "received_at": f.now.Unix(), "payload": object{"value": []object{item}}})
+}

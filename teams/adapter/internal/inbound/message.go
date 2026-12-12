@@ -1,0 +1,204 @@
+package inbound
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+
+	"golang.org/x/net/html"
+)
+
+type identity struct{ ID, DisplayName, TenantID, UserIdentityType string }
+type member struct {
+	UserID, TenantID, Email string
+	Roles                   []string
+}
+type message struct {
+	ID, ChatID, MessageType, ETag       string
+	LastModifiedDateTime                time.Time
+	LastEditedDateTime, DeletedDateTime string
+	From                                struct{ User, Application *identity }
+	Body                                struct{ Content, ContentType string }
+	Attachments                         []struct{ Name, ContentType string }
+	Reactions                           []struct{ ReactionType string }
+	change                              string
+}
+
+func clean(s string) string {
+	return strings.TrimSpace(strings.Map(func(c rune) rune {
+		if unicode.Is(unicode.Cf, c) && c != '\u200d' || c == '\u00ad' {
+			return -1
+		}
+		if unicode.IsControl(c) && c != '\n' && c != '\t' {
+			return -1
+		}
+		return c
+	}, s))
+}
+func field(s string) string {
+	return strings.Join(strings.FieldsFunc(clean(s), func(c rune) bool {
+		return unicode.IsSpace(c) || strings.ContainsRune("[]<>|", c)
+	}), " ")
+}
+
+func (r *Reader) speaker(ctx context.Context, m message) (identity, string, string, bool) {
+	who := m.From.User
+	bot := m.From.Application != nil
+	if bot {
+		who = m.From.Application
+	}
+	if who == nil {
+		who = &identity{}
+	}
+	u := *who
+	class := "external"
+	address := ""
+	if !bot && u.ID != "" && !strings.EqualFold(u.UserIdentityType, "anonymousGuest") {
+		var found *member
+		err := pages(ctx, r, "chats/"+url.PathEscape(m.ChatID)+"/members", func(v member) error {
+			if v.UserID == u.ID && (u.TenantID == "" || u.TenantID == v.TenantID) {
+				if found != nil {
+					return errRemote
+				}
+				found = &v
+			}
+			return nil
+		})
+		if err == nil && found != nil && found.TenantID != "" {
+			u.TenantID = found.TenantID
+			address = found.Email
+			guest := found.Roles == nil
+			for _, role := range found.Roles {
+				if strings.EqualFold(role, "guest") {
+					guest = true
+				}
+			}
+			switch {
+			case r.owner(u.TenantID, u.ID):
+				class = "owner"
+			case u.TenantID == r.account.Tenant && !guest:
+				class = "organization"
+			}
+		}
+	}
+	if address == "" {
+		address = "teams:" + u.TenantID + "/" + u.ID
+	}
+	if u.DisplayName == "" {
+		u.DisplayName = "unknown"
+	}
+	if u.ID == "" {
+		u.ID = "unknown"
+	}
+	return u, strings.ReplaceAll(field(address), " ", ""), class, bot
+}
+
+func plain(body string) string {
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	var visit func(*html.Node)
+	visit = func(n *html.Node) {
+		if n.Type == html.TextNode {
+			b.WriteString(n.Data)
+			return
+		}
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "script", "style", "head":
+				return
+			case "br":
+				b.WriteByte('\n')
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			visit(child)
+		}
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "a":
+				for _, attr := range n.Attr {
+					if attr.Key == "href" && attr.Val != "" {
+						b.WriteString(": " + attr.Val)
+					}
+				}
+			case "p", "div", "li", "tr":
+				b.WriteByte('\n')
+			}
+		}
+	}
+	visit(doc)
+	return strings.TrimSpace(b.String())
+}
+
+func (m message) text() string {
+	if m.change == "deleted" || m.DeletedDateTime != "" {
+		return "deleted"
+	}
+	body := m.Body.Content
+	if strings.EqualFold(m.Body.ContentType, "html") {
+		body = plain(body)
+	}
+	if m.change == "updated" || m.LastEditedDateTime != "" {
+		body = "edited: " + body
+	}
+	for _, a := range m.Attachments {
+		body += "\nattachment: " + field(a.Name+" "+a.ContentType)
+	}
+	for _, v := range m.Reactions {
+		body += "\nreaction: " + field(v.ReactionType)
+	}
+	lines := strings.Split(clean(body), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "[from:") {
+			lines[i] = "> " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (r *Reader) deliver(ctx context.Context, m message) error {
+	if !validID(m.ID) || !validID(m.ChatID) {
+		r.drop("message id")
+		return nil
+	}
+	version := m.ETag
+	if !m.LastModifiedDateTime.IsZero() {
+		version = m.LastModifiedDateTime.UTC().Format(time.RFC3339Nano)
+	}
+	if version == "" {
+		r.drop("version")
+		return nil
+	}
+	item := "teams:" + m.ChatID + "/" + m.ID
+	key := digest([]byte(item + "\x00" + version))
+	if result, ok := r.s.Results[key]; ok {
+		if id, pending := strings.CutPrefix(result, "pending/"); pending {
+			return r.receipt(ctx, key, id)
+		}
+		return nil
+	}
+	if m.MessageType == "systemEventMessage" || m.MessageType == "chatEvent" {
+		r.drop("system event")
+		return r.remember(key, "system event")
+	}
+	if m.From.User != nil && m.From.User.ID == r.me {
+		r.drop("self")
+		return r.remember(key, "self")
+	}
+	who, address, class, bot := r.speaker(ctx, m)
+	name := field(who.DisplayName)
+	frame := fmt.Sprintf("[from: %s <%s> | %s | item %s]", name, address, class, item)
+	msg := map[string]any{
+		"conversation":        map[string]string{"scope_id": r.cfg.City, "provider": "teams", "account_id": r.me, "conversation_id": m.ChatID, "kind": "room"},
+		"actor":               map[string]any{"id": who.ID, "display_name": name, "is_bot": bot},
+		"provider_message_id": item + "#" + version, "dedup_key": "teams-" + key,
+		"text": frame + "\n" + m.text(), "received_at": r.now().UTC(),
+	}
+	return r.handoff(ctx, key, msg)
+}

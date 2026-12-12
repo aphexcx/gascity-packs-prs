@@ -1,0 +1,151 @@
+package inbound
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rsa"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// Published Microsoft Graph change notification service, independent of
+// the app registration used by this box.
+const graphPublisher = "0bf30f3b-4a52-48df-9a82-234910c4a086"
+const signingKeys = "https://login.microsoftonline.com/common/discovery/keys"
+
+type keySet struct {
+	endpoint string
+	fetched  time.Time
+	keys     map[string]*rsa.PublicKey
+}
+
+func (k *keySet) lookup(ctx context.Context, now time.Time, id string) (*rsa.PublicKey, error) {
+	if now.Sub(k.fetched) >= time.Hour || (k.keys[id] == nil && now.Sub(k.fetched) > time.Minute) {
+		var doc struct {
+			Keys []struct{ Kid, Kty, N, E, Use string }
+		}
+		if err := request(ctx, "GET", k.endpoint, "", nil, &doc); err != nil {
+			return nil, errRemote
+		}
+		keys := map[string]*rsa.PublicKey{}
+		for _, j := range doc.Keys {
+			if j.Kty != "RSA" || j.Kid == "" || (j.Use != "" && j.Use != "sig") {
+				continue
+			}
+			n, e1 := base64.RawURLEncoding.DecodeString(j.N)
+			e, e2 := base64.RawURLEncoding.DecodeString(j.E)
+			if e1 != nil || e2 != nil || len(n) < 256 || len(e) > 4 {
+				continue
+			}
+			keys[j.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(new(big.Int).SetBytes(e).Int64())}
+		}
+		if len(keys) == 0 {
+			return nil, errRemote
+		}
+		k.keys, k.fetched = keys, now
+	}
+	key := k.keys[id]
+	if key == nil {
+		return nil, errors.New("unknown signing key")
+	}
+	return key, nil
+}
+
+type claims struct {
+	jwt.RegisteredClaims
+	Tenant     string `json:"tid"`
+	Version    string `json:"ver"`
+	AppID      string `json:"appid"`
+	Authorized string `json:"azp"`
+}
+
+// Every token must verify. Bind each item to a verified tenant, including
+// when one collection contains more than one tenant.
+func (r *Reader) validate(ctx context.Context, tokens []string) (map[string]bool, error) {
+	tenants := map[string]bool{}
+	for _, raw := range tokens {
+		c := &claims{}
+		_, err := jwt.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
+			id, _ := t.Header["kid"].(string)
+			if id == "" {
+				return nil, errors.New("missing key id")
+			}
+			return r.keys.lookup(ctx, r.now(), id)
+		}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithTimeFunc(r.now), jwt.WithAudience(r.source.Status().ClientID))
+		// Keep the row on a signing-key server outage.
+		if errors.Is(err, errRemote) {
+			return nil, errRemote
+		}
+		publisher := c.AppID
+		if c.Version == "2.0" {
+			publisher = c.Authorized
+		}
+		if err != nil || publisher != graphPublisher || c.Tenant == "" || c.Issuer != "https://sts.windows.net/"+c.Tenant+"/" {
+			return nil, nil
+		}
+		tenants[c.Tenant] = true
+	}
+	return tenants, nil
+}
+
+func (r *Reader) matches(state string) bool {
+	match := subtle.ConstantTimeCompare([]byte(state), []byte(r.s.ClientState))
+	for _, old := range r.s.Retiring {
+		match |= subtle.ConstantTimeCompare([]byte(state), []byte(old.State))
+	}
+	return match == 1
+}
+
+type encrypted struct {
+	EncryptionCertificateID, DataKey, Data, DataSignature string
+}
+
+// Graph uses OAEP-SHA1 for the one-time AES key. Authenticate ciphertext
+// before CBC decryption. Never return a crypto error or plaintext in logs.
+func (e encrypted) open(key *rsa.PrivateKey) (message, string) {
+	var m message
+	decode := base64.StdEncoding.DecodeString
+	wrapped, a := decode(e.DataKey)
+	data, b := decode(e.Data)
+	signature, c := decode(e.DataSignature)
+	if a != nil || b != nil || c != nil || len(data) == 0 || len(data)%aes.BlockSize != 0 {
+		return m, "encoding"
+	}
+	secret, err := rsa.DecryptOAEP(sha1.New(), nil, key, wrapped, nil)
+	if err != nil {
+		return m, "key"
+	}
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(data)
+	if !hmac.Equal(mac.Sum(nil), signature) {
+		return m, "signature"
+	}
+	block, err := aes.NewCipher(secret)
+	if err != nil {
+		return m, "cipher"
+	}
+	cipher.NewCBCDecrypter(block, secret[:aes.BlockSize]).CryptBlocks(data, data)
+	pad := int(data[len(data)-1])
+	if pad == 0 || pad > aes.BlockSize {
+		return m, "padding"
+	}
+	for _, v := range data[len(data)-pad:] {
+		if int(v) != pad {
+			return m, "padding"
+		}
+	}
+	if json.Unmarshal(data[:len(data)-pad], &m) != nil {
+		return m, "message"
+	}
+	return m, ""
+}

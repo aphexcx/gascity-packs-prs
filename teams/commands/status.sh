@@ -20,5 +20,12 @@ printf '%s\n' "$result" | jq -r '
     "Client id: \(.client_id | reported)",
     "Tenant: \(.tenant | reported)",
     (if (.lapsed_at // "") != "" then "Lapsed: \(.lapsed_at) (\(.lapsed_error // "no code"))" else empty end),
-    (if (.token_expires_at // "") != "" then "Token expires: \(.token_expires_at)" else empty end)
+    (if (.token_expires_at // "") != "" then "Token expires: \(.token_expires_at)" else empty end),
+    (.inbound | if . == null then empty
+     elif .enabled != true then "Inbound: off (set TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL)"
+     elif .enrolled != true then "Inbound: not enrolled (run gc teams enroll)"
+     else "Inbound: enrolled\(if .retrying then ", retrying" else "" end), subscription expires \(.expires // "unknown")",
+          "Last notice: \(.last_notice // "none"), last ack: \(.last_ack // "none")",
+          "Ingress: held \(.held), dropped \(.dropped). Reader rejected \(.rejected)."
+     end)
 '
