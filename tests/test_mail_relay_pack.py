@@ -22,11 +22,13 @@ PACK_DIR = REPO_ROOT / "mail-relay"
 RUN_SH = PACK_DIR / "run.sh"
 README = PACK_DIR / "README.md"
 
-# The stand-in writes its process id, its arguments and the variables gc
-# hands a service to RECORD, one per line, then exits with STAND_IN_EXIT.
+# The stand-in writes its process id, the path it was started by, its
+# arguments and the variables gc hands a service to RECORD, one per line,
+# then exits with STAND_IN_EXIT.
 STAND_IN = """#!/bin/sh
 {
   echo "pid=$$"
+  echo "prog=$0"
   for arg in "$@"; do echo "arg=$arg"; done
   for name in GC_SERVICE_NAME GC_SERVICE_STATE_ROOT GC_SERVICE_SECRETS_DIR GC_SERVICE_SOCKET GC_CITY GC_CITY_PATH; do
     eval "value=\\${$name-unset}"
@@ -239,15 +241,23 @@ def test_a_program_in_the_service_folder_that_cannot_run_is_named_not_bypassed(s
     assert not service.record.exists()
 
 
-def test_a_variable_naming_a_program_that_cannot_run_refuses(service, tmp_path):
+@pytest.mark.parametrize("kind", ["plain file", "folder", "broken link"])
+def test_a_variable_naming_a_program_that_cannot_run_refuses(service, tmp_path, kind):
     service.settings()
     service.program()
-    plain = tmp_path / "plain-file"
-    plain.write_text("#!/bin/sh\nexit 0\n")
-    plain.chmod(0o644)
-    _, code, out, err = service.start({"GC_MAIL_RELAY_BIN": str(plain)})
+    broken = tmp_path / "relay-agent"
+    if kind == "folder":
+        broken.mkdir()
+    elif kind == "broken link":
+        broken.symlink_to(tmp_path / "nowhere")
+    else:
+        broken.write_text("#!/bin/sh\nexit 0\n")
+        broken.chmod(0o644)
+    _, code, out, err = service.start({"GC_MAIL_RELAY_BIN": str(broken)})
     line = _refusal(service, code, out, err)
-    assert f"{plain} (GC_MAIL_RELAY_BIN) is not executable" in line
+    # Something is there, so the line says what is wrong with it, never "no program".
+    assert f"the program at {broken} (GC_MAIL_RELAY_BIN) is not an executable file" in line
+    assert "no program" not in line
     assert not service.record.exists()
 
 
@@ -306,6 +316,7 @@ def _start_and_check(service, extra=None, *, program, settings):
     assert out == "" and err == "", (out, err)
     rec = service.recorded()
     assert rec[0] == f"pid={pid}", (rec, pid)  # exec: the started process is the program
+    assert rec[1] == f"prog={program}", (rec, program)  # and it is this program, not another copy
     assert [l for l in rec if l.startswith("arg=")] == ["arg=run", "arg=--config", f"arg={settings}"]
     env = dict(l[4:].split("=", 1) for l in rec if l.startswith("env "))
     assert env == {
@@ -370,6 +381,7 @@ def test_both_variables_start_the_program_without_a_state_root(service, tmp_path
     assert code == 0 and out == "" and err == "", (code, out, err)
     rec = service.recorded()
     assert rec[0] == f"pid={pid}"
+    assert rec[1] == f"prog={program}", rec
     assert [l for l in rec if l.startswith("arg=")] == ["arg=run", "arg=--config", f"arg={settings}"]
     assert "env GC_SERVICE_STATE_ROOT=unset" in rec
     assert not service.wrote
@@ -404,3 +416,300 @@ def test_settings_values_are_never_printed(service):
 def test_start_script_never_downloads_builds_or_uses_sudo():
     hits = [l for l in RUN_SH.read_text().splitlines() if WORDS.search(l)]
     assert hits == [], hits
+
+
+# The install page's blocks, run as a mayor would paste them, with stand-ins
+# for the commands that reach the network, build or talk to gc.
+
+
+def _page_blocks(heading: str) -> list[str]:
+    """The sh blocks of the page's step whose heading ends with heading."""
+    blocks, block, inside = [], None, False
+    for line in README.read_text().splitlines():
+        if line.startswith("#"):
+            inside = line.startswith("### ") and line.endswith(heading)
+            continue
+        if not inside:
+            continue
+        if block is None and line == "```sh":
+            block = []
+        elif block is not None and line == "```":
+            blocks.append("\n".join(block) + "\n")
+            block = None
+        elif block is not None:
+            block.append(line)
+    assert blocks, f"no sh block under a heading ending {heading!r}"
+    return blocks
+
+
+def _shells() -> list:
+    found = []
+    for name in ("sh", "bash", "zsh"):
+        path = shutil.which(name)
+        mark = () if path else (pytest.mark.skip(reason=f"no {name} on this machine"),)
+        found.append(pytest.param(path or name, id=name, marks=mark))
+    return found
+
+
+# A pasted block runs in the mayor's own shell, where `set -e` is not in
+# force and must not be set: the shell has to outlive a failed step, so the
+# block itself must stop at it. BuildStep.run checks both: a line run after the
+# block reports the block's status, and is missing if the block ended the shell.
+GIT_STAND_IN = """#!/bin/sh
+echo "git $*" >> "$CALLS"
+if [ "$1" = clone ]; then
+  [ "$FAIL" = clone ] && { echo "fatal: could not read from remote repository" >&2; exit 128; }
+  mkdir -p "$3/cmd/gc-mail-relay"
+elif [ "$1" = -C ] && [ "$3" = checkout ]; then
+  [ "$FAIL" = checkout ] && { echo "fatal: reference is not a tree: $5" >&2; exit 128; }
+fi
+exit 0
+"""
+
+# go build writes a stand-in program; go version -m reports BUILT_REV, the
+# commit the stand-in says the program was built from, and BUILT_MODIFIED.
+GO_STAND_IN = """#!/bin/sh
+echo "go $*" >> "$CALLS"
+if [ "$1" = build ]; then
+  [ "$FAIL" = build ] && { echo "build failed" >&2; exit 1; }
+  out=
+  while [ $# -gt 0 ]; do
+    [ "$1" = -o ] && out=$2
+    shift
+  done
+  printf '#!/bin/sh\\necho "program $*" >> "$CALLS"\\nprintf "Available Commands:\\\\n  keygen\\\\n  run\\\\n  send\\\\n"\\n' > "$out"
+  chmod 755 "$out"
+elif [ "$1" = version ]; then
+  printf '%s: go1.27.3\\n\\tbuild\\tvcs=git\\n\\tbuild\\tvcs.revision=%s\\n\\tbuild\\tvcs.modified=%s\\n' "$3" "$BUILT_REV" "${BUILT_MODIFIED:-false}"
+fi
+exit 0
+"""
+
+
+class BuildStep:
+    """A city folder with the service's folder, and stand-in git and go."""
+
+    def __init__(self, tmp: pathlib.Path):
+        self.block = _page_blocks("Build the program")[0]
+        pins = re.findall(r"^GC_FORK_REV=([0-9a-f]{40})$", self.block, re.M)
+        assert len(pins) == 1, self.block
+        self.pin = pins[0]
+        self.city = tmp / "city"
+        self.svc = self.city / ".gc" / "services" / "mail-relay"
+        self.svc.mkdir(parents=True)
+        self.program = self.svc / "gc-mail-relay"
+        tools = tmp / "tools"
+        tools.mkdir()
+        for name, text in (("git", GIT_STAND_IN), ("go", GO_STAND_IN)):
+            (tools / name).write_text(text)
+            (tools / name).chmod(0o755)
+        (tmp / "tmp").mkdir()
+        self.calls = tmp / "calls.txt"
+        self.env = {
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "HOME": str(tmp / "home"),
+            "TMPDIR": str(tmp / "tmp"),
+            "CALLS": str(self.calls),
+            "FAIL": "",
+            "BUILT_REV": self.pin,
+        }
+
+    def earlier_install(self):
+        """A program left by an earlier install, as on a city that rebuilds."""
+        self.program.write_text("#!/bin/sh\necho \"old-program $*\" >> \"$CALLS\"\n")
+        self.program.chmod(0o755)
+        return self.program.read_bytes()
+
+    def run(self, shell, **extra):
+        """Run the block, then one more line in the same shell; return the
+        block's status, its output before that line, its stderr and the calls."""
+        env = dict(self.env, **extra)
+        proc = subprocess.run(
+            [shell], input=self.block + 'echo "after-block status=$?"\n',
+            cwd=self.city, env=env, capture_output=True, text=True, timeout=60,
+        )
+        calls = self.calls.read_text().splitlines() if self.calls.exists() else []
+        out, marker, rest = proc.stdout.rpartition("after-block status=")
+        assert marker and proc.returncode == 0, ("the block ended the shell", proc.returncode, proc.stdout, proc.stderr)
+        return int(rest), out, proc.stderr, calls
+
+
+@pytest.fixture()
+def build_step(tmp_path: pathlib.Path) -> BuildStep:
+    return BuildStep(tmp_path)
+
+
+def _ran(calls, prefix):
+    return [c for c in calls if c.startswith(prefix)]
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_build_step_a_failed_checkout_stops_before_the_build(build_step, shell):
+    old = build_step.earlier_install()
+    code, out, err, calls = build_step.run(shell, FAIL="checkout")
+    assert code != 0, (out, err, calls)
+    assert _ran(calls, "git -C") == [f"git -C {calls[0].split()[-1]} checkout --detach {build_step.pin}"], calls
+    assert _ran(calls, "go ") == [], calls  # nothing built from what the clone left
+    assert _ran(calls, "program") == [] and _ran(calls, "old-program") == [], calls
+    assert build_step.program.read_bytes() == old  # the earlier program is not replaced
+    assert "vcs.revision=" not in out
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_build_step_a_failed_clone_stops_before_the_checkout(build_step, shell):
+    code, out, err, calls = build_step.run(shell, FAIL="clone")
+    assert code != 0, (out, err, calls)
+    assert [c.split()[1] for c in calls] == ["clone"], calls
+    assert not build_step.program.exists()
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_build_step_a_failed_build_shows_no_program(build_step, shell):
+    build_step.earlier_install()
+    code, out, err, calls = build_step.run(shell, FAIL="build")
+    assert code != 0, (out, err, calls)
+    assert _ran(calls, "go version") == [] and _ran(calls, "old-program") == [], calls
+    assert "vcs.revision=" not in out
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_build_step_proves_the_program_was_built_from_the_pin(build_step, shell):
+    code, out, err, calls = build_step.run(shell)
+    assert code == 0, (out, err, calls)
+    assert [c.split()[1] for c in calls if c.startswith(("git ", "go "))] == ["clone", "-C", "build", "version", "version"]
+    assert f"vcs.revision={build_step.pin}" in out
+    assert "vcs.modified=false" in out
+    for command in ("keygen", "run", "send"):
+        assert f"  {command}" in out
+    assert _ran(calls, "program") == ["program --help"], calls
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_build_step_refuses_a_program_built_from_another_commit(build_step, shell):
+    other = "0123456789abcdef0123456789abcdef01234567"
+    code, out, err, calls = build_step.run(shell, BUILT_REV=other)
+    assert code != 0, (out, err, calls)
+    assert _ran(calls, "program") == [], calls  # no "it worked" line after a wrong commit
+    assert "Available Commands" not in out
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_build_step_refuses_a_program_built_from_changed_files(build_step, shell):
+    code, out, err, calls = build_step.run(shell, BUILT_MODIFIED="true")
+    assert code != 0, (out, err, calls)
+    assert _ran(calls, "program") == [], calls
+    assert "Available Commands" not in out
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_build_step_leaves_errexit_off_in_the_mayors_shell(build_step, shell):
+    """After a good run a failing command does not end the mayor's shell."""
+    build_step.block += "false\n"
+    code, out, err, calls = build_step.run(shell)
+    assert code == 1, (out, err, calls)
+
+
+def test_build_step_names_the_pin_as_its_proof():
+    """The 'it worked' words name the commit lines, not only the help."""
+    text = README.read_text()
+    step = text[text.index("### 2. Build the program") : text.index("### 3. ")]
+    after = step[step.rindex("```") :]
+    assert "vcs.revision=" in after and "GC_FORK_REV" in after, after
+    assert "vcs.modified=false" in after, after
+    assert "-buildvcs=true" in _page_blocks("Build the program")[0]
+
+
+# Step 5's check line reads the agent's newest start only.
+
+GC_STAND_IN = """#!/bin/sh
+exit 0
+"""
+
+OLD_START = [
+    "2026-12-01T10:00:00Z start city=alpha place=0 keys=1 peers=1 key-id=k1",
+    "2026-12-01T10:00:01Z published key-id=k1 issued=1",
+    "2026-12-01T10:05:00Z stop place=3",
+]
+
+# How an earlier run that published can end: the agent stops and says so, or
+# it is killed or crashes and writes no stop line.
+OLD_RUNS = pytest.mark.parametrize("old", [OLD_START, OLD_START[:2]], ids=["stopped", "killed"])
+
+
+def _step5(tmp: pathlib.Path, shell: str, log: list[str]):
+    svc = tmp / "city" / ".gc" / "services" / "mail-relay"
+    (svc / "logs").mkdir(parents=True)
+    (svc / "logs" / "service.log").write_text("\n".join(log) + "\n")
+    tools = tmp / "tools"
+    tools.mkdir()
+    (tools / "gc").write_text(GC_STAND_IN)
+    (tools / "gc").chmod(0o755)
+    block = _page_blocks("Start the service and see it ready")[0]
+    proc = subprocess.run(
+        [shell], input=block, cwd=tmp / "city", capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{tools}:/usr/bin:/bin", "HOME": str(tmp / "home")},
+    )
+    assert proc.stderr == "", proc.stderr
+    return proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_shows_the_published_line_of_the_newest_start(tmp_path, shell):
+    log = OLD_START + [
+        "2026-12-01T11:00:00Z start city=alpha place=3 keys=1 peers=1 key-id=k1",
+        "2026-12-01T11:00:01Z published key-id=k1 issued=1",
+    ]
+    assert _step5(tmp_path, shell, log) == [log[-1]]
+
+
+@OLD_RUNS
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_shows_no_old_published_line_after_a_start_that_did_not_publish(tmp_path, shell, old):
+    log = old + [
+        "2026-12-01T11:00:00Z start city=alpha place=3 keys=1 peers=1 key-id=k1",
+        "2026-12-01T11:00:01Z publish-failed reason=unreachable",
+    ]
+    assert _step5(tmp_path, shell, log) == []
+
+
+@OLD_RUNS
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_shows_no_old_published_line_after_the_start_script_refused(tmp_path, shell, old):
+    log = old + [
+        "mail-relay: not starting: no settings file at /x/settings.toml; see README.md \"Write the settings file\"",
+    ]
+    assert _step5(tmp_path, shell, log) == []
+
+
+@OLD_RUNS
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_shows_no_old_published_line_after_the_program_refused(tmp_path, shell, old):
+    log = old + ["settings: relay-url: required"]
+    assert _step5(tmp_path, shell, log) == []
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_keeps_a_republish_after_the_newest_start(tmp_path, shell):
+    log = OLD_START + [
+        "2026-12-01T11:00:00Z start city=alpha place=3 keys=1 peers=1 key-id=k1",
+        "2026-12-01T11:00:01Z publish-failed reason=unreachable",
+        "2026-12-01T11:00:09Z published key-id=k1 issued=1",
+        "2026-12-01T11:02:00Z filed id=m1 from=hub",
+    ]
+    assert _step5(tmp_path, shell, log) == [log[-2]]
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_shows_no_published_line_after_the_agent_stopped(tmp_path, shell):
+    """A restart whose new process gc could not launch leaves the stop line last."""
+    assert _step5(tmp_path, shell, OLD_START) == []
+
+
+@pytest.mark.parametrize("shell", _shells())
+def test_step5_reads_the_event_word_not_text_inside_a_line(tmp_path, shell):
+    log = OLD_START + [
+        "2026-12-01T11:00:00Z start city=alpha place=3 keys=1 peers=1 key-id=k1",
+        "2026-12-01T11:00:01Z publish-failed reason=unreachable",
+        '2026-12-01T11:02:00Z filed id="m1 published key-id=k9" from=hub',
+    ]
+    assert _step5(tmp_path, shell, log) == []
