@@ -177,8 +177,10 @@ func (s *Source) renew(ctx context.Context) (string, error) {
 		return "", ctx.Err()
 	}
 	if err == nil {
-		s.served(ctx, tok)
-		return tok.AccessToken, nil
+		if err = s.served(ctx, tok); err == nil {
+			return tok.AccessToken, nil
+		}
+		return s.failed(err)
 	}
 	if keyholder.Permanent(err) {
 		var refusal *keyholder.Refusal
@@ -207,8 +209,13 @@ func (s *Source) learn(ctx context.Context) {
 
 // served installs a new token. The account is learned and the outage ended
 // first, so whoever sees ready also sees the account and no running outage.
-func (s *Source) served(ctx context.Context, tok keyholder.Token) {
+// A token that has expired by then, served expired or run out during the
+// account lookup, is refused: it changes nothing and the caller fails.
+func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
 	s.learn(ctx)
+	if !s.opts.Now().Before(tok.ExpiresAt) {
+		return fmt.Errorf("the key holder served a token that expired at %s", tok.ExpiresAt.UTC().Format(time.RFC3339))
+	}
 	if s.opts.Recovered != nil {
 		s.opts.Recovered()
 	}
@@ -225,6 +232,7 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) {
 	if was.State != Ready {
 		s.opts.Log.Info("teams sign-in ready", "operation", "token", "was", string(was.State))
 	}
+	return nil
 }
 
 func (s *Source) refused(ctx context.Context, code string) {
