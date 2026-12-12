@@ -12,16 +12,21 @@ account, not a bot.
 
 ## What this version can do
 
-This version keeps the sign-in working and reports its state. It reads no
-Teams message and sends none: nothing reaches you from Teams yet, and you
-cannot answer anyone there. When someone asks you to write in Teams, say
-that this box cannot yet.
+Use the item or chat id you were given. Never guess a destination.
 
-Two commands exist:
+- `gc teams reply-current --to <item> --body TEXT` answers a turn. Copy
+  the whole `teams:<chatId>/<messageId>` item. The answer goes to that
+  chat without quoting the message or starting a thread.
+- `gc teams publish --conversation-id <chatId> --body TEXT` starts a
+  message in a known chat. Both commands take plain text. Use
+  `--body-file PATH` in place of `--body TEXT` for a file. If you lose
+  the answer, repeat the same command with the printed
+  `--idempotency-key KEY`. Never use a fresh key to retry an uncertain send.
 
 - `gc teams status` shows the state (`initializing`, `needs-sign-in` or
   `ready`) and why, the account the key holder signs in as, and the client
-  id and tenant of the app registration it signs in through.
+  id and tenant of the app registration it signs in through. It also shows
+  how many sends succeeded, how many are waiting and the last send error.
 - `gc teams auth --check` asks the key holder for a token and Microsoft
   Graph who that token signs in as. It changes nothing.
 
@@ -52,10 +57,17 @@ mail. Look again later, or tell the owner when it lasts.
 
 ## Writing in Teams
 
+The account hears every message in its chats. Most of the room talking
+needs nothing from you. Join in only when you can add something specific,
+such as an answer you know, a factual correction or information the room
+clearly needs. When unsure, stay silent.
+
+If asked directly whether you are an AI, say you are an AI. Never claim to
+be a person. Do not add an AI line to a message on your own.
+
 Microsoft's rule for chat messages sent through Graph:
 
 > It's a violation of the terms of use to use Microsoft Teams as a log file. Only send messages that people will read.
 
-When this box can write in Teams, post answers and questions that people
-will read. Never post status chatter, progress logs, test messages or
-anything written for a machine.
+Post answers and questions that people will read. Never post status
+chatter, progress logs, test messages or anything written for a machine.

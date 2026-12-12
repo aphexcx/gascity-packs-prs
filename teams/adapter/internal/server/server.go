@@ -1,5 +1,4 @@
-// Package server answers gc on the service socket: /healthz and /status.
-// This version registers no inbound or outbound route.
+// Package server answers gc on the private Teams service socket.
 package server
 
 import (
@@ -13,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"teams-adapter/internal/outbound"
 	"teams-adapter/internal/token"
 )
 
@@ -23,8 +23,11 @@ type Health struct {
 }
 
 // New returns the service's handler, reading the state through status.
-func New(status func() token.Status) http.Handler {
+func New(status func() token.Status, city string, sender *outbound.Sender) http.Handler {
 	mux := http.NewServeMux()
+	if sender != nil {
+		routes(mux, city, sender)
+	}
 	// /healthz always answers 200, so gc keeps the service up while the
 	// sign-in is missing: a restart would not sign anyone in.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -37,7 +40,14 @@ func New(status func() token.Status) http.Handler {
 		respond(w, Health{State: st.State, Reason: st.Reason})
 	})
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
-		respond(w, status())
+		var st outbound.Status
+		if sender != nil {
+			st = sender.Status()
+		}
+		respond(w, struct {
+			token.Status
+			Outbound outbound.Status `json:"outbound"`
+		}{status(), st})
 	})
 	return mux
 }

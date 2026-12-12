@@ -66,10 +66,13 @@ class SkillTest(unittest.TestCase):
         self.assertTrue(named, "the skill names no verb")
         self.assertLessEqual(named, verbs(), f"verbs that do not exist: {named - verbs()}")
 
-    def test_the_open_question_of_saying_ai_gets_no_line(self):
-        # Whether the box's account says it is an AI assistant is open (README,
-        # Open questions); the skill takes no side.
-        self.assertIsNone(re.search(r"\bAI\b|\bassistant\b|artificial intelligence|\bhuman\b", self.text, re.I))
+    def test_when_to_write_and_what_to_say_if_asked(self):
+        text = " ".join(self.text.split())
+        for phrase in ("gc teams reply-current --to", "gc teams publish --conversation-id",
+                       "When unsure, stay silent.", "something specific", "every message",
+                       "asked directly", "say you are an AI", "Never claim to be a person",
+                       "Do not add an AI line"):
+            self.assertIn(phrase, text)
 
     def test_every_refusal_code_the_skill_names_is_explained_by_the_adapter(self):
         source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
@@ -94,10 +97,14 @@ class ReadmeTest(unittest.TestCase):
     def test_the_admins_list_has_five_steps(self):
         self.assertEqual(len(re.findall(r"^\d\. ", self.section("What the customer's admin does"), re.M)), 5)
 
-    def test_the_open_questions_are_five_plain_lines_and_include_saying_ai(self):
-        open_items = re.findall(r"^- ", self.section("Open questions that bear on a customer"), re.M)
-        self.assertEqual(len(open_items), 5)
-        self.assertIn("AI assistant", self.section("Open questions that bear on a customer"))
+    def test_outbound_and_the_ai_rule_are_settled(self):
+        questions = self.section("Open questions that bear on a customer")
+        self.assertEqual(len(re.findall(r"^- ", questions, re.M)), 4)
+        self.assertNotIn("AI", questions)
+        self.assertNotIn("Outbound", self.section("Not built yet"))
+        for phrase in ("gc teams reply-current", "gc teams publish", "asked directly",
+                       "never claims to be a person", "no automatic AI line"):
+            self.assertIn(phrase, " ".join(self.text.split()))
 
     def test_the_app_registration_is_configuration(self):
         text = self.section("The app registration is configuration")

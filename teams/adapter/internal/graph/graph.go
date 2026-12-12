@@ -1,6 +1,4 @@
-// Package graph holds the adapter's Microsoft Graph calls. In this version
-// there is one: GET /v1.0/me, which gc teams auth --check uses to prove the
-// key holder's token works.
+// Package graph holds the adapter's Microsoft Graph account and chat calls.
 package graph
 
 import (

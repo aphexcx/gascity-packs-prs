@@ -111,3 +111,69 @@ Changes:
   has no ledger yet.
 - `GET /v1/info` may also report the sign-in's `client_id` and `tenant_id`;
   `gc teams status` shows them when present. The pack holds neither.
+
+## T5. Sending a chat message
+
+Measured before implementation at the same gchat revision,
+`9aed2533f0a533e8292412120639ef7d9e83c82a`. Go paths below start at
+`gchat/adapter/internal/`.
+
+1. `commands/reply-current.sh:4` calls `commands/send.sh`. Lines 11–61 of
+   that script check the target and body. Lines 62–84 print a supplied or
+   random key before streaming JSON to `commands/publish`. The city proxy
+   URL and POST are in `commands/common.sh:12–14,35–38`.
+2. `server/server.go:138–140,836–853` receives the command. With a session
+   it asks gc to check the binding and record the send through
+   `extmsg/outbound`. No session or a missing binding takes the direct route
+   (lines 1026–1030,1053–1065,1077–1079). A different owner is an error
+   (`gcclient/gcclient.go:172–182`).
+3. The adapter registers its provider, account and service proxy URL at
+   `extmsg/adapters` (`server/server.go:1279–1304`,
+   `gcclient/gcclient.go:193–203`). gc appends `/publish`. That handler
+   calls the same sender and answers with a receipt, including on failure
+   (`server/server.go:552–565`, `wire/wire.go:89–107`).
+4. `server/server.go:570–606,624–654,688–731` saves the intent and a
+   request ID per part, serializes by key and reuses the receipt.
+   `chat/chat.go:284–302,839–875` calls Google's message create with that
+   request ID, waits for write capacity and retries throttles and safe
+   transient failures with backoff and the server's delay. The default
+   retry budget is 30 seconds. Pending command records get another pass
+   after restart. gc owns callback retries (`server/server.go:1241–1276`).
+
+For Teams, gc supplies the service mount in `GC_SERVICE_URL_PREFIX`
+(`internal/workspacesvc/proxy_process.go:221–235` in gc). That path
+identifies the city even when the service lacks the command's
+`GC_CITY_NAME`. The callback base includes the mount. gc appends
+`/publish` in `internal/extmsg/http_adapter.go:82` and records a delivered
+receipt in `internal/extmsg/outbound.go:151–226`.
+
+### What Graph changes
+
+The saved send reference (`chat-post-messages.txt:30–64`) requires
+`ChatMessage.Send` and returns a chatMessage on HTTP 201. There is no
+request ID for deduplication. The send, chatMessage resource, throttling
+and API terms pages give **no byte or character limit for a chat body**.
+Oversize rejection is **NOT TESTED** for that reason. A Graph rejection
+comes back to the caller. The throttle table (`throttling.txt:1651–1666`)
+allows one POST per second per user and per chat. One account-wide FIFO
+covers both limits, including retries.
+
+The two Teams commands and gc's `/publish` callback share that queue and
+one durable record per hashed key beside the outage file. The adapter saves
+the attempt time, account and a fingerprint of the chat and text before
+posting. A completed key
+returns its message id or refusal. A lost response, 5xx or unfinished
+attempt after restart calls for a read before another POST. Read newest
+first (`chat-list-messages.txt:56–68`, `Chat.Read`, 50 per page), following
+pages back to the attempt. Match the signed-in user id, creation time and
+plain text, allowing for HTML escaping and line breaks. A match supplies
+the missing receipt. An incomplete read cannot authorize a resend. Check
+again at least a second after a complete miss to allow for delayed visibility.
+Keep the original timestamp across retries. After three uncertain attempts
+return a transient failure and keep the record for a same-key retry.
+
+Graph cannot guarantee exactly-once delivery here. Another writer
+using the same account, chat and text at the same time is indistinguishable.
+An edit, late visibility or clock skew can also affect the comparison.
+No token or message text belongs in a log. The queue is in memory and is
+discarded on a sign-in refusal. Recovery alone never starts a send.

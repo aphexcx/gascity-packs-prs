@@ -66,6 +66,7 @@ type Status struct {
 
 // Account is the key holder's account of the sign-in, from GET /v1/info.
 type Account struct {
+	SubjectID   string `json:"-"` // Graph's user id for outbound delivery
 	Subject     string `json:"subject,omitempty"`
 	ClientID    string `json:"client_id,omitempty"`
 	Tenant      string `json:"tenant,omitempty"`
@@ -79,10 +80,12 @@ type Source struct {
 	opts Options
 	gate chan struct{}
 
-	mu       sync.Mutex
-	tok      keyholder.Token
-	servedAt time.Time
-	status   Status
+	mu        sync.Mutex
+	tok       keyholder.Token
+	servedAt  time.Time
+	status    Status
+	signIn    context.Context
+	endSignIn context.CancelCauseFunc
 }
 
 // New returns a Source in initializing; Run or Token asks the key holder.
@@ -105,7 +108,8 @@ func New(m Minter, opts Options) *Source {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	return &Source{m: m, opts: opts, gate: make(chan struct{}, 1),
+	signIn, end := context.WithCancelCause(context.Background())
+	return &Source{m: m, opts: opts, gate: make(chan struct{}, 1), signIn: signIn, endSignIn: end,
 		status: Status{State: Initializing, Reason: "asking the key holder for a token", Since: opts.Now().UTC()}}
 }
 
@@ -114,6 +118,14 @@ func (s *Source) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status
+}
+
+// SignIn gives a send the lifetime of the current sign-in. A refusal cancels
+// it before any account lookup or notice. Recovery cannot revive old work.
+func (s *Source) SignIn() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.signIn
 }
 
 // renewAt is when the current token is asked for again: Margin before it
@@ -202,7 +214,10 @@ func (s *Source) learn(ctx context.Context) {
 		return
 	}
 	s.mu.Lock()
-	s.status.Account = Account{Subject: info.Subject, ClientID: info.ClientID, Tenant: info.Tenant,
+	if old := s.status.SubjectID; old != "" && info.SubjectID != "" && old != info.SubjectID {
+		s.endSignIn(errors.New("the Teams account changed"))
+	}
+	s.status.Account = Account{SubjectID: info.SubjectID, Subject: info.Subject, ClientID: info.ClientID, Tenant: info.Tenant,
 		LapsedAt: info.LapsedAt, LapsedError: info.LapsedError}
 	s.mu.Unlock()
 }
@@ -222,6 +237,9 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
 	s.mu.Lock()
 	was := s.status
 	s.tok, s.servedAt = tok, s.opts.Now()
+	if s.signIn.Err() != nil {
+		s.signIn, s.endSignIn = context.WithCancelCause(context.Background())
+	}
 	next := Status{State: Ready, Reason: "the key holder serves Graph tokens", Since: was.Since,
 		ExpiresAt: tok.ExpiresAt.UTC(), Account: was.Account}
 	if was.State != Ready {
@@ -241,6 +259,7 @@ func (s *Source) refused(ctx context.Context, code string) {
 	s.tok = keyholder.Token{}
 	s.status = Status{State: NeedsSignIn, Refusal: code, Since: was.Since, Account: was.Account,
 		Reason: fmt.Sprintf("the key holder refused the sign-in (%s): %s; asking again every %s", code, keyholder.Explain(code), s.opts.Retry)}
+	s.endSignIn(fmt.Errorf("%s: %s", NeedsSignIn, s.status.Reason))
 	if was.State != NeedsSignIn {
 		s.status.Since = s.opts.Now().UTC()
 	}
