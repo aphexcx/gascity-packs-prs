@@ -1,0 +1,113 @@
+"""The teams pack's skill, README and files say only what the pack does and hold no identity."""
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+
+PACK = Path(__file__).resolve().parents[1]
+SKILL = PACK / "skills/teams/SKILL.md"
+README = PACK / "README.md"
+GRAPH_RULE = ("> It's a violation of the terms of use to use Microsoft Teams as a log file. "
+              "Only send messages that people will read.")
+GUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+
+
+def pack_files():
+    """Every file of the pack Git would ship: tracked plus untracked, ignored left out."""
+    out = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+                                  cwd=PACK)
+    return [PACK / p for p in out.decode().split("\0") if p and (PACK / p).is_file()]
+
+
+def verbs():
+    return {c.parent.name for c in (PACK / "commands").glob("*/command.toml")}
+
+
+class SkillTest(unittest.TestCase):
+    def setUp(self):
+        self.text = SKILL.read_text()
+
+    def test_frontmatter_names_the_skill(self):
+        head = re.match(r"^---\nname: teams\ndescription: (.+)\n---\n", self.text)
+        self.assertIsNotNone(head, "missing frontmatter")
+        self.assertIn("Teams", head[1])
+
+    def test_graphs_rule_is_quoted_verbatim(self):
+        self.assertIn(GRAPH_RULE + "\n", self.text)
+
+    def test_only_existing_verbs_are_named(self):
+        named = set(re.findall(r"gc teams ([a-z][\w-]*)", self.text))
+        self.assertTrue(named, "the skill names no verb")
+        self.assertLessEqual(named, verbs(), f"verbs that do not exist: {named - verbs()}")
+
+    def test_the_open_question_of_saying_ai_gets_no_line(self):
+        # Whether the box's account says it is an AI assistant is open (README,
+        # Open questions); the skill takes no side.
+        self.assertIsNone(re.search(r"\bAI\b|\bassistant\b|artificial intelligence|\bhuman\b", self.text, re.I))
+
+    def test_every_refusal_code_the_skill_names_is_explained_by_the_adapter(self):
+        source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
+        for code in re.findall(r"^- `([a-z_]+)`:", self.text, re.M):
+            self.assertIn(f'case "{code}"', source)
+
+
+class ReadmeTest(unittest.TestCase):
+    def setUp(self):
+        self.text = README.read_text()
+
+    def section(self, title):
+        match = re.search(rf"^## {re.escape(title)}\n(.*?)(?=^## |\Z)", self.text, re.M | re.S)
+        self.assertIsNotNone(match, f"missing section {title}")
+        return match[1]
+
+    def test_names_every_verb_and_the_doctor_row(self):
+        for verb in verbs():
+            self.assertIn(f"gc teams {verb}", self.text)
+        self.assertIn("`teams` row", self.text)
+
+    def test_the_admins_list_has_five_steps(self):
+        self.assertEqual(len(re.findall(r"^\d\. ", self.section("What the customer's admin does"), re.M)), 5)
+
+    def test_the_open_questions_are_five_plain_lines_and_include_saying_ai(self):
+        open_items = re.findall(r"^- ", self.section("Open questions that bear on a customer"), re.M)
+        self.assertEqual(len(open_items), 5)
+        self.assertIn("AI assistant", self.section("Open questions that bear on a customer"))
+
+    def test_the_app_registration_is_configuration(self):
+        text = self.section("The app registration is configuration")
+        self.assertIn("This pack holds no client id, tenant id or app name", text)
+
+    def test_every_code_the_adapter_explains_is_in_the_table(self):
+        source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
+        for code in re.findall(r'case "([a-z_]+)"', source):
+            self.assertIn(f"| `{code}` |", self.section("The key holder"))
+
+
+class HygieneTest(unittest.TestCase):
+    def test_no_guid_anywhere_in_the_pack(self):
+        found = [f"{p.relative_to(PACK)}: {m}" for p in pack_files() for m in GUID.findall(p.read_text(errors="replace"))]
+        self.assertEqual(found, [], "a client id, tenant id or other GUID is in the pack")
+
+    def test_the_adapter_never_names_a_refresh_token_or_secret(self):
+        for source in (PACK / "adapter").rglob("*.go"):
+            if source.name.endswith("_test.go"):
+                continue
+            text = source.read_text().lower()
+            for word in ("refresh_token", "refreshtoken", "client_secret", "private key", "offline_access\""):
+                self.assertNotIn(word, text, f"{source.relative_to(PACK)} names {word}")
+
+    def test_no_home_path_in_the_pack(self):
+        this = Path(__file__).resolve()
+        found = [str(p.relative_to(PACK)) for p in pack_files()
+                 if p.resolve() != this and re.search(r"/Users/|/home/[a-z]", p.read_text(errors="replace"))]
+        self.assertEqual(found, [])
+
+    def test_the_adapter_module_needs_no_download(self):
+        mod = (PACK / "adapter/go.mod").read_text()
+        self.assertNotIn("require", mod)
+        self.assertFalse((PACK / "adapter/go.sum").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
