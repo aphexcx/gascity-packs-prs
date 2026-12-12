@@ -125,10 +125,10 @@ For root tests, Gas City roles and worker scripts run the Gas City check (about 
 verify make test-gascity 'PYTEST_ARGS=-q -p no:cacheprovider'
 ```
 
-For handoff, run all fifteen Python directories selected by CI (about nine minutes). Start with a clean checkout if a previous run left a pytest cache inside a packaged skill. Every Python test command disables pytest’s cache because those files appear in the pack’s inventory.
+For handoff, run all sixteen Python directories selected by CI (about nine minutes). Start with a clean checkout if a previous run left a pytest cache inside a packaged skill. Every Python test command disables pytest’s cache because those files appear in the pack’s inventory.
 
 ```sh
-verify python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests scripts/tests follow-through/tests marketplace/tests -q -p no:cacheprovider
+verify python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests scripts/tests follow-through/tests marketplace/tests teams/tests -q -p no:cacheprovider
 ```
 
 Follow-through's Linux CI Node suite takes about one minute.
@@ -187,7 +187,7 @@ verify -C whatsapp/gateway node_modules/.bin/vitest run test
 
 ## Go modules
 
-Use Go 1.22 or later for the root. The Slack modules, board-watcher and Cloudflare runtime specify 1.25.9. Google Chat specifies 1.27.2. The cache probe honors existing absolute cache directories and resolves their locations with downloads disabled. Stop when a compatible local toolchain or cached dependency is missing. Run the blocks listed for the module you touched. The test command disables result caching and emits JSON events for counting passes, skips and failures.
+Use Go 1.22 or later for the root. The Slack modules, board-watcher, Cloudflare runtime and Teams specify 1.25.9. Google Chat specifies 1.27.2. The cache probe honors existing absolute cache directories and resolves their locations with downloads disabled. Stop when a compatible local toolchain or cached dependency is missing. Run the blocks listed for the module you touched. The test command disables result caching and emits JSON events for counting passes, skips and failures.
 
 **Root package**. Vet takes under one minute. Tests take under one minute.
 
@@ -265,6 +265,16 @@ verify -C gchat/adapter go vet ./...
 verify -C gchat/adapter go test -count=1 -json -timeout=30m ./...
 ```
 
+**teams/adapter**. Standard library only. Vet takes under one minute. Tests take under one minute; they serve a fake key holder on a Unix socket and a local fake Graph.
+
+```sh
+verify -C teams/adapter go vet ./...
+```
+
+```sh
+verify -C teams/adapter go test -count=1 -json ./...
+```
+
 ## Not run here, because
 
 The `test-reachable` and combined `test` Make targets include the excluded archive replay test. Use the separate Reachable and full Python checks above for local handoff. [Base measurements](../../../assets/pr-evidence/gp-me0t/round3-measured.md)
@@ -279,7 +289,7 @@ The `registry-validate` and `registry-validate-all` Make targets can fetch the r
 
 ## CI and deployed behavior
 
-Pull requests to main run the Check workflow on the synthetic merge commit. A skill-only change runs the root pytest directory. The workflow also runs the configured Python suites, follow-through Node tests, Gastown shell scripts, the root and four Slack Go modules and the Cloudflare runtime Go tests and vet. CI's installed gc exercises pack lint, composition, order scopes, maintained-pack stand-up, the Gastown baseline and runtime conformance.
+Pull requests to main run the Check workflow on the synthetic merge commit. A skill-only change runs the root pytest directory. The workflow also runs the configured Python suites, follow-through Node tests, Gastown shell scripts, the root and four Slack Go modules, the Teams adapter's Go tests and vet, and the Cloudflare runtime Go tests and vet. CI's installed gc exercises pack lint, composition, order scopes, maintained-pack stand-up, the Gastown baseline and runtime conformance.
 
 No hosted workflow runs Reachable’s Node suite, the Google Chat or board-watcher Go suites, the additional Python suites above, or the WhatsApp and WeCom adapter or gateway JavaScript suites. Root and Slack vet and the format-only registry target also run locally. Go puts binaries in its cache and temporary directory. These checks need no persistent listener. For a test that prints a local port, use lsof with the reported port to check for a remaining listener after exit.
 

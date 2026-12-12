@@ -1,0 +1,17 @@
+# Changelog
+
+## Unreleased
+
+- New pack, version 0.1.0: Microsoft Teams for a box, first slice. One
+  `proxy_process` service, `teams`, whose Go adapter takes Microsoft Graph
+  access tokens only from the box's key holder over its Unix socket
+  (`TEAMS_KEYHOLDER_SOCKET`), never a refresh token. A key holder refusal
+  with HTTP 4xx and a code is `needs-sign-in`, asked again every 30 seconds
+  without a restart, with one `teams: credentials` mail per outage to the
+  configured agent; anything else stays `initializing` and retries.
+  `/healthz` always answers 200. `gc teams auth --check` proves the token
+  with Graph `GET /v1.0/me`; `gc teams status` shows the state, the account
+  and the app registration the key holder signs in through; a doctor row
+  checks all three. The app registration's client id is the key holder's
+  configuration and appears nowhere in this pack. No inbound and no
+  outbound yet.
