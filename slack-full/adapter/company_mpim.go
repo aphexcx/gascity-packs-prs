@@ -75,15 +75,19 @@ const (
 )
 
 // tryHandleMpimEvent applies the group-DM admission gate for a message.mpim
-// event. It ALWAYS writes the HTTP response and returns true (the gateway owns
-// every mpim event): a switchboard-signed mpim — the switchboard also subscribes
-// to message.mpim — is acked 200 with NO receipt and NO legacy dispatch, because
-// the switchboard has no business in agent group DMs and the room path would
-// N-plicate it. A registered agent app's copy admits; origin-key dedup absorbs
-// the other member apps' copies. apps is the caller's once-per-request
+// event. With neither a directory nor registered agent apps, it returns false
+// without writing a response. Otherwise the gateway owns every copy, including
+// the switchboard's, so the legacy room path cannot deliver a duplicate.
+// A registered agent app's copy admits and origin-key dedup absorbs the other
+// member apps' copies. apps is the caller's once-per-request
 // registration snapshot (m7), the SAME one the HMAC verification consulted.
 func (g *companyGateway) tryHandleMpimEvent(w http.ResponseWriter, r *http.Request, env slackEventEnvelope, ev slackMessageEvent, apps *AgentApps) bool {
 	if _, ok := apps.Get(env.APIAppID); !ok {
+		// Without company routing, no agent app can admit another copy of
+		// this group DM. Leave the response and delivery to the legacy room path.
+		if apps.Len() == 0 && g.dirStore.Snapshot() == nil {
+			return false
+		}
 		// Not a registered agent app (the switchboard, or any other unowned app):
 		// ack 200, create no receipt, and do NOT fall through to legacy.
 		w.WriteHeader(http.StatusOK)
