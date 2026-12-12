@@ -1,0 +1,26 @@
+{
+  "value": [
+    {
+      "subscriptionId": "10493aa0-4d29-4df5-bc0c-ef742cc6cd7f",
+      "changeType": "created",
+      "clientState": "<<--SpecifiedClientState-->>",
+      "subscriptionExpirationDateTime": "2021-02-02T10:30:34.9097561-08:00",
+      "resource": "chats('19:8ea0e38b-efb3-4757-924a-5f94061cf8c2_97f62344-57dc-409c-88ad-c4af14158ff5@unq.gbl.spaces')/messages('1612289765949')",
+      "resourceData": {
+        "id": "1612289765949",
+        "@odata.type": "#Microsoft.Graph.chatMessage",
+        "@odata.id": "chats('19:8ea0e38b-efb3-4757-924a-5f94061cf8c2_97f62344-57dc-409c-88ad-c4af14158ff5@unq.gbl.spaces')/messages('1612289765949')"
+      },
+      "encryptedContent": {
+        "data": "<<--EncryptedContent-->",
+        "dataKey": "<<--EnryptedDataKeyUsedForEncryptingContent-->>",
+        "encryptionCertificateId": "<<--IdOfTheCertificateUsedForEncryptingDataKey-->>",
+        "encryptionCertificateThumbprint": "<<--ThumbprintOfTheCertificateUsedForEncryptingDataKey-->>"
+      },
+      "tenantId": "<<--TenantForWhichNotificationWasSent-->>"
+    }
+  ],
+  "validationTokens": [
+    "<<--ValidationTokens-->>"
+  ]
+}
