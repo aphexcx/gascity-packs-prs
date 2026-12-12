@@ -1,0 +1,286 @@
+// Package token keeps the adapter's Microsoft Graph access token and the
+// state of the sign-in behind it: initializing, needs-sign-in or ready.
+//
+// Tokens come only from the box's key holder. A permanent refusal is
+// needs-sign-in, asked again every Retry without a restart; anything else is
+// transient and retried with a backoff. A served token is reused until Margin
+// before its expiry, then asked for again ahead of time by Run.
+package token
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"teams-adapter/internal/keyholder"
+)
+
+// State is the sign-in's state as health and status report it.
+type State string
+
+const (
+	Initializing State = "initializing"
+	NeedsSignIn  State = "needs-sign-in"
+	Ready        State = "ready"
+)
+
+// ErrNeedsSignIn is returned while the key holder refuses permanently.
+var ErrNeedsSignIn = errors.New("the Teams sign-in is needed again")
+
+// Minter is the key holder, as the Source uses it.
+type Minter interface {
+	Token(ctx context.Context, scopes []string) (keyholder.Token, error)
+	Info(ctx context.Context) (keyholder.Info, error)
+}
+
+// Hooks are told about each permanent refusal and each served token.
+type Hooks struct {
+	Refused   func(ctx context.Context, code string)
+	Recovered func()
+}
+
+// Options tune a Source. Zero values take the production defaults.
+type Options struct {
+	Scopes     []string
+	Retry      time.Duration // between asks while needs-sign-in (30 s)
+	Margin     time.Duration // ask for a new token this long before expiry (5 min)
+	MinBackoff time.Duration // first wait after a transient failure (1 s)
+	MaxBackoff time.Duration // longest wait after transient failures (1 min)
+	Now        func() time.Time
+	Log        *slog.Logger
+	Hooks
+}
+
+// Status is what /status reports. It never carries the token.
+type Status struct {
+	State     State     `json:"state"`
+	Reason    string    `json:"reason"`
+	Since     time.Time `json:"since"`
+	Refusal   string    `json:"refusal,omitempty"`
+	ExpiresAt time.Time `json:"token_expires_at,omitzero"`
+	Account
+}
+
+// Account is the key holder's account of the sign-in, from GET /v1/info.
+type Account struct {
+	Subject     string `json:"subject,omitempty"`
+	ClientID    string `json:"client_id,omitempty"`
+	Tenant      string `json:"tenant,omitempty"`
+	LapsedAt    string `json:"lapsed_at,omitempty"`
+	LapsedError string `json:"lapsed_error,omitempty"`
+}
+
+// Source serves access tokens and tracks the sign-in's state.
+type Source struct {
+	m    Minter
+	opts Options
+	gate chan struct{}
+
+	mu     sync.Mutex
+	tok    keyholder.Token
+	status Status
+}
+
+// New returns a Source in initializing; Run or Token asks the key holder.
+func New(m Minter, opts Options) *Source {
+	if opts.Retry <= 0 {
+		opts.Retry = 30 * time.Second
+	}
+	if opts.Margin <= 0 {
+		opts.Margin = 5 * time.Minute
+	}
+	if opts.MinBackoff <= 0 {
+		opts.MinBackoff = time.Second
+	}
+	if opts.MaxBackoff < opts.MinBackoff {
+		opts.MaxBackoff = max(time.Minute, opts.MinBackoff)
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Log == nil {
+		opts.Log = slog.Default()
+	}
+	return &Source{m: m, opts: opts, gate: make(chan struct{}, 1),
+		status: Status{State: Initializing, Reason: "asking the key holder for a token", Since: opts.Now().UTC()}}
+}
+
+// Status returns a copy of the current state.
+func (s *Source) Status() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status
+}
+
+func (s *Source) fresh() bool {
+	return s.tok.AccessToken != "" && s.opts.Now().Before(s.tok.ExpiresAt.Add(-s.opts.Margin))
+}
+
+func (s *Source) usable() bool {
+	return s.tok.AccessToken != "" && s.opts.Now().Before(s.tok.ExpiresAt)
+}
+
+// Token returns an access token for the configured scopes. It reuses the
+// cached one until Margin before its expiry. While needs-sign-in it returns
+// ErrNeedsSignIn without asking: Run does the asking.
+func (s *Source) Token(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	if s.status.State == NeedsSignIn {
+		code := s.status.Refusal
+		s.mu.Unlock()
+		return "", fmt.Errorf("%w: the key holder answered %s", ErrNeedsSignIn, code)
+	}
+	if s.fresh() {
+		tok := s.tok.AccessToken
+		s.mu.Unlock()
+		return tok, nil
+	}
+	s.mu.Unlock()
+	return s.renew(ctx)
+}
+
+// renew asks the key holder once, unless another caller just did.
+func (s *Source) renew(ctx context.Context) (string, error) {
+	select {
+	case s.gate <- struct{}{}:
+		defer func() { <-s.gate }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	s.mu.Lock()
+	if s.status.State != NeedsSignIn && s.fresh() {
+		tok := s.tok.AccessToken
+		s.mu.Unlock()
+		return tok, nil
+	}
+	s.mu.Unlock()
+	mintCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	tok, err := s.m.Token(mintCtx, s.opts.Scopes)
+	cancel()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err == nil {
+		s.served(ctx, tok)
+		return tok.AccessToken, nil
+	}
+	if keyholder.Permanent(err) {
+		var refusal *keyholder.Refusal
+		errors.As(err, &refusal)
+		s.refused(ctx, refusal.Code)
+		return "", fmt.Errorf("%w: %w", ErrNeedsSignIn, err)
+	}
+	return s.failed(err)
+}
+
+// learn refreshes the account from the key holder's GET /v1/info, best
+// effort: the key holder answered a moment ago, and status shows which app
+// and tenant the box signs in through even before the first sign-in.
+func (s *Source) learn(ctx context.Context) {
+	infoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	info, err := s.m.Info(infoCtx)
+	cancel()
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	s.status.Account = Account{Subject: info.Subject, ClientID: info.ClientID, Tenant: info.Tenant,
+		LapsedAt: info.LapsedAt, LapsedError: info.LapsedError}
+	s.mu.Unlock()
+}
+
+// served installs a new token. The account is learned and the outage ended
+// first, so whoever sees ready also sees the account and no running outage.
+func (s *Source) served(ctx context.Context, tok keyholder.Token) {
+	s.learn(ctx)
+	if s.opts.Recovered != nil {
+		s.opts.Recovered()
+	}
+	s.mu.Lock()
+	was := s.status
+	s.tok = tok
+	next := Status{State: Ready, Reason: "the key holder serves Graph tokens", Since: was.Since,
+		ExpiresAt: tok.ExpiresAt.UTC(), Account: was.Account}
+	if was.State != Ready {
+		next.Since = s.opts.Now().UTC()
+	}
+	s.status = next
+	s.mu.Unlock()
+	if was.State != Ready {
+		s.opts.Log.Info("teams sign-in ready", "operation", "token", "was", string(was.State))
+	}
+}
+
+func (s *Source) refused(ctx context.Context, code string) {
+	s.mu.Lock()
+	was := s.status
+	s.tok = keyholder.Token{}
+	s.status = Status{State: NeedsSignIn, Refusal: code, Since: was.Since, Account: was.Account,
+		Reason: fmt.Sprintf("the key holder refused the sign-in (%s): %s; asking again every %s", code, keyholder.Explain(code), s.opts.Retry)}
+	if was.State != NeedsSignIn {
+		s.status.Since = s.opts.Now().UTC()
+	}
+	s.mu.Unlock()
+	s.learn(ctx)
+	if was.State != NeedsSignIn {
+		s.opts.Log.Warn("teams sign-in refused", "operation", "token", "code", code)
+	}
+	if s.opts.Refused != nil {
+		s.opts.Refused(ctx, code)
+	}
+}
+
+func (s *Source) failed(err error) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.status.State == NeedsSignIn:
+		// The refusal stands until the key holder serves a token again.
+		return "", fmt.Errorf("%w: %w", ErrNeedsSignIn, err)
+	case s.usable():
+		s.status.Reason = "renewing the token failed; retrying: " + err.Error()
+		return s.tok.AccessToken, nil
+	default:
+		if s.status.State != Initializing {
+			s.status.Since = s.opts.Now().UTC()
+		}
+		s.tok = keyholder.Token{}
+		s.status.State, s.status.Refusal, s.status.ExpiresAt = Initializing, "", time.Time{}
+		s.status.Reason = err.Error() + "; retrying"
+		return "", err
+	}
+}
+
+// Run keeps the token current until ctx ends: it asks ahead of expiry, every
+// Retry while needs-sign-in, and with a backoff after transient failures.
+func (s *Source) Run(ctx context.Context) {
+	backoff := s.opts.MinBackoff
+	for {
+		_, _ = s.renew(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		s.mu.Lock()
+		state, fresh, expires := s.status.State, s.fresh(), s.tok.ExpiresAt
+		s.mu.Unlock()
+		var wait time.Duration
+		switch {
+		case state == NeedsSignIn:
+			wait, backoff = s.opts.Retry, s.opts.MinBackoff
+		case state == Ready && fresh:
+			wait, backoff = max(expires.Add(-s.opts.Margin).Sub(s.opts.Now()), time.Second), s.opts.MinBackoff
+		default:
+			wait, backoff = backoff, min(2*backoff, s.opts.MaxBackoff)
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}

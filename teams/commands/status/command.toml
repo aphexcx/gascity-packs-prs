@@ -1,0 +1,2 @@
+description = "Show the Teams sign-in's state, the account and the app it signs in through"
+run = "../status.sh"

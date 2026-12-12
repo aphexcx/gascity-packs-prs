@@ -1,0 +1,59 @@
+// Package config reads the adapter's settings from its process environment,
+// which run.sh fills from the service's secrets file.
+package config
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"teams-adapter/internal/graph"
+)
+
+// RequiredKeys names every key the secrets file must set.
+const RequiredKeys = "TEAMS_KEYHOLDER_SOCKET"
+
+// Config is the adapter's whole configuration. It holds no client id, tenant
+// id or secret: the app registration a sign-in goes through is the key
+// holder's configuration.
+type Config struct {
+	KeyholderSocket string // TEAMS_KEYHOLDER_SOCKET (required)
+	Agent           string // TEAMS_AGENT, who gets the sign-in notice (default mayor)
+	StateFile       string // TEAMS_STATE_FILE (default beside the secrets)
+	ServiceSocket   string // GC_SERVICE_SOCKET, set by gc (default beside the state file)
+	GraphBase       string // TEAMS_GRAPH_API_BASE (default Microsoft Graph)
+}
+
+// Load reads the configuration through getenv.
+func Load(getenv func(string) string) (Config, error) {
+	value := func(key string) string { return strings.TrimSpace(getenv(key)) }
+	c := Config{KeyholderSocket: value("TEAMS_KEYHOLDER_SOCKET"), Agent: value("TEAMS_AGENT"),
+		StateFile: value("TEAMS_STATE_FILE"), ServiceSocket: value("GC_SERVICE_SOCKET")}
+	if c.KeyholderSocket == "" {
+		return Config{}, errors.New("secrets: missing required key TEAMS_KEYHOLDER_SOCKET (the key holder's socket); required keys: " + RequiredKeys)
+	}
+	if c.Agent == "" {
+		c.Agent = "mayor"
+	}
+	base, err := graph.Base(getenv("TEAMS_GRAPH_API_BASE"))
+	if err != nil {
+		return Config{}, err
+	}
+	c.GraphBase = base
+	if c.StateFile == "" {
+		switch {
+		case value("GC_TEAMS_ADAPTER_ENV") != "":
+			c.StateFile = filepath.Join(filepath.Dir(value("GC_TEAMS_ADAPTER_ENV")), "state.json")
+		case value("GC_SERVICE_SECRETS_DIR") != "":
+			c.StateFile = filepath.Join(filepath.Dir(filepath.Clean(value("GC_SERVICE_SECRETS_DIR"))), "state.json")
+		case value("HOME") != "":
+			c.StateFile = filepath.Join(value("HOME"), ".config", "gc-teams-adapter", "state.json")
+		default:
+			return Config{}, errors.New("no place for the state file: set TEAMS_STATE_FILE, GC_SERVICE_SECRETS_DIR or HOME")
+		}
+	}
+	if c.ServiceSocket == "" {
+		c.ServiceSocket = filepath.Join(filepath.Dir(c.StateFile), "adapter.sock")
+	}
+	return c, nil
+}
