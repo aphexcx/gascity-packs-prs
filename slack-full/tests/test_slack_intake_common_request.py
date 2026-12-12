@@ -259,3 +259,245 @@ def test_an_unreadable_error_body_still_reports_the_status_code(listener) -> Non
     message = str(excinfo.value)
     assert "-> 500" in message
     assert "error body unreadable" in message
+
+
+class _FixedResponseListener:
+    """Loopback listener that answers one HTTP request with a fixed status and body."""
+
+    def __init__(self, status_line: str, body: bytes, content_type: str = "application/json") -> None:
+        self.status_line = status_line
+        self.body = body
+        self.content_type = content_type
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.port = self.sock.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        try:
+            conn, _ = self.sock.accept()
+        except OSError:
+            return
+        with conn:
+            if not _drain_request(conn):
+                return
+            head = (
+                f"HTTP/1.1 {self.status_line}\r\n"
+                f"Content-Type: {self.content_type}\r\n"
+                f"Content-Length: {len(self.body)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            try:
+                conn.sendall(head + self.body)
+            except OSError:
+                return
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("status_line,expected_status,body,content_type,expected_step", [
+    (
+        "504 Gateway Timeout",
+        504,
+        b'{"title":"Gateway Timeout","status":504,"detail":"outbound failed (step=binding-resolve): context deadline exceeded"}',
+        "application/problem+json",
+        "binding-resolve",
+    ),
+    (
+        "503 Service Unavailable",
+        503,
+        b'{"title":"Service Unavailable","status":503,"detail":"step=binding-resolve: store temporarily unavailable"}',
+        "application/problem+json",
+        "binding-resolve",
+    ),
+    (
+        "422 Unprocessable Entity",
+        422,
+        b'{"title":"Unprocessable Entity","status":422,"detail":"step=session-authorize: session not bound"}',
+        "application/problem+json",
+        "session-authorize",
+    ),
+    (
+        "504 Gateway Timeout",
+        504,
+        b'{"title":"Gateway Timeout","status":504,"detail":"outbound timed out","errors":[{"message":"step=adapter-publish: context deadline exceeded"}]}',
+        "application/problem+json",
+        "adapter-publish",
+    ),
+    (
+        "504 Gateway Timeout",
+        504,
+        b'{"title":"Gateway Timeout","status":504,"step":"delivery-record","detail":"context deadline exceeded"}',
+        "application/problem+json",
+        "delivery-record",
+    ),
+    (
+        "503 Service Unavailable",
+        503,
+        b"step=group-route: store busy\n",
+        "text/plain",
+        "group-route",
+    ),
+])
+def test_http_error_extracts_step_and_http_status(
+    monkeypatch: pytest.MonkeyPatch,
+    status_line: str,
+    expected_status: int,
+    body: bytes,
+    content_type: str,
+    expected_step: str,
+) -> None:
+    common = _import_common()
+    srv = _FixedResponseListener(status_line, body, content_type=content_type)
+    try:
+        monkeypatch.setenv("GC_API_BASE_URL", srv.base_url)
+        with pytest.raises(common.GCAPIError) as excinfo:
+            common.publish_via_gc_outbound(
+                session_id="gc-test-session",
+                scope_id="test-city",
+                provider="slack",
+                account_id="T0TESTWS",
+                conversation_id="D0TESTDM",
+                kind="dm",
+                text="hello",
+            )
+    finally:
+        srv.close()
+    assert excinfo.value.http_status == expected_status
+    assert excinfo.value.step == expected_step
+    assert excinfo.value.timed_out is False
+
+
+@pytest.mark.parametrize("status_line,expected_status,body,content_type", [
+    (
+        "422 Unprocessable Entity",
+        422,
+        b'{"title":"Unprocessable Entity","status":422,"detail":"no active binding for conversation"}',
+        "application/problem+json",
+    ),
+    (
+        "502 Bad Gateway",
+        502,
+        b"upstream adapter unreachable",
+        "text/plain",
+    ),
+])
+def test_http_error_without_step_sets_http_status_and_empty_step(
+    status_line: str,
+    expected_status: int,
+    body: bytes,
+    content_type: str,
+) -> None:
+    common = _import_common()
+    srv = _FixedResponseListener(status_line, body, content_type=content_type)
+    try:
+        with pytest.raises(common.GCAPIError) as excinfo:
+            common._request("POST", f"{srv.base_url}/v0/city/test-city/extmsg/outbound", {"text": "hi"})
+    finally:
+        srv.close()
+    assert excinfo.value.http_status == expected_status
+    assert excinfo.value.step == ""
+    assert excinfo.value.timed_out is False
+    assert f"-> {expected_status}:" in str(excinfo.value)
+
+
+def test_unreadable_error_body_preserves_http_status_and_empty_step(listener) -> None:
+    common = _import_common()
+    lis = listener("error_short_body")
+    with pytest.raises(common.GCAPIError) as excinfo:
+        common._request("GET", lis.url, csrf=False, timeout=5)
+    assert excinfo.value.http_status == 500
+    assert excinfo.value.step == ""
+    assert excinfo.value.timed_out is False
+
+
+@pytest.mark.parametrize("mode", ["stall_header", "stall_body"])
+def test_publish_via_gc_outbound_timeout_names_step_and_uses_35s_default(
+    monkeypatch: pytest.MonkeyPatch, listener, mode: str
+) -> None:
+    common = _import_common()
+    assert common.GC_OUTBOUND_TIMEOUT == 35.0
+
+    recorded: dict[str, float] = {}
+
+    def capture_timeout(method: str, url: str, body=None, *, csrf: bool = True, timeout: float = 30.0):
+        recorded["timeout"] = timeout
+        return {"Receipt": {"Delivered": True, "MessageID": "1.0"}}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(common, "_request", capture_timeout)
+        common.publish_via_gc_outbound(
+            session_id="gc-test-session",
+            scope_id="test-city",
+            provider="slack",
+            account_id="T0TESTWS",
+            conversation_id="D0TESTDM",
+            kind="dm",
+            text="hello",
+        )
+    assert recorded["timeout"] == 35.0
+
+    lis = listener(mode)
+    monkeypatch.setenv("GC_API_BASE_URL", f"http://127.0.0.1:{lis.port}")
+    monkeypatch.setattr(common, "GC_OUTBOUND_TIMEOUT", 0.2)
+    with pytest.raises(common.GCAPIError) as excinfo:
+        common.publish_via_gc_outbound(
+            session_id="gc-test-session",
+            scope_id="test-city",
+            provider="slack",
+            account_id="T0TESTWS",
+            conversation_id="D0TESTDM",
+            kind="dm",
+            text="hello",
+        )
+    assert excinfo.value.step == "gc-outbound-http-timeout"
+    assert excinfo.value.http_status is None
+    assert excinfo.value.timed_out is True
+    assert "step=gc-outbound-http-timeout" in str(excinfo.value)
+
+
+def test_publish_via_gc_outbound_urlerror_timeout_names_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Connect/send timeouts arrive wrapped in URLError(TimeoutError)."""
+    common = _import_common()
+    import urllib.error
+
+    def connect_timeout(*_a, **_k):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", connect_timeout)
+    with pytest.raises(common.GCAPIError) as excinfo:
+        common.publish_via_gc_outbound(
+            session_id="gc-test-session",
+            scope_id="test-city",
+            provider="slack",
+            account_id="T0TESTWS",
+            conversation_id="D0TESTDM",
+            kind="dm",
+            text="hello",
+        )
+    assert excinfo.value.step == "gc-outbound-http-timeout"
+    assert excinfo.value.http_status is None
+    assert excinfo.value.timed_out is True
+    assert "step=gc-outbound-http-timeout" in str(excinfo.value)
+
+
+def test_non_outbound_timeout_keeps_empty_step(listener) -> None:
+    common = _import_common()
+    lis = listener("stall_header")
+    with pytest.raises(common.GCAPIError) as excinfo:
+        common._request("GET", lis.url, csrf=False, timeout=0.2)
+    assert excinfo.value.timed_out is True
+    assert excinfo.value.step == ""
+    assert excinfo.value.http_status is None

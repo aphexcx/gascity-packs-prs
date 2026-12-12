@@ -62,6 +62,8 @@ def _print_failure_envelope(
     conversation_id: str = "",
     session_id: str = "",
     via: str = "",
+    step: str = "",
+    http_status: int | None = None,
 ) -> int:
     """Emit a machine-readable failure envelope on stdout, return exit 1.
 
@@ -74,16 +76,34 @@ def _print_failure_envelope(
     Argument-validation and company-turn contract errors still raise
     SystemExit: those are caller errors whose message IS the product.
     """
-    print(json.dumps({
+    envelope: dict[str, Any] = {
         "delivered": False,
         "stage": stage,
         "error": error,
         "conversation_id": conversation_id,
         "session_id": session_id,
         "via": via,
-    }, indent=2))
-    print(f"slack reply-current {stage} failed: {error}", file=sys.stderr)
+    }
+    if step:
+        envelope["step"] = step
+    if http_status is not None:
+        envelope["http_status"] = http_status
+    print(json.dumps(envelope, indent=2))
+    tags: list[str] = []
+    if step:
+        tags.append(f"step={step}")
+    if http_status is not None:
+        tags.append(f"http_status={http_status}")
+    suffix = f" ({', '.join(tags)})" if tags else ""
+    print(f"slack reply-current {stage} failed{suffix}: {error}", file=sys.stderr)
     return 1
+
+
+def _is_timeout_or_5xx(exc: common.GCAPIError) -> bool:
+    """True when an outbound failure is a timeout or HTTP 5xx (not a binding refusal)."""
+    if exc.timed_out or exc.step == common.GC_OUTBOUND_HTTP_TIMEOUT_STEP:
+        return True
+    return exc.http_status is not None and 500 <= exc.http_status < 600
 
 
 def _load_body(args: argparse.Namespace) -> str:
@@ -639,6 +659,8 @@ def main(argv: list[str]) -> int:
                 error=str(exc),
                 conversation_id=(args.conversation_id or "").strip(),
                 via=args.via,
+                step=exc.step,
+                http_status=exc.http_status,
             )
 
     conv = _resolve_conversation(args, session_id)
@@ -761,19 +783,23 @@ def main(argv: list[str]) -> int:
             # there, gc could never have posted, so the adapter is the
             # correct — and only — route.
             refusal = ""
+            gc_error: common.GCAPIError | None = None
             try:
                 result = common.publish_via_gc_outbound(**publish_kwargs)
             except common.GCAPIError as gc_exc:
+                if _is_timeout_or_5xx(gc_exc):
+                    raise
+                gc_error = gc_exc
                 refusal = str(gc_exc)
                 result = None
             else:
                 delivered, kind = common.interpret_publish_receipt(result)
                 if not delivered and kind == "auth":
                     refusal = "receipt: not delivered, failure_kind=auth"
-            if refusal:
+            if refusal or gc_error is not None:
                 if not common.session_is_mention_only_in(session_id, conv["conversation_id"]):
-                    if result is None:
-                        raise common.GCAPIError(refusal)
+                    if gc_error is not None:
+                        raise gc_error
                     # Not a mention-only room: the auth receipt stands as
                     # gc's answer (reported below like any failed receipt).
                 else:
@@ -791,6 +817,8 @@ def main(argv: list[str]) -> int:
             conversation_id=conv["conversation_id"],
             session_id=session_id,
             via=via,
+            step=getattr(exc, "step", ""),
+            http_status=getattr(exc, "http_status", None),
         )
 
     if args.verbose:
