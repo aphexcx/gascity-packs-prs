@@ -178,6 +178,79 @@ func TestAPermanentRefusalIsNeedsSignInWithExactlyOneNoticeAndALaterTokenLeavesI
 	}
 }
 
+// The key holder's contract is a token about an hour ahead. One that has
+// already expired is no token: it does not end an outage, so the refusal
+// after it is the same outage and sends no second notice.
+func TestAnExpiredTokenDoesNotEndAnOutage(t *testing.T) {
+	kh := fakekeyholder.Start(t)
+	kh.Answer(fakekeyholder.Answer{Status: 401, Code: "sign_in_lapsed"})
+	s, sent, n := running(t, kh.Socket)
+	eventually(t, "needs-sign-in with its notice", func() bool {
+		return s.Status().State == NeedsSignIn && sent.count() == 1
+	})
+	kh.SetLifetime(-time.Hour, time.Now)
+	kh.Mint()
+	from := kh.Mints()
+	eventually(t, "three expired tokens served", func() bool { return kh.Mints() >= from+3 })
+	if st := s.Status(); st.State != NeedsSignIn || n.Outage().IsZero() {
+		t.Fatalf("an expired token ended the outage: status %+v", st)
+	}
+	kh.Answer(fakekeyholder.Answer{Status: 401, Code: "sign_in_lapsed"})
+	from = kh.Mints()
+	eventually(t, "two more refusals", func() bool { return kh.Mints() >= from+2 })
+	if sent.count() != 1 {
+		t.Fatalf("%d notices, want 1: the expired token split one outage in two", sent.count())
+	}
+	kh.SetLifetime(time.Hour, time.Now)
+	kh.Mint()
+	eventually(t, "ready, and the outage ended by a token that works", func() bool {
+		return s.Status().State == Ready && n.Outage().IsZero()
+	})
+}
+
+// slowInfo is a key holder whose GET /v1/info takes d by the test's clock.
+type slowInfo struct {
+	*keyholder.Client
+	c *clock
+	d time.Duration
+}
+
+func (s slowInfo) Info(ctx context.Context) (keyholder.Info, error) {
+	s.c.Advance(s.d)
+	return s.Client.Info(ctx)
+}
+
+// A token that has expired by the time it would be installed, whether it came
+// expired or ran out during the account lookup, is a transient failure: it is
+// not handed out and the state is not ready.
+func TestATokenExpiredBeforeItIsInstalledIsATransientFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		lifetime, lookup time.Duration
+	}{
+		{"expired when served", -time.Minute, 0},
+		{"expired during the account lookup", 5 * time.Second, 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kh := fakekeyholder.Start(t)
+			c := &clock{now: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}
+			kh.SetLifetime(tc.lifetime, c.Now)
+			s := New(slowInfo{client(t, kh.Socket), c, tc.lookup},
+				Options{Scopes: keyholder.GraphScopes, Now: c.Now, Log: quiet})
+			if tok, err := s.Token(context.Background()); err == nil || tok != "" {
+				t.Fatalf("an expired token was handed out: %q, %v", tok, err)
+			}
+			if st := s.Status(); st.State != Initializing || !strings.Contains(st.Reason, "expired") {
+				t.Fatalf("status %+v, want initializing naming the expired token", st)
+			}
+			kh.SetLifetime(time.Hour, c.Now)
+			if _, err := s.Token(context.Background()); err != nil || s.Status().State != Ready {
+				t.Fatalf("a good token after an expired one: %v, status %+v", err, s.Status())
+			}
+		})
+	}
+}
+
 func TestATransientFailureStaysInitializingWithNoNotice(t *testing.T) {
 	kh := fakekeyholder.Start(t)
 	kh.Answer(fakekeyholder.Answer{Status: 502, Code: "endpoint_unavailable"})

@@ -38,6 +38,26 @@ class SkillTest(unittest.TestCase):
         self.assertIsNotNone(head, "missing frontmatter")
         self.assertIn("Teams", head[1])
 
+    def test_frontmatter_values_are_yaml_safe(self):
+        # A bare ": " in an unquoted one-line value makes a strict YAML parser
+        # read a nested mapping ("mapping values are not allowed"), and a
+        # YAML-based skill loader then drops the skill. The same check as
+        # contributing-to-gascity/tests/test_contributing_skill_frontmatter.py.
+        # A quoted value carries no escape either: gc's own reader strips one
+        # pair of quotes and reads no escapes, so both read the same words.
+        body = re.match(r"\A---\n(?P<body>.*?)\n---\n", self.text, re.S)["body"]
+        for line in body.splitlines():
+            m = re.match(r"^(?P<key>[A-Za-z][\w-]*):[ \t](?P<value>\S.*)$", line)
+            if not m:
+                continue
+            key, value = m["key"], m["value"]
+            if value[0] in "\"'":
+                self.assertEqual(value[-1], value[0], f"front matter '{key}' opens a quote it does not close")
+                self.assertNotRegex(value[1:-1], r"[\\" + value[0] + "]",
+                                    f"front matter '{key}' has an escape inside its quotes")
+            elif value[0] not in "|>[{":
+                self.assertNotIn(": ", value, f"front matter '{key}' has an unquoted ': ': quote the value")
+
     def test_graphs_rule_is_quoted_verbatim(self):
         self.assertIn(GRAPH_RULE + "\n", self.text)
 
