@@ -1,0 +1,108 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"teams-adapter/internal/config"
+	"teams-adapter/internal/outbound"
+	"teams-adapter/internal/token"
+)
+
+type conversation struct {
+	Scope    string `json:"scope_id"`
+	Provider string `json:"provider"`
+	Account  string `json:"account_id"`
+	Chat     string `json:"conversation_id"`
+	Kind     string `json:"kind"`
+}
+
+type publishRequest struct {
+	Session      string       `json:"session_id"`
+	Conversation conversation `json:"conversation"`
+	Chat         string       `json:"conversation_id"`
+	ReplyTo      string       `json:"reply_to_message_id"`
+	Text         string       `json:"text"`
+	Key          string       `json:"idempotency_key"`
+}
+
+func routes(mux *http.ServeMux, city string, sender *outbound.Sender) {
+	mux.HandleFunc("POST /commands/publish", func(w http.ResponseWriter, r *http.Request) {
+		var p publishRequest
+		if json.NewDecoder(r.Body).Decode(&p) != nil {
+			http.Error(w, "invalid Teams command", http.StatusBadRequest)
+			return
+		}
+		respond(w, sender.Send(p.Chat, p.Text, p.Key, ""))
+	})
+	mux.HandleFunc("POST /publish", func(w http.ResponseWriter, r *http.Request) {
+		var p publishRequest
+		var result struct {
+			outbound.Receipt
+			Conversation conversation `json:"conversation"`
+		}
+		result.FailureKind = "permanent"
+		if json.NewDecoder(r.Body).Decode(&p) == nil {
+			c := p.Conversation
+			result.Conversation = c
+			if c.Provider == "teams" && c.Account != "" && c.Scope == city && (c.Kind == "room" || c.Kind == "dm") {
+				if p.Key == "" {
+					data, _ := json.Marshal([]any{p.Session, c, p.ReplyTo, p.Text})
+					p.Key = fmt.Sprintf("derived-%x", sha256.Sum256(data))
+				}
+				// Chat messages are flat. ReplyTo identifies the turn for
+				// deduplication only, never a thread or a quoted message.
+				result.Receipt = sender.Send(c.Chat, p.Text, p.Key, c.Account)
+			}
+		}
+		respond(w, result)
+	})
+}
+
+// Register refreshes gc's in-memory registration after either process
+// restarts. gc appends /publish to the private service proxy URL.
+func Register(ctx context.Context, cfg config.Config, source *token.Source, sender *outbound.Sender) {
+	if cfg.APIBase == "" || cfg.CityName == "" {
+		return
+	}
+	city := cfg.APIBase + "/v0/city/" + url.PathEscape(cfg.CityName)
+	callback := city + "/svc/teams"
+	if cfg.ServicePrefix != "" {
+		callback = cfg.APIBase + "/" + cfg.ServicePrefix
+	}
+	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	delay := time.Second
+	for ctx.Err() == nil {
+		if source.Status().State == token.Ready {
+			if id := sender.Account(ctx); id != "" {
+				data, _ := json.Marshal(map[string]any{"provider": "teams", "account_id": id,
+					"callback_url": callback, "capabilities": map[string]any{}})
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, city+"/extmsg/adapters", bytes.NewReader(data))
+				if err != nil {
+					return
+				}
+				req.Header.Set("Content-Type", "application/json")
+				if res, err := client.Do(req); err == nil {
+					_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+					res.Body.Close()
+					if res.StatusCode/100 == 2 {
+						delay = time.Minute
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, time.Minute)
+	}
+}

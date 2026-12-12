@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added `gc teams reply-current`, `gc teams publish` and gc's Teams
+  callback. Sends share a paced queue and durable delivery records.
+  A sign-in refusal clears waiting sends. Status reports sent and queued
+  counts and the last send error. The skill covers when to speak in a chat.
 - New pack, version 0.1.0: Microsoft Teams for a box, first slice. One
   `proxy_process` service, `teams`, whose Go adapter takes Microsoft Graph
   access tokens only from the box's key holder over its Unix socket
@@ -13,5 +17,4 @@
   with Graph `GET /v1.0/me`; `gc teams status` shows the state, the account
   and the app registration the key holder signs in through; a doctor row
   checks all three. The app registration's client id is the key holder's
-  configuration and appears nowhere in this pack. No inbound and no
-  outbound yet.
+  configuration and appears nowhere in this pack.

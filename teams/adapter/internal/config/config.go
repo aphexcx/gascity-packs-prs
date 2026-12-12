@@ -22,13 +22,26 @@ type Config struct {
 	StateFile       string // TEAMS_STATE_FILE (default beside the secrets)
 	ServiceSocket   string // GC_SERVICE_SOCKET, set by gc (default beside the state file)
 	GraphBase       string // TEAMS_GRAPH_API_BASE (default Microsoft Graph)
+	CityName        string
+	APIBase         string
+	ServicePrefix   string
 }
 
 // Load reads the configuration through getenv.
 func Load(getenv func(string) string) (Config, error) {
 	value := func(key string) string { return strings.TrimSpace(getenv(key)) }
 	c := Config{KeyholderSocket: value("TEAMS_KEYHOLDER_SOCKET"), Agent: value("TEAMS_AGENT"),
-		StateFile: value("TEAMS_STATE_FILE"), ServiceSocket: value("GC_SERVICE_SOCKET")}
+		StateFile: value("TEAMS_STATE_FILE"), ServiceSocket: value("GC_SERVICE_SOCKET"),
+		CityName: value("GC_CITY_NAME"), APIBase: strings.TrimRight(value("GC_API_BASE_URL"), "/"),
+		ServicePrefix: strings.Trim(value("GC_SERVICE_URL_PREFIX"), "/")}
+	// gc supplies the proxy mount to a supervised service even when
+	// GC_CITY_NAME is only present in command environments.
+	if parts := strings.Split(c.ServicePrefix, "/"); len(parts) == 5 && parts[0] == "v0" && parts[1] == "city" && parts[3] == "svc" {
+		c.CityName = parts[2]
+	}
+	if c.APIBase == "" && c.CityName != "" {
+		c.APIBase = "http://127.0.0.1:8372"
+	}
 	if c.KeyholderSocket == "" {
 		return Config{}, errors.New("secrets: missing required key TEAMS_KEYHOLDER_SOCKET (the key holder's socket); required keys: " + RequiredKeys)
 	}

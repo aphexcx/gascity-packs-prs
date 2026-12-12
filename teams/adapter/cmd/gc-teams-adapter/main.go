@@ -1,6 +1,4 @@
-// Command gc-teams-adapter is the teams pack's service. This version keeps a
-// Microsoft Graph token from the box's key holder and reports the sign-in's
-// state; it registers no inbound or outbound route yet.
+// Command gc-teams-adapter reports the sign-in and sends Teams chat messages.
 package main
 
 import (
@@ -19,6 +17,7 @@ import (
 	"teams-adapter/internal/graph"
 	"teams-adapter/internal/keyholder"
 	"teams-adapter/internal/notice"
+	"teams-adapter/internal/outbound"
 	"teams-adapter/internal/server"
 	"teams-adapter/internal/token"
 )
@@ -142,11 +141,13 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: server.New(source.Status), ReadHeaderTimeout: 5 * time.Second,
+	runCtx, stopRun := context.WithCancel(ctx)
+	sender := outbound.New(runCtx, source, cfg.GraphBase, cfg.StateFile)
+	go server.Register(runCtx, cfg, source, sender)
+	srv := &http.Server{Handler: server.New(source.Status, cfg.CityName, sender), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	runCtx, stopRun := context.WithCancel(ctx)
 	ran := make(chan struct{})
 	go func() { defer close(ran); source.Run(runCtx) }()
 	log.Info("teams adapter serving", "operation", "serve", "version", Version)

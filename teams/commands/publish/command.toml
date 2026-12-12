@@ -1,0 +1,2 @@
+description = "Start a message in a Teams chat"
+run = "../publish.sh"

@@ -20,5 +20,8 @@ printf '%s\n' "$result" | jq -r '
     "Client id: \(.client_id | reported)",
     "Tenant: \(.tenant | reported)",
     (if (.lapsed_at // "") != "" then "Lapsed: \(.lapsed_at) (\(.lapsed_error // "no code"))" else empty end),
-    (if (.token_expires_at // "") != "" then "Token expires: \(.token_expires_at)" else empty end)
+    (if (.token_expires_at // "") != "" then "Token expires: \(.token_expires_at)" else empty end),
+    (.outbound | select(. != null) |
+        "Outbound: \(.sent) sent, \(.queued) queued",
+        "Last send error: \(if (.last_error // "") == "" then "none" else .last_error end)")
 '
