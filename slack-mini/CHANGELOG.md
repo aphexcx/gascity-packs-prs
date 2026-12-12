@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`post-message` takes its text from a file: `--body-file PATH`.** The
+  only reply form was `--text TEXT`, so a session answering with words it
+  did not write (a person's message, a page it read) put them inside
+  quotes on a shell line, where a `$`, a backtick or a quote mark changes
+  the text or runs as a command on the box. `--body-file` (the name
+  `gc slack publish` and the Google Chat pack use) sends the file's bytes
+  exactly: the shell opens the file once and `head -c 120001` passes it to
+  jq on stdin (`--rawfile /dev/stdin`, jq 1.6 or later), every check is of
+  the bytes jq read, the request body reaches curl on stdin, and a file
+  that is missing, not a regular file, unreadable, empty, not UTF-8,
+  holding U+FFFD (jq's mark for bytes it replaced), longer than Slack's
+  40,000 characters (counted in UTF-16; Slack would cut it short and still
+  answer ok) or not readable to its end (head's own exit status is
+  checked, so a read error never posts part of the file) is refused (exit
+  2, naming the path). Exactly one of
+  `--body-file` and `--text`. The script turns off allexport and xtrace and
+  unsets the names it uses first, so shell state the caller hands down
+  never carries the reply into a program's environment or a trace. The
+  README, the command's help and its usage header
+  now show the file form first, say never to type words that came from
+  outside on a command line, and say to use a new file for each reply, in
+  a directory only you can read, by its absolute path, removed once the
+  reply is posted. `--text`, the request (`channel`, `text`, `thread_ts`)
+  and every existing exit code are unchanged.
+
 ### Fixed
 
 - **A pack pin bump no longer strands the adapter service.** The `[[service]]`
