@@ -1,6 +1,6 @@
 ---
 name: teams
-description: How the box's mayor takes part in Microsoft Teams as the city's Microsoft 365 user. Use before writing in Teams, when a "teams: credentials" mail arrives, and when someone asks whether Teams works.
+description: "How the box's mayor takes part in Microsoft Teams as the city's Microsoft 365 user. Use before writing in Teams, when a 'teams: credentials' mail arrives, and when someone asks whether Teams works."
 ---
 
 # Microsoft Teams
