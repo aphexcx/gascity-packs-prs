@@ -1,0 +1,19 @@
+# Microsoft Teams provider pack. One Microsoft 365 user identity per city,
+# signed in through the box's key holder, which keeps the sign-in and serves
+# Microsoft Graph access tokens over a Unix socket. This version keeps the
+# token and reports the sign-in's state; inbound and outbound come later.
+[pack]
+name = "teams"
+version = "0.1.0"
+schema = 2
+
+[[service]]
+name = "teams"
+kind = "proxy_process"
+
+[service.publication]
+visibility = "private"
+
+[service.process]
+command = ["./adapter/run.sh"]
+health_path = "/healthz"

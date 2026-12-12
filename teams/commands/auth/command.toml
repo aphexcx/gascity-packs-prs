@@ -1,0 +1,2 @@
+description = "Check the Teams sign-in the box's key holder serves"
+run = "../auth.sh"
