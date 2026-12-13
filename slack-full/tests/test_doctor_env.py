@@ -122,7 +122,11 @@ def test_funnel_never_echoes_adjacent_secret(tmp_path, doctor_env, installed):
     assert run_check(**doctor_env).returncode == 0
 
 
-@pytest.mark.parametrize('listen', [':fixture-private-value', 'host:123456', ':23;echo', ':'])
+@pytest.mark.parametrize('listen', [
+    ':fixture-private-value', 'host:123456', ':23;echo', ':', '8765', ':80:8766',
+    ':8765;LISTEN_INTERNAL=127.0.0.1:8766', 'a&b:8766', 'a|b:8766', '$host:8766',
+    'host name:8766', '(host):8766', 'host:8765#fixture-private-value',
+])
 def test_bad_port_fails_without_echo_or_lookup(tmp_path, doctor_env, listen):
     result = run_check(FUNNEL, LISTEN_PUBLIC=listen, **doctor_env)
     assert result.returncode == 2
@@ -131,10 +135,32 @@ def test_bad_port_fails_without_echo_or_lookup(tmp_path, doctor_env, listen):
     assert not (tmp_path / 'called').exists()
 
 
-def test_ambient_port_ignores_comment(doctor_env):
-    result = run_check(FUNNEL, LISTEN_PUBLIC='"[::1]:9988"#fixture-private-value', **doctor_env)
+def test_ipv6_listener(doctor_env):
+    result = run_check(FUNNEL, LISTEN_PUBLIC='[::1]:9988', **doctor_env)
     assert result.returncode == 2
     assert 'adapter port 9988' in result.stdout
+    assert 'fixture-' not in result.stdout + result.stderr
+
+
+def test_ambiguous_listener_never_suggests_internal_port(tmp_path, doctor_env):
+    file = tmp_path / 'adapter-env'
+    file.write_text('LISTEN_PUBLIC=:8765;LISTEN_INTERNAL=127.0.0.1:8766\n')
+    doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), FUNNEL_STATUS='proxy http://localhost:8765')
+    result = run_check(FUNNEL, **doctor_env)
+    assert result.returncode == 2
+    assert 'LISTEN_PUBLIC' in result.stderr
+    assert '8766' not in result.stdout + result.stderr
+    assert not (tmp_path / 'called').exists()
+
+
+def test_file_listener_overrides_inherited_port(tmp_path, doctor_env):
+    file = tmp_path / 'adapter-env'
+    file.write_text('export LISTEN_PUBLIC="localhost:9988" # listener\'s fixture-private-value\n')
+    doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), LISTEN_PUBLIC=':8765',
+                      FUNNEL_STATUS='proxy http://localhost:9988')
+    result = run_check(FUNNEL, **doctor_env)
+    assert result.returncode == 0
+    assert 'port 9988 present' in result.stdout
     assert 'fixture-' not in result.stdout + result.stderr
 
 
@@ -175,3 +201,34 @@ def test_registered_http_agent_keeps_funnel_check(tmp_path, doctor_env, override
     assert 'no Tailscale Funnel rule' in result.stdout
     assert 'fixture-' not in result.stdout + result.stderr
     assert run_check(**doctor_env).returncode == 0
+
+
+def test_unexpanded_registry_path_keeps_funnel_check(tmp_path, doctor_env):
+    file = tmp_path / 'adapter-env'
+    file.write_text('SLACK_COMPANY_AGENT_APPS_PATH="$GC_CITY_PATH/.gc/slack/agent_apps.json"\n')
+    doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), SLACK_APP_TOKEN='xapp-fixture-app')
+    assert run_check(FUNNEL, **doctor_env).returncode == 2
+    assert (tmp_path / 'called').exists()
+
+
+def test_second_legacy_app_keeps_funnel_check(tmp_path, doctor_env):
+    registry = tmp_path / 'apps.json'
+    doctor_env.update(SLACK_APP_TOKEN='xapp-fixture-app', SLACK_APP_ID='A1', SLACK_WORKSPACE_ID='T1',
+                      SLACK_APPS_REGISTRY_PATH=str(registry))
+    apps = {'T1:A1': dict(workspace_id='T1', app_id='A1')}
+    registry.write_text(json.dumps(apps))
+    registry.chmod(0o600)
+    assert 'not needed' in run_check(FUNNEL, **doctor_env).stdout
+    apps['T1:A2'] = dict(workspace_id='T1', app_id='A2')
+    registry.write_text(json.dumps(apps))
+    assert run_check(FUNNEL, **doctor_env).returncode == 2
+    assert (tmp_path / 'called').exists()
+
+
+def test_oauth_endpoints_keep_funnel_check(doctor_env):
+    doctor_env.update(SLACK_APP_TOKEN='xapp-fixture-app', SLACK_CLIENT_ID='fixture-id',
+                      SLACK_CLIENT_SECRET='fixture-secret', SLACK_REDIRECT_URI='https://example.org/cb')
+    result = run_check(FUNNEL, **doctor_env)
+    assert result.returncode == 2
+    assert 'no Tailscale Funnel rule' in result.stdout
+    assert 'fixture-' not in result.stdout + result.stderr
