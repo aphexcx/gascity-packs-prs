@@ -748,6 +748,10 @@ func newMockAckedSlack(t *testing.T) *mockAckedSlack {
 				"ok": true, "ts": fmt.Sprintf("%d.%06d", time.Now().Unix(), 900+n), "channel": fields["channel"],
 			})
 		case "reactions.add", "reactions.remove":
+			if fields == nil {
+				fields = map[string]any{}
+			}
+			fields["method"] = method
 			s.mu.Lock()
 			s.reactions = append(s.reactions, fields)
 			s.mu.Unlock()
@@ -764,6 +768,20 @@ func newMockAckedSlack(t *testing.T) *mockAckedSlack {
 	}))
 	t.Cleanup(s.server.Close)
 	return s
+}
+
+// reactionCalls counts the reactions.add or reactions.remove calls (method)
+// the adapter made on the Slack message ts.
+func (s *mockAckedSlack) reactionCalls(method, ts string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, f := range s.reactions {
+		if f["method"] == method && f["timestamp"] == ts {
+			n++
+		}
+	}
+	return n
 }
 
 type capturedMailRecord struct {

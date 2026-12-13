@@ -2194,9 +2194,12 @@ func (m *ackedDeliveryManager) AckExplicit(ctx context.Context, deliveryID, sess
 	return true, nil
 }
 
-// AckFromTranscript records a verified rendered-transcript proof for any
-// unacked entry matching (channel, messageTS).
-func (m *ackedDeliveryManager) AckFromTranscript(ctx context.Context, channel, messageTS, sessionID string, evidence *ingestionEvidence) {
+// AckFromTranscript records a verified rendered-transcript proof for each
+// unacked entry matching (channel, messageTS) whose hand-off the proof
+// shows (transcriptShowsHandOffLocked). sessionID is the session whose
+// transcript the ingestion observer read, and proofKind the ProofKind of
+// the journal record it proved.
+func (m *ackedDeliveryManager) AckFromTranscript(ctx context.Context, channel, messageTS, sessionID, proofKind string, evidence *ingestionEvidence) {
 	if m == nil || evidence == nil {
 		return
 	}
@@ -2205,6 +2208,9 @@ func (m *ackedDeliveryManager) AckFromTranscript(ctx context.Context, channel, m
 	flipped := false
 	for _, e := range m.state.Entries {
 		if e.State == "acked" || e.Channel != channel || e.MessageTS != messageTS {
+			continue
+		}
+		if !m.transcriptShowsHandOffLocked(e, sessionID, proofKind) {
 			continue
 		}
 		inc := ""
@@ -2223,6 +2229,23 @@ func (m *ackedDeliveryManager) AckFromTranscript(ctx context.Context, channel, m
 	if flipped && m.onHealthFlip != nil {
 		go m.onHealthFlip(ctx)
 	}
+}
+
+// transcriptShowsHandOffLocked is the one rule of whose transcript proves
+// that row e reached its target (gp-2nw3 round 5): a transcript that shows
+// the row's own hand-off. The target's own transcript does, under any name
+// gc gives the target. For a row the room's route hands over, the room's
+// channel copy (proof kind extmsg) does too, in the transcript of whichever
+// session gc binds the room to: that copy is the row's hand-off. No other
+// copy of the line in another session does: the room audience's copy of a
+// row handed to the target by its own route, and a mention-only twin's copy
+// of any row. Acknowledging a row on one of those, while the row's own
+// hand-off was left to the drain, dropped a line the drain still owed.
+func (m *ackedDeliveryManager) transcriptShowsHandOffLocked(e *ackedDeliveryEntry, sessionID, proofKind string) bool {
+	if sessionID != "" && slices.Contains(m.targetAliasesLocked(e.TargetSession), sessionID) {
+		return true
+	}
+	return e.Route != ackedRouteSession && proofKind == "extmsg"
 }
 
 // AckFromSessionAct records an explicit ack ONLY when the SAME live incarnation

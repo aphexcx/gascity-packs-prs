@@ -3571,6 +3571,46 @@ func removeBusyReaction(cfg config, channel string, tk busyTaken) {
 	}
 }
 
+// addBusyReaction is the busy reaction's add side for one inbound
+// (hq-xizo): reactions.add on ts, in the background. Closing addDone
+// once it returns releases any remove waiting to run after this add
+// (clearBusyReaction orders remove-after-add so a fast reply cannot
+// leave a stale busy emoji).
+func addBusyReaction(cfg config, channel, ts string, addDone chan struct{}) {
+	go func(emoji string) {
+		defer close(addDone)
+		response, err := postReactionToSlack(cfg.slackBotToken, slackReactionsAddReq{
+			Channel:   channel,
+			Name:      emoji,
+			Timestamp: ts,
+		})
+		if err != nil {
+			log.Printf("react busy %s failed: chan=%s ts=%s: %v", emoji, channel, ts, err)
+		}
+		if err == nil && response != nil && (response.OK || response.Error == "already_reacted") && cfg.inboundJournal != nil {
+			cfg.inboundJournal.watch.Record(stopwatch.Event{Event: "reaction", Conversation: channel, Message: ts, At: time.Now(), Actor: "adapter", Choice: "fixed"})
+		}
+	}(cfg.busyReaction)
+}
+
+// busyFollowsTheLedger is the busy reaction's lifecycle for a guaranteed
+// line that the acknowledged-delivery ledger hands to its session instead
+// of the live path (gp-2nw3 round 5): the drain, after the target's
+// earlier lines, when the line was left to it; a drain that has handed the
+// line over already or holds its claim now; the next incarnation's drain
+// when the target is stopped. The line is owed until it is handed over, so
+// it wears the reaction from now, as a line posted live does, and the marks
+// it displaced are retired, so no hourglass is left on them. The session's
+// reply clears the line's own, as ever. Those exits returned with the
+// line's mark registered and never added, and with the displaced marks out
+// of the registry, their hourglasses on for good.
+func busyFollowsTheLedger(cfg config, channel, ts string, addDone chan struct{}, displaced []busyDisplaced) {
+	addBusyReaction(cfg, channel, ts, addDone)
+	for _, d := range displaced {
+		go removeBusyReaction(cfg, channel, d.mark)
+	}
+}
+
 // postReactionToSlack calls reactions.add for req.
 func postReactionToSlack(token string, req slackReactionsAddReq) (*slackReactionsAddResp, error) {
 	return postReactionMethod(slackAPIClient, token, "reactions.add", req)
@@ -5093,6 +5133,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				var probeOK bool
 				var leaveToDrain bool
 				ackedInc, ackedRunning, ackedCanonical, probeOK, leaveToDrain = cfg.ackedDelivery.PrepareLiveDispatch(context.Background(), targetSess, ackedDeliveryID)
+				// Each exit below leaves the line to the ledger. One that
+				// returns ends this event's busy lifecycle here: the
+				// reaction follows the line (busyFollowsTheLedger,
+				// gp-2nw3 round 5). One that goes on to the alias leg
+				// leaves it to the add and the alias block below.
 				if probeOK && !ackedRunning {
 					// Session is stopped or in a handoff gap: keep the row
 					// pending in ledger.json rather than pasting into a dead pane.
@@ -5101,6 +5146,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					releaseChannel()
 					cfg.channelClaims.commit(claimKey)
 					if !(aliasedSessionID != "" && !aliasSuppressed) {
+						if busyEligible {
+							busyFollowsTheLedger(cfg, msg.Channel, msg.TS, busyAddDone, busyDisplacedMarks)
+						}
 						return
 					}
 					skipChannelPost = true
@@ -5109,6 +5157,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					releaseChannel()
 					cfg.channelClaims.commit(claimKey)
 					if !(aliasedSessionID != "" && !aliasSuppressed) {
+						if busyEligible {
+							busyFollowsTheLedger(cfg, msg.Channel, msg.TS, busyAddDone, busyDisplacedMarks)
+						}
 						return
 					}
 					skipChannelPost = true
@@ -5116,6 +5167,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
 					releaseChannel()
 					cfg.channelClaims.commit(claimKey)
+					if busyEligible {
+						busyFollowsTheLedger(cfg, msg.Channel, msg.TS, busyAddDone, busyDisplacedMarks)
+					}
 					return
 				} else {
 					ackedClaimed = true
@@ -5360,23 +5414,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// The affordance moves to the newest targeted message. See the
 	// displaced-cleanup dispatch after the alias block.
 	if busyEligible {
-		go func(channel, ts, emoji string, addDone chan struct{}) {
-			// Closing addDone releases any remove waiting to run
-			// after this add (clearBusyReaction orders remove-after-
-			// add so a fast reply cannot leave a stale busy emoji).
-			defer close(addDone)
-			response, err := postReactionToSlack(cfg.slackBotToken, slackReactionsAddReq{
-				Channel:   channel,
-				Name:      emoji,
-				Timestamp: ts,
-			})
-			if err != nil {
-				log.Printf("react busy %s failed: chan=%s ts=%s: %v", emoji, channel, ts, err)
-			}
-			if err == nil && response != nil && (response.OK || response.Error == "already_reacted") && cfg.inboundJournal != nil {
-				cfg.inboundJournal.watch.Record(stopwatch.Event{Event: "reaction", Conversation: channel, Message: ts, At: time.Now(), Actor: "adapter", Choice: "fixed"})
-			}
-		}(msg.Channel, msg.TS, cfg.busyReaction, busyAddDone)
+		addBusyReaction(cfg, msg.Channel, msg.TS, busyAddDone)
 	}
 
 	busyCancelled := false
