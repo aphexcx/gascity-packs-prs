@@ -26,6 +26,16 @@ DEFAULT_GC_API = "http://127.0.0.1:8372"
 _LEGACY_ADAPTER_PUBLISH = "http://127.0.0.1:8766/publish"  # legacy nohup mode (pre gc-5rz Phase A)
 DEFAULT_ADAPTER_ENV = pathlib.Path.home() / ".config" / "gc-slack-adapter" / "env"
 
+# Client timeout for POST /extmsg/outbound, kept slightly above gc's server-side
+# outbound deadline (~20-25s) so gc's named-step 504 wins the race.
+GC_OUTBOUND_TIMEOUT = 35.0
+GC_OUTBOUND_HTTP_TIMEOUT_STEP = "gc-outbound-http-timeout"
+
+_STEP_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$")
+_STEP_INLINE_RE = re.compile(
+    r"""(?<![A-Za-z0-9_.-])step=(?:"([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)"|'([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)'|([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)(?![A-Za-z0-9_/-]))"""
+)
+
 
 def _maybe_load_adapter_env() -> None:
     """Load SLACK_* keys from the adapter's env file if not in os.environ.
@@ -69,6 +79,69 @@ _maybe_load_adapter_env()
 
 class GCAPIError(RuntimeError):
     """Raised when a gc API call fails."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        http_status: int | None = None,
+        step: str = "",
+        timed_out: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.http_status: int | None = http_status
+        self.step: str = step
+        self.timed_out: bool = timed_out
+
+
+def _extract_step_from_text(text: str) -> str:
+    match = _STEP_INLINE_RE.search(text)
+    if not match:
+        return ""
+    return match.group(1) or match.group(2) or match.group(3) or ""
+
+
+def _extract_gc_error_step(detail: str) -> str:
+    """Extract a gc outbound step name from an HTTP error body, or ''."""
+    if not detail:
+        return ""
+    try:
+        payload = json.loads(detail)
+    except (TypeError, ValueError):
+        payload = None
+    if isinstance(payload, dict):
+        raw_step = payload.get("step")
+        if isinstance(raw_step, str):
+            candidate = raw_step.strip()
+            if _STEP_NAME_RE.match(candidate):
+                return candidate
+        for key in ("detail", "error", "message", "title"):
+            val = payload.get(key)
+            if isinstance(val, str):
+                found = _extract_step_from_text(val)
+                if found:
+                    return found
+        errors = payload.get("errors")
+        if isinstance(errors, list):
+            for item in errors:
+                if isinstance(item, dict):
+                    raw_item_step = item.get("step")
+                    if isinstance(raw_item_step, str):
+                        candidate = raw_item_step.strip()
+                        if _STEP_NAME_RE.match(candidate):
+                            return candidate
+                    for key in ("message", "detail", "error"):
+                        val = item.get(key)
+                        if isinstance(val, str):
+                            found = _extract_step_from_text(val)
+                            if found:
+                                return found
+                elif isinstance(item, str):
+                    found = _extract_step_from_text(item)
+                    if found:
+                        return found
+        return ""
+    return _extract_step_from_text(detail)
 
 
 class AdapterError(RuntimeError):
@@ -183,12 +256,24 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # function uncaught -- the defect the clauses below exist to close,
         # reintroduced one level in. The status line is already in hand, so a
         # body that cannot be read costs the body and nothing else.
+        body_readable = True
         try:
             detail = exc.read().decode("utf-8", errors="replace")
         except (OSError, http.client.HTTPException) as body_exc:
+            body_readable = False
             detail = f"<{exc.reason}; error body unreadable: {body_exc}>"
-        raise GCAPIError(f"{method} {url} -> {exc.code}: {detail}") from exc
+        step = _extract_gc_error_step(detail) if body_readable else ""
+        raise GCAPIError(
+            f"{method} {url} -> {exc.code}: {detail}",
+            http_status=exc.code,
+            step=step,
+        ) from exc
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise GCAPIError(
+                f"{method} {url} timed out after {timeout}s",
+                timed_out=True,
+            ) from exc
         raise GCAPIError(f"{method} {url} failed: {exc}") from exc
     except TimeoutError as exc:
         # A *wedged* gc — headers sent, body stalled — surfaces here as a
@@ -197,7 +282,10 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # lookups like find_latest_inbound_thread_for_session) would crash
         # on the one outage shape they exist to survive. socket.timeout is
         # an alias of TimeoutError on the Python versions this pack runs.
-        raise GCAPIError(f"{method} {url} timed out after {timeout}s") from exc
+        raise GCAPIError(
+            f"{method} {url} timed out after {timeout}s",
+            timed_out=True,
+        ) from exc
     except http.client.HTTPException as exc:
         # A peer that answers but breaks the protocol: a body shorter than its
         # own Content-Length (IncompleteRead), a malformed status line
@@ -261,6 +349,7 @@ def publish_via_gc_outbound(
     text: str,
     reply_to_message_id: str = "",
     idempotency_key: str = "",
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     """Publish through gc so peer fanout + transcript recording fire.
 
@@ -285,7 +374,19 @@ def publish_via_gc_outbound(
         body["reply_to_message_id"] = reply_to_message_id
     if idempotency_key:
         body["idempotency_key"] = idempotency_key
-    return gc_post("/extmsg/outbound", body)
+    effective_timeout = GC_OUTBOUND_TIMEOUT if timeout is None else timeout
+    url = f"{gc_api_base()}/v0/city/{gc_city_name()}/extmsg/outbound"
+    try:
+        return _request("POST", url, body, timeout=effective_timeout)
+    except GCAPIError as exc:
+        if exc.timed_out and not exc.step:
+            raise GCAPIError(
+                f"{exc} (step={GC_OUTBOUND_HTTP_TIMEOUT_STEP})",
+                http_status=exc.http_status,
+                step=GC_OUTBOUND_HTTP_TIMEOUT_STEP,
+                timed_out=True,
+            ) from exc
+        raise
 
 
 def publish_via_adapter(
