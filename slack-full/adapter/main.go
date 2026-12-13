@@ -4405,7 +4405,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// willBuffer mirrors the coalescer-branch condition below: buffered
 	// chatter takes no per-ts claim here — its claim happens at batch-
 	// delivery time (deliverCoalescedBatch).
-	willBuffer := cfg.coalescer.enabled() && target == "" && !botMentioned && convKind == "room" && !ackedGuaranteed
+	// Legacy group DMs have room kind but still need immediate delivery.
+	willBuffer := cfg.coalescer.enabled() && target == "" && !botMentioned &&
+		convKind == "room" && msg.ChannelType != "mpim" && !ackedGuaranteed
 
 	// Channel-audience claim (gp-ios, pc_c920ff5fe90c live shape): a
 	// bot-mention twin pair races BOTH copies down this urgent path
