@@ -460,7 +460,12 @@ func validSpace(space string) bool {
 	parts := strings.Split(space, "/")
 	return len(parts) == 2 && parts[0] == "spaces" && parts[1] != "" && parts[1] != "." && parts[1] != ".."
 }
+var errSpaceNotInInventory = errors.New("space not found in identity inventory")
+
 func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
+	if errors.Is(err, errSpaceNotInInventory) {
+		return wire.PublishReceipt{Conversation: p.Conversation, FailureKind: "not_found"}
+	}
 	kind, delay := chat.Classify(err)
 	var gcErr *gcclient.HTTPError
 	isGC := errors.As(err, &gcErr)
@@ -486,7 +491,7 @@ func permanent(p wire.PublishRequest) wire.PublishReceipt {
 }
 
 func googleMetadata(ge chat.GoogleError) map[string]string {
-	m := make(map[string]string, 4)
+	m := make(map[string]string, 3)
 	if ge.HTTPStatus > 0 {
 		m["google_http_status"] = strconv.Itoa(ge.HTTPStatus)
 	}
@@ -495,9 +500,6 @@ func googleMetadata(ge chat.GoogleError) map[string]string {
 	}
 	if ge.Reason != "" {
 		m["google_reason"] = ge.Reason
-	}
-	if ge.Message != "" {
-		m["google_message"] = ge.Message
 	}
 	if len(m) == 0 {
 		return nil
@@ -517,8 +519,7 @@ func googleErrorFromMetadata(m map[string]string) (chat.GoogleError, bool) {
 	}
 	ge.Status = m["google_status"]
 	ge.Reason = m["google_reason"]
-	ge.Message = m["google_message"]
-	if ge.HTTPStatus == 0 && ge.Status == "" && ge.Reason == "" && ge.Message == "" {
+	if ge.HTTPStatus == 0 && ge.Status == "" && ge.Reason == "" {
 		return chat.GoogleError{}, false
 	}
 	return ge, true
@@ -545,9 +546,6 @@ func appendGoogleLogAttrs(attrs []any, ge chat.GoogleError) []any {
 	if ge.Reason != "" {
 		attrs = append(attrs, "google_reason", ge.Reason)
 	}
-	if ge.Message != "" {
-		attrs = append(attrs, "google_message", ge.Message)
-	}
 	return attrs
 }
 
@@ -559,14 +557,12 @@ func applyGoogleMetadata(result *CommandResult, metadata map[string]string) {
 	result.GoogleHTTPStatus = ge.HTTPStatus
 	result.GoogleStatus = ge.Status
 	result.GoogleReason = ge.Reason
-	result.GoogleMessage = ge.Message
 }
 
 func clearGoogleFields(result *CommandResult) {
 	result.GoogleHTTPStatus = 0
 	result.GoogleStatus = ""
 	result.GoogleReason = ""
-	result.GoogleMessage = ""
 }
 
 func googleMetadataFromCommand(result CommandResult) map[string]string {
@@ -574,7 +570,6 @@ func googleMetadataFromCommand(result CommandResult) map[string]string {
 		HTTPStatus: result.GoogleHTTPStatus,
 		Status:     result.GoogleStatus,
 		Reason:     result.GoogleReason,
-		Message:    result.GoogleMessage,
 	})
 }
 
@@ -598,6 +593,9 @@ func retryAutomatically(automatic bool, receipt wire.PublishReceipt) bool {
 // Log identifiers and classification only. Error strings and HTTP bodies may
 // contain credentials, URLs with tokens, or message text and must never be logged.
 func logCause(err error) (string, int) {
+	if errors.Is(err, errSpaceNotInInventory) {
+		return "not_found", 0
+	}
 	kind, _ := chat.Classify(err)
 	var googleErr *googleapi.Error
 	if errors.As(err, &googleErr) {
@@ -904,7 +902,7 @@ func (s *Server) namedWithClient(ctx context.Context, c *chat.Client, space stri
 			return kind == "SPACE", err
 		}
 	}
-	return false, &googleapi.Error{Code: http.StatusNotFound, Message: "space not found in identity inventory"}
+	return false, errSpaceNotInInventory
 }
 
 // PostNotice is separate from publishing and its session/reply bookkeeping.
@@ -952,7 +950,6 @@ type CommandResult struct {
 	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
 	GoogleStatus     string `json:"google_status,omitempty"`
 	GoogleReason     string `json:"google_reason,omitempty"`
-	GoogleMessage    string `json:"google_message,omitempty"`
 }
 
 func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1601,7 +1598,6 @@ type reactionProblem struct {
 	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
 	GoogleStatus     string `json:"google_status,omitempty"`
 	GoogleReason     string `json:"google_reason,omitempty"`
-	GoogleMessage    string `json:"google_message,omitempty"`
 }
 
 func (s *Server) reactProblem(w http.ResponseWriter, message string, remove bool, err error) {
@@ -1620,7 +1616,6 @@ func (s *Server) reactProblem(w http.ResponseWriter, message string, remove bool
 		resp.GoogleHTTPStatus = ge.HTTPStatus
 		resp.GoogleStatus = ge.Status
 		resp.GoogleReason = ge.Reason
-		resp.GoogleMessage = ge.Message
 		attrs = append(attrs, "http_status", ge.HTTPStatus)
 		attrs = appendGoogleLogAttrs(attrs, ge)
 	}

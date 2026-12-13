@@ -164,9 +164,6 @@ func (r *Runner) FreezeFrom(ctx context.Context, now time.Time, foundBy string) 
 				if ge.Reason != "" {
 					attrs = append(attrs, "google_reason", ge.Reason)
 				}
-				if ge.Message != "" {
-					attrs = append(attrs, "google_message", ge.Message)
-				}
 				r.opts.Logger.Warn("membership read failed", attrs...)
 			}
 		}

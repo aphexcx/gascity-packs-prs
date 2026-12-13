@@ -18,13 +18,13 @@ import (
 	api "google.golang.org/api/chat/v1"
 )
 
-// MembershipError retains Google's HTTP code, status word, detail reason, and
-// sanitized bounded error message, never raw response bodies or credentials.
+// MembershipError retains only Google's HTTP code, status word, and
+// structured detail reason, never error.message prose or raw response bodies.
 type MembershipError struct {
-	HTTP    int
-	Status  string
-	Reason  string
-	Message string
+	HTTP      int
+	Status    string
+	Reason    string
+	notMember bool
 }
 
 func (e *MembershipError) Error() string { return fmt.Sprintf("Google HTTP %d %s", e.HTTP, e.Status) }
@@ -107,8 +107,8 @@ func membershipCall(ctx context.Context, client *http.Client, base, method, name
 }
 
 // membershipRequest makes one membership call and decodes its answer into
-// out. A refusal keeps Google's HTTP code, status word, detail reason, and
-// bounded sanitized message, and no body is read past 64 KiB.
+// out. A refusal keeps only Google's HTTP code, status word, and structured
+// detail reason, and no body is read past 64 KiB.
 func membershipRequest(ctx context.Context, client *http.Client, base, method, name string, body []byte, out any) error {
 	if base == "" {
 		base = "https://chat.googleapis.com"
@@ -127,12 +127,12 @@ func membershipRequest(ctx context.Context, client *http.Client, base, method, n
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(res.Body, maxGoogleErrorBodyBytes))
-		ge := ParseGoogleError(res.StatusCode, raw)
+		ge, notMember := parseGoogleError(res.StatusCode, raw)
 		status := ge.Status
 		if status == "" {
 			status = "UNKNOWN"
 		}
-		return &MembershipError{HTTP: res.StatusCode, Status: status, Reason: ge.Reason, Message: ge.Message}
+		return &MembershipError{HTTP: res.StatusCode, Status: status, Reason: ge.Reason, notMember: notMember}
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(out)
 }

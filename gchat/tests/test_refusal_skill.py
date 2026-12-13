@@ -11,13 +11,16 @@ class RefusalSkillTest(unittest.TestCase):
             "google_http_status",
             "google_status",
             "google_reason",
-            "google_message",
             "failure_kind",
+            "stderr",
             "403",
             "joined and readable",
             "not a sign-in fault",
+            "scope",
+            "configuration",
         ):
             self.assertIn(phrase, words)
+        self.assertNotIn("google_message", words)
 
 
 if __name__ == "__main__":

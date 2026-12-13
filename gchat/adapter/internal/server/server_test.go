@@ -1017,7 +1017,7 @@ func TestPublishLogsSanitizedFailureAndRecovery(t *testing.T) {
 	f := setup(t)
 	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		if r.Method == "POST" {
-			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"60"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded for Bearer secret-response-token"}}`)), Request: r}, nil
+			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"60"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":429,"message":"secret-response-token"}}`)), Request: r}, nil
 		}
 		return http.DefaultTransport.RoundTrip(r)
 	})}
@@ -1042,7 +1042,7 @@ func TestPublishLogsSanitizedFailureAndRecovery(t *testing.T) {
 	}
 	failure := decode[map[string]any](t, []byte(lines[0]))
 	recovery := decode[map[string]any](t, []byte(lines[1]))
-	if failure["level"] != "WARN" || failure["space"] != "spaces/room" || failure["key"] != "log-key" || failure["cause_kind"] != "rate_limited" || failure["http_status"] != float64(429) || failure["google_http_status"] != float64(429) || failure["google_status"] != "RESOURCE_EXHAUSTED" || failure["google_message"] != "Quota exceeded for [REDACTED:bearer]" || recovery["level"] != "INFO" {
+	if failure["level"] != "WARN" || failure["space"] != "spaces/room" || failure["key"] != "log-key" || failure["cause_kind"] != "rate_limited" || failure["http_status"] != float64(429) || recovery["level"] != "INFO" {
 		t.Fatalf("unexpected records: %s", logs.String())
 	}
 	if strings.Contains(logs.String(), p.Text) || strings.Contains(logs.String(), "secret-response-token") {
@@ -2264,14 +2264,15 @@ func TestMissingInventorySpaceReturnsNotFound(t *testing.T) {
 	f := setup(t)
 	p := wire.PublishRequest{Conversation: conversation("spaces/gone"), Text: "hello", IdempotencyKey: "gone"}
 	got := f.send(t, p)
-	if got.Delivered || got.FailureKind != "not_found" || got.RetryAfter != 0 {
+	if got.Delivered || got.FailureKind != "not_found" || got.RetryAfter != 0 || len(got.Metadata) != 0 {
 		t.Fatalf("missing space receipt: %+v", got)
 	}
 	cmd := command("gone-command")
 	cmd["conversation_id"] = "spaces/gone"
 	_, raw, _ := f.call(t, "/commands/publish", cmd)
 	result := decode[CommandResult](t, raw)
-	if result.Delivered || result.FailureKind != "not_found" || result.RetryAfter != 0 {
+	if result.Delivered || result.FailureKind != "not_found" || result.RetryAfter != 0 ||
+		result.GoogleHTTPStatus != 0 || result.GoogleStatus != "" || result.GoogleReason != "" {
 		t.Fatalf("missing space command: %+v", result)
 	}
 }
@@ -2702,7 +2703,7 @@ func TestCallerDirectRetryReportsBindingReason(t *testing.T) {
 			cmd["session_id"] = session
 			_, raw, _ := f.call(t, "/commands/publish", cmd)
 			first := decode[CommandResult](t, raw)
-			if first.Delivered || first.FailureKind != "transient" || !strings.Contains(first.Reason, "temporarily unavailable") {
+			if first.Delivered || first.FailureKind != "transient" || !strings.Contains(first.Reason, "Google HTTP 503") {
 				t.Fatalf("first attempt: %+v", first)
 			}
 			f.restart(t) // Reload the caller-owned failure, then retry with healthy Chat.

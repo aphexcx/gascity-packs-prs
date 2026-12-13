@@ -91,7 +91,6 @@ func joinAnswer(phase, state string, err error) joinResult {
 		answer.GoogleHTTPStatus = ge.HTTPStatus
 		answer.GoogleStatus = ge.Status
 		answer.GoogleReason = ge.Reason
-		answer.GoogleMessage = ge.Message
 	}
 	return answer
 }
