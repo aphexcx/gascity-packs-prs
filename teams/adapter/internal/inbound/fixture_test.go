@@ -100,10 +100,21 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	event := r.Method + " " + p
 	f.events = append(f.events, event)
+	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	if event == f.fail {
 		code := f.failCode
 		if code == 0 {
 			code = 503
+		}
+		if code == 404 && strings.HasPrefix(p, "/v0/city/") {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(code)
+			send(object{
+				"type": "urn:gascity:error:city-not-found", "title": "City Not Found",
+				"status": code, "code": "city-not-found",
+				"detail": "not_found: city not found or not running: test",
+			})
+			return
 		}
 		http.Error(w, "private body", code)
 		return
@@ -121,7 +132,6 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	} else if r.Header.Get("Authorization") != "" {
 		f.t.Error("unexpected bearer")
 	}
-	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	decode := func(v any) {
 		if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 			f.t.Error("bad request body")
@@ -224,7 +234,7 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		f.sent = append(f.sent, body.Message)
 		if f.refusal != "" && body.Message["conversation"].(object)["conversation_id"] == chat {
 			switch f.refusal {
-			case "400", "413":
+			case "400", "409", "413", "422":
 				code, _ := strconv.Atoi(f.refusal)
 				http.Error(w, "private body", code)
 			case "old":
