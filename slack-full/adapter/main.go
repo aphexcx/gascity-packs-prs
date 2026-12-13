@@ -4227,9 +4227,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// dangling ts whose text then resolves to nothing (gp-0qw item 3,
 	// pc_b334cff7f9c6). Handled before the generic subtype drop below;
 	// the branch terminates either way — a deletion event is never
-	// routable traffic. Deletions of already-delivered (or never-seen)
-	// timestamps are a no-op: the buffered window is the only span this
-	// adapter holds a message where the notice can still replace it.
+	// routable traffic. The tombstone also covers an original message
+	// that arrives after its deletion, including an immediate group DM.
 	if msg.Subtype == "message_deleted" {
 		if msg.DeletedTS != "" {
 			cfg.noticeError(cfg.neverSilent.Forget(neverSilentID(msg.Channel, msg.DeletedTS)))
@@ -4402,10 +4401,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			target != "" || botMentioned, isMentionOnlyRoom, ownThread,
 		)
 	}
-	// willBuffer mirrors the coalescer-branch condition below: buffered
-	// chatter takes no per-ts claim here — its claim happens at batch-
-	// delivery time (deliverCoalescedBatch).
-	willBuffer := cfg.coalescer.enabled() && target == "" && !botMentioned && convKind == "room" && !ackedGuaranteed
+	// The coalescer takes its per-ts claim in deliverCoalescedBatch,
+	// including for a group DM sent immediately as a single message.
+	useCoalescer := cfg.coalescer.enabled() && target == "" && !botMentioned &&
+		convKind == "room" && !ackedGuaranteed
 
 	// Channel-audience claim (gp-ios, pc_c920ff5fe90c live shape): a
 	// bot-mention twin pair races BOTH copies down this urgent path
@@ -4433,7 +4432,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// drain must not conclude while any of them is under way.
 	skipChannelPost := false
 	var claimKey string
-	if !willBuffer {
+	if !useCoalescer {
 		claimKey = channelDeliveryClaimKey(msg.Channel, msg.TS)
 		claimProceed, claimWait := cfg.channelClaims.begin(claimKey)
 		for !claimProceed {
@@ -4661,7 +4660,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	}
 	inbound.injectionWindows = []injectionWindow{contextWindow}
 	cfg.trackNeverSilent(inbound, env.EventID, convKind == "dm" || msg.ChannelType == "mpim" || target != "" || botMentioned)
-	// botMentioned/convKind/willBuffer were computed ahead of the
+	// botMentioned/convKind/useCoalescer were computed ahead of the
 	// thread-context preamble (the channel-claim gate needs them).
 	//
 	// Slack delivers a bot mention TWICE (message + app_mention,
@@ -4848,9 +4847,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				inbound.Conversation.ConversationID, inbound.ProviderMessageID, mentionOnlyConfirmHold)
 		}
 	}
-	if willBuffer {
-		// Buffered chatter takes no busy mark (untargeted, not a bot
-		// mention), so the lane runs ahead of the enqueue.
+	if useCoalescer {
+		// Untargeted chatter takes no busy mark, so the lane runs first.
 		runMentionOnly()
 		// A ts the channel audience already received is the trailing
 		// half of a bot-mention pair (message + app_mention, same ts)
@@ -4869,13 +4867,31 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// The parts ride alongside the folded Text so a single-entry
 		// delivery re-composes under the head-protection contract
 		// exactly like the immediate path (gp-0qw).
-		cfg.coalescer.enqueue(msg.Channel, pendingChannelInbound{
+		pending := pendingChannelInbound{
 			inbound:      inboundForChannel,
 			threadAnchor: anchor,
 			preamble:     preamble,
 			body:         text,
 			files:        filesBlock,
-		})
+		}
+		if msg.ChannelType != "mpim" {
+			cfg.coalescer.enqueue(msg.Channel, pending)
+			return
+		}
+		// Legacy group DMs skip the burst window. Use the coalescer's
+		// single-message path for tombstones, claims and isolated retries.
+		// Serialize with retries so a fresh copy cannot overtake a
+		// refusal and re-submit the original attachments.
+		release := cfg.coalescer.holdDelivery(msg.Channel)
+		if cfg.coalescer.onLadder(msg.Channel, msg.TS) {
+			release()
+			return
+		}
+		paused, refused := cfg.coalescer.isolate(msg.Channel, []pendingChannelInbound{pending}, nil)
+		release()
+		if !paused && !refused {
+			cfg.coalescer.deliverBufferedReactions(msg.Channel)
+		}
 		return
 	}
 	// withheldTwins: buffered copies of THIS message's ts, held back from

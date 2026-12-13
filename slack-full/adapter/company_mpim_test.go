@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // company_mpim_test.go — Slack company-rooms Phase 4b (group-DM / mpim) coverage,
@@ -402,6 +403,196 @@ func TestMpimNoCompanySetupDeliversLegacyRoomOnce(t *testing.T) {
 	conv := msgs[0].Conversation
 	if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != env["SLACK_WORKSPACE_ID"] {
 		t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, env["SLACK_WORKSPACE_ID"])
+	}
+}
+
+func TestMpimNoCompanySetupBypassesDefaultCoalesceWindow(t *testing.T) {
+	for _, tc := range []struct{ name, appID string }{
+		{"without_app_id", ""},
+		{"with_app_id", switchAppID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &inboundCapture{}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+			gc := httptest.NewServer(mux)
+			defer gc.Close()
+
+			h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+			h.openBarrier()
+			cfg := coalescingTestConfig(gc.URL, defaultCoalesceWindow)
+			defer cfg.coalescer.flushAll()
+			cfg.accountID = testTeamID
+			cfg.slackSigningKey = baseSlackEnv()["SLACK_SIGNING_SECRET"]
+			cfg.slackAppID = tc.appID
+			cfg.companyGateway = h.gw
+			cfg.dispatchSem = h.gw.cfg.dispatchSem
+			cfg.eventWG = &sync.WaitGroup{}
+
+			ev := mpimMessage("U0HUMAN01", "1700000000.001044", "hello")
+			body, err := json.Marshal(companyEnvelope(t, ev))
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			w := postSignedEvent(t, cfg, body)
+			cfg.eventWG.Wait() // Wait for dispatch, without waiting for a coalescer timer.
+			if w.Code != http.StatusOK {
+				t.Fatalf("mpim status = %d, want 200", w.Code)
+			}
+			msgs := capture.snapshot()
+			if elapsed := time.Since(start); len(msgs) != 1 || elapsed >= defaultCoalesceWindow {
+				t.Fatalf("inbound deliveries = %d after %v, want 1 before %v", len(msgs), elapsed, defaultCoalesceWindow)
+			}
+			if msgs[0].ProviderMessageID != ev.TS {
+				t.Errorf("inbound timestamp = %q, want %q", msgs[0].ProviderMessageID, ev.TS)
+			}
+		})
+	}
+}
+
+// Exercise the signed legacy route with real channel claims and recovery.
+// The first inbound POST can fail, subsequent attempts always succeed.
+func legacyMpimDelivery(t *testing.T, gate bool, firstStatus int) (config, *inboundCapture) {
+	t.Helper()
+	t.Setenv("SLACK_INBOUND_HOLD_NOTICE", "off")
+	capture := &inboundCapture{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /screenshot.png", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("png-bytes"))
+	})
+	mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", func(w http.ResponseWriter, r *http.Request) {
+		capture.handler()(httptest.NewRecorder(), r)
+		if len(capture.snapshot()) == 1 && firstStatus != 0 {
+			w.WriteHeader(firstStatus)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"delivery":{"receipt_id":"test","status":"delivered"}}`))
+	})
+	gc := httptest.NewServer(mux)
+	t.Cleanup(gc.Close)
+	h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+	h.openBarrier()
+	cfg := coalescingTestConfig(gc.URL, defaultCoalesceWindow)
+	t.Cleanup(cfg.coalescer.flushAll)
+	cfg.accountID = testTeamID
+	cfg.slackSigningKey = baseSlackEnv()["SLACK_SIGNING_SECRET"]
+	cfg.slackAppID = switchAppID
+	cfg.companyGateway = h.gw
+	cfg.dispatchSem = h.gw.cfg.dispatchSem
+	cfg.eventWG = &sync.WaitGroup{}
+	cfg.eventDedup = newEventDedupCache(eventDedupTTL)
+	cfg.channelClaims = newEventDedupCache(eventDedupTTL)
+	cfg.cityPath = t.TempDir()
+	cfg.inboundFileStore = t.TempDir()
+	cfg.inboundDeadLetterDir = t.TempDir()
+	cfg.deliveryReceiptGate = gate
+	if err := installInboundRecovery(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.coalescer.deliver = func(channel string, batch []pendingChannelInbound) error {
+		return deliverCoalescedBatch(cfg, channel, batch)
+	}
+	return cfg, capture
+}
+
+func postLegacyMpim(t *testing.T, cfg config, ev slackMessageEvent) {
+	t.Helper()
+	body, err := json.Marshal(companyEnvelope(t, ev))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := postSignedEvent(t, cfg, body)
+	cfg.eventWG.Wait()
+	if w.Code != http.StatusOK {
+		t.Fatalf("mpim status = %d, want 200", w.Code)
+	}
+}
+
+func legacyMpimFile(t *testing.T, cfg config) slackMessageEvent {
+	t.Helper()
+	testAllowAnyURL(t)
+	ev := mpimMessage("Uhuman", "100.000001", "file caption")
+	ev.Subtype = "file_share"
+	f := testSlackFile()
+	f.URLPrivate = cfg.gcAPIBase + "/screenshot.png"
+	ev.Files = []slackFile{f}
+	return ev
+}
+
+func TestMpimLegacyDeletionBeforeOriginal(t *testing.T) {
+	cfg, capture := legacyMpimDelivery(t, true, 0)
+	ev := legacyMpimFile(t, cfg)
+	deletion := mpimMessage("", "101.000001", "")
+	deletion.Subtype, deletion.DeletedTS = "message_deleted", ev.TS
+	postLegacyMpim(t, cfg, deletion)
+	postLegacyMpim(t, cfg, ev)
+	got := capture.snapshot()
+	if len(got) != 1 || !strings.Contains(got[0].Text, deletedBySenderNotice) ||
+		strings.Contains(got[0].Text, ev.Text) || strings.Contains(got[0].Text, ev.Files[0].Name) || len(got[0].Attachments) != 0 {
+		t.Fatalf("want one deletion notice without the withdrawn content or attachments, got %+v", got)
+	}
+}
+
+func TestMpimLegacyDelayedRetry(t *testing.T) {
+	cfg, capture := legacyMpimDelivery(t, true, 0)
+	now := time.Now()
+	cfg.eventDedup.now = func() time.Time { return now }
+	cfg.channelClaims.now = cfg.eventDedup.now
+	ev := mpimMessage("Uhuman", "100.000001", "hello")
+	postLegacyMpim(t, cfg, ev)
+	if len(capture.snapshot()) != 1 {
+		t.Fatal("first delivery missing")
+	}
+	now = now.Add(time.Hour)
+	postLegacyMpim(t, cfg, ev) // Re-sign the same event after both short claims expire.
+	if n := len(capture.snapshot()); n != 1 {
+		t.Fatalf("got %d POSTs after delayed retry, want 1", n)
+	}
+}
+
+func TestMpimLegacyRejectedDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		gate   bool
+	}{
+		{"transient_without_receipts", http.StatusServiceUnavailable, false},
+		{"strip_refused_attachment", http.StatusUnprocessableEntity, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, capture := legacyMpimDelivery(t, tc.gate, tc.status)
+			now := time.Now()
+			cfg.inboundRecovery.now = func() time.Time { return now }
+			ev := legacyMpimFile(t, cfg)
+			postLegacyMpim(t, cfg, ev)
+			if got := capture.snapshot(); len(got) != 1 || len(got[0].Attachments) != 1 {
+				t.Fatalf("want one immediate POST with attachment, got %+v", got)
+			}
+			// Drive both retry mechanisms past their first deadline without sleeping.
+			now = now.Add(21 * time.Second)
+			cfg.inboundRecovery.tick(false)
+			c := cfg.coalescer
+			c.mu.Lock()
+			timer, gen := c.timers[ev.Channel], c.gen[ev.Channel]
+			if timer != nil {
+				timer.Stop()
+				delete(c.retryNotBefore, ev.Channel)
+			}
+			c.mu.Unlock()
+			if timer != nil {
+				c.flushTimer(ev.Channel, gen)
+			}
+			got := capture.snapshot()
+			if len(got) != 2 || got[1].ProviderMessageID != ev.TS {
+				t.Fatalf("got %d POSTs after %d, want one retry of the same message", len(got), tc.status)
+			}
+			if n := len(got[1].Attachments); (tc.status == http.StatusUnprocessableEntity && n != 0) ||
+				(tc.status == http.StatusServiceUnavailable && n != 1) {
+				t.Fatalf("retry after %d carried %d attachments", tc.status, n)
+			}
+		})
 	}
 }
 
