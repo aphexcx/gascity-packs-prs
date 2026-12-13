@@ -28,6 +28,36 @@ type responseCode int
 
 func (responseCode) Error() string { return "unexpected HTTP status" }
 
+// A reason identifies a refusal of this item. A transport or service
+// failure remains retryable by the reader and must not authorize an ack.
+func retryRefusal(ctx context.Context, attempts int, try func() (string, error)) (string, error) {
+	for i := 0; ; i++ {
+		reason, err := try()
+		if err != nil || reason == "" || i+1 >= attempts {
+			return reason, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Second << i):
+		}
+	}
+}
+
+// Apply only to individual chats and messages, never account-wide reads.
+func readResource(ctx context.Context, read func() error) (string, error) {
+	return retryRefusal(ctx, 3, func() (string, error) {
+		err := read()
+		switch err {
+		case responseCode(403):
+			return "Graph 403", nil
+		case responseCode(404):
+			return "Graph 404", nil
+		}
+		return "", err
+	})
+}
+
 // Do not pass transport errors, URLs, or response text on to the log.
 func request(ctx context.Context, method, endpoint, bearer string, body, out any) error {
 	var b io.Reader

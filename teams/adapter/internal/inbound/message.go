@@ -29,6 +29,9 @@ type message struct {
 
 func clean(s string) string {
 	return strings.TrimSpace(strings.Map(func(c rune) rune {
+		if c == '\u2028' || c == '\u2029' {
+			return '\n'
+		}
 		if unicode.Is(unicode.Cf, c) && c != '\u200d' || c == '\u00ad' {
 			return -1
 		}
@@ -162,21 +165,29 @@ func (m message) text() string {
 	return strings.Join(lines, "\n")
 }
 
+func (m message) version() string {
+	if !m.LastModifiedDateTime.IsZero() {
+		return m.LastModifiedDateTime.UTC().Format(time.RFC3339Nano)
+	}
+	return m.ETag
+}
+
+func (m message) deliveryKey() string {
+	return digest([]byte("teams:" + m.ChatID + "/" + m.ID + "\x00" + m.version()))
+}
+
 func (r *Reader) deliver(ctx context.Context, m message) error {
 	if !validID(m.ID) || !validID(m.ChatID) {
 		r.drop("message id")
 		return nil
 	}
-	version := m.ETag
-	if !m.LastModifiedDateTime.IsZero() {
-		version = m.LastModifiedDateTime.UTC().Format(time.RFC3339Nano)
-	}
+	version := m.version()
 	if version == "" {
 		r.drop("version")
 		return nil
 	}
 	item := "teams:" + m.ChatID + "/" + m.ID
-	key := digest([]byte(item + "\x00" + version))
+	key := m.deliveryKey()
 	if result, ok := r.s.Results[key]; ok {
 		if id, pending := strings.CutPrefix(result, "pending/"); pending {
 			return r.receipt(ctx, key, id)

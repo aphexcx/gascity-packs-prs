@@ -125,6 +125,10 @@ The key holder must report the app's client id and the account's tenant
 through `/v1/info`. The separate ingress holds sealed notices until ack.
 No inbound port is needed on the box.
 
+Configure a Teams route in gc before enabling inbound. The pack supplies
+no default route. For an offline box, put a prebuilt `gc-teams-adapter`
+on PATH or populate the Go module cache before starting the service.
+
 On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
 subscription, chat cursors, drop counts and the last 16,384 delivery
@@ -147,11 +151,18 @@ messages and system events. It names attachments and reactions without
 downloading them.
 
 The reader drains the inbox at startup, on a WebSocket wake and every five
-minutes. It reads the affected chat from its saved cursor, scans active
-chats daily and catches up on replacement or after more than four hours
-away. A new installation starts at the time it first creates local state.
-For a retired certificate it reads the named resource from Graph. An
-unavailable resource, failing delivery or failed ack leaves work for retry.
+minutes. It reads the affected chat from its saved cursor and discovers
+active chats at most once per 24 hours. A replacement or more than four
+hours away triggers catch-up for known chats. A new installation starts
+at the time it first creates local state. For a retired certificate the
+reader fetches the named resource from Graph.
+
+The reader retries a gc refusal or an individual Graph 403 or 404 after
+one second and again after two seconds. If refused again it logs the
+reason (for example, `gc no_route`), counts the drop and acknowledges
+the row once every item has a durable outcome. For a pending delivery,
+it checks the receipt for up to five attempts over 15 seconds. Service
+outages and failed acknowledgements leave work for a later cycle.
 See [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 
 ## What the customer's admin does

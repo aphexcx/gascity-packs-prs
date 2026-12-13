@@ -96,7 +96,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err = r.maintain(ctx, false); err != nil {
 		return err
 	}
-	if r.now().Sub(r.s.LastRead) > 4*time.Hour {
+	if r.now().Sub(r.s.LastRead) > 4*time.Hour && !r.s.LastGap.After(r.s.LastRead) {
 		r.s.Gap = true
 	}
 	if err = r.drain(ctx); err != nil {
