@@ -1,0 +1,22 @@
+OpenAI Codex v0.170.0
+model: gpt-6.2-astra
+provider: hub
+sandbox: read-only
+reasoning effort: xhigh
+base: origin/main = a67bc49869f5ad119fc3a350b2cc6e19f40ff29c; head: 1caff82c23b89a19b383a6775d4261800bfe6f9f
+
+The file-based interface avoids shell interpretation in ordinary use, but it can report success after Slack drops part of a reply. The file handling also leaves gaps in confidentiality and in the promised rejection of non-regular inputs.
+
+Full review comments:
+
+- [P1] Reject body files that Slack will silently truncate — [checkout]/slack-mini/commands/post-message.sh:129-132
+  A file over 40,000 characters passes these checks, but `chat.postMessage` can truncate it and still return success. The mini adapter already advertises that ceiling (`slack-mini/adapter/main.go:593`), and `slackPostMessageResp` discards Slack’s `message_truncated` warning. The caller can therefore delete the file after a successful post without realizing the end never arrived. Check the character count before posting and test both sides of the limit; the 2 MiB mock-adapter test does not exercise Slack’s behavior. Deployment is UNKNOWN; this is message loss in a city using slack-mini ([REVIEW.md:21–22](REVIEW.md#L21-L22)).
+
+- [P2] Create reply files with owner-only access — [checkout]/slack-mini/README.md:178-178
+  With the usual `022` umask, this redirection creates a `0644` file. If the chosen directory is traversable by other users, they can read the Slack reply before cleanup, and a failed post can leave it readable indefinitely. Teach the README and help examples to use an owner-only temporary directory or a securely created `0600` file; a fresh absolute name prevents stale replies but does not protect their contents. Exposure depends on whether a city uses a shared host and directory ([REVIEW.md:13–15](REVIEW.md#L13-L15)).
+
+- [P2] Check the type of the file actually opened — [checkout]/slack-mini/commands/post-message.sh:92-95
+  The `-f` check examines the pathname, but jq opens it later. If another process replaces a reply file in that interval with a FIFO, the command blocks waiting for a writer instead of rejecting the non-regular file with exit 2. Reading the contents only once does not close this gap. Open the input without blocking, verify that the resulting descriptor is a regular file, and read from that same descriptor.
+
+- [P3] Keep the file payload out of inherited process environments — [checkout]/slack-mini/commands/post-message.sh:122-122
+  If the caller already exports a variable named `body`, this assignment retains its export attribute. The full reply then enters the environment of the validation jq and curl processes; on Linux, a sufficiently large value also makes the second jq fail to start with `E2BIG`, despite the stdin transport. The tests construct a clean environment and miss this case. Unset the inherited variable before assigning the JSON, or keep the payload out of shell variables altogether.

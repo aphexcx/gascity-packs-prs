@@ -1,0 +1,16 @@
+OpenAI Codex v0.170.0
+model: gpt-6.2-astra
+provider: hub
+sandbox: read-only
+reasoning effort: xhigh
+base: origin/main = a67bc49869f5ad119fc3a350b2cc6e19f40ff29c; head: f2c19c4034212c30a370aeefeafe0a5e47b207a0
+
+The file path can report success after sending only part of a reply. Its argument-privacy guarantee also depends on an unstated shell implementation detail.
+
+Full review comments:
+
+- [P1] Keep reply text out of external printf arguments — [checkout]/slack-mini/commands/post-message.sh:153-153
+  On a `/bin/sh` that resolves `printf` to an external utility rather than a builtin, this validation step puts the entire reply in that process’s argument list. The curl pipeline at line 179 does the same. Other local users may then see text that `--body-file` promises to keep private. Use stdin redirection that does not pass the body as a command operand, or require a shell with a guaranteed builtin. Deployment scope is UNKNOWN: it depends on the city’s `/bin/sh` ([REVIEW.md:13–15](./REVIEW.md#L13-L15)).
+
+- [P2] Check the reader’s exit status before posting — [checkout]/slack-mini/commands/post-message.sh:140-141
+  If `head` emits a nonempty prefix and then encounters a read error, the pipeline reports only jq’s exit status. jq treats the closed pipe as EOF, so a valid UTF-8 prefix can pass validation and be posted as the complete reply. The caller then sees success and is instructed to remove the source file. Check the bounded reader’s status before allowing the POST, and test that a reader which emits a prefix and exits nonzero produces no request. This is silent message loss, not a retryable error ([REVIEW.md:21–22](./REVIEW.md#L21-L22)).
