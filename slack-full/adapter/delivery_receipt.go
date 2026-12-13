@@ -134,6 +134,10 @@ type deliveryReceiptMember struct {
 	SessionID string
 	Status    string
 	Held      *deliveryComposerHold
+	// Terminal marks a pending hold gc declared cannot progress by waiting
+	// (such as a paste read still sitting unsubmitted in the input line, or
+	// draft ownership lost). Never treat a terminal hold as quietly resolved.
+	Terminal bool
 	// Delivered/Expected and their OK+unit companions carry the same
 	// completeness evidence as the summary counts, per member. The
 	// summary is a SUM across the notify fan-out, so a member that got
@@ -175,6 +179,7 @@ type deliveryReceipt struct {
 	present         bool
 	id              string
 	status          string
+	terminal        bool
 	targetSessionID string
 	followUpLanded  bool // concluded receipt proved a whole paste, submit unconfirmed
 	submission      *recoverySubmission
@@ -300,6 +305,7 @@ func parseDeliveryReceipt(body []byte) deliveryReceipt {
 	}
 	r.id = receiptString(block, "receiptid", "id")
 	r.status = strings.ToLower(strings.TrimSpace(receiptString(block, "status", "state")))
+	r.terminal = receiptBool(block, "terminal")
 	r.digest = receiptString(block, "digest", "payloaddigest")
 	r.delivered, r.deliveredUnit, r.deliveredOK = receiptCount(block, "delivered")
 	r.expected, r.expectedUnit, r.expectedOK = receiptCount(block, "expected")
@@ -709,6 +715,46 @@ func receiptString(m map[string]any, names ...string) string {
 	return s
 }
 
+func receiptBool(m map[string]any, names ...string) bool {
+	v, ok := receiptAny(m, names...)
+	if !ok {
+		return false
+	}
+	b, ok := v.(bool)
+	return ok && b
+}
+
+func (m deliveryReceiptMember) notSubmitted() bool {
+	return receiptStatusPending(m.Status) && strings.Contains(strings.ToLower(m.Error), "not submitted")
+}
+
+// notSubmitted reports whether gc explicitly observed a pasted payload still
+// sitting unsubmitted in at least one member's input line.
+func (r deliveryReceipt) notSubmitted() bool {
+	for _, m := range r.members {
+		if m.notSubmitted() {
+			return true
+		}
+	}
+	return false
+}
+
+// terminalHold reports whether gc marked a pending receipt terminal (for
+// example, a paste read still sitting unsubmitted in the composer or lost draft
+// ownership). A terminal hold cannot progress by waiting and must never be
+// silently settled or automatically re-pasted.
+func (r deliveryReceipt) terminalHold() bool {
+	if receiptStatusPending(r.status) && r.terminal {
+		return true
+	}
+	for _, m := range r.members {
+		if receiptStatusPending(m.Status) && (m.Terminal || m.notSubmitted()) {
+			return true
+		}
+	}
+	return false
+}
+
 // receiptInt reads a count that may arrive as a JSON number or, from a
 // producer that stringifies its integers, as a decimal string. The
 // second return says whether a NUMBER was actually found: absent, null,
@@ -774,6 +820,7 @@ func receiptMembers(block map[string]any) []deliveryReceiptMember {
 			SessionID:     receiptString(mm, "sessionid", "session", "id"),
 			Status:        receiptString(mm, "status", "state"),
 			Held:          hold,
+			Terminal:      receiptBool(mm, "terminal"),
 			Delivered:     delivered,
 			DeliveredOK:   deliveredOK,
 			DeliveredUnit: deliveredUnit,
