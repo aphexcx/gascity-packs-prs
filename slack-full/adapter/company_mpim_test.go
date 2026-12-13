@@ -20,7 +20,7 @@ import (
 // the mpim pointer namespace + per-target owner_app_id, the membership probe
 // (not_in_channel fails; network error proceeds), the allowlist deny +
 // provenance downgrade, replay/spoof (redelivery, cross-app 401, hydration token
-// fallback, ack degradation counters), and the LIVE-captured wire fixture.
+// fallback, ack degradation counters), and a wire fixture with a live event's shape.
 
 const testMpimChannel = "G0GROUPDM01"
 
@@ -322,6 +322,89 @@ func TestMpimMultiAppDedupAndSwitchboardAbsorbed(t *testing.T) {
 	}
 }
 
+func TestMpimUnregisteredApp(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dir         *CompanyDirectory
+		apps        *AgentApps
+		wantHandled bool
+		wantCode    int
+	}{
+		{name: "NoCompanySetupFallsThrough"},
+		{name: "DirectoryOnly", dir: &CompanyDirectory{}, wantHandled: true, wantCode: http.StatusOK},
+		{
+			name:        "AgentAppOnly",
+			apps:        &AgentApps{byAppID: map[string]*AgentApp{"A0OTHERAPP": {}}},
+			wantHandled: true,
+			wantCode:    http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCompanyHarness(t, "", nil, nil, 1)
+			h.dirStore.set(tc.dir)
+			ev := mpimMessage("U0HUMAN01", "1700000000.001042", "hello")
+			ev.Type = "message"
+			env := slackEventEnvelope{TeamID: testTeamID, APIAppID: switchAppID}
+			req := httptest.NewRequest(http.MethodPost, "/slack/events", nil)
+			w := httptest.NewRecorder()
+			w.Code = 0 // The default 200 would hide the difference between an ack and no write.
+			handled := h.gw.tryHandleMpimEvent(w, req, env, ev, tc.apps)
+			if handled != tc.wantHandled || w.Code != tc.wantCode {
+				t.Errorf("handled=%v code=%d, want handled=%v code=%d", handled, w.Code, tc.wantHandled, tc.wantCode)
+			}
+			if r := getMpimReceipt(t, h, ev.TS); r != nil {
+				t.Errorf("unregistered app created a receipt %+v, want none", r)
+			}
+		})
+	}
+}
+
+func TestMpimNoCompanySetupDeliversLegacyRoomOnce(t *testing.T) {
+	capture := &inboundCapture{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+	gc := httptest.NewServer(mux)
+	defer gc.Close()
+
+	h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+	h.openBarrier()
+	env := baseSlackEnv()
+	cfg := coalescingTestConfig(gc.URL, 0)
+	cfg.accountID = env["SLACK_WORKSPACE_ID"]
+	cfg.slackSigningKey = env["SLACK_SIGNING_SECRET"]
+	cfg.companyGateway = h.gw
+	cfg.dispatchSem = h.gw.cfg.dispatchSem
+	cfg.eventWG = &sync.WaitGroup{}
+
+	ev := mpimMessage("U0HUMAN01", "1700000000.001043", "hello")
+	ev.Type = "message"
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(slackEventEnvelope{
+		Type: "event_callback", TeamID: testTeamID, APIAppID: switchAppID, EventID: "EvGroupDM", Event: raw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := signedSlackEventRequest(t, cfg.slackSigningKey, body)
+	w := httptest.NewRecorder()
+	handleSlackEvents(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil)(w, req)
+	cfg.eventWG.Wait()
+	if w.Code != http.StatusOK {
+		t.Fatalf("mpim status = %d, want 200", w.Code)
+	}
+	msgs := capture.snapshot()
+	if len(msgs) != 1 {
+		t.Fatalf("inbound deliveries = %d, want 1", len(msgs))
+	}
+	conv := msgs[0].Conversation
+	if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != env["SLACK_WORKSPACE_ID"] {
+		t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, env["SLACK_WORKSPACE_ID"])
+	}
+}
+
 // ---- item 7: membership probe ----------------------------------------------
 
 func TestMpimProbeNotMemberFailsNoWake(t *testing.T) {
@@ -576,28 +659,28 @@ func TestMpimMissingOwnerTokenAckDegradesCounted(t *testing.T) {
 	}
 }
 
-// ---- item 10: LIVE wire fixture (captured 2026-07-19, workspace T0ARJCFV8QL) --
+// ---- item 10: wire fixture with the shape of a live event ------------------
 
-// TestMpimWireFixtureParse pins the shape of the LIVE message.mpim capture
-// (workspace T0ARJCFV8QL, 2026-07-19, spec test-plan item 10): it proves Slack
-// synthesizes rich_text mention elements in mpim — the assumption the mention
-// extractor rests on — using the real event's app and user ids.
+// TestMpimWireFixtureParse pins the shape of a message.mpim event Slack sent on
+// 2026-07-19 (spec test-plan item 10): it proves Slack synthesizes rich_text
+// mention elements in mpim, the assumption the mention extractor rests on. The
+// fixture keeps the event's shape; its ids, times and words are made up.
 func TestMpimWireFixtureParse(t *testing.T) {
 	f := baseDirectoryFile()
 	f.Agents = []CompanyAgent{
-		{Name: "ollie", AppID: "A0BHQ812PL7", BotUserID: "U0BJ2AA5GMT"},
-		{Name: "olivia", AppID: "A0BJ5N5FNBU", BotUserID: "U0BHZEU1VQT"},
+		{Name: "ollie", AppID: "A0EXAMPLE1", BotUserID: "U0EXAMPLE5"},
+		{Name: "olivia", AppID: "A0EXAMPLE2", BotUserID: "U0EXAMPLE6"},
 	}
 	f.Rooms[0].Members = []string{"ollie", "olivia"}
 	f.Rooms[0].AmbientWake = []string{"ollie"}
 	f.Rooms[0].MentionWake = []string{"ollie", "olivia"}
 	dir, err := ParseCompanyDirectory(marshalDirectory(t, f))
 	if err != nil {
-		t.Fatalf("build live-id directory: %v", err)
+		t.Fatalf("build the fixture's directory: %v", err)
 	}
 	env := readEnvFixture(t, "message_mpim_human.json")
-	if env.APIAppID != "A0BHQ812PL7" {
-		t.Errorf("fixture api_app_id = %q, want live ollie app", env.APIAppID)
+	if env.APIAppID != "A0EXAMPLE1" {
+		t.Errorf("fixture api_app_id = %q, want the fixture's ollie app", env.APIAppID)
 	}
 	var ev slackMessageEvent
 	if err := json.Unmarshal(env.Event, &ev); err != nil {
