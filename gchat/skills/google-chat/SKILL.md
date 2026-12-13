@@ -245,7 +245,7 @@ React with the message id and the emoji character:
 gc gchat react --message spaces/<id>/messages/<id> --emoji 👀
 ```
 
-When Google refuses a send, reaction, or join, check `google_http_status`, `google_status`, `google_reason`, and `google_message` beside `failure_kind` in the command's JSON output (or the adapter log); a 403 in a chat that is already joined and readable is a per-space or policy refusal from Google, not a sign-in fault.
+When Google refuses a send, reaction, or join, check `google_http_status`, `google_status`, and `google_reason` beside `failure_kind` in the command's JSON output (stderr on failed reactions) or the adapter log; a 403 in a chat that is already joined and readable is not a sign-in fault by itself, so inspect Google's status and reason before concluding whether the refusal is space-specific, policy, scope, or Chat app configuration.
 
 Keep replies short and plain; Chat is conversation, not a report. Markdown
 (`**bold**`, `*italic*`, `` `code` ``, fenced blocks, `- lists`,

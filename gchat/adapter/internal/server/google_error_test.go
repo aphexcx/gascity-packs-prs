@@ -11,15 +11,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"unicode/utf8"
 
 	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/fakes/fakegoogle"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/wire"
 )
-
-const testGoogleMessageBound = 256
 
 func googleErrorResponse(r *http.Request, code int, headers http.Header, body string) *http.Response {
 	h := make(http.Header)
@@ -58,8 +55,8 @@ func findLogRecord(records []map[string]any, op, level string) map[string]any {
 }
 
 func TestGoogleRefusal403WithDetails(t *testing.T) {
-	const body403 = `{"error":{"code":403,"message":"The caller does not have permission to post in spaces/dm.","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"CHAT_SPACE_WRITE_FORBIDDEN","domain":"chat.googleapis.com","metadata":{"user":"person@example.com"}}]}}`
-	const wantMsg = "The caller does not have permission to post in spaces/dm."
+	const privateProse = "The caller does not have permission to post in spaces/dm."
+	const body403 = `{"error":{"code":403,"message":"` + privateProse + `","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"CHAT_SPACE_WRITE_FORBIDDEN","domain":"chat.googleapis.com","metadata":{"user":"person@example.com"}}]}}`
 
 	t.Run("send_publish_callback", func(t *testing.T) {
 		f := setup(t)
@@ -90,9 +87,11 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		}
 		if receipt.Metadata["google_http_status"] != "403" ||
 			receipt.Metadata["google_status"] != "PERMISSION_DENIED" ||
-			receipt.Metadata["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			receipt.Metadata["google_message"] != wantMsg {
+			receipt.Metadata["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("receipt metadata=%v, want google fields for 403 PERMISSION_DENIED CHAT_SPACE_WRITE_FORBIDDEN", receipt.Metadata)
+		}
+		if _, hasMsg := receipt.Metadata["google_message"]; hasMsg {
+			t.Fatalf("receipt metadata must not retain google_message: %v", receipt.Metadata)
 		}
 		if posts.Load() != 1 {
 			t.Fatalf("google POST count=%d, want 1 (no retry or extra call)", posts.Load())
@@ -105,11 +104,13 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if rec["cause_kind"] != "auth" || rec["failure_kind"] != "auth" ||
 			rec["http_status"] != float64(403) || rec["google_http_status"] != float64(403) ||
 			rec["google_status"] != "PERMISSION_DENIED" ||
-			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			rec["google_message"] != wantMsg {
+			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("publish log=%v", rec)
 		}
-		for _, forbidden := range []string{"private-human-message", "person@example.com"} {
+		if _, hasMsg := rec["google_message"]; hasMsg {
+			t.Fatalf("publish log must not retain google_message: %v", rec)
+		}
+		for _, forbidden := range []string{"private-human-message", "person@example.com", privateProse} {
 			if strings.Contains(string(raw), forbidden) || strings.Contains(logs.String(), forbidden) {
 				t.Fatalf("forbidden text %q leaked in response or logs", forbidden)
 			}
@@ -149,9 +150,11 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if got["delivered"] != false || got["failure_kind"] != "auth" ||
 			got["google_http_status"] != float64(403) ||
 			got["google_status"] != "PERMISSION_DENIED" ||
-			got["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			got["google_message"] != wantMsg {
+			got["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("command response=%v", got)
+		}
+		if _, hasMsg := got["google_message"]; hasMsg {
+			t.Fatalf("command response must not retain google_message: %v", got)
 		}
 		if posts.Load() != 1 {
 			t.Fatalf("google POST count=%d, want 1", posts.Load())
@@ -160,7 +163,7 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if rec == nil || rec["google_status"] != "PERMISSION_DENIED" || rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("publish log=%v (all=%s)", rec, logs.String())
 		}
-		for _, forbidden := range []string{"private-human-message", "person@example.com"} {
+		for _, forbidden := range []string{"private-human-message", "person@example.com", privateProse} {
 			if strings.Contains(string(raw), forbidden) || strings.Contains(logs.String(), forbidden) {
 				t.Fatalf("forbidden text %q leaked", forbidden)
 			}
@@ -175,8 +178,7 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if cached.FailureKind != "auth" ||
 			cached.GoogleHTTPStatus != 403 ||
 			cached.GoogleStatus != "PERMISSION_DENIED" ||
-			cached.GoogleReason != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			cached.GoogleMessage != wantMsg {
+			cached.GoogleReason != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("persisted commandOutcome=%+v", cached)
 		}
 	})
@@ -212,14 +214,13 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if got["delivered"] != false || got["failure_kind"] != "auth" ||
 			got["google_http_status"] != float64(403) ||
 			got["google_status"] != "PERMISSION_DENIED" ||
-			got["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			got["google_message"] != wantMsg {
+			got["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("direct command response=%v", got)
 		}
 		if posts.Load() != 1 {
 			t.Fatalf("google POST count=%d, want 1", posts.Load())
 		}
-		for _, forbidden := range []string{"private-human-message", "person@example.com"} {
+		for _, forbidden := range []string{"private-human-message", "person@example.com", privateProse} {
 			if strings.Contains(string(raw), forbidden) || strings.Contains(logs.String(), forbidden) {
 				t.Fatalf("forbidden text %q leaked", forbidden)
 			}
@@ -253,9 +254,11 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if got["failure_kind"] != "auth" ||
 			got["google_http_status"] != float64(403) ||
 			got["google_status"] != "PERMISSION_DENIED" ||
-			got["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			got["google_message"] != wantMsg {
+			got["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("react response=%v", got)
+		}
+		if _, hasMsg := got["google_message"]; hasMsg {
+			t.Fatalf("react response must not retain google_message: %v", got)
 		}
 		if posts.Load() != 1 {
 			t.Fatalf("google reaction POST count=%d, want 1", posts.Load())
@@ -267,13 +270,12 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if rec["space"] != "spaces/dm" || rec["failure_kind"] != "auth" ||
 			rec["google_http_status"] != float64(403) ||
 			rec["google_status"] != "PERMISSION_DENIED" ||
-			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			rec["google_message"] != wantMsg {
+			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("react log=%v", rec)
 		}
-		for _, forbidden := range []string{"person@example.com", "msg-123"} {
-			if strings.Contains(logs.String(), forbidden) {
-				t.Fatalf("forbidden detail %q leaked in react log: %s", forbidden, logs.String())
+		for _, forbidden := range []string{"person@example.com", "msg-123", privateProse} {
+			if strings.Contains(logs.String(), forbidden) || strings.Contains(string(raw), forbidden) {
+				t.Fatalf("forbidden detail %q leaked in react response or log", forbidden)
 			}
 		}
 
@@ -302,7 +304,7 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		rgot := decode[map[string]any](t, raw)
 		if rgot["failure_kind"] != "auth" || rgot["google_http_status"] != float64(403) ||
 			rgot["google_status"] != "PERMISSION_DENIED" || rgot["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			rgot["google_message"] != wantMsg || listCalls.Load() != 1 {
+			listCalls.Load() != 1 {
 			t.Fatalf("react remove response=%v calls=%d", rgot, listCalls.Load())
 		}
 		rmRec := findLogRecord(jsonLogRecords(t, logs.String()), "react", "WARN")
@@ -346,9 +348,11 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if v["result"] != "refused_invited" || v["failure_kind"] != "auth" ||
 			v["google_http_status"] != float64(403) ||
 			v["google_status"] != "PERMISSION_DENIED" ||
-			v["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			v["google_message"] != wantMsg {
+			v["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("join write response=%v", v)
+		}
+		if _, hasMsg := v["google_message"]; hasMsg {
+			t.Fatalf("join write response must not retain google_message: %v", v)
 		}
 		if writes.Load() != 1 {
 			t.Fatalf("join writes=%d, want 1", writes.Load())
@@ -357,12 +361,13 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if rec == nil || rec["failure_kind"] != "auth" ||
 			rec["google_http_status"] != float64(403) ||
 			rec["google_status"] != "PERMISSION_DENIED" ||
-			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			rec["google_message"] != wantMsg {
+			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("join write log=%v (all=%s)", rec, f.logs.String())
 		}
-		if strings.Contains(f.logs.String(), "person@example.com") {
-			t.Fatalf("email leaked in join write log: %s", f.logs.String())
+		for _, forbidden := range []string{"person@example.com", privateProse} {
+			if strings.Contains(f.logs.String(), forbidden) {
+				t.Fatalf("forbidden %q leaked in join write log: %s", forbidden, f.logs.String())
+			}
 		}
 	})
 
@@ -396,9 +401,11 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if v["result"] != "google_unknown" || v["failure_kind"] != "auth" ||
 			v["google_http_status"] != float64(403) ||
 			v["google_status"] != "PERMISSION_DENIED" ||
-			v["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			v["google_message"] != wantMsg {
+			v["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("membership read response=%v", v)
+		}
+		if _, hasMsg := v["google_message"]; hasMsg {
+			t.Fatalf("membership read response must not retain google_message: %v", v)
 		}
 		if reads.Load() != 1 {
 			t.Fatalf("membership reads=%d, want 1", reads.Load())
@@ -407,12 +414,13 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if rec == nil || rec["failure_kind"] != "auth" ||
 			rec["google_http_status"] != float64(403) ||
 			rec["google_status"] != "PERMISSION_DENIED" ||
-			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			rec["google_message"] != wantMsg {
+			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("membership read log=%v (all=%s)", rec, f.logs.String())
 		}
-		if strings.Contains(f.logs.String(), "person@example.com") {
-			t.Fatalf("email leaked in membership read log: %s", f.logs.String())
+		for _, forbidden := range []string{"person@example.com", privateProse} {
+			if strings.Contains(f.logs.String(), forbidden) {
+				t.Fatalf("forbidden %q leaked in membership read log: %s", forbidden, f.logs.String())
+			}
 		}
 	})
 
@@ -454,12 +462,13 @@ func TestGoogleRefusal403WithDetails(t *testing.T) {
 		if rec == nil || rec["space"] != "spaces/AAA" || rec["failure_kind"] != "auth" ||
 			rec["google_http_status"] != float64(403) ||
 			rec["google_status"] != "PERMISSION_DENIED" ||
-			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" ||
-			rec["google_message"] != wantMsg {
+			rec["google_reason"] != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("membership_read log=%v (all=%s)", rec, f.logs.String())
 		}
-		if strings.Contains(f.logs.String(), "person@example.com") {
-			t.Fatalf("email leaked in membership_read log: %s", f.logs.String())
+		for _, forbidden := range []string{"person@example.com", privateProse} {
+			if strings.Contains(f.logs.String(), forbidden) {
+				t.Fatalf("forbidden %q leaked in membership_read log: %s", forbidden, f.logs.String())
+			}
 		}
 	})
 }
@@ -561,9 +570,11 @@ func TestGoogleRefusalPreservesFailureKindAcrossStatuses(t *testing.T) {
 			if got["delivered"] != false || got["failure_kind"] != tc.wantKind ||
 				got["google_http_status"] != float64(tc.httpCode) ||
 				got["google_status"] != tc.googleStatus ||
-				got["google_reason"] != tc.googleReason ||
-				got["google_message"] != tc.googleMessage {
+				got["google_reason"] != tc.googleReason {
 				t.Fatalf("send result=%v, want kind=%s http=%d status=%s reason=%s", got, tc.wantKind, tc.httpCode, tc.googleStatus, tc.googleReason)
+			}
+			if _, hasMsg := got["google_message"]; hasMsg {
+				t.Fatalf("send result must not retain google_message: %v", got)
 			}
 			if tc.wantRetryAfter {
 				if got["retry_after"] == nil || got["retry_after"] == float64(0) {
@@ -597,9 +608,11 @@ func TestGoogleRefusalPreservesFailureKindAcrossStatuses(t *testing.T) {
 			if rgot["failure_kind"] != tc.wantKind ||
 				rgot["google_http_status"] != float64(tc.httpCode) ||
 				rgot["google_status"] != tc.googleStatus ||
-				rgot["google_reason"] != tc.googleReason ||
-				rgot["google_message"] != tc.googleMessage {
+				rgot["google_reason"] != tc.googleReason {
 				t.Fatalf("react result=%v", rgot)
+			}
+			if _, hasMsg := rgot["google_message"]; hasMsg {
+				t.Fatalf("react result must not retain google_message: %v", rgot)
 			}
 			if reactCalls.Load() != 1 {
 				t.Fatalf("react google calls=%d, want 1", reactCalls.Load())
@@ -608,14 +621,14 @@ func TestGoogleRefusalPreservesFailureKindAcrossStatuses(t *testing.T) {
 	}
 }
 
-func TestGoogleRefusalNonJSONAndBoundedSanitization(t *testing.T) {
-	t.Run("non_json_oversized_with_secrets_and_addresses", func(t *testing.T) {
+func TestGoogleRefusalNonJSONAndOversizedBodyOmitted(t *testing.T) {
+	t.Run("non_json_oversized_body_never_logged_or_returned", func(t *testing.T) {
 		f := setup(t)
 		var logs bytes.Buffer
 		f.s.opts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 		f.gc.Bind(conversation("spaces/dm"), "session-1")
 
-		rawBody := "<html><body>403 Forbidden\ncontact alice@example.com with Bearer secret-bearer-99999 and AIzaSyD1234567890abcdef and https://private.example/secret?token=xyz and users/999888777 " +
+		rawBody := "<html><body>403 Forbidden\nunmarked-raw-html-secret alice@example.com " +
 			strings.Repeat("overflow-payload-", 40) + "</body></html>"
 
 		client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
@@ -646,15 +659,11 @@ func TestGoogleRefusalNonJSONAndBoundedSanitization(t *testing.T) {
 			t.Fatalf("status=%d body=%s", code, raw)
 		}
 		got := decode[map[string]any](t, raw)
-		msg, _ := got["google_message"].(string)
-		if got["failure_kind"] != "auth" || got["google_http_status"] != float64(403) || msg == "" {
+		if got["failure_kind"] != "auth" || got["google_http_status"] != float64(403) {
 			t.Fatalf("unexpected non-JSON response: %v", got)
 		}
-		if len(msg) > testGoogleMessageBound || !utf8.ValidString(msg) {
-			t.Fatalf("message not bounded/valid UTF-8 (len=%d): %q", len(msg), msg)
-		}
-		if strings.Contains(msg, "\n") {
-			t.Fatalf("message contains newline: %q", msg)
+		if _, hasMsg := got["google_message"]; hasMsg {
+			t.Fatalf("non-JSON response must not retain google_message: %v", got)
 		}
 
 		// Also exercise /react with the same non-JSON oversized body.
@@ -663,9 +672,11 @@ func TestGoogleRefusalNonJSONAndBoundedSanitization(t *testing.T) {
 			t.Fatalf("react status=%d body=%s", code, reactRaw)
 		}
 		rgot := decode[map[string]any](t, reactRaw)
-		rmsg, _ := rgot["google_message"].(string)
-		if rgot["failure_kind"] != "auth" || rgot["google_http_status"] != float64(403) || rmsg == "" || len(rmsg) > testGoogleMessageBound {
+		if rgot["failure_kind"] != "auth" || rgot["google_http_status"] != float64(403) {
 			t.Fatalf("unexpected react non-JSON response: %v", rgot)
+		}
+		if _, hasMsg := rgot["google_message"]; hasMsg {
+			t.Fatalf("react non-JSON response must not retain google_message: %v", rgot)
 		}
 
 		// Also verify join membership read handles non-JSON oversized body safely without crashing or leaking.
@@ -692,20 +703,20 @@ func TestGoogleRefusalNonJSONAndBoundedSanitization(t *testing.T) {
 		}
 		jf.s.SetClients(jc, jf.options.GC)
 		jv := jf.join(t, map[string]any{"space": "spaces/room", "request": true})
-		jmsg, _ := jv["google_message"].(string)
-		if jv["result"] != "google_unknown" || jv["failure_kind"] != "auth" ||
-			jv["google_http_status"] != float64(403) || jmsg == "" || len(jmsg) > testGoogleMessageBound {
+		if jv["result"] != "google_unknown" || jv["failure_kind"] != "auth" || jv["google_http_status"] != float64(403) {
 			t.Fatalf("unexpected join non-JSON response: %v", jv)
 		}
+		if _, hasMsg := jv["google_message"]; hasMsg {
+			t.Fatalf("join non-JSON response must not retain google_message: %v", jv)
+		}
 
-		combined := string(raw) + "\n" + string(reactRaw) + "\n" + logs.String() + "\n" + jmsg + "\n" + jf.logs.String()
+		combined := string(raw) + "\n" + string(reactRaw) + "\n" + logs.String() + "\n" + jf.logs.String()
 		for _, forbidden := range []string{
 			personText,
+			"unmarked-raw-html-secret",
 			"alice@example.com",
-			"secret-bearer-99999",
-			"AIzaSyD1234567890abcdef",
-			"private.example",
-			"users/999888777",
+			"overflow-payload",
+			"<html>",
 		} {
 			if strings.Contains(combined, forbidden) {
 				t.Fatalf("forbidden string %q leaked in output or logs:\n%s", forbidden, combined)
@@ -713,13 +724,13 @@ func TestGoogleRefusalNonJSONAndBoundedSanitization(t *testing.T) {
 		}
 	})
 
-	t.Run("json_oversized_message_cut_at_utf8_boundary", func(t *testing.T) {
+	t.Run("json_oversized_message_omitted_while_status_and_reason_kept", func(t *testing.T) {
 		f := setup(t)
 		var logs bytes.Buffer
 		f.s.opts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 		f.gc.Bind(conversation("spaces/dm"), "session-1")
 
-		longMsg := "Policy blocked request for ya29.a0AfH6SM_secret_oauth_token_123456 and bob@corp.example: " + strings.Repeat("é", 200)
+		longMsg := "unmarked-private-policy-prose " + strings.Repeat("é", 200)
 		payload, _ := json.Marshal(map[string]any{
 			"error": map[string]any{
 				"code":    403,
@@ -751,27 +762,84 @@ func TestGoogleRefusalNonJSONAndBoundedSanitization(t *testing.T) {
 			"idempotency_key": "json-over-bound",
 		})
 		got := decode[map[string]any](t, raw)
-		msg, _ := got["google_message"].(string)
 		if got["failure_kind"] != "auth" || got["google_http_status"] != float64(403) ||
-			got["google_status"] != "PERMISSION_DENIED" || got["google_reason"] != "POLICY_BLOCKED" ||
-			msg == "" || len(msg) > testGoogleMessageBound || !utf8.ValidString(msg) {
-			t.Fatalf("unexpected bounded JSON response: %v (msg len=%d)", got, len(msg))
+			got["google_status"] != "PERMISSION_DENIED" || got["google_reason"] != "POLICY_BLOCKED" {
+			t.Fatalf("unexpected JSON response: %v", got)
+		}
+		if _, hasMsg := got["google_message"]; hasMsg {
+			t.Fatalf("response must not retain google_message: %v", got)
 		}
 		combined := string(raw) + "\n" + logs.String()
-		for _, forbidden := range []string{personText, "ya29.a0AfH6SM_secret_oauth_token_123456", "bob@corp.example"} {
+		for _, forbidden := range []string{personText, "unmarked-private-policy-prose"} {
 			if strings.Contains(combined, forbidden) {
 				t.Fatalf("forbidden string %q leaked:\n%s", forbidden, combined)
 			}
 		}
 		rec := findLogRecord(jsonLogRecords(t, logs.String()), "publish", "WARN")
 		if rec == nil || rec["google_reason"] != "POLICY_BLOCKED" {
-			t.Fatalf("publish log missing bounded google fields: %s", logs.String())
+			t.Fatalf("publish log missing google fields: %s", logs.String())
 		}
-		logMsg, _ := rec["google_message"].(string)
-		if logMsg == "" || len(logMsg) > testGoogleMessageBound || !utf8.ValidString(logMsg) {
-			t.Fatalf("log google_message unbounded/invalid (len=%d): %q", len(logMsg), logMsg)
+		if _, hasMsg := rec["google_message"]; hasMsg {
+			t.Fatalf("publish log must not retain google_message: %v", rec)
 		}
 	})
+}
+
+func TestGoogleRefusalSuppressesPrivateErrorMessageInLogsAndReceipts(t *testing.T) {
+	f := setup(t)
+	var logs bytes.Buffer
+	f.s.opts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+
+	const unmarkedPrivate = "secret-response-token"
+	const body429 = `{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"` + unmarkedPrivate + `","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}`
+
+	client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			return googleErrorResponse(r, 429, http.Header{"Retry-After": []string{"60"}}, body429), nil
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	c, err := chat.New(context.Background(), client, f.cfg.Endpoints)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.SetClients(c, f.options.GC)
+
+	p := wire.PublishRequest{Conversation: conversation("spaces/room"), Text: "private-message-body", IdempotencyKey: "r2-private-429"}
+	code, raw, _ := f.call(t, "/publish", p)
+	if code != 200 {
+		t.Fatalf("publish status=%d body=%s", code, raw)
+	}
+	receipt := decode[wire.PublishReceipt](t, raw)
+	if receipt.Delivered || receipt.FailureKind != "rate_limited" {
+		t.Fatalf("receipt=%+v, want undelivered rate_limited", receipt)
+	}
+	if receipt.Metadata["google_http_status"] != "429" ||
+		receipt.Metadata["google_status"] != "RESOURCE_EXHAUSTED" ||
+		receipt.Metadata["google_reason"] != "RATE_LIMIT_EXCEEDED" {
+		t.Fatalf("receipt metadata=%v, want google status and reason", receipt.Metadata)
+	}
+	if _, hasMsg := receipt.Metadata["google_message"]; hasMsg {
+		t.Fatalf("receipt metadata must not retain google_message: %v", receipt.Metadata)
+	}
+	if strings.Contains(string(raw), unmarkedPrivate) || strings.Contains(string(raw), p.Text) {
+		t.Fatalf("private content leaked into receipt: %s", raw)
+	}
+	rec := findLogRecord(jsonLogRecords(t, logs.String()), "publish", "WARN")
+	if rec == nil {
+		t.Fatalf("missing publish WARN log: %s", logs.String())
+	}
+	if rec["google_http_status"] != float64(429) ||
+		rec["google_status"] != "RESOURCE_EXHAUSTED" ||
+		rec["google_reason"] != "RATE_LIMIT_EXCEEDED" {
+		t.Fatalf("publish log=%v, want google status and reason", rec)
+	}
+	if _, hasMsg := rec["google_message"]; hasMsg {
+		t.Fatalf("publish log must not retain google_message: %v", rec)
+	}
+	if strings.Contains(logs.String(), unmarkedPrivate) || strings.Contains(logs.String(), p.Text) {
+		t.Fatalf("private content leaked into warning log: %s", logs.String())
+	}
 }
 
 func newTestProxy(t *testing.T, fn http.HandlerFunc) string {

@@ -1,29 +1,34 @@
 package chat
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"google.golang.org/api/googleapi"
 )
 
 func TestParseAndExtractGoogleError(t *testing.T) {
 	t.Run("403_with_errorinfo_details", func(t *testing.T) {
-		body := `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Permission denied in spaces/DM123.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"CHAT_SPACE_WRITE_FORBIDDEN","domain":"chat.googleapis.com","metadata":{"user":"alice@example.com"}}]}}`
+		body := `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Permission denied in spaces/DM123 for private-prose.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"CHAT_SPACE_WRITE_FORBIDDEN","domain":"chat.googleapis.com","metadata":{"user":"alice@example.com"}}]}}`
 		apiErr := &googleapi.Error{
 			Code:    403,
-			Message: "Permission denied in spaces/DM123.",
+			Message: "Permission denied in spaces/DM123 for private-prose.",
 			Body:    body,
 		}
 		ge, ok := ExtractGoogleError(fmt.Errorf("wrapped: %w", apiErr))
 		if !ok {
 			t.Fatal("expected ok=true")
 		}
-		if ge.HTTPStatus != 403 || ge.Status != "PERMISSION_DENIED" || ge.Reason != "CHAT_SPACE_WRITE_FORBIDDEN" || ge.Message != "Permission denied in spaces/DM123." {
+		if ge.HTTPStatus != 403 || ge.Status != "PERMISSION_DENIED" || ge.Reason != "CHAT_SPACE_WRITE_FORBIDDEN" {
 			t.Fatalf("got %+v", ge)
+		}
+		if summary := ge.Summary(); summary != "Google HTTP 403 PERMISSION_DENIED (CHAT_SPACE_WRITE_FORBIDDEN)" || strings.Contains(summary, "private-prose") {
+			t.Fatalf("summary=%q", summary)
 		}
 		kind, _ := Classify(apiErr)
 		if kind != "auth" {
@@ -41,7 +46,7 @@ func TestParseAndExtractGoogleError(t *testing.T) {
 	})
 
 	t.Run("secret_in_reason_is_dropped", func(t *testing.T) {
-		for _, bad := range []string{"AIzaSySecretKey1234567890", "ya29.secret_oauth_token", "0123456789abcdef0123456789abcdef", "not a code with spaces"} {
+		for _, bad := range []string{"AIzaSySecretKey1234567890", "ya29.secret_oauth_token", "secret-response-token", "0123456789abcdef0123456789abcdef", "not a code with spaces"} {
 			body := `{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"` + bad + `"}]}}`
 			ge := ParseGoogleError(403, []byte(body))
 			if ge.Reason != "" {
@@ -50,38 +55,25 @@ func TestParseAndExtractGoogleError(t *testing.T) {
 		}
 	})
 
-	t.Run("non_json_and_oversized_body_sanitized_and_bounded", func(t *testing.T) {
-		raw := "<html>\nForbidden for alice@example.com users/12345 spaces/AAA/messages/m9 Bearer my-secret-token-xyz " +
-			"AIzaSyTestKey1234567890 ya29.oauth-secret-12345 key=supersecret https://evil.example/a?token=1 " +
-			strings.Repeat("é", 200) + "</html>"
+	t.Run("non_json_and_oversized_body_never_retained", func(t *testing.T) {
+		raw := "<html>\nForbidden for alice@example.com unmarked-private-value " + strings.Repeat("é", 200) + "</html>"
 		ge := ParseGoogleError(403, []byte(raw))
-		if ge.HTTPStatus != 403 || ge.Status != "" || ge.Reason != "" {
-			t.Fatalf("unexpected status/reason on non-JSON: %+v", ge)
+		if ge != (GoogleError{HTTPStatus: 403}) {
+			t.Fatalf("unexpected fields on non-JSON: %+v", ge)
 		}
-		if ge.Message == "" || len(ge.Message) > MaxGoogleErrorMessageBytes || !utf8.ValidString(ge.Message) {
-			t.Fatalf("message invalid or unbounded (len=%d): %q", len(ge.Message), ge.Message)
-		}
-		if !strings.Contains(ge.Message, "spaces/AAA") {
-			t.Fatalf("space id should be preserved: %q", ge.Message)
-		}
-		for _, forbidden := range []string{
-			"alice@example.com", "users/12345", "messages/m9", "my-secret-token-xyz",
-			"AIzaSyTestKey1234567890", "ya29.oauth-secret-12345", "supersecret", "evil.example", "\n",
-		} {
-			if strings.Contains(ge.Message, forbidden) {
-				t.Fatalf("forbidden %q survived in %q", forbidden, ge.Message)
-			}
+		if strings.Contains(ge.Summary(), "unmarked-private-value") || strings.Contains(ge.Summary(), "alice@example.com") {
+			t.Fatalf("raw body leaked in summary: %q", ge.Summary())
 		}
 	})
 
-	t.Run("classify_membership_error_preserves_kinds", func(t *testing.T) {
+	t.Run("classify_membership_error_preserves_kinds_and_long_not_a_member", func(t *testing.T) {
 		for _, tc := range []struct {
 			err  *MembershipError
 			want string
 		}{
 			{&MembershipError{HTTP: 401, Status: "UNAUTHENTICATED"}, "auth"},
-			{&MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", Message: "Permission denied."}, "auth"},
-			{&MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", Message: "The caller is not a member of the space."}, "not_found"},
+			{&MembershipError{HTTP: 403, Status: "PERMISSION_DENIED"}, "auth"},
+			{&MembershipError{HTTP: 403, Status: "PERMISSION_DENIED", notMember: true}, "not_found"},
 			{&MembershipError{HTTP: 404, Status: "NOT_FOUND"}, "not_found"},
 			{&MembershipError{HTTP: 429, Status: "RESOURCE_EXHAUSTED"}, "rate_limited"},
 			{&MembershipError{HTTP: 400, Status: "FAILED_PRECONDITION"}, "permanent"},
@@ -96,6 +88,26 @@ func TestParseAndExtractGoogleError(t *testing.T) {
 				t.Errorf("ExtractGoogleError(%+v)=%+v ok=%v", tc.err, ge, ok)
 			}
 		}
+
+		// A 403 whose original error.message contains "not a member" after byte 256
+		// must still classify as not_found without retaining the prose.
+		longPrefix := strings.Repeat("x", 300)
+		body := `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"` + longPrefix + ` the caller is not a member of the space"}}`
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: 403,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    r,
+			}, nil
+		})}
+		err := membershipRequest(context.Background(), client, "https://chat.example", http.MethodGet, "spaces/AAA/members/123", nil, &struct{}{})
+		if kind, _ := Classify(err); kind != "not_found" {
+			t.Fatalf("Classify(long not-a-member 403)=%q, want not_found (err=%v)", kind, err)
+		}
+		if strings.Contains(err.Error(), longPrefix) {
+			t.Fatalf("response prose leaked into MembershipError.Error(): %q", err.Error())
+		}
 	})
 
 	t.Run("non_google_errors_return_false", func(t *testing.T) {
@@ -106,3 +118,7 @@ func TestParseAndExtractGoogleError(t *testing.T) {
 		}
 	})
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }

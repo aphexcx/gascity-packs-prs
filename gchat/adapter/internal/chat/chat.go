@@ -830,7 +830,7 @@ func classifyAt(err error, now time.Time) (kind string, retryAfter time.Duration
 		switch {
 		case memErr.HTTP == 429:
 			return "rate_limited", 0
-		case memErr.HTTP == 403 && strings.Contains(strings.ToLower(memErr.Message), "not a member"):
+		case memErr.HTTP == 403 && memErr.notMember:
 			return "not_found", 0
 		case memErr.HTTP == 401 || memErr.HTTP == 403:
 			return "auth", 0

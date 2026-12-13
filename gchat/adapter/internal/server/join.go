@@ -49,7 +49,6 @@ type joinResult struct {
 	GoogleHTTPStatus int    `json:"google_http_status,omitempty"`
 	GoogleStatus     string `json:"google_status,omitempty"`
 	GoogleReason     string `json:"google_reason,omitempty"`
-	GoogleMessage    string `json:"google_message,omitempty"`
 	// basis is the road the attempt took to the one write, for the record
 	// and the log line only; unexported, the answer never carries it.
 	basis string
@@ -177,9 +176,6 @@ func (s *Server) joinHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if result.GoogleReason != "" {
 		line = append(line, "google_reason", result.GoogleReason)
-	}
-	if result.GoogleMessage != "" {
-		line = append(line, "google_message", result.GoogleMessage)
 	}
 	s.opts.Logger.Info("gchat join", line...)
 	respond(w, status, result)

@@ -6,31 +6,24 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"gchat-adapter/internal/redact"
 	"google.golang.org/api/googleapi"
 )
 
-const (
-	// MaxGoogleErrorMessageBytes bounds the sanitized Google error message kept
-	// in returned failures and structured logs.
-	MaxGoogleErrorMessageBytes = 256
-	maxGoogleErrorBodyBytes    = 64 << 10
-)
+const maxGoogleErrorBodyBytes = 64 << 10
 
-// GoogleError carries bounded, sanitized diagnostic fields from a refused
-// Google API call beside failure_kind. It never holds tokens, API keys,
-// person-authored text, or personal addresses beyond the space id.
+// GoogleError carries structured, known-safe diagnostic fields from a refused
+// Google API call beside failure_kind. It never retains error.message prose,
+// raw response bodies, tokens, API keys, person-authored text, or addresses.
 type GoogleError struct {
 	HTTPStatus int    `json:"google_http_status,omitempty"`
 	Status     string `json:"google_status,omitempty"`
 	Reason     string `json:"google_reason,omitempty"`
-	Message    string `json:"google_message,omitempty"`
 }
 
 // Summary formats a concise, already-sanitized single-line description of the
-// refusal for human-readable error strings without exposing raw HTTP bodies.
+// refusal for human-readable error strings without exposing response bodies.
 func (g GoogleError) Summary() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Google HTTP %d", g.HTTPStatus)
@@ -43,34 +36,28 @@ func (g GoogleError) Summary() string {
 		b.WriteString(g.Reason)
 		b.WriteByte(')')
 	}
-	if g.Message != "" {
-		b.WriteString(": ")
-		b.WriteString(g.Message)
-	}
 	return b.String()
 }
 
 var (
-	googleReasonWord   = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,127}$`)
-	googleUpperEnum    = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
-	googleHexOnly      = regexp.MustCompile(`^[A-Fa-f0-9]{32,}$`)
-	googleOAuthToken   = regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9._~+/-]+|1//[A-Za-z0-9._~+/-]+)`)
-	googleKVSecret     = regexp.MustCompile(`(?i)\b(access_token|refresh_token|id_token|client_secret|api_key|apikey|authorization|token|key)[=:][^\s&"'<>;,)]+`)
-	googleRedactSuffix = regexp.MustCompile(`\[REDACTED:([a-z0-9_]+):\.\.\.[^\]]*\]`)
-	googleURLPattern   = regexp.MustCompile(`(?i)https?://[^\s"'<>)\]]+`)
-	googleEmailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	googleSpaceSubpath = regexp.MustCompile(`(spaces/[A-Za-z0-9_-]+)/(?:messages|members|threads)/[A-Za-z0-9_.-]+`)
-	googleUserResource = regexp.MustCompile(`\busers/[A-Za-z0-9._%+\-]+`)
+	googleReasonWord = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+	googleUpperEnum  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	googleHexOnly    = regexp.MustCompile(`^[A-Fa-f0-9]{32,}$`)
 )
 
-// ParseGoogleError parses a bounded Google HTTP error body into sanitized
-// diagnostic fields. Non-JSON and oversized bodies never fail or panic:
-// non-JSON bodies keep a sanitized, bounded message prefix.
+// ParseGoogleError parses a bounded Google HTTP error body into known-safe
+// structured diagnostic fields. Non-JSON and oversized bodies never fail or
+// panic, and unrecognized body content or error.message prose is never kept.
 func ParseGoogleError(statusCode int, rawBody []byte) GoogleError {
+	ge, _ := parseGoogleError(statusCode, rawBody)
+	return ge
+}
+
+func parseGoogleError(statusCode int, rawBody []byte) (ge GoogleError, notMember bool) {
 	if len(rawBody) > maxGoogleErrorBodyBytes {
 		rawBody = rawBody[:maxGoogleErrorBodyBytes]
 	}
-	ge := GoogleError{HTTPStatus: statusCode}
+	ge = GoogleError{HTTPStatus: statusCode}
 	var reply struct {
 		Error *struct {
 			Code    int    `json:"code"`
@@ -94,14 +81,12 @@ func ParseGoogleError(statusCode int, rawBody []byte) GoogleError {
 			items = append(items, googleapi.ErrorItem{Reason: item.Reason})
 		}
 		ge.Reason = extractGoogleReason(reply.Error.Details, items)
-		ge.Message = sanitizeGoogleMessage(reply.Error.Message)
-		return ge
+		notMember = strings.Contains(strings.ToLower(reply.Error.Message), "not a member")
 	}
-	ge.Message = sanitizeGoogleMessage(string(rawBody))
-	return ge
+	return ge, notMember
 }
 
-// ExtractGoogleError extracts bounded, sanitized Google error fields from a
+// ExtractGoogleError extracts known-safe structured Google error fields from a
 // Chat API or membership refusal error. Non-Google errors return ok=false.
 func ExtractGoogleError(err error) (GoogleError, bool) {
 	if err == nil {
@@ -116,7 +101,6 @@ func ExtractGoogleError(err error) (GoogleError, bool) {
 			HTTPStatus: memErr.HTTP,
 			Status:     memErr.Status,
 			Reason:     memErr.Reason,
-			Message:    memErr.Message,
 		}, true
 	}
 	var apiErr *googleapi.Error
@@ -133,9 +117,6 @@ func ExtractGoogleError(err error) (GoogleError, bool) {
 		ge.HTTPStatus = apiErr.Code
 		if ge.Reason == "" {
 			ge.Reason = extractGoogleReason(apiErr.Details, apiErr.Errors)
-		}
-		if ge.Message == "" && apiErr.Message != "" {
-			ge.Message = sanitizeGoogleMessage(apiErr.Message)
 		}
 		return ge, true
 	}
@@ -155,19 +136,7 @@ func extractGoogleReason(details []any, items []googleapi.ErrorItem) string {
 			}
 		}
 	}
-	// Fall back to any other detail object carrying a structured reason field.
-	for _, detail := range details {
-		info, ok := detail.(map[string]any)
-		if !ok {
-			continue
-		}
-		if raw, ok := info["reason"].(string); ok {
-			if reason := sanitizeGoogleReason(raw); reason != "" {
-				return reason
-			}
-		}
-	}
-	// Finally fall back to legacy error.errors[].reason when present.
+	// Fall back to legacy error.errors[].reason when present.
 	for _, item := range items {
 		if reason := sanitizeGoogleReason(item.Reason); reason != "" {
 			return reason
@@ -182,7 +151,7 @@ func sanitizeGoogleReason(raw string) string {
 		return ""
 	}
 	lower := strings.ToLower(s)
-	for _, prefix := range []string{"ya29.", "aiza", "sk-", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "xapp-", "akia", "eyj"} {
+	for _, prefix := range []string{"ya29", "aiza", "ghp_", "gho_", "github_pat_", "akia", "eyj"} {
 		if strings.HasPrefix(lower, prefix) {
 			return ""
 		}
@@ -196,56 +165,4 @@ func sanitizeGoogleReason(raw string) string {
 		return ""
 	}
 	return s
-}
-
-func sanitizeGoogleMessage(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	if len(raw) > maxGoogleErrorBodyBytes {
-		raw = truncateUTF8(raw, maxGoogleErrorBodyBytes)
-	}
-	// Redact secrets before clipping so partial tokens cannot survive truncation.
-	s := googleOAuthToken.ReplaceAllString(raw, "[REDACTED:token]")
-	s = googleKVSecret.ReplaceAllString(s, "$1=[REDACTED]")
-	s = redact.Text(s)
-	// Strip the trailing 4-char hint redact.Text keeps so no token bytes survive.
-	s = googleRedactSuffix.ReplaceAllString(s, "[REDACTED:$1]")
-	s = googleURLPattern.ReplaceAllString(s, "[REDACTED:url]")
-	s = googleEmailPattern.ReplaceAllString(s, "[REDACTED:email]")
-	s = googleSpaceSubpath.ReplaceAllString(s, "$1/[REDACTED]")
-	s = googleUserResource.ReplaceAllString(s, "[REDACTED:user]")
-
-	var clean strings.Builder
-	clean.Grow(min(len(s), MaxGoogleErrorMessageBytes+16))
-	for _, r := range s {
-		switch {
-		case r == '\n' || r == '\r' || r == '\t':
-			clean.WriteByte(' ')
-		case r < 0x20 || r == 0x7f || r == utf8.RuneError:
-			continue
-		default:
-			clean.WriteRune(r)
-		}
-	}
-	collapsed := strings.Join(strings.Fields(clean.String()), " ")
-	if len(collapsed) <= MaxGoogleErrorMessageBytes {
-		return collapsed
-	}
-	const ellipsis = "..."
-	return strings.TrimRight(truncateUTF8(collapsed, MaxGoogleErrorMessageBytes-len(ellipsis)), " ") + ellipsis
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 || len(s) <= maxBytes {
-		if maxBytes <= 0 {
-			return ""
-		}
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }
