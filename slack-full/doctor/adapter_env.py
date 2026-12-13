@@ -29,12 +29,19 @@ def settings():
     # multiple assignments, but do not expand variables or execute commands.
     with path.open(encoding='utf-8') as file:
         for line in file:
-            words = shlex.split(line, comments=True)
-            if words[:1] == ['export']:
-                words = words[1:]
-            for word in words:
+            words = shlex.shlex(line, posix=True)
+            words.whitespace_split = True
+            # Stop at a comment word, not a literal '#' inside a value.
+            words.commenters = ''
+            for index, word in enumerate(words):
+                if index == 0 and word == 'export':
+                    continue
+                if word.startswith('#'):
+                    break
                 key, sep, value = word.partition('=')
-                if not sep:
+                if 'LISTEN_PUBLIC=' in word and key != 'LISTEN_PUBLIC':
+                    raise ValueError
+                if not sep or not key.isidentifier():
                     break
                 env[key] = value
     return env
@@ -55,29 +62,44 @@ def check_env(env, socket, token):
     return 0
 
 
-def has_http_agents(env):
-    # Agent identity apps receive DM events by HTTP even with a Socket Mode
-    # switchboard. Prefer checking Funnel if the registry cannot be inspected.
-    city = env.get('GC_CITY_PATH')
-    root = Path(city) / '.gc/slack' if city else Path('/tmp/gc-slack-adapter')
-    path = env.get('SLACK_COMPANY_AGENT_APPS_PATH') or root / 'agent_apps.json'
+def read_registry(path):
+    # Never resolve shell expressions or mistake an unexpanded path for a
+    # missing registry. Only absent registries are known to have no entries.
+    if '$' in str(path) or '`' in str(path) or str(path).startswith('~'):
+        raise ValueError
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, 'rb') as registry:
-            info = os.fstat(fd)
-            # Match the adapter's private, bounded secret registry read.
-            if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
-                return True
-            limit = 10 << 20
-            data = registry.read(limit + 1)
-            if len(data) > limit:
-                return True
-            records = json.loads(data)
-            if not isinstance(records, dict) or records.get('schema_version') != 1:
-                return True
-            return records.get('agent_apps') not in (None, [])
     except FileNotFoundError:
-        return False
+        return None
+    with os.fdopen(fd, 'rb') as registry:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise ValueError
+        limit = 10 << 20
+        data = registry.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError
+        records = json.loads(data)
+        if not isinstance(records, dict):
+            raise ValueError
+        return records
+
+
+def has_http_consumers(env):
+    # Socket Mode covers only the switchboard. Keep checking public ingress
+    # for OAuth, agent DMs, other imported apps, or uncertain registry state.
+    if all(env.get(k) for k in ('SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET', 'SLACK_REDIRECT_URI')):
+        return True
+    city = env.get('GC_CITY_PATH')
+    root = Path(city) / '.gc/slack' if city else Path('/tmp/gc-slack-adapter')
+    try:
+        agents = read_registry(env.get('SLACK_COMPANY_AGENT_APPS_PATH') or root / 'agent_apps.json')
+        if agents is not None:
+            if agents.get('schema_version') != 1 or agents.get('agent_apps') not in (None, []):
+                return True
+        apps = read_registry(env.get('SLACK_APPS_REGISTRY_PATH') or root / 'apps.json')
+        switchboard = f"{env.get('SLACK_WORKSPACE_ID', '')}:{env.get('SLACK_APP_ID', '')}"
+        return any(key != switchboard for key in apps or {})
     except (OSError, ValueError, RecursionError):
         return True
 
@@ -95,16 +117,17 @@ def main():
     if sys.argv[1] == 'env':
         return check_env(env, socket, token)
 
-    if socket and not has_http_agents(env):
+    if socket and not has_http_consumers(env):
         print('socket')
         return 0
-    # Only a validated port may reach shell diagnostics or grep arguments.
-    listen = os.environ.get('LISTEN_PUBLIC') or env.get('LISTEN_PUBLIC') or ':8765'
-    port = re.split(r'[\s#]', listen, maxsplit=1)[0].strip('"\'').rsplit(':', 1)[-1]
-    if not re.fullmatch(r'[0-9]{1,5}', port):
-        print('Invalid LISTEN_PUBLIC port, cannot check the Funnel rule', file=sys.stderr)
+    # Validate the whole effective listener. A suffix after a shell operator
+    # might be the internal listener and must never become a Funnel target.
+    listen = env.get('LISTEN_PUBLIC') or ':8765'
+    match = re.fullmatch(r'(?:[a-zA-Z0-9._-]*|\[[0-9a-fA-F:.]+\]):([0-9]{1,5})', listen)
+    if not match or not 1 <= int(match[1]) <= 65535:
+        print('LISTEN_PUBLIC not understood, cannot check the Funnel rule', file=sys.stderr)
         return 2
-    print(port)
+    print(match[1])
     return 0
 
 

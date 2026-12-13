@@ -1,41 +1,55 @@
-gp-kt70, PR 173, round 2. Run from slack-full. Local paths abbreviated.
-$ TMPDIR=/tmp/gp-kt70.zC2gZG uv run --no-project --python 3.14 --with pytest --with pyyaml --with jsonschema python -m pytest tests -k doctor_env -v --tb=no
+gp-kt70, PR 173, round 3. Run from slack-full. Local paths abbreviated.
+$ TMPDIR=<tmp> uv run --no-project --python 3.14 --with pytest --with pyyaml --with jsonschema python -m pytest tests -k doctor_env -v --tb=no
 ============================= test session starts ==============================
 platform darwin -- Python 3.14.9, pytest-9.2.0, pluggy-1.7.0
 cachedir: .pytest_cache
 rootdir: slack-full
-collecting ... collected 1016 items / 993 deselected / 23 selected
+collecting ... collected 1030 items / 993 deselected / 37 selected
 
-tests/test_doctor_env.py::test_explicit_file_with_no_home PASSED         [  4%]
-tests/test_doctor_env.py::test_missing_explicit_file_rejects_ambient_credentials PASSED [  8%]
-tests/test_doctor_env.py::test_missing_home_reports_names_without_shell_error PASSED [ 13%]
-tests/test_doctor_env.py::test_transport_checks[settings0-True-None] PASSED [ 17%]
-tests/test_doctor_env.py::test_transport_checks[settings1-True-None] PASSED [ 21%]
-tests/test_doctor_env.py::test_transport_checks[settings2-True-None] PASSED [ 26%]
-tests/test_doctor_env.py::test_transport_checks[settings3-True-SLACK_APP_TOKEN] PASSED [ 30%]
-tests/test_doctor_env.py::test_transport_checks[settings4-False-SLACK_SIGNING_SECRET] PASSED [ 34%]
-tests/test_doctor_env.py::test_transport_checks[settings5-False-SLACK_SIGNING_SECRET] PASSED [ 39%]
-tests/test_doctor_env.py::test_transport_checks[settings6-False-SLACK_SIGNING_SECRET] PASSED [ 43%]
-tests/test_doctor_env.py::test_socket_file_overrides_ambient_without_sourcing PASSED [ 47%]
-tests/test_doctor_env.py::test_default_file_can_disable_socket_mode PASSED [ 52%]
-tests/test_doctor_env.py::test_funnel_never_echoes_adjacent_secret[False] PASSED [ 56%]
-tests/test_doctor_env.py::test_funnel_never_echoes_adjacent_secret[True] PASSED [ 60%]
-tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:fixture-private-value] PASSED [ 65%]
-tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[host:123456] PASSED [ 69%]
-tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:23;echo] PASSED [ 73%]
-tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:] PASSED [ 78%]
-tests/test_doctor_env.py::test_ambient_port_ignores_comment PASSED       [ 82%]
-tests/test_doctor_env.py::test_export_line_can_force_http PASSED         [ 86%]
-tests/test_doctor_env.py::test_invalid_app_token_does_not_enable_socket_mode PASSED [ 91%]
-tests/test_doctor_env.py::test_registered_http_agent_keeps_funnel_check[True] PASSED [ 95%]
-tests/test_doctor_env.py::test_registered_http_agent_keeps_funnel_check[False] PASSED [100%]
+tests/test_doctor_env.py::test_explicit_file_with_no_home PASSED         [  2%]
+tests/test_doctor_env.py::test_missing_explicit_file_rejects_ambient_credentials PASSED [  5%]
+tests/test_doctor_env.py::test_missing_home_reports_names_without_shell_error PASSED [  8%]
+tests/test_doctor_env.py::test_transport_checks[settings0-True-None] PASSED [ 10%]
+tests/test_doctor_env.py::test_transport_checks[settings1-True-None] PASSED [ 13%]
+tests/test_doctor_env.py::test_transport_checks[settings2-True-None] PASSED [ 16%]
+tests/test_doctor_env.py::test_transport_checks[settings3-True-SLACK_APP_TOKEN] PASSED [ 18%]
+tests/test_doctor_env.py::test_transport_checks[settings4-False-SLACK_SIGNING_SECRET] PASSED [ 21%]
+tests/test_doctor_env.py::test_transport_checks[settings5-False-SLACK_SIGNING_SECRET] PASSED [ 24%]
+tests/test_doctor_env.py::test_transport_checks[settings6-False-SLACK_SIGNING_SECRET] PASSED [ 27%]
+tests/test_doctor_env.py::test_socket_file_overrides_ambient_without_sourcing PASSED [ 29%]
+tests/test_doctor_env.py::test_default_file_can_disable_socket_mode PASSED [ 32%]
+tests/test_doctor_env.py::test_funnel_never_echoes_adjacent_secret[False] PASSED [ 35%]
+tests/test_doctor_env.py::test_funnel_never_echoes_adjacent_secret[True] PASSED [ 37%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:fixture-private-value] PASSED [ 40%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[host:123456] PASSED [ 43%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:23;echo] PASSED [ 45%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:] PASSED [ 48%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[8765] PASSED [ 51%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:80:8766] PASSED [ 54%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[:8765;LISTEN_INTERNAL=127.0.0.1:8766] PASSED [ 56%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[a&b:8766] PASSED [ 59%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[a|b:8766] PASSED [ 62%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[$host:8766] PASSED [ 64%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[host name:8766] PASSED [ 67%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[(host):8766] PASSED [ 70%]
+tests/test_doctor_env.py::test_bad_port_fails_without_echo_or_lookup[host:8765#fixture-private-value] PASSED [ 72%]
+tests/test_doctor_env.py::test_ipv6_listener PASSED                      [ 75%]
+tests/test_doctor_env.py::test_ambiguous_listener_never_suggests_internal_port PASSED [ 78%]
+tests/test_doctor_env.py::test_file_listener_overrides_inherited_port PASSED [ 81%]
+tests/test_doctor_env.py::test_export_line_can_force_http PASSED         [ 83%]
+tests/test_doctor_env.py::test_invalid_app_token_does_not_enable_socket_mode PASSED [ 86%]
+tests/test_doctor_env.py::test_registered_http_agent_keeps_funnel_check[True] PASSED [ 89%]
+tests/test_doctor_env.py::test_registered_http_agent_keeps_funnel_check[False] PASSED [ 91%]
+tests/test_doctor_env.py::test_unexpanded_registry_path_keeps_funnel_check PASSED [ 94%]
+tests/test_doctor_env.py::test_second_legacy_app_keeps_funnel_check PASSED [ 97%]
+tests/test_doctor_env.py::test_oauth_endpoints_keep_funnel_check PASSED  [100%]
 
-====================== 23 passed, 993 deselected in 8.62s ======================
+====================== 37 passed, 993 deselected in 4.52s ======================
 Exit 0
 
 Full slack-full suite, summary only
-$ TMPDIR=/tmp/gp-kt70.zC2gZG uv run --no-project --python 3.14 --with pytest --with pyyaml --with jsonschema python -m pytest tests -q -rs --tb=short
+$ TMPDIR=<tmp> uv run --no-project --python 3.14 --with pytest --with pyyaml --with jsonschema python -m pytest tests -q -rs --tb=short
 SKIPPED [2] tests/test_adapter_run_sh.py:321: requires root to create a directory owned by another user
 SKIPPED [1] tests/test_prebuilt_adapter.py:86: requires a host without Go at the launcher's fallback paths
-1013 passed, 3 skipped, 2 warnings, 10 subtests passed in 138.34s (0:02:18)
+1027 passed, 3 skipped, 2 warnings, 10 subtests passed in 117.12s (0:01:57)
 Exit 0
