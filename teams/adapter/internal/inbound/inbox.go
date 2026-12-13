@@ -73,9 +73,9 @@ func (r *Reader) inbox(ctx context.Context) ([]row, error) {
 	}
 }
 
-func (r *Reader) lifecycle(ctx context.Context, n notice) error {
+func (r *Reader) lifecycle(ctx context.Context, n notice, reject func(string)) error {
 	if n.SubscriptionID == "" || n.SubscriptionID != r.s.Subscription {
-		r.drop("obsolete subscription")
+		reject("obsolete subscription")
 		return nil
 	}
 	switch n.LifecycleEvent {
@@ -84,24 +84,31 @@ func (r *Reader) lifecycle(ctx context.Context, n notice) error {
 	case "subscriptionRemoved":
 		return r.replace(ctx)
 	default:
-		r.drop("lifecycle")
+		reject("lifecycle")
 	}
 	return nil
 }
 
-func (r *Reader) resolve(ctx context.Context, n notice) (message, error) {
+func (r *Reader) resolve(ctx context.Context, n notice, reject func(string)) (message, error) {
 	var m message
 	chat, id := resource(n.Resource)
 	e := n.EncryptedContent
 	if chat == "" || e.EncryptionCertificateID == "" || (n.ChangeType != "created" && n.ChangeType != "updated" && n.ChangeType != "deleted") {
-		r.drop("resource")
+		reject("resource")
 		return m, nil
 	}
 	if e.EncryptionCertificateID != digest(r.s.Certificate) {
 		// Only Graph supplies content for retired keys. Construct a fresh,
 		// constrained resource path from the two ids.
-		if err := r.graph(ctx, "GET", "chats/"+url.PathEscape(chat)+"/messages/"+url.PathEscape(id), nil, &m); err != nil {
+		reason, err := readResource(ctx, func() error {
+			return r.graph(ctx, "GET", "chats/"+url.PathEscape(chat)+"/messages/"+url.PathEscape(id), nil, &m)
+		})
+		if err != nil {
 			return message{}, err
+		}
+		if reason != "" {
+			reject(reason)
+			return message{}, nil
 		}
 		if m.ID != id || m.ChatID != chat || (m.LastModifiedDateTime.IsZero() && m.ETag == "") {
 			return message{}, errRemote
@@ -110,13 +117,17 @@ func (r *Reader) resolve(ctx context.Context, n notice) (message, error) {
 		var reason string
 		m, reason = e.open(r.key)
 		if reason != "" {
-			r.drop(reason)
+			reject(reason)
 			return message{}, nil
 		}
 		m.change = n.ChangeType
 	}
 	if m.ID != id || m.ChatID != chat {
-		r.drop("identity")
+		reject("identity")
+		return message{}, nil
+	}
+	if m.LastModifiedDateTime.IsZero() && m.ETag == "" {
+		reject("version")
 		return message{}, nil
 	}
 	return m, nil
@@ -124,40 +135,44 @@ func (r *Reader) resolve(ctx context.Context, n notice) (message, error) {
 
 func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) error {
 	if len(v.Payload.Value) == 0 {
-		r.drop("empty collection")
+		r.reject(v.ID, 0, "empty collection")
 		return nil
 	}
 	// Decode token shape per collection. A malformed field must never
 	// prevent the rest of an inbox page from being read.
 	var tokens []string
 	if raw := v.Payload.ValidationTokens; len(raw) != 0 && json.Unmarshal(raw, &tokens) != nil {
-		for range v.Payload.Value {
-			r.drop("validation token")
+		for i := range v.Payload.Value {
+			r.reject(v.ID, i, "validation token")
 		}
 		return nil
 	}
-	tenants, err := r.validate(ctx, tokens)
+	valid, err := r.validate(ctx, tokens)
 	if err != nil {
 		return err
 	}
-	for _, raw := range v.Payload.Value {
+	for i, raw := range v.Payload.Value {
+		if r.s.Rejected[v.ID][i] {
+			continue
+		}
+		reject := func(reason string) { r.reject(v.ID, i, reason) }
 		var n notice
 		if json.Unmarshal(raw, &n) != nil || !r.matches(n.ClientState) {
-			r.drop("clientState")
+			reject("clientState")
 			continue
 		}
 		// Basic lifecycle collections carry clientState without rich data.
-		if (v.Kind != "lifecycle" || len(tokens) > 0) && !tenants[n.TenantID] {
-			r.drop("validation token")
+		if n.TenantID != r.account.Tenant || (!valid && (v.Kind != "lifecycle" || len(tokens) > 0)) {
+			reject("validation token")
 			continue
 		}
 		switch v.Kind {
 		case "lifecycle":
-			if err := r.lifecycle(ctx, n); err != nil {
+			if err := r.lifecycle(ctx, n, reject); err != nil {
 				return err
 			}
 		case "notification":
-			m, err := r.resolve(ctx, n)
+			m, err := r.resolve(ctx, n, reject)
 			if err != nil {
 				return err
 			}
@@ -165,19 +180,26 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 				batch[m.ChatID] = append(batch[m.ChatID], m)
 			}
 		default:
-			r.drop("kind")
+			reject("kind")
 		}
 	}
 	return nil
 }
 
-func (r *Reader) drain(ctx context.Context) error {
+func (r *Reader) drain(ctx context.Context) (err error) {
 	rows, err := r.inbox(ctx)
 	if err != nil {
 		return err
 	}
 	batch := map[string][]message{}
 	pending := map[int64]bool{}
+	defer func() {
+		if err != nil && len(r.s.Rejected) != 0 {
+			if saveErr := r.save(); saveErr != nil {
+				err = saveErr
+			}
+		}
+	}()
 	for _, life := range []bool{true, false} {
 		for _, v := range rows {
 			if (v.Kind == "lifecycle") != life {
@@ -200,6 +222,7 @@ func (r *Reader) drain(ctx context.Context) error {
 	}
 	// A lost ack answer or crash after this save can only repeat the ack.
 	r.s.Rows = pending
+	r.s.Rejected = nil
 	if err := r.save(); err != nil {
 		return err
 	}
@@ -225,20 +248,31 @@ func (r *Reader) drain(ctx context.Context) error {
 	return nil
 }
 
-// Coalesce notice-driven reads, and discover quiet chats on an outage or
-// one scheduled reconciliation per day. A failed scan keeps its gap marker.
+// Reserve the daily scan before any network I/O. A new gap within that
+// window can catch up known chats once, without another discovery poll.
 func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) error {
 	s := &r.s
-	daily := r.now().Sub(s.LastDaily) >= 24*time.Hour
-	scan := s.Gap || daily
-	if scan {
-		s.Gap = true
+	now := r.now()
+	daily := now.Sub(s.LastDaily) >= 24*time.Hour
+	if s.Gap || daily {
+		if s.Gap {
+			s.Gap = false
+			s.LastGap = now
+		}
 		if daily {
-			s.LastDaily = r.now()
+			s.LastDaily = now
+		} else {
+			for id := range s.Cursor {
+				if _, ok := batch[id]; !ok {
+					batch[id] = nil
+				}
+			}
 		}
 		if err := r.save(); err != nil {
 			return err
 		}
+	}
+	if daily {
 		if err := pages(ctx, r, "me/chats", func(c struct{ ID string }) error {
 			if validID(c.ID) {
 				if _, ok := batch[c.ID]; !ok {
@@ -255,7 +289,6 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) erro
 			return err
 		}
 	}
-	s.Gap = false
 	return nil
 }
 
@@ -267,16 +300,41 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	filter := "lastModifiedDateTime gt " + cursor.Add(-time.Millisecond).UTC().Format(time.RFC3339Nano)
 	query := url.Values{"$filter": {filter}, "$orderby": {"lastModifiedDateTime desc"}, "$top": {strconv.Itoa(50)}}
 	path := "chats/" + url.PathEscape(chat) + "/messages?" + query.Encode()
-	all := live
-	err := pages(ctx, r, path, func(m message) error {
-		if m.ChatID != chat || !validID(m.ID) {
-			return errRemote
-		}
-		all = append(all, m)
-		return nil
+	var all []message
+	reason, err := readResource(ctx, func() error {
+		all = live
+		return pages(ctx, r, path, func(m message) error {
+			if m.ChatID != chat || !validID(m.ID) {
+				return errRemote
+			}
+			all = append(all, m)
+			return nil
+		})
 	})
 	if err != nil {
 		return err
+	}
+	if reason != "" {
+		// Leave the cursor in place. Do not accidentally advance it past
+		// unread pages or count an already delivered version as rejected.
+		if len(live) == 0 {
+			r.log.Warn("Teams chat unavailable", "reason", reason)
+		}
+		for _, m := range live {
+			key := m.deliveryKey()
+			if _, recorded := r.s.Results[key]; recorded {
+				// A saved receipt can still be pending. Resume it before ack.
+				if err := r.deliver(ctx, m); err != nil {
+					return err
+				}
+				continue
+			}
+			r.drop(reason)
+			if err := r.remember(key, reason); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	// The API orders newest first. Stable sorting prefers an equally recent
 	// sealed change (which names its change type) over the list snapshot.

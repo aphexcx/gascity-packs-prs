@@ -3,8 +3,8 @@ package inbound
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
-	"time"
 )
 
 type delivery struct {
@@ -23,47 +23,52 @@ func (r *Reader) gcEndpoint() string {
 }
 
 func (r *Reader) handoff(ctx context.Context, key string, msg map[string]any) error {
-	var out answer
-	if err := request(ctx, "POST", r.gcEndpoint(), "", map[string]any{"message": msg}, &out); err != nil {
-		return err
-	}
-	d := out.Delivery
-	if d.Status == "" && len(out.Message) > 0 && (out.TargetSessionID != "" || out.TargetAgentName != "" || len(out.TranscriptEntry) > 0 && string(out.TranscriptEntry) != "null") {
-		return r.remember(key, "delivered")
-	}
-	if d.Status == "pending" && d.Receipt != "" {
-		if err := r.remember(key, "pending/"+d.Receipt); err != nil {
-			return err
-		}
-		return r.receipt(ctx, key, d.Receipt)
-	}
-	if d.Status == "held" || d.Status == "delivered" {
-		return r.remember(key, d.Status)
-	}
-	return errRemote
+	return r.submit(ctx, key, "POST", r.gcEndpoint(), map[string]any{"message": msg}, 3)
 }
 
-// A disconnect after gc accepted a POST must resume its receipt, including
-// after a restart. Retrying the POST could enqueue the same turn twice.
+// Once gc returns a receipt, retry only the GET, including after restart.
 func (r *Reader) receipt(ctx context.Context, key, id string) error {
 	endpoint := r.gcEndpoint() + "/receipts/" + url.PathEscape(id)
-	for range 15 {
-		var res answer
-		if err := request(ctx, "GET", endpoint, "", nil, &res); err != nil {
-			return err
-		}
-		switch res.Delivery.Status {
-		case "held", "delivered":
-			return r.remember(key, res.Delivery.Status)
-		case "", "pending":
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Second):
+	return r.submit(ctx, key, "GET", endpoint, nil, 5)
+}
+
+func (r *Reader) submit(ctx context.Context, key, method, endpoint string, body any, attempts int) error {
+	reason, err := retryRefusal(ctx, attempts, func() (string, error) {
+		var out answer
+		if err := request(ctx, method, endpoint, "", body, &out); err != nil {
+			if code, ok := err.(responseCode); ok && code >= 400 && code < 500 {
+				return fmt.Sprintf("gc %d", code), nil
 			}
-		default:
-			return errRemote
+			return "", err
 		}
+		d := out.Delivery
+		if method == "POST" && d.Status == "" && len(out.Message) > 0 {
+			// Synchronous gc replies have no delivery object.
+			if out.TargetSessionID == "" && out.TargetAgentName == "" && (len(out.TranscriptEntry) == 0 || string(out.TranscriptEntry) == "null") {
+				return "gc no_route", nil
+			}
+			return "", r.remember(key, "delivered")
+		}
+		switch d.Status {
+		case "held", "delivered":
+			return "", r.remember(key, d.Status)
+		case "pending":
+			if method == "POST" && d.Receipt != "" {
+				if err := r.remember(key, "pending/"+d.Receipt); err != nil {
+					return "", err
+				}
+				return "", r.receipt(ctx, key, d.Receipt)
+			}
+			return "gc pending", nil
+		case "failed", "no_route":
+			return "gc " + d.Status, nil
+		default:
+			return "gc unknown", nil
+		}
+	})
+	if err != nil || reason == "" {
+		return err
 	}
-	return errRemote
+	r.drop(reason)
+	return r.remember(key, reason)
 }

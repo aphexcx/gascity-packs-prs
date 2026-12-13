@@ -51,6 +51,8 @@ type fixture struct {
 	events                        []string
 	rows, sent, messages, members []object
 	fail                          string
+	failCode                      int
+	refusal                       string
 	pending                       bool
 	single                        object
 }
@@ -99,7 +101,11 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	event := r.Method + " " + p
 	f.events = append(f.events, event)
 	if event == f.fail {
-		http.Error(w, "private body", 503)
+		code := f.failCode
+		if code == 0 {
+			code = 503
+		}
+		http.Error(w, "private body", code)
 		return
 	}
 	if strings.HasPrefix(p, "/v1/") && p != "/v1/enroll" {
@@ -195,6 +201,8 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		send(object{"id": "sub", "expirationDateTime": patch["expirationDateTime"]})
 	case "GET /v1.0/me/chats":
 		send(object{"value": []object{{"id": chat}}})
+	case "GET /v1.0/chats/second/members", "GET /v1.0/chats/second/messages":
+		send(object{"value": []object{}})
 	case "GET /v1.0/chats/" + chat + "/members":
 		send(object{"value": f.members})
 	case "GET /v1.0/chats/" + chat + "/messages":
@@ -214,12 +222,34 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 			f.t.Error("missing gc request header")
 		}
 		f.sent = append(f.sent, body.Message)
+		if f.refusal != "" && body.Message["conversation"].(object)["conversation_id"] == chat {
+			switch f.refusal {
+			case "400", "413":
+				code, _ := strconv.Atoi(f.refusal)
+				http.Error(w, "private body", code)
+			case "old":
+				send(object{"Message": body.Message, "TargetSessionID": "", "TargetAgentName": "", "TranscriptEntry": nil})
+			case "receipt", "pending":
+				send(object{"delivery": object{"status": "pending", "receipt_id": "receipt"}})
+			default:
+				send(object{"delivery": object{"status": f.refusal}})
+			}
+			return
+		}
 		if f.pending {
 			send(object{"delivery": object{"status": "pending", "receipt_id": "receipt"}})
 			return
 		}
 		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
 	case "GET /v0/city/test/extmsg/inbound/receipts/receipt":
+		if f.refusal == "receipt" || f.refusal == "pending" {
+			status := "failed"
+			if f.refusal == "pending" {
+				status = "pending"
+			}
+			send(object{"delivery": object{"status": status}})
+			return
+		}
 		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
 	default:
 		f.t.Errorf("unexpected %s", event)
@@ -266,7 +296,7 @@ func (f *fixture) notice(id int, m object, change string) object {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(data)
 	item := object{"changeType": change, "tenantId": "local", "subscriptionId": "sub", "clientState": f.sub["clientState"],
-		"resource":         fmt.Sprintf("chats('%s')/messages('%s')", chat, m["id"]),
+		"resource":         fmt.Sprintf("chats('%s')/messages('%s')", m["chatId"], m["id"]),
 		"encryptedContent": object{"encryptionCertificateId": f.sub["encryptionCertificateId"], "data": b64.EncodeToString(data), "dataKey": b64.EncodeToString(wrapped), "dataSignature": b64.EncodeToString(mac.Sum(nil))}}
 	f.rows = append(f.rows, object{"id": id, "kind": "notification", "received_at": f.now.Unix(), "payload": object{"value": []object{item}, "validationTokens": []string{f.jwt(nil)}}})
 	return item

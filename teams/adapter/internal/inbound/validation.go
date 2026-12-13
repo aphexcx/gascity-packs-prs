@@ -69,10 +69,8 @@ type claims struct {
 	Authorized string `json:"azp"`
 }
 
-// Every token must verify. Bind each item to a verified tenant, including
-// when one collection contains more than one tenant.
-func (r *Reader) validate(ctx context.Context, tokens []string) (map[string]bool, error) {
-	tenants := map[string]bool{}
+// Every token must verify against the same account used to create the subscription.
+func (r *Reader) validate(ctx context.Context, tokens []string) (bool, error) {
 	for _, raw := range tokens {
 		c := &claims{}
 		_, err := jwt.ParseWithClaims(raw, c, func(t *jwt.Token) (any, error) {
@@ -81,21 +79,28 @@ func (r *Reader) validate(ctx context.Context, tokens []string) (map[string]bool
 				return nil, errors.New("missing key id")
 			}
 			return r.keys.lookup(ctx, r.now(), id)
-		}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithTimeFunc(r.now), jwt.WithAudience(r.source.Status().ClientID))
+		}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithExpirationRequired(), jwt.WithTimeFunc(r.now), jwt.WithAudience(r.account.ClientID))
 		// Keep the row on a signing-key server outage.
 		if errors.Is(err, errRemote) {
-			return nil, errRemote
+			return false, errRemote
 		}
-		publisher := c.AppID
-		if c.Version == "2.0" {
-			publisher = c.Authorized
+		if err != nil || c.Tenant != r.account.Tenant {
+			return false, nil
 		}
-		if err != nil || publisher != graphPublisher || c.Tenant == "" || c.Issuer != "https://sts.windows.net/"+c.Tenant+"/" {
-			return nil, nil
+		switch c.Version {
+		case "1.0":
+			if c.AppID != graphPublisher || c.Issuer != "https://sts.windows.net/"+r.account.Tenant+"/" {
+				return false, nil
+			}
+		case "2.0":
+			if c.Authorized != graphPublisher || c.Issuer != "https://login.microsoftonline.com/"+r.account.Tenant+"/v2.0" {
+				return false, nil
+			}
+		default:
+			return false, nil
 		}
-		tenants[c.Tenant] = true
 	}
-	return tenants, nil
+	return len(tokens) > 0, nil
 }
 
 func (r *Reader) matches(state string) bool {

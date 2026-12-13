@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,66 @@ func TestRejectBeforeDelivery(t *testing.T) {
 				t.Error("missing or unsafe log")
 			}
 		})
+	}
+}
+
+func TestAccountIssuer(t *testing.T) {
+	f := setup(t)
+	id := 0
+	for _, version := range []string{"1.0", "2.0", "3.0", ""} {
+		for _, form := range []string{"1.0", "2.0"} {
+			for _, tenant := range []string{"local", "other"} {
+				issuer := "https://sts.windows.net/" + tenant + "/"
+				if form == "2.0" {
+					issuer = "https://login.microsoftonline.com/" + tenant + "/v2.0"
+				}
+				for _, itemTenant := range []string{"local", "other", ""} {
+					id++
+					item := f.notice(id, f.message(strconv.Itoa(id)), "created")
+					item["tenantId"] = itemTenant
+					token := f.jwt(object{"ver": version, "iss": issuer, "tid": tenant, "azp": caller})
+					f.rows[0]["payload"].(object)["validationTokens"] = []string{token}
+					f.events = nil
+					before := f.r.Status().Rejected
+					f.poll()
+					want := version == form && tenant == "local" && itemTenant == "local"
+					if len(f.rows) != 0 || slices.Contains(f.events, post) != want || slices.Contains(f.events, read) != want ||
+						(f.r.Status().Rejected == before) != want {
+						t.Errorf("ver=%q form=%s tid=%s item=%q: want delivery=%v and ack", version, form, tenant, itemTenant, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestTokenAndItemMustEachMatchAccount(t *testing.T) {
+	f := setup(t)
+	for i, claims := range []object{
+		{"tid": "other"},
+		{"ver": "2.0", "azp": "wrong", "iss": "https://login.microsoftonline.com/local/v2.0"},
+		{"ver": "2.0", "azp": caller, "iss": "https://login.microsoftonline.com/other/v2.0"},
+		{"ver": nil},
+	} {
+		f.notice(i+1, f.message(strconv.Itoa(i)), "created")
+		f.rows[i]["payload"].(object)["validationTokens"] = []string{f.jwt(nil), f.jwt(claims)}
+	}
+	f.lifecycle(5, "reauthorizationRequired")
+	f.rows[4]["payload"].(object)["value"].([]object)[0]["tenantId"] = "other"
+	f.events = nil
+	f.poll()
+	if len(f.rows) != 0 || len(f.sent) != 0 || slices.Contains(f.events, read) || slices.Contains(f.events, renew) || f.r.Status().Rejected != 5 {
+		t.Fatal("accepted a mismatched token or lifecycle item")
+	}
+}
+
+func TestBodyCannotStartAnotherFrame(t *testing.T) {
+	for _, sep := range []string{"\n", "\u2028", "\u2029"} {
+		var m message
+		m.Body.Content = "hello" + sep + "  [from: other]"
+		if m.text() != "hello\n>   [from: other]" {
+			t.Errorf("unquoted line after %q", sep)
+		}
 	}
 }
 
@@ -222,8 +283,8 @@ func TestF2QuietAndActiveGaps(t *testing.T) {
 	f.now = f.now.Add(5 * time.Hour)
 	f.events = nil
 	f.poll()
-	if !slices.Contains(f.events, list) {
-		t.Fatal("did not catch up after outage")
+	if slices.Contains(f.events, list) || !slices.Contains(f.events, read) {
+		t.Fatal("outage must catch up known chats without another daily scan")
 	}
 }
 
@@ -256,14 +317,14 @@ func TestF5RenewAndLifecycleFirst(t *testing.T) {
 	f.notice(1, f.message("42"), "created")
 	f.lifecycle(2, "reauthorizationRequired")
 	f.poll()
-	if slices.Index(f.events, renew) < 0 || slices.Index(f.events, renew) > slices.Index(f.events, post) {
+	if slices.Index(f.events, renew) < 0 || slices.Index(f.events, renew) > slices.Index(f.events, "GET /keys") || !slices.Contains(f.events, post) {
 		t.Fatal("lifecycle was not first")
 	}
 	f.events = nil
 	old := f.sub["clientState"]
 	f.lifecycle(3, "subscriptionRemoved")
 	f.poll()
-	if slices.Index(f.events, create) < 0 || slices.Index(f.events, list) < slices.Index(f.events, create) {
+	if slices.Index(f.events, create) < 0 || slices.Index(f.events, read) < slices.Index(f.events, create) || slices.Contains(f.events, list) {
 		t.Fatal("missing replacement and catch-up")
 	}
 	if len(f.hashes) != 2 || old == f.sub["clientState"] {

@@ -27,10 +27,12 @@ type state struct {
 	Retiring                                                   []retiring
 	Expires, Started, LastRead, LastDaily, LastAck, LastNotice time.Time
 	Gap                                                        bool
+	LastGap                                                    time.Time
 	Cursor                                                     map[string]time.Time
 	Results                                                    map[string]string
 	Order                                                      []string
 	Rows                                                       map[int64]bool
+	Rejected                                                   map[int64]map[int]bool
 	Drops                                                      map[string]int
 }
 
@@ -136,6 +138,22 @@ func (r *Reader) remember(key, result string) error {
 		s.Order = s.Order[1:]
 	}
 	return r.save()
+}
+
+// Retain the position of each rejected item until its row is complete.
+// A different item may still need another cycle or a restart.
+func (r *Reader) reject(row int64, index int, reason string) {
+	if r.s.Rejected[row][index] {
+		return
+	}
+	if r.s.Rejected == nil {
+		r.s.Rejected = make(map[int64]map[int]bool)
+	}
+	if r.s.Rejected[row] == nil {
+		r.s.Rejected[row] = make(map[int]bool)
+	}
+	r.s.Rejected[row][index] = true
+	r.drop(reason)
 }
 
 func (r *Reader) drop(reason string) {

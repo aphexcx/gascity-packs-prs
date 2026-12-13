@@ -3,13 +3,69 @@ package inbound
 import (
 	"context"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"teams-adapter/internal/config"
 )
+
+func TestGrowingRetryDelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var times []time.Duration
+		reason, err := retryRefusal(t.Context(), 3, func() (string, error) {
+			times = append(times, time.Since(start))
+			return "gc failed", nil
+		})
+		if err != nil || reason != "gc failed" || !slices.Equal(times, []time.Duration{0, time.Second, 3 * time.Second}) {
+			t.Fatalf("unexpected refusal schedule %v", times)
+		}
+	})
+}
+
+func TestNoRedirect(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/" {
+			t.Error("followed redirect")
+			return
+		}
+		http.Redirect(w, req, "/elsewhere", http.StatusTemporaryRedirect)
+	}))
+	defer s.Close()
+	if request(t.Context(), "GET", s.URL, "fake", nil, nil) != responseCode(307) {
+		t.Fatal("redirect was not refused")
+	}
+}
+
+func TestPrivateStateRequired(t *testing.T) {
+	f := setup(t)
+	must(t, os.Chmod(f.r.path, 0644))
+	f.restart()
+	if f.r.load() == nil {
+		t.Fatal("accepted readable inbound state")
+	}
+}
+
+func TestUnknownSigningKeyCooldown(t *testing.T) {
+	f := setup(t)
+	f.events = nil
+	for _, elapsed := range []time.Duration{0, time.Second, 59 * time.Second, 61 * time.Second} {
+		_, err := f.r.keys.lookup(t.Context(), f.now.Add(elapsed), "unknown")
+		if err == nil {
+			t.Fatal("accepted unknown signing key")
+		}
+	}
+	if !slices.Equal(f.events, []string{"GET /keys", "GET /keys"}) {
+		t.Fatal("signing key fetches were not rate limited")
+	}
+}
 
 func TestWake(t *testing.T) {
 	f := setup(t)
@@ -35,6 +91,119 @@ func TestPendingReceiptAcrossRestart(t *testing.T) {
 	f.poll()
 	if len(f.sent) != 1 || len(f.rows) != 0 {
 		t.Fatal("pending receipt caused another POST")
+	}
+}
+
+func TestDeniedChatStillResumesPendingReceipt(t *testing.T) {
+	f := setup(t)
+	f.notice(1, f.message("42"), "created")
+	f.pending = true
+	receipt := "GET /v0/city/test/extmsg/inbound/receipts/receipt"
+	f.fail = receipt
+	if f.r.cycle(t.Context()) == nil {
+		t.Fatal("expected unavailable receipt")
+	}
+	f.restart()
+	f.events = nil
+	f.fail, f.failCode = read, 403
+	f.poll()
+	if len(f.sent) != 1 || len(f.rows) != 0 || slices.Index(f.events, receipt) < 0 ||
+		slices.Index(f.events, receipt) > slices.Index(f.events, ack) || f.r.Status().Rejected != 0 {
+		t.Fatal("acknowledged a pending delivery without checking its receipt")
+	}
+}
+
+func TestRefusalDoesNotBlockAnotherChat(t *testing.T) {
+	for _, tc := range []struct{ failure, reason string }{
+		{"400", "gc 400"}, {"413", "gc 413"}, {"old", "gc no_route"}, {"no_route", "gc no_route"},
+		{"failed", "gc failed"}, {"unexpected", "gc unknown"}, {"receipt", "gc failed"},
+		{"pending", "gc pending"}, {"chat", "Graph 403"}, {"message", "Graph 404"},
+	} {
+		t.Run(tc.failure, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.events = nil
+			first := f.notice(1, f.message("42"), "created")
+			good := f.message("43")
+			good["chatId"] = "second"
+			f.notice(2, good, "created")
+			attempt := post
+			switch tc.failure {
+			case "chat":
+				f.fail, f.failCode, attempt = read, 403, read
+			case "message":
+				first["encryptedContent"].(object)["encryptionCertificateId"] = "old"
+				f.fail, f.failCode, attempt = read+"/42", 404, read+"/42"
+			default:
+				f.refusal = tc.failure
+				if tc.failure == "receipt" || tc.failure == "pending" {
+					attempt = "GET /v0/city/test/extmsg/inbound/receipts/receipt"
+				}
+			}
+			f.poll()
+			attempts, delivered := 0, 0
+			for _, event := range f.events {
+				if event == attempt {
+					attempts++
+				}
+			}
+			for _, m := range f.sent {
+				if m["conversation"].(object)["conversation_id"] == "second" {
+					delivered++
+				}
+			}
+			if attempt == post {
+				attempts -= delivered
+			}
+			if attempts < 2 || attempts > 5 || delivered != 1 || len(f.rows) != 0 || f.r.Status().Rejected != 1 ||
+				f.r.s.Drops[tc.reason] != 1 || !strings.Contains(f.log.String(), tc.reason) || strings.Contains(f.log.String(), "private") {
+				t.Fatalf("attempts=%d delivered=%d left=%d drops=%v", attempts, delivered, len(f.rows), f.r.s.Drops)
+			}
+			if strings.Contains(attempt, "receipts") && len(f.sent) != 2 {
+				t.Fatal("reposted pending message")
+			}
+			f.restart()
+			f.poll()
+			if f.r.Status().Rejected != 1 {
+				t.Fatal("lost durable drop count")
+			}
+		})
+	}
+}
+
+func TestDailyLimitDuringFailures(t *testing.T) {
+	f := setup(t)
+	f.now = f.now.Add(25 * time.Hour)
+	f.events = nil
+	f.notice(1, f.message("42"), "created")
+	f.fail = post
+	for range 10 {
+		if f.r.cycle(t.Context()) == nil {
+			t.Fatal("expected transient failure")
+		}
+		f.now = f.now.Add(30 * time.Second)
+		f.restart()
+	}
+	if n := len(slices.DeleteFunc(f.events, func(e string) bool { return e != list })); n != 1 {
+		t.Fatalf("all-chat scans during ten failed cycles: %d", n)
+	}
+}
+
+func TestCountRejectedItemOnce(t *testing.T) {
+	f := setup(t)
+	f.notice(1, f.message("41"), "created")["clientState"] = "wrong"
+	f.notice(2, f.message("42"), "created")
+	f.fail = post
+	for range 3 {
+		if f.r.cycle(t.Context()) == nil || f.r.Status().Rejected != 1 {
+			t.Fatalf("failed cycle counted %d drops", f.r.Status().Rejected)
+		}
+		f.restart()
+	}
+	f.fail = ""
+	f.poll()
+	if f.r.Status().Rejected != 1 || len(f.rows) != 0 || strings.Count(f.log.String(), "Teams item dropped") != 1 {
+		t.Fatal("repeated a rejection across restart")
 	}
 }
 

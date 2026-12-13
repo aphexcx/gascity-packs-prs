@@ -143,14 +143,24 @@ reader. Paths below are relative to the repository root.
   A four-hour outage check alone misses this. Read from the previous
   chat cursor on a verified notice, coalescing the batch. Advance the
   cursor only after processing every page. Reconcile quiet chats at most
-  once per 24 hours. A new subscription or an outage is a separate
-  reason to read. The [Teams rule](https://learn.microsoft.com/graph/teams-concept-overview)
+  once per 24 hours. Persist the start of discovery before listing chats,
+  even if the list or a later delivery fails. A replacement or an outage
+  within that window reads known chats from their cursors. Discovery of
+  any new quiet chats waits for the next daily scan.
+  The [Teams rule](https://learn.microsoft.com/graph/teams-concept-overview)
   says “If your app polls to see whether a resource has changed, you can
   only do that once per day.” It also says “You're allowed to GET the
   same resource multiple times a day, as long as it's not polling.”
 * F3. For a retired certificate, use the resource's chat and message ids
-  to read the message directly from Graph before ack. Never follow a URL
-  supplied by a notification.
+  to read the message directly from Graph before ack. If Graph repeatedly
+  denies access or reports the resource missing, record a terminal drop
+  with that status. Never follow a URL supplied by a notification.
+* Retry explicit gc refusals and individual Graph 403/404 responses with
+  increasing waits. A durable receipt switches retries to GET only.
+  The reader records terminal results before ack and tracks rejected item
+  positions while a row is outstanding. If gc takes a POST but its answer
+  never arrives, the reader can only retry with the same message and
+  deduplication keys. A second notification is possible in that window.
 * F5. Renew by PATCH. A second POST for the same resource and changes
   would give 409. Keep the retiring clientState hash for the four-hour
   retry period. Retiring an old hook after a box moves is an operator
@@ -164,5 +174,10 @@ reader. Paths below are relative to the repository root.
   goes to Graph.
 * The saved Microsoft page `cn-resourcedata.txt:201-203` says “The expected
   caller identity is 0bf30f3b-4a52-48df-9a82-234910c4a086.” This is the
-  public Graph notification service. Check `appid` for v1 and `azp` for
-  v2 independently of the audience from the key holder.
+  public Graph notification service. Require the key holder's client id
+  as audience and its tenant on both the item and the token (`tid`).
+  For `ver=1.0`, check the publisher in `appid` and require issuer
+  `https://sts.windows.net/<account-tenant>/`. For `ver=2.0`, check
+  `azp` and require `https://login.microsoftonline.com/<account-tenant>/v2.0`.
+  Reject all other versions. Basic lifecycle notices without tokens
+  still require the account tenant and a matching clientState.
