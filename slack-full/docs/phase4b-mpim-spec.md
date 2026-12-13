@@ -49,12 +49,14 @@ mpim any registered agent secret can forge events for group channels
 - Each member agent app subscribes to `message.mpim` (scope
   `mpim:history`).
 - Admission accepts `channel_type == "mpim"` from a REGISTERED agent
-  app (verification order unchanged). The switchboard ALREADY
-  subscribes to `message.mpim` (existing manifest): switchboard-signed
-  mpim events are acked 200 with NO receipt and NO legacy dispatch —
-  they must not double-deliver nor fall through (the switchboard has
-  no business in agent group DMs; documented, not manifest-changed).
-- A city with no company directory loaded and no registered agent apps hands group DMs to the legacy room path.
+  app (verification order unchanged). The switchboard already
+  subscribes to `message.mpim`. If a company directory is loaded or
+  any agent app is registered, the adapter returns 200 for
+  switchboard-signed mpim events and creates no receipt. These
+  copies must not fall through to legacy dispatch or cause double
+  delivery.
+- A city with no company directory loaded and no registered agent
+  apps hands group DMs to the legacy room path.
 - Origin key `(team_id, mpim_channel_id, ts)` dedups multi-app
   observation: the first member app's event admits; the rest absorb
   as replays. Receipt kind `mpim`; receipt-level `owner_app_id` =
@@ -176,8 +178,9 @@ None new.
 3. Unmentioned human → terminal mpim_no_mention; bot-authored →
    terminal mpim_bot_author; both recorded, nobody woken.
 4. Multi-app duplicate admission → one receipt; ack actor = winner;
-   switchboard-signed mpim copy → 200, no receipt, no legacy
-   dispatch.
+   with a company directory loaded or any agent app registered,
+   a switchboard-signed mpim copy → 200, no receipt, no legacy
+   dispatch. With neither, the copy goes to the legacy room path.
 5. Pointer isolation: dm turn then mpim turn for the same session →
    BOTH live; newest wins; `--kind dm` recovers the older 1:1 turn;
    each pointer's owner_app_id = that turn's woken agent.

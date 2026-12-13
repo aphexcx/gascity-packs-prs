@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // company_mpim_test.go — Slack company-rooms Phase 4b (group-DM / mpim) coverage,
@@ -402,6 +403,51 @@ func TestMpimNoCompanySetupDeliversLegacyRoomOnce(t *testing.T) {
 	conv := msgs[0].Conversation
 	if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != env["SLACK_WORKSPACE_ID"] {
 		t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, env["SLACK_WORKSPACE_ID"])
+	}
+}
+
+func TestMpimNoCompanySetupBypassesDefaultCoalesceWindow(t *testing.T) {
+	for _, tc := range []struct{ name, appID string }{
+		{"without_app_id", ""},
+		{"with_app_id", switchAppID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &inboundCapture{}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+			gc := httptest.NewServer(mux)
+			defer gc.Close()
+
+			h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+			h.openBarrier()
+			cfg := coalescingTestConfig(gc.URL, defaultCoalesceWindow)
+			defer cfg.coalescer.flushAll()
+			cfg.accountID = testTeamID
+			cfg.slackSigningKey = baseSlackEnv()["SLACK_SIGNING_SECRET"]
+			cfg.slackAppID = tc.appID
+			cfg.companyGateway = h.gw
+			cfg.dispatchSem = h.gw.cfg.dispatchSem
+			cfg.eventWG = &sync.WaitGroup{}
+
+			ev := mpimMessage("U0HUMAN01", "1700000000.001044", "hello")
+			body, err := json.Marshal(companyEnvelope(t, ev))
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			w := postSignedEvent(t, cfg, body)
+			cfg.eventWG.Wait() // Wait for dispatch, without waiting for a coalescer timer.
+			if w.Code != http.StatusOK {
+				t.Fatalf("mpim status = %d, want 200", w.Code)
+			}
+			msgs := capture.snapshot()
+			if elapsed := time.Since(start); len(msgs) != 1 || elapsed >= defaultCoalesceWindow {
+				t.Fatalf("inbound deliveries = %d after %v, want 1 before %v", len(msgs), elapsed, defaultCoalesceWindow)
+			}
+			if msgs[0].ProviderMessageID != ev.TS {
+				t.Errorf("inbound timestamp = %q, want %q", msgs[0].ProviderMessageID, ev.TS)
+			}
+		})
 	}
 }
 
