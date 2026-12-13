@@ -40,9 +40,10 @@ automatically quotes only its first part. A file can carry the quote too.
 If the quote could not be applied, the command says so on stderr and the
 message still went. A template cannot carry a quote.
 
-Answer promptly, even if it is only "on it". The owner sees the blue ticks
-and "typing…" as soon as the message reaches you, so silence after that
-reads as being ignored. Answer in the language they write in.
+Answer at once with a reaction, and with words such as "on it" only when
+the reaction is refused. The owner sees the blue ticks and "typing…" as
+soon as the message reaches you, so silence after that reads as being
+ignored. Answer in the language they write in.
 
 ## Reactions
 
