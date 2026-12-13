@@ -1,13 +1,11 @@
 #!/bin/sh
 set -eu
 
-env_file="${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env"
-listen="${LISTEN_PUBLIC:-}"
-if [ -z "$listen" ] && [ -f "$env_file" ]; then
-  listen="$(sed -n 's/^\(export \)\{0,1\}LISTEN_PUBLIC=//p' "$env_file" | tail -n 1 | tr -d '"'"'"'')"
+port=$(python3 -I "$(dirname "$0")/adapter_env.py" funnel)
+if [ "$port" = socket ]; then
+  echo "Tailscale Funnel not needed (Socket Mode)"
+  exit 0
 fi
-port="${listen:-:8765}"
-port="${port##*:}"
 
 if ! command -v tailscale >/dev/null 2>&1; then
   echo "tailscale not found; skipping Funnel check — public ingress to the adapter's /slack/events listener (:${port}) must be provided another way"
