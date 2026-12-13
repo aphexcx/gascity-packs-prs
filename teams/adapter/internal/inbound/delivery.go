@@ -36,8 +36,14 @@ func (r *Reader) submit(ctx context.Context, key, method, endpoint string, body 
 	reason, err := retryRefusal(ctx, attempts, func() (string, error) {
 		var out answer
 		if err := request(ctx, method, endpoint, "", body, &out); err != nil {
-			if code, ok := err.(responseCode); ok && code >= 400 && code < 500 {
-				return fmt.Sprintf("gc %d", code), nil
+			// Only the POST can reject the message body or report a duplicate.
+			// A stopped city answers 404 on both endpoints. Keep the row and
+			// any pending receipt until gc can answer again.
+			if code, ok := err.(responseCode); ok && method == "POST" {
+				switch code {
+				case 400, 409, 413, 422:
+					return fmt.Sprintf("gc %d", code), nil
+				}
 			}
 			return "", err
 		}

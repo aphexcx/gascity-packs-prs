@@ -113,9 +113,88 @@ func TestDeniedChatStillResumesPendingReceipt(t *testing.T) {
 	}
 }
 
+func TestCityNotRunningKeepsBacklog(t *testing.T) {
+	f := setup(t)
+	ids := []string{"41", "42", "43", "44"}
+	for i, id := range ids {
+		f.notice(i+1, f.message(id), "created")
+	}
+	f.fail, f.failCode = post, 404
+	err := f.r.cycle(t.Context())
+	if err == nil || !slices.Contains(f.events, post) || slices.Contains(f.events, ack) ||
+		len(f.rows) != len(ids) || len(f.sent) != 0 || f.r.Status().Rejected != 0 {
+		t.Errorf("city down: held=%d delivered=%d drops=%v", len(f.rows), len(f.sent), f.r.s.Drops)
+	}
+
+	f.restart()
+	f.fail = ""
+	f.poll()
+	var got []string
+	for _, m := range f.sent {
+		item, _, _ := strings.Cut(m["provider_message_id"].(string), "#")
+		got = append(got, strings.TrimPrefix(item, "teams:"+chat+"/"))
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, ids) || len(f.rows) != 0 || f.r.Status().Rejected != 0 {
+		t.Fatalf("city back: held=%d delivered=%d drops=%v", len(f.rows), len(got), f.r.s.Drops)
+	}
+}
+
+func TestGCServiceErrorsKeepDelivery(t *testing.T) {
+	const receipt = "GET /v0/city/test/extmsg/inbound/receipts/receipt"
+	for _, endpoint := range []string{post, receipt} {
+		t.Run(endpoint, func(t *testing.T) {
+			f := setup(t)
+			f.notice(1, f.message("42"), "created")
+			f.pending = endpoint == receipt
+			f.fail = endpoint
+			codes := []int{404, 401, 403, 408, 429, 500, 503}
+			if f.pending {
+				// A failed lookup cannot reject the body of an earlier POST.
+				codes = append(codes, 400, 409, 413, 422)
+			}
+			for _, code := range codes {
+				f.events = nil
+				f.failCode = code
+				if f.r.cycle(t.Context()) == nil || !slices.Contains(f.events, endpoint) ||
+					slices.Contains(f.events, ack) || len(f.rows) != 1 || f.r.Status().Rejected != 0 {
+					t.Fatalf("gc %d: held=%d drops=%v", code, len(f.rows), f.r.s.Drops)
+				}
+				f.restart()
+			}
+			f.fail = ""
+			offline := httptest.NewServer(http.NotFoundHandler())
+			offline.Close()
+			f.r.cfg.GCBase = offline.URL
+			if f.r.cycle(t.Context()) == nil || len(f.rows) != 1 || f.r.Status().Rejected != 0 {
+				t.Fatal("connection refusal lost the delivery")
+			}
+			f.restart()
+			f.poll()
+			if len(f.sent) != 1 || len(f.rows) != 0 || f.r.Status().Rejected != 0 {
+				t.Fatal("expected one POST and a completed delivery after recovery")
+			}
+		})
+	}
+}
+
+func TestGCDeadlineKeepsDeliveryKeyOpen(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	if f.r.handoff(ctx, "key", object{}) == nil || f.r.Status().Rejected != 0 {
+		t.Fatal("expired deadline treated as a refusal")
+	}
+	f.restart()
+	if _, ok := f.r.s.Results["key"]; ok {
+		t.Fatal("deadline recorded a permanent result")
+	}
+}
+
 func TestRefusalDoesNotBlockAnotherChat(t *testing.T) {
 	for _, tc := range []struct{ failure, reason string }{
-		{"400", "gc 400"}, {"413", "gc 413"}, {"old", "gc no_route"}, {"no_route", "gc no_route"},
+		{"400", "gc 400"}, {"409", "gc 409"}, {"413", "gc 413"}, {"422", "gc 422"},
+		{"old", "gc no_route"}, {"no_route", "gc no_route"},
 		{"failed", "gc failed"}, {"unexpected", "gc unknown"}, {"receipt", "gc failed"},
 		{"pending", "gc pending"}, {"chat", "Graph 403"}, {"message", "Graph 404"},
 	} {
