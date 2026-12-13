@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -621,9 +623,11 @@ func TestAckedDeliveryNoRouteLiveGoesAtOnceInOrder(t *testing.T) {
 // target: the room's route answers delivered, so no no_route answer moves
 // the row. An owed line, then, once the target runs again, the direct line
 // and a live line; the target receives the three once each, in order, the
-// direct one by its own route with its tag. (A direct line sent while the
-// target is stopped is acked by the other session's rendering of the room's
-// copy: 159's G1, parked. So the target starts before the direct line here.)
+// direct one by its own route with its tag. (Until gp-2nw3 round 5 a direct
+// line sent while the target was stopped was acked by the other session's
+// rendering of the room's copy, 159's G1; the rule is now
+// TestAckedDeliveryTranscriptAcksOnlyTheRowsOwnHandOff's. The target still
+// starts before the direct line here.)
 func TestAckedDeliveryDirectRouteInARoomBoundToAnotherSession(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -1551,5 +1555,324 @@ func TestAckedDeliveryDrainReadsTheTargetBeforeEachRow(t *testing.T) {
 		if d.MessageTS == tsY && (firstX < 0 || firstX > i) {
 			t.Errorf("Y reached the target ahead of X: %v", described)
 		}
+	}
+}
+
+// The one rule of whose transcript acknowledges a row (gp-2nw3 round 5, the
+// delta gate r4's MAJOR 1): a transcript that shows the row's own hand-off.
+// The target's own transcript does, under any name gc gives the target. For
+// a row the room's route hands over, the room's channel copy (proof kind
+// extmsg) does too, in the transcript of whichever session gc binds the room
+// to: that copy is the row's hand-off. Any other copy of the line in another
+// session does not: the room audience's copy of a line handed to the target
+// by its own route, and a mention-only twin's copy of any line. Acknowledging
+// the row on one of those dropped a line the drain still owed the target.
+func TestAckedDeliveryTranscriptAcksOnlyTheRowsOwnHandOff(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		route     string
+		session   string
+		proofKind string
+		want      bool
+	}{
+		{"session_route/the_room_copy_in_the_rooms_session", ackedRouteSession, "session-other", "extmsg", false},
+		{"session_route/a_mention_only_twins_copy", ackedRouteSession, "session-twin", "session", false},
+		{"session_route/a_record_naming_no_session", ackedRouteSession, "", "session", false},
+		{"session_route/the_targets_own_copy", ackedRouteSession, "session-example", "session", true},
+		{"session_route/the_target_by_its_alias", ackedRouteSession, "mayor", "session", true},
+		{"session_route/the_target_by_its_session_name", ackedRouteSession, "mayor-example", "session", true},
+		{"session_route/the_room_copy_in_the_target", ackedRouteSession, "session-example", "extmsg", true},
+		{"room_route/the_room_copy_in_the_rooms_session", ackedRouteRoom, "session-other", "extmsg", true},
+		{"room_route/the_room_copy_in_the_target", ackedRouteRoom, "session-example", "extmsg", true},
+		{"room_route/a_mention_only_twins_copy", ackedRouteRoom, "session-twin", "session", false},
+		{"room_route/the_targets_own_direct_copy", ackedRouteRoom, "session-example", "session", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, err := newAckedDeliveryManager(config{cityPath: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const channel, ts = "C0EXAMPLE1", "1234.5678"
+			m.state.Incarnations["session-example"] = &incarnationTrack{
+				CanonicalID: "session-example", Alias: "mayor", SessionName: "mayor-example",
+				BaseIncarnation: "tok-incarnation-1", EffectiveKey: "tok-incarnation-1", Running: true,
+			}
+			id := ackedDeliveryID(channel, ts, "")
+			m.state.Entries[id] = &ackedDeliveryEntry{
+				DeliveryID: id, Channel: channel, MessageTS: ts, SlackSeq: 1, TargetSession: "session-example",
+				State: "pending", Route: tc.route, CreatedAt: time.Now().UTC(), ReplayInbound: &externalInboundMessage{},
+			}
+			ackTranscriptProof(m, channel, ts, tc.session, tc.proofKind)
+			if got := m.state.Entries[id].State == "acked"; got != tc.want {
+				t.Errorf("a %q transcript showing the line (proof kind %s) acknowledged the target's %q-route row: %t, want %t",
+					tc.session, tc.proofKind, tc.route, got, tc.want)
+			}
+		})
+	}
+}
+
+// ackTranscriptProof is the ingestion observer's call when it finds a
+// journal record's line in session's transcript.
+func ackTranscriptProof(m *ackedDeliveryManager, channel, ts, session, proofKind string) {
+	m.AckFromTranscript(context.Background(), channel, ts, session, proofKind, &ingestionEvidence{SessionID: session, Kind: "user"})
+}
+
+// ackedJournalIngested reports whether the ingestion observer has found the
+// line (channel, ts) in session's transcript: the journal holds a record of
+// the line for that session marked ingested.
+func ackedJournalIngested(t *testing.T, cityDir, channel, ts, session string) bool {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(cityDir, ".gc", "slack", "inbound-journal", "*.jsonl"))
+	for _, name := range files {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			var r inboundJournalRecord
+			if json.Unmarshal([]byte(line), &r) != nil {
+				continue
+			}
+			if r.Channel == channel && r.MessageTS == ts && r.Status == "ingested" &&
+				(r.CanonicalSessionID == session || slices.Contains(r.TargetSessions, session)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A line handed to its target by the target's own route reaches the live
+// session once when the target is replaced while busy (gp-2nw3 round 5, the
+// delta gate r4's MAJOR 1, from the Neon delta read r4's reproduction). gc
+// binds the line's room to another session, which gets the room's copy. gc
+// accepted line A for the busy target and holds it; line B waits behind A;
+// the target is replaced by its next incarnation, busy at once, and gc lets
+// A go into the old one. B's waiter leaves B to the drain, and the ingestion
+// observer finds the room's copy of B in the other session's transcript. B's
+// row stays owed to the target, and once the next incarnation is idle the
+// drain hands B to it after A, once. The same for an alias line, and for gc's
+// session read failing from before B arrives until the other session has
+// shown it (the gate's own sequence).
+func TestAckedDeliveryTargetReplacedWhileBusyGetsTheLineOnce(t *testing.T) {
+	t.Parallel()
+	const next = "tok-replaced-busy"
+	mention := func(channel, marker string) func(ts string) slackMessageEvent {
+		return func(ts string) slackMessageEvent {
+			return slackMessageEvent{Type: "app_mention", ChannelType: "channel", Channel: channel, User: "U0EXAMPLE1", TS: ts, Text: "<@U0BOTSELF> " + marker}
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		channel string
+		event   func(ts string) slackMessageEvent
+		// replaced: A is held for the busy target and the target is
+		// replaced while B waits. Otherwise gc's session read fails.
+		replaced bool
+	}{
+		{name: "mention_only_replaced_while_busy", channel: "C0MENTION1", replaced: true, event: mention("C0MENTION1", "REPLACED_BUSY_MENTION_B")},
+		{name: "alias_replaced_while_busy", channel: "C0ALIAS1", replaced: true, event: func(ts string) slackMessageEvent {
+			return slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0ALIAS1", User: "U0EXAMPLE1", TS: ts, Text: "@helper: REPLACED_BUSY_ALIAS_B"}
+		}},
+		{name: "mention_only_session_reads_fail", channel: "C0MENTION1", event: mention("C0MENTION1", "READS_FAIL_MENTION_B")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cityDir := t.TempDir()
+			writeGuaranteedPolicy(t, cityDir, map[string]any{
+				"priority_users": []string{"U0EXAMPLE1"},
+				"target_session": "session-example",
+			})
+			writeMentionOnlyBindingsFile(t, cityDir, map[string][]map[string]string{
+				"C0MENTION1": {{"session_id": "session-example", "handle": "mayor"}},
+				"C0MENTION2": {{"session_id": "session-example", "handle": "mayor"}},
+			})
+			writeHandleAliasFile(t, cityDir, map[string]string{"helper": "session-example"})
+			gcMock := newMockAckedGC(t)
+			gcMock.mu.Lock()
+			gcMock.noRoute = map[string]bool{"C0MENTION2": true}
+			gcMock.roomSession = map[string]string{tc.channel: "session-other"}
+			gcMock.sessionAsync = true
+			gcMock.mu.Unlock()
+			slackMock := newMockAckedSlack(t)
+			adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "500ms"})
+			waitAckedIncarnationDrained(t, cityDir)
+			sec := time.Now().Unix()
+			tsA := fmt.Sprintf("%d.000951", sec)
+			tsB := fmt.Sprintf("%d.000952", sec)
+			if tc.replaced {
+				gcMock.mu.Lock()
+				gcMock.sessionBusy = make(chan struct{})
+				gcMock.mu.Unlock()
+				adapter.sendSignedEvent(t, "EvRB5-A-"+tc.name, mention("C0MENTION2", "REPLACED_BUSY_HELD_A")(tsA))
+				waitAckedUntil(t, 20*time.Second, "gc's accepted request written on line A's row", func() bool {
+					e := ackedRouteEntry(t, cityDir, tsA)
+					return e != nil && e["accepted_request"] != nil
+				})
+			} else {
+				gcMock.mu.Lock()
+				gcMock.sessionReadsDown = true
+				gcMock.mu.Unlock()
+			}
+			adapter.sendSignedEvent(t, "EvRB5-B-"+tc.name, tc.event(tsB))
+			if tc.replaced {
+				time.Sleep(700 * time.Millisecond)
+				// The target is replaced while B waits, its next incarnation
+				// busy at once, and gc lets A go into the old one, unrendered.
+				gcMock.mu.Lock()
+				oldBusy := gcMock.sessionBusy
+				gcMock.instanceToken = next
+				gcMock.generation = 2
+				gcMock.sessionBusy = make(chan struct{})
+				now := time.Now().UTC()
+				for i := range gcMock.sessionQueued {
+					gcMock.sessionQueued[i].At = now
+				}
+				gcMock.deliveries = append(gcMock.deliveries, gcMock.sessionQueued...)
+				gcMock.sessionQueued, gcMock.sessionQueuedTr, gcMock.sessionQueuedReq = nil, nil, nil
+				close(oldBusy)
+				gcMock.mu.Unlock()
+			}
+			waitAckedUntil(t, 25*time.Second, "the observer finding the room's copy of B in the other session", func() bool {
+				return ackedJournalIngested(t, cityDir, tc.channel, tsB, "session-other")
+			})
+			shown := ackedRouteEntry(t, cityDir, tsB)
+			if tc.replaced {
+				gcMock.releaseSessionBusy()
+			} else {
+				gcMock.mu.Lock()
+				gcMock.sessionReadsDown = false
+				gcMock.mu.Unlock()
+			}
+			pollRouteUntil(20*time.Second, func() bool { return len(gcMock.deliveriesOfTS(tsB)) > 0 })
+			// Two more seconds, so a second copy on its way lands.
+			time.Sleep(2 * time.Second)
+			got := gcMock.deliveriesOfTS(tsB)
+			gcMock.mu.Lock()
+			other := append([]string(nil), gcMock.roomSessionGot...)
+			gcMock.mu.Unlock()
+			want := "tok-incarnation-1"
+			if tc.replaced {
+				want = next
+			}
+			t.Logf("REPLACED-WHILE-BUSY %s | the other session rendered %d room copy(ies) | B's row once the other session showed B: %s | the target received B %d time(s), incarnations %v (want once, %s) | B's row at the end: %s",
+				tc.name, len(other), ackedRouteRow(shown), len(got), ackedOrderIncarnations(got), want, ackedRouteRow(ackedRouteEntry(t, cityDir, tsB)))
+			if shown == nil || shown["state"] == "acked" {
+				t.Errorf("once the other session showed B, B's row was %s, want still owed to the target", ackedRouteRow(shown))
+			}
+			if len(got) != 1 {
+				t.Errorf("the target received B %d time(s), want once", len(got))
+			}
+			for _, d := range got {
+				if d.Incarnation != want {
+					t.Errorf("B reached incarnation %s, want the live one, %s", d.Incarnation, want)
+				}
+			}
+		})
+	}
+}
+
+// A guaranteed room line the live path leaves to the drain takes the busy
+// reaction as a line posted live does (gp-2nw3 round 5, the delta gate r4's
+// MAJOR 2, from the Neon delta read r4's reproduction). A thread's root,
+// delivered and unanswered, wears the busy reaction (hourglass). A reply in
+// that thread for the same target, which takes the reaction over from the
+// root, waits behind line A, which gc holds for the busy target; then the
+// target is replaced and gc lets A go, so the reply's waiter leaves the
+// reply to the drain. The reply gets the reaction and the root's is removed:
+// no hourglass is left on the root. (The session's answer clears the reply's
+// own, as for a line posted live; this harness's Slack fake serves no
+// readback, so /publish here never reaches that step.) The same when gc's
+// session read fails as the reply arrives (the gate's own sequence), and
+// when the target has stopped, so the reply waits for its next start.
+func TestAckedDeliveryLineLeftToTheDrainTakesTheBusyReaction(t *testing.T) {
+	t.Parallel()
+	const (
+		replaced = "replaced_while_busy"
+		reads    = "session_reads_fail"
+		stopped  = "target_stopped"
+	)
+	for _, tc := range []struct{ name string }{{replaced}, {reads}, {stopped}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cityDir := ackedOrderCity(t)
+			gcMock := newOrderGC(t)
+			slackMock := newMockAckedSlack(t)
+			adapter := startRouteAdapter(t, cityDir, gcMock, slackMock, map[string]string{
+				"BUSY_REACTION":                      "hourglass",
+				"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "500ms",
+			})
+			waitAckedIncarnationDrained(t, cityDir)
+			sec := time.Now().Unix()
+			tsRoot := fmt.Sprintf("%d.000561", sec)
+			tsA := fmt.Sprintf("%d.000562", sec)
+			tsReply := fmt.Sprintf("%d.000563", sec)
+			adapter.sendSignedEvent(t, "EvBR5-ROOT-"+tc.name, slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: tsRoot, Text: "@mayor: BUSY_REACTION_ROOT"})
+			waitAckedUntil(t, 20*time.Second, "the root delivered and given the busy reaction", func() bool {
+				return len(gcMock.deliveriesOfTS(tsRoot)) > 0 && slackMock.reactionCalls("reactions.add", tsRoot) > 0
+			})
+			switch tc.name {
+			case replaced:
+				gcMock.mu.Lock()
+				gcMock.sessionBusy = make(chan struct{})
+				gcMock.mu.Unlock()
+				adapter.sendSignedEvent(t, "EvBR5-A-"+tc.name, ackedOrderMention(tsA, "BUSY_REACTION_HELD_A"))
+				waitAckedUntil(t, 20*time.Second, "gc's accepted request written on line A's row", func() bool {
+					e := ackedRouteEntry(t, cityDir, tsA)
+					return e != nil && e["accepted_request"] != nil
+				})
+			case reads:
+				gcMock.mu.Lock()
+				gcMock.sessionReadsDown = true
+				gcMock.mu.Unlock()
+			case stopped:
+				gcMock.mu.Lock()
+				gcMock.running = false
+				gcMock.state = "asleep"
+				gcMock.mu.Unlock()
+			}
+			adapter.sendSignedEvent(t, "EvBR5-REPLY-"+tc.name, slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: tsReply, ThreadTS: tsRoot, Text: "@mayor: BUSY_REACTION_REPLY"})
+			time.Sleep(700 * time.Millisecond)
+			gcMock.mu.Lock()
+			switch tc.name {
+			case replaced:
+				gcMock.instanceToken = "tok-replaced-busy-reaction"
+				gcMock.generation = 2
+			case reads:
+				gcMock.sessionReadsDown = false
+			case stopped:
+				gcMock.running = true
+				gcMock.state = "awake"
+				gcMock.instanceToken = "tok-started-busy-reaction"
+				gcMock.generation = 2
+			}
+			gcMock.mu.Unlock()
+			if tc.name == replaced {
+				gcMock.releaseSessionBusy()
+			}
+			waitAckedUntil(t, 20*time.Second, "the drain delivering the reply", func() bool {
+				return len(gcMock.deliveriesOfTS(tsReply)) > 0
+			})
+			pollRouteUntil(10*time.Second, func() bool {
+				return slackMock.reactionCalls("reactions.add", tsReply) > 0 && slackMock.reactionCalls("reactions.remove", tsRoot) > 0
+			})
+			// One more second, so a second call on its way lands.
+			time.Sleep(time.Second)
+			rootAdd, rootRemove := slackMock.reactionCalls("reactions.add", tsRoot), slackMock.reactionCalls("reactions.remove", tsRoot)
+			replyAdd, replyRemove := slackMock.reactionCalls("reactions.add", tsReply), slackMock.reactionCalls("reactions.remove", tsReply)
+			t.Logf("BUSY-REACTION %s | the reply reached the target %d time(s) | root: %d add, %d remove (want 1 and 1) | reply: %d add, %d remove (want 1 and 0)",
+				tc.name, len(gcMock.deliveriesOfTS(tsReply)), rootAdd, rootRemove, replyAdd, replyRemove)
+			if replyAdd != 1 {
+				t.Errorf("the reply left to the drain got %d busy reaction(s), want 1: the reaction follows the line", replyAdd)
+			}
+			if rootAdd != 1 || rootRemove != 1 {
+				t.Errorf("the root it took the reaction over from: %d add, %d remove, want 1 and 1: no hourglass is left on it", rootAdd, rootRemove)
+			}
+			if replyRemove != 0 {
+				t.Errorf("the reply's reaction was removed %d time(s) before the session answered, want 0", replyRemove)
+			}
+		})
 	}
 }
