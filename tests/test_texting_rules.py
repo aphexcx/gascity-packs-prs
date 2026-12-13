@@ -661,3 +661,83 @@ def test_the_older_short_reply_lines_stay() -> None:
         "reads as being ignored. Answer in the language they write in.\n"
     ) in whatsapp
     assert "## Write for a phone\n\n- Short: a few lines, one question at a time.\n" in whatsapp
+
+
+def skill_section(name: str, heading: str) -> str:
+    """One section of a text: from its heading, found once, to the next
+    heading of the same level or above, outside code blocks."""
+    lines = read(name).splitlines()
+    starts = [i for i, line in enumerate(lines) if line == heading]
+    assert len(starts) == 1, f"expected {heading!r} once in {name}, found {len(starts)}"
+    level = len(heading) - len(heading.lstrip("#"))
+    end, fence = len(lines), False
+    for i in range(starts[0] + 1, len(lines)):
+        line = lines[i]
+        if line.startswith("```"):
+            fence = not fence
+        elif not fence and HEADING.match(line) and len(line) - len(line.lstrip("#")) <= level:
+            end = i
+            break
+    return "\n".join(lines[starts[0] + 1 : end]) + "\n"
+
+
+# The rule on the update template, in the words a founder picked (gp-a6ba).
+# The old sentence, read alone, forbade the nudges the window-keeper asks for.
+TEMPLATE_RULE = "A template is never a nudge, a reminder or a check-in."
+OLD_TEMPLATE_RULE = "Never a nudge, never a reminder, never a check-in."
+
+# The last two lines of the rule, byte for byte: the sentence stands on the
+# line that ends the definition of an actual update, with nothing added.
+TEMPLATE_RULE_LINES = (
+    "\nactual update is a finished task, a report that is ready, or a failure they\n"
+    "must know about. A template is never a nudge, a reminder or a check-in.\n"
+)
+
+
+def test_whatsapp_the_rule_on_the_update_template_is_the_templates() -> None:
+    window = skill_section("whatsapp", "## The 24-hour window")
+    skill = normalized(read("whatsapp"))
+    problems = []
+    if normalized(window).count(TEMPLATE_RULE) != 1:
+        problems.append(f"the 24-hour window carries {TEMPLATE_RULE!r} {normalized(window).count(TEMPLATE_RULE)} times")
+    if skill.count(TEMPLATE_RULE) != 1:
+        problems.append(f"the skill carries {TEMPLATE_RULE!r} {skill.count(TEMPLATE_RULE)} times")
+    if window.count(TEMPLATE_RULE_LINES) != 1:
+        problems.append(f"the 24-hour window does not end the rule with {TEMPLATE_RULE_LINES!r} once")
+    if OLD_TEMPLATE_RULE.lower() in skill.lower():
+        problems.append(f"the skill still carries {OLD_TEMPLATE_RULE!r}")
+    assert not problems, "; ".join(problems)
+
+
+# The keeper's nudge instructions as they stood when the rule above changed.
+# That change leaves them as they are (gp-a6ba).
+KEEPER_NUDGE = """\
+**The nudge**, as the window nears its close:
+
+```
+[window-keeper] <conversation_id>: window closes in <N> minutes, nobody from the business has written since <time>. One short line asking anyone in the group to reply.
+```
+
+When the window would close after the business's hours, the nudges come
+before close of business instead and read `window closes at <time>, after
+your hours; last chance before close of business in <N> minutes.` Send
+one short line asking them to reply. Never repeat the update, and never add a
+nudge of your own: the keeper raises at most four a window. A nudge refused
+with `window_closed` stays unsent; it never becomes a template.
+
+Once the window has closed the keeper raises no nudge. The daily update
+still comes, and it says the window is closed.
+
+At most one update and four nudges a window.
+"""
+
+
+def test_whatsapp_the_window_keeper_still_sends_its_nudges() -> None:
+    """The rule on the template took nothing from the keeper.
+
+    A later change to these lines is a change to the keeper: change this
+    test with it.
+    """
+    keeper = skill_section("whatsapp", "## The window-keeper")
+    assert keeper.count(KEEPER_NUDGE) == 1, "the window-keeper section's nudge instructions changed"
+    assert "Whatever you send is for the owner: the update, the nudge, or nothing." in normalized(keeper)
