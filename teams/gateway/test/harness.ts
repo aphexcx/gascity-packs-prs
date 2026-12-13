@@ -17,7 +17,10 @@ export const T0 = 1_800_000_000;
 export const HOUR = 3600;
 export const DAY = 86_400;
 
-/** Microsoft's examples, as the page printed them. Each call returns a fresh copy. */
+/**
+ * Microsoft's examples, as the page printed them, except that the page's sample GUIDs are invented ids
+ * here: no GUID may sit in the pack (tests/test_teams_docs.py). Each call returns a fresh copy.
+ */
 export const fixtures = {
   chatMessage: () => structuredClone(chatMessageFixture) as any,
   lifecycle: () => structuredClone(lifecycleFixture) as any,
