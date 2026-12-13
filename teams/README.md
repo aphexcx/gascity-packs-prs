@@ -65,8 +65,16 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 ## Sending in a chat
 
 The adapter posts at most once a second across the account, including
-retries. It honors `Retry-After` on throttling and checks the chat after
-an uncertain send before trying again. It keeps delivery records under
+retries. Up to 16 sends can wait behind the active send. A full queue,
+a throttle beyond the 25-second budget or three throttles in one request
+return a temporary failure. Retry later with the same key. The adapter
+honors `Retry-After` across restarts.
+
+Before posting, the adapter reads the newest messages from Graph. After
+an uncertain send it checks for a new matching message before trying
+again. Keep the same key if sign-in failed during delivery. A definite
+refusal stays on its key. After fixing the cause, use a new key for a
+new send if still wanted. The adapter keeps delivery records under
 `<state file>.outbound/` across restarts. See [the measurements](docs/MEASURE.md)
 for the limits of matching a stored message without a Graph request id.
 

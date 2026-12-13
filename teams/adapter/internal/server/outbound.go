@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -40,7 +41,7 @@ func routes(mux *http.ServeMux, city string, sender *outbound.Sender) {
 			http.Error(w, "invalid Teams command", http.StatusBadRequest)
 			return
 		}
-		respond(w, sender.Send(p.Chat, p.Text, p.Key, ""))
+		respond(w, sender.Send(r.Context(), p.Chat, p.Text, p.Key, ""))
 	})
 	mux.HandleFunc("POST /publish", func(w http.ResponseWriter, r *http.Request) {
 		var p publishRequest
@@ -59,7 +60,7 @@ func routes(mux *http.ServeMux, city string, sender *outbound.Sender) {
 				}
 				// Chat messages are flat. ReplyTo identifies the turn for
 				// deduplication only, never a thread or a quoted message.
-				result.Receipt = sender.Send(c.Chat, p.Text, p.Key, c.Account)
+				result.Receipt = sender.Send(r.Context(), c.Chat, p.Text, p.Key, c.Account)
 			}
 		}
 		respond(w, result)
@@ -68,7 +69,7 @@ func routes(mux *http.ServeMux, city string, sender *outbound.Sender) {
 
 // Register refreshes gc's in-memory registration after either process
 // restarts. gc appends /publish to the private service proxy URL.
-func Register(ctx context.Context, cfg config.Config, source *token.Source, sender *outbound.Sender) {
+func Register(ctx context.Context, cfg config.Config, source *token.Source, sender *outbound.Sender, log *slog.Logger) {
 	if cfg.APIBase == "" || cfg.CityName == "" {
 		return
 	}
@@ -79,6 +80,7 @@ func Register(ctx context.Context, cfg config.Config, source *token.Source, send
 	}
 	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	delay := time.Second
+	registered := false
 	for ctx.Err() == nil {
 		if source.Status().State == token.Ready {
 			if id := sender.Account(ctx); id != "" {
@@ -89,12 +91,23 @@ func Register(ctx context.Context, cfg config.Config, source *token.Source, send
 					return
 				}
 				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-GC-Request", "1")
 				if res, err := client.Do(req); err == nil {
 					_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 					res.Body.Close()
 					if res.StatusCode/100 == 2 {
+						if !registered {
+							log.Info("teams adapter registered with gc")
+						}
+						registered = true
 						delay = time.Minute
+					} else {
+						registered = false
+						log.Warn("gc refused teams registration", "status", res.StatusCode)
 					}
+				} else if ctx.Err() == nil {
+					registered = false
+					log.Warn("teams registration could not reach gc")
 				}
 			}
 		}

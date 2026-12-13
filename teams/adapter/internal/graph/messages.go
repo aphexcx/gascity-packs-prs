@@ -95,10 +95,47 @@ func (m chatMessage) text() string {
 
 var errRead = errors.New("could not verify delivery in the chat; retry with the same key")
 
+// Boundary describes the newest creation time Graph returned before a POST.
+// Several messages can share it. A zero time with no IDs means an empty chat.
+type Boundary struct {
+	Created time.Time
+	IDs     map[string]bool
+}
+
+func Snapshot(ctx context.Context, base, token, chat string) (*Boundary, error) {
+	b := &Boundary{IDs: make(map[string]bool)}
+	_, err := scanChat(ctx, base, token, chat, func(m chatMessage) (string, bool, error) {
+		if b.Created.IsZero() {
+			b.Created = m.CreatedDateTime
+		}
+		if m.CreatedDateTime.Before(b.Created) {
+			return "", true, nil
+		}
+		b.IDs[m.ID] = true
+		return "", false, nil
+	})
+	return b, err
+}
+
 // Find requires two complete negative reads spaced at least a second apart
 // before permitting a resend. A just-created message may not be visible yet.
-func Find(ctx context.Context, base, token, chat, account, text string, since time.Time) (string, error) {
-	id, err := scanChat(ctx, base, token, chat, account, text, since)
+func Find(ctx context.Context, base, token, chat, account, text string, before *Boundary, taken func(string) bool) (string, error) {
+	match := func(m chatMessage) (string, bool, error) {
+		if m.CreatedDateTime.Before(before.Created) {
+			return "", true, nil
+		}
+		if before.IDs[m.ID] || m.From.User.ID != account || taken(m.ID) {
+			return "", false, nil
+		}
+		if m.Body.Content == "" {
+			return "", true, errRead
+		}
+		if m.text() == lines(text) {
+			return m.ID, true, nil
+		}
+		return "", false, nil
+	}
+	id, err := scanChat(ctx, base, token, chat, match)
 	if err != nil || id != "" {
 		return id, err
 	}
@@ -106,12 +143,12 @@ func Find(ctx context.Context, base, token, chat, account, text string, since ti
 	case <-ctx.Done():
 		return "", errRead
 	case <-time.After(time.Second):
-		return scanChat(ctx, base, token, chat, account, text, since)
+		return scanChat(ctx, base, token, chat, match)
 	}
 }
 
 // A nextLink can supply a fresh query, never a different token recipient.
-func scanChat(ctx context.Context, base, token, chat, account, text string, since time.Time) (string, error) {
+func scanChat(ctx context.Context, base, token, chat string, visit func(chatMessage) (string, bool, error)) (string, error) {
 	endpoint := messages(base, chat)
 	next := endpoint + "?$top=50&$orderby=createdDateTime%20desc"
 	for page := 0; page < 100; page++ {
@@ -146,14 +183,8 @@ func scanChat(ctx context.Context, base, token, chat, account, text string, sinc
 			if m.CreatedDateTime.IsZero() || m.ID == "" {
 				return "", errRead
 			}
-			if m.CreatedDateTime.Before(since) {
-				return "", nil
-			}
-			if m.From.User.ID == account && m.Body.Content == "" {
-				return "", errRead
-			}
-			if m.From.User.ID == account && m.text() == lines(text) {
-				return m.ID, nil
+			if id, done, err := visit(m); done || err != nil {
+				return id, err
 			}
 		}
 		if batch.Next == "" {

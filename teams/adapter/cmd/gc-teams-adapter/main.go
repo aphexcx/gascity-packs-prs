@@ -143,7 +143,11 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
 	sender := outbound.New(runCtx, source, cfg.GraphBase, cfg.StateFile)
-	go server.Register(runCtx, cfg, source, sender)
+	registered := make(chan struct{})
+	go func() {
+		defer close(registered)
+		server.Register(runCtx, cfg, source, sender, log)
+	}()
 	srv := &http.Server{Handler: server.New(source.Status, cfg.CityName, sender), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	served := make(chan error, 1)
@@ -161,6 +165,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 	}
 	stopRun()
 	<-ran
+	<-registered
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)

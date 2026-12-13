@@ -22,6 +22,9 @@ Use the item or chat id you were given. Never guess a destination.
   `--body-file PATH` in place of `--body TEXT` for a file. If you lose
   the answer, repeat the same command with the printed
   `--idempotency-key KEY`. Never use a fresh key to retry an uncertain send.
+  A definite refusal stays on that key, even after sign-in recovers.
+  If the message is still wanted after the problem is fixed, send it with
+  a new key. If delivery is unconfirmed, keep the original key.
 
 - `gc teams status` shows the state (`initializing`, `needs-sign-in` or
   `ready`) and why, the account the key holder signs in as, and the client
