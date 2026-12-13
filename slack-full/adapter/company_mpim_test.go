@@ -322,6 +322,89 @@ func TestMpimMultiAppDedupAndSwitchboardAbsorbed(t *testing.T) {
 	}
 }
 
+func TestMpimUnregisteredApp(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dir         *CompanyDirectory
+		apps        *AgentApps
+		wantHandled bool
+		wantCode    int
+	}{
+		{name: "NoCompanySetupFallsThrough"},
+		{name: "DirectoryOnly", dir: &CompanyDirectory{}, wantHandled: true, wantCode: http.StatusOK},
+		{
+			name:        "AgentAppOnly",
+			apps:        &AgentApps{byAppID: map[string]*AgentApp{"A0OTHERAPP": {}}},
+			wantHandled: true,
+			wantCode:    http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCompanyHarness(t, "", nil, nil, 1)
+			h.dirStore.set(tc.dir)
+			ev := mpimMessage("U0HUMAN01", "1700000000.001042", "hello")
+			ev.Type = "message"
+			env := slackEventEnvelope{TeamID: testTeamID, APIAppID: switchAppID}
+			req := httptest.NewRequest(http.MethodPost, "/slack/events", nil)
+			w := httptest.NewRecorder()
+			w.Code = 0 // The default 200 would hide the difference between an ack and no write.
+			handled := h.gw.tryHandleMpimEvent(w, req, env, ev, tc.apps)
+			if handled != tc.wantHandled || w.Code != tc.wantCode {
+				t.Errorf("handled=%v code=%d, want handled=%v code=%d", handled, w.Code, tc.wantHandled, tc.wantCode)
+			}
+			if r := getMpimReceipt(t, h, ev.TS); r != nil {
+				t.Errorf("unregistered app created a receipt %+v, want none", r)
+			}
+		})
+	}
+}
+
+func TestMpimNoCompanySetupDeliversLegacyRoomOnce(t *testing.T) {
+	capture := &inboundCapture{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+	gc := httptest.NewServer(mux)
+	defer gc.Close()
+
+	h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+	h.openBarrier()
+	env := baseSlackEnv()
+	cfg := coalescingTestConfig(gc.URL, 0)
+	cfg.accountID = env["SLACK_WORKSPACE_ID"]
+	cfg.slackSigningKey = env["SLACK_SIGNING_SECRET"]
+	cfg.companyGateway = h.gw
+	cfg.dispatchSem = h.gw.cfg.dispatchSem
+	cfg.eventWG = &sync.WaitGroup{}
+
+	ev := mpimMessage("U0HUMAN01", "1700000000.001043", "hello")
+	ev.Type = "message"
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(slackEventEnvelope{
+		Type: "event_callback", TeamID: testTeamID, APIAppID: switchAppID, EventID: "EvGroupDM", Event: raw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := signedSlackEventRequest(t, cfg.slackSigningKey, body)
+	w := httptest.NewRecorder()
+	handleSlackEvents(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil)(w, req)
+	cfg.eventWG.Wait()
+	if w.Code != http.StatusOK {
+		t.Fatalf("mpim status = %d, want 200", w.Code)
+	}
+	msgs := capture.snapshot()
+	if len(msgs) != 1 {
+		t.Fatalf("inbound deliveries = %d, want 1", len(msgs))
+	}
+	conv := msgs[0].Conversation
+	if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != env["SLACK_WORKSPACE_ID"] {
+		t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, env["SLACK_WORKSPACE_ID"])
+	}
+}
+
 // ---- item 7: membership probe ----------------------------------------------
 
 func TestMpimProbeNotMemberFailsNoWake(t *testing.T) {

@@ -575,12 +575,10 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 	if ev.ChannelType == "im" {
 		return g.tryHandleDMEvent(w, r, env, ev, agentApps)
 	}
-	// Group-DM admission (Phase 4b): a message.mpim owned by the mpim gateway.
-	// A registered agent app's copy admits (origin-key dedup absorbs the other
-	// member apps' copies); a switchboard-signed mpim — the switchboard also
-	// subscribes to message.mpim — is acked 200 with NO receipt and NO legacy
-	// dispatch (it has no business in agent group DMs). Unlike a switchboard DM,
-	// an unowned mpim must NOT fall through: the room path would N-plicate it.
+	// Group-DM admission (Phase 4b): message.mpim falls through to the legacy
+	// room path only when the city has no directory and no registered agent apps.
+	// Otherwise the gateway deduplicates member apps' copies and acknowledges
+	// the switchboard's copy with 200 and no receipt to prevent double delivery.
 	if ev.ChannelType == "mpim" {
 		return g.tryHandleMpimEvent(w, r, env, ev, agentApps)
 	}
