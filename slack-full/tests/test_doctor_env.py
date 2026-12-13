@@ -1,6 +1,8 @@
 """The doctor must inspect the same explicit env file as adapter/run.sh."""
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -44,18 +46,18 @@ def doctor_env(tmp_path):
     tailscale = tmp_path / 'tailscale'
     tailscale.write_text('#!/bin/sh\necho "$*" > "$HOME/called"\necho "$FUNNEL_STATUS"\n')
     tailscale.chmod(0o755)
-    return dict(HOME=str(tmp_path), PATH=f'{tmp_path}:{os.environ["PATH"]}',
+    return dict(HOME=str(tmp_path), GC_CITY_PATH=str(tmp_path), PATH=f'{tmp_path}:{os.environ["PATH"]}',
                 **{key: 'fixture-private-value' for key in KEYS if key != 'SLACK_SIGNING_SECRET'})
 
 
 @pytest.mark.parametrize('settings, socket, missing', [
-    ({'SLACK_APP_TOKEN': 'fixture-app'}, True, None),
-    ({'SLACK_SOCKET_MODE': 'auto', 'SLACK_APP_TOKEN': 'fixture-app'}, True, None),
-    ({'SLACK_SOCKET_MODE': ' ON ', 'SLACK_APP_TOKEN': 'fixture-app'}, True, None),
+    ({'SLACK_APP_TOKEN': 'xapp-fixture-app'}, True, None),
+    ({'SLACK_SOCKET_MODE': 'auto', 'SLACK_APP_TOKEN': 'xapp-fixture-app'}, True, None),
+    ({'SLACK_SOCKET_MODE': ' ON ', 'SLACK_APP_TOKEN': 'xapp-fixture-app'}, True, None),
     ({'SLACK_SOCKET_MODE': 'on'}, True, 'SLACK_APP_TOKEN'),
     ({}, False, 'SLACK_SIGNING_SECRET'),
     ({'SLACK_APP_TOKEN': '  '}, False, 'SLACK_SIGNING_SECRET'),
-    ({'SLACK_SOCKET_MODE': 'off', 'SLACK_APP_TOKEN': 'fixture-app'}, False, 'SLACK_SIGNING_SECRET'),
+    ({'SLACK_SOCKET_MODE': 'off', 'SLACK_APP_TOKEN': 'xapp-fixture-app'}, False, 'SLACK_SIGNING_SECRET'),
 ])
 def test_transport_checks(tmp_path, doctor_env, settings, socket, missing):
     doctor_env.update(settings)
@@ -77,7 +79,7 @@ def test_transport_checks(tmp_path, doctor_env, settings, socket, missing):
 
 def test_socket_file_overrides_ambient_without_sourcing(tmp_path, doctor_env):
     file = tmp_path / 'adapter-env'
-    file.write_text('touch "$HOME/sourced"\nexport SLACK_APP_TOKEN="fixture-app"\n'
+    file.write_text('touch "$HOME/sourced"\nexport SLACK_APP_TOKEN="xapp-fixture-app"\n'
                     "SLACK_SOCKET_MODE='auto' # socket when a token is present\n")
     doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), SLACK_SOCKET_MODE='off')
     for check in (CHECK, FUNNEL):
@@ -92,10 +94,84 @@ def test_default_file_can_disable_socket_mode(tmp_path, doctor_env):
     file = tmp_path / '.config/gc-slack-adapter/env'
     file.parent.mkdir(parents=True)
     file.write_text('SLACK_SOCKET_MODE=on\nexport SLACK_SOCKET_MODE="off"\nLISTEN_PUBLIC=:9988\n')
-    doctor_env.update(SLACK_APP_TOKEN='fixture-app', FUNNEL_STATUS='proxy http://localhost:9988')
+    doctor_env.update(SLACK_APP_TOKEN='xapp-fixture-app', FUNNEL_STATUS='proxy http://localhost:9988')
     result = run_check(**doctor_env)
     assert result.returncode == 2
     assert 'SLACK_SIGNING_SECRET' in result.stdout
     funnel = run_check(FUNNEL, **doctor_env)
     assert funnel.returncode == 0
     assert 'port 9988 present' in funnel.stdout
+
+
+@pytest.mark.parametrize('installed', [False, True])
+def test_funnel_never_echoes_adjacent_secret(tmp_path, doctor_env, installed):
+    file = tmp_path / 'adapter-env'
+    file.write_text('export LISTEN_PUBLIC=:9988 SLACK_SIGNING_SECRET=fixture-private-value\n')
+    doctor_env['GC_SLACK_ADAPTER_ENV'] = str(file)
+    if not installed:
+        tools = tmp_path / 'bin'
+        tools.mkdir()
+        for name in ('dirname', 'python3', 'awk', 'sed', 'tail', 'tr'):
+            (tools / name).symlink_to(shutil.which(name))
+        doctor_env['PATH'] = str(tools)
+    result = run_check(FUNNEL, **doctor_env)
+    assert 'fixture-private-value' not in result.stdout + result.stderr
+    assert result.returncode == (2 if installed else 0)
+    assert '9988' in result.stdout
+    assert ('tailscale not found' in result.stdout) == (not installed)
+    assert run_check(**doctor_env).returncode == 0
+
+
+@pytest.mark.parametrize('listen', [':fixture-private-value', 'host:123456', ':23;echo', ':'])
+def test_bad_port_fails_without_echo_or_lookup(tmp_path, doctor_env, listen):
+    result = run_check(FUNNEL, LISTEN_PUBLIC=listen, **doctor_env)
+    assert result.returncode == 2
+    assert 'LISTEN_PUBLIC' in result.stdout + result.stderr
+    assert listen not in result.stdout + result.stderr
+    assert not (tmp_path / 'called').exists()
+
+
+def test_ambient_port_ignores_comment(doctor_env):
+    result = run_check(FUNNEL, LISTEN_PUBLIC='"[::1]:9988"#fixture-private-value', **doctor_env)
+    assert result.returncode == 2
+    assert 'adapter port 9988' in result.stdout
+    assert 'fixture-' not in result.stdout + result.stderr
+
+
+def test_export_line_can_force_http(tmp_path, doctor_env):
+    file = tmp_path / 'adapter-env'
+    file.write_text('export SLACK_APP_TOKEN=xapp-fixture-app SLACK_SOCKET_MODE=" OFF "\n')
+    doctor_env['GC_SLACK_ADAPTER_ENV'] = str(file)
+    assert 'SLACK_SIGNING_SECRET' in run_check(**doctor_env).stdout
+    assert run_check(FUNNEL, **doctor_env).returncode == 2
+    assert (tmp_path / 'called').exists()
+
+
+def test_invalid_app_token_does_not_enable_socket_mode(doctor_env):
+    doctor_env.update(SLACK_APP_TOKEN='fixture-invalid', SLACK_SIGNING_SECRET='fixture-secret')
+    result = run_check(**doctor_env)
+    assert result.returncode == 2
+    assert 'SLACK_APP_TOKEN' in result.stdout
+    assert 'fixture-' not in result.stdout + result.stderr
+    assert run_check(FUNNEL, **doctor_env).returncode == 2
+
+
+@pytest.mark.parametrize('override', [True, False])
+def test_registered_http_agent_keeps_funnel_check(tmp_path, doctor_env, override):
+    doctor_env['SLACK_APP_TOKEN'] = 'xapp-fixture-app'
+    if override:
+        registry = tmp_path / 'agents.json'
+        doctor_env['SLACK_COMPANY_AGENT_APPS_PATH'] = str(registry)
+    else:
+        registry = tmp_path / '.gc/slack/agent_apps.json'
+        registry.parent.mkdir(parents=True)
+    registry.write_text('{"schema_version": 1, "agent_apps": []}')
+    registry.chmod(0o600)
+    assert 'not needed' in run_check(FUNNEL, **doctor_env).stdout
+    agent = dict(team_id='T1', api_app_id='A1', signing_secret='fixture-private-value')
+    registry.write_text(json.dumps(dict(schema_version=1, agent_apps=[agent])))
+    result = run_check(FUNNEL, **doctor_env)
+    assert result.returncode == 2
+    assert 'no Tailscale Funnel rule' in result.stdout
+    assert 'fixture-' not in result.stdout + result.stderr
+    assert run_check(**doctor_env).returncode == 0

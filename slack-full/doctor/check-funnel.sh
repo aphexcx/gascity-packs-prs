@@ -1,20 +1,11 @@
 #!/bin/sh
 set -eu
 
-# shellcheck source-path=SCRIPTDIR source=transport.inc
-. "$(dirname "$0")/transport.inc"
-transport=$(transport_config)
-if [ "$transport" != http ]; then
+port=$(python3 -I "$(dirname "$0")/adapter_env.py" funnel)
+if [ "$port" = socket ]; then
   echo "Tailscale Funnel not needed (Socket Mode)"
   exit 0
 fi
-
-listen="${LISTEN_PUBLIC:-}"
-if [ -z "$listen" ] && [ -f "$env_file" ]; then
-  listen="$(sed -n 's/^\(export \)\{0,1\}LISTEN_PUBLIC=//p' "$env_file" | tail -n 1 | tr -d '"'"'"'')"
-fi
-port="${listen:-:8765}"
-port="${port##*:}"
 
 if ! command -v tailscale >/dev/null 2>&1; then
   echo "tailscale not found; skipping Funnel check — public ingress to the adapter's /slack/events listener (:${port}) must be provided another way"
