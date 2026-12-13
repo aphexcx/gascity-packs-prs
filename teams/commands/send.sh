@@ -43,7 +43,7 @@ payload() {
         '{conversation_id:$chat,text:.,idempotency_key:$key}'
 }
 send() {
-    curl -sS --connect-timeout 5 -H 'Content-Type: application/json' --data-binary @- \
+    teams_http --max-time 30 -H 'X-GC-Request: 1' -H 'Content-Type: application/json' --data-binary @- \
         "$teams_service_url/commands/publish"
 }
 if [ -n "$file" ]; then

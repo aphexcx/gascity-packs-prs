@@ -1,4 +1,5 @@
 """The teams pack's skill, README and files say only what the pack does and hold no identity."""
+import hashlib
 import re
 import subprocess
 import unittest
@@ -74,6 +75,12 @@ class SkillTest(unittest.TestCase):
                        "Do not add an AI line"):
             self.assertIn(phrase, text)
 
+    def test_distinguishes_uncertain_delivery_from_a_definite_refusal(self):
+        text = " ".join(self.text.split())
+        self.assertIn("Never use a fresh key to retry an uncertain send", text)
+        self.assertIn("definite refusal", text)
+        self.assertIn("new key", text)
+
     def test_every_refusal_code_the_skill_names_is_explained_by_the_adapter(self):
         source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
         for code in re.findall(r"^- `([a-z_]+)`:", self.text, re.M):
@@ -117,8 +124,21 @@ class ReadmeTest(unittest.TestCase):
 
 
 class HygieneTest(unittest.TestCase):
-    def test_no_guid_anywhere_in_the_pack(self):
-        found = [f"{p.relative_to(PACK)}: {m}" for p in pack_files() for m in GUID.findall(p.read_text(errors="replace"))]
+    def test_no_guid_except_published_graph_examples(self):
+        # gateway/test/fixtures/SOURCES.md documents these two public examples.
+        # Allow exactly one known value per fixture. Keep scanning both files.
+        examples = {
+            "gateway/test/fixtures/chat-message-created.json": "be41d4b0e8043b46e815ad7ded852fcc73c0d3da84d285560f97ed2ec86d064a",
+            "gateway/test/fixtures/message-basic.json": "459315c94bf6dc280ba1e3d7b035ddc0797f0ec4ccf285f408733ee8b21dad40",
+        }
+        found = []
+        for path in pack_files():
+            name = path.relative_to(PACK).as_posix()
+            matches = GUID.findall(path.read_text(errors="replace"))
+            if len(matches) == 1 and hashlib.sha256(matches[0].encode()).hexdigest() == examples.get(name):
+                continue
+            if matches:
+                found.append(name)
         self.assertEqual(found, [], "a client id, tenant id or other GUID is in the pack")
 
     def test_the_adapter_never_names_a_refresh_token_or_secret(self):

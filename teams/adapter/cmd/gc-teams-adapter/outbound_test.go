@@ -34,6 +34,25 @@ type box struct {
 	socket       string
 	stop         func()
 	registered   chan map[string]any
+	reject       atomic.Bool
+	logs         testLogs
+}
+
+type testLogs struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *testLogs) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *testLogs) contains(text string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Contains(l.buf.String(), text)
 }
 
 // Exercise the real service, including its Unix socket, through a loopback city proxy.
@@ -70,7 +89,17 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 		}
 		io.WriteString(w, "{}")
 	})
-	b.proxy = httptest.NewServer(mux)
+	b.proxy = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Header.Get("X-GC-Request") == "" {
+			http.Error(w, "X-GC-Request is required", http.StatusForbidden)
+			return
+		}
+		if b.reject.Load() {
+			http.Error(w, "service offline", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(b.proxy.Close)
 	b.start()
 	t.Cleanup(func() { b.stop() })
@@ -84,16 +113,15 @@ func (b *box) start() {
 		"GC_API_BASE_URL": b.proxy.URL, "GC_SERVICE_URL_PREFIX": proxyPath})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	var logs bytes.Buffer
 	go func() {
-		done <- serve(ctx, cfg, slog.New(slog.NewTextHandler(&logs, nil)), (&mails{}).send, 30*time.Millisecond)
+		done <- serve(ctx, cfg, slog.New(slog.NewTextHandler(&b.logs, nil)), (&mails{}).send, 30*time.Millisecond)
 	}()
 	b.stop = func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
-		if strings.Contains(logs.String(), "fake-access-") || strings.Contains(logs.String(), "private text") {
+		if b.logs.contains("fake-access-") || b.logs.contains("private text") {
 			t.Error("credential or body logged")
 		}
 	}
@@ -103,7 +131,14 @@ func (b *box) start() {
 func (b *box) request(route string, payload map[string]any) map[string]any {
 	data, _ := json.Marshal(payload)
 	c := http.Client{Timeout: 15 * time.Second}
-	res, err := c.Post(b.proxy.URL+proxyPath+route, "application/json", bytes.NewReader(data))
+	req, err := http.NewRequest(http.MethodPost, b.proxy.URL+proxyPath+route, bytes.NewReader(data))
+	if err != nil {
+		b.t.Error(err)
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-GC-Request", "1")
+	res, err := c.Do(req)
 	if err != nil {
 		b.t.Error(err)
 		return nil
@@ -133,9 +168,121 @@ func created(w http.ResponseWriter, id string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"id": id})
 }
 
+func emptyChat(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	io.WriteString(w, `{"value":[]}`)
+	return true
+}
+
+func TestVerbShowsCityRefusal(t *testing.T) {
+	b := startBox(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected Graph call") })
+	b.reject.Store(true)
+	out, err := b.command("publish", "--conversation-id", chat, "--body", "private text")
+	if err == nil || !strings.Contains(out, "HTTP 503") || !strings.Contains(out, "service offline") {
+		t.Errorf("missing city explanation: %v %q", err, out)
+	}
+}
+
+func TestRegistrationLogsSuccessAndRefusal(t *testing.T) {
+	t.Parallel()
+	b := startBox(t, func(http.ResponseWriter, *http.Request) { t.Error("unexpected Graph call") })
+	eventually(t, "registration success", func() bool { return b.logs.contains("registered") })
+	b.stop()
+	b.reject.Store(true)
+	b.start()
+	eventually(t, "registration refusal", func() bool {
+		return b.logs.contains("503") && b.logs.contains("registration")
+	})
+}
+
+func TestQueueLimitAndFailedSnapshot(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	var reads atomic.Int32
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("posted without a complete pre-send read")
+		}
+		reads.Add(1)
+		<-release
+		io.WriteString(w, `{"value":`)
+	})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	done := make(chan map[string]any, 18)
+	for i := range 18 {
+		go func() { done <- b.send(chat, fmt.Sprint(i)) }()
+	}
+	select {
+	case got := <-done:
+		if got["failure_kind"] != "transient" || !strings.Contains(fmt.Sprint(got["reason"]), "queue full") {
+			t.Errorf("missing queue refusal: %v", got)
+		}
+	case <-time.After(4 * time.Second):
+		t.Error("queue admitted too many sends")
+	}
+	unblock()
+	for range 17 {
+		if got := <-done; got["failure_kind"] != "transient" {
+			t.Errorf("missing snapshot failure: %v", got)
+		}
+	}
+	if reads.Load() != 17 {
+		t.Errorf("got %d reads, want one active and 16 queued", reads.Load())
+	}
+}
+
+func TestLongThrottleReturnsWithoutEarlyRetry(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int32
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if !emptyChat(w, r) {
+			posts.Add(1)
+			w.Header().Set("Retry-After", "86400")
+			w.WriteHeader(429)
+		}
+	})
+	for _, key := range []string{"first", "second"} {
+		if key == "second" {
+			b.stop()
+			b.start()
+		}
+		done := make(chan map[string]any, 1)
+		go func() { done <- b.send(chat, key) }()
+		select {
+		case got := <-done:
+			if got["failure_kind"] != "transient" || !strings.Contains(fmt.Sprint(got["reason"]), "429") || posts.Load() != 1 {
+				t.Fatalf("throttle lost: %v", got)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("queue held by a day-long throttle")
+		}
+	}
+}
+
+func TestThrottleWithoutRetryAfterHasFiniteBudget(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int32
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if !emptyChat(w, r) {
+			posts.Add(1)
+			w.WriteHeader(429)
+		}
+	})
+	got := b.send(chat, "throttled")
+	if posts.Load() != 3 || got["failure_kind"] != "transient" || !strings.Contains(fmt.Sprint(got["reason"]), "429") {
+		t.Errorf("unexpected throttle result after %d attempts: %v", posts.Load(), got)
+	}
+}
+
 func TestSendVerbsFromTurnToGraph(t *testing.T) {
 	var calls atomic.Int32
 	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if emptyChat(w, r) {
+			return
+		}
 		n := calls.Add(1)
 		wantChat := chat
 		if n == 2 {
@@ -169,7 +316,12 @@ func TestSendVerbsFromTurnToGraph(t *testing.T) {
 
 func TestRegisteredCallbackSharesDurableReceipts(t *testing.T) {
 	var calls atomic.Int32
-	b := startBox(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); created(w, "stored") })
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if !emptyChat(w, r) {
+			calls.Add(1)
+			created(w, "stored")
+		}
+	})
 	select {
 	case reg := <-b.registered:
 		if reg["provider"] != "teams" || reg["account_id"] != "example-user-id" || reg["callback_url"] != b.proxy.URL+proxyPath {
@@ -189,6 +341,9 @@ func TestRegisteredCallbackSharesDurableReceipts(t *testing.T) {
 	if b.send(chat, "same")["message_id"] != "stored" {
 		t.Error("lost receipt on restart")
 	}
+	if got := b.send("other", "same"); got["failure_kind"] != "permanent" || !strings.Contains(fmt.Sprint(got["reason"]), "another message") {
+		t.Error("accepted the same key for a different message")
+	}
 	ref["account_id"] = "elsewhere"
 	if b.request("/publish", req)["delivered"] != false {
 		t.Error("returned another account's receipt")
@@ -204,6 +359,9 @@ func TestOrderedPacingAndRetryAfter(t *testing.T) {
 	var times []time.Time
 	var paths []string
 	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if emptyChat(w, r) {
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		times = append(times, time.Now())
@@ -247,12 +405,140 @@ func TestOrderedPacingAndRetryAfter(t *testing.T) {
 	}
 }
 
+func history(w http.ResponseWriter, id string, created time.Time) {
+	fmt.Fprintf(w, `{"value":[{"id":%q,"createdDateTime":%q,"from":{"user":{"id":"example-user-id"}},"body":{"content":"private text","contentType":"text"}}]}`, id, created.UTC().Format(time.RFC3339Nano))
+}
+
+func TestLostAnswerWithGraphClockSkew(t *testing.T) {
+	for _, skew := range []time.Duration{-2 * time.Second, 2 * time.Second} {
+		t.Run(skew.String(), func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int32
+			var first atomic.Int64
+			b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" {
+					if first.Load() == 0 {
+						emptyChat(w, r)
+					} else {
+						history(w, "one", time.Unix(0, first.Load()))
+					}
+					return
+				}
+				switch posts.Add(1) {
+				case 1:
+					first.Store(time.Now().Add(skew).UnixNano())
+					panic(http.ErrAbortHandler) // stored, but no answer
+				case 2:
+					w.WriteHeader(503) // same words, new key, not stored
+				default:
+					created(w, "two")
+				}
+			})
+			if got := b.send(chat, "a"); got["message_id"] != "one" || posts.Load() != 1 {
+				t.Fatalf("lost answer: got %v after %d posts", got, posts.Load())
+			}
+			if got := b.send(chat, "b"); got["message_id"] != "two" || posts.Load() != 3 {
+				t.Fatalf("second key: got %v after %d posts", got, posts.Load())
+			}
+		})
+	}
+}
+
+func TestExistingChatMessageCannotSettleNewKey(t *testing.T) {
+	t.Parallel()
+	// A previous writer's matching message has no local delivery record.
+	old := time.Now().Add(time.Minute)
+	var posts atomic.Int32
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			history(w, "previous", old)
+		} else if posts.Add(1) == 1 {
+			w.WriteHeader(503)
+		} else {
+			created(w, "new")
+		}
+	})
+	if got := b.send(chat, "key"); got["message_id"] != "new" || posts.Load() != 2 {
+		t.Fatalf("claimed a message present before the attempt: %v", got)
+	}
+}
+
+func TestEarlierMessageOutsideSnapshotCannotSettleNewKey(t *testing.T) {
+	t.Parallel()
+	// An older id absent from the preflight cannot match even if the
+	// newest message disappears between the two reads.
+	newest := time.Now().Add(time.Minute)
+	var posts atomic.Int32
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			if posts.Load() == 0 {
+				history(w, "newest", newest)
+			} else {
+				history(w, "older", newest.Add(-time.Second))
+			}
+		} else if posts.Add(1) == 1 {
+			w.WriteHeader(503)
+		} else {
+			created(w, "new")
+		}
+	})
+	if got := b.send(chat, "key"); got["message_id"] != "new" || posts.Load() != 2 {
+		t.Fatalf("claimed a message older than the snapshot: %v", got)
+	}
+}
+
+func TestUnsettledKeyCannotTakeLaterReceiptAfterRestart(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int32
+	var failed atomic.Bool
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			switch posts.Load() {
+			case 0:
+				emptyChat(w, r)
+			case 1:
+				if !failed.Swap(true) {
+					w.WriteHeader(503)
+				} else {
+					emptyChat(w, r)
+				}
+			default:
+				history(w, "later", time.Now())
+			}
+			return
+		}
+		switch posts.Add(1) {
+		case 1:
+			w.WriteHeader(503)
+		case 2:
+			created(w, "later")
+		default:
+			created(w, "original")
+		}
+	})
+	if got := b.send(chat, "original"); got["failure_kind"] != "transient" {
+		t.Fatal("original key should be unsettled")
+	}
+	if got := b.send(chat, "later"); got["message_id"] != "later" {
+		t.Fatalf("later send: %v", got)
+	}
+	b.stop()
+	b.start()
+	if got := b.send(chat, "original"); got["message_id"] != "original" || posts.Load() != 3 {
+		t.Fatalf("reused the later key's receipt: %v", got)
+	}
+}
+
 func TestLostAnswerFindsOnlyTheAccountsNewMatchingMessage(t *testing.T) {
 	var posts, reads atomic.Int32
 	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" {
 			posts.Add(1)
 			panic(http.ErrAbortHandler) // Graph stored the message but the connection broke.
+		}
+		if posts.Load() == 0 {
+			emptyChat(w, r)
+			return
 		}
 		reads.Add(1)
 		if r.Method != "GET" || r.URL.Path != "/v1.0/chats/"+chat+"/messages" || r.URL.Query().Get("$orderby") != "createdDateTime desc" {
@@ -290,6 +576,10 @@ func TestUncertainSendSurvivesRestartAndDelayedVisibility(t *testing.T) {
 			}
 			panic(http.ErrAbortHandler)
 		}
+		if posts.Load() == 0 {
+			emptyChat(w, r)
+			return
+		}
 		switch reads.Add(1) {
 		case 1:
 			io.WriteString(w, `{"value":`) // incomplete page, no permission to retry
@@ -321,7 +611,7 @@ func TestTransientFailureReadsBeforeRetryAndRefusalIsFinal(t *testing.T) {
 		case 1:
 			w.WriteHeader(503)
 		case 2:
-			if reads.Load() == 0 {
+			if reads.Load() < 3 {
 				t.Error("retried without checking")
 			}
 			created(w, "ok")
@@ -348,11 +638,82 @@ func TestTransientFailureReadsBeforeRetryAndRefusalIsFinal(t *testing.T) {
 	}
 }
 
+func TestInFlightLapseLeavesDeliveryUnconfirmed(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int32
+	release := make(chan struct{})
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			if posts.Load() > 0 {
+				history(w, "stored", time.Now())
+			} else {
+				emptyChat(w, r)
+			}
+			return
+		}
+		posts.Add(1)
+		<-release
+	})
+	defer close(release)
+	b.stop()
+	b.kh.SetLifetime(2*time.Second, time.Now)
+	b.start()
+	done := make(chan map[string]any, 1)
+	go func() { done <- b.send(chat, "flight") }()
+	eventually(t, "in flight", func() bool { return posts.Load() == 1 })
+	b.kh.Answer(fakekeyholder.Answer{Status: 401, Code: "sign_in_lapsed"})
+	got := <-done
+	if got["failure_kind"] != "transient" || !strings.Contains(fmt.Sprint(got["reason"]), "same key") {
+		t.Errorf("uncertain send was treated as refused: %v", got)
+	}
+	b.kh.Mint()
+	eventually(t, "recovery", func() bool { _, s := get(t, b.socket, "/status"); return s["state"] == "ready" })
+	if got := b.send(chat, "flight"); got["message_id"] != "stored" || posts.Load() != 1 {
+		t.Errorf("lost in-flight delivery: %v", got)
+	}
+}
+
+func TestAccountChangeCancelsWaitingWork(t *testing.T) {
+	t.Parallel()
+	var posts atomic.Int32
+	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if emptyChat(w, r) {
+			return
+		}
+		if posts.Add(1) == 1 {
+			w.Header().Set("Retry-After", "4")
+			w.WriteHeader(429)
+			return
+		}
+		created(w, "wrong-account")
+	})
+	b.stop()
+	b.kh.SetLifetime(2*time.Second, time.Now)
+	b.start()
+	done := make(chan map[string]any, 2)
+	go func() { done <- b.send(chat, "head") }()
+	eventually(t, "throttled", func() bool { return posts.Load() == 1 })
+	go func() { done <- b.send(chat, "waiting") }()
+	eventually(t, "queued", func() bool {
+		_, s := get(t, b.socket, "/status")
+		return s["outbound"].(map[string]any)["queued"] == float64(1)
+	})
+	b.kh.SetInfo(map[string]any{"signed_in": true, "subject": map[string]any{"id": "next-account"}})
+	for range 2 {
+		if got := <-done; !strings.Contains(fmt.Sprint(got["reason"]), "account changed") || posts.Load() != 1 {
+			t.Errorf("work crossed account change: %v", got)
+		}
+	}
+}
+
 func TestLapseFlushesQueueAndStopsRetries(t *testing.T) {
 	var posts atomic.Int32
 	b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+		if emptyChat(w, r) {
+			return
+		}
 		if posts.Add(1) == 1 {
-			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Retry-After", "3")
 			w.WriteHeader(429)
 			return
 		}

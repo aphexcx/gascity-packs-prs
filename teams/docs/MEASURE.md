@@ -158,22 +158,43 @@ comes back to the caller. The throttle table (`throttling.txt:1651–1666`)
 allows one POST per second per user and per chat. One account-wide FIFO
 covers both limits, including retries.
 
-The two Teams commands and gc's `/publish` callback share that queue and
-one durable record per hashed key beside the outage file. The adapter saves
-the attempt time, account and a fingerprint of the chat and text before
-posting. A completed key
-returns its message id or refusal. A lost response, 5xx or unfinished
-attempt after restart calls for a read before another POST. Read newest
-first (`chat-list-messages.txt:56–68`, `Chat.Read`, 50 per page), following
-pages back to the attempt. Match the signed-in user id, creation time and
-plain text, allowing for HTML escaping and line breaks. A match supplies
-the missing receipt. An incomplete read cannot authorize a resend. Check
-again at least a second after a complete miss to allow for delayed visibility.
-Keep the original timestamp across retries. After three uncertain attempts
-return a transient failure and keep the record for a same-key retry.
+Both commands and the registration POST send `X-GC-Request` to gc.
+The commands report the HTTP status and gc's explanation on refusal.
+Registration logs carry the result and HTTP status on refusal, without
+the response body. The commands and gc's `/publish` callback share one
+queue and one durable record per hashed key beside the outage file.
+
+### How the adapter checks a lost answer
+
+1. Before the first POST, read the chat newest first using `Chat.Read`
+   (`chat-list-messages.txt:56–68`, 50 per page). Save the newest Graph
+   creation time and every id tied at that time, or an empty snapshot for
+   an empty chat. Save the account and a fingerprint of the chat and text.
+   A failed read stops the send. The box clock plays no part in the match.
+2. After a lost response, 5xx or restart with a pending send, read back
+   to that boundary. Skip older messages, ids already in the snapshot
+   and ids owned by another key in the chat. The adapter rebuilds that
+   index from delivered receipts at start. Match the account and plain
+   text, allowing for HTML escaping and line breaks. A match supplies
+   the receipt. A pending record from an older version with only a local
+   timestamp requires checking the chat by hand.
+3. An incomplete read cannot authorize a resend. Check again at least
+   a second after a complete miss to allow for delayed visibility.
+   Keep the original snapshot across uncertain attempts. After three
+   uncertain attempts, return a transient failure for a same-key retry.
+   A completed key returns its message id or definite refusal.
+
+One active send and at most 16 waiting sends share the account.
+The 25-second request budget includes queue time. The command stops
+waiting at 30 seconds. A full queue, three HTTP 429 responses or a
+`Retry-After` beyond the budget returns a transient failure. A 429
+records the next allowed send time for the account across restarts.
+No retry runs in the background. A sign-in refusal or account change
+cancels waiting sends. If a POST was in flight, its outcome remains
+unconfirmed until an explicit retry with the same key and account.
 
 Graph cannot guarantee exactly-once delivery here. Another writer
 using the same account, chat and text at the same time is indistinguishable.
-An edit, late visibility or clock skew can also affect the comparison.
+An edit, late visibility or a markup rewrite can also affect the comparison.
 No token or message text belongs in a log. The queue is in memory and is
 discarded on a sign-in refusal. Recovery alone never starts a send.
