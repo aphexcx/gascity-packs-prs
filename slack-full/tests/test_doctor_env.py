@@ -77,16 +77,15 @@ def test_transport_checks(tmp_path, doctor_env, settings, socket, missing):
         assert 'fixture-' not in result.stdout + result.stderr
 
 
-def test_socket_file_overrides_ambient_without_sourcing(tmp_path, doctor_env):
+def test_plain_socket_file_overrides_ambient(tmp_path, doctor_env):
     file = tmp_path / 'adapter-env'
-    file.write_text('touch "$HOME/sourced"\nexport SLACK_APP_TOKEN="xapp-fixture-app"\n'
-                    "SLACK_SOCKET_MODE='auto' # socket when a token is present\n")
+    file.write_text('  # socket when a token is present\n\nexport SLACK_APP_TOKEN="xapp-fixture-app"\n'
+                    "SLACK_SOCKET_MODE=' Auto '\n")
     doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), SLACK_SOCKET_MODE='off')
     for check in (CHECK, FUNNEL):
         result = run_check(check, **doctor_env)
         assert result.returncode == 0, result.stdout + result.stderr
         assert 'fixture-' not in result.stdout + result.stderr
-    assert not (tmp_path / 'sourced').exists()
     assert not (tmp_path / 'called').exists()
 
 
@@ -111,14 +110,16 @@ def test_funnel_never_echoes_adjacent_secret(tmp_path, doctor_env, installed):
     if not installed:
         tools = tmp_path / 'bin'
         tools.mkdir()
-        for name in ('dirname', 'python3', 'awk', 'sed', 'tail', 'tr'):
+        for name in ('dirname', 'python3'):
             (tools / name).symlink_to(shutil.which(name))
         doctor_env['PATH'] = str(tools)
+    assert_file_rejected(tmp_path, doctor_env)
+    file.write_text('LISTEN_PUBLIC=:9988\nSLACK_SIGNING_SECRET=fixture-private-value\n')
     result = run_check(FUNNEL, **doctor_env)
-    assert 'fixture-private-value' not in result.stdout + result.stderr
     assert result.returncode == (2 if installed else 0)
     assert '9988' in result.stdout
     assert ('tailscale not found' in result.stdout) == (not installed)
+    assert 'fixture-' not in result.stdout + result.stderr
     assert run_check(**doctor_env).returncode == 0
 
 
@@ -142,20 +143,42 @@ def test_ipv6_listener(doctor_env):
     assert 'fixture-' not in result.stdout + result.stderr
 
 
-def test_ambiguous_listener_never_suggests_internal_port(tmp_path, doctor_env):
-    file = tmp_path / 'adapter-env'
-    file.write_text('LISTEN_PUBLIC=:8765;LISTEN_INTERNAL=127.0.0.1:8766\n')
-    doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), FUNNEL_STATUS='proxy http://localhost:8765')
-    result = run_check(FUNNEL, **doctor_env)
-    assert result.returncode == 2
-    assert 'LISTEN_PUBLIC' in result.stderr
-    assert '8766' not in result.stdout + result.stderr
+def assert_file_rejected(tmp_path, doctor_env):
+    for check in (CHECK, FUNNEL):
+        result = run_check(check, **doctor_env)
+        assert result.returncode == 2
+        assert result.stdout + result.stderr == (
+            'Cannot inspect GC_SLACK_ADAPTER_ENV safely. Use one plain NAME=VALUE assignment per line.\n'
+        )
     assert not (tmp_path / 'called').exists()
+    assert not (tmp_path / 'sourced').exists()
+
+
+@pytest.mark.parametrize('statement', [
+    pytest.param('if false; then\n  LISTEN_PUBLIC=:8766\nfi', id='inactive-branch'),
+    pytest.param('export SLACK_APP_TOKEN=xapp-fixture; export SLACK_SOCKET_MODE=off', id='exports'),
+    pytest.param('setup() {\nLISTEN_PUBLIC=:8766\n}', id='function'),
+    pytest.param('cat <<EOF\nLISTEN_PUBLIC=:8766\nEOF', id='heredoc'),
+    pytest.param('LISTEN_PUBLIC=:8765;LISTEN_INTERNAL=127.0.0.1:8766', id='adjacent-listeners'),
+    pytest.param('LISTEN_PUBLIC=:8766 some-command', id='command-scope'),
+    pytest.param('SLACK_COMPANY_AGENT_APPS_PATH="$GC_CITY_PATH/agent_apps.json"', id='expansion'),
+    pytest.param('touch "$HOME/sourced"', id='command'),
+    pytest.param('OTHER=fixture-private-value # comment', id='trailing-comment'),
+    pytest.param('lowercase=fixture-private-value', id='name'),
+    pytest.param('OTHER="one""two"', id='concatenation'),
+    pytest.param('OTHER=fixture\\\nLISTEN_PUBLIC=:8766', id='continuation'),
+    pytest.param('OTHER="one|two"', id='quoted-operator'),
+])
+def test_non_plain_file_rejected_in_full(tmp_path, doctor_env, statement):
+    file = tmp_path / 'adapter-env'
+    file.write_text(f'LISTEN_PUBLIC=:8775\n{statement}\nSLACK_SIGNING_SECRET=fixture-private-value\n')
+    doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), FUNNEL_STATUS='proxy http://localhost:8765')
+    assert_file_rejected(tmp_path, doctor_env)
 
 
 def test_file_listener_overrides_inherited_port(tmp_path, doctor_env):
     file = tmp_path / 'adapter-env'
-    file.write_text('export LISTEN_PUBLIC="localhost:9988" # listener\'s fixture-private-value\n')
+    file.write_text('# listener\'s fixture-private-value\nexport LISTEN_PUBLIC="localhost:9988"\n')
     doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), LISTEN_PUBLIC=':8765',
                       FUNNEL_STATUS='proxy http://localhost:9988')
     result = run_check(FUNNEL, **doctor_env)
@@ -166,7 +189,7 @@ def test_file_listener_overrides_inherited_port(tmp_path, doctor_env):
 
 def test_export_line_can_force_http(tmp_path, doctor_env):
     file = tmp_path / 'adapter-env'
-    file.write_text('export SLACK_APP_TOKEN=xapp-fixture-app SLACK_SOCKET_MODE=" OFF "\n')
+    file.write_text('export SLACK_APP_TOKEN=xapp-fixture-app\nexport SLACK_SOCKET_MODE=" OFF "\n')
     doctor_env['GC_SLACK_ADAPTER_ENV'] = str(file)
     assert 'SLACK_SIGNING_SECRET' in run_check(**doctor_env).stdout
     assert run_check(FUNNEL, **doctor_env).returncode == 2
@@ -203,12 +226,14 @@ def test_registered_http_agent_keeps_funnel_check(tmp_path, doctor_env, override
     assert run_check(**doctor_env).returncode == 0
 
 
-def test_unexpanded_registry_path_keeps_funnel_check(tmp_path, doctor_env):
-    file = tmp_path / 'adapter-env'
-    file.write_text('SLACK_COMPANY_AGENT_APPS_PATH="$GC_CITY_PATH/.gc/slack/agent_apps.json"\n')
-    doctor_env.update(GC_SLACK_ADAPTER_ENV=str(file), SLACK_APP_TOKEN='xapp-fixture-app')
-    assert run_check(FUNNEL, **doctor_env).returncode == 2
-    assert (tmp_path / 'called').exists()
+def test_invalid_socket_policy_fails_even_with_http_credentials(tmp_path, doctor_env):
+    doctor_env.update(SLACK_SOCKET_MODE='fixture-invalid', SLACK_SIGNING_SECRET='fixture-secret')
+    for check in (CHECK, FUNNEL):
+        result = run_check(check, **doctor_env)
+        assert result.returncode == 2
+        assert 'SLACK_SOCKET_MODE' in result.stdout + result.stderr
+        assert 'fixture-' not in result.stdout + result.stderr
+    assert not (tmp_path / 'called').exists()
 
 
 def test_second_legacy_app_keeps_funnel_check(tmp_path, doctor_env):
@@ -223,6 +248,15 @@ def test_second_legacy_app_keeps_funnel_check(tmp_path, doctor_env):
     registry.write_text(json.dumps(apps))
     assert run_check(FUNNEL, **doctor_env).returncode == 2
     assert (tmp_path / 'called').exists()
+    result = run_check(**doctor_env)
+    assert result.returncode == 2
+    assert 'SLACK_SIGNING_SECRET' in result.stdout
+    assert run_check(SLACK_SIGNING_SECRET='fixture-fallback', **doctor_env).returncode == 0
+    apps['T1:A2']['signing_secret'] = 'fixture-app-secret'
+    registry.write_text(json.dumps(apps))
+    result = run_check(**doctor_env)
+    assert result.returncode == 0
+    assert 'fixture-' not in result.stdout + result.stderr
 
 
 def test_oauth_endpoints_keep_funnel_check(doctor_env):

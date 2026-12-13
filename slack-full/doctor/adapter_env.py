@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 import stat
 import sys
+
+ASSIGNMENT = re.compile(r"""(?:export[ \t]+)?([A-Z_][A-Z0-9_]*)=([^\s'"]+|'[^']*'|"[^"]*")""")
+SHELL_SYNTAX = frozenset(';&|\x60$(){}<>\\\0\r')
 
 
 def settings():
@@ -25,25 +27,20 @@ def settings():
     else:
         return env
 
-    # run.sh loads the file over inherited settings. Split quoted words and
-    # multiple assignments, but do not expand variables or execute commands.
-    with path.open(encoding='utf-8') as file:
-        for line in file:
-            words = shlex.shlex(line, posix=True)
-            words.whitespace_split = True
-            # Stop at a comment word, not a literal '#' inside a value.
-            words.commenters = ''
-            for index, word in enumerate(words):
-                if index == 0 and word == 'export':
-                    continue
-                if word.startswith('#'):
-                    break
-                key, sep, value = word.partition('=')
-                if 'LISTEN_PUBLIC=' in word and key != 'LISTEN_PUBLIC':
-                    raise ValueError
-                if not sep or not key.isidentifier():
-                    break
-                env[key] = value
+    # An assignment inside a shell command or inactive branch is not a
+    # reliable Funnel target. Validate the entire file before using any of it.
+    overrides = {}
+    with path.open(encoding='utf-8', newline='\n') as file:
+        for raw in file:
+            line = raw.rstrip('\n').strip(' \t')
+            if not line or line.startswith('#'):
+                continue
+            match = ASSIGNMENT.fullmatch(line)
+            if not match or not SHELL_SYNTAX.isdisjoint(line):
+                raise ValueError
+            key, value = match.groups()
+            overrides[key] = value[1:-1] if value[0] in ('"', "'") else value
+    env.update(overrides)
     return env
 
 
@@ -53,6 +50,14 @@ def check_env(env, socket, token):
         return 2
     required = ['SLACK_WORKSPACE_ID', 'SLACK_BOT_TOKEN',
                 'SLACK_APP_TOKEN' if socket else 'SLACK_SIGNING_SECRET', 'GC_CITY_NAME']
+    if socket and not env.get('SLACK_SIGNING_SECRET', '').strip():
+        try:
+            apps = legacy_http_apps(env)
+        except (OSError, ValueError, RecursionError):
+            print('Cannot verify signing secrets in the Slack apps registry')
+            return 2
+        if any(not isinstance(app, dict) or not app.get('signing_secret') for app in apps):
+            required.append('SLACK_SIGNING_SECRET')
     missing = [key for key in required if not env.get(key, '').strip()]
     if missing:
         print('missing adapter env vars:', *missing)
@@ -85,33 +90,45 @@ def read_registry(path):
         return records
 
 
+def registry_root(env):
+    city = env.get('GC_CITY_PATH')
+    return Path(city) / '.gc/slack' if city else Path('/tmp/gc-slack-adapter')
+
+
+def legacy_http_apps(env):
+    apps = read_registry(env.get('SLACK_APPS_REGISTRY_PATH') or registry_root(env) / 'apps.json')
+    switchboard = f"{env.get('SLACK_WORKSPACE_ID', '')}:{env.get('SLACK_APP_ID', '')}"
+    return [app for key, app in (apps or {}).items() if key != switchboard]
+
+
 def has_http_consumers(env):
     # Socket Mode covers only the switchboard. Keep checking public ingress
     # for OAuth, agent DMs, other imported apps, or uncertain registry state.
     if all(env.get(k) for k in ('SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET', 'SLACK_REDIRECT_URI')):
         return True
-    city = env.get('GC_CITY_PATH')
-    root = Path(city) / '.gc/slack' if city else Path('/tmp/gc-slack-adapter')
     try:
-        agents = read_registry(env.get('SLACK_COMPANY_AGENT_APPS_PATH') or root / 'agent_apps.json')
+        path = env.get('SLACK_COMPANY_AGENT_APPS_PATH') or registry_root(env) / 'agent_apps.json'
+        agents = read_registry(path)
         if agents is not None:
             if agents.get('schema_version') != 1 or agents.get('agent_apps') not in (None, []):
                 return True
-        apps = read_registry(env.get('SLACK_APPS_REGISTRY_PATH') or root / 'apps.json')
-        switchboard = f"{env.get('SLACK_WORKSPACE_ID', '')}:{env.get('SLACK_APP_ID', '')}"
-        return any(key != switchboard for key in apps or {})
+        return bool(legacy_http_apps(env))
     except (OSError, ValueError, RecursionError):
         return True
 
 
 def main():
+    diagnostic = sys.stdout if sys.argv[1] == 'env' else sys.stderr
     try:
         env = settings()
     except (OSError, ValueError):
-        print('Cannot read adapter assignments. Check GC_SLACK_ADAPTER_ENV and the env file.',
-              file=sys.stdout if sys.argv[1] == 'env' else sys.stderr)
+        print('Cannot inspect GC_SLACK_ADAPTER_ENV safely. Use one plain NAME=VALUE assignment per line.',
+              file=diagnostic)
         return 2
     mode = (env.get('SLACK_SOCKET_MODE') or 'auto').strip().lower()
+    if mode not in ('auto', 'on', 'off'):
+        print('SLACK_SOCKET_MODE must be auto, on or off', file=diagnostic)
+        return 2
     token = env.get('SLACK_APP_TOKEN', '').strip()
     socket = mode == 'on' or (mode == 'auto' and token.startswith('xapp-'))
     if sys.argv[1] == 'env':
