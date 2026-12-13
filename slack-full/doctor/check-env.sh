@@ -1,11 +1,8 @@
 #!/bin/sh
 set -eu
 
-default_env_file=""
-if [ -n "${XDG_CONFIG_HOME:-}" ] || [ -n "${HOME:-}" ]; then
-  default_env_file="${XDG_CONFIG_HOME:-${HOME:-}/.config}/gc-slack-adapter/env"
-fi
-env_file="${GC_SLACK_ADAPTER_ENV:-$default_env_file}"
+# shellcheck source-path=SCRIPTDIR source=transport.inc
+. "$(dirname "$0")/transport.inc"
 
 # Match run.sh: an explicit missing file is an error even when ambient
 # credentials exist. Never source it here or print credential values.
@@ -15,7 +12,14 @@ if [ -n "${GC_SLACK_ADAPTER_ENV:-}" ] && [ ! -f "$env_file" ]; then
 fi
 
 missing=""
+transport=$(transport_config)
+if [ "$transport" = socket-needs-token ]; then
+  missing=" SLACK_APP_TOKEN"
+fi
 for var in SLACK_WORKSPACE_ID SLACK_BOT_TOKEN SLACK_SIGNING_SECRET GC_CITY_NAME; do
+  if [ "$var" = SLACK_SIGNING_SECRET ] && [ "$transport" != http ]; then
+    continue
+  fi
   if eval "[ -n \"\${$var:-}\" ]"; then
     continue
   fi

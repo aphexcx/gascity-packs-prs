@@ -1,7 +1,14 @@
 #!/bin/sh
 set -eu
 
-env_file="${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env"
+# shellcheck source-path=SCRIPTDIR source=transport.inc
+. "$(dirname "$0")/transport.inc"
+transport=$(transport_config)
+if [ "$transport" != http ]; then
+  echo "Tailscale Funnel not needed (Socket Mode)"
+  exit 0
+fi
+
 listen="${LISTEN_PUBLIC:-}"
 if [ -z "$listen" ] && [ -f "$env_file" ]; then
   listen="$(sed -n 's/^\(export \)\{0,1\}LISTEN_PUBLIC=//p' "$env_file" | tail -n 1 | tr -d '"'"'"'')"
