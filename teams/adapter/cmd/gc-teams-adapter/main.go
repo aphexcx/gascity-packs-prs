@@ -1,4 +1,4 @@
-// Command gc-teams-adapter serves Teams sign-in status and reads chat notices.
+// Command gc-teams-adapter reports sign-in, reads chat notices and sends Teams messages.
 package main
 
 import (
@@ -19,6 +19,7 @@ import (
 	"teams-adapter/internal/inbound"
 	"teams-adapter/internal/keyholder"
 	"teams-adapter/internal/notice"
+	"teams-adapter/internal/outbound"
 	"teams-adapter/internal/server"
 	"teams-adapter/internal/token"
 )
@@ -161,12 +162,18 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 	if err != nil {
 		return err
 	}
+	runCtx, stopRun := context.WithCancel(ctx)
 	reader := inbound.New(cfg, source, log)
-	srv := &http.Server{Handler: server.WithInbound(source.Status, reader.Status), ReadHeaderTimeout: 5 * time.Second,
+	sender := outbound.New(runCtx, source, cfg.GraphBase, cfg.StateFile)
+	registered := make(chan struct{})
+	go func() {
+		defer close(registered)
+		server.Register(runCtx, cfg, source, sender, log)
+	}()
+	srv := &http.Server{Handler: server.WithInbound(source.Status, reader.Status, cfg.CityName, sender), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	runCtx, stopRun := context.WithCancel(ctx)
 	ran := make(chan struct{})
 	go func() { defer close(ran); source.Run(runCtx) }()
 	readDone := make(chan struct{})
@@ -182,6 +189,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 	}
 	stopRun()
 	<-ran
+	<-registered
 	<-readDone
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

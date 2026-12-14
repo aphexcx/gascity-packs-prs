@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Added `gc teams reply-current`, `gc teams publish` and gc's Teams
+  callback. Sends share a paced queue and durable delivery records.
+  A sign-in refusal clears waiting sends. Status reports sent and queued
+  counts and the last send error. The skill covers when to speak in a chat.
+  Commands and adapter registration send gc's required request header.
+  Lost answers are checked against the chat history Graph returned before
+  the send. Queue size and retry time are bounded.
 - New pack, version 0.1.0: Microsoft Teams for a box, first slice. One
   `proxy_process` service, `teams`, whose Go adapter takes Microsoft Graph
   access tokens only from the box's key holder over its Unix socket
@@ -17,4 +24,4 @@
 - Added optional inbound Teams chat delivery, `gc teams enroll`, and
   subscription and inbox status. The box verifies and decrypts notices,
   frames senders, catches up from chat cursors and records each message
-  version before acknowledging its row. Outbound remains separate.
+  version before acknowledging its row.

@@ -205,6 +205,34 @@ class ProxyFixture(unittest.TestCase):
         self.responses[self.service + route] = (status, value)
 
 
+SEND_USAGE = {
+    "reply-current": "Usage: gc teams reply-current --to <item> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
+    "publish": "Usage: gc teams publish --conversation-id <chatId> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
+}
+
+
+class SendCommandTest(ProxyFixture):
+    def test_bad_arguments_print_usage_without_calling_the_proxy(self):
+        item = "teams:19:chat@thread.v2/123"
+        for verb, args in (
+            ("reply-current", ["--to", item]),
+            ("reply-current", ["--to", item, "--body", "text", "--body-file", "file"]),
+            ("publish", ["--conversation-id", "chat", "--body", ""]),
+            ("publish", ["--to", item, "--body", "text"]),
+            ("publish", ["--conversation-id", "chat", "--body-file", "missing"]),
+            ("reply-current", ["--body", "text", "--to"]),
+            *(("reply-current", ["--to", bad, "--body", "text"]) for bad in
+              ("chat/123", "teams:chat", "teams:/123", "teams:chat/", "teams:chat/1/2",
+               "teams:chat/1\n", "teams:bad chat/1", "teams:../123", "teams:chat/1?x")),
+        ):
+            with self.subTest(verb=verb, args=args):
+                result = subprocess.run(["sh", str(PACK / "commands" / f"{verb}.sh"), *args],
+                                        env=self.env, text=True, capture_output=True, timeout=5)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(SEND_USAGE[verb], result.stderr)
+        self.assertEqual(self.requests, [])
+
+
 class StatusCommandTest(ProxyFixture):
     def run_status(self, *args):
         return subprocess.run(["sh", str(PACK / "commands/status.sh"), *args],
@@ -248,6 +276,14 @@ class StatusCommandTest(ProxyFixture):
                          "Client id: not reported by the key holder\n"
                          "Tenant: not reported by the key holder\n"
                          "Token expires: 2030-01-02T04:04:05Z\n")
+
+    def test_outbound_counts_and_last_error(self):
+        self.respond("/status", {"state": "ready", "outbound": {
+            "sent": 4, "queued": 2, "last_error": "Graph HTTP 403"}})
+        result = self.run_status()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Outbound: 4 sent, 2 queued", result.stdout)
+        self.assertIn("Last send error: Graph HTTP 403", result.stdout)
 
     def test_json_prints_the_answer_as_it_is(self):
         value = {"state": "initializing", "reason": "no key holder socket at /run/x.sock (TEAMS_KEYHOLDER_SOCKET): it does not exist"}
@@ -324,7 +360,7 @@ class DoctorTest(ProxyFixture):
 class CommandHelpTest(unittest.TestCase):
     def test_every_command_has_gc_help_with_its_options(self):
         commands = sorted(c.parent.name for c in (PACK / "commands").glob("*/command.toml"))
-        self.assertEqual(commands, ["auth", "enroll", "status"])
+        self.assertEqual(commands, ["auth", "enroll", "publish", "reply-current", "status"])
         for name in commands:
             with self.subTest(command=name):
                 declared = tomllib.loads((PACK / "commands" / name / "command.toml").read_text())
@@ -333,7 +369,8 @@ class CommandHelpTest(unittest.TestCase):
                 text = (PACK / "commands" / name / "help.md").read_text()
                 usage = {"auth": "Usage: gc teams auth --check",
                          "enroll": "Usage: gc teams enroll --code <code> --name <box name>",
-                         "status": "Usage: gc teams status [--json]"}[name]
+                         "status": "Usage: gc teams status [--json]",
+                         **SEND_USAGE}[name]
                 self.assertEqual(text.splitlines()[0], usage)
 
 

@@ -18,7 +18,7 @@ func TestHealthzIsAlways200AndSaysOkOnlyWhenReady(t *testing.T) {
 	for state, header := range map[token.State]string{
 		token.Initializing: "degraded", token.NeedsSignIn: "degraded", token.Ready: "ok",
 	} {
-		h := New(func() token.Status { return token.Status{State: state, Reason: "because"} })
+		h := New(func() token.Status { return token.Status{State: state, Reason: "because"} }, "", nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if rec.Code != 200 || rec.Header().Get("X-GC-Health") != header {
@@ -37,7 +37,7 @@ func TestStatusReportsTheSignInWithoutAToken(t *testing.T) {
 		return token.Status{State: token.NeedsSignIn, Reason: "refused", Since: since, Refusal: "sign_in_lapsed",
 			Account: token.Account{Subject: "agent@example.com", ClientID: "example-client", Tenant: "example-tenant",
 				LapsedAt: "2030-01-02T03:00:00Z", LapsedError: "invalid_grant"}}
-	})
+	}, "", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/status", nil))
 	var body map[string]any
@@ -56,8 +56,8 @@ func TestStatusReportsTheSignInWithoutAToken(t *testing.T) {
 	}
 }
 
-func TestNoInboundOrOutboundRouteIsRegistered(t *testing.T) {
-	h := New(func() token.Status { return token.Status{State: token.Ready} })
+func TestNoPublishRouteWithoutASender(t *testing.T) {
+	h := New(func() token.Status { return token.Status{State: token.Ready} }, "", nil)
 	for _, path := range []string{"/publish", "/reply-current", "/inbound", "/commands/send"} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			rec := httptest.NewRecorder()
