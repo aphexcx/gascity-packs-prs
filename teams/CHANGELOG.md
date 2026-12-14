@@ -13,5 +13,8 @@
   with Graph `GET /v1.0/me`; `gc teams status` shows the state, the account
   and the app registration the key holder signs in through; a doctor row
   checks all three. The app registration's client id is the key holder's
-  configuration and appears nowhere in this pack. No inbound and no
-  outbound yet.
+  configuration and appears nowhere in this pack.
+- Added optional inbound Teams chat delivery, `gc teams enroll`, and
+  subscription and inbox status. The box verifies and decrypts notices,
+  frames senders, catches up from chat cursors and records each message
+  version before acknowledging its row. Outbound remains separate.

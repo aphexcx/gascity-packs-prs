@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"teams-adapter/internal/inbound"
 	"teams-adapter/internal/token"
 )
 
@@ -24,6 +25,10 @@ type Health struct {
 
 // New returns the service's handler, reading the state through status.
 func New(status func() token.Status) http.Handler {
+	return WithInbound(status, func() inbound.Status { return inbound.Status{} })
+}
+
+func WithInbound(status func() token.Status, reader func() inbound.Status) http.Handler {
 	mux := http.NewServeMux()
 	// /healthz always answers 200, so gc keeps the service up while the
 	// sign-in is missing: a restart would not sign anyone in.
@@ -37,7 +42,10 @@ func New(status func() token.Status) http.Handler {
 		respond(w, Health{State: st.State, Reason: st.Reason})
 	})
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, _ *http.Request) {
-		respond(w, status())
+		respond(w, struct {
+			token.Status
+			Inbound inbound.Status `json:"inbound"`
+		}{status(), reader()})
 	})
 	return mux
 }

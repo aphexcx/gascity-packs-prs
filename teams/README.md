@@ -6,10 +6,9 @@ user's own delegated sign-in. The box's key holder keeps the sign-in and its
 refresh token; this pack's adapter only asks it for short-lived Graph access
 tokens over a Unix socket.
 
-This version (0.1.0) is the first slice: the pack, its service and its token
-client. It keeps a Graph token, reports the sign-in's state, and tells the
-configured agent once when the sign-in stops working. It reads no Teams
-message and sends none.
+This version (0.1.0) reports the sign-in's state and tells the configured
+agent once when the sign-in stops working. With ingress enrollment it
+reads Teams chats and hands incoming messages to gc. Sending comes later.
 
 ## What this version does
 
@@ -33,14 +32,18 @@ message and sends none.
   missing, Microsoft unreachable) keeps `initializing` and retries with a
   backoff from one second to one minute, with no mail. A token that still
   works is used until it expires while its renewal retries.
-- The adapter registers no inbound or outbound route, calls no Graph API
-  while serving, and keeps no refresh token, client secret or private key in
-  memory, on disk or in its log.
+- For inbound, the adapter keeps a notification RSA private key on the
+  box. It opens only messages the account can already read through Graph.
+  The Microsoft refresh token stays with the key holder.
 
 What the adapter copies from gchat's key holder client, with file and line,
 is in [docs/MEASURE.md](docs/MEASURE.md).
 
 ## Commands
+
+- `gc teams enroll --code <code> --name <box name>` exchanges a one-use
+  operator code with the ingress. The command writes the returned
+  credential to the configured file with mode 0600 and prints no secrets.
 
 - `gc teams auth --check` asks the key holder for a token, then asks Graph
   `GET /v1.0/me` with it, and prints `ready` with the account's id and
@@ -50,6 +53,8 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 - `gc teams status [--json]` prints the state and its reason, since when,
   the account the key holder signs in as, the client id and tenant of the
   app registration it signs in through, and a lapse the key holder recorded.
+  It also shows enrollment, subscription expiry, last notice and ack,
+  held and dropped POSTs at the ingress and local drops.
 - `gc doctor` runs the `teams` row: the secrets file and its key, `auth
   --check`, and the service's state, which must be `ready`.
 
@@ -103,10 +108,62 @@ The service reads `$GC_SERVICE_SECRETS_DIR/env` (for a pack command,
 | `TEAMS_KEYHOLDER_SOCKET` | yes | the key holder's Unix socket. It comes only from this file. |
 | `TEAMS_AGENT` | no | who gets the `teams: credentials` mail (default `mayor`) |
 | `TEAMS_STATE_FILE` | no | the outage record (default `state.json` beside the secrets directory) |
-| `TEAMS_GRAPH_API_BASE` | no | Graph's address for `auth --check`; https, or plain http to a loopback fake |
+| `TEAMS_GRAPH_API_BASE` | no | Graph's address for auth and inbound, HTTPS or HTTP to a loopback fake |
+| `TEAMS_GATEWAY_URL` | for inbound | ingress URL, HTTPS or HTTP to a loopback fake |
+| `TEAMS_GATEWAY_CREDENTIAL` | for inbound | path to the box's 0600 ingress credential file |
+| `TEAMS_OWNERS_FILE` | no | absolute path to root's trusted JSON copy of owner pairs |
 
 On a box, the box writes `TEAMS_KEYHOLDER_SOCKET` into this file when it
 imports the pack.
+
+## Inbound
+
+Set both gateway keys in the secrets file and restart the service, then
+enroll once. With either key missing, inbound stays off and token handling
+continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
+The key holder must report the app's client id and the account's tenant
+through `/v1/info`. The separate ingress holds sealed notices until ack.
+No inbound port is needed on the box.
+
+Configure a Teams route in gc before enabling inbound. The pack supplies
+no default route. For an offline box, put a prebuilt `gc-teams-adapter`
+on PATH or populate the Go module cache before starting the service.
+
+On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
+with mode 0600. It holds the notification key pair, random clientState,
+subscription, chat cursors, drop counts and the last 16,384 delivery
+results. Preserve this file across restarts and moves. The reader registers
+the clientState hash before subscribing to creates, edits and deletes in
+the signed-in user's chats. It requests 23 hours and renews with two hours
+left. A replacement keeps the old hash registered for four hours.
+
+The box checks the state, signed validation tokens and content signature,
+decrypts locally and sends plain text to gc with an item of the form
+`teams:<chatId>/<messageId>`. The sender's name grants no permissions.
+Root can list owners as
+`{"owners":[{"tenantId":"<directory>","userId":"<object>"}]}`.
+Both the file and its parent must be root-owned, free of symlinks at
+those two entries, and writable only by root. Missing or untrusted lists
+grant nothing. Other verified members of the account's tenant are
+`organization` unless guests. Other senders, including applications and
+unverified members, are `external`. The reader skips the account's own
+messages and system events. It names attachments and reactions without
+downloading them.
+
+The reader drains the inbox at startup, on a WebSocket wake and every five
+minutes. It reads the affected chat from its saved cursor and discovers
+active chats at most once per 24 hours. A replacement or more than four
+hours away triggers catch-up for known chats. A new installation starts
+at the time it first creates local state. For a retired certificate the
+reader fetches the named resource from Graph.
+
+The reader retries a gc refusal or an individual Graph 403 or 404 after
+one second and again after two seconds. If refused again it logs the
+reason (for example, `gc no_route`), counts the drop and acknowledges
+the row once every item has a durable outcome. For a pending delivery,
+it checks the receipt for up to five attempts over 15 seconds. Service
+outages and failed acknowledgements leave work for a later cycle.
+See [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 
 ## What the customer's admin does
 
@@ -126,12 +183,8 @@ imports the pack.
 
 ## Not built yet
 
-- The Teams ingress: a public endpoint that takes Graph's change notices for
-  a box and holds them until the box fetches them.
-- Inbound: the subscription to the account's chat messages, its renewal,
-  decryption, the sender's frame, and the hand-off to gc.
 - Outbound: replying and publishing in a chat.
-- Reactions and files.
+- Reaction handling and file downloads.
 - The doctor and owner-page lines for a lapsed sign-in and stalled notices.
 - The owner page's connect step, where the admin signs the account in.
 - The customer's set-up page for the steps above.
@@ -155,9 +208,10 @@ imports the pack.
 From the repository root:
 
 ```sh
-cd teams/adapter && go vet ./... && go test -count=1 ./...
-python3 -m pytest teams/tests -q
+(cd teams/adapter && go vet ./... && go test -count=1 ./...)
+(cd teams && python3 -m pytest tests -q -p no:cacheprovider)
 ```
 
-The Go tests run the adapter against a fake key holder on a Unix socket and a
-fake Graph; nothing reaches Microsoft.
+The Go tests use a fake key holder on a Unix socket and loopback fakes for
+Graph, signing keys, the ingress and gc. Building from source requires the
+pinned Go modules for HTML, WebSockets, JWT verification and Unix file access.

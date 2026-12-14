@@ -1,4 +1,5 @@
 """The teams pack's skill, README and files say only what the pack does and hold no identity."""
+import hashlib
 import re
 import subprocess
 import unittest
@@ -110,16 +111,28 @@ class ReadmeTest(unittest.TestCase):
 
 
 class HygieneTest(unittest.TestCase):
-    def test_no_guid_anywhere_in_the_pack(self):
-        found = [f"{p.relative_to(PACK)}: {m}" for p in pack_files() for m in GUID.findall(p.read_text(errors="replace"))]
+    def test_only_public_graph_guids(self):
+        publisher = "0bf30f3b-4a52-48df-9a82-234910c4a086"
+        # Pin the two Microsoft example values documented in gateway/test/fixtures/SOURCES.md
+        # to their original files. Never print a newly detected identifier.
+        examples = {
+            "gateway/test/fixtures/chat-message-created.json": "be41d4b0e8043b46e815ad7ded852fcc73c0d3da84d285560f97ed2ec86d064a",
+            "gateway/test/fixtures/message-basic.json": "459315c94bf6dc280ba1e3d7b035ddc0797f0ec4ccf285f408733ee8b21dad40",
+        }
+        found = [str(p.relative_to(PACK)) for p in pack_files()
+                 for m in GUID.findall(p.read_text(errors="replace"))
+                 if m != publisher and hashlib.sha256(m.encode()).hexdigest() != examples.get(p.relative_to(PACK).as_posix())]
         self.assertEqual(found, [], "a client id, tenant id or other GUID is in the pack")
 
     def test_the_adapter_never_names_a_refresh_token_or_secret(self):
+        for path in pack_files():
+            self.assertNotRegex(path.read_text(errors="replace"),
+                                r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", str(path.relative_to(PACK)))
         for source in (PACK / "adapter").rglob("*.go"):
             if source.name.endswith("_test.go"):
                 continue
             text = source.read_text().lower()
-            for word in ("refresh_token", "refreshtoken", "client_secret", "private key", "offline_access\""):
+            for word in ("refresh_token", "refreshtoken", "client_secret", "offline_access\""):
                 self.assertNotIn(word, text, f"{source.relative_to(PACK)} names {word}")
 
     def test_no_home_path_in_the_pack(self):
@@ -128,10 +141,16 @@ class HygieneTest(unittest.TestCase):
                  if p.resolve() != this and re.search(r"/Users/|/home/[a-z]", p.read_text(errors="replace"))]
         self.assertEqual(found, [])
 
-    def test_the_adapter_module_needs_no_download(self):
+    def test_only_pinned_reader_dependencies(self):
         mod = (PACK / "adapter/go.mod").read_text()
-        self.assertNotIn("require", mod)
-        self.assertFalse((PACK / "adapter/go.sum").exists())
+        sums = (PACK / "adapter/go.sum").read_text()
+        deps = re.findall(r"^\s*(\S+) (v\S+)", mod, re.M)
+        self.assertEqual({name for name, _ in deps}, {
+            "github.com/coder/websocket", "github.com/golang-jwt/jwt/v5",
+            "golang.org/x/net", "golang.org/x/sys"})
+        for name, version in deps:
+            self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+            self.assertIn(f"{name} {version} h1:", sums)
 
 
 if __name__ == "__main__":
