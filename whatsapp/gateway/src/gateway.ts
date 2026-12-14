@@ -21,6 +21,7 @@
  * profile name, a code, a token or a secret, and never an error's message (a parse error can quote
  * its input).
  */
+import { env } from "cloudflare:workers";
 import {
   BSUID,
   GraphError,
@@ -42,6 +43,22 @@ import { movesWindow, windowClosesAt, windowOpen } from "./window.js";
 import { isMediaKind, upload, validFilename } from "./uploads.js";
 
 const DAY = 86_400;
+const DEFAULT_LATE_SECONDS = 300;
+const FUTURE_SKEW_SECONDS = 5;
+
+// Both reads use the same range on deliveries_received. An ack changes neither clock.
+const lagWindow = `FROM deliveries
+  WHERE received_at > ?1 - 3600 AND received_at <= ?1 AND kind IN ('message', 'joined')`;
+const lagFields = `COUNT(*) FILTER (WHERE received_at - sent_at > ?2) AS late_count,
+  COALESCE(MAX(received_at - sent_at) FILTER (WHERE received_at - sent_at > ?2), 0) AS worst_lag_seconds,
+  COALESCE(MAX(received_at) FILTER (WHERE received_at - sent_at > ?2), 0) AS last_late_at,
+  COUNT(*) FILTER (WHERE sent_at IS NULL OR sent_at > received_at + ?3) AS missing_or_future_count`;
+
+function lagParams(now: number) {
+  const seconds = Number((env as { LATE_SECONDS?: string }).LATE_SECONDS);
+  const threshold = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : DEFAULT_LATE_SECONDS;
+  return [now, threshold, FUTURE_SKEW_SECONDS];
+}
 
 /** Meta's bodies are stored whole; D1 holds a value up to 2 MB. */
 export const MAX_BODY_BYTES = 1_900_000;
@@ -752,10 +769,10 @@ export function createGateway(deps: Deps) {
           db
             .prepare(
               `INSERT OR IGNORE INTO deliveries
-                 (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body)
-               SELECT city_id, ?1, 'joined', ?2, '', ?3, ?4, ?5, conversation_id, ?6, ?7 FROM phones WHERE bound_wamid = ?2`,
+                 (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body, sent_at)
+               SELECT city_id, ?1, 'joined', ?2, '', ?3, ?4, ?5, conversation_id, ?6, ?7, ?8 FROM phones WHERE bound_wamid = ?2`,
             )
-            .bind(now, m.wamid, wa, user, m.username, m.profileName, body),
+            .bind(now, m.wamid, wa, user, m.username, m.profileName, body, m.timestamp),
         );
         // A link already waiting from the bound id (its notice landed before this text) is reached
         // now: the new binding is re-keyed along it, as a notice's own landing would.
@@ -771,11 +788,11 @@ export function createGateway(deps: Deps) {
         db
           .prepare(
             `INSERT OR IGNORE INTO deliveries
-               (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body)
-             SELECT p.city_id, ?1, 'message', ?2, '', COALESCE(?3, ${shownNumber("p")}), COALESCE(?4, p.user_id), ?5, p.conversation_id, ?6, ?7
+               (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body, sent_at)
+             SELECT p.city_id, ?1, 'message', ?2, '', COALESCE(?3, ${shownNumber("p")}), COALESCE(?4, p.user_id), ?5, p.conversation_id, ?6, ?7, ?9
              FROM phones p WHERE p.conversation_id = ${route("?4", "?8")}`,
           )
-          .bind(now, m.wamid, wa, user, m.username, m.profileName, body, stamp),
+          .bind(now, m.wamid, wa, user, m.username, m.profileName, body, stamp, m.timestamp),
       );
       // A message that reaches no city and is no stranger's hears nothing and is counted, in the
       // stats and on the payload's log line: one naming no user id, a known id's message no span
@@ -1276,10 +1293,12 @@ export function createGateway(deps: Deps) {
     const row = await db
       .prepare(
         `SELECT (SELECT COUNT(*) FROM deliveries WHERE body IS NOT NULL) AS pending_total,
-                (SELECT value FROM stats WHERE name = 'last_webhook_at') AS last_webhook_at`,
+                (SELECT value FROM stats WHERE name = 'last_webhook_at') AS last_webhook_at,
+                ${lagFields} ${lagWindow}`,
       )
-      .first<{ pending_total: number; last_webhook_at: number | null }>();
-    return json({ ok: true, pending_total: row?.pending_total ?? 0, last_webhook_at: row?.last_webhook_at ?? null });
+      .bind(...lagParams(deps.now()))
+      .first();
+    return json({ ok: true, ...row });
   }
 
   // ---------------------------------------------------------------- Operator side
@@ -1303,12 +1322,17 @@ export function createGateway(deps: Deps) {
     await requireAdmin(request);
     const [cities, phones, stats] = await db.batch([
       db.prepare(
-        `SELECT c.id, c.name, c.box_name, c.created_at,
+        `WITH lag AS (SELECT city_id, ${lagFields} ${lagWindow} GROUP BY city_id)
+         SELECT c.id, c.name, c.box_name, c.created_at,
+           COALESCE(late_count, 0) AS late_count,
+           COALESCE(worst_lag_seconds, 0) AS worst_lag_seconds,
+           COALESCE(last_late_at, 0) AS last_late_at,
+           COALESCE(missing_or_future_count, 0) AS missing_or_future_count,
            (SELECT COUNT(*) FROM phones p WHERE p.city_id = c.id) AS phones,
            (SELECT COUNT(*) FROM deliveries d WHERE d.city_id = c.id AND d.body IS NOT NULL) AS held,
            (SELECT COUNT(*) FROM credentials k WHERE k.city_id = c.id AND k.revoked_at IS NULL) AS credentials
-         FROM cities c ORDER BY c.created_at, c.id`,
-      ),
+         FROM cities c LEFT JOIN lag ON lag.city_id = c.id ORDER BY c.created_at, c.id`,
+      ).bind(...lagParams(deps.now())),
       // Only the last four digits of a phone number ever leave D1 on this route: the number the
       // owner shows (its user id's newest mark). An owner that shows none shows as "id", never
       // any part of its user_id.
