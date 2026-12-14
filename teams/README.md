@@ -6,9 +6,10 @@ user's own delegated sign-in. The box's key holder keeps the sign-in and its
 refresh token; this pack's adapter only asks it for short-lived Graph access
 tokens over a Unix socket.
 
-This version (0.1.0) reports the sign-in's state and tells the configured
-agent once when the sign-in stops working. With ingress enrollment it
-reads Teams chats and hands incoming messages to gc. Sending comes later.
+This version (0.1.0) sends plain text to Teams chats, keeps a Graph token,
+reports the sign-in's state and tells the configured agent once when the
+sign-in stops working. With ingress enrollment it reads Teams chats and
+hands incoming messages to gc.
 
 ## What this version does
 
@@ -30,8 +31,16 @@ reads Teams chats and hands incoming messages to gc. Sending comes later.
   a restart inside the outage mails nothing new.
 - A failure that is not a refusal (the key holder unreachable, its socket
   missing, Microsoft unreachable) keeps `initializing` and retries with a
-  backoff from one second to one minute, with no mail. A token that still
-  works is used until it expires while its renewal retries.
+  backoff from one second to one minute, with no mail. If minting fails
+  temporarily, the previous token can still be used until it expires.
+  If minting succeeds but the account lookup fails or loses a known user
+  id, the adapter drops both tokens, cancels waiting sends and reports
+  the sign-in problem in `gc teams status`.
+- The adapter registers its private service URL with gc under provider
+  `teams` and the signed-in user's Graph id. gc sends routed messages to
+  `/publish`. Both commands reach `/commands/publish` through the city API.
+  All three paths share one queue. A refusal stops it immediately. Signing
+  back in never releases old messages.
 - For inbound, the adapter keeps a notification RSA private key on the
   box. It opens only messages the account can already read through Graph.
   The Microsoft refresh token stays with the key holder.
@@ -41,10 +50,16 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 
 ## Commands
 
+- `gc teams reply-current --to <item> --body TEXT` answers the
+  `teams:<chatId>/<messageId>` item in its chat, without a quote or thread.
+- `gc teams publish --conversation-id <chatId> --body TEXT` sends a new
+  message. Both verbs accept `--body-file PATH` instead of `--body TEXT`.
+  Text is escaped for Teams HTML and line breaks are kept. Both print an
+  idempotency key before sending and the message id on success. Supply
+  `--idempotency-key KEY` to retry the same message after a lost answer.
 - `gc teams enroll --code <code> --name <box name>` exchanges a one-use
   operator code with the ingress. The command writes the returned
   credential to the configured file with mode 0600 and prints no secrets.
-
 - `gc teams auth --check` asks the key holder for a token, then asks Graph
   `GET /v1.0/me` with it, and prints `ready` with the account's id and
   principal name, plus the client id and tenant the key holder reports. On a
@@ -53,10 +68,36 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
 - `gc teams status [--json]` prints the state and its reason, since when,
   the account the key holder signs in as, the client id and tenant of the
   app registration it signs in through, and a lapse the key holder recorded.
-  It also shows enrollment, subscription expiry, last notice and ack,
+  Outbound status includes sent and queued counts and the last error.
+  Inbound status shows enrollment, subscription expiry, last notice and ack,
   held and dropped POSTs at the ingress and local drops.
 - `gc doctor` runs the `teams` row: the secrets file and its key, `auth
   --check`, and the service's state, which must be `ready`.
+
+## Sending in a chat
+
+The adapter posts at most once a second across the account, including
+retries. Up to 16 sends can wait behind the active send. A full queue,
+a throttle beyond the 25-second budget or three throttles in one request
+return a temporary failure. Retry later with the same key. The adapter
+honors `Retry-After` across restarts.
+
+Each attempt checks Graph's `GET /v1.0/me` with the same token it uses
+to send. The user id must match the callback and any prior attempt for
+that key. If Graph and the key holder disagree, the queue stops until
+they agree on a new token. Recovery never resends canceled messages.
+
+Before posting, the adapter reads the newest messages from Graph. After
+an uncertain send it checks for a new matching message before trying
+again. Keep the same key if sign-in failed during delivery. A definite
+refusal stays on its key. After fixing the cause, use a new key for a
+new send if still wanted. The adapter keeps delivery records under
+`<state file>.outbound/` across restarts. See [the measurements](docs/MEASURE.md)
+for the limits of matching a stored message without a Graph request id.
+
+The [skill](skills/teams/SKILL.md) calls for messages that people will read.
+There is no automatic AI line. When asked directly, the account says it is
+an AI and never claims to be a person.
 
 ## The key holder
 
@@ -108,7 +149,8 @@ The service reads `$GC_SERVICE_SECRETS_DIR/env` (for a pack command,
 | `TEAMS_KEYHOLDER_SOCKET` | yes | the key holder's Unix socket. It comes only from this file. |
 | `TEAMS_AGENT` | no | who gets the `teams: credentials` mail (default `mayor`) |
 | `TEAMS_STATE_FILE` | no | the outage record (default `state.json` beside the secrets directory) |
-| `TEAMS_GRAPH_API_BASE` | no | Graph's address for auth and inbound, HTTPS or HTTP to a loopback fake |
+| `TEAMS_GRAPH_API_BASE` | no | Graph's address for auth, inbound and sending, HTTPS or HTTP to a loopback fake |
+| `GC_API_BASE_URL` | no | City API for callback registration, default `http://127.0.0.1:8372`. Set this for a different address. |
 | `TEAMS_GATEWAY_URL` | for inbound | ingress URL, HTTPS or HTTP to a loopback fake |
 | `TEAMS_GATEWAY_CREDENTIAL` | for inbound | path to the box's 0600 ingress credential file |
 | `TEAMS_OWNERS_FILE` | no | absolute path to root's trusted JSON copy of owner pairs |
@@ -183,7 +225,6 @@ See [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 
 ## Not built yet
 
-- Outbound: replying and publishing in a chat.
 - Reaction handling and file downloads.
 - The doctor and owner-page lines for a lapsed sign-in and stalled notices.
 - The owner page's connect step, where the admin signs the account in.
@@ -199,9 +240,6 @@ See [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
   consent policy is Microsoft's default or "microsoft-user-default-low".
 - Which licence the customer buys for the account, and whether the tenant
   limits external access to listed domains.
-- Whether the box's account says it is an AI assistant in a room with
-  people: open, a decision for the founders; the skill says nothing either
-  way.
 
 ## Tests
 

@@ -27,5 +27,8 @@ printf '%s\n' "$result" | jq -r '
      else "Inbound: enrolled\(if .retrying then ", retrying" else "" end), subscription expires \(.expires // "unknown")",
           "Last notice: \(.last_notice // "none"), last ack: \(.last_ack // "none")",
           "Ingress: held \(.held), dropped \(.dropped). Reader rejected \(.rejected)."
-     end)
+     end),
+    (.outbound | select(. != null) |
+        "Outbound: \(.sent) sent, \(.queued) queued",
+        "Last send error: \(if (.last_error // "") == "" then "none" else .last_error end)")
 '
