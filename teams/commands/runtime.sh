@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared by the service, auth and doctor. Other commands never load secrets.
+# Shared by the service, auth, enrollment and doctor.
 set -eu
 
 teams_required_keys=TEAMS_KEYHOLDER_SOCKET
@@ -14,7 +14,7 @@ GC_TEAMS_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GC_CITY_PATH GC_SERVICE_SOCKET GC_SE
         # context, so quotes, newlines and literal $() are never re-evaluated.
         eval "teams_saved_$teams_key=\${$teams_key-}"
     done
-    unset TEAMS_KEYHOLDER_SOCKET
+    unset TEAMS_KEYHOLDER_SOCKET TEAMS_GATEWAY_URL TEAMS_GATEWAY_CREDENTIAL TEAMS_OWNERS_FILE
     set -a
     # shellcheck disable=SC1090
     . "$1"
