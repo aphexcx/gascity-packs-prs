@@ -60,18 +60,20 @@ func (s *Sender) Status() Status {
 	return s.status
 }
 
-// Account is the immutable user id, never a principal name. The key holder
-// may omit its subject, in which case Graph can identify the current user.
+// Account identifies the current token for registration and receipt replay.
 func (s *Sender) Account(ctx context.Context) string {
-	if id := s.source.Status().SubjectID; id != "" {
-		return id
-	}
 	tok, err := s.source.Token(ctx)
 	if err != nil {
 		return ""
 	}
+	return s.accountFor(ctx, tok)
+}
+
+// Use the same token for /me, reconciliation and the POST. A second call
+// to Token here could renew between the identity check and delivery.
+func (s *Sender) accountFor(ctx context.Context, tok string) string {
 	me, err := graph.GetMe(ctx, s.base, tok)
-	if err != nil {
+	if err != nil || !s.source.ConfirmAccount(tok, me.ID) {
 		return ""
 	}
 	return me.ID
@@ -176,12 +178,19 @@ func (s *Sender) Send(caller context.Context, chat, text, key, expectedAccount s
 	if r.Fingerprint != "" && r.Fingerprint != fp {
 		return failure("permanent", "this key belongs to another message")
 	}
-	current := s.source.Status().SubjectID
-	if r.Account != "" && ((expectedAccount != "" && r.Account != expectedAccount) ||
-		(current != "" && r.Account != current)) {
+	if r.Account != "" && expectedAccount != "" && r.Account != expectedAccount {
 		return failure("permanent", "this key belongs to another Teams account")
 	}
 	if r.Outcome != nil {
+		if r.Account != "" {
+			current := s.Account(ctx)
+			if current == "" {
+				return failure("transient", "cannot identify the Teams account")
+			}
+			if current != r.Account {
+				return failure("permanent", "this key belongs to another Teams account")
+			}
+		}
 		return *r.Outcome
 	}
 	if r.Fingerprint != "" && r.ThrottledUntil.IsZero() && (r.Before == nil || r.Before.IDs == nil) {
@@ -262,7 +271,10 @@ func (s *Sender) deliver(ctx, budget, signIn context.Context, path string, r *re
 		if err != nil {
 			return failure("transient", "the key holder could not supply a Graph token"), "token unavailable", false
 		}
-		account := s.Account(ctx)
+		account := s.accountFor(ctx, tok)
+		if ctx.Err() != nil {
+			continue
+		}
 		if account == "" {
 			return failure("transient", "cannot identify the Teams account"), "account unavailable", false
 		}
