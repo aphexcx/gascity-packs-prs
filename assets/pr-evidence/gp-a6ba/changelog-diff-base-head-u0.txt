@@ -1,0 +1,16 @@
+diff --git a/whatsapp/CHANGELOG.md b/whatsapp/CHANGELOG.md
+index ed72e440..376f9ad2 100644
+--- a/whatsapp/CHANGELOG.md
++++ b/whatsapp/CHANGELOG.md
+@@ -2,0 +3,11 @@
++## Unreleased (gp-a6ba)
++
++- The skill's rule on the update template now says it is the template
++  that is never a nudge, a reminder or a check-in. The line "Never a
++  nudge, never a reminder, never a check-in." now reads "A template is
++  never a nudge, a reminder or a check-in.", in the words a founder
++  picked. The keeper's nudges, sent free-form while the window is open,
++  are unchanged.
++
++No deployment is included in this change.
++

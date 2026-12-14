@@ -7,7 +7,7 @@
       "clientState": "secretClientValue",
       "changeType": "created",
       "resource": "users/{user_guid}@{tenant_guid}/messages/{long_id_string}",
-      "tenantId": "84bd8158-6d4d-4958-8b9f-9d6445542f95",
+      "tenantId": "example-tenant-id",
       "resourceData": {
         "@odata.type": "#Microsoft.Graph.Message",
         "@odata.id": "Users/{user_guid}@{tenant_guid}/Messages/{long_id_string}",

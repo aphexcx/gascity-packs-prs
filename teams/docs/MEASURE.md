@@ -198,3 +198,73 @@ using the same account, chat and text at the same time is indistinguishable.
 An edit, late visibility or a markup rewrite can also affect the comparison.
 No token or message text belongs in a log. The queue is in memory and is
 discarded on a sign-in refusal. Recovery alone never starts a send.
+
+## T4 inbound
+
+Measured at `9aed2533f0a533e8292412120639ef7d9e83c82a` before building the
+reader. Paths below are relative to the repository root.
+
+* `gchat/adapter/internal/gcclient/gcclient.go:206-233,276-302` posts a
+  `message` envelope with `X-GC-Request` to
+  `/v0/city/{city}/extmsg/inbound` and reads a delivery or the earlier
+  synchronous routing result. The wire fields are in
+  `gchat/adapter/internal/wire/wire.go:9-46,67-87`.
+  `gchat/adapter/internal/inbound/inbound.go:965-980,1003-1005,1476-1492`
+  distinguishes revisions, skips repeats and records the attempt before
+  posting. Lines 1112-1142 render deletes and edits. The speaker rules are
+  in `principal/principal.go:90-115`, `provenance/provenance.go:59-83` and
+  `owners/trust_unix.go:27-107` under that same internal directory.
+* `whatsapp/adapter/src/gateway.js:42-50,77-88` exchanges a code once,
+  pages by cursor and acks by id. `whatsapp/adapter/src/inbound.js:279-306`
+  reads on a wake or a timer. Lines 357-374, 869-873 and 439-447 journal
+  receipt and delivery before paying the ack. Teams pages also stop by byte
+  count, so only an empty page finishes the read. A wake carries no data.
+
+### Decisions for the v1 ingress
+
+* F1. Key a delivery by chat, message and version. A resource and change
+  type alone would collapse two edits. Save the result before ack and use
+  the same key at gc during replay.
+* F2. Microsoft says “notifications are dropped for a 10-minute window”
+  ([webhooks](https://learn.microsoft.com/graph/change-notifications-delivery-webhooks)).
+  A four-hour outage check alone misses this. Read from the previous
+  chat cursor on a verified notice, coalescing the batch. Advance the
+  cursor only after processing every page. Reconcile quiet chats at most
+  once per 24 hours. Persist the start of discovery before listing chats,
+  even if the list or a later delivery fails. A replacement or an outage
+  within that window reads known chats from their cursors. Discovery of
+  any new quiet chats waits for the next daily scan.
+  The [Teams rule](https://learn.microsoft.com/graph/teams-concept-overview)
+  says “If your app polls to see whether a resource has changed, you can
+  only do that once per day.” It also says “You're allowed to GET the
+  same resource multiple times a day, as long as it's not polling.”
+* F3. For a retired certificate, use the resource's chat and message ids
+  to read the message directly from Graph before ack. If Graph repeatedly
+  denies access or reports the resource missing, record a terminal drop
+  with that status. Never follow a URL supplied by a notification.
+* Retry explicit gc refusals and individual Graph 403/404 responses with
+  increasing waits. A durable receipt switches retries to GET only.
+  The reader records terminal results before ack and tracks rejected item
+  positions while a row is outstanding. If gc takes a POST but its answer
+  never arrives, the reader can only retry with the same message and
+  deduplication keys. A second notification is possible in that window.
+* F5. Renew by PATCH. A second POST for the same resource and changes
+  would give 409. Keep the retiring clientState hash for the four-hour
+  retry period. Retiring an old hook after a box moves is an operator
+  action at the ingress.
+* The [lifetime table](https://learn.microsoft.com/graph/change-notifications-overview)
+  gives chatMessage three days but caps subscriptions with resource data
+  at 1,440 minutes. Request 23 hours. The [user chat example](https://learn.microsoft.com/graph/teams-changenotifications-chatmessage)
+  requests `created,updated,deleted`. Follow the
+  [resource data instructions](https://learn.microsoft.com/graph/change-notifications-with-resource-data)
+  for publisher, token and content verification. Only the public certificate
+  goes to Graph.
+* The saved Microsoft page `cn-resourcedata.txt:201-203` says “The expected
+  caller identity is 0bf30f3b-4a52-48df-9a82-234910c4a086.” This is the
+  public Graph notification service. Require the key holder's client id
+  as audience and its tenant on both the item and the token (`tid`).
+  For `ver=1.0`, check the publisher in `appid` and require issuer
+  `https://sts.windows.net/<account-tenant>/`. For `ver=2.0`, check
+  `azp` and require `https://login.microsoftonline.com/<account-tenant>/v2.0`.
+  Reject all other versions. Basic lifecycle notices without tokens
+  still require the account tenant and a matching clientState.
