@@ -901,6 +901,16 @@ type config struct {
 	// disables spooling (residue is then LOST, logged per channel).
 	coalesceSpoolPath string
 	inboundSpool      *inboundSpool
+	// Legacy install check: verifies authorizations[0].team_id
+	// against SLACK_WORKSPACE_ID before any legacy dispatch. SLACK_INSTALL_CHECK
+	// defaults to "observe"; "enforce" arms only after auth.test proves the bot
+	// token belongs to SLACK_WORKSPACE_ID. SLACK_ENTERPRISE_ID optionally admits
+	// Grid org installs matching that enterprise id.
+	installCheckMode     string
+	slackEnterpriseID    string
+	installCheckDir      string
+	installCheckArmRetry time.Duration
+	installCheck         *installChecker
 }
 
 func loadConfig() (config, error) {
@@ -1178,6 +1188,26 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	// Dead letters for inbounds gc rejects deterministically (gp-xnc):
 	// beside the spool, one JSONL file per channel.
 	cfg.inboundDeadLetterDir = envOrFn("SLACK_INBOUND_DEAD_LETTER_DIR", companyStateDirDefault(cfg.cityPath, "inbound_dead_letter"))
+
+	// Legacy install check: defaults to observe so
+	// existing deployments change no delivery until explicitly opted into
+	// enforce (and armed by auth.test).
+	cfg.installCheckMode = strings.ToLower(strings.TrimSpace(envOrFn(installCheckModeEnv, installCheckObserve)))
+	switch cfg.installCheckMode {
+	case installCheckObserve, installCheckEnforce:
+	default:
+		return cfg, fmt.Errorf("%s %q invalid (want observe|enforce)", installCheckModeEnv, getenv(installCheckModeEnv))
+	}
+	cfg.slackEnterpriseID = strings.TrimSpace(getenv(installCheckEnterpriseEnv))
+	cfg.installCheckDir = envOrFn(installCheckDirEnv, companyStateDirDefault(cfg.cityPath, "install-check"))
+	if rawRetry := strings.TrimSpace(getenv(installCheckArmRetryEnv)); rawRetry != "" {
+		d, err := time.ParseDuration(rawRetry)
+		if err != nil || d <= 0 {
+			return cfg, fmt.Errorf("%s %q invalid (want positive duration)", installCheckArmRetryEnv, rawRetry)
+		}
+		cfg.installCheckArmRetry = d
+	}
+	cfg.installCheck = newInstallChecker(cfg)
 
 	// Company-rooms (Phase 1) registry + ingress paths. The two JSON
 	// registries follow the same city-rooted-then-/tmp default with an
@@ -1676,13 +1706,21 @@ type slackEventEnvelope struct {
 	// human tags the bot — which lets processSlackEvent recognize a
 	// message tagging the bot without an auth.test round trip (gp-4vq).
 	Authorizations []slackEventAuthorization `json:"authorizations,omitempty"`
+	// IsExtSharedChannel and ContextTeamID are read from verified envelopes
+	// strictly for fields-only install-check observability logs/records; they
+	// are never used for admission decisions.
+	IsExtSharedChannel bool   `json:"is_ext_shared_channel,omitempty"`
+	ContextTeamID      string `json:"context_team_id,omitempty"`
 }
 
 // slackEventAuthorization is one entry of an event envelope's
 // authorizations array.
 type slackEventAuthorization struct {
-	UserID string `json:"user_id,omitempty"`
-	IsBot  bool   `json:"is_bot,omitempty"`
+	EnterpriseID        string `json:"enterprise_id,omitempty"`
+	TeamID              string `json:"team_id,omitempty"`
+	UserID              string `json:"user_id,omitempty"`
+	IsBot               bool   `json:"is_bot,omitempty"`
+	IsEnterpriseInstall bool   `json:"is_enterprise_install,omitempty"`
 }
 
 // botUserID returns the adapter's own bot user id as carried in the
@@ -2076,6 +2114,14 @@ func main() {
 		log.Fatalf("publish receipts: %v", publishStoreErr)
 	}
 
+	// Wire legacy install check health & arming before listeners and handlers
+	// start serving traffic so auth.test verification completes before the
+	// first event arrives (and retries in the background on transient failure).
+	installCheckCtx, installCheckCancel := context.WithCancel(context.Background())
+	defer installCheckCancel()
+	installCheckHealth.Store(cfg.installCheck)
+	cfg.installCheck.startArming(installCheckCtx)
+
 	// Public mux: only /slack/events + /slack/interactions
 	// (HMAC-verified) and /healthz. Bound to 0.0.0.0 by default so
 	// Tailscale Funnel can reach it.
@@ -2364,6 +2410,7 @@ func main() {
 	//    starting during the drain would race the loss-safety this
 	//    ordering exists for (the deferred cancel ran only after
 	//    flushAll).
+	installCheckCancel()
 	janitorCancel()
 	socketCancel()
 	select {
@@ -2402,6 +2449,7 @@ func main() {
 	//     hold the exit.
 	cfg.receiptFollowUps.drain(shutdownReceiptFollowUpTimeout)
 	cfg.deadLetterAlerts.wait()
+	cfg.installCheck.wait(shutdownReceiptFollowUpTimeout)
 	// 5. Seal the spool as the very last step (gp-9e7 round 3, 2c):
 	//    every spool write runs entirely under the spool mutex, so the
 	//    seal JOINS any write still in flight — e.g. a straggler event
@@ -3673,6 +3721,7 @@ func postMessageWithClient(client *http.Client, token string, req slackPostMessa
 }
 
 func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *threadSessionRegistry, roomLaunchReg *roomLaunchMappingRegistry, subteamMap *subteamAliasMap, threadHandleSticky *threadHandleStickiness) http.HandlerFunc {
+	cfg.installCheck.ensureHandlerArmOnce(cfg)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -3792,6 +3841,15 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// non-message type — falls through to the legacy path below
 		// byte-for-byte.
 		if cfg.companyGateway.tryHandleEvent(w, r, env, agentApps) {
+			return
+		}
+
+		// Legacy install check: sits after signature
+		// verification, url_verification, redaction, and the company gateway,
+		// and before the legacy 200, event-id claim, dispatch slot, and burst
+		// buffer. Refused events answer 200 with an empty body and return here.
+		if env.Type == "event_callback" && len(env.Event) > 0 && !cfg.installCheck.check(cfg, r, env, body) {
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 
