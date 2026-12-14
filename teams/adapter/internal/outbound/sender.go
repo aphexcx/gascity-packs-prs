@@ -66,14 +66,14 @@ func (s *Sender) Account(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	return s.accountFor(ctx, tok)
+	return s.source.VerifyAccount(ctx, tok, s.accountFor)
 }
 
 // Use the same token for /me, reconciliation and the POST. A second call
 // to Token here could renew between the identity check and delivery.
 func (s *Sender) accountFor(ctx context.Context, tok string) string {
 	me, err := graph.GetMe(ctx, s.base, tok)
-	if err != nil || !s.source.ConfirmAccount(tok, me.ID) {
+	if err != nil {
 		return ""
 	}
 	return me.ID
@@ -271,7 +271,7 @@ func (s *Sender) deliver(ctx, budget, signIn context.Context, path string, r *re
 		if err != nil {
 			return failure("transient", "the key holder could not supply a Graph token"), "token unavailable", false
 		}
-		account := s.accountFor(ctx, tok)
+		account := s.source.VerifyAccount(ctx, tok, s.accountFor)
 		if ctx.Err() != nil {
 			continue
 		}

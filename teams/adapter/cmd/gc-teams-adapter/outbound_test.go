@@ -695,6 +695,13 @@ func TestAccountRejectsStaleInfoForCurrentToken(t *testing.T) {
 	if id := sender.Account(ctx); id != "" || signIn.Err() == nil || source.Status().State == token.Ready {
 		t.Fatalf("registered with conflicting identities: account=%q, state=%s, canceled=%t", id, source.Status().State, signIn.Err() != nil)
 	}
+	if _, err := source.Token(ctx); err == nil || source.Status().State == token.Ready {
+		t.Fatal("another stale /info undid the account check")
+	}
+	holder.SetInfo(map[string]any{"signed_in": true, "subject": map[string]any{"id": "example-user-id"}})
+	if id := sender.Account(ctx); id != "example-user-id" || source.SignIn().Err() != nil || signIn.Err() == nil {
+		t.Fatal("matching identities did not restore a new sign-in")
+	}
 }
 
 func TestAccountSwitchWithUnverifiedInfoStopsSends(t *testing.T) {
