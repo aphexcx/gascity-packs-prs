@@ -1,9 +1,10 @@
-// Command gc-teams-adapter reports the sign-in and sends Teams chat messages.
+// Command gc-teams-adapter reports sign-in, reads chat notices and sends Teams messages.
 package main
 
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"teams-adapter/internal/config"
 	"teams-adapter/internal/graph"
+	"teams-adapter/internal/inbound"
 	"teams-adapter/internal/keyholder"
 	"teams-adapter/internal/notice"
 	"teams-adapter/internal/outbound"
@@ -25,7 +27,7 @@ import (
 // Version is set by build.sh from teams/pack.toml.
 var Version = "dev"
 
-const usage = "usage: gc-teams-adapter [serve|auth --check|version]"
+const usage = "usage: gc-teams-adapter [serve|auth --check|enroll --code CODE --name NAME|version]"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -42,6 +44,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	switch args[0] {
 	case "version":
 		fmt.Fprintln(stdout, Version)
+		return 0
+	case "enroll":
+		flags := flag.NewFlagSet("enroll", flag.ContinueOnError)
+		flags.SetOutput(io.Discard)
+		code := flags.String("code", "", "one-use enrollment code")
+		name := flags.String("name", "", "box name")
+		if flags.Parse(args[1:]) != nil || flags.NArg() != 0 || *code == "" || *name == "" {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		cfg, err := config.Load(getenv)
+		if err == nil {
+			err = inbound.Enroll(ctx, cfg, *code, *name)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "Teams ingress enrolled")
 		return 0
 	case "auth":
 		if len(args) != 2 || args[1] != "--check" {
@@ -142,18 +163,21 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 		return err
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
+	reader := inbound.New(cfg, source, log)
 	sender := outbound.New(runCtx, source, cfg.GraphBase, cfg.StateFile)
 	registered := make(chan struct{})
 	go func() {
 		defer close(registered)
 		server.Register(runCtx, cfg, source, sender, log)
 	}()
-	srv := &http.Server{Handler: server.New(source.Status, cfg.CityName, sender), ReadHeaderTimeout: 5 * time.Second,
+	srv := &http.Server{Handler: server.WithInbound(source.Status, reader.Status, cfg.CityName, sender), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	ran := make(chan struct{})
 	go func() { defer close(ran); source.Run(runCtx) }()
+	readDone := make(chan struct{})
+	go func() { defer close(readDone); reader.Run(runCtx) }()
 	log.Info("teams adapter serving", "operation", "serve", "version", Version)
 	var result error
 	select {
@@ -166,6 +190,7 @@ func serve(ctx context.Context, cfg config.Config, log *slog.Logger, send notice
 	stopRun()
 	<-ran
 	<-registered
+	<-readDone
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)

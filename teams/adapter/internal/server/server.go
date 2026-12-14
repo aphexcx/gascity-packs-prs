@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"teams-adapter/internal/inbound"
 	"teams-adapter/internal/outbound"
 	"teams-adapter/internal/token"
 )
@@ -24,6 +25,10 @@ type Health struct {
 
 // New returns the service's handler, reading the state through status.
 func New(status func() token.Status, city string, sender *outbound.Sender) http.Handler {
+	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, city, sender)
+}
+
+func WithInbound(status func() token.Status, reader func() inbound.Status, city string, sender *outbound.Sender) http.Handler {
 	mux := http.NewServeMux()
 	if sender != nil {
 		routes(mux, city, sender)
@@ -46,8 +51,9 @@ func New(status func() token.Status, city string, sender *outbound.Sender) http.
 		}
 		respond(w, struct {
 			token.Status
+			Inbound  inbound.Status  `json:"inbound"`
 			Outbound outbound.Status `json:"outbound"`
-		}{status(), st})
+		}{status(), reader(), st})
 	})
 	return mux
 }
