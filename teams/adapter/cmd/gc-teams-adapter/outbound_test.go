@@ -22,6 +22,9 @@ import (
 	"time"
 
 	"teams-adapter/internal/fakes/fakekeyholder"
+	"teams-adapter/internal/keyholder"
+	"teams-adapter/internal/outbound"
+	"teams-adapter/internal/token"
 )
 
 const chat = "19:chat@thread.v2"
@@ -65,7 +68,8 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 			t.Error("missing key holder token")
 		}
 		if r.URL.Path == "/v1.0/me" {
-			io.WriteString(w, meBody)
+			id := kh.Account(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "userPrincipalName": "agent@example.com"})
 			return
 		}
 		graph(w, r)
@@ -670,6 +674,95 @@ func TestInFlightLapseLeavesDeliveryUnconfirmed(t *testing.T) {
 	eventually(t, "recovery", func() bool { _, s := get(t, b.socket, "/status"); return s["state"] == "ready" })
 	if got := b.send(chat, "flight"); got["message_id"] != "stored" || posts.Load() != 1 {
 		t.Errorf("lost in-flight delivery: %v", got)
+	}
+}
+
+func TestAccountRejectsStaleInfoForCurrentToken(t *testing.T) {
+	holder := fakekeyholder.Start(t)
+	holder.SetInfo(map[string]any{"signed_in": true, "subject": map[string]any{"id": "previous-account"}})
+	graph, _ := fakeGraph(t, http.StatusOK, meBody)
+	kh, err := keyholder.New(holder.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := token.New(kh, token.Options{Scopes: keyholder.GraphScopes})
+	ctx := context.Background()
+	if _, err := source.Token(ctx); err != nil {
+		t.Fatal(err)
+	}
+	signIn := source.SignIn()
+	sender := outbound.New(ctx, source, graph.URL, filepath.Join(t.TempDir(), "state"))
+	if id := sender.Account(ctx); id != "" || signIn.Err() == nil || source.Status().State == token.Ready {
+		t.Fatalf("registered with conflicting identities: account=%q, state=%s, canceled=%t", id, source.Status().State, signIn.Err() != nil)
+	}
+}
+
+func TestAccountSwitchWithUnverifiedInfoStopsSends(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		retry  string
+	}{
+		{"HTTP 500", 500, "4"},
+		{"timeout", -1, "13"}, // beyond renewal and the ten-second /info deadline
+		{"stale success", 0, "4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var posts atomic.Int32
+			b := startBox(t, func(w http.ResponseWriter, r *http.Request) {
+				if emptyChat(w, r) {
+					return
+				}
+				if posts.Add(1) == 1 {
+					w.Header().Set("Retry-After", tc.retry)
+					w.WriteHeader(429)
+					return
+				}
+				created(w, "wrong-account")
+			})
+			b.stop()
+			for len(b.registered) != 0 {
+				<-b.registered
+			}
+			b.kh.SetLifetime(4*time.Second, time.Now)
+			b.start()
+			// Let registration finish before switching. Only the retry's
+			// own /me can then detect a successful but stale /info.
+			eventually(t, "registered", func() bool { return len(b.registered) != 0 })
+			done := make(chan map[string]any, 2)
+			callback := func(key string) {
+				ref := map[string]any{"scope_id": "test", "provider": "teams", "conversation_id": chat, "account_id": "example-user-id", "kind": "room"}
+				done <- b.request("/publish", map[string]any{"conversation": ref, "text": "private text", "idempotency_key": key})
+			}
+			go callback("head")
+			eventually(t, "throttled", func() bool { return posts.Load() == 1 })
+			go callback("waiting")
+			eventually(t, "queued", func() bool {
+				_, s := get(t, b.socket, "/status")
+				return s["outbound"].(map[string]any)["queued"] == float64(1)
+			})
+			mints := b.kh.Mints()
+			b.kh.MintAs("next-account", tc.status)
+			b.kh.SetLifetime(time.Hour, time.Now)
+			check := func(got map[string]any) {
+				reason := fmt.Sprint(got["reason"])
+				if got["delivered"] != false || (!strings.Contains(reason, "account") && !strings.Contains(reason, "sign-in")) {
+					t.Errorf("want account or sign-in failure, got %v", got)
+				}
+			}
+			for range 2 {
+				check(<-done)
+			}
+			_, st := get(t, b.socket, "/status")
+			if b.kh.Mints() <= mints || st["state"] == "ready" || !strings.Contains(fmt.Sprint(st["reason"]), "account") {
+				t.Errorf("renewal left state=%v reason=%v", st["state"], st["reason"])
+			}
+			check(b.send(chat, "new"))
+			if n := posts.Load(); n != 1 {
+				t.Errorf("got %d posts, want only the initial throttle", n)
+			}
+		})
 	}
 }
 

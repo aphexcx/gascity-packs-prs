@@ -30,6 +30,8 @@ const (
 // ErrNeedsSignIn is returned while the key holder refuses permanently.
 var ErrNeedsSignIn = errors.New("the Teams sign-in is needed again")
 
+var errAccountUnknown = errors.New("cannot verify the Teams sign-in account")
+
 // Minter is the key holder, as the Source uses it.
 type Minter interface {
 	Token(ctx context.Context, scopes []string) (keyholder.Token, error)
@@ -84,6 +86,7 @@ type Source struct {
 	tok       keyholder.Token
 	servedAt  time.Time
 	status    Status
+	graphID   string // last verified /me in this sign-in, even if /info omits the ID
 	signIn    context.Context
 	endSignIn context.CancelCauseFunc
 }
@@ -203,23 +206,44 @@ func (s *Source) renew(ctx context.Context) (string, error) {
 	return s.failed(err)
 }
 
-// learn refreshes the account from the key holder's GET /v1/info, best
-// effort: the key holder answered a moment ago, and status shows which app
-// and tenant the box signs in through even before the first sign-in.
-func (s *Source) learn(ctx context.Context) {
+// learn reads the account without publishing it ahead of the token. A key
+// holder may omit IDs, but losing a previously reported ID is ambiguous.
+func (s *Source) learn(ctx context.Context, minted bool) (Account, error) {
 	infoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	info, err := s.m.Info(infoCtx)
 	cancel()
 	if err != nil {
-		return
+		return Account{}, errAccountUnknown
 	}
+	if minted && ((info.SignedIn != nil && !*info.SignedIn) || (info.SubjectID == "" && s.Status().SubjectID != "")) {
+		return Account{}, errAccountUnknown
+	}
+	return Account{SubjectID: info.SubjectID, Subject: info.Subject, ClientID: info.ClientID, Tenant: info.Tenant,
+		LapsedAt: info.LapsedAt, LapsedError: info.LapsedError}, nil
+}
+
+// ConfirmAccount binds Graph's /me answer to the exact token it saw. A
+// delayed answer for a retired token must not cancel a newer sign-in.
+func (s *Source) ConfirmAccount(tok, id string) bool {
 	s.mu.Lock()
-	if old := s.status.SubjectID; old != "" && info.SubjectID != "" && old != info.SubjectID {
-		s.endSignIn(errors.New("the Teams account changed"))
+	defer s.mu.Unlock()
+	if id == "" || s.status.State != Ready || tok != s.tok.AccessToken || !s.usable() {
+		return false
 	}
-	s.status.Account = Account{SubjectID: info.SubjectID, Subject: info.Subject, ClientID: info.ClientID, Tenant: info.Tenant,
-		LapsedAt: info.LapsedAt, LapsedError: info.LapsedError}
-	s.mu.Unlock()
+	if (s.status.SubjectID != "" && s.status.SubjectID != id) || (s.graphID != "" && s.graphID != id) {
+		s.stopAccount(errors.New("the Teams account changed"))
+		return false
+	}
+	s.graphID = id
+	return true
+}
+
+// stopAccount runs under mu. Even a still-usable old token is unsafe when
+// the account cannot be established. Never revive work from this sign-in.
+func (s *Source) stopAccount(err error) {
+	s.endSignIn(err)
+	s.tok = keyholder.Token{}
+	s.status = Status{State: Initializing, Reason: err.Error() + "; retrying", Since: s.opts.Now().UTC(), Account: s.status.Account}
 }
 
 // served installs a new token. The account is learned and the outage ended
@@ -227,7 +251,10 @@ func (s *Source) learn(ctx context.Context) {
 // A token that has expired by then, served expired or run out during the
 // account lookup, is refused: it changes nothing and the caller fails.
 func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
-	s.learn(ctx)
+	account, err := s.learn(ctx, true)
+	if err != nil {
+		return err
+	}
 	if !s.opts.Now().Before(tok.ExpiresAt) {
 		return fmt.Errorf("the key holder served a token that expired at %s", tok.ExpiresAt.UTC().Format(time.RFC3339))
 	}
@@ -236,12 +263,16 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
 	}
 	s.mu.Lock()
 	was := s.status
+	if id := account.SubjectID; id != "" && ((was.SubjectID != "" && was.SubjectID != id) || (s.graphID != "" && s.graphID != id)) {
+		s.endSignIn(errors.New("the Teams account changed"))
+	}
 	s.tok, s.servedAt = tok, s.opts.Now()
 	if s.signIn.Err() != nil {
 		s.signIn, s.endSignIn = context.WithCancelCause(context.Background())
+		s.graphID = ""
 	}
 	next := Status{State: Ready, Reason: "the key holder serves Graph tokens", Since: was.Since,
-		ExpiresAt: tok.ExpiresAt.UTC(), Account: was.Account}
+		ExpiresAt: tok.ExpiresAt.UTC(), Account: account}
 	if was.State != Ready {
 		next.Since = s.opts.Now().UTC()
 	}
@@ -264,7 +295,11 @@ func (s *Source) refused(ctx context.Context, code string) {
 		s.status.Since = s.opts.Now().UTC()
 	}
 	s.mu.Unlock()
-	s.learn(ctx)
+	if account, err := s.learn(ctx, false); err == nil {
+		s.mu.Lock()
+		s.status.Account = account
+		s.mu.Unlock()
+	}
 	if was.State != NeedsSignIn {
 		s.opts.Log.Warn("teams sign-in refused", "operation", "token", "code", code)
 	}
@@ -280,6 +315,9 @@ func (s *Source) failed(err error) (string, error) {
 	case s.status.State == NeedsSignIn:
 		// The refusal stands until the key holder serves a token again.
 		return "", fmt.Errorf("%w: %w", ErrNeedsSignIn, err)
+	case errors.Is(err, errAccountUnknown):
+		s.stopAccount(err)
+		return "", err
 	case s.usable():
 		s.status.Reason = "renewing the token failed; retrying: " + err.Error()
 		return s.tok.AccessToken, nil
@@ -305,6 +343,10 @@ func (s *Source) Run(ctx context.Context) {
 		}
 		s.mu.Lock()
 		state, fresh, renewAt := s.status.State, s.fresh(), s.renewAt()
+		var changed <-chan struct{}
+		if state == Ready {
+			changed = s.signIn.Done()
+		}
 		s.mu.Unlock()
 		var wait time.Duration
 		switch {
@@ -320,6 +362,15 @@ func (s *Source) Run(ctx context.Context) {
 		case <-ctx.Done():
 			t.Stop()
 			return
+		case <-changed:
+			// A Graph mismatch can invalidate a freshly minted token.
+			// Don't sleep until its original renewal time.
+			t.Stop()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(s.opts.MinBackoff):
+			}
 		case <-t.C:
 		}
 	}
