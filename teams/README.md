@@ -31,8 +31,11 @@ hands incoming messages to gc.
   a restart inside the outage mails nothing new.
 - A failure that is not a refusal (the key holder unreachable, its socket
   missing, Microsoft unreachable) keeps `initializing` and retries with a
-  backoff from one second to one minute, with no mail. A token that still
-  works is used until it expires while its renewal retries.
+  backoff from one second to one minute, with no mail. If minting fails
+  temporarily, the previous token can still be used until it expires.
+  If minting succeeds but the account lookup fails or loses a known user
+  id, the adapter drops both tokens, cancels waiting sends and reports
+  the sign-in problem in `gc teams status`.
 - The adapter registers its private service URL with gc under provider
   `teams` and the signed-in user's Graph id. gc sends routed messages to
   `/publish`. Both commands reach `/commands/publish` through the city API.
@@ -78,6 +81,11 @@ retries. Up to 16 sends can wait behind the active send. A full queue,
 a throttle beyond the 25-second budget or three throttles in one request
 return a temporary failure. Retry later with the same key. The adapter
 honors `Retry-After` across restarts.
+
+Each attempt checks Graph's `GET /v1.0/me` with the same token it uses
+to send. The user id must match the callback and any prior attempt for
+that key. If Graph and the key holder disagree, the queue stops until
+they agree on a new token. Recovery never resends canceled messages.
 
 Before posting, the adapter reads the newest messages from Graph. After
 an uncertain send it checks for a new matching message before trying

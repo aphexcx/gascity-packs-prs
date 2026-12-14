@@ -86,7 +86,8 @@ type Source struct {
 	tok       keyholder.Token
 	servedAt  time.Time
 	status    Status
-	graphID   string // last verified /me in this sign-in, even if /info omits the ID
+	graphID   string                               // last verified /me in this sign-in, even if /info omits the ID
+	recheck   func(context.Context, string) string // non-nil while Graph disputes the sign-in
 	signIn    context.Context
 	endSignIn context.CancelCauseFunc
 }
@@ -222,20 +223,22 @@ func (s *Source) learn(ctx context.Context, minted bool) (Account, error) {
 		LapsedAt: info.LapsedAt, LapsedError: info.LapsedError}, nil
 }
 
-// ConfirmAccount binds Graph's /me answer to the exact token it saw. A
+// VerifyAccount binds Graph's /me answer to the exact token it saw. A
 // delayed answer for a retired token must not cancel a newer sign-in.
-func (s *Source) ConfirmAccount(tok, id string) bool {
+func (s *Source) VerifyAccount(ctx context.Context, tok string, lookup func(context.Context, string) string) string {
+	id := lookup(ctx, tok)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id == "" || s.status.State != Ready || tok != s.tok.AccessToken || !s.usable() {
-		return false
+		return ""
 	}
 	if (s.status.SubjectID != "" && s.status.SubjectID != id) || (s.graphID != "" && s.graphID != id) {
+		s.recheck = lookup
 		s.stopAccount(errors.New("the Teams account changed"))
-		return false
+		return ""
 	}
 	s.graphID = id
-	return true
+	return id
 }
 
 // stopAccount runs under mu. Even a still-usable old token is unsafe when
@@ -255,6 +258,18 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
 	if err != nil {
 		return err
 	}
+	// Once /info and /me disagree, another /info alone cannot resolve
+	// the conflict. Check the replacement token before reporting ready.
+	s.mu.Lock()
+	recheck := s.recheck
+	s.mu.Unlock()
+	var verified string
+	if recheck != nil {
+		verified = recheck(ctx, tok.AccessToken)
+		if verified == "" || (account.SubjectID != "" && verified != account.SubjectID) {
+			return errAccountUnknown
+		}
+	}
 	if !s.opts.Now().Before(tok.ExpiresAt) {
 		return fmt.Errorf("the key holder served a token that expired at %s", tok.ExpiresAt.UTC().Format(time.RFC3339))
 	}
@@ -262,6 +277,11 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
 		s.opts.Recovered()
 	}
 	s.mu.Lock()
+	if s.recheck != nil && recheck == nil {
+		// A lookup disputed the outgoing token during this renewal.
+		s.mu.Unlock()
+		return errAccountUnknown
+	}
 	was := s.status
 	if id := account.SubjectID; id != "" && ((was.SubjectID != "" && was.SubjectID != id) || (s.graphID != "" && s.graphID != id)) {
 		s.endSignIn(errors.New("the Teams account changed"))
@@ -269,7 +289,8 @@ func (s *Source) served(ctx context.Context, tok keyholder.Token) error {
 	s.tok, s.servedAt = tok, s.opts.Now()
 	if s.signIn.Err() != nil {
 		s.signIn, s.endSignIn = context.WithCancelCause(context.Background())
-		s.graphID = ""
+		s.graphID = verified
+		s.recheck = nil
 	}
 	next := Status{State: Ready, Reason: "the key holder serves Graph tokens", Since: was.Since,
 		ExpiresAt: tok.ExpiresAt.UTC(), Account: account}
