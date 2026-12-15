@@ -114,7 +114,12 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       if (!wire()?.reads && row.id > s.cursor) { s.cursor = row.id; save(); }
       return;
     }
-    if (s.floor === null) s.floor = row.id;
+    if (s.floor === null) {
+      s.floor = row.id;
+      s.floorAt = row.at;
+      s.floorNanos = row.dateNanos;
+      s.chatFloor = row.chatFloor;
+    }
     s.cursor = Math.max(s.cursor ?? 0, row.id);
     s.lastRow = now();
     if (row.mine) {
@@ -136,6 +141,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       && row.text.startsWith(p.opening) && now() - row.at <= week;
     if (!valid || c.kind !== row.kind) c.open = false;
     if (opens && !c.open) Object.assign(c, { open: true, since: row.at, kind: row.kind });
+    if (opens && row.kind === 'dm') s.proofChat ??= row.chat;
     if (valid) Object.assign(c, { members, service: row.service });
     if (valid && event === 'message') c.answered = true;
     const stopped = stop(row.text);
@@ -171,7 +177,8 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
   }
 
   function bounds(c) {
-    return { chat: c.chat, after: s.floor, since: Math.max(minute, c.since), generation: s.generation };
+    return { chat: c.chat, after: s.floor, since: Math.max(minute, s.floorAt, c.since),
+      floorNanos: s.floorNanos, chatFloor: s.chatFloor, generation: s.generation };
   }
   async function history(c, replay, late) {
     check(c?.open && s.floor !== null, 'closed');
@@ -196,12 +203,14 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       if (wire()?.reads) return;
     }
     for (const entry of Object.values(s.journal)) await handover(entry);
-    const q = { after: s.cursor, since: minute, generation: s.generation };
+    const q = { after: s.cursor, since: Math.max(minute, s.floorAt ?? minute),
+      floor: s.floor, floorNanos: s.floorNanos, chatFloor: s.chatFloor, generation: s.generation };
     const batch = await reader.watch(q);
+    if (batch.rejected) return trip('boundary', true);
     const late = { count: 0 };
     for (const row of batch.rows) {
       if (wire()?.reads) return;
-      await ingest(row, row.event === 'message' ? q : {}, late);
+      await ingest(row, row.event === 'message' ? q : { since: q.since }, late);
     }
     if (wire()?.reads) return;
     if (recovering || batch.overflow) {
@@ -225,7 +234,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
   }
 
   async function reconcile(x) {
-    const q = { chat: x.chat, since: x.at, after: x.after, generation: s.generation };
+    const q = { chat: x.chat, since: x.at, after: x.after, chatFloor: s.chatFloor, generation: s.generation };
     let rows = [];
     try { rows = await reader.receipts(q); } catch { /* no receipt is unsure */ }
     const matches = [];
@@ -260,7 +269,8 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     const reply = to && s.journal['imessage:' + to];
     if (to) check(token(to) && reply?.guid &&
       (request.to ? !request.chat : request.chat === reply.chat), 'reply');
-    const chat = reply?.chat ?? request.chat ?? (proof && p.proofChat);
+    const proofChat = p.proofChat ?? s.proofChat;
+    const chat = reply?.chat ?? request.chat ?? (proof && proofChat);
     check(token(chat), 'chat');
     const c = s.chats[chatKey(chat)];
     const bytes = file && fileBytes(file, p);
@@ -301,21 +311,24 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     }
     check(meta.running && meta.scripting && meta.epoch === arm.epoch, 'restart or permission');
     x.watched = arm.mode === 'watched';
-    if (meta.account === undefined || x.watched) {
-      const prior = s.sends.filter(v => v.epoch === meta.epoch);
-      if (proof) check(s.accountOK && prior.length, 'account');
-      if (!prior.length || arm.mode === 'watched') {
-        check(!prior.length && chat === p.proofChat && c.kind === 'dm' && p.founders.includes(c.members[0])
-          && !file && !proof && word === arm.word, 'watched founder only');
-      }
+    check(same(meta, pin), 'account unverifiable');
+    if (pin.accountID) {
+      check(meta.accountID === pin.accountID && arm.accountID === pin.accountID, 'account');
+      check(x.watched || (s.sends[0]?.watched && ['sent', 'delivered'].includes(s.sends[0].state)),
+        'watched start required');
     }
-    const target = await reader.target(chat);
+    if (x.watched) {
+      check(!s.sends.length && chat === proofChat && c.kind === 'dm' && p.founders.includes(c.members[0])
+        && !file && !proof && word === arm.word, 'watched founder only');
+    }
+    const target = await reader.target(chat, bounds(c));
     check(target?.chat === chat && target.kind === c.kind && target.service === 'iMessage'
-      && same(target, pin), 'target');
+      && same(target, pin) && target.accountID === meta.accountID, 'target');
     check(JSON.stringify(membersOf(target)) === JSON.stringify(c.members), 'membership');
     const final = await inspect();
     check(final?.running && final.scripting && final.epoch === meta.epoch
-      && final.account === meta.account && final.newest === s.cursor, 'restart or permission');
+      && final.account === meta.account && final.accountID === meta.accountID
+      && final.newest === s.cursor, 'restart or permission');
     check(!authorize(c, x, request, p, s.sends, now(), local), 'held');
     disk.verify();
     check(!wire() && JSON.stringify(disk.arm()) === JSON.stringify(arm), 'arm or wire');
@@ -326,7 +339,8 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     save();
     try {
       await sender({ chat, kind: c.kind, members: c.members, service: 'iMessage', epoch: meta.epoch,
-        text: body, file, fileHash: file && digest, target: reply?.guid, key });
+        text: body, file, fileHash: file && digest, target: reply?.guid, key,
+        bounds: bounds(c), after: x.after, binding: target.guid });
     } catch { /* A lost answer is never authority to send again. */ }
     return reconcile(x);
   }
@@ -357,7 +371,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     return {
       platform: light(platform === 'darwin' && m?.version === p.version),
       store: light(m?.store), scripting: light(m?.scripting && m.running),
-      account: light(m && (same(m, pin) || (m.account === undefined && s.accountOK))),
+      account: light(m && same(m, pin)),
       wire: light(!wire()),
       activity: [data.inboundAge, data.deliveredAge].some(a => a == null || a > p.staleMs) ? 'yellow' : 'green',
       backlog: data.held.length || data.unsure.length || data.dead.length ? 'yellow' : 'green',
