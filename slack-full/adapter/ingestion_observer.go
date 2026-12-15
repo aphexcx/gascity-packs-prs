@@ -468,7 +468,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 		if proof != nil && o.cfg.ackedDelivery != nil {
-			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
+			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, r.ProofKind, proof)
 		}
 		if proof == nil {
 			proof, _, err = o.cfg.inboundJournal.sessionActProof(r)
