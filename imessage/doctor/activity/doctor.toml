@@ -1,0 +1,2 @@
+description = "Inbound and confirmed delivery ages"
+run = "../check-activity.sh"

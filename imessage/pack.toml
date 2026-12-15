@@ -1,0 +1,15 @@
+[pack]
+name = "imessage"
+version = "0.0.1"
+schema = 2
+
+[[service]]
+name = "imessage"
+kind = "proxy_process"
+
+[service.publication]
+visibility = "private"
+
+[service.process]
+command = ["./adapter/run.sh"]
+health_path = "/healthz"

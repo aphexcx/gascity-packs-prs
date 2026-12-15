@@ -1,0 +1,2 @@
+description = "Settle an unsure intent without resending"
+run = "../resolve.sh"

@@ -1,0 +1,2 @@
+description = "Request a watched founder proof"
+run = "../proof.sh"
