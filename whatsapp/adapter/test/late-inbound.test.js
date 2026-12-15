@@ -16,7 +16,7 @@ const messages = [first, 'example-second', 'example-third', 'example-fourth'];
 
 // Drive only the lost response and its deadline from the journal clock.
 // Keep loopback I/O (including all the other requests) on real timers.
-async function setup(t, firstPlan = { logPaste: true }) {
+async function setup(t, lostPlan = { logPaste: true }, { failFirst = false } = {}) {
   const dir = tempDir('wa-late-');
   const clock = createTestClock(dir);
   const gw = await startFakeGateway({ clock });
@@ -25,9 +25,14 @@ async function setup(t, firstPlan = { logPaste: true }) {
   let sendReply;
   const replyAfter = new Promise((resolve) => { sendReply = resolve; });
   const deadline = new AbortController();
-  gc.policy = (id, message, index) => id === first && !index ? { replyAfter, ...firstPlan } : {};
+  const lostIndex = failFirst ? 1 : 0;
+  gc.policy = (id, message, index) => {
+    if (id !== first) return {};
+    if (index < lostIndex) return { verdict: 'failed', paste: false };
+    return index === lostIndex ? { replyAfter, ...lostPlan } : {};
+  };
   const fetchImpl = (url, init) => {
-    if (url.endsWith('/extmsg/inbound') && !gc.posts.length) {
+    if (url.endsWith('/extmsg/inbound') && gc.count(first) === lostIndex) {
       return fetch(url, { ...init, signal: AbortSignal.any([init.signal, deadline.signal]) });
     }
     return fetch(url, init);
@@ -60,13 +65,14 @@ async function setup(t, firstPlan = { logPaste: true }) {
     }
   }
   async function expirePost() {
-    advance(gc.posts[0].at + 30000 - clock.now());
+    const lost = gc.postsFor(first)[lostIndex];
+    advance(lost.at + 30000 - clock.now());
     deadline.abort(new Error('deadline 30000ms'));
     await until(() => logs.some((line) => line.includes('deadline 30000ms')), 'POST timeout');
-    assert.equal(gc.posts[0].answered, false);
+    assert.equal(lost.answered, false);
     advance(1000);
     sendReply();
-    await until(() => gc.posts[0].answered, 'late reply');
+    await until(() => lost.answered, 'late reply');
     advance(9000);
   }
   const requests = (route) => gc.requests.filter((q) => q.route === route);
@@ -77,7 +83,7 @@ async function setup(t, firstPlan = { logPaste: true }) {
     assert.deepEqual(gc.pastes.map((p) => p.pmid), ids);
     assert.equal(deadLetters.count(), 0);
   }
-  return { gc, gw, clock, journal, logs, until, advance, expirePost, requests, enqueue, check };
+  return { gc, gw, clock, journal, deadLetters, logs, until, advance, expirePost, requests, enqueue, check };
 }
 
 test('late inbound on old gc probes only the route agent after a lost POST response', async (t) => {
@@ -211,4 +217,182 @@ test('late inbound respects a recovered terminal hold without polling or reposti
   assert.ok(w.gw.held(id));
   assert.equal(w.requests('GET /extmsg/inbound/receipts/{id}').length, 0);
   w.check([first, 'example-next']);
+});
+
+const pair = messages.slice(0, 2);
+
+function checkEmptyProbe(w) {
+  const { rid: id, session_id, shape, found } = w.journal.fold.probes.at(-1);
+  assert.deepEqual([id, session_id, shape, found], [rid(first), '', 'none', false]);
+}
+
+for (const status of [404, 409]) {
+  test(`late inbound recovery treats route ${status} as an empty probe and sends one marked copy`, async (t) => {
+    const w = await setup(t, { logPaste: false });
+    if (status === 404) w.gc.sessions = [];
+    const ids = w.enqueue(pair);
+    await w.until(() => w.gc.pastes.length, 'first paste without a readable turn');
+    await w.expirePost();
+    if (status === 409) w.gc.sessionErrors.push(409);
+    const done = () => ids.every((id) => w.gw.acked.has(id));
+    const failures = () => w.logs.filter((line) => line.includes('step failed')).length;
+    // A permanent missing route used to keep even the follower waiting for 30 minutes and beyond.
+    for (let minute = 0; minute < 30 && !done(); minute++) {
+      await w.until(() => done() || failures() > minute, 'recovery or retry');
+      if (!done()) w.advance(60000);
+    }
+    assert.deepEqual(w.gc.posts.map((p) => p.pmid), [first, ...pair]);
+    assert.match(w.gc.posts[1].text, /^\[redelivery /);
+    assert.equal(w.gc.posts[2].at - w.gc.posts[0].at, 40000);
+    assert.equal(failures(), 0);
+    checkEmptyProbe(w);
+  });
+}
+
+test('late inbound recovery posts plain when the route is missing and the store has no row', async (t) => {
+  const w = await setup(t, { noMembers: true });
+  w.gc.sessions = [];
+  const ids = w.enqueue(pair);
+  await w.until(() => w.gc.posts.length, 'lost POST without a row');
+  await w.expirePost();
+  await w.until(() => ids.every((id) => w.gw.acked.has(id)), 'plain post and follower');
+  assert.deepEqual(w.gc.posts.map((p) => p.pmid), [first, ...pair]);
+  assert.equal(w.gc.posts[1].text, w.gc.posts[0].text);
+  checkEmptyProbe(w);
+});
+
+test('late inbound recovery dead-letters a marked no_route when the route disappears', async (t) => {
+  const w = await setup(t, { logPaste: false });
+  const ids = w.enqueue(pair);
+  await w.until(() => w.gc.pastes.length, 'first paste');
+  await w.expirePost();
+  w.gc.policy = (id) => {
+    if (id !== first) return {};
+    w.gc.sessions = [];
+    return { noMembers: true };
+  };
+  await w.until(() => ids.every((id) => w.gw.acked.has(id)), 'dead letter and follower');
+  assert.deepEqual(w.gc.posts.map((p) => p.pmid), [first, ...pair]);
+  assert.equal(w.deadLetters.count(), 1);
+  assert.equal(w.journal.entries.get(rid(first)).dead.reason, 'redelivery_no_route');
+  checkEmptyProbe(w);
+});
+
+for (const error of [{ status: 404, code: 'city-not-found' }, { status: 503 }]) {
+  test(`late inbound recovery retries route ${error.code ?? error.status} without reposting`, async (t) => {
+    const w = await setup(t, { logPaste: false });
+    const [id] = w.enqueue([first]);
+    await w.until(() => w.gc.pastes.length, 'first paste');
+    await w.expirePost();
+    w.gc.sessionErrors.push(error, error, error);
+    for (const [i, delay] of [0, 1000, 5000].entries()) {
+      w.advance(delay);
+      await w.until(() => w.logs.filter((line) => line.includes('step failed')).length > i, 'route retry');
+    }
+    assert.equal(w.requests('GET /session/mayor').length, 3);
+    assert.equal(w.gc.posts.length, 1);
+    assert.ok(w.gw.held(id));
+    assert.equal(w.journal.fold.probes.length, 0);
+  });
+}
+
+for (const verdict of ['delivered', 'pending']) {
+  test(`late inbound retry reads the ${verdict} receipt despite members from a failed attempt`, async (t) => {
+    const pending = verdict === 'pending';
+    const sessionId = pending ? 's-mayor' : 's-new';
+    const w = await setup(t, { verdict, sessionId, logPaste: !pending }, { failFirst: true });
+    w.gc.messageReceipts = true;
+    const ids = w.enqueue(pending ? pair : [first]);
+    const entry = () => w.journal.entries.get(rid(first));
+    await w.until(() => entry()?.accepted?.verdict === 'failed', 'first attempt failed');
+    assert.deepEqual(entry().members, ['s-mayor']);
+    w.gc.sessions = [{ template: 'mayor', id: sessionId }];
+    w.gc.logs.set(sessionId, []);
+    w.gc.sessionMode.set(sessionId, 'log');
+    w.advance(1000);
+    await w.until(() => w.gc.count(first) === 2, 'retry in flight');
+    if (pending) {
+      w.advance(2000);
+      await w.until(() => w.gc.count(pair[1]) || w.journal.fold.probes.length, 'admission check');
+    }
+    const followerBeforeGrace = w.gc.count(pair[1]);
+    await w.expirePost();
+    await w.until(() => entry().accepted.verdict === verdict || w.gc.count(first) === 3, 'retry recovery');
+    assert.deepEqual({
+      queries: w.requests('GET /extmsg/inbound/receipts').length,
+      posts: w.gc.count(first), marked: entry().markedPosted, followerBeforeGrace,
+    }, { queries: 1, posts: 2, marked: false, followerBeforeGrace: pending ? 1 : 0 });
+    assert.deepEqual(entry().members, [sessionId]);
+    if (pending) {
+      assert.ok(w.gw.held(ids[0]));
+      w.gc.conclude(entry().accepted.receipt_id, { status: 'delivered' });
+      w.advance(5000);
+    }
+    await w.until(() => ids.every((id) => w.gw.acked.has(id)), 'confirmed delivery');
+    assert.equal(w.gc.count(first), 2);
+  });
+}
+
+test('late inbound retry falls back to recorded members when old gc has no receipt lookup', async (t) => {
+  const w = await setup(t, { logPaste: true }, { failFirst: true });
+  const [id] = w.enqueue([first]);
+  await w.until(() => w.journal.entries.get(rid(first))?.accepted?.verdict === 'failed', 'failed attempt');
+  w.advance(1000);
+  await w.until(() => w.gc.count(first) === 2, 'retry in flight');
+  w.gc.sessions = [];
+  await w.expirePost();
+  await w.until(() => w.gw.acked.has(id), 'turn in the recorded session');
+  assert.equal(w.requests('GET /extmsg/inbound/receipts').length, 1);
+  assert.equal(w.requests('GET /session/mayor').length, 0);
+  assert.equal(w.journal.fold.probes.at(-1).session_id, 's-mayor');
+  assert.equal(w.gc.count(first), 2);
+});
+
+test('late inbound admission finds the turn without accepting or acking the in-flight POST', async (t) => {
+  const w = await setup(t);
+  const [id, next] = w.enqueue(pair);
+  await w.until(() => w.gc.pastes.length, 'first paste');
+  w.advance(2000);
+  await w.until(() => w.gw.acked.has(next), 'follower admitted by the check');
+  assert.equal(w.journal.fold.probes.at(-1).found, true);
+  assert.equal(w.gc.posts[0].answered, false);
+  assert.ok(w.gw.held(id));
+  const entry = w.journal.entries.get(rid(first));
+  assert.equal(entry.accepted, null);
+  await w.expirePost();
+  await w.until(() => w.gw.acked.has(id), 'recovery ack');
+  assert.equal(entry.accepted.via, 'probe');
+  w.check(pair);
+});
+
+test('late inbound failed marked copy ends in one dead letter without a third post', async (t) => {
+  const w = await setup(t, { logPaste: false });
+  const [id] = w.enqueue([first]);
+  await w.until(() => w.gc.pastes.length, 'first paste');
+  await w.expirePost();
+  w.gc.policy = () => ({ verdict: 'failed', paste: false });
+  const entry = w.journal.entries.get(rid(first));
+  await w.until(() => entry.accepted?.verdict === 'failed', 'failed marked copy');
+  assert.match(w.gc.posts[1].text, /^\[redelivery /);
+  w.advance(1000);
+  await w.until(() => w.gw.acked.has(id) || w.gc.posts.length > 2, 'dead letter ack');
+  assert.equal(w.gc.posts.length, 2);
+  assert.equal(w.deadLetters.count(), 1);
+  assert.equal(entry.dead.reason, 'in_doubt');
+});
+
+test('late inbound negative probes hold the follower across the full POST deadline', async (t) => {
+  const w = await setup(t, { logPaste: false });
+  const ids = w.enqueue(pair);
+  await w.until(() => w.gc.pastes.length && w.journal.entries.has(rid(pair[1])), 'journaled pair');
+  for (let i = 1; i <= 15; i++) {
+    w.advance(2000);
+    await w.until(() => w.journal.fold.probes.length >= i || w.gc.posts.length > 1, 'another negative probe');
+    assert.equal(w.gc.posts.length, 1);
+    assert.equal(w.journal.fold.probes.at(-1).found, false);
+  }
+  await w.expirePost();
+  await w.until(() => ids.every((id) => w.gw.acked.has(id)), 'marked copy and follower');
+  assert.deepEqual(w.gc.posts.map((p) => p.pmid), [first, ...pair]);
+  assert.equal(w.gc.posts[2].at - w.gc.posts[0].at, 40000);
 });

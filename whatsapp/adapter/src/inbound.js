@@ -771,16 +771,17 @@ export function createInbound({
   // already queued: recover its id and follow the normal receipt schedule.
   // A transport failure or malformed response never licenses a second send.
   async function messageEvidence(e, timeoutMs) {
-    if (e.members.length) return { sessions: e.members };
+    // A failed attempt may name an older session. Prefer the current
+    // receipt and keep those members only as fallback probe targets.
     let answer;
     try {
       answer = await gc.messageReceipt(e.conversationId, pmidOfRid(e.rid), timeoutMs);
     } catch (err) {
-      if (err.status === 404 || err.status === 405) return {};
+      if (err.status === 404 || err.status === 405) return { sessions: e.members };
       throw err;
     }
     const state = key(answer?.state);
-    if (state === 'unknown') return {};
+    if (state === 'unknown') return { sessions: e.members };
     const id = answer?.receipt_id;
     if (!['pending', 'concluded'].includes(state) || typeof id !== 'string' || !id
       || (answer.delivery?.receipt_id && answer.delivery.receipt_id !== id)) {
@@ -790,7 +791,8 @@ export function createInbound({
     const delivery = state === 'pending' ? { status: 'pending' } : { ...answer.delivery };
     delivery.receipt_id = id;
     const members = membersOf(delivery);
-    return { delivery, sessions: members.length ? members : ids };
+    const sessions = members.length ? members : ids;
+    return { delivery, sessions: sessions.length ? sessions : e.members };
   }
 
   async function resolveInDoubt(rid) {
@@ -854,16 +856,19 @@ export function createInbound({
   }
 
   // A receipt names the actual targets. Older gc can resolve the configured
-  // default route directly. A failed resolution is not a negative paste probe.
+  // default route directly.
   async function targetSessions(sessions, timeoutMs) {
     if (sessions?.length) return sessions;
     let session;
     try {
       session = await gc.session(routeAgent, timeoutMs);
     } catch (err) {
+      // In recovery a missing or ambiguous session is an empty target
+      // list. A missing city still means gc is unavailable.
+      if (!timeoutMs && (err.status === 409 || (err.status === 404 && err.json?.code !== 'city-not-found'))) return [];
       // The transcript endpoint accepts the same alias, without session
       // enrichment. Only the short, positive-only admission check may use
-      // this shortcut. Recovery must never repost on a resolution error.
+      // this shortcut.
       if (!timeoutMs || !isTransient(err)) throw err;
       log(`gc route lookup failed (${err.message}); checking the configured alias`);
       return [routeAgent];
@@ -878,6 +883,10 @@ export function createInbound({
     const e = entries().get(rid);
     const pmid = pmidOfRid(rid);
     const sessions = await targetSessions(targets, timeoutMs);
+    if (!sessions.length) {
+      journal.append({ t: 'probe', rid, session_id: '', shape: 'none', found: false });
+      return false;
+    }
     for (const sessionId of sessions) {
       let answer;
       try {

@@ -449,7 +449,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       // The empty-membership arm: the same bytes as the suppression arm.
       receipt = newReceipt(pmid, { status: 'no_route', delivered_bytes: 0, expected_bytes: 0 }, 'concluded');
     } else {
-      const sessionId = 's-mayor';
+      const sessionId = plan.sessionId ?? 's-mayor';
       if (plan.paste !== false) f.pastes.push({ pmid, text: message.text, session: sessionId, at: now() });
       if (plan.logPaste) f.logPaste(sessionId, { conversationId, text: message.text, pmid, actor: message.actor?.display_name });
       if (plan.panePaste) f.panes.set(sessionId, pasteText({ conversationId, text: message.text, pmid,
@@ -543,7 +543,10 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     }
     const session = p.match(/^\/session\/([^/]+)$/);
     if (req.method === 'GET' && session) {
-      if (f.sessionErrors.length) return send(res, f.sessionErrors.shift(), { title: 'injected' });
+      if (f.sessionErrors.length) {
+        const error = f.sessionErrors.shift();
+        return send(res, error.status ?? error, { title: 'injected', code: error.code });
+      }
       const agent = decodeURIComponent(session[1]);
       const target = f.sessions.find((s) => s.alias === agent || s.template === agent || s.id === agent);
       return target ? send(res, 200, target) : send(res, 404, { title: 'session not found' });
