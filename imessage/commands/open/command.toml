@@ -1,0 +1,2 @@
+description = "Open a direct chat on a founder’s word"
+run = "../open.sh"

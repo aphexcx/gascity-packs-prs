@@ -1,0 +1,3 @@
+[[extmsg.default_route]]
+provider = "imessage"
+agent = "mayor"

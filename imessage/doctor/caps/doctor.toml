@@ -1,0 +1,2 @@
+description = "Private send limits"
+run = "../check-caps.sh"
