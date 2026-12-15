@@ -147,6 +147,41 @@ for (const [name, options] of Object.entries({
   });
 }
 
+test('a different stored native account ID blocks the turn despite matching display fields', async t => {
+  const { f, chat, add, a, db } = await prepare(t);
+  const id = chat('fresh');
+  db.prepare("UPDATE chat SET account_id='foreign-native' WHERE ROWID=?").run(id);
+  add(id, f.policy.opening);
+  await a.poll();
+  assert.equal(a.status().state, 'refused');
+  assert.equal(f.posts.length, 0);
+});
+
+test('a delayed delivery error trips even when the row number does not change', async t => {
+  const { f, chat, add, a, db } = await prepare(t);
+  const id = chat('fresh');
+  add(id, f.policy.opening);
+  await a.poll();
+  await a.send(send(id));
+  await a.poll();
+  db.exec('UPDATE message SET error=4 WHERE is_from_me=1');
+  await a.poll();
+  assert.equal(a.status().state, 'refused');
+  assert.equal(f.alerts.length, 1);
+});
+
+test('an edit to stop cannot slip between polls without advancing the cursor', async t => {
+  const { f, chat, add, a, db } = await prepare(t);
+  const id = chat('fresh');
+  add(id, f.policy.opening);
+  await a.poll();
+  const next = add(id, 'earlier');
+  await a.poll();
+  db.prepare("UPDATE message SET date_edited=2,text='stop' WHERE ROWID=?").run(next);
+  await assert.rejects(a.send(send(id)), /closed/);
+  assert.equal(f.sent.length, 0);
+});
+
 test('pre-floor edits are never queried or replayed, newer edits reach gc once', async t => {
   const { f, chat, add, a, db, restart } = await prepare(t);
   const id = chat('fresh');

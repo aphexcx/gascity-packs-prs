@@ -32,7 +32,7 @@ function selection(db, q, mutations = false) {
     'm.associated_message_guid AS parent, m.associated_message_type AS reaction,',
     'm.associated_message_emoji AS emoji, m.thread_originator_guid AS thread,',
     'm.account AS account, m.destination_caller_id AS line, h.id AS sender,',
-    'j.chat_id AS chat, c.account_login AS login, c.last_addressed_handle AS alias,',
+    'j.chat_id AS chat, c.account_login AS login, c.account_id AS nativeID, c.last_addressed_handle AS alias,',
     'c.style, c.display_name AS name, c.service_name AS chatService',
     'FROM message m LEFT JOIN chat_message_join j ON j.message_id=m.ROWID',
     'LEFT JOIN chat c ON c.ROWID=j.chat_id AND c.ROWID>?',
@@ -41,7 +41,11 @@ function selection(db, q, mutations = false) {
   ];
   const args = [q.chatFloor, q.after, lowerDate(q)];
   if (q.chat) { sql.push('AND j.chat_id=?'); args.push(Number(q.chat)); }
-  if (mutations) sql.push('AND (m.date_edited>0 OR m.date_retracted>0)');
+  if (mutations) {
+    sql.push("AND m.ROWID<=? AND (m.date_edited>0 OR m.date_retracted>0 OR " +
+      "(m.is_from_me=1 AND (m.error<>0 OR m.service<>'iMessage')))");
+    args.push(q.through);
+  }
   sql.push('ORDER BY m.ROWID');
   return db.prepare(sql.join(' ')).all(...args);
 }
@@ -75,7 +79,8 @@ function normalize(db, item, q, root, policy, pin) {
   const event = Number(item.retracted) > 0 ? 'unsend' : Number(item.edited) > 0 ? 'edit'
     : reaction ? 'reaction' : 'message';
   const own = item.mine === 1;
-  const account = item.login === pin.account && item.account === pin.account ? pin.account : null;
+  const account = present(pin.accountID) && item.nativeID === pin.accountID &&
+    item.login === pin.account && item.account === pin.account ? pin.account : null;
   const line = item.alias === pin.line && item.line === pin.line ? pin.line : null;
   const valid = account && line && item.service === 'iMessage' && item.chatService === 'iMessage';
   const attachments = valid ? files(db, item.id, root, policy) : [];
@@ -137,8 +142,8 @@ export function createDoor({ dbFile, script, pin, policy, mediaRoot, waitMs = 80
         if (rejected(db, q)) return { rejected: true, rows: [] };
         const batch = rows(db, q);
         if (q.floor != null) {
-          const changes = rows(db, { ...q, after: q.floor }, true);
-          batch.push(...changes.filter(row => row.id <= q.after));
+          const changes = rows(db, { ...q, after: q.floor, through: q.after }, true);
+          batch.push(...changes.map(row => ({ ...row, mutation: true })));
         }
         return { rows: batch };
       });
