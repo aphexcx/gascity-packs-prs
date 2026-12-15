@@ -83,7 +83,12 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       return false;
     }
     if (row.mine && (row.service !== 'iMessage' || row.error)) {
-      await trip(row.error ? 'failed' : 'green');
+      const fault = hash(JSON.stringify([row.guid, row.service, row.error]));
+      s.faults ??= {};
+      if (!s.faults[fault]) {
+        s.faults[fault] = true;
+        await trip(row.error ? 'failed' : 'green');
+      }
       return false;
     }
     return true;
@@ -121,9 +126,9 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       s.chatFloor = row.chatFloor;
     }
     s.cursor = Math.max(s.cursor ?? 0, row.id);
-    s.lastRow = now();
     if (row.mine) {
-      if (row.delivered) s.delivered = row.at;
+      s.lastRow = now();
+      if (row.delivered) s.delivered = Math.max(s.delivered ?? 0, row.at);
       save();
       return;
     }
@@ -133,6 +138,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     const id = hash(JSON.stringify([row.chat, row.guid, event, row.revision ?? null]));
     const rid = 'imessage:' + id;
     if (s.journal[rid]) return;
+    s.lastRow = now();
     const key = chatKey(row.chat);
     const members = membersOf(row);
     const valid = members?.includes(row.sender) && row.service === 'iMessage';
@@ -187,6 +193,9 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     const visible = [];
     for (const row of found) {
       if (!c.open || wire()?.reads) break;
+      // The history snapshot may be newer than the watch snapshot. Only the
+      // ordered stream may advance the cursor past unprocessed creations.
+      if (replay && row.id > s.cursor) continue;
       if (!await safe(row, q)) continue;
       if (replay && ['edit', 'unsend'].includes(row.event)) await ingest(row, q, late);
       if (!replay) visible.push({ id: row.guid, event: row.event, at: row.at, text: row.text });
@@ -210,7 +219,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     const late = { count: 0 };
     for (const row of batch.rows) {
       if (wire()?.reads) return;
-      await ingest(row, row.event === 'message' ? q : { since: q.since }, late);
+      await ingest(row, row.event === 'message' && !row.mutation ? q : { since: q.since }, late);
     }
     if (wire()?.reads) return;
     if (recovering || batch.overflow) {
@@ -300,15 +309,12 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       }
       throw new Error('held');
     }
-    let meta = await inspect();
+    // A stop edit or a late delivery error need not advance the row number.
+    await poll();
+    const meta = await inspect();
     check(meta && !wire(), 'wire or platform');
-    // Drain any new opt-out or membership change before locking in the payload.
-    if (meta.newest > s.cursor) {
-      await poll();
-      meta = await inspect();
-      check(meta && !wire() && !recovering && meta.newest === s.cursor, 'catching-up');
-      check(!authorize(c, x, request, p, s.sends, now(), local), 'held');
-    }
+    check(!recovering && meta.newest === s.cursor, 'catching-up');
+    check(!authorize(c, x, request, p, s.sends, now(), local), 'held');
     check(meta.running && meta.scripting && meta.epoch === arm.epoch, 'restart or permission');
     x.watched = arm.mode === 'watched';
     check(same(meta, pin), 'account unverifiable');
