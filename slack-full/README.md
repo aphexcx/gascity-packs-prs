@@ -463,16 +463,17 @@ which bypasses `/publish` entirely and is unaffected by this guard.
 An accepted channel, DM, peer-bot message or alias injection whose receipt does
 not vouch for delivery becomes a durable **HOLD**, outside the normal coalescing
 buffer. Fresh traffic continues. Recovery preserves Slack timestamp order per
-target session, using the channel only when no session is known. The quiet
-ladder attempts at 20s, 1m20s, 3m20s, 8m20s and 18m20s, then makes a final attempt
+target session, using the channel only when no session is known. Active holds
+retry after five seconds when a `held` or `failed` receipt explicitly reports
+zero bytes delivered overall and for every recipient. The quiet ladder for
+other failures attempts at 20s, 1m20s, 3m20s, 8m20s and 18m20s, then makes a final attempt
 at the default 30-minute bound. Longer bounds permit 15-minute intervals.
 A vouch releases held lines for that session, at most once per line per minute.
 A follower's due rung wakes its FIFO head; when that head settles, due followers
 run in order in the same tick.
 After an HTTP 2xx receipt says `held` and all its members and parsed counts agree
 that nothing landed, the adapter records the time of the answer. With receipt
-checking enabled, it offers the oldest eligible line again after 60 seconds,
-or sooner when an existing trigger makes it due.
+checking enabled, it offers the oldest eligible line again within 60 seconds.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -483,9 +484,10 @@ or sooner when an existing trigger makes it due.
 | `SLACK_INBOUND_REPLAY_MAX_AGE` | `24h` | Positive duration limiting automatic and bare-command replay; `0` or `off` disables those paths |
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
-receipts, targets and deadlines across restart. Pending receipts use their own
-clock: every 5 seconds, widening to 30 seconds after two minutes, including
-after replay. Polls do not consume repost rungs. Nothing pending is reposted
+receipts, targets and deadlines across restart. Active holds poll pending
+receipts every five seconds. After dead-lettering, polls for a receipt pending
+for two minutes slow to every 30 seconds. Lines in one batch share a concluded
+receipt during each recovery pass. Polls do not consume repost rungs. Nothing pending is reposted
 until gc establishes loss. The gc gf-52ym `held` status means nothing landed
 and permits a retry; per-member composer details remain recorded as evidence.
 An unpollable receipt or a concluded `pending` without landing evidence stays
@@ -561,7 +563,8 @@ concurrent message/app-mention twin cannot add a stale hourglass after removal.
 Dead letters within the configured age limit replay at startup, on a vouched
 delivery to their target, or through
 `gc slack inbound-redrive --conversation-id C…`. A marked line is also offered
-every 60 seconds until the replay age ends. The bare verb prints how many
+every 60 seconds until the replay age ends. An explicit redrive that still
+finds a held composer can trigger one earlier retry. The bare verb prints how many
 records it skips for age and the oldest skipped timestamp. To deliberately
 replay older history, use `--include-older`; the CLI previews and flushes the
 eligible count before requesting replay. The service log records the flag and
@@ -581,6 +584,11 @@ receipt; after proven loss, it refreshes the destination and FIFO before any
 replacement send. Its mention-only routing record remains
 provisional while held, is removed on refusal/dead-letter, and becomes confirmed
 with a fresh timestamp after recovery, including after restart.
+
+In supervised cities, `inbound-redrive`, `company-status`, `company-redrive`
+and `company-redact` use the private Slack service through `GC_API_SOCKET`
+or `GC_API_BASE_URL`. Explicit `GC_SERVICE_SOCKET` or `LISTEN_INTERNAL`
+settings select the adapter directly. Standalone fallback is `127.0.0.1:8766`.
 
 Use `gc slack inbound-redrive --conversation-id C… --acknowledge MESSAGE_TS`
 after checking an outstanding line by hand. This appends `acknowledged_at`
@@ -645,8 +653,8 @@ retains original records. Delivery remains at least once: a crash after gc
 vouches but before durable completion can repeat a notification. This work
 changes only `slack-full`; other adapters need their own assessment.
 
-While gc holds a session's input box closed to a line, the adapter posts that
-session's oldest held line to gc once a minute, for at most 24 hours a line.
+After dead-lettering, the adapter offers a session's oldest composer-held
+line once a minute for up to 24 hours by default.
 Each such post costs gc up to 30 seconds of waiting for the session and one read
 of its pane, and costs the adapter one log line, one journal row and two saves
 of its state file. A line that has its 30 minute row and is still marked keeps
