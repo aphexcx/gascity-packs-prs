@@ -59,16 +59,16 @@ test('watched first send stands alone for the entire local day even after rearmi
   assert.equal(f.sent.length, 1);
 });
 
-test('no readable account means fresh founder confirmation after process change', async t => {
+test('no readable account refuses even with a fresh founder confirmation', async t => {
   const { f, a } = await opened(t);
   delete f.meta.account;
   delete f.meta.line;
   f.meta.epoch = 'after-boot';
   await assert.rejects(a.send(request), /restart/);
   f.write('arm', { ...f.arm, epoch: f.meta.epoch });
-  await assert.rejects(a.send(request), /watched/);
-  await a.send({ ...request, word: f.arm.word });
-  assert.equal(f.sent.length, 1);
+  await assert.rejects(a.send(request), /account/);
+  await assert.rejects(a.send({ ...request, word: f.arm.word }), /account/);
+  assert.equal(f.sent.length, 0);
 });
 
 test('outgoing file digest is bound, one attachment under the same key', async t => {

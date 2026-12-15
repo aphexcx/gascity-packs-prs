@@ -15,7 +15,7 @@ function syncDir(dir) {
 }
 
 // One supervised writer. No fallback to empty state on corruption or write failure.
-export function storage(dir) {
+export function storage(dir, { settingsOnly = false } = {}) {
   const stat = fs.lstatSync(dir);
   check(stat.isDirectory() && !(stat.mode & 0o077) && stat.uid === process.getuid(), 'private directory');
   const file = name => path.join(dir, name + '.json');
@@ -68,6 +68,7 @@ export function storage(dir) {
       && present(value.epoch) && ['normal', 'watched'].includes(value.mode), 'arm');
     return value;
   };
+  if (settingsOnly) return { pin, policy, minute, read, write, arm, verify };
   let state = read('state', true);
   if (!state) {
     check(!read('established', true), 'state missing');

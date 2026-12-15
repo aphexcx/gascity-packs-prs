@@ -1,8 +1,9 @@
 # iMessage
 
-The portable core is tested with an invented store, a fake sender and a local
-gc stand-in. The startup entry point has **no live door** in this draft.
-It cannot operate a line. Do not install it or grant permissions.
+The core uses a read-only SQLite reader and a sender restricted to an
+already-running Mac process. Only stand-ins have been tested. The account
+mapping, schema, scripting permissions and delivery behavior on an actual Mac
+remain unverified. Do not install or grant permissions before operator approval.
 
 ## Contract
 
@@ -11,7 +12,8 @@ One private `proxy_process` binds the socket supplied by gc. Include
 to the mayor. Commands use the city API service proxy. The adapter registers
 the callback, posts inbound envelopes to gc and reads pending receipts by ID.
 There is no public listener, scheduler for sends, reaction sender or group
-administration. The portable code needs Node 20.10 or newer and no npm packages.
+administration. Use Node 24 with built-in SQLite support. No npm packages
+are needed. Keep System Integrity Protection on.
 
 A founder must approve **each** message to an outside chat. Every current
 member must be on the private company list to count as inside. An unknown,
@@ -60,26 +62,61 @@ restart. One supervised writer owns this directory.
 
 | File | Contents |
 | --- | --- |
-| `pin.json` | `account`, `line`, `minute` (ISO minute with explicit offset), from the founder's switch confirmation |
+| `pin.json` | `account` (login), `accountID` (exact native ID independently verified by the founder), `line`, `minute` (ISO minute with explicit offset) |
 | `policy.json` | `version` (measured macOS build), `founders`, `company`, `opening`, `proofChat`, optional `contacts` mapping direct chat IDs to handles, `types` (MIME list), `maxBytes`, `zone` (IANA), local hours `from` inclusive and `until` exclusive, positive limits `day`, `chatHour`, `firstDay`, `firstWeek`, `gapMs`, `unsureDay`, `proofDelayMs` and `staleMs` |
 | `arm.json` | Copy of the pin fields plus `word`, current boot and application instance `epoch`, and `mode` of `watched` or `normal`. Only the mayor writes this after the founder confirms both permissions. Use watched for the first direct reply. |
 | `state.json`, `established.json` | Atomic journal, ledger, cursor, floor, opened chats and startup marker. Back up together. Missing established state or corruption requires investigation. |
 | `tripwire.json` | Durable stop. Only the mayor may remove it after investigating with a founder and receiving their word. Never reset a cursor on a new store generation. |
 
-The account check uses a live read when available. Without one, a process
-change requires re-confirmation and a watched first send to the founder.
-A switch within one running process may be invisible. A stored alias cannot
-prove which identity a recipient saw. These checks prevent mistakes by
-cooperating processes that share one user. They do not isolate those processes.
+Omit `proofChat` to bind the first newly opened founder DM at installation.
+For uploads, include an `extensions` map from each permitted MIME type to a
+short lowercase extension. There is no default destination or company list.
+
+The sender requires exactly one connected iMessage account with the pinned
+native ID. The target chat must belong to that account, have the expected
+line and participants, and be newer than the chat sequence recorded at
+watch startup. Even an approved first contact cannot use a pre-existing or
+unverifiable chat. A process change invalidates the arm. The mayor can
+re-arm only after confirming the new epoch and account with a founder.
+If the native ID cannot be verified, leave the line disarmed. A stored alias
+cannot prove which identity a recipient saw. These checks prevent mistakes
+by cooperating processes that share one user. They do not isolate them.
+
+## Operator checkpoints
+
+Only the mayor runs the following scripts from this pack, after approval
+and a founder's switch to the dedicated account. Each requires an interactive
+terminal and an explicit yes before contacting the app or store. Stop on any
+failed or ambiguous check. Never invoke the system sender as a workaround.
+
+1. Run `node operator/measure.mjs` after provisioning the private settings.
+   It prints the build, checks whether the current identity is readable and
+   compares it with the pin. It counts older dates above an established floor
+   without reading bodies. A missing grant or floor defers that count.
+2. With the pack imported and route included, run `node operator/install.mjs`.
+   Check the grants before and after the founder's permission clicks. Restart
+   the supervised service disarmed. After the founder opens a fresh DM,
+   verify its floor and date count, then write the watched arm. The service
+   continues reading after startup. No installation step sends a message.
+3. Run `node operator/first-send.mjs` in direct mode on the mayor's explicit
+   word. Use a fresh plain text approved for this founder. Check one new
+   outgoing row and exactly one copy from the expected number on their phone.
+   This is the only send that day. On a later day, after confirmation, the
+   mayor can change the arm to normal and use group mode for one new test
+   group created and opened by a founder. Check every member's phone. A local
+   success with no matching row, an unexpected sender or a missing copy fails
+   the measure. Do not retry. Test the file and same-key cases separately
+   only after both measures, with the same guards.
 
 ## Reader and sender
 
 `createAdapter` receives a reader, sender, gc client, private directory and
 clock. The reader supplies these operations.
 
-* `inspect()` returns the measured build, permission and running flags, boot
-  and app epoch, optional live account and line, store generation and newest
-  row number. It reads no message body.
+* `inspect()` returns the measured build, permission and running flags,
+  process epoch, account check, store generation and latest sequence.
+  It reads no message body. The alias comes from the founder's pin and
+  is checked against store metadata, never inferred from script success.
 * `watch({after, since, generation})` returns ordered new rows and mutations,
   plus an overflow flag. A null cursor starts at the live tail. The first new
   message establishes the floor and can open its chat. Resume strictly after
@@ -89,7 +126,7 @@ clock. The reader supplies these operations.
   chat, strictly above the floor and no earlier than opening or pin time.
   Restart and overflow reconcile edits and unsends. Keep a stable revision ID
   per mutation. The journal stores only a notice for an unopened chat.
-* `target(chat)` verifies the current service, account, line, kind and full
+* `target(chat, bounds)` verifies the current service, account, line, kind and full
   member set. It must refuse ambiguous or stale targets. The sender accepts
   one guarded request, checks the exact target and process epoch at handoff,
   and makes at most one attempt. No fallback to another service or account.
@@ -100,7 +137,7 @@ clock. The reader supplies these operations.
 
 State is written through a synced temporary file, rename and directory sync
 before each external handoff. An unanswered inbound POST is held for inspection
-rather than risk posting twice. Pending receipts are polled. Only delivered
+to avoid posting twice. Pending receipts are polled. Only delivered
 settles an inbound turn. Status shows ages and counts, never message contents.
 The doctor checks platform, store, scripting, account, wire, activity, backlog
 and caps. A missing pin prevents all checks.
