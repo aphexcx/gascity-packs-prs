@@ -1093,7 +1093,10 @@ def test_staged_hand_back_and_bounded_wait_are_unchanged_byte_for_byte() -> None
 # that carry a ruled phrase are wrapped at its growth. An operator's later
 # decision (gp-rhgs) put eight lines in place of the RULE head's two: a
 # mistake is caught by a check first, and by a written rule only when no
-# check can catch it, with the reason. Twenty-one lines in all.
+# check can catch it, with the reason. Its second round names a city file
+# by `$GC_CITY_PATH`, never the expanded path, since the note becomes a
+# bead comment, and puts the judgment on its own line. Twenty-three lines
+# in all.
 POSTMORTEM_LINES = (
     "  Before a blocked or abandoned close, write one postmortem note\n"
     "  of at most 1,500 characters\n"
@@ -1101,12 +1104,14 @@ POSTMORTEM_LINES = (
     '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
     '  ticket, a papercut, or "nothing yet"), RULE (first `CHECK: <path> <the\n'
     "  lint, hook, guard refusal, spec-lint row or test in it that now fails\n"
-    "  on this mistake>`, the path first: a city file by its absolute path or\n"
+    "  on this mistake>`, the path first: a city file as\n"
+    "  `$GC_CITY_PATH/<its path under the city>`, never the expanded path, or\n"
     "  a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line\n"
     "  on how it was shown to fail on the mistake, or `not proven` and the\n"
     "  read that would tell; else `PROPOSED:` one sentence of manner for the\n"
-    "  mayor, only when no check can catch the mistake, with `JUDGMENT:` why\n"
-    "  no check can; or `none, because ...`), and SOURCES. Its first line\n"
+    "  mayor, only when no check can catch the mistake, with\n"
+    "  `JUDGMENT: <why no check can>` on its own line; or `none, because ...`),\n"
+    "  and SOURCES. Its first line\n"
     "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
     "  (your evidence folder when you have one) and add it to the bead as one\n"
     '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'
@@ -1149,8 +1154,8 @@ def postmortem_note_rule() -> str:
 
 
 def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
-    assert len(POSTMORTEM_LINES.splitlines()) == 21
-    assert len(POSTMORTEM_LINES) == 1423
+    assert len(POSTMORTEM_LINES.splitlines()) == 23
+    assert len(POSTMORTEM_LINES) == 1495
     assert POSTMORTEM_LINES.isascii()
     text = fragment()
     assert text.count(POSTMORTEM_LINES) == 1
@@ -1180,17 +1185,20 @@ def test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it() -> None:
 def test_postmortem_note_names_its_six_heads_in_order() -> None:
     rule = postmortem_note_rule()
     heads = rule.split("under six heads:", 1)[1].split("Its first line", 1)[0]
-    # Every word in capitals there is a head, in order, save UTC and the
-    # CHECK:, PROPOSED: and JUDGMENT: markers the RULE head carries.
+    # Every word in capitals there is a head, in order, save UTC, the
+    # CHECK:, PROPOSED: and JUDGMENT: markers the RULE head carries, and the
+    # GC, CITY and PATH of `$GC_CITY_PATH`.
     found = [word for word in re.findall(r"[A-Z]{2,}(?: [A-Z]{2,})*", heads)
-             if word not in ("UTC", "CHECK", "PROPOSED", "JUDGMENT")]
+             if word not in ("UTC", "CHECK", "PROPOSED", "JUDGMENT", "GC", "CITY", "PATH")]
     assert found == POSTMORTEM_HEADS
     assert ("RULE (first `CHECK: <path> <the lint, hook, guard refusal, spec-lint row or test in it "
-            "that now fails on this mistake>`, the path first: a city file by its absolute path or "
+            "that now fails on this mistake>`, the path first: a city file as "
+            "`$GC_CITY_PATH/<its path under the city>`, never the expanded path, or "
             "a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line on how it was "
             "shown to fail on the mistake, or `not proven` and the read that would tell; else "
             "`PROPOSED:` one sentence of manner for the mayor, only when no check can catch the "
-            "mistake, with `JUDGMENT:` why no check can; or `none, because ...`)") in heads
+            "mistake, with `JUDGMENT: <why no check can>` on its own line; "
+            "or `none, because ...`)") in heads
 
 
 def test_postmortem_rule_head_names_a_check_first_and_a_written_rule_only_with_its_judgment() -> None:
@@ -1199,11 +1207,23 @@ def test_postmortem_rule_head_names_a_check_first_and_a_written_rule_only_with_i
     # check's path comes first, where a count of the notes reads it.
     rule_head = postmortem_note_rule().split("RULE (", 1)[1].split("), and SOURCES.", 1)[0]
     assert rule_head.startswith("first `CHECK: <path> ")
-    markers = ("`CHECK:", "`PROPOSED:`", "`JUDGMENT:`", "`none, because ...`")
+    markers = ("`CHECK:", "`PROPOSED:`", "`JUDGMENT: <", "`none, because ...`")
     for marker in markers:
         assert rule_head.count(marker) == 1, marker
     places = [rule_head.index(marker) for marker in markers]
     assert places == sorted(places)
+
+
+def test_postmortem_rule_head_names_a_city_file_without_a_home_path_and_the_judgment_on_its_own_line() -> None:
+    # The note becomes a bead comment, and this rig's tickets are public: a
+    # city file is named by `$GC_CITY_PATH`, never by the expanded path,
+    # which carries the host's home directory. The city's note form asks
+    # for the judgment on its own line.
+    rule_head = postmortem_note_rule().split("RULE (", 1)[1].split("), and SOURCES.", 1)[0]
+    assert rule_head.count("a city file as `$GC_CITY_PATH/<its path under the city>`, "
+                           "never the expanded path, or") == 1
+    assert "absolute path" not in postmortem_note_rule()
+    assert rule_head.count("with `JUDGMENT: <why no check can>` on its own line;") == 1
 
 
 def test_postmortem_note_is_capped_at_1500_characters() -> None:
@@ -1240,9 +1260,17 @@ def test_postmortem_note_is_copied_to_the_home_a_citys_prompt_names_and_the_pack
     assert ("When your city's prompt names a postmortem home, also copy it there as "
             "`<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close reason.") in rule
     assert rule.count("copy it") == 1
-    # The pack itself names no path for that home: the one slash in the note
-    # is in the RULE head's placeholder for a check's repository.
-    assert rule.count("/") == rule.count("`<owner/repo>:<path>@<40-hex sha>`") == 1
+    # The pack itself names no path for that home: the note's two slashes
+    # sit in the RULE head's two placeholders, a check's city file and a
+    # check's repository file.
+    placeholders = ("`$GC_CITY_PATH/<its path under the city>`", "`<owner/repo>:<path>@<40-hex sha>`")
+    for placeholder in placeholders:
+        assert rule.count(placeholder) == 1, placeholder
+    assert rule.count("/") == 2
+    rest = rule
+    for placeholder in placeholders:
+        rest = rest.replace(placeholder, "")
+    assert "/" not in rest
 
 
 def test_postmortem_note_is_a_record_not_a_rule() -> None:
