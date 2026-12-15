@@ -2264,14 +2264,15 @@ func TestMissingInventorySpaceReturnsNotFound(t *testing.T) {
 	f := setup(t)
 	p := wire.PublishRequest{Conversation: conversation("spaces/gone"), Text: "hello", IdempotencyKey: "gone"}
 	got := f.send(t, p)
-	if got.Delivered || got.FailureKind != "not_found" || got.RetryAfter != 0 {
+	if got.Delivered || got.FailureKind != "not_found" || got.RetryAfter != 0 || len(got.Metadata) != 0 {
 		t.Fatalf("missing space receipt: %+v", got)
 	}
 	cmd := command("gone-command")
 	cmd["conversation_id"] = "spaces/gone"
 	_, raw, _ := f.call(t, "/commands/publish", cmd)
 	result := decode[CommandResult](t, raw)
-	if result.Delivered || result.FailureKind != "not_found" || result.RetryAfter != 0 {
+	if result.Delivered || result.FailureKind != "not_found" || result.RetryAfter != 0 ||
+		result.GoogleHTTPStatus != 0 || result.GoogleStatus != "" || result.GoogleReason != "" {
 		t.Fatalf("missing space command: %+v", result)
 	}
 }
@@ -2702,7 +2703,7 @@ func TestCallerDirectRetryReportsBindingReason(t *testing.T) {
 			cmd["session_id"] = session
 			_, raw, _ := f.call(t, "/commands/publish", cmd)
 			first := decode[CommandResult](t, raw)
-			if first.Delivered || first.FailureKind != "transient" || !strings.Contains(first.Reason, "temporarily unavailable") {
+			if first.Delivered || first.FailureKind != "transient" || !strings.Contains(first.Reason, "Google HTTP 503") {
 				t.Fatalf("first attempt: %+v", first)
 			}
 			f.restart(t) // Reload the caller-owned failure, then retry with healthy Chat.
