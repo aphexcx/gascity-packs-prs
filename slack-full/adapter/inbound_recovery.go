@@ -26,6 +26,34 @@ import (
 // from the channel's normal buffer. A busy composer must not block new traffic.
 var inboundHoldBackoff = []time.Duration{20 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute}
 
+const activeReceiptInterval = 5 * time.Second
+
+// A completed fan-out with explicit zero-byte evidence leaves no in-flight
+// paste to wait for. Keep the quiet ladder for incomplete, contradictory or
+// missing evidence, transport failures and history replay.
+func (r *inboundRecovery) retryDelay(step int, receipt deliveryReceipt, err error) time.Duration {
+	delay := retryLadderDelay(inboundHoldBackoff, step, r.ceiling)
+	if !r.gated || (err != nil && !errors.Is(err, errDeliveryUnvouched)) ||
+		receipt.postStatus < 200 || receipt.postStatus >= 300 || !receipt.present ||
+		!receipt.deliveredOK || receipt.deliveredUnit != "bytes" || receipt.delivered != 0 ||
+		!receipt.expectedOK || receipt.expectedUnit != "bytes" || receipt.expected <= 0 || len(receipt.members) == 0 {
+		return delay
+	}
+	none := func(status string) bool {
+		s := normalizeReceiptStatus(status)
+		return s == "failed" || s == "held"
+	}
+	if !none(receipt.status) {
+		return delay
+	}
+	for _, m := range receipt.members {
+		if !none(m.Status) || !m.DeliveredOK || m.DeliveredUnit != "bytes" || m.Delivered != 0 {
+			return delay
+		}
+	}
+	return min(delay, activeReceiptInterval)
+}
+
 func retryLadderDelay(ladder []time.Duration, attempt int, ceiling time.Duration) time.Duration {
 	if attempt >= len(ladder) {
 		attempt = len(ladder) - 1
@@ -724,14 +752,14 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	if e.HeldAt.IsZero() {
 		e.HeldAt = now
 	}
-	e.NextAttemptAt = now.Add(retryLadderDelay(inboundHoldBackoff, 0, r.ceiling))
+	e.NextAttemptAt = now.Add(r.retryDelay(0, receipt, nil))
 	if deadline := e.HeldAt.Add(r.bound); e.NextAttemptAt.After(deadline) {
 		e.NextAttemptAt = deadline
 	}
 	if receipt.verdict(r.gated) == receiptHeld {
 		e.PendingReceiptID = receipt.id
 		e.PendingReceipt = true
-		e.PendingSince, e.NextPollAt = now, now.Add(5*time.Second)
+		e.PendingSince, e.NextPollAt = now, now.Add(activeReceiptInterval)
 	}
 	r.state.Entries[key] = e
 	r.noteMissedLocked(e)
@@ -1101,14 +1129,16 @@ func (e inboundRecoveryEntry) inactive() bool {
 }
 
 func (r *inboundRecovery) pollDelay(e inboundRecoveryEntry) time.Duration {
-	since := e.PendingSince
-	if since.IsZero() {
-		since = e.HeldAt
-	}
-	if r.now().Sub(since) >= 2*time.Minute {
+	if !e.DeadLetteredAt.IsZero() && r.now().Sub(e.PendingSince) >= 2*time.Minute {
 		return 30 * time.Second
 	}
-	return 5 * time.Second
+	return activeReceiptInterval
+}
+
+type recoveryPollResult struct {
+	state   receiptPollState
+	receipt deliveryReceipt
+	err     error
 }
 
 func (r *inboundRecovery) tick(startup bool) {
@@ -1200,8 +1230,13 @@ func (r *inboundRecovery) tick(startup bool) {
 	})
 	// A follower's rung wakes the oldest entry sharing its destination.
 	pressure := map[string]bool{}
+	pollDue := map[string]bool{}
 	for _, key := range keys {
 		e := r.state.Entries[key]
+		if e.PendingReceipt && !e.inactive() && (!now.Before(e.NextPollAt) ||
+			(e.DeadLetteredAt.IsZero() && now.Sub(e.HeldAt) >= r.bound)) {
+			pollDue[e.PendingReceiptID] = true
+		}
 		if e.inactive() || e.Reaction || e.PendingReceipt || !e.DeadLetteredAt.IsZero() || now.Before(e.NextAttemptAt) {
 			continue
 		}
@@ -1211,6 +1246,10 @@ func (r *inboundRecovery) tick(startup bool) {
 	}
 	r.mu.Unlock()
 	blocked := map[string]bool{}
+	released := map[string]bool{}
+	// One poll per submitted envelope per pass. Its rows can have slightly
+	// different deadlines because they were persisted one at a time.
+	polls := make(map[string]recoveryPollResult)
 	for _, key := range keys {
 		if r.stopping != nil && r.stopping() {
 			break
@@ -1257,10 +1296,11 @@ func (r *inboundRecovery) tick(startup bool) {
 			continue
 		}
 		orderKeys := recoveryOrderKeys(e)
-		blockedHere, pushed := false, false
+		blockedHere, pushed, predecessorDone := false, false, false
 		for _, k := range orderKeys {
 			blockedHere = blockedHere || blocked[k]
 			pushed = pushed || pressure[k]
+			predecessorDone = predecessorDone || released[k]
 		}
 		block := func() {
 			if !e.Reaction {
@@ -1303,11 +1343,11 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		due := atBound || e.Landed || clockDue
 		if e.PendingReceipt {
-			due = due || !now.Before(e.NextPollAt)
+			due = due || pollDue[e.PendingReceiptID]
 		} else {
 			// Follower pressure advances the active HOLD ladder, never a
 			// history replay's persisted cooldown.
-			due = due || !now.Before(e.NextAttemptAt) || (pushed && e.DeadLetteredAt.IsZero())
+			due = due || !now.Before(e.NextAttemptAt) || ((pushed || predecessorDone) && e.DeadLetteredAt.IsZero())
 		}
 		if !due {
 			if e.DeadLetteredAt.IsZero() || !e.PendingReceipt || (!e.PendingSince.IsZero() && now.Sub(e.PendingSince) < r.bound) {
@@ -1316,7 +1356,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			continue
 		}
 		wasPending := e.PendingReceipt
-		receipt, err, clearPending := r.attempt(key, e, !blockedHere)
+		receipt, err, clearPending := r.attempt(key, e, !blockedHere, polls)
 		if errors.Is(err, errOfferState) {
 			log.Printf("inbound HOLD persistence retry: %v", err)
 			if atBound {
@@ -1419,6 +1459,11 @@ func (r *inboundRecovery) tick(startup bool) {
 				r.finished(e)
 			}
 			r.observe(receipt)
+			if !e.Reaction {
+				for _, k := range orderKeys {
+					released[k] = true
+				}
+			}
 			continue
 		}
 		refused := permanentDeliveryFailure(err, e.AliasSessionID != "")
@@ -1471,7 +1516,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			continue
 		}
 		if e.DeadLetteredAt.IsZero() {
-			e.NextAttemptAt = now.Add(retryLadderDelay(inboundHoldBackoff, e.RetryStep, r.ceiling))
+			e.NextAttemptAt = now.Add(r.retryDelay(e.RetryStep, receipt, err))
 			if deadline := e.HeldAt.Add(r.bound); e.NextAttemptAt.After(deadline) {
 				e.NextAttemptAt = deadline
 			}
@@ -1482,6 +1527,12 @@ func (r *inboundRecovery) tick(startup bool) {
 			e.ReplayNotBefore = now.Add(retryLadderDelay(inboundHoldBackoff, e.RetryStep, r.ceiling))
 			if !e.LastHeldAnswerAt.IsZero() {
 				deadline := e.LastHeldAnswerAt.Add(heldOfferInterval)
+				// Give an explicit redrive one prompt follow-up if it reached
+				// a still-held composer. Keep the minute clock for history.
+				if manual[e.Inbound.Conversation.ConversationID] && r.heldClockActive(e, now) {
+					deadline = now.Add(min(heldOfferInterval, r.retryDelay(e.RetryStep, receipt, err)))
+					e.NextAttemptAt = deadline
+				}
 				if e.ReplayNotBefore.After(deadline) {
 					e.ReplayNotBefore = deadline
 				}
@@ -1817,7 +1868,7 @@ func (r *inboundRecovery) resolveRecoveryAlias(e inboundRecoveryEntry) inboundRe
 
 // The final result says the previous pending receipt is resolved. That fact
 // survives a replacement POST's rejection or transport failure.
-func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend bool) (deliveryReceipt, error, bool) {
+func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend bool, polls map[string]recoveryPollResult) (deliveryReceipt, error, bool) {
 	e.Inbound.trustedFilePaths = e.TrustedFilePaths
 	if e.Landed {
 		return deliveryReceipt{followUpLanded: true}, nil, false
@@ -1831,7 +1882,12 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 		return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, nil, false
 	}
 	if e.PendingReceiptID != "" && r.poll != nil {
-		state, receipt, err := r.poll(context.Background(), e.PendingReceiptID)
+		result, ok := polls[e.PendingReceiptID]
+		if !ok {
+			result.state, result.receipt, result.err = r.poll(context.Background(), e.PendingReceiptID)
+			polls[e.PendingReceiptID] = result
+		}
+		state, receipt, err := result.state, result.receipt, result.err
 		if state == receiptPollConcluded && r.journal != nil {
 			r.journal(e, receipt)
 		}
