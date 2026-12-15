@@ -782,12 +782,14 @@ POSTMORTEM_LINES = (
     '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
     '  ticket, a papercut, or "nothing yet"), RULE (first `CHECK: <path> <the\n'
     "  lint, hook, guard refusal, spec-lint row or test in it that now fails\n"
-    "  on this mistake>`, the path first: a city file by its absolute path or\n"
+    "  on this mistake>`, the path first: a city file as\n"
+    "  `$GC_CITY_PATH/<its path under the city>`, never the expanded path, or\n"
     "  a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line\n"
     "  on how it was shown to fail on the mistake, or `not proven` and the\n"
     "  read that would tell; else `PROPOSED:` one sentence of manner for the\n"
-    "  mayor, only when no check can catch the mistake, with `JUDGMENT:` why\n"
-    "  no check can; or `none, because ...`), and SOURCES. Its first line\n"
+    "  mayor, only when no check can catch the mistake, with\n"
+    "  `JUDGMENT: <why no check can>` on its own line; or `none, because ...`),\n"
+    "  and SOURCES. Its first line\n"
     "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
     "  (your evidence folder when you have one) and add it to the bead as one\n"
     '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'

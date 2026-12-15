@@ -291,12 +291,14 @@ work beads, one of the five words `gc bd close` accepts:
   (or "not known" and the read that would tell), WHAT CHANGED (a fix, a
   ticket, a papercut, or "nothing yet"), RULE (first `CHECK: <path> <the
   lint, hook, guard refusal, spec-lint row or test in it that now fails
-  on this mistake>`, the path first: a city file by its absolute path or
+  on this mistake>`, the path first: a city file as
+  `$GC_CITY_PATH/<its path under the city>`, never the expanded path, or
   a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line
   on how it was shown to fail on the mistake, or `not proven` and the
   read that would tell; else `PROPOSED:` one sentence of manner for the
-  mayor, only when no check can catch the mistake, with `JUDGMENT:` why
-  no check can; or `none, because ...`), and SOURCES. Its first line
+  mayor, only when no check can catch the mistake, with
+  `JUDGMENT: <why no check can>` on its own line; or `none, because ...`),
+  and SOURCES. Its first line
   is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree
   (your evidence folder when you have one) and add it to the bead as one
   comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your
