@@ -14,8 +14,7 @@ await session(async ({ confirm, reader, disk, ask, gc }) => {
   gc('service', 'restart', 'imessage');
   await confirm('After the founder opening arrives, verify the saved floor and count older dates above it without reading text.');
   const s = disk.read('state');
-  check(s.floor && s.generation === live.generation && !s.sends.length && !s.rejected, 'floor');
-  check(reader.countOlder({ after: s.floor, since: disk.minute, generation: s.generation }) === 0, 'boundary');
+  reader.checkFloor(s, live.generation);
   const found = Object.values(s.chats).filter(c => c.open && c.kind === 'dm'
     && c.chat === (disk.policy.proofChat ?? s.proofChat) && disk.policy.founders.includes(c.members[0]));
   check(found.length === 1, 'founder');

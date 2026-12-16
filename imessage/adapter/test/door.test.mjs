@@ -201,6 +201,112 @@ test('pre-floor edits are never queried or replayed, newer edits reach gc once',
   assert.equal(b.status().state, 'ready');
 });
 
+const clearWire = f => fs.unlinkSync(path.join(f.dir, 'tripwire.json'));
+
+for (const reason of ['old chat', 'wrong login', 'wrong line', 'wrong native id', 'early date',
+  'first edit', 'first reaction', 'first account', 'first batch date']) {
+  test('clearing passes only the refused row: ' + reason, async t => {
+    const { f, chat, add, old, db, a, restart } = await prepare(t);
+    const good = chat('allowed');
+    const other = chat('unverified');
+    const first = reason.startsWith('first');
+    if (!first || reason === 'first batch date') add(good, f.policy.opening);
+    if (!first) await a.poll();
+    const before = a.status().row;
+    const bad = add(reason === 'old chat' ? old : other, f.policy.opening + ' withheld', {
+      ...(['wrong login', 'first account'].includes(reason) && { account: 'unverified' }),
+      ...(reason === 'wrong line' && { line: 'mismatch' }),
+      ...(reason.endsWith('date') && { at: f.now() - 1 }),
+    });
+    if (reason === 'wrong native id') db.prepare("UPDATE chat SET account_id='mismatch' WHERE ROWID=?").run(other);
+    if (reason === 'first edit') db.prepare('UPDATE message SET date_edited=1 WHERE ROWID=?').run(bad);
+    if (reason === 'first reaction') db.prepare('UPDATE message SET associated_message_type=2001 WHERE ROWID=?').run(bad);
+    await a.poll();
+    assert.equal(f.read('tripwire').reads, true);
+    assert.equal(a.status().row, before);
+    const later = add(good, f.policy.opening + ' later');
+    await a.poll();
+    assert.equal(a.status().row, before);
+    assert.equal(a.status().rejected, 1);
+    await assert.rejects(a.send(send(good)), /wire/);
+    clearWire(f);
+    const b = reason === 'first edit' ? a : restart().a;
+    await b.poll();
+    const snapshot = () => [b.status().row, b.status().rejected, f.posts.length, f.alerts.length];
+    assert.deepEqual(snapshot(), [later, 1, first && reason !== 'first batch date' ? 1 : 2, 1]);
+    assert.equal(b.status().state, 'ready');
+    assert.match(f.posts.at(-1).turn.text, /later/);
+    assert.deepEqual(b.list(), [{ chat: String(good), kind: 'dm' }]);
+    assert.equal(Object.keys(f.read('state').chats).length, 1);
+    db.prepare('UPDATE message SET date_edited=2 WHERE ROWID=?').run(bad);
+    const c = restart().a;
+    await c.poll();
+    assert.equal(c.status().state, 'ready');
+    assert.equal(c.status().rejected, 1);
+    assert.equal(f.posts.length, Object.keys(f.read('state').journal).length);
+    assert.doesNotMatch(JSON.stringify([f.posts, f.read('state'), f.alerts]), /withheld/);
+  });
+}
+
+test('reviewed rows stay out of an open chat even after a later edit fixes their binding', async t => {
+  const { f, chat, add, db, a, restart } = await prepare(t);
+  const id = chat('fresh');
+  add(id, f.policy.opening);
+  await a.poll();
+  const bad = add(id, 'withheld row', { line: 'other' });
+  const good = add(id, 'visible row');
+  await a.poll();
+  clearWire(f);
+  db.prepare('UPDATE message SET destination_caller_id=?, date_edited=1 WHERE ROWID=?').run(f.pin.line, bad);
+  const b = restart().a;
+  await b.poll();
+  const history = await b.read(String(id));
+  assert.deepEqual(history.map(row => row.text), ['visible row']);
+  assert.deepEqual([b.status().row, b.status().rejected, f.posts.length], [good, 1, 2]);
+  assert.doesNotMatch(JSON.stringify([f.read('state'), f.posts]), /withheld row/);
+});
+
+test('install floor counts only unreviewed refusals and still checks new early dates', async t => {
+  const { f, chat, add, a, door } = await prepare(t);
+  const id = chat('fresh');
+  add(id, f.policy.opening);
+  await a.poll();
+  add(id, 'too early', { at: 1 });
+  await a.poll();
+  const stopped = f.read('state');
+  clearWire(f);
+  await a.poll();
+  const s = f.read('state');
+  assert.deepEqual([stopped.unreviewed, s.unreviewed, s.rejected, s.cursor], [1, 0, 1, s.floor + 1]);
+  assert.throws(() => door.reader.checkFloor(stopped, s.generation), /floor/);
+  door.reader.checkFloor(s, s.generation);
+  add(id, 'new early date', { at: 1 });
+  assert.throws(() => door.reader.checkFloor(s, s.generation), /boundary/);
+});
+
+for (const cause of ['messages-closed', 'scripting-permission']) {
+  test('unavailable reading holds only sends: ' + cause, async t => {
+    const { f, chat, add, a, script } = await prepare(t);
+    const id = chat('fresh');
+    const live = script.inspect;
+    script.inspect = () => ({ ...f.meta, account: null, line: null, running: cause !== 'messages-closed', scripting: false });
+    add(id, f.policy.opening);
+    await a.poll();
+    await assert.rejects(a.send(send(id)));
+    assert.deepEqual([a.status().rejected, f.posts.length, f.sent.length, f.alerts.map(x => x.kind)], [0, 1, 0, [cause]]);
+    assert.equal((await a.doctor()).accountCause, cause);
+    assert.equal((await a.doctor()).wire, 'green');
+    script.inspect = live;
+    await a.poll();
+    assert.equal((await a.doctor()).account, 'green');
+    assert.equal((await a.send(send(id))).state, 'delivered');
+    assert.equal(f.sent.length, 1);
+    script.inspect = () => ({ ...live(), accountID: 'different', account: null, line: null });
+    await a.poll();
+    assert.equal(f.read('tripwire').reads, true);
+  });
+}
+
 test('replaced store blocks reading and dispatch', async t => {
   const { f, chat, add, a, dbFile } = await prepare(t);
   const id = chat('fresh');

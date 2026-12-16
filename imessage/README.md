@@ -65,8 +65,14 @@ restart. One supervised writer owns this directory.
 | `pin.json` | `account` (login), `accountID` (exact native ID independently verified by the founder), `line`, `minute` (ISO minute with explicit offset) |
 | `policy.json` | `version` (measured macOS build), `founders`, `company`, `opening`, `proofChat`, optional `contacts` mapping direct chat IDs to handles, `types` (MIME list), `maxBytes`, `zone` (IANA), local hours `from` inclusive and `until` exclusive, positive limits `day`, `chatHour`, `firstDay`, `firstWeek`, `gapMs`, `unsureDay`, `proofDelayMs` and `staleMs` |
 | `arm.json` | Copy of the pin fields plus `word`, current boot and application instance `epoch`, and `mode` of `watched` or `normal`. Only the mayor writes this after the founder confirms both permissions. Use watched for the first direct reply. |
-| `state.json`, `established.json` | Atomic journal, ledger, cursor, floor, opened chats and startup marker. Back up together. Missing established state or corruption requires investigation. |
+| `state.json`, `established.json` | Atomic journal, ledger, cursor, floor, opened chats and startup marker. `rejected` is cumulative. Installation checks `unreviewed` and any newly found early dates. `refused` keeps row IDs only. Back up together. Missing established state or corruption requires investigation. |
 | `tripwire.json` | Durable stop. Only the mayor may remove it after investigating with a founder and receiving their word. Never reset a cursor on a new store generation. |
+
+A refused row stops reads and sends without advancing the cursor. After the
+mayor clears the wire, the next poll skips that row permanently and processes
+the remaining messages in order. This also works before the first opening.
+The mayor does not edit the cursor or select a row. A changed store still
+stops the reader.
 
 Omit `proofChat` to bind the first newly opened founder DM at installation.
 For uploads, include an `extensions` map from each permitted MIME type to a
@@ -78,6 +84,9 @@ line and participants, and be newer than the chat sequence recorded at
 watch startup. Even an approved first contact cannot use a pre-existing or
 unverifiable chat. A process change invalidates the arm. The mayor can
 re-arm only after confirming the new epoch and account with a founder.
+If Messages is closed or scripting permission is missing, the account doctor
+and alert name the cause. Reads continue and sends wait for a verified
+reading. A different or ambiguous account still trips the wire.
 If the native ID cannot be verified, leave the line disarmed. A stored alias
 cannot prove which identity a recipient saw. These checks prevent mistakes
 by cooperating processes that share one user. They do not isolate them.
@@ -136,9 +145,27 @@ clock. The reader supplies these operations.
   to another device. The operator must verify the receiving phone.
 
 State is written through a synced temporary file, rename and directory sync
-before each external handoff. An unanswered inbound POST is held for inspection
-to avoid posting twice. Pending receipts are polled. Only delivered
-settles an inbound turn. Status shows ages and counts, never message contents.
+before each external handoff. Only `delivered` settles an inbound turn.
+The adapter polls a pending receipt. It leaves a terminal pending turn held
+and marks `no_route` dead. Neither is posted again. A turn that becomes held
+or dead alerts the mayor once with the kind, count and time.
+
+After a failed or partial delivery, a lost receipt or an unanswered POST,
+the adapter retries the saved turn with the same conversation, provider
+message ID and dedup key. Each cycle allows one attempt and four retries,
+after 2, 15, 60 and 120 seconds. If all fail, the adapter keeps the turn
+and starts another cycle on its next pass. Status and `/healthz` report
+`owed` and the oldest `owedSince` time in Unix milliseconds until recovery.
+
+When a delivery times out, gc uses the retained receipt to prevent a second
+copy. A message can arrive twice if gc restarts or evicts that receipt
+between delivery and retry.
+
+See gc at `4e1d27f87551`, `internal/api/handler_extmsg.go` lines 462–496 and
+510–539 and `internal/extmsg/inbound_receipt_store.go` lines 58–79, 131–139
+and 234–253.
+
+Status shows ages and counts, never message contents.
 The doctor checks platform, store, scripting, account, wire, activity, backlog
 and caps. A missing pin prevents all checks.
 

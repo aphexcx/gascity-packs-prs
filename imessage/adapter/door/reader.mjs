@@ -37,9 +37,9 @@ function selection(db, q, mutations = false) {
     'FROM message m LEFT JOIN chat_message_join j ON j.message_id=m.ROWID',
     'LEFT JOIN chat c ON c.ROWID=j.chat_id AND c.ROWID>?',
     'LEFT JOIN handle h ON h.ROWID=m.handle_id',
-    'WHERE m.ROWID>? AND m.date>=?',
+    'WHERE m.ROWID>? AND m.date>=? AND m.ROWID NOT IN (SELECT value FROM json_each(?))',
   ];
-  const args = [q.chatFloor, q.after, lowerDate(q)];
+  const args = [q.chatFloor, q.after, lowerDate(q), JSON.stringify(q.refused ?? [])];
   if (q.chat) { sql.push('AND j.chat_id=?'); args.push(Number(q.chat)); }
   if (mutations) {
     sql.push("AND m.ROWID<=? AND (m.date_edited>0 OR m.date_retracted>0 OR " +
@@ -115,8 +115,10 @@ export function createDoor({ dbFile, script, pin, policy, mediaRoot, waitMs = 80
   }
   const rows = (db, q, mutations) => selection(db, q, mutations)
     .map(item => normalize(db, item, q, mediaRoot, policy, pin));
-  const rejected = (db, q) => db.prepare('SELECT count(*) AS n FROM message WHERE ROWID>? AND (date IS NULL OR date<?)')
-    .get(q.after, lowerDate(q)).n;
+  // Locate a date refusal without projecting its body or skipping an earlier good row.
+  const rejected = (db, q) => db.prepare('SELECT count(*) AS n, min(ROWID) AS id FROM message ' +
+    'WHERE ROWID>? AND (date IS NULL OR date<?) AND ROWID NOT IN (SELECT value FROM json_each(?))')
+    .get(q.after, lowerDate(q), JSON.stringify(q.refused ?? []));
   const reader = {
     async inspect() {
       const live = await script.inspect();
@@ -132,20 +134,22 @@ export function createDoor({ dbFile, script, pin, policy, mediaRoot, waitMs = 80
     },
     watch(q) {
       return query(q.generation, db => {
-        if (q.after === null) {
-          tail ??= { after: sequence(db, 'message'), chatFloor: sequence(db, 'chat') };
-          q = { ...q, ...tail };
+        if (q.floor == null) {
+          tail ??= q.start ?? { after: sequence(db, 'message'), chatFloor: sequence(db, 'chat') };
+          q = { ...q, after: q.after ?? tail.after, chatFloor: tail.chatFloor };
           // Establish the date bound before projecting any bodies in this batch.
-          q.floorNanos = db.prepare('SELECT CAST(date AS TEXT) AS stamp FROM message WHERE ROWID>? AND date>=? ORDER BY ROWID LIMIT 1')
-            .get(q.after, nanos(q.since))?.stamp;
+          q.floorNanos = db.prepare('SELECT CAST(date AS TEXT) AS stamp FROM message WHERE ROWID>? AND date>=? ' +
+            'AND ROWID NOT IN (SELECT value FROM json_each(?)) ORDER BY ROWID LIMIT 1')
+            .get(q.after, nanos(q.since), JSON.stringify(q.refused ?? []))?.stamp;
         }
-        if (rejected(db, q)) return { rejected: true, rows: [] };
+        const refusal = rejected(db, q);
+        if (refusal.n) return { rejected: refusal.id, rows: [], start: tail };
         const batch = rows(db, q);
         if (q.floor != null) {
           const changes = rows(db, { ...q, after: q.floor, through: q.after }, true);
           batch.push(...changes.map(row => ({ ...row, mutation: true })));
         }
-        return { rows: batch };
+        return { rows: batch, start: tail };
       });
     },
     history: q => query(q.generation, db => rows(db, q)),
@@ -171,7 +175,12 @@ export function createDoor({ dbFile, script, pin, policy, mediaRoot, waitMs = 80
         return { ...row, chat, kind: kind(row.style), members: members(db, Number(chat)) };
       });
     },
-    countOlder: q => query(q.generation, db => rejected(db, q)),
+    countOlder: q => query(q.generation, db => rejected(db, q).n),
+    checkFloor(s, generation) {
+      check(s.floor && s.generation === generation && !s.sends.length && !(s.unreviewed ?? s.rejected), 'floor');
+      check(reader.countOlder({ after: s.floor, since: Date.parse(pin.minute), floorNanos: s.floorNanos,
+        generation, refused: s.refused }) === 0, 'boundary');
+    },
   };
   async function sender(request) {
     const live = await reader.inspect();
