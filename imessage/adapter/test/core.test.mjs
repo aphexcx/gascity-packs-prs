@@ -123,7 +123,7 @@ test('pending polls its receipt, retries a failed receipt and alerts once for a 
   assert.deepEqual(Object.keys(f.alerts[0]).sort(), ['at', 'count', 'kind']);
 });
 
-test('a lost receipt resumes the same turn once gc no longer has an active delivery', async t => {
+test('a lost receipt after an in-flight post resumes the same turn', async t => {
   const f = fixture(t);
   const post = f.gc.post;
   f.gc.post = async turn => {
@@ -142,6 +142,104 @@ test('a lost receipt resumes the same turn once gc no longer has an active deliv
   assert.deepEqual(f.posts[0].turn, f.posts[1].turn);
   assert.equal(f.read('state').journal[f.posts[0].turn.dedup_key].state, 'done');
 });
+
+const member = (delivered_bytes, expected_bytes = 12, status = 'pending') =>
+  ({ status, delivered_bytes, expected_bytes });
+
+test('a whole member copy in the post survives restart and a lost receipt', async t => {
+  const f = fixture(t);
+  const post = f.gc.post;
+  f.gc.post = async turn => {
+    await post(turn);
+    return { delivery: { status: 'pending', receipt_id: 'mixed',
+      members: [member(3, 12, 'partial'), member(12, 12, 'delivered')] } };
+  };
+  f.gc.receipt = async () => ({ state: 'unknown' });
+  f.row();
+  await (await start(f)).poll();
+  const key = f.posts[0].turn.dedup_key;
+  assert.equal(f.read('state').journal[key].state, 'pending');
+  const a = await start(f);
+  await a.poll();
+  f.tick();
+  await a.poll();
+  assert.equal(f.posts.length, 1);
+  assert.equal(f.read('state').journal[key].state, 'done');
+  assert.equal(a.status().owed, 0);
+  assert.deepEqual(f.alerts, []);
+});
+
+test('a whole copy confirmed by a pending receipt reaches the session once over three hours', async t => {
+  const f = fixture(t);
+  const hour = 60 * 60 * 1000;
+  const session = [];
+  let receipt, expired = 0;
+  const post = f.gc.post;
+  f.gc.post = async turn => {
+    await post(turn);
+    if (!receipt) {
+      session.push(turn.provider_message_id);
+      receipt = { id: 'receipt-' + session.length, at: f.now() };
+    }
+    return { delivery: { status: 'pending', receipt_id: receipt.id } };
+  };
+  f.gc.receipt = async id => {
+    if (f.now() - receipt.at > hour) {
+      receipt = null;
+      expired++;
+      return { state: 'unknown', receipt_id: id };
+    }
+    return { state: 'concluded', delivery: { status: 'pending', receipt_id: id, members: [member(12)] } };
+  };
+  f.row();
+  const a = await start(f);
+  await a.poll();
+  for (let minute = 1; minute <= 180; minute++) {
+    f.tick(60000);
+    await a.poll();
+  }
+  assert.deepEqual([f.posts.length, session.length, expired], [1, 1, 1]);
+  assert.equal(f.read('state').journal[f.posts[0].turn.dedup_key].state, 'done');
+  assert.equal(a.status().owed, 0);
+  assert.deepEqual(f.alerts, []);
+});
+
+for (const [reason, members] of [
+  ['no members', []],
+  ['queued for replacement', [member(0)]],
+  ['zero expected bytes', [member(0, 0)]],
+  ['contradictory counts', [member(13), member(11)]],
+  ['missing counts', [{ status: 'pending' }]],
+  ['no whole member despite matching totals', [member(12, 12, 'failed')]],
+]) {
+  test('an expired ambiguous receipt backs off and stops after delivery: ' + reason, async t => {
+    const f = fixture(t);
+    const post = f.gc.post;
+    f.gc.post = async turn => {
+      await post(turn);
+      return { delivery: { status: 'pending', receipt_id: 'uncertain' } };
+    };
+    f.gc.receipt = async () => ({ state: 'concluded', delivery: { status: 'pending', members } });
+    f.row();
+    const a = await start(f);
+    await a.poll();
+    await a.poll();
+    f.gc.receipt = async () => ({ state: 'unknown' });
+    await a.poll();
+    f.gc.post = post;
+    f.tick(1999);
+    await a.poll();
+    assert.equal(f.posts.length, 1);
+    f.tick(1);
+    await a.poll();
+    f.tick(3600000);
+    await a.poll();
+    assert.equal(f.posts.length, 2);
+    assert.deepEqual(f.posts[1].turn, f.posts[0].turn);
+    assert.equal(f.read('state').journal[f.posts[0].turn.dedup_key].state, 'done');
+    assert.equal(a.status().owed, 0);
+  });
+}
 
 test('spent retries leave an owed turn across restart and resume without an operator', async t => {
   const f = fixture(t);

@@ -132,12 +132,14 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       entry.attempts = (entry.attempts ?? 0) + 1;
       entry.next = now() + (retryDelays[entry.attempts - 1] ?? 0);
       delete entry.receipt;
+      delete entry.wholeCopy;
       save();
       try { answer = await gc.post(entry.turn); }
       catch { /* Unknown arrival follows the same schedule as failed delivery. */ }
     }
     const d = answer?.delivery;
-    if (d?.status === 'delivered') {
+    const lostReceipt = entry.state === 'pending' && !d && answer?.state === 'unknown';
+    if (d?.status === 'delivered' || (lostReceipt && entry.wholeCopy)) {
       entry.state = 'done';
       delete entry.turn;
       delete entry.owed;
@@ -147,9 +149,14 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       if (d.terminal || !present(d.receipt_id ?? entry.receipt)) return hold(entry, 'held');
       entry.state = 'pending';
       entry.receipt = d.receipt_id ?? entry.receipt;
+      // A running fan-out can report pending before any paste. Remember only
+      // a whole copy at one member, never the sum across different members.
+      if (Array.isArray(d.members) && d.members.some(m =>
+        (m?.status === 'pending' || m?.status === 'delivered') &&
+        Number.isSafeInteger(m.expected_bytes) && m.expected_bytes > 0 &&
+        m.delivered_bytes === m.expected_bytes)) entry.wholeCopy = true;
     } else {
-      // An unknown receipt has no running fan-out. It can follow a gc restart.
-      if (entry.state === 'pending' && !d && answer?.state !== 'unknown') return hold(entry, 'held');
+      if (entry.state === 'pending' && !d && !lostReceipt) return hold(entry, 'held');
       const delay = retryDelays[(entry.attempts ?? 1) - 1];
       if (delay == null) return hold(entry, 'held', true);
       entry.state = 'posted';

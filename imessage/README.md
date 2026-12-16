@@ -145,14 +145,18 @@ clock. The reader supplies these operations.
   to another device. The operator must verify the receiving phone.
 
 State is written through a synced temporary file, rename and directory sync
-before each external handoff. Only `delivered` settles an inbound turn.
-The adapter polls a pending receipt. It leaves a terminal pending turn held
-and marks `no_route` dead. Neither is posted again. A turn that becomes held
-or dead alerts the mayor once with the kind, count and time.
+before each external handoff. A `delivered` answer settles an inbound turn.
+The adapter polls a pending receipt. It records proof of a whole copy when
+one pending or delivered member reports exactly the expected number of bytes
+and that number is positive. If gc later reports the receipt as `unknown`,
+that proof settles the turn. The adapter holds a terminal pending turn and
+marks `no_route` dead. Neither is posted again. A turn that becomes held or
+dead alerts the mayor once with the kind, count and time.
 
-After a failed or partial delivery, a lost receipt or an unanswered POST,
-the adapter retries the saved turn with the same conversation, provider
-message ID and dedup key. Each cycle allows one attempt and four retries,
+After a failed or partial delivery, a lost receipt without proof of a whole
+copy or an unanswered POST, the adapter retries the saved turn with the same
+conversation, provider message ID and dedup key. Each cycle allows one
+attempt and four retries,
 after 2, 15, 60 and 120 seconds. If all fail, the adapter keeps the turn
 and starts another cycle on its next pass. Status and `/healthz` report
 `owed` and the oldest `owedSince` time in Unix milliseconds until recovery.
