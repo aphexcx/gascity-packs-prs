@@ -129,7 +129,7 @@ type WakeTarget struct {
 	Agent CompanyAgent
 	Kind  string // wakeKindAmbient | wakeKindThreadAmbient | wakeKindTargeted | peer kinds
 	// Overlay marks a target admitted by the delivery worker's live-membership
-	// eligibility overlay (a stale-roster mention of a genuine live member). The
+	// eligibility overlay (a mention or verified thread participant). The
 	// pure router NEVER sets it — it is stamped only in company_delivery.go — and
 	// it drives the dm_bindings session fallback in ensureTargets (an overlay
 	// agent has no room binding by construction).
@@ -145,14 +145,11 @@ type RouteDecision struct {
 	Author AuthorClass
 	Wakes  []WakeTarget
 	Reason string
-	// OverlayCandidates lists the mentioned directory agents that were excluded
-	// from the wake set ONLY by roster membership/mention_wake, populated solely
-	// on the AuthorHuman mentioned_no_eligible path (empty on every other
-	// decision). It is the exact candidate set the delivery worker's
-	// live-membership eligibility overlay may admit as targeted wakes when a
-	// candidate's bot is a genuine live channel member — never persisted, never
-	// broadening ambient, never a non-directory identity.
-	OverlayCandidates []CompanyAgent
+	// OverlayCandidates require live channel membership before delivery.
+	// ComputeWakeSet proposes otherwise ineligible mentions only when no
+	// mention qualified. Untagged replies can instead propose authenticated
+	// prior participants in that exact thread. Neither changes room defaults.
+	OverlayCandidates []WakeTarget
 }
 
 // companyMentionTokenRE matches a canonical Slack user mention token in
@@ -315,7 +312,7 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 		// Exclusive mention routing: ambient is suppressed entirely, even
 		// when no mentioned agent turns out member+eligible.
 		seen := make(map[string]bool)
-		var driftCandidates []CompanyAgent
+		var driftCandidates []WakeTarget
 		candidateSeen := make(map[string]bool)
 		for _, a := range companyMentions {
 			if !dir.IsMember(room, a.Name) || !dir.IsMentionEligible(room, a.Name) {
@@ -325,7 +322,7 @@ func ComputeWakeSet(dir *CompanyDirectory, msg CompanyMessage, selfBotUserID str
 				// may admit when the roster has drifted from live channel state.
 				if !candidateSeen[a.BotUserID] {
 					candidateSeen[a.BotUserID] = true
-					driftCandidates = append(driftCandidates, *a)
+					driftCandidates = append(driftCandidates, WakeTarget{Agent: *a, Kind: wakeKindTargeted})
 				}
 				continue
 			}
