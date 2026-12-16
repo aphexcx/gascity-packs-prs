@@ -857,7 +857,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// ambient readers from this receipt-backed evidence, including after a
 		// restart. A failed write leaves this receipt retryable; participation must
 		// never exist only in memory.
-		if participant := verifiedThreadParticipant(dir, room, msg, decision, authorAgent); participant != "" && r.ThreadParticipantAgent != participant {
+		if participant := g.verifiedThreadParticipant(dir, room, msg, decision, authorAgent); participant != "" && r.ThreadParticipantAgent != participant {
 			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 				cur.ThreadParticipantAgent = participant
 			}); err != nil {
@@ -870,37 +870,29 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		// human thread replies retain configured ambient wakes and add prior
 		// authenticated participants under the distinct thread_ambient kind.
 		decision = g.addThreadAmbientWakes(dir, room, r, msg, decision)
-		if len(decision.Wakes) == 0 {
-			// Live-membership eligibility overlay (roster drift): a mention that
-			// would terminalize mentioned_no_eligible because company_directory.json
-			// is stale can still be mention-eligible when the mentioned agent's bot
-			// is a GENUINE live channel member (a workspace admin invited the app but
-			// no operator has recaptured the roster yet). The overlay only ADDS
-			// availability — a probe failure or a non-member leaves the fail-closed
-			// terminalize below intact — never persists to the directory, never
-			// broadens ambient, and never admits a non-directory identity.
-			if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
-				decision.Wakes = overlay
-				decision.Reason = ""
+		// A live thread participant can join configured readers. Mention
+		// candidates remain exclusive and only arise on mentioned_no_eligible.
+		if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
+			if len(decision.Wakes) == 0 {
 				// The arrival task never probes; on a cold member cache it
 				// could not see this wake. Start it now (it waits on nothing);
 				// a second observation is absorbed by the attempt marker and
 				// the stopwatch's first-only line.
 				g.observeAdmittedArrival(r, body)
-			} else {
-				// Admitted but nobody woken (bot author, empty ambient set,
-				// mentioned-but-ineligible with no live-member drift, …): terminal
-				// no_delivery carrying the machine-readable routing reason.
-				if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-					cur.Status = ingressStatusNoDelivery
-					cur.Reason = decision.Reason
-				}); err != nil {
-					log.Printf("company: finalize no_delivery %s: %v", id, err)
-					return deliverError
-				}
-				g.applyTerminalAck(r)
-				return deliverTerminal
 			}
+			decision.Wakes = append(decision.Wakes, overlay...)
+			decision.Reason = ""
+		}
+		if len(decision.Wakes) == 0 {
+			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+				cur.Status = ingressStatusNoDelivery
+				cur.Reason = decision.Reason
+			}); err != nil {
+				log.Printf("company: finalize no_delivery %s: %v", id, err)
+				return deliverError
+			}
+			g.applyTerminalAck(r)
+			return deliverTerminal
 		}
 
 		// Freeze the wake set into (agent, kind, delegation_key) triples. For
@@ -1324,10 +1316,9 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 	}
 }
 
-// admitRosterDriftWakes runs the live-membership eligibility overlay for a
-// terminal mentioned_no_eligible human decision. For each mentioned directory
-// agent excluded only by the (possibly stale) roster, it admits the agent as a
-// targeted wake iff the agent's bot_user_id is a LIVE member of the channel. The
+// admitRosterDriftWakes checks mentions or authenticated prior thread
+// participants excluded by the roster. A candidate keeps its original wake
+// kind and qualifies only if its bot_user_id is a live channel member. The
 // member set is fetched once per channel and cached (companyChannelMembersTTL);
 // any probe failure admits nobody (fail closed) so the check can only ADD
 // availability, never reduce it. Each admitted target increments
@@ -1355,10 +1346,10 @@ func (g *companyGateway) admitRosterDriftWakes(dir *CompanyDirectory, room *Comp
 // probes nothing, so the arrival task can share it with the worker.
 func rosterDriftOverlay(decision RouteDecision, members map[string]bool) []WakeTarget {
 	var out []WakeTarget
-	for i := range decision.OverlayCandidates {
-		a := decision.OverlayCandidates[i]
-		if members[a.BotUserID] {
-			out = append(out, WakeTarget{Agent: a, Kind: wakeKindTargeted, Overlay: true})
+	for _, candidate := range decision.OverlayCandidates {
+		if members[candidate.Agent.BotUserID] {
+			candidate.Overlay = true
+			out = append(out, candidate)
 		}
 	}
 	return out
