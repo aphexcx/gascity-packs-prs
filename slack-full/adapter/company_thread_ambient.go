@@ -29,13 +29,16 @@ func isCompanyThreadReply(msg CompanyMessage) bool {
 // participation evidence for this bot-authored turn. Text and raw event identity
 // are never authority: the delivery worker must already have corroborated the
 // author through bots.info, ComputeWakeSet must classify it as a company bot,
-// and the current directory must declare it a member of this exact room.
-func verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
+// and the roster or Slack must confirm membership in this exact room.
+func (g *companyGateway) verifiedThreadParticipant(dir *CompanyDirectory, room *CompanyRoom, msg CompanyMessage, decision RouteDecision, author *CompanyAgent) string {
 	if dir == nil || room == nil || author == nil || decision.Author != AuthorCompanyBot || !isCompanyThreadReply(msg) {
 		return ""
 	}
 	if !dir.IsMember(room, author.Name) {
-		return ""
+		members, ok := g.liveChannelMembers(room.ChannelID)
+		if !ok || !members[author.BotUserID] {
+			return ""
+		}
 	}
 	return author.Name
 }
@@ -61,27 +64,22 @@ func (g *companyGateway) addThreadAmbientWakes(dir *CompanyDirectory, room *Comp
 	for _, wake := range decision.Wakes {
 		existing[wake.Agent.Name] = true
 	}
-	participants := make(map[string]*CompanyAgent)
 	root := receiptRootTS(current, msg)
+	// threadParticipantsBefore returns distinct names in sorted order.
 	for _, participant := range g.threadParticipantsBefore(threadParticipantKey{
 		TeamID: msg.TeamID, ChannelID: msg.ChannelID, ThreadRootTS: root,
 	}, msg.TS) {
 		agent, ok := dir.AgentByName(participant)
-		if !ok || !dir.IsMember(room, agent.Name) || existing[agent.Name] {
+		if !ok || existing[agent.Name] {
 			continue
 		}
-		participants[agent.Name] = agent
-	}
-
-	// Directory agent names are unique slugs; sorting makes the frozen wake set
-	// deterministic even if receipt file enumeration order changes.
-	names := make([]string, 0, len(participants))
-	for name := range participants {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		decision.Wakes = append(decision.Wakes, WakeTarget{Agent: *participants[name], Kind: wakeKindThreadAmbient})
+		wake := WakeTarget{Agent: *agent, Kind: wakeKindThreadAmbient}
+		if !dir.IsMember(room, agent.Name) {
+			// A prior receipt proves authorship, not continuing membership.
+			decision.OverlayCandidates = append(decision.OverlayCandidates, wake)
+			continue
+		}
+		decision.Wakes = append(decision.Wakes, wake)
 	}
 	if len(decision.Wakes) > 0 {
 		decision.Reason = ""
@@ -218,8 +216,8 @@ func threadParticipantFromReceipt(r *IngressReceipt) (threadParticipantKey, thre
 		return threadParticipantKey{}, threadParticipantEvent{}, false
 	}
 	return threadParticipantKey{
-			TeamID: r.Origin.TeamID, ChannelID: r.Origin.ChannelID, ThreadRootTS: r.ThreadRootTS,
-		}, threadParticipantEvent{
-			Agent: r.ThreadParticipantAgent, TS: r.Origin.TS, ReceivedAt: r.ReceivedAt,
-		}, true
+		TeamID: r.Origin.TeamID, ChannelID: r.Origin.ChannelID, ThreadRootTS: r.ThreadRootTS,
+	}, threadParticipantEvent{
+		Agent: r.ThreadParticipantAgent, TS: r.Origin.TS, ReceivedAt: r.ReceivedAt,
+	}, true
 }
