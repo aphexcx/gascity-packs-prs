@@ -33,6 +33,16 @@ test('gc private callback uses the same guards, refuses multi-targets, returns o
   assert.equal((await fetch(url + '/healthz')).status, 200);
 });
 
+test('health reports the oldest owed time and count without message details', async t => {
+  const { service } = await import('../service.mjs');
+  const url = await listening(t, service({ status: () => ({
+    state: 'ready', owed: 1, owedSince: 1234, private: 'not published',
+  }) }));
+  const response = await fetch(url + '/healthz');
+  assert.deepEqual(await response.json(), { state: 'ready', owed: 1, owedSince: 1234 });
+  assert.equal(response.headers.get('X-GC-Health'), 'degraded');
+});
+
 test('CLI posts one keyed request via gc and rejects duplicate flags before network', async t => {
   const requests = [];
   const api = await listening(t, http.createServer(async (req, res) => {

@@ -26,7 +26,9 @@ async function execute() {
     const rows = await request(root() + '/doctor');
     const color = rows[verb];
     check(['green', 'yellow', 'red'].includes(color), 'row');
-    console.log(verb, color);
+    if (verb === 'account' && ['messages-closed', 'scripting-permission'].includes(rows.accountCause))
+      console.log(verb, color, rows.accountCause);
+    else console.log(verb, color);
     return { green: 0, yellow: 1, red: 2 }[color];
   }
   const keys = flags[verb].split(' ').filter(Boolean);

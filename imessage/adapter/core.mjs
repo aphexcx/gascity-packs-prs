@@ -7,6 +7,7 @@ const age = (time, now) => time == null ? null : Math.max(0, now - time);
 const result = x => ({ state: x.state, id: x.id });
 const token = s => present(s) && /^[a-zA-Z0-9_.:-]+$/.test(s);
 const stop = text => /^(stop|unsubscribe|do not text me)$/i.test(text.trim());
+const retryDelays = [2000, 15000, 60000, 120000];
 
 export function createAdapter({ dir, reader, sender, gc, now = Date.now, platform = process.platform, city }) {
   const disk = storage(dir);
@@ -15,6 +16,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
   const started = now();
   let recovering = true, broken = false, health = 'catching-up';
   let tail = Promise.resolve();
+  let accountCause;
 
   // Poll, control and publish share one writer, including across asynchronous door calls.
   const serial = fn => (...args) => {
@@ -37,9 +39,13 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     try { await gc.notify({ kind, count, at: now() }); }
     catch { s.alertFailed = true; save(); }
   }
-  async function trip(kind, reads = false) {
+  async function trip(kind, reads = false, id) {
     const existing = wire();
-    if (reads) s.rejected++;
+    if (reads) {
+      s.rejected++;
+      s.unreviewed = (s.unreviewed ?? 0) + 1;
+      if (Number.isSafeInteger(id) && id > 0) (s.refused ??= []).push(id);
+    }
     if (!existing || (reads && !existing.reads)) {
       try { disk.write('tripwire', { kind, reads, at: now(), count: s.rejected || 1 }, !existing); }
       catch { broken = true; throw new Error('wire'); }
@@ -61,7 +67,13 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       await trip('store', true);
       return null;
     }
-    if (m.account !== undefined && !same(m, pin)) {
+    const unavailable = m.account == null && m.accountID === undefined
+      ? (m.running === false ? 'messages-closed' : m.scripting === false ? 'scripting-permission' : undefined)
+      : undefined;
+    if (unavailable && accountCause !== unavailable) await alert(unavailable);
+    accountCause = unavailable;
+    if (!accountCause && ((m.account !== undefined && !same(m, pin)) ||
+        (pin.accountID && m.accountID != null && m.accountID !== pin.accountID))) {
       health = 'needs-sign-in';
       await trip('account', true);
       return null;
@@ -69,17 +81,18 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     return m;
   }
   async function safe(row, query = {}) {
+    if (s.refused?.includes(row.id)) return false;
     if (!Number.isSafeInteger(row.id) || row.id < 1 || !present(row.guid)
         || !Number.isSafeInteger(row.at) || row.at < Math.max(minute, query.since ?? 0)
         || (query.after != null && row.id <= query.after)
         || (query.chat && row.chat !== query.chat)
         || (s.floor !== null && row.id < s.floor)
         || (s.floor === null && row.event !== 'message')) {
-      await trip('boundary', true);
+      await trip('boundary', true, row.id);
       return false;
     }
     if (!same(row, pin)) {
-      await trip('account', true);
+      await trip('account', true, row.id);
       return false;
     }
     if (row.mine && (row.service !== 'iMessage' || row.error)) {
@@ -93,25 +106,55 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     }
     return true;
   }
+  async function hold(entry, state, owed = false) {
+    entry.state = state;
+    entry.owed = owed;
+    entry.attempts = 0;
+    delete entry.next;
+    const notify = !entry.alerted;
+    entry.alerted = true;
+    save();
+    if (notify) await alert(state);
+  }
   async function handover(entry) {
     let answer;
-    if (entry.state === 'received') {
-      entry.state = 'posted';
-      save();
-      try { answer = await gc.post(entry.turn); }
-      catch { /* An ambiguous POST is never posted again. */ }
-    } else if (entry.state === 'pending') {
+    if (entry.state === 'pending') {
       try { answer = await gc.receipt(entry.receipt); }
       catch { return; }
-    } else if (entry.state !== 'posted') return;
+      if (answer?.state === 'pending' && !answer.delivery) return;
+    } else {
+      if (!['received', 'posted'].includes(entry.state) && !(entry.state === 'held' && entry.owed)) return;
+      if (entry.next > now()) return;
+      // A restart can find a saved attempt with no reply. Replay the saved
+      // envelope intact, including its conversation, provider ID and dedup key.
+      if (entry.attempts > retryDelays.length) return hold(entry, 'held', true);
+      entry.state = 'posted';
+      entry.attempts = (entry.attempts ?? 0) + 1;
+      entry.next = now() + (retryDelays[entry.attempts - 1] ?? 0);
+      delete entry.receipt;
+      save();
+      try { answer = await gc.post(entry.turn); }
+      catch { /* Unknown arrival follows the same schedule as failed delivery. */ }
+    }
     const d = answer?.delivery;
-    if (d?.status === 'delivered') entry.state = 'done';
-    else if (d?.status === 'pending' && !d.terminal && present(d.receipt_id ?? entry.receipt)) {
+    if (d?.status === 'delivered') {
+      entry.state = 'done';
+      delete entry.turn;
+      delete entry.owed;
+      delete entry.next;
+    } else if (d?.status === 'no_route') return hold(entry, 'dead');
+    else if (d?.status === 'pending') {
+      if (d.terminal || !present(d.receipt_id ?? entry.receipt)) return hold(entry, 'held');
       entry.state = 'pending';
       entry.receipt = d.receipt_id ?? entry.receipt;
-    } else if (['failed', 'no_route'].includes(d?.status)) entry.state = 'dead';
-    else entry.state = 'held';
-    if (entry.state === 'done') delete entry.turn;
+    } else {
+      // An unknown receipt has no running fan-out. It can follow a gc restart.
+      if (entry.state === 'pending' && !d && answer?.state !== 'unknown') return hold(entry, 'held');
+      const delay = retryDelays[(entry.attempts ?? 1) - 1];
+      if (delay == null) return hold(entry, 'held', true);
+      entry.state = 'posted';
+      entry.next = now() + delay;
+    }
     save();
   }
   async function ingest(row, query, late) {
@@ -120,6 +163,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
       return;
     }
     if (s.floor === null) {
+      delete s.start;
       s.floor = row.id;
       s.floorAt = row.at;
       s.floorNanos = row.dateNanos;
@@ -184,7 +228,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
 
   function bounds(c) {
     return { chat: c.chat, after: s.floor, since: Math.max(minute, s.floorAt, c.since),
-      floorNanos: s.floorNanos, chatFloor: s.chatFloor, generation: s.generation };
+      floorNanos: s.floorNanos, chatFloor: s.chatFloor, generation: s.generation, refused: s.refused };
   }
   async function history(c, replay, late) {
     check(c?.open && s.floor !== null, 'closed');
@@ -206,6 +250,9 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     const meta = await inspect();
     if (!meta) return;
     s.generation = meta.generation;
+    // inspect refused a changed store and any outstanding read wire. Only
+    // now may the ordered scan pass rows reviewed by removing that wire.
+    s.unreviewed = 0;
     health = 'catching-up';
     for (const x of s.sends.filter(x => x.state === 'intent')) {
       await reconcile(x);
@@ -213,15 +260,22 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     }
     for (const entry of Object.values(s.journal)) await handover(entry);
     const q = { after: s.cursor, since: Math.max(minute, s.floorAt ?? minute),
-      floor: s.floor, floorNanos: s.floorNanos, chatFloor: s.chatFloor, generation: s.generation };
+      floor: s.floor, floorNanos: s.floorNanos, chatFloor: s.chatFloor, generation: s.generation,
+      start: s.start, refused: s.refused };
     const batch = await reader.watch(q);
-    if (batch.rejected) return trip('boundary', true);
+    if (s.floor === null && batch.start) s.start = batch.start;
+    if (batch.rejected) return trip('boundary', true, batch.rejected);
     const late = { count: 0 };
     for (const row of batch.rows) {
       if (wire()?.reads) return;
       await ingest(row, row.event === 'message' && !row.mutation ? q : { since: q.since }, late);
     }
     if (wire()?.reads) return;
+    // A bad date can be in the middle of a batch. Pass it only after the
+    // complete scan processed every valid row before it, even on restart.
+    if (!batch.overflow) {
+      for (const id of s.refused ?? []) if (id > s.cursor && id <= meta.newest) s.cursor = id;
+    }
     if (recovering || batch.overflow) {
       for (const c of chats()) {
         if (wire()?.reads) return;
@@ -243,7 +297,8 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
   }
 
   async function reconcile(x) {
-    const q = { chat: x.chat, since: x.at, after: x.after, chatFloor: s.chatFloor, generation: s.generation };
+    const q = { chat: x.chat, since: x.at, after: x.after, chatFloor: s.chatFloor, generation: s.generation,
+      refused: s.refused };
     let rows = [];
     try { rows = await reader.receipts(q); } catch { /* no receipt is unsure */ }
     const matches = [];
@@ -356,9 +411,11 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     const { perChat, ...caps } = counts();
     const ages = entries => entries.map(x => age(x.at, time));
     const entries = Object.values(s.journal);
+    const owed = entries.filter(x => x.owed);
     return {
       state: broken || wire() ? 'refused' : health,
       row: s.cursor, rowAge: age(s.lastRow, time), rejected: s.rejected,
+      owed: owed.length, owedSince: owed.length ? owed.reduce((at, x) => Math.min(at, x.at), Infinity) : null,
       inboundAge: age(s.inbound, time), deliveredAge: age(s.delivered, time),
       caps: { ...caps, chatHour: [...perChat.values()], limits: Object.fromEntries(
         ['day', 'firstDay', 'firstWeek', 'gapMs', 'chatHour', 'unsureDay'].map(k => [k, p[k]])) },
@@ -377,7 +434,7 @@ export function createAdapter({ dir, reader, sender, gc, now = Date.now, platfor
     return {
       platform: light(platform === 'darwin' && m?.version === p.version),
       store: light(m?.store), scripting: light(m?.scripting && m.running),
-      account: light(m && same(m, pin)),
+      account: light(m && same(m, pin)), accountCause,
       wire: light(!wire()),
       activity: [data.inboundAge, data.deliveredAge].some(a => a == null || a > p.staleMs) ? 'yellow' : 'green',
       backlog: data.held.length || data.unsure.length || data.dead.length ? 'yellow' : 'green',

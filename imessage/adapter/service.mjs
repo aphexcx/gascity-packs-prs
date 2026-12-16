@@ -67,9 +67,9 @@ export function service(a) {
     }
     try {
       if (req.method === 'GET' && req.url === '/healthz') {
-        const state = a.status().state;
-        if (state !== 'ready') res.setHeader('X-GC-Health', 'degraded');
-        return reply(200, { state });
+        const { state, owed, owedSince } = a.status();
+        if (state !== 'ready' || owed) res.setHeader('X-GC-Health', 'degraded');
+        return reply(200, { state, owed, owedSince });
       }
       if (req.method === 'GET' && req.url === '/doctor') return reply(200, await a.doctor());
       if (req.method !== 'POST') return reply(404, { error: 'route' });

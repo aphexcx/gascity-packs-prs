@@ -37,7 +37,7 @@ test('journal and posted boundary precede gc, only delivered settles, restart re
   assert.equal(f.posts.length, 1);
 });
 
-test('lost gc response holds without a second handover and no_route is dead', async t => {
+test('lost gc response waits for backoff and no_route is dead', async t => {
   const f = fixture(t);
   let calls = 0;
   f.gc.post = async () => {
@@ -52,6 +52,137 @@ test('lost gc response holds without a second handover and no_route is dead', as
   assert.equal(calls, 2);
   assert.equal(b.status().held.length, 1);
   assert.equal(b.status().dead.length, 1);
+  f.tick();
+  await b.poll();
+  await (await start(f)).poll();
+  assert.deepEqual([calls, b.status().dead.length, f.alerts.map(x => x.kind)], [3, 2, ['dead', 'dead']]);
+});
+
+for (const fault of ['failed', 'partial', 'connection error', 'timeout before acceptance',
+  'timeout after acceptance', 'kill before post']) {
+  test('retry keeps the original turn: ' + fault, async t => {
+    const f = fixture(t);
+    const calls = [], session = new Set();
+    let posted;
+    const saved = new Promise(resolve => { posted = resolve; });
+    f.gc.post = async turn => {
+      calls.push(structuredClone(turn));
+      const key = JSON.stringify([turn.conversation, turn.provider_message_id]);
+      if (calls.length === 1) {
+        if (fault === 'kill before post') { posted(); return new Promise(() => {}); }
+        if (fault === 'failed' || fault === 'partial') return { delivery: { status: fault } };
+        if (fault === 'timeout after acceptance') session.add(key);
+        throw new Error(fault);
+      }
+      // An already delivered message with a retained receipt suppresses fan-out.
+      if (session.has(key)) return { delivery: { status: 'no_route' } };
+      session.add(key);
+      return { delivery: { status: 'delivered' } };
+    };
+    f.row();
+    const attempt = (await start(f)).poll();
+    if (fault === 'kill before post') await saved;
+    else await attempt;
+    const b = await start(f);
+    await b.poll();
+    assert.equal(calls.length, 1);
+    f.tick();
+    await b.poll();
+    f.tick(300000);
+    await (await start(f)).poll();
+    const duplicate = fault === 'timeout after acceptance';
+    const entry = f.read('state').journal[calls[0].dedup_key];
+    assert.deepEqual([calls.length, session.size, entry.state, f.alerts.map(x => x.kind)],
+      [2, 1, duplicate ? 'dead' : 'done', duplicate ? ['dead'] : []]);
+    assert.deepEqual(calls[1], calls[0]);
+  });
+}
+
+test('pending polls its receipt, retries a failed receipt and alerts once for a terminal hold', async t => {
+  const f = fixture(t);
+  const calls = [];
+  f.gc.post = async turn => {
+    calls.push(turn);
+    if (calls.length === 1) return { delivery: { status: 'pending', receipt_id: 'ticket' } };
+    return { delivery: { status: 'pending', terminal: true } };
+  };
+  let polls = 0;
+  f.gc.receipt = async id => {
+    assert.equal(id, 'ticket');
+    return ++polls === 1 ? { state: 'pending' } : { delivery: { status: 'failed' } };
+  };
+  f.row();
+  const a = await start(f);
+  for (let i = 0; i < 3; i++) { await a.poll(); f.tick(); }
+  assert.equal(calls.length, 1);
+  await a.poll();
+  f.tick(300000);
+  await (await start(f)).poll();
+  assert.deepEqual([polls, calls.length, f.alerts.map(x => x.kind)], [2, 2, ['held']]);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.deepEqual(Object.keys(f.alerts[0]).sort(), ['at', 'count', 'kind']);
+});
+
+test('a lost receipt resumes the same turn once gc no longer has an active delivery', async t => {
+  const f = fixture(t);
+  const post = f.gc.post;
+  f.gc.post = async turn => {
+    await post(turn);
+    return { delivery: { status: 'pending', receipt_id: 'lost' } };
+  };
+  f.gc.receipt = async () => ({ state: 'unknown' });
+  f.row();
+  const a = await start(f);
+  await a.poll();
+  await a.poll();
+  f.gc.post = post;
+  f.tick();
+  await (await start(f)).poll();
+  assert.equal(f.posts.length, 2);
+  assert.deepEqual(f.posts[0].turn, f.posts[1].turn);
+  assert.equal(f.read('state').journal[f.posts[0].turn.dedup_key].state, 'done');
+});
+
+test('spent retries leave an owed turn across restart and resume without an operator', async t => {
+  const f = fixture(t);
+  const since = f.now();
+  const calls = [];
+  f.gc.post = async turn => { calls.push(turn); throw new Error('timeout'); };
+  f.row();
+  const a = await start(f);
+  await a.poll();
+  for (const ms of [2000, 15000, 60000, 120000]) {
+    const n = calls.length;
+    f.tick(ms - 1);
+    await a.poll();
+    assert.equal(calls.length, n);
+    f.tick(1);
+    await a.poll();
+  }
+  const b = await start(f);
+  assert.deepEqual([calls.length, b.status().owed, b.status().owedSince, f.alerts.map(x => x.kind)], [5, 1, since, ['held']]);
+  assert.equal(b.status().held.length, 1);
+  f.gc.post = async turn => { calls.push(turn); return { delivery: { status: 'delivered' } }; };
+  await b.poll();
+  assert.deepEqual([calls.length, b.status().owed, b.status().owedSince, f.alerts.length], [6, 0, null, 1]);
+  assert.ok(calls.every(turn => turn.dedup_key === calls[0].dedup_key));
+  assert.equal(f.read('state').journal[calls[0].dedup_key].state, 'done');
+});
+
+test('one turn alerts once even across exhausted cycles and a final refusal', async t => {
+  const f = fixture(t);
+  f.gc.post = async () => ({ delivery: { status: 'failed' } });
+  f.row();
+  const a = await start(f);
+  for (let i = 0; i < 10; i++) {
+    await a.poll();
+    f.tick(120000);
+  }
+  assert.equal(a.status().owed, 1);
+  f.gc.post = async () => ({ delivery: { status: 'no_route' } });
+  const b = await start(f);
+  await b.poll();
+  assert.deepEqual([b.status().owed, b.status().dead.length, f.alerts.length], [0, 1, 1]);
 });
 
 test('pin gates every reader and doctor, arm gates sends, non-Mac is red', async t => {
