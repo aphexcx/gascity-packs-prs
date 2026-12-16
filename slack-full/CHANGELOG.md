@@ -194,6 +194,13 @@ deliveries also log their registry label.
 
 ### Fixed
 
+- Lines in one inbound batch share the result of a receipt check. When gc
+  confirms that zero bytes reached every recipient, active recovery tries
+  again within five seconds. Pending deliveries continue to wait for proof.
+- In supervised cities, `inbound-redrive` (including `--acknowledge`),
+  `company-status`, `company-redrive` and `company-redact` now reach the
+  adapter through the city service proxy and report connection failures plainly.
+
 - **A reply in an older thread is no longer lost during a live-delivery
   outage** (gp-y1sa): the liveness probe's thread listing reads one page of
   channel history, so a reply under an older parent was never read and

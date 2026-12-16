@@ -13,14 +13,8 @@ listener:
     (``POST /internal/company/redrive``), reusing the recorded idempotency
     keys — never reposting to Slack.
 
-The receipt store has exactly one writer (Go, generation-CAS), so these verbs
-are thin clients: they never rewrite receipts. The internal listener is a UDS
-(``GC_SERVICE_SOCKET``, primary in gc's proxy_process mode — ``LISTEN_INTERNAL``
-is ignored when it is set) or a loopback TCP address. A base-URL string cannot
-express the UDS case, so the client is a connection factory:
-:func:`internal_connection` returns an :class:`http.client.HTTPConnection`
-subclass that dials ``GC_SERVICE_SOCKET`` when set, else TCP to
-``LISTEN_INTERNAL`` (default ``127.0.0.1:8766``). ``GC_SERVICE_SOCKET`` wins.
+The Go adapter owns the receipt store. Commands use the private city service
+proxy unless an explicit adapter socket or listener selects a direct connection.
 """
 
 from __future__ import annotations
@@ -32,6 +26,7 @@ import os
 import socket
 import sys
 import time
+import urllib.parse
 from typing import Any
 
 import slack_company_outbound as outbound
@@ -51,6 +46,10 @@ class AdminError(RuntimeError):
     """Raised on invalid operator input or an unrecoverable admin failure."""
 
 
+class AdminConnectionError(AdminError):
+    """The adapter could not be reached. Local status is still available."""
+
+
 # --- internal listener client (UDS / TCP) ----------------------------------
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -65,8 +64,8 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         if self.timeout is not None and self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
             sock.settimeout(self.timeout)
-        sock.connect(self._unix_socket_path)
         self.sock = sock
+        sock.connect(self._unix_socket_path)
 
 
 def internal_connection(*, timeout: float = 15.0) -> http.client.HTTPConnection:
@@ -90,21 +89,53 @@ def internal_connection(*, timeout: float = 15.0) -> http.client.HTTPConnection:
     return http.client.HTTPConnection(host or "127.0.0.1", port_num, timeout=timeout)
 
 
+def _admin_target() -> tuple[http.client.HTTPConnection, str]:
+    """Return the connection and the prefix for the adapter's internal routes."""
+    city = os.environ.get("GC_CITY_NAME", "").strip()
+    api_socket = os.environ.get("GC_API_SOCKET", "").strip()
+    base = os.environ.get("GC_API_BASE_URL", "").strip()
+    if (os.environ.get("GC_SERVICE_SOCKET", "").strip()
+            or os.environ.get("LISTEN_INTERNAL", "").strip()
+            or not (api_socket or base)):
+        return internal_connection(), ""
+    if not city:
+        raise AdminError("GC_CITY_NAME is missing. Run gc slack status from the target city.")
+    prefix = "/v0/city/" + urllib.parse.quote(city, safe="") + "/svc/slack"
+    if api_socket:
+        return _UnixHTTPConnection(api_socket, timeout=15), prefix
+    try:
+        url = urllib.parse.urlsplit(base)
+        if (url.scheme not in ("http", "https") or not url.hostname
+                or url.username is not None or url.query or url.fragment):
+            raise ValueError
+        factory = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        return factory(url.hostname, url.port, timeout=15), url.path.rstrip("/") + prefix
+    except ValueError as exc:
+        raise AdminError("Invalid GC_API_BASE_URL. Run gc slack status from the target city.") from exc
+
+
 def _internal_request(
     method: str, path: str, body: dict[str, Any] | None = None,
 ) -> tuple[int, Any]:
     """Issue one request to the internal listener; return (status, parsed_json)."""
-    conn = internal_connection()
+    conn, prefix = _admin_target()
     try:
         headers = {"Accept": "application/json"}
+        if prefix:
+            headers["X-GC-Request"] = "gc-slack-admin"
         payload = None
         if body is not None:
             payload = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        conn.request(method, path, body=payload, headers=headers)
+        conn.request(method, prefix + path, body=payload, headers=headers)
         resp = conn.getresponse()
         status = resp.status
         raw = resp.read()
+    except (OSError, http.client.HTTPException) as exc:
+        raise AdminConnectionError(
+            f"adapter internal listener unreachable ({type(exc).__name__}). "
+            "Run gc slack status in the target city and check the Slack service before retrying."
+        ) from exc
     finally:
         conn.close()
     data: Any = None
@@ -224,7 +255,6 @@ def cmd_company_status(argv: list[str]) -> int:
         params.append(("status", args.status))
     path = "/internal/company/receipts"
     if params:
-        import urllib.parse
         path += "?" + urllib.parse.urlencode(params)
 
     receipts: list[dict[str, Any]] = []
@@ -235,8 +265,8 @@ def cmd_company_status(argv: list[str]) -> int:
             receipts = _extract_receipts(data)
         else:
             receipts_error = f"receipts endpoint returned HTTP {status}"
-    except OSError as exc:
-        receipts_error = f"adapter internal listener unreachable: {exc}"
+    except AdminConnectionError as exc:
+        receipts_error = str(exc)
 
     if args.receipt:
         receipts = [r for r in receipts if r.get("id") == args.receipt]
@@ -432,7 +462,7 @@ def cmd_inbound_redrive(argv: list[str]) -> int:
 def main(argv: list[str]) -> int:
     if not argv:
         print("error: expected a subcommand "
-              "(company-status | company-redrive | company-redact)",
+              "(company-status | company-redrive | company-redact | inbound-redrive)",
               file=sys.stderr)
         return 2
     sub, rest = argv[0], argv[1:]
