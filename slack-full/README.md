@@ -485,11 +485,19 @@ checking enabled, it offers the oldest eligible line again within 60 seconds.
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
 receipts, targets and deadlines across restart. Active holds poll pending
-receipts every five seconds. After dead-lettering, polls for a receipt pending
-for two minutes slow to every 30 seconds. Lines in one batch share a concluded
-receipt during each recovery pass. Polls do not consume repost rungs. Nothing pending is reposted
-until gc establishes loss. The gc gf-52ym `held` status means nothing landed
-and permits a retry; per-member composer details remain recorded as evidence.
+receipts every five seconds. Lines in one batch share a receipt check during
+each recovery pass. Polls do not consume repost rungs. At the hold bound,
+including on startup, the adapter checks a pending receipt one last time.
+Proof of delivery or a complete paste settles the line. Otherwise the line
+needs verification by hand. The adapter records a dead letter and alerts the
+mayor once, then stops polling and blocks replay. An unknown receipt ID alone
+never authorizes another paste.
+
+A replay that gets a new pending receipt has its own hold bound starting at
+that submission. Its polls slow to every 30 seconds after two minutes.
+If it expires, the original dead letter remains open for verification without
+a second alert. The gc gf-52ym `held` status means nothing landed and permits
+a retry. Per-member composer details remain recorded as evidence.
 An unpollable receipt or a concluded `pending` without landing evidence stays
 visible for verification by hand and cannot block later lines. Pending deliveries
 can hold their FIFO only within the bound.
