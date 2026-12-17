@@ -296,7 +296,7 @@ type unvouchedDeliveryError struct{ receipt deliveryReceipt }
 var errRecoveryOrder = errors.New("receipt resolved; new send waits for an older message")
 var errRecoveryRetarget = errors.New("receipt resolved; alias destination and FIFO must be refreshed")
 var errRecoveryReaction = errors.New("receipt resolved; reaction returns to its no-wake buffer")
-var errRecoveryUncertain = errors.New("concluded receipt still has no delivery proof")
+var errRecoveryUncertain = errors.New("receipt has no delivery proof")
 var errRecoveryExpired = errors.New("dead letter exceeds the replay age limit")
 var errRecoveryInactive = errors.New("recovery ownership ended before a replacement send")
 
@@ -1128,6 +1128,23 @@ func (e inboundRecoveryEntry) inactive() bool {
 	return e.ManualRecovery || e.ReplayBlockedReason != "" || !e.AcknowledgedAt.IsZero() || !e.DeliveredAt.IsZero()
 }
 
+// The initial hold includes every retry, even a receipt obtained on the
+// last rung. A later replay gets its own bounded wait for its receipt.
+// Old snapshots can still be polling the original receipt after retirement.
+// History-only imports have no PendingSince and use the row time as HeldAt.
+func (r *inboundRecovery) holdBoundReached(e inboundRecoveryEntry, now time.Time) bool {
+	since := e.HeldAt
+	if !e.DeadLetteredAt.IsZero() {
+		if !e.PendingReceipt {
+			return false
+		}
+		if !e.PendingSince.Before(e.DeadLetteredAt) {
+			since = e.PendingSince
+		}
+	}
+	return now.Sub(since) >= r.bound
+}
+
 func (r *inboundRecovery) pollDelay(e inboundRecoveryEntry) time.Duration {
 	if !e.DeadLetteredAt.IsZero() && r.now().Sub(e.PendingSince) >= 2*time.Minute {
 		return 30 * time.Second
@@ -1233,8 +1250,7 @@ func (r *inboundRecovery) tick(startup bool) {
 	pollDue := map[string]bool{}
 	for _, key := range keys {
 		e := r.state.Entries[key]
-		if e.PendingReceipt && !e.inactive() && (!now.Before(e.NextPollAt) ||
-			(e.DeadLetteredAt.IsZero() && now.Sub(e.HeldAt) >= r.bound)) {
+		if e.PendingReceipt && !e.inactive() && (!now.Before(e.NextPollAt) || r.holdBoundReached(e, now)) {
 			pollDue[e.PendingReceiptID] = true
 		}
 		if e.inactive() || e.Reaction || e.PendingReceipt || !e.DeadLetteredAt.IsZero() || now.Before(e.NextAttemptAt) {
@@ -1309,7 +1325,7 @@ func (r *inboundRecovery) tick(startup bool) {
 				}
 			}
 		}
-		atBound := e.DeadLetteredAt.IsZero() && now.Sub(e.HeldAt) >= r.bound
+		atBound := r.holdBoundReached(e, now)
 		retireUnvouched := func() {
 			e.Reason = "unvouched delivery held for " + r.bound.String()
 			r.retire(key, e)
@@ -1434,6 +1450,7 @@ func (r *inboundRecovery) tick(startup bool) {
 				e.ReplayBlockedReason = "verify by hand: receipt gate is off"
 			}
 			e.Reason = e.ReplayBlockedReason
+			e.NextPollAt, e.NextAttemptAt = time.Time{}, time.Time{}
 			if e.DeadLetteredAt.IsZero() {
 				r.retire(key, e)
 			} else {
@@ -1495,7 +1512,9 @@ func (r *inboundRecovery) tick(startup bool) {
 			e.ComposerHold = hold
 		}
 		if verdict == receiptHeld {
-			if !e.PendingReceipt {
+			// A replacement after a proved loss belongs to the same wait.
+			// Repeated failed polls followed by pending POSTs cannot extend it.
+			if !wasPending {
 				e.PendingSince = now
 			}
 			e.PendingReceiptID, e.PendingReceipt = receipt.id, true
@@ -1554,14 +1573,19 @@ func (r *inboundRecovery) tick(startup bool) {
 }
 
 func (r *inboundRecovery) retire(key string, e inboundRecoveryEntry) {
+	// Even the last permitted POST can come back pending. Preserve its ID
+	// for verification, but never arm another poll or replay on restart.
+	if e.PendingReceipt {
+		e.NextPollAt = time.Time{}
+		if e.ReplayBlockedReason == "" {
+			e.ReplayBlockedReason = "verify by hand: delivery proof unavailable"
+		}
+	}
 	// Persist the retirement intent before entering a fallible append. A
 	// restart after a failed/partial write must retry that write, not the POST.
 	e.Retiring = true
 	r.put(key, e)
 	e.DeadLetteredAt, e.NextAttemptAt, e.Retiring = r.now(), time.Time{}, false
-	if e.PendingReceipt {
-		e.NextPollAt = r.now().Add(r.pollDelay(e))
-	}
 	if err := r.writeDead(e, time.Time{}); err != nil {
 		e.DeadLetteredAt, e.Retiring = time.Time{}, true
 		e.RetryStep++
@@ -1879,6 +1903,9 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 		return deliveryReceipt{}, nil, false
 	}
 	if e.PendingReceipt && (e.PendingReceiptID == "" || r.poll == nil) {
+		if r.holdBoundReached(e, r.now()) {
+			return deliveryReceipt{}, errRecoveryUncertain, false
+		}
 		return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, nil, false
 	}
 	if e.PendingReceiptID != "" && r.poll != nil {
@@ -1891,14 +1918,26 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 		if state == receiptPollConcluded && r.journal != nil {
 			r.journal(e, receipt)
 		}
-		if state == receiptPollConcluded && receipt.verdict(r.gated) == receiptHeld && !receipt.landedUnconfirmed() {
+		// A final poll may settle a delivery, never initiate another POST
+		// (including an alias retarget or a reaction handoff). Check the
+		// clock after I/O in case the poll itself crossed the deadline.
+		verdict := receipt.verdict(r.gated)
+		landed := receipt.landedUnconfirmed()
+		if err == nil && state == receiptPollConcluded && (verdict == receiptVouched || landed) {
+			receipt.followUpLanded = landed
+			return receipt, nil, false
+		}
+		if r.holdBoundReached(e, r.now()) {
+			return receipt, fmt.Errorf("%w at hold bound (poll=%s)", errRecoveryUncertain, state), false
+		}
+		if state == receiptPollConcluded && verdict == receiptHeld {
 			return receipt, errRecoveryUncertain, false
 		}
-		if err != nil || state == receiptPollUnavailable || state == receiptPollPending {
+		// An unknown ID cannot prove the original paste never happened.
+		if err != nil || state != receiptPollConcluded || verdict == receiptNoRoute {
 			return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, err, false
 		}
-		if state == receiptPollConcluded && (receipt.verdict(r.gated) != receiptUnconfirmed || receipt.landedUnconfirmed()) {
-			receipt.followUpLanded = receipt.landedUnconfirmed()
+		if verdict != receiptUnconfirmed {
 			return receipt, nil, false
 		}
 		if e.AliasHandle != "" && r.resolveAlias != nil {
