@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -468,6 +469,11 @@ func TestMpimNoCompanySetupForeignTeamEnvelope(t *testing.T) {
 		cfg.eventWG = &sync.WaitGroup{}
 		cfg.eventDedup = newEventDedupCache(eventDedupTTL)
 		cfg.channelClaims = newEventDedupCache(eventDedupTTL)
+		// Arm the way main() does, before the handler is built: the handler
+		// itself never calls Slack (gp-331c item 6).
+		armCtx, cancelArm := context.WithCancel(context.Background())
+		defer cancelArm()
+		cfg.installCheck.startArming(armCtx)
 
 		req := signedSlackEventRequest(t, cfg.slackSigningKey, body)
 		w := httptest.NewRecorder()

@@ -910,7 +910,10 @@ type config struct {
 	slackEnterpriseID    string
 	installCheckDir      string
 	installCheckArmRetry time.Duration
-	installCheck         *installChecker
+	// installCheckRetentionDays is how many UTC days of refusal records the
+	// install check keeps (SLACK_INSTALL_CHECK_RETENTION_DAYS, 1..365).
+	installCheckRetentionDays int
+	installCheck              *installChecker
 }
 
 func loadConfig() (config, error) {
@@ -1206,6 +1209,12 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 			return cfg, fmt.Errorf("%s %q invalid (want positive duration)", installCheckArmRetryEnv, rawRetry)
 		}
 		cfg.installCheckArmRetry = d
+	}
+	retention := strings.TrimSpace(envOrFn(installCheckRetentionEnv, strconv.Itoa(installCheckDefaultRetentionDays)))
+	if days, err := strconv.Atoi(retention); err == nil && days >= 1 && days <= 365 {
+		cfg.installCheckRetentionDays = days
+	} else {
+		return cfg, fmt.Errorf("%s %q invalid (want whole days 1..365)", installCheckRetentionEnv, retention)
 	}
 	cfg.installCheck = newInstallChecker(cfg)
 
@@ -1708,19 +1717,30 @@ type slackEventEnvelope struct {
 	Authorizations []slackEventAuthorization `json:"authorizations,omitempty"`
 	// IsExtSharedChannel and ContextTeamID are read from verified envelopes
 	// strictly for fields-only install-check observability logs/records; they
-	// are never used for admission decisions.
-	IsExtSharedChannel bool   `json:"is_ext_shared_channel,omitempty"`
-	ContextTeamID      string `json:"context_team_id,omitempty"`
+	// are never used for admission decisions. Like the authorization's three
+	// install fields they stay out of this struct's JSON decode: the one
+	// reader is readInstallFields, so a type Slack does not document is a
+	// verdict and never a 400 for the whole event (gp-331c item 1).
+	IsExtSharedChannel bool   `json:"-"`
+	ContextTeamID      string `json:"-"`
+	// installMalformed names each install field whose JSON type Slack does
+	// not document ("authorizations[0].team_id", "context_team_id", ...),
+	// as readInstallFields found it.
+	installMalformed []string
 }
 
 // slackEventAuthorization is one entry of an event envelope's
 // authorizations array.
+//
+// EnterpriseID, TeamID and IsEnterpriseInstall are the install check's
+// alone and are filled by readInstallFields, never by this struct's JSON
+// decode (gp-331c item 1).
 type slackEventAuthorization struct {
-	EnterpriseID        string `json:"enterprise_id,omitempty"`
-	TeamID              string `json:"team_id,omitempty"`
+	EnterpriseID        string `json:"-"`
+	TeamID              string `json:"-"`
 	UserID              string `json:"user_id,omitempty"`
 	IsBot               bool   `json:"is_bot,omitempty"`
-	IsEnterpriseInstall bool   `json:"is_enterprise_install,omitempty"`
+	IsEnterpriseInstall bool   `json:"-"`
 }
 
 // botUserID returns the adapter's own bot user id as carried in the
@@ -3722,7 +3742,6 @@ func postMessageWithClient(client *http.Client, token string, req slackPostMessa
 }
 
 func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *threadSessionRegistry, roomLaunchReg *roomLaunchMappingRegistry, subteamMap *subteamAliasMap, threadHandleSticky *threadHandleStickiness) http.HandlerFunc {
-	cfg.installCheck.ensureHandlerArmOnce(cfg)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -3787,6 +3806,7 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			http.Error(w, fmt.Sprintf("decode: %v", err), http.StatusBadRequest)
 			return
 		}
+		readInstallFields(&env, body)
 		env.receivedAt = time.Now()
 		env.replayed = trustedTransportName(r) == "backfill"
 
