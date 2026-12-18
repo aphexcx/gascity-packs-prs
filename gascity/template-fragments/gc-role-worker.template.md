@@ -270,7 +270,8 @@ work beads, one of the five words `gc bd close` accepts:
   `gc.work_commit` to that path instead (no `gc.work_branch` is needed); say so
   in the close reason.
 - `ran`: a completed run with no deliverable; its result goes in the close
-  reason. Omit commit and branch metadata.
+  reason. You can record a run report as evidence with the artifact flags
+  below. Omit the branch and let the recorder set or clear `gc.work_commit`.
 - `no-op`: no change was needed (already satisfied or duplicate); say why in
   the close reason. Omit commit and branch metadata.
 - `blocked` or `abandoned`: work could not be completed; name the blocker
@@ -333,8 +334,8 @@ fits instead, after recording it with its facts, and say so in the close
 reason. In this order: after the same non-empty binding guard that opens the
 shipped recipe below, record it with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`
-(add every known commit, PR, review and evidence flag; `--artifact` is for
-`shipped` only, so keep a delivered file at a durable absolute path outside
+(add every known commit, PR, review and evidence flag. For a file, use
+`--artifact` and `--sha256` as below. Always keep a delivered file at a durable absolute path outside
 your lane worktree, never a temporary directory, and name its directory with
 `--evidence-dir` and its path in the hand-back message); set `gc.outcome` as
 the bead's result contract asks and `gc.work_outcome=staged` (with a commit,
@@ -452,8 +453,8 @@ done
 printf 'Provenance binding: %s\n' "$PROVENANCE_PACK_ALIAS"
 ```
 
-The command writes one typed record per commit, PR, review, evidence directory,
-and work outcome.
+The command writes one typed record per commit, artifact, PR, review,
+evidence directory, and work outcome.
 It also writes compatibility metadata and never closes the bead. A recording
 failure stops the close; retry safely after resolving it, or record the
 bead's failure contract. Do not silently close with metadata alone.
@@ -469,10 +470,12 @@ holds its file path. Each known Codex round, gate, or read is an object:
  "sha":"<full reviewed SHA>", "ref":"<review record path or URL>"}
 ```
 
-Stages are `codex`, `gate`, and `read`. Include earlier rounds with their own
-SHAs and verdicts; never invent a pending gate's verdict. Use a distinct round
-number and immutable record per review. The summary only uses gate/read
-verdicts for the final commit. See README, Worker close provenance.
+Stages are `codex`, `gate`, and `read`. For `sha`, use the reviewed Git commit
+(40 lowercase hex digits) or the SHA-256 of the reviewed file or stage's
+`SHA256SUMS` manifest (64 lowercase hex digits). Include earlier rounds with
+their own SHAs and verdicts. Never invent a pending gate's verdict. Use a
+distinct round number and immutable record per review. The summary matches
+sealed reviews to the recorded artifact digest. See README, Worker close provenance.
 
 <!-- Compatibility: retain gc.work_commit, gc.work_outcome and gc.pr in
      gascity pack 0.1.x. Drop in 0.2.0 after city readers AND the core close
@@ -528,9 +531,11 @@ first run the same non-empty binding guard, then run one of these forms (add
 known PR/review/evidence flags). Use `ran` for a completed run with no
 deliverable:
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.
-A shipped artifact requires an absolute path to a regular file and the SHA-256
-of its contents in 64 lowercase hex digits. For a staged directory, supply its
-manifest file. Files inside a Git work tree must be ignored to use this form:
+For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit
+`--commit`. Supply the absolute path to a regular file and the SHA-256 of its
+contents in 64 lowercase hex digits. For a staged directory, pass the path to
+`SHA256SUMS` and hash that file. Git must ignore files inside a work tree.
+For a shipped file, run
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`
 (`ARTIFACT_PATH` holds the file's absolute path, starting with `/`, and
 `ARTIFACT_SHA256` the SHA-256 of its contents). The recorder stores the
