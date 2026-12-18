@@ -334,8 +334,8 @@ fits instead, after recording it with its facts, and say so in the close
 reason. In this order: after the same non-empty binding guard that opens the
 shipped recipe below, record it with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`
-(add every known commit, PR, review and evidence flag. For a file, use
-`--artifact` and `--sha256` as below. Always keep a delivered file at a durable absolute path outside
+(add every known commit, PR, review and evidence flag; `--artifact` is for
+`shipped` only, so keep a delivered file at a durable absolute path outside
 your lane worktree, never a temporary directory, and name its directory with
 `--evidence-dir` and its path in the hand-back message); set `gc.outcome` as
 the bead's result contract asks and `gc.work_outcome=staged` (with a commit,
@@ -452,6 +452,11 @@ done
 }
 printf 'Provenance binding: %s\n' "$PROVENANCE_PACK_ALIAS"
 ```
+
+Check the selected binding's `provenance --help`. The restriction on
+`--artifact` to `shipped` above applies to older recorders. When help lists
+`shipped|staged|ran` for files, use the artifact flags below for any of
+those outcomes.
 
 The command writes one typed record per commit, artifact, PR, review,
 evidence directory, and work outcome.
