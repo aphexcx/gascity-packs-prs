@@ -199,6 +199,22 @@ deliveries also log their registry label.
 
 ### Fixed
 
+- **Company mode beside agent identity apps on a Socket Mode switchboard**
+  (gp-va02). An agent app's event (its DMs arrive over HTTP) no longer
+  replaces the app id and bot user the inbound-liveness watchdog remembers,
+  and no longer adds its channel to the watched set: the backfill stamped a
+  recovered DM to the switchboard with the agent's app id, and the DM gate
+  delivered it to the agent's session. The tracker now records only the
+  switchboard's envelopes (the socket's app, or `SLACK_APP_ID` over HTTP;
+  never a registered agent app) and replays carry the switchboard's app id.
+  A switchboard group DM is no longer dropped once a directory is loaded:
+  it goes to the legacy room path unless a registered agent app is in the
+  group, read once per group and app with the agent's token
+  (`conversations.history`, one message) and remembered for an hour; a
+  failed read answers 503 so Slack redelivers. `gc slack open-group` now
+  opens groups in company mode too. The docs no longer say Socket Mode is
+  unbuilt for company rooms; a test proves admission over the socket.
+
 - Pending inbound receipts stop polling at the hold bound, including after a
   restart. A final delivery confirmation settles the line. Unresolved lines
   stay visible for hand verification without another paste or duplicate alert.
