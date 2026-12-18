@@ -33,10 +33,12 @@ type botTagAlarmCapture struct {
 	alarms []botTagAlarm
 }
 
-func (c *botTagAlarmCapture) send(a botTagAlarm) {
+// send records the alarm and reports it delivered.
+func (c *botTagAlarmCapture) send(a botTagAlarm, done func(bool)) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.alarms = append(c.alarms, a)
+	c.mu.Unlock()
+	done(true)
 }
 
 func (c *botTagAlarmCapture) snapshot() []botTagAlarm {
@@ -271,5 +273,137 @@ func TestUnlistedBotLabelOneLineAndBounded(t *testing.T) {
 	}
 	if got := unlistedBotLabel(slackMessageEvent{}, "B1", companyBotInfo{}); got != unlistedBotLabelPrefix+"B1" {
 		t.Errorf("nameless label = %q", got)
+	}
+}
+
+// A failed alarm send must not use up the bot's hour: the count is kept and
+// the next tag alarms again; only a delivered alarm starts the quiet hour.
+func TestPeerBotTags_FailedAlarmKeepsCountAndRetries(t *testing.T) {
+	var mu sync.Mutex
+	var sent []botTagAlarm
+	deliver := []bool{false, true, true}
+	tags := newPeerBotTags(0, func(a botTagAlarm, done func(bool)) {
+		mu.Lock()
+		ok := deliver[len(sent)]
+		sent = append(sent, a)
+		mu.Unlock()
+		done(ok)
+	})
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	tags.now = func() time.Time { return now }
+	msg := slackMessageEvent{Channel: "C1", TS: "100.2"}
+
+	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel) // send fails
+	now = now.Add(time.Minute)
+	msg.TS = "100.3"
+	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel) // retried, delivered
+	now = now.Add(time.Minute)
+	msg.TS = "100.4"
+	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel) // inside the quiet hour
+
+	if len(sent) != 2 {
+		t.Fatalf("sends = %d, want 2 (a failed alarm leaves the next tag free to alarm)", len(sent))
+	}
+	if sent[0].Held != 1 || sent[1].Held != 2 || sent[1].TS != "100.3" {
+		t.Fatalf("alarms = %+v, want the retry to carry both tags", sent)
+	}
+	now = now.Add(time.Hour)
+	msg.TS = "100.5"
+	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel)
+	if len(sent) != 3 || sent[2].Held != 2 {
+		t.Fatalf("alarm after the quiet hour = %+v, want it to count the 2 tags since the delivered one", sent)
+	}
+}
+
+// While a send is in flight, later tags only add to the count.
+func TestPeerBotTags_InFlightAlarmIsNotDoubled(t *testing.T) {
+	var pending []func(bool)
+	var sent []botTagAlarm
+	tags := newPeerBotTags(0, func(a botTagAlarm, done func(bool)) {
+		sent = append(sent, a)
+		pending = append(pending, done)
+	})
+	msg := slackMessageEvent{Channel: "C1", TS: "100.2"}
+	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel)
+	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel)
+	if len(sent) != 1 {
+		t.Fatalf("sends while one is in flight = %d, want 1", len(sent))
+	}
+	pending[0](false)
+	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel)
+	if len(sent) != 2 || sent[1].Held != 3 {
+		t.Fatalf("alarms = %+v, want a new send counting all 3 after the failure", sent)
+	}
+}
+
+// One alarm's ladder retries with one dedup key and reports once.
+func TestBotTagAlarmSenderRetriesWithOneKey(t *testing.T) {
+	var mu sync.Mutex
+	var keys []string
+	send := botTagAlarmSender(func(key, subject, body string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		keys = append(keys, key)
+		if !strings.Contains(subject, tagTestBotID) || !strings.Contains(body, "since its last alarm: 3") {
+			t.Errorf("mail = %q / %q", subject, body)
+		}
+		if len(keys) < 3 {
+			return fmt.Errorf("mail unavailable")
+		}
+		return nil
+	}, []time.Duration{0, 0, 0, 0})
+	outcome := make(chan bool, 2)
+	send(botTagAlarm{BotID: tagTestBotID, Label: tagTestLabel, Held: 3}, func(ok bool) { outcome <- ok })
+	select {
+	case ok := <-outcome:
+		if !ok {
+			t.Fatal("ladder reported failure after a delivered attempt")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ladder never reported")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(keys) != 3 || keys[0] != keys[1] || keys[1] != keys[2] {
+		t.Fatalf("attempt keys = %q, want 3 attempts with one key", keys)
+	}
+}
+
+// A room bound mention-only: its session is not a gc member, so a bot's tag
+// must reach it by injection, as a person's tag does.
+func TestPeerBot_TagReachesMentionOnlySession(t *testing.T) {
+	slackStub, _ := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	gc := &mentionOnlyGCStub{}
+	gcSrv := httptest.NewServer(gc.handler())
+	t.Cleanup(gcSrv.Close)
+
+	cfg := mentionOnlyTestConfig(t, gcSrv.URL)
+	cfg.peerBots = newTestPeerBotsRegistry(t, peerTestAllowlist)
+	cfg.peerContext = newPeerContextBuffer()
+	cfg.peerAuthors = outsideResolver()
+	alarms := &botTagAlarmCapture{}
+	cfg.peerBotTags = newPeerBotTags(defaultUnlistedBotTagsPerHour, alarms.send)
+
+	env := peerBotEnvelope(t, "message", "Ev1", "C1", "100.000200", "", tagOfOurBot("please check the key"), tagTestBotID, "")
+	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, injections := gc.snapshot(); len(injections) > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, injections := gc.snapshot()
+	if len(injections) != 1 || injections[0].sessionID != "mayor-session" {
+		t.Fatalf("injections = %+v, want one to the mention-only session", injections)
+	}
+	body := injections[0].body
+	if !strings.Contains(body, "please check the key") || !strings.Contains(body, unlistedBotTagMarker) {
+		t.Errorf("injection does not carry the marked line:\n%s", body)
+	}
+	if a := alarms.snapshot(); len(a) != 0 {
+		t.Errorf("a delivered tag raised %d alarm(s)", len(a))
 	}
 }
