@@ -648,6 +648,10 @@ def test_staged_takes_commit_pr_reviews_and_evidence_like_blocked(fixture):
 def test_verified_work_artifact(fixture, artifact, outcome):
     path, digest = artifact
     if outcome == 'staged':
+        # Keep the fixture's fake store and executables outside the sealed folder.
+        folder = path.parent / 'stage'
+        folder.mkdir()
+        path = path.rename(folder / path.name)
         manifest = path.with_name('SHA256SUMS')
         manifest.write_text(f'{digest}  {path.name}\n')
         path, digest = manifest, hashlib.sha256(manifest.read_bytes()).hexdigest()
@@ -669,7 +673,7 @@ def test_verified_work_artifact(fixture, artifact, outcome):
 @pytest.mark.parametrize('outcome', ['shipped', 'staged', 'ran'])
 @pytest.mark.parametrize('case', [
     'changed', 'missing', 'empty', 'malformed', 'parent', 'absolute', 'escaping-link',
-    'duplicate', 'directory', 'link-loop', 'uppercase', 'blank-line', 'honest',
+    'duplicate', 'directory', 'link-loop', 'uppercase', 'self', 'honest',
 ])
 def test_sha256sums_checks_each_file_before_writes(fixture, artifact, outcome, case):
     outside, digest = artifact
@@ -698,7 +702,7 @@ def test_sha256sums_checks_each_file_before_writes(fixture, artifact, outcome, c
         'duplicate': first_line,
         'malformed': 'not sums\n',
         'uppercase': f'{digest.upper()}  {name}\n',
-        'blank-line': '\nnot sums either\n',  # Report the first bad line.
+        'self': f'{digest}  ./SHA256SUMS\n',
     }.get(case, f'{digest} *{name}\n')
     manifest = folder / 'SHA256SUMS'
     manifest.write_text('' if case == 'empty' else first_line + second_line)
@@ -719,12 +723,103 @@ def test_sha256sums_checks_each_file_before_writes(fixture, artifact, outcome, c
     if case != 'honest':
         assert result.returncode != 0
         assert f"SHA256SUMS line {1 if case == 'empty' else 2}" in result.stderr
+        if case == 'self':
+            assert 'the sums file must not list itself' in result.stderr
         assert data(fixture)['calls'] == []
         return
     assert result.returncode == 0, result.stderr
     path.write_bytes(b'changed after recording')
     assert run(fixture, 'summary', 'fixture-1').stdout.strip() == (
         f'{outcome} {manifest} ({seal[:12]}); PR unknown at {seal} reviewed, gate unknown, read CLEAN')
+
+
+@pytest.mark.parametrize('outcome', ['shipped', 'staged', 'ran'])
+@pytest.mark.parametrize('extra', ['file', 'link', 'dangling', 'directory-link'])
+def test_unlisted_manifest_entry_prevents_store_access(fixture, artifact, outcome, extra):
+    outside, digest = artifact
+    folder = outside.parent / 'stage'
+    nested = folder / 'sub'
+    nested.mkdir(parents=True)
+    (folder / 'listed').write_bytes(outside.read_bytes())
+    manifest = folder / 'SHA256SUMS'
+    manifest.write_text(f'{digest}  listed\n')
+    added = nested / '.added'
+    if extra == 'file':
+        added.write_bytes(b'new')
+    else:
+        added.symlink_to({'link': '../listed', 'dangling': 'missing', 'directory-link': '..'}[extra])
+    result = run(fixture, 'record', 'fixture-1', '--outcome', outcome, '--artifact', str(manifest),
+                 '--sha256', hashlib.sha256(manifest.read_bytes()).hexdigest())
+    assert result.returncode and "unlisted path 'sub/.added'" in result.stderr
+    assert data(fixture)['calls'] == []
+
+
+def test_manifest_refuses_a_named_pipe_before_opening_it(tmp_path, monkeypatch):
+    manifest = tmp_path / 'SHA256SUMS'
+    os.mkfifo(tmp_path / 'pipe')
+    manifest.write_text('0' * 64 + '  pipe\n')
+    # A missing regular-file check must fail the test instead of hanging it.
+    monkeypatch.setattr(module, 'file_sha256', lambda member: pytest.fail(f'opened {member}'))
+    with pytest.raises(ValueError, match='not a regular file'):
+        module.verified_manifest_sha256(manifest)
+
+
+@pytest.mark.parametrize('name', ['latest', 'sha256sums', 'SHA256SUMS.txt'])
+def test_manifest_name_after_resolving_links(fixture, artifact, name):
+    outside, digest = artifact
+    folder = outside.parent / 'stage'
+    folder.mkdir()
+    member = folder / 'file'
+    member.write_bytes(outside.read_bytes())
+    manifest = folder / ('SHA256SUMS' if name == 'latest' else name)
+    manifest.write_text(f'{digest}  file\n')
+    submitted = manifest
+    if name == 'latest':
+        submitted = outside.parent / name
+        submitted.symlink_to(manifest)
+    args = ('record', 'fixture-1', '--outcome', 'staged', '--artifact', str(submitted),
+            '--sha256', hashlib.sha256(manifest.read_bytes()).hexdigest())
+    member.write_bytes(b'changed')
+    if name != 'SHA256SUMS.txt':
+        result = run(fixture, *args)
+        assert result.returncode and "'file': checksum mismatch" in result.stderr
+        assert data(fixture)['calls'] == []
+        member.write_bytes(outside.read_bytes())
+    result = run(fixture, *args)
+    assert result.returncode == 0, result.stderr
+    assert data(fixture)['metadata']['gc.work_commit'] == str(submitted)
+
+
+def test_documented_sums_command_records_nested_files(fixture, artifact):
+    command = r'find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS'
+    for doc in (HELP, PACK / 'README.md', PACK / 'template-fragments/gc-role-worker.template.md'):
+        text = doc.read_text(encoding='utf-8')
+        assert command in text
+        assert ('SHA256SUMS must not list itself and must name files relative to its own folder.'
+                in ' '.join(text.replace('`', '').split()))
+        assert ('rejects any unlisted regular file or link in the folder tree except the manifest itself.'
+                in ' '.join(text.split()))
+    folder = artifact[0].parent / 'stage'
+    (folder / 'sub').mkdir(parents=True)
+    (folder / 'first').write_bytes(b'first')
+    (folder / 'sub/second file').write_bytes(b'second')
+    manifest = folder / 'SHA256SUMS'
+    subprocess.run(['sh', '-c', command], cwd=folder, check=True)
+    assert {line[66:] for line in manifest.read_text().splitlines()} == {'./first', './sub/second file'}
+    result = run(fixture, 'record', 'fixture-1', '--outcome', 'staged', '--artifact', str(manifest),
+                 '--sha256', hashlib.sha256(manifest.read_bytes()).hexdigest())
+    assert result.returncode == 0, result.stderr
+
+
+def test_manifest_comments_blank_lines_and_crlf_count_toward_the_seal(tmp_path):
+    manifest = tmp_path / 'SHA256SUMS'
+    manifest.write_bytes(b'# note\r\n\r\n')
+    with pytest.raises(ValueError, match='empty manifest'):
+        module.verified_manifest_sha256(manifest)
+    (tmp_path / 'file').write_bytes(b'data')
+    content = manifest.read_bytes() + f'{hashlib.sha256(b"data").hexdigest()}  file\r\n'.encode()
+    manifest.write_bytes(content)
+    assert module.verified_manifest_sha256(manifest) == hashlib.sha256(content).hexdigest()
 
 
 @pytest.mark.parametrize('outcome', ['staged', 'ran'])
@@ -746,7 +841,7 @@ def test_sha256_review_of_staged_folder_without_commit(fixture):
     assert result.returncode == 0, result.stderr
     assert data(fixture)['metadata'] == {'gc.work_outcome': 'ran'}
     assert run(fixture, 'summary', 'fixture-1').stdout.strip() == (
-        f'ran; PR unknown at {digest} reviewed, gate unknown, read PASS')
+        f'ran; PR unknown at {digest} reviewed, gate unknown, read PASS (reported)')
 
 
 @pytest.mark.parametrize('matching_seal', [False, True])
@@ -764,8 +859,34 @@ def test_sealed_review_cannot_hide_shipped_git_block(fixture, artifact, matching
         dict(stage='read', verdict='CLEAN', sha=digest if matching_seal else '0' * 64,
              ref='/evidence/read')]))
     assert run(fixture, *args).returncode == 0
-    expected = 'at conflicting, gate conflicting, read conflicting' if matching_seal else blocked
+    expected = blocked
+    if matching_seal:
+        expected += f'; at {digest} reviewed, gate unknown, read CLEAN'
     assert run(fixture, 'summary', 'fixture-1').stdout.strip().endswith(expected)
+
+
+@pytest.mark.parametrize('sequence', ['both-clean', 'sealed-block', 'later-clean'])
+def test_shipped_verdicts_by_revision(fixture, artifact, sequence):
+    path, digest = artifact
+    args = ('record', 'fixture-1', '--outcome', 'shipped', '--artifact', str(path),
+            '--sha256', digest, '--pr', PR, '--reviews', str(fixture[1]))
+    if sequence == 'sealed-block':
+        rows = [('gate', digest, 1, 'BLOCK'), ('read', SHA, 1, 'CLEAN')]
+        expected = (f'at {SHA} reviewed, gate unknown, read CLEAN; '
+                    f'at {digest} reviewed, gate BLOCK, read unknown')
+    else:
+        rows = [('gate', SHA, 1, 'CLEAN')]
+        if sequence == 'later-clean':
+            rows = [('gate', SHA, 1, 'BLOCK'), ('gate', SHA, 2, 'CLEAN')]
+        rows.append(('read', digest, 1, 'CLEAN'))
+        expected = (f'at {SHA} reviewed, gate CLEAN, read unknown; '
+                    f'at {digest} reviewed, gate unknown, read CLEAN')
+    for stage, revision, number, verdict in rows:
+        fixture[1].write_text(json.dumps([
+            dict(stage=stage, sha=revision, round=number, verdict=verdict, ref=f'/evidence/{stage}-{number}')]))
+        result = run(fixture, *args)
+        assert result.returncode == 0, result.stderr
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip().endswith(f'PR 123 {expected}')
 
 
 @pytest.mark.parametrize('outcome', ['staged', 'ran'])
@@ -1000,6 +1121,21 @@ def test_help_and_readme_say_staged_is_not_a_closing_word():
     assert ("`--outcome staged` records finished work handed back open for a read: it is not a "
             "closing word, so the role gives the bead back instead of closing it (unless the "
             "bead's own contract says close)") in section
+
+
+@pytest.mark.parametrize('doc', [HELP, PACK / 'README.md'])
+def test_documented_provenance_limits_and_review_scope(doc):
+    text = ' '.join(doc.read_text(encoding='utf-8').replace('`', '').split())
+    assert ('The lane supplies the outcome and commit SHA, and the recorder checks their '
+            'form without verifying that a run happened or a commit exists.') in text
+    assert ("Artifact reviews must match the latest outcome's PR, including an omitted PR. "
+            "For staged and ran artifacts, only matching seals count. For shipped artifacts, "
+            "Git SHA reviews in the same PR scope also count. The summary names each "
+            "qualifying SHA with its latest gate and read verdicts, so a BLOCK at one SHA "
+            "stays visible beside a CLEAN at another.") in text
+    assert ("With neither a commit nor an artifact, the summary marks a sealed review "
+            "as reported because no deliverable on the record carries that digest. "
+            "The seal is the lane's statement.") in text
 
 
 def test_help_names_the_summary_output_as_one_plain_text_line():

@@ -271,7 +271,8 @@ work beads, one of the five words `gc bd close` accepts:
   in the close reason.
 - `ran`: a completed run with no deliverable; its result goes in the close
   reason. You can record a run report as evidence with the artifact flags
-  below. Omit the branch and let the recorder set or clear `gc.work_commit`.
+  below when the recorder's `provenance --help` lists `shipped|staged|ran`
+  for files. Omit the branch and let the recorder set or clear `gc.work_commit`.
 - `no-op`: no change was needed (already satisfied or duplicate); say why in
   the close reason. Omit commit and branch metadata.
 - `blocked` or `abandoned`: work could not be completed; name the blocker
@@ -334,9 +335,11 @@ fits instead, after recording it with its facts, and say so in the close
 reason. In this order: after the same non-empty binding guard that opens the
 shipped recipe below, record it with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`
-(add every known commit, PR, review and evidence flag. When the recorder's
-`provenance --help` lists `shipped|staged|ran` for files, use `--artifact`
-and `--sha256` for a staged file and omit `--commit`. In all cases, keep a
+(add every known commit, PR, review and evidence flag. With both a commit and
+a delivered file, record `--commit` so reviews at that SHA count. Use
+`--artifact` and `--sha256` only when the file is the whole deliverable,
+there is no commit and the recorder's `provenance --help` lists
+`shipped|staged|ran` for files. In all cases, keep a
 delivered file at a durable absolute path outside
 your lane worktree, never a temporary directory, and name its directory with
 `--evidence-dir` and its path in the hand-back message); set `gc.outcome` as
@@ -537,8 +540,12 @@ For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit
 `--commit`. Supply the absolute path to a regular file and the SHA-256 of its
 contents in 64 lowercase hex digits. For a staged directory, pass the path to
 `SHA256SUMS` and hash that file. When recording `SHA256SUMS`, the recorder
-verifies each listed file in the folder against its digest, and the summary
-reads only the stored records. Git must ignore files inside a work tree.
+verifies each listed digest and rejects any unlisted regular file or link in
+the folder tree except the manifest itself. The summary reads only the stored
+records. `SHA256SUMS` must not list itself and must name
+files relative to its own folder. Run this command inside the folder.
+`find . ! -path ./SHA256SUMS \( -type f -o -type l \) -exec shasum -a 256 {} + > SHA256SUMS`
+Git must ignore files inside a work tree.
 For a shipped file, run
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`
 (`ARTIFACT_PATH` holds the file's absolute path, starting with `/`, and
