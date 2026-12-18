@@ -101,6 +101,8 @@ func installInboundRecovery(cfg *config) error {
 		if err := r.enrichFromJournal(cfg.inboundJournal.dir); err != nil {
 			log.Printf("inbound replay: legacy receipt provenance incomplete: %v", err)
 		}
+		r.followQueued = !ingestionObserverDisabled()
+		r.readQueued = cfg.inboundJournal.queuedProven
 	}
 	cfg.inboundRecovery, cfg.coalescer.recovery = r, r
 	r.coalescer = cfg.coalescer
@@ -364,7 +366,42 @@ type inboundRecoveryEntry struct {
 	Retiring                  bool                   `json:"retiring,omitempty"`
 	ReplayNotBefore           time.Time              `json:"replay_not_before,omitempty"`
 	Reason                    string                 `json:"reason,omitempty"`
+	QueuedHandoff             *recoveryQueuedHandoff `json:"queued_handoff,omitempty"`
 }
+
+// recoveryQueuedHandoff is a live line gc queued for its session (gp-oq5a).
+// gc said "do not resend" and delivers the line at the session's next safe
+// boundary, so the hold loop neither polls nor posts it again. The ingestion
+// observer follows it, and its verdict ends the line. The line settles when
+// every session proved it. It is retired, with the one dead letter and the
+// one loss mail, when a session's observation window ends without proof.
+type recoveryQueuedHandoff struct {
+	ReceiptID string    `json:"receipt_id"`
+	Sessions  []string  `json:"sessions"`
+	Since     time.Time `json:"since"`
+	Proven    []string  `json:"proven,omitempty"`
+	Unseen    string    `json:"unseen,omitempty"`
+}
+
+func (h recoveryQueuedHandoff) provenAll() bool {
+	for _, s := range h.Sessions {
+		if !slices.Contains(h.Proven, s) {
+			return false
+		}
+	}
+	return len(h.Sessions) > 0
+}
+
+// The observer decides at ingestionWindowFor's end. This grace only bounds a
+// line the observer never answers for (stuck, or a verdict lost in a crash):
+// the hold loop then reads the journal itself, and a line without a proof
+// there raises the loss mail.
+const queuedHandoffGrace = 10 * time.Minute
+
+const (
+	queuedUnseenReason    = "verify by hand: gc queued it and its session showed no proof of ingestion"
+	queuedNoVerdictReason = "verify by hand: gc queued it and the ingestion observer gave no verdict"
+)
 
 type inboundHoldNotice struct {
 	Reports       []holdNoticeReport `json:"pending_reports,omitempty"`
@@ -484,12 +521,18 @@ type inboundRecovery struct {
 	manual          map[string]bool
 	queuedReactions map[string]bool
 	busyRemovals    map[string]chan struct{}
+	// followQueued says the ingestion observer runs, so a line gc queued
+	// can be handed to it (gp-oq5a). readQueued reads the journal's proven
+	// sessions for one receipt; queuedRead marks the hand-offs read once.
+	followQueued bool
+	readQueued   func(receiptID string) (map[string]bool, error)
+	queuedRead   map[string]bool
 }
 
 func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
 	r := &inboundRecovery{path: path, deadDir: deadDir, ceiling: 15 * time.Minute,
 		bound: 30 * time.Minute, replayMaxAge: 24 * time.Hour, gated: true, now: time.Now, wake: make(chan struct{}, 1),
-		counted: map[string]bool{}, queuedReactions: map[string]bool{},
+		counted: map[string]bool{}, queuedReactions: map[string]bool{}, queuedRead: map[string]bool{},
 		sessions: map[string]bool{}, manual: map[string]bool{},
 		state: inboundRecoveryState{Entries: map[string]inboundRecoveryEntry{}, Notices: map[string]inboundHoldNotice{}}}
 	if path != "" {
@@ -756,7 +799,9 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	if deadline := e.HeldAt.Add(r.bound); e.NextAttemptAt.After(deadline) {
 		e.NextAttemptAt = deadline
 	}
-	if receipt.verdict(r.gated) == receiptHeld {
+	if h := r.queuedHandoffFor(e, receipt, now); h != nil {
+		e.QueuedHandoff, e.NextAttemptAt = h, time.Time{}
+	} else if receipt.verdict(r.gated) == receiptHeld {
 		e.PendingReceiptID = receipt.id
 		e.PendingReceipt = true
 		e.PendingSince, e.NextPollAt = now, now.Add(activeReceiptInterval)
@@ -767,8 +812,190 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 		r.dirty = true
 		return err
 	}
+	if e.QueuedHandoff != nil {
+		logQueuedHandoff(e)
+		return nil
+	}
 	log.Printf("inbound HOLD: chan=%s ts=%s receipt=%s retry_in=%s bound=%s", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(receipt.id), e.NextAttemptAt.Sub(now), r.bound)
 	return nil
+}
+
+// queuedHandoffFor returns the hand-off for a live line gc answered with its
+// queue (gp-oq5a), or nil when the line stays on the hold loop's own path.
+// That path keeps every other answer, a dead letter's redrive, an alias or
+// direct send (gc's queue renders it in a form no proof can match), a
+// reaction, and any line when no observer runs to follow it.
+func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliveryReceipt, now time.Time) *recoveryQueuedHandoff {
+	if !r.followQueued || e.QueuedHandoff != nil || !e.DeadLetteredAt.IsZero() || e.AliasSessionID != "" || e.Reaction || !receipt.queuedAnswer(r.gated) {
+		return nil
+	}
+	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now}
+	for _, m := range receipt.members {
+		if !slices.Contains(h.Sessions, m.SessionID) {
+			h.Sessions = append(h.Sessions, m.SessionID)
+		}
+	}
+	sort.Strings(h.Sessions)
+	return h
+}
+
+func logQueuedHandoff(e inboundRecoveryEntry) {
+	log.Printf("inbound HOLD: chan=%s ts=%s receipt=%s queued by gc for its session (do not resend); the ingestion observer follows it for up to %s",
+		e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(e.QueuedHandoff.ReceiptID), ingestionQueuedWindow)
+}
+
+// handOffQueued turns a held entry whose receipt gc concluded with its queue
+// into a hand-off: no more polls, no POST, no dead letter yet.
+func (r *inboundRecovery) handOffQueued(key string, e inboundRecoveryEntry, h *recoveryQueuedHandoff) {
+	e.QueuedHandoff = h
+	e.PendingReceipt, e.PendingReceiptID, e.LegacyUncertain = false, "", false
+	e.NextPollAt, e.NextAttemptAt = time.Time{}, time.Time{}
+	if e.OriginalReceiptID == "" {
+		e.OriginalReceiptID = h.ReceiptID
+	}
+	r.put(key, e)
+	logQueuedHandoff(e)
+}
+
+// holdsQueued reports whether the hold loop holds the line behind receiptID
+// as a queued hand-off, live or already retired. For such a line the hold
+// loop, never the observer, raises the one mail.
+func (r *inboundRecovery) holdsQueued(receiptID string) bool {
+	if r == nil || receiptID == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.state.Entries {
+		if e.QueuedHandoff != nil && e.QueuedHandoff.ReceiptID == receiptID {
+			return true
+		}
+	}
+	return false
+}
+
+// queuedVerdict takes the observer's verdict on one session's row of a
+// queued hand-off: proven, or its window ended without proof. It is
+// persisted with the entry and applied by the hold loop's next tick.
+// Repeats are harmless.
+func (r *inboundRecovery) queuedVerdict(receiptID, session string, proven bool) {
+	if r == nil || receiptID == "" || session == "" {
+		return
+	}
+	r.mu.Lock()
+	changed := false
+	for key, e := range r.state.Entries {
+		h := e.QueuedHandoff
+		if h == nil || h.ReceiptID != receiptID || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || e.Retiring {
+			continue
+		}
+		next := *h
+		switch {
+		case proven && !slices.Contains(next.Proven, session):
+			next.Proven = append(slices.Clone(next.Proven), session)
+		case !proven && next.Unseen == "" && !slices.Contains(next.Proven, session):
+			next.Unseen = session
+		default:
+			continue
+		}
+		e.QueuedHandoff = &next
+		r.state.Entries[key] = e
+		changed = true
+	}
+	if changed {
+		if err := r.saveLocked(); err != nil {
+			log.Printf("inbound HOLD persist of an ingestion verdict: %v", err)
+		}
+	}
+	r.mu.Unlock()
+	if changed {
+		select {
+		case r.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// settleQueued ends the queued hand-offs on the observer's verdicts. Every
+// session proven settles the line with no dead letter and no mail. A session
+// whose window ended unproven retires it: one dead-letter row and one loss
+// mail. Right after a hand-off, and again at the backstop, the hold loop
+// reads the journal itself, which catches a proof recorded before the
+// hand-off existed or whose report a crash lost.
+func (r *inboundRecovery) settleQueued(now time.Time) {
+	r.mu.Lock()
+	var keys []string
+	for key, e := range r.state.Entries {
+		if e.QueuedHandoff != nil && e.DeadLetteredAt.IsZero() && e.DeliveredAt.IsZero() && e.AcknowledgedAt.IsZero() && !e.Retiring {
+			keys = append(keys, key)
+		}
+	}
+	r.mu.Unlock()
+	sort.Strings(keys)
+	for _, key := range keys {
+		if r.stopping != nil && r.stopping() {
+			return
+		}
+		r.mu.Lock()
+		current := r.state.Entries[key].QueuedHandoff
+		if current == nil {
+			r.mu.Unlock()
+			continue
+		}
+		h := *current
+		if r.queuedRead == nil {
+			r.queuedRead = map[string]bool{}
+		}
+		first := !r.queuedRead[key]
+		r.mu.Unlock()
+		backstop := !now.Before(h.Since.Add(ingestionQueuedWindow + queuedHandoffGrace))
+		if (first || backstop) && h.Unseen == "" && !h.provenAll() && r.readQueued != nil {
+			proven, err := r.readQueued(h.ReceiptID)
+			if err != nil {
+				log.Printf("inbound HOLD: journal read for queued receipt %s: %v", receiptLogID(h.ReceiptID), err)
+			} else {
+				for session := range proven {
+					r.queuedVerdict(h.ReceiptID, session, true)
+				}
+			}
+			r.mu.Lock()
+			r.queuedRead[key] = err == nil
+			r.mu.Unlock()
+		}
+		r.mu.Lock()
+		e, exists := r.state.Entries[key]
+		if !exists || e.QueuedHandoff == nil || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.Retiring {
+			r.mu.Unlock()
+			continue
+		}
+		h = *e.QueuedHandoff
+		if h.provenAll() {
+			e.DeliveredAt = r.now()
+			e.Reason = "ingested by its session after gc queued it"
+			r.state.Entries[key] = compactRecoveryEntry(e)
+			if err := r.saveLocked(); err != nil {
+				log.Printf("inbound HOLD persist: %v", err)
+			}
+			r.mu.Unlock()
+			log.Printf("inbound HOLD settled: chan=%s ts=%s receipt=%s proof=%s", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(h.ReceiptID), e.Reason)
+			if r.finished != nil {
+				r.finished(e)
+			}
+			continue
+		}
+		r.mu.Unlock()
+		reason := ""
+		switch {
+		case h.Unseen != "":
+			reason = queuedUnseenReason
+		case backstop:
+			reason = queuedNoVerdictReason
+		default:
+			continue
+		}
+		e.ReplayBlockedReason, e.Reason = reason, reason
+		r.retire(key, e)
+	}
 }
 
 func (receipt deliveryReceipt) composerHold() *deliveryComposerHold {
@@ -1125,7 +1352,7 @@ func recoveryOrderKeys(e inboundRecoveryEntry) []string {
 }
 
 func (e inboundRecoveryEntry) inactive() bool {
-	return e.ManualRecovery || e.ReplayBlockedReason != "" || !e.AcknowledgedAt.IsZero() || !e.DeliveredAt.IsZero()
+	return e.ManualRecovery || e.ReplayBlockedReason != "" || !e.AcknowledgedAt.IsZero() || !e.DeliveredAt.IsZero() || e.QueuedHandoff != nil
 }
 
 // The initial hold includes every retry, even a receipt obtained on the
@@ -1444,6 +1671,14 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		verdict := receipt.verdict(r.gated)
 		log.Printf("inbound HOLD attempt: chan=%s ts=%s alias=%s receipt=%s poll=%t outcome=%s error=%v", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, e.AliasSessionID, receiptLogID(receipt.id), wasPending, receipt.logField(verdict), err)
+		if err == nil || errors.Is(err, errRecoveryUncertain) || errors.Is(err, errDeliveryUnvouched) {
+			// gc answered with its queue: the observer follows the line
+			// from here, and its verdict ends it (gp-oq5a).
+			if h := r.queuedHandoffFor(e, receipt, now); h != nil {
+				r.handOffQueued(key, e, h)
+				continue
+			}
+		}
 		if errors.Is(err, errRecoveryUncertain) || (err == nil && verdict == receiptUnsupported && !receipt.followUpLanded && !receipt.landedUnconfirmed()) {
 			e.ReplayBlockedReason = "verify by hand: delivery proof unavailable"
 			if !r.gated {
@@ -1562,6 +1797,7 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		r.put(key, e)
 	}
+	r.settleQueued(r.now())
 	r.updateNotices()
 	r.mu.Lock()
 	if r.dirty {
