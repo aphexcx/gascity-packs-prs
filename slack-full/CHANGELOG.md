@@ -194,6 +194,9 @@ deliveries also log their registry label.
 
 ### Fixed
 
+- Pending inbound receipts stop polling at the hold bound, including after a
+  restart. A final delivery confirmation settles the line. Unresolved lines
+  stay visible for hand verification without another paste or duplicate alert.
 - Lines in one inbound batch share the result of a receipt check. When gc
   confirms that zero bytes reached every recipient, active recovery tries
   again within five seconds. Pending deliveries continue to wait for proof.
