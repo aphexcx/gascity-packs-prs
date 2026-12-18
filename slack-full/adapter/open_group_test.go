@@ -15,13 +15,14 @@ const expectedIntro = "<@U1> asked me to join you here. I can't see the messages
 // Both HTTP boundaries are real. Only the fake gc binding and Slack's own
 // messages survive an adapter restart.
 type groupFixture struct {
-	cfg                                                     config
-	serve                                                   http.HandlerFunc
-	ask, asker, person                                      map[string]any
-	missingScope, infoFailure, bindFailure, bound, existing bool
-	otherOwner, unknownSession                              bool
-	intro, opened                                           string
-	writes                                                  []string
+	cfg                                       config
+	serve                                     http.HandlerFunc
+	ask, asker, person                        map[string]any
+	missingScope                              string
+	infoFailure, bindFailure, bound, existing bool
+	otherOwner, unknownSession                bool
+	intro, opened                             string
+	writes                                    []string
 }
 
 func newGroupFixture(t *testing.T) *groupFixture {
@@ -34,6 +35,20 @@ func newGroupFixture(t *testing.T) *groupFixture {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		out := map[string]any{"ok": true}
+		call := strings.TrimPrefix(r.URL.Path, "/")
+		switch call {
+		case "users.info":
+			call += "/" + q.Get("user")
+		case "conversations.history":
+			call += "/" + q.Get("channel")
+		}
+		if call == f.missingScope {
+			if call == "users.info/U2" {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "missing_scope"})
+			return
+		}
 		switch r.URL.Path {
 		case "/auth.test":
 			out["team_id"], out["user_id"] = "T1", "UBOT"
@@ -64,7 +79,10 @@ func newGroupFixture(t *testing.T) *groupFixture {
 				out["messages"] = []any{f.ask}
 			case "G1":
 				out["messages"] = []any{}
-				if f.intro != "" {
+				if f.intro != "" && q.Get("latest") == "" {
+					out["has_more"] = true
+					out["messages"] = []any{map[string]string{"user": "U1", "ts": "300.000001"}}
+				} else if f.intro != "" && q.Get("latest") == "300.000001" {
 					out["messages"] = []any{map[string]string{"user": "UBOT", "text": f.intro, "ts": "200.000001"}}
 				}
 			default:
@@ -77,13 +95,9 @@ func newGroupFixture(t *testing.T) *groupFixture {
 			}
 			f.opened = body.Users
 			f.writes = append(f.writes, "open")
-			if f.missingScope {
-				out["ok"], out["error"] = false, "missing_scope"
-			} else {
-				out["channel"] = map[string]any{"id": "G1", "is_mpim": true}
-				out["already_open"] = f.existing
-				f.existing = true
-			}
+			out["channel"] = map[string]any{"id": "G1", "is_mpim": true}
+			out["already_open"] = f.existing
+			f.existing = true
 		case "/v0/city/box/session/s1":
 			if f.unknownSession {
 				w.WriteHeader(http.StatusNotFound)
@@ -164,6 +178,7 @@ func TestOpenGroupRefuses(t *testing.T) {
 		{"guest", func(f *groupFixture) { f.asker["is_restricted"] = true }},
 		{"single_channel_guest", func(f *groupFixture) { f.asker["is_ultra_restricted"] = true }},
 		{"bot", func(f *groupFixture) { f.asker["is_bot"] = true }},
+		{"slackbot", func(f *groupFixture) { f.ask["user"] = "USLACKBOT" }},
 		{"bot_message", func(f *groupFixture) { f.ask["bot_id"] = "B1" }},
 		{"deleted", func(f *groupFixture) { f.asker["deleted"] = true }},
 		{"stranger", func(f *groupFixture) { f.asker["is_stranger"] = true }},
@@ -185,14 +200,30 @@ func TestOpenGroupRefuses(t *testing.T) {
 }
 
 func TestOpenGroupMissingScope(t *testing.T) {
-	f := newGroupFixture(t)
-	f.missingScope = true
-	res := f.call(t, openGroupBody)
-	msg, _ := res["message"].(string)
-	for _, word := range []string{"Slack administrator", "Install App", "Reinstall", "Allow"} {
-		if !strings.Contains(msg, word) || res["ok"] != false || !reflect.DeepEqual(f.writes, []string{"open"}) {
-			t.Fatalf("%v writes=%v", res, f.writes)
-		}
+	const want = "Your Slack administrator needs to grant my app one more permission by saving the updated app manifest and choosing Install App, then Reinstall, then Allow."
+	for _, call := range []string{
+		"conversations.history/C1", "conversations.replies", "auth.test",
+		"users.info/U1", "users.info/U2", "conversations.open",
+		"conversations.history/G1", "chat.postMessage", "chat.getPermalink",
+	} {
+		t.Run(call, func(t *testing.T) {
+			f := newGroupFixture(t)
+			f.missingScope = call
+			body := openGroupBody
+			var writes []string
+			switch call {
+			case "conversations.replies":
+				body = strings.Replace(body, `"people"`, `"thread_root":"99.000001","people"`, 1)
+			case "conversations.history/G1", "chat.postMessage":
+				writes = []string{"open", "bind"}
+			case "chat.getPermalink":
+				writes = []string{"open", "bind", "post"}
+			}
+			res := f.call(t, body)
+			if res["message"] != want || res["ok"] != false || !reflect.DeepEqual(f.writes, writes) {
+				t.Fatalf("%v writes=%v", res, f.writes)
+			}
+		})
 	}
 }
 
@@ -253,6 +284,26 @@ func TestOpenGroupRebindExistingWithoutReposting(t *testing.T) {
 	res := f.call(t, openGroupBody)
 	if res["existing"] != true || res["permalink"] != "https://slack/link" || !reflect.DeepEqual(f.writes, []string{"open", "bind"}) {
 		t.Fatalf("%v writes=%v", res, f.writes)
+	}
+}
+
+func TestOpenGroupRequiresRoomRouting(t *testing.T) {
+	for _, mode := range []string{"plain", "directory", "registered_app"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newGroupFixture(t)
+			gw := &companyGateway{dirStore: &companyDirectoryStore{}, agentApps: &agentAppsStore{}}
+			if mode == "directory" {
+				gw.dirStore.set(&CompanyDirectory{})
+			} else if mode == "registered_app" {
+				gw.agentApps.set(&AgentApps{byAppID: map[string]*AgentApp{"A1": {}}})
+			}
+			f.cfg.companyGateway = gw
+			f.serve = handleOpenGroup(f.cfg)
+			res := f.call(t, openGroupBody)
+			if res["ok"] != (mode == "plain") || (mode != "plain" && len(f.writes) != 0) {
+				t.Fatalf("%v writes=%v", res, f.writes)
+			}
+		})
 	}
 }
 
