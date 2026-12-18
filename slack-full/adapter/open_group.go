@@ -31,6 +31,22 @@ type openGroupResult struct {
 
 const groupIntro = "> asked me to join you here. I can't see the messages from your earlier group, so send me here anything from it you want me to know."
 
+// Older installations can lack read permissions as well as mpim:write.
+// Keep the same actionable refusal whichever Slack method discovers it.
+func groupRefusal(code, fallback string) string {
+	if code == "missing_scope" {
+		return "Your Slack administrator needs to grant my app one more permission by saving the updated app manifest and choosing Install App, then Reinstall, then Allow."
+	}
+	return fallback
+}
+
+type groupHistoryPage struct {
+	OK       bool                  `json:"ok"`
+	Error    string                `json:"error"`
+	Messages []slackHistoryMessage `json:"messages"`
+	HasMore  bool                  `json:"has_more"`
+}
+
 var groupUserID = regexp.MustCompile(`^[UW][A-Z0-9]+$`)
 var groupMessageTS = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 
@@ -66,24 +82,22 @@ func handleOpenGroup(cfg config) http.HandlerFunc {
 
 // The author always comes from the exact message, even if Slack returns
 // a neighbouring message or includes a thread parent in the result.
-func (g *groupOpener) asker(ctx context.Context, req openGroupRequest) string {
+func (g *groupOpener) asker(ctx context.Context, req openGroupRequest) (string, string) {
+	const unreadable = "I couldn't verify who asked for this group from that Slack message."
 	r, err := newSlackReadbackRequest(g.cfg.slackBotToken, req.AskedIn, req.AskedMessage, req.ThreadRoot)
 	if err != nil {
-		return ""
+		return "", unreadable
 	}
-	var page struct {
-		OK       bool                  `json:"ok"`
-		Messages []slackHistoryMessage `json:"messages"`
-	}
+	var page groupHistoryPage
 	if !groupJSON(ctx, r, &page) || !page.OK {
-		return ""
+		return "", groupRefusal(page.Error, unreadable)
 	}
 	for _, m := range page.Messages {
 		if m.TS == req.AskedMessage && m.BotID == "" && m.Subtype != "bot_message" && groupUserID.MatchString(m.User) {
-			return m.User
+			return m.User, ""
 		}
 	}
-	return ""
+	return "", unreadable
 }
 
 type groupUser struct {
@@ -96,32 +110,53 @@ type groupUser struct {
 	Stranger      bool   `json:"is_stranger"`
 }
 
-func (g *groupOpener) eligible(ctx context.Context, id, team string, asker bool) bool {
+func (g *groupOpener) checkUser(ctx context.Context, id, team string, asker bool) string {
+	refusal := "I can only include people I can verify in my Slack workspace."
+	if asker {
+		refusal = "Only a full member of my Slack workspace can ask me to open a group."
+	}
 	var info struct {
-		OK   bool      `json:"ok"`
-		User groupUser `json:"user"`
+		OK    bool      `json:"ok"`
+		Error string    `json:"error"`
+		User  groupUser `json:"user"`
 	}
 	if !g.slack(ctx, "users.info?user="+url.QueryEscape(id), nil, &info) || !info.OK {
-		return false
+		return groupRefusal(info.Error, refusal)
 	}
 	u := info.User
-	return u.ID == id && u.TeamID == team && !u.Bot && !u.Deleted && !u.Stranger &&
-		(!asker || (!u.Guest && !u.SingleChannel))
+	// Slack's built-in Slackbot can report is_bot=false.
+	if id == "USLACKBOT" || u.ID != id || u.TeamID != team || u.Bot || u.Deleted || u.Stranger ||
+		(asker && (u.Guest || u.SingleChannel)) {
+		return refusal
+	}
+	return ""
 }
 
 func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupResult {
-	asker := g.asker(ctx, req)
-	if asker == "" {
-		return openGroupResult{Message: "I couldn't verify who asked for this group from that Slack message."}
+	// Mirror tryHandleMpimEvent's routing boundary without changing ingress.
+	// In company mode the main app's copy never reaches a gc room binding.
+	gw := g.cfg.companyGateway
+	if gw.agentAppsSnapshot().Len() != 0 || (gw != nil && gw.dirStore != nil && gw.dirStore.Snapshot() != nil) {
+		return openGroupResult{Message: "Please start a new group message in Slack with the same people and me in the To line."}
+	}
+	asker, problem := g.asker(ctx, req)
+	if problem != "" {
+		return openGroupResult{Message: problem}
 	}
 	var auth struct {
 		OK     bool   `json:"ok"`
+		Error  string `json:"error"`
 		TeamID string `json:"team_id"`
 		UserID string `json:"user_id"`
 	}
-	if !g.slack(ctx, "auth.test", struct{}{}, &auth) || !auth.OK || auth.TeamID == "" || auth.UserID == "" ||
-		asker == auth.UserID || !g.eligible(ctx, asker, auth.TeamID, true) {
+	if !g.slack(ctx, "auth.test", struct{}{}, &auth) || !auth.OK || auth.TeamID == "" || auth.UserID == "" {
+		return openGroupResult{Message: groupRefusal(auth.Error, "I couldn't verify my Slack workspace.")}
+	}
+	if asker == auth.UserID {
 		return openGroupResult{Message: "Only a full member of my Slack workspace can ask me to open a group."}
+	}
+	if problem := g.checkUser(ctx, asker, auth.TeamID, true); problem != "" {
+		return openGroupResult{Message: problem}
 	}
 	users := []string{asker}
 	seen := map[string]bool{asker: true, auth.UserID: true}
@@ -142,8 +177,8 @@ func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupR
 		return openGroupResult{Message: "Slack allows up to nine people in a group message, including you and me."}
 	}
 	for _, id := range users[1:] {
-		if !g.eligible(ctx, id, auth.TeamID, false) {
-			return openGroupResult{Message: "I can only include people I can verify in my Slack workspace."}
+		if problem := g.checkUser(ctx, id, auth.TeamID, false); problem != "" {
+			return openGroupResult{Message: problem}
 		}
 	}
 	// Bind the named agent, not the current incarnation of its session.
@@ -165,10 +200,7 @@ func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupR
 	}
 	params := map[string]any{"users": strings.Join(users, ","), "return_im": true}
 	if !g.slack(ctx, "conversations.open", params, &opened) || !opened.OK || opened.Channel.ID == "" || !opened.Channel.MPIM {
-		if opened.Error == "missing_scope" {
-			return openGroupResult{Message: "Your Slack administrator needs to give my app one more permission to start group messages by choosing Install App, then Reinstall, then Allow."}
-		}
-		return openGroupResult{Message: "I couldn't open that Slack group."}
+		return openGroupResult{Message: groupRefusal(opened.Error, "I couldn't open that Slack group.")}
 	}
 	id := opened.Channel.ID
 	ts, exists, problem := g.introduce(ctx, caller.Template, req.SessionID, id, auth.UserID, asker)
@@ -178,11 +210,12 @@ func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupR
 	}
 	var link struct {
 		OK        bool   `json:"ok"`
+		Error     string `json:"error"`
 		Permalink string `json:"permalink"`
 	}
 	q := url.Values{"channel": {id}, "message_ts": {ts}}
 	if !g.slack(ctx, "chat.getPermalink?"+q.Encode(), nil, &link) || !link.OK || link.Permalink == "" {
-		res.Message = "I introduced myself in the group but couldn't get the link from Slack."
+		res.Message = groupRefusal(link.Error, "I introduced myself in the group but couldn't get the link from Slack.")
 		return res
 	}
 	res.OK, res.Permalink = true, link.Permalink
@@ -208,31 +241,44 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 	// Slack can return the same group without saying it's a repeat. Recover
 	// the original permalink after restarts or a lost response, even when a
 	// different participant asked this time. Never echo history to the caller.
-	history := newSlackHistoryClient(g.cfg.slackBotToken)
+	// Read the Slack response directly so missing_scope stays distinguishable
+	// from transport failures. Slack returns these pages newest first.
+	q := url.Values{"channel": {id}, "limit": {"100"}}
 	existing := bound
-	latest := ""
 	for {
-		page, more, err := history.history(ctx, id, "", latest, 100)
-		if err != nil || (more && (len(page) == 0 || page[0].TS == latest)) {
-			return "", existing, "I couldn't check for an earlier introduction, so I didn't post anything."
+		const unchecked = "I couldn't check for an earlier introduction, so I didn't post anything."
+		var page groupHistoryPage
+		if !g.slack(ctx, "conversations.history?"+q.Encode(), nil, &page) || !page.OK || page.Messages == nil {
+			return "", existing, groupRefusal(page.Error, unchecked)
 		}
-		existing = existing || len(page) > 0
-		for _, m := range page {
+		existing = existing || len(page.Messages) > 0
+		for _, m := range page.Messages {
 			if m.User == bot && strings.HasPrefix(m.Text, "<@") && strings.HasSuffix(m.Text, groupIntro) {
 				return m.TS, true, ""
 			}
 		}
-		if !more {
+		if !page.HasMore {
 			break
 		}
-		latest = page[0].TS
+		if len(page.Messages) == 0 {
+			return "", existing, unchecked
+		}
+		oldest := page.Messages[len(page.Messages)-1].TS
+		if oldest == "" || oldest == q.Get("latest") {
+			return "", existing, unchecked
+		}
+		q.Set("latest", oldest)
 	}
 	if ctx.Err() != nil {
 		return "", existing, "I couldn't finish opening the group."
 	}
 	post, err := postMessageWithClient(slackAPIClient, g.cfg.slackBotToken, slackPostMessageReq{Channel: id, Text: "<@" + asker + groupIntro})
-	if err != nil || !post.OK || post.TS == "" {
-		return "", existing, "I couldn't confirm my introduction in that group."
+	const unconfirmed = "I couldn't confirm my introduction in that group."
+	if err != nil {
+		return "", existing, unconfirmed
+	}
+	if !post.OK || post.TS == "" {
+		return "", existing, groupRefusal(post.Error, unconfirmed)
 	}
 	g.recent[id] = groupPost{ts: post.TS, at: time.Now()}
 	return post.TS, existing, ""
@@ -299,5 +345,7 @@ func groupJSON(ctx context.Context, r *http.Request, out any) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode >= 200 && resp.StatusCode < 300 && json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out) == nil
+	// Preserve a structured Slack error even on an HTTP refusal.
+	err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	return err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300
 }

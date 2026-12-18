@@ -1,6 +1,6 @@
 # gc slack open-group
 
-`gc slack open-group --asked-in C123 --asked-message 1797617215.656249 --people U123,U456`
+`gc slack open-group --asked-in <conversation-id> --asked-message <message-ts> --people U123,U456`
 
 Run from the session whose agent will receive the group's messages. Use the
 conversation and timestamp of the message asking for this group. Slack
@@ -9,6 +9,14 @@ the other people by Slack user ID, including local guests if requested.
 Slack limits groups to nine people counting the asker and the app.
 For a reply, also supply `--thread-root <parent-ts>`. The timestamp in
 `--asked-message` must still identify the reply itself.
+
+This command is for a workspace where the main app receives group messages.
+If a company directory or separate agent apps handle them, start the group
+yourself with the agent in **To**.
+
+Use a GC build with conversation-based binding lookup. Check that
+`gc extmsg bindings --help` lists `--conversation-id` and `--kind`. Older
+session-only lookups cannot find a named agent's binding after a restart.
 
 The command binds the group before introducing the app. It returns JSON
 with `conversation_id`, `permalink` and `existing`. Reusing the group
