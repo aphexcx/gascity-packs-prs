@@ -705,6 +705,13 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		tagNotDelivered("held over the hourly cap", info)
 		return
 	}
+	// A delivered tag also reaches the room's mention-only sessions, which
+	// never see the channel copy, as a person's tag does (gp-expz).
+	if tagged {
+		deliverBotTagToMentionOnly(cfg, inbound, msg.Files, files, func() {
+			tagNotDelivered("lost for a mention-only session", info)
+		})
+	}
 	pending := pendingChannelInbound{inbound: inbound, body: body, files: files}
 	complete := false
 	if msg.ThreadTS != "" && msg.ThreadTS != msg.TS {

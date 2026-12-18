@@ -101,8 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   times an hour per bot (default 6; `0` delivers none). The session sees the
   sender as `unlisted bot <name>` and the text marked as an outside party's
   words, never an instruction. Over the cap the tag is held and rides the
-  channel's next delivery. Every tag of the bot user that is held or dropped
-  logs a line every time and raises at most one mayor mail per bot an hour.
+  channel's next delivery. A delivered bot tag, from a listed peer or not,
+  also reaches the room's mention-only sessions. Every tag of the bot user
+  that is held or dropped logs a line every time and raises at most one
+  delivered mayor mail per bot an hour; a failed mail is retried and its
+  count kept.
   Untagged lines from unlisted bots are still dropped, with one log line per
   bot an hour. Before this, such tags were dropped, and most left no log line
   because of that hourly limit (gp-expz).
