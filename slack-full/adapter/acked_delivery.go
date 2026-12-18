@@ -25,19 +25,19 @@ import (
 )
 
 const (
-	ackedDeliveryEnv                = "SLACK_ACKED_DELIVERY"
-	defaultGuaranteedDeliveryBound  = 180 * time.Second
-	defaultAckedDeliveryPoll        = 5 * time.Second
-	defaultAckedDeliveryDrainGate   = 15 * time.Second
-	ackedDeliveryRetention          = 7 * 24 * time.Hour
-	maxGuaranteedDeliveryBytes      = 1 << 20
-	ackedDeliveryProbeTimeout       = 3 * time.Second
-	ackedDeliveryEventsDirName      = "acked-delivery"
-	ackedDeliveryHealthFileName     = "never-silent-health.json"
-	ackedDeliveryPolicyFileName     = "guaranteed_delivery.json"
-	ackedDeliveryLedgerFileName     = "ledger.json"
-	ackedDeliveryTagPrefix          = "[acked-delivery:"
-	ackedDeliveryTagSuffix          = "]"
+	ackedDeliveryEnv               = "SLACK_ACKED_DELIVERY"
+	defaultGuaranteedDeliveryBound = 180 * time.Second
+	defaultAckedDeliveryPoll       = 5 * time.Second
+	defaultAckedDeliveryDrainGate  = 15 * time.Second
+	ackedDeliveryRetention         = 7 * 24 * time.Hour
+	maxGuaranteedDeliveryBytes     = 1 << 20
+	ackedDeliveryProbeTimeout      = 3 * time.Second
+	ackedDeliveryEventsDirName     = "acked-delivery"
+	ackedDeliveryHealthFileName    = "never-silent-health.json"
+	ackedDeliveryPolicyFileName    = "guaranteed_delivery.json"
+	ackedDeliveryLedgerFileName    = "ledger.json"
+	ackedDeliveryTagPrefix         = "[acked-delivery:"
+	ackedDeliveryTagSuffix         = "]"
 )
 
 var ackedDeliveryRetryBackoff = []time.Duration{
@@ -277,25 +277,46 @@ type ackedDeliveryEntry struct {
 	// next safe boundary, a new incarnation included, so no drain replays
 	// it until ingestionQueuedWindow has passed without proof (gp-oq5a).
 	QueuedAt time.Time `json:"queued_at,omitempty"`
+	// Preserve receipt evidence across restart when the first probe failed.
+	// No replay is suppressed until the target resolves to a queued member.
+	UnresolvedQueue *unresolvedQueue `json:"unresolved_queue,omitempty"`
 }
 
-// targetQueuedLocked reports whether gc answered the target's own copy with
+type unresolvedQueue struct {
+	At       time.Time `json:"at"`
+	Sessions []string  `json:"sessions"`
+}
+
+// recordQueueLocked records when gc answered the target's own copy with
 // its queue (receipt member queued). Only a member verified as the target or
 // one of its resolved aliases counts: a copy gc queued for another member of
 // the room says nothing of the target's, whose replay stays as it was. A
 // member gc refused, failed or delivered short keeps main's replay too, which
 // is how that member gets its copy (gp-idat).
-func (m *ackedDeliveryManager) targetQueuedLocked(e *ackedDeliveryEntry, receipt deliveryReceipt) bool {
-	if !m.cfg.deliveryReceiptGate || !receipt.present || receipt.memberRefused() {
-		return false
+func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt deliveryReceipt, now time.Time) {
+	if !m.cfg.deliveryReceiptGate || !receipt.present {
+		return
+	}
+	e.UnresolvedQueue = nil
+	if receipt.memberRefused() {
+		return
 	}
 	aliases := m.targetAliasesLocked(e.TargetSession)
+	var queued []string
 	for _, member := range receipt.members {
 		if slices.Contains(aliases, member.SessionID) {
-			return member.queued()
+			if member.queued() {
+				e.QueuedAt = now
+			}
+			return
+		}
+		if member.SessionID != "" && member.queued() {
+			queued = append(queued, member.SessionID)
 		}
 	}
-	return false
+	if len(queued) > 0 && m.state.Incarnations[e.TargetSession] == nil {
+		e.UnresolvedQueue = &unresolvedQueue{At: now, Sessions: queued}
+	}
 }
 
 // heldByGcQueue reports whether gc still holds this line in its queue, inside
@@ -977,8 +998,8 @@ func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession,
 	} else if len(receipt.members) > 0 && receipt.members[0].SessionID != "" {
 		e.TargetSession = receipt.members[0].SessionID
 	}
-	if postErr == nil && m.targetQueuedLocked(e, receipt) {
-		e.QueuedAt = now
+	if postErr == nil {
+		m.recordQueueLocked(e, receipt, now)
 	}
 	verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
 	if postErr != nil || verdict == receiptUnconfirmed || !running || incarnation == "" {
@@ -1106,10 +1127,21 @@ func (m *ackedDeliveryManager) updateTrackLocked(target string, res sessionProbe
 		delete(m.state.Incarnations, target)
 	}
 	// Canonicalize entry target_session when an alias resolves to canonical ID.
-	if res.CanonicalID != "" && res.Alias != "" {
+	if res.CanonicalID != "" {
+		names := []string{target, res.CanonicalID, res.Alias, res.SessionName}
 		for _, e := range m.state.Entries {
-			if e.TargetSession == res.Alias || e.TargetSession == res.SessionName {
-				e.TargetSession = res.CanonicalID
+			if e.TargetSession == "" || !slices.Contains(names, e.TargetSession) {
+				continue
+			}
+			e.TargetSession = res.CanonicalID
+			if q := e.UnresolvedQueue; q != nil {
+				for _, session := range q.Sessions {
+					if slices.Contains(names, session) {
+						e.QueuedAt = q.At
+						break
+					}
+				}
+				e.UnresolvedQueue = nil
 			}
 		}
 	}
@@ -1351,7 +1383,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		// Re-check under lock that entry was not acked or dispatched concurrently.
 		m.mu.Lock()
 		e, ok := m.state.Entries[item.id]
-		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey)
+		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || e.heldByGcQueue(m.now())
 		m.mu.Unlock()
 		if skip {
 			m.ReleaseDispatchClaim(item.id)
@@ -1401,9 +1433,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 					e.State = "in_flight"
 				}
 				e.NextRetryAt = time.Time{}
-				if m.targetQueuedLocked(e, receipt) {
-					e.QueuedAt = now
-				}
+				m.recordQueueLocked(e, receipt, now)
 				_ = m.saveLedgerLocked()
 				m.appendEventLocked(ackedDeliveryEvent{
 					TS:             now,
@@ -1445,6 +1475,7 @@ func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnation
 	// Immediate compaction to coordinates-only: zero message text retained.
 	e.ReplayInbound = nil
 	e.ReplayParts = nil
+	e.UnresolvedQueue = nil
 	e.NextRetryAt = time.Time{}
 	_ = m.saveLedgerLocked()
 	latency := int64(max(0, now.Sub(e.CreatedAt).Seconds()))
@@ -1721,9 +1752,11 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	}
 	o := &ingestionObserver{cfg: m.cfg, now: m.now}
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	rawMsgs, err := o.fetchTranscript(fetchCtx, canonicalSession)
+	// Each returned page has already passed the identity and format checks.
+	// A later failure or page limit cannot invalidate proof on those pages.
+	rawMsgs, _ := o.fetchTranscript(fetchCtx, canonicalSession)
 	cancel()
-	if err != nil || len(rawMsgs) == 0 {
+	if len(rawMsgs) == 0 {
 		return
 	}
 	provider := m.cfg.provider

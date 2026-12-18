@@ -156,20 +156,25 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 	return rows, err
 }
 
+type queuedProofIndex map[string]map[string]bool // receipt ID -> proven sessions
+
 // queuedProven reads, from the journal alone, which sessions the observer
-// proved for one receipt. The hold loop uses it when it cannot rely on the
+// proved for each receipt. The hold loop uses it when it cannot rely on the
 // observer's report: right after a hand-off, and at its backstop (gp-oq5a).
-func (j *inboundJournal) queuedProven(receiptID string) (map[string]bool, error) {
+func (j *inboundJournal) queuedProven() (queuedProofIndex, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	rows, _, _, err := j.ingestionStateLocked(time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	proven := map[string]bool{}
+	proven := queuedProofIndex{}
 	for _, r := range rows {
-		if r.ReceiptID == receiptID && r.Status == "ingested" && len(r.TargetSessions) > 0 {
-			proven[r.TargetSessions[0]] = true
+		if r.ReceiptID != "" && r.Status == "ingested" && len(r.TargetSessions) > 0 {
+			if proven[r.ReceiptID] == nil {
+				proven[r.ReceiptID] = map[string]bool{}
+			}
+			proven[r.ReceiptID][r.TargetSessions[0]] = true
 		}
 	}
 	return proven, nil

@@ -807,13 +807,18 @@ func (r deliveryReceipt) memberRefused() bool {
 	return false
 }
 
-// queuedAnswer reports whether a whole receipt is gc's queue answer: held,
+// queuedAnswer reports whether a whole receipt is gc's queue answer:
 // at least one member queued, and every other member delivered whole. Any
 // other answer stays on the hold loop's own path. That includes a member
 // with part of its payload landed, a member with no session, and a summary
 // with no members.
 func (r deliveryReceipt) queuedAnswer(gated bool) bool {
-	if r.id == "" || len(r.members) == 0 || r.verdict(gated) != receiptHeld {
+	if !gated || !r.present || r.id == "" {
+		return false
+	}
+	switch normalizeReceiptStatus(r.status) {
+	case "pending", "partial", "delivered":
+	default:
 		return false
 	}
 	queued := false
@@ -824,6 +829,7 @@ func (r deliveryReceipt) queuedAnswer(gated bool) bool {
 		case m.queued():
 			queued = true
 		case receiptStatusPositive(m.Status) && !m.shortfall():
+		case receiptStatusPending(m.Status) && m.landedWhole():
 		default:
 			return false
 		}
