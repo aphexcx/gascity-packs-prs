@@ -48,6 +48,7 @@ type inboundJournalRecord struct {
 	Target             string                   `json:"target"`
 	TargetSessions     []string                 `json:"target_sessions,omitempty"`
 	HandoffSessions    []string                 `json:"handoff_sessions"`
+	QueuedSessions     []string                 `json:"queued_sessions,omitempty"` // handoffs gc answered pending with nothing landed (gp-ffcs)
 	CanonicalSessionID string                   `json:"canonical_session_id,omitempty"`
 	IncarnationKey     string                   `json:"incarnation_key,omitempty"`
 	Bytes              int                      `json:"bytes"`
@@ -115,13 +116,19 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 			r.TargetSessions = append(r.TargetSessions, m.SessionID)
 			// A completed paste may still have an unconfirmed submit. Keep
 			// that transport fact separate from actual session ingestion.
-			// A pending member with nothing landed is also a handoff: gc
-			// forbids a resend, so the session's proof or the unseen alarm
-			// is the only way that line ends (gp-ffcs).
 			if (receiptStatusPositive(m.Status) && !m.shortfall()) ||
 				(m.Status == "" && receiptStatusPositive(r.Status) && !receipt.shortfall()) ||
-				(receiptStatusPending(m.Status) && (m.landedWhole() || m.nothingLanded())) {
+				(receiptStatusPending(m.Status) && m.landedWhole()) {
 				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
+			} else if receiptStatusPending(m.Status) && m.nothingLanded() && !msg.injectionDirect {
+				// gc forbids a resend and nothing is in the pane yet; most
+				// often gc queued the line for its session's next safe
+				// boundary (gp-ffcs). The hold loop stops at that answer, so
+				// the observer follows the line, on the longer queued window.
+				// A direct session send is left out: gc's queue renders it in
+				// a form no session-digest proof can match.
+				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
+				r.QueuedSessions = append(r.QueuedSessions, m.SessionID)
 			}
 		}
 	}
