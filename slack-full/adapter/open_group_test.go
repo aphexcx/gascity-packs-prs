@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const openGroupBody = `{"session_id":"s1","asked_in":"C1","asked_message":"100.000001","people":["U2","U3"]}`
@@ -22,6 +23,7 @@ type groupFixture struct {
 	infoFailure, bindFailure, bound, existing bool
 	otherOwner, unknownSession                bool
 	intro, opened                             string
+	postReply                                 string
 	writes                                    []string
 }
 
@@ -56,6 +58,8 @@ func newGroupFixture(t *testing.T) *groupFixture {
 			switch id := q.Get("user"); id {
 			case "U1":
 				out["user"] = f.asker
+			case "USLACKBOT":
+				out["user"] = map[string]any{"id": "USLACKBOT", "team_id": "T1", "is_bot": false}
 			case "U2":
 				if f.infoFailure {
 					out["ok"] = false
@@ -81,9 +85,14 @@ func newGroupFixture(t *testing.T) *groupFixture {
 				out["messages"] = []any{}
 				if f.intro != "" && q.Get("latest") == "" {
 					out["has_more"] = true
-					out["messages"] = []any{map[string]string{"user": "U1", "ts": "300.000001"}}
+					out["messages"] = []any{
+						map[string]string{"user": "U2", "ts": "400.000001"},
+						map[string]string{"user": "U1", "ts": "300.000001"},
+					}
 				} else if f.intro != "" && q.Get("latest") == "300.000001" {
 					out["messages"] = []any{map[string]string{"user": "UBOT", "text": f.intro, "ts": "200.000001"}}
+				} else if f.intro != "" {
+					t.Errorf("expected latest to be the oldest message on page one, got %v", q)
 				}
 			default:
 				t.Errorf("unexpected history: %v", q)
@@ -139,6 +148,10 @@ func newGroupFixture(t *testing.T) *groupFixture {
 				t.Errorf("bad or premature post: %+v", b)
 			}
 			f.intro = b.Text
+			if f.postReply != "" {
+				_, _ = w.Write([]byte(f.postReply))
+				return
+			}
 			out["ts"] = "200.000001"
 		case "/chat.getPermalink":
 			if q.Get("channel") != "G1" || q.Get("message_ts") != "200.000001" {
@@ -223,6 +236,13 @@ func TestOpenGroupMissingScope(t *testing.T) {
 			if res["message"] != want || res["ok"] != false || !reflect.DeepEqual(f.writes, writes) {
 				t.Fatalf("%v writes=%v", res, f.writes)
 			}
+			if call == "chat.postMessage" {
+				// Slack explicitly rejected the post. An immediate retry is safe.
+				f.missingScope = ""
+				if retry := f.call(t, body); retry["ok"] != true || f.intro != expectedIntro {
+					t.Fatalf("retry after rejection: %v writes=%v", retry, f.writes)
+				}
+			}
 		})
 	}
 }
@@ -255,6 +275,48 @@ func TestOpenGroupAuthorBindAndRetry(t *testing.T) {
 	}
 	if f.opened != "U1,U2,U3" || !reflect.DeepEqual(f.writes, []string{"open", "bind", "post", "open"}) {
 		t.Fatalf("users=%s intro=%q writes=%v", f.opened, f.intro, f.writes)
+	}
+}
+
+func TestOpenGroupUnconfirmedPost(t *testing.T) {
+	for _, tc := range []struct{ name, reply string }{
+		{"lost_response", `{"ok":`},
+		{"missing_timestamp", `{"ok":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGroupFixture(t)
+			f.postReply = tc.reply
+			const want = "I couldn't confirm my introduction in that group."
+			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != want || f.intro != expectedIntro {
+				t.Fatalf("accepted post: %v intro=%q", res, f.intro)
+			}
+			// The POST succeeded, but history hasn't caught up yet.
+			f.postReply, f.intro = "", ""
+			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != want {
+				t.Fatalf("stale history: %v writes=%v", res, f.writes)
+			}
+			// Once seen, the timestamp should survive another stale read.
+			f.intro = expectedIntro
+			for i := 0; i < 2; i++ {
+				res := f.call(t, openGroupBody)
+				if res["ok"] != true || res["existing"] != true || res["permalink"] != "https://slack/link" {
+					t.Fatalf("retry %d: %v writes=%v", i, res, f.writes)
+				}
+				f.intro = ""
+			}
+			if !reflect.DeepEqual(f.writes, []string{"open", "bind", "post", "open", "open", "open"}) {
+				t.Fatalf("writes=%v", f.writes)
+			}
+		})
+	}
+}
+
+func TestOpenGroupUnconfirmedPostExpires(t *testing.T) {
+	f := newGroupFixture(t)
+	g := groupOpener{cfg: f.cfg, recent: map[string]groupPost{"G1": {at: time.Now().Add(-2 * time.Minute)}}}
+	ts, _, problem := g.introduce(t.Context(), "mayor", "s1", "G1", "UBOT", "U1")
+	if problem != "" || ts != "200.000001" || f.intro != expectedIntro {
+		t.Fatalf("expired attempt: ts=%q problem=%q writes=%v", ts, problem, f.writes)
 	}
 }
 
