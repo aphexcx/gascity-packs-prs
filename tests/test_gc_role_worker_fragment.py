@@ -165,6 +165,8 @@ STAGED_HAND_BACK = (
     # (b) the order: record, keys, hand-back message, give the bead back
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
     "add every known commit, PR, review and evidence flag",
+    "When the recorder's `provenance --help` lists `shipped|staged|ran` for files, use "
+    "`--artifact` and `--sha256` for a staged file and omit `--commit`.",
     # a delivered file outlives the lane, as a shipped artifact does
     "keep a delivered file at a durable absolute path outside your lane worktree, never a "
     "temporary directory, and name its directory with `--evidence-dir` and its path in the "
@@ -393,6 +395,8 @@ RAN_AND_ARTIFACT_CLOSE = (
     "For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit `--commit`. "
     "Supply the absolute path to a regular file and the SHA-256 of its contents in 64 lowercase "
     "hex digits. For a staged directory, pass the path to `SHA256SUMS` and hash that file. "
+    "When recording `SHA256SUMS`, the recorder verifies each listed file in the folder "
+    "against its digest, and the summary reads only the stored records. "
     "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
     '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
@@ -1066,10 +1070,10 @@ def test_close_says_the_recorder_also_records_waits() -> None:
         "It records `waits`, the wait above, too")
 
 
-# The staged hand-back and the bounded wait read as they did at a67bc498, byte for byte.
+# Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("0ff433ecccfb6b68b4ff417f1b5eb9d6beb5617522ab37e865f82deee16a3bfd", "\n\n"),
+        ("9bf58e2f7ad657d554ed365107fea1239c9b79ac383cf4ef79805a1713ce980e", "\n\n"),
     "BOUNDED WAIT:":
         ("d4a017acd025deef98ac950b94dd052db7b71a92256847269f25fc39ec982d3d", "\n\n"),
     "The staged hand-back is the second exception":

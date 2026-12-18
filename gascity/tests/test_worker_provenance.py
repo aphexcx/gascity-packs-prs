@@ -666,6 +666,67 @@ def test_verified_work_artifact(fixture, artifact, outcome):
         f'{outcome} {path} ({digest[:12]}); PR unknown at unknown, gate unknown, read unknown')
 
 
+@pytest.mark.parametrize('outcome', ['shipped', 'staged', 'ran'])
+@pytest.mark.parametrize('case', [
+    'changed', 'missing', 'empty', 'malformed', 'parent', 'absolute', 'escaping-link',
+    'duplicate', 'directory', 'link-loop', 'uppercase', 'blank-line', 'honest',
+])
+def test_sha256sums_checks_each_file_before_writes(fixture, artifact, outcome, case):
+    outside, digest = artifact
+    folder = outside.parent / 'folder'
+    nested = folder / 'sub'
+    nested.mkdir(parents=True)
+    first = folder / 'first'
+    first.write_bytes(b'first')
+    first_line = f'{hashlib.sha256(first.read_bytes()).hexdigest()}  first\n'
+    path = nested / 'second file'
+    path.write_bytes(outside.read_bytes())
+    name = 'sub/second file'
+    if case == 'parent':
+        name = 'sub/../sub/second file'
+    elif case == 'absolute':
+        name = str(path)
+    elif case == 'escaping-link':
+        (folder / 'link').symlink_to(outside)
+        name = 'link'
+    elif case == 'directory':
+        name = 'sub'
+    elif case == 'link-loop':
+        (folder / 'link').symlink_to('link')
+        name = 'link'
+    second_line = {
+        'duplicate': first_line,
+        'malformed': 'not sums\n',
+        'uppercase': f'{digest.upper()}  {name}\n',
+        'blank-line': '\nnot sums either\n',  # Report the first bad line.
+    }.get(case, f'{digest} *{name}\n')
+    manifest = folder / 'SHA256SUMS'
+    manifest.write_text('' if case == 'empty' else first_line + second_line)
+    seal = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    if case == 'changed':
+        path.write_bytes(b'changed')
+    elif case == 'missing':
+        path.unlink()
+    fixture[1].write_text(json.dumps([
+        dict(stage='read', verdict='CLEAN', sha=seal, ref='/evidence/read')]))
+    args = ('record', 'fixture-1', '--outcome', outcome, '--artifact', str(manifest),
+            '--reviews', str(fixture[1]), '--sha256')
+    if case == 'honest':
+        wrong = run(fixture, *args, '0' * 64)
+        assert wrong.returncode and 'checksum mismatch' in wrong.stderr
+        assert data(fixture)['calls'] == []
+    result = run(fixture, *args, seal)
+    if case != 'honest':
+        assert result.returncode != 0
+        assert f"SHA256SUMS line {1 if case == 'empty' else 2}" in result.stderr
+        assert data(fixture)['calls'] == []
+        return
+    assert result.returncode == 0, result.stderr
+    path.write_bytes(b'changed after recording')
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip() == (
+        f'{outcome} {manifest} ({seal[:12]}); PR unknown at {seal} reviewed, gate unknown, read CLEAN')
+
+
 @pytest.mark.parametrize('outcome', ['staged', 'ran'])
 def test_work_artifact_rejects_wrong_digest_or_commit_before_writes(fixture, artifact, outcome):
     path, digest = artifact
@@ -686,6 +747,38 @@ def test_sha256_review_of_staged_folder_without_commit(fixture):
     assert data(fixture)['metadata'] == {'gc.work_outcome': 'ran'}
     assert run(fixture, 'summary', 'fixture-1').stdout.strip() == (
         f'ran; PR unknown at {digest} reviewed, gate unknown, read PASS')
+
+
+@pytest.mark.parametrize('matching_seal', [False, True])
+def test_sealed_review_cannot_hide_shipped_git_block(fixture, artifact, matching_seal):
+    path, digest = artifact
+    args = ('record', 'fixture-1', '--outcome', 'shipped', '--artifact', str(path),
+            '--sha256', digest, '--reviews', str(fixture[1]))
+    fixture[1].write_text(json.dumps([
+        dict(stage='gate', verdict='BLOCK', sha=SHA, ref='/evidence/gate')]))
+    assert run(fixture, *args).returncode == 0
+    blocked = f'at {SHA} reviewed, gate BLOCK, read unknown'
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip().endswith(blocked)
+
+    fixture[1].write_text(json.dumps([
+        dict(stage='read', verdict='CLEAN', sha=digest if matching_seal else '0' * 64,
+             ref='/evidence/read')]))
+    assert run(fixture, *args).returncode == 0
+    expected = 'at conflicting, gate conflicting, read conflicting' if matching_seal else blocked
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip().endswith(expected)
+
+
+@pytest.mark.parametrize('outcome', ['staged', 'ran'])
+def test_git_reviews_alone_do_not_review_staged_or_ran_artifacts(fixture, artifact, outcome):
+    path, digest = artifact
+    fixture[1].write_text(json.dumps([
+        dict(stage='gate', verdict='CLEAN', sha=SHA, ref='/evidence/gate'),
+        dict(stage='read', verdict='BLOCK', sha=SHA, ref='/evidence/read')]))
+    result = run(fixture, 'record', 'fixture-1', '--outcome', outcome, '--artifact', str(path),
+                 '--sha256', digest, '--reviews', str(fixture[1]))
+    assert result.returncode == 0, result.stderr
+    assert run(fixture, 'summary', 'fixture-1').stdout.strip().endswith(
+        'at unknown, gate unknown, read unknown')
 
 
 def test_sealed_review_follows_only_matching_artifact(fixture, artifact):
@@ -897,7 +990,8 @@ def test_help_usage_lists_exactly_the_outcomes_the_recorder_accepts():
 
 def test_help_and_readme_say_staged_is_not_a_closing_word():
     help_text = " ".join(HELP.read_text(encoding="utf-8").split())
-    assert "The close gate (gc bd close) lists shipped, ran, no-op, blocked and abandoned." in help_text
+    assert ("In a gc build whose gc help bd lists ran, the close gate (gc bd close) lists "
+            "shipped, ran, no-op, blocked and abandoned.") in help_text
     assert ("staged is not a closing word: it records finished work handed back open, and gc bd "
             "close warns on it in a gc build whose gc help bd does not list it (and refuses it "
             "where that build enforces the work record).") in help_text
