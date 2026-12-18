@@ -65,6 +65,11 @@ def sha(value: str) -> str:
     return value
 
 
+def valid_review_sha(value: object) -> bool:
+    return (isinstance(value, str) and len(value) in (40, 64)
+            and re.fullmatch(r"[0-9a-f]+", value) is not None)
+
+
 def pr_number(value: str) -> int:
     match = re.fullmatch(r"https://github\.com/[^/\s]+/[^/\s]+/pull/([1-9][0-9]*)", value)
     if not match:
@@ -133,8 +138,8 @@ def close_facts(args) -> list[dict]:
     if args.artifact is not None or args.sha256 is not None:
         if args.artifact is None or args.sha256 is None:
             raise ValueError("--artifact and --sha256 must be supplied together")
-        if args.outcome != "shipped" or args.commit:
-            raise ValueError("--artifact requires --outcome shipped without --commit")
+        if args.outcome not in ("shipped", "staged", "ran") or args.commit:
+            raise ValueError("--artifact requires --outcome shipped, staged or ran without --commit")
         records.append(verified_artifact(args.artifact, args.sha256))
         deliverable = dict(path=args.artifact, sha256=args.sha256)
     elif args.outcome == "shipped" and not args.commit:
@@ -157,9 +162,11 @@ def close_facts(args) -> list[dict]:
             round_number = review.get("round", 1)
             if type(round_number) is not int or round_number < 1:
                 raise ValueError("review round must be a positive integer")
+            if not valid_review_sha(review.get("sha")):
+                raise ValueError("review sha must be a Git SHA or SHA-256 digest (40 or 64 lowercase hex digits)")
             records.append(fact("used", "transcript", review["ref"], "review",
                                 stage=stage, round=round_number,
-                                verdict=nonempty(review["verdict"]), sha=sha(review["sha"]), pr=args.pr))
+                                verdict=nonempty(review["verdict"]), sha=review["sha"], pr=args.pr))
     if args.evidence_dir:
         if not Path(args.evidence_dir).is_absolute():
             raise ValueError("evidence directory must be absolute")
@@ -320,7 +327,7 @@ def summary(events: list[dict]) -> str:
     reviews = [p for _, _, _, p in facts if p["fact"] == "review"
                and p.get("stage") in ("codex", "gate", "read")
                and type(p.get("round")) is int and p["round"] > 0
-               and isinstance(p.get("sha"), str) and re.fullmatch(r"[0-9a-f]{40}", p["sha"])]
+               and valid_review_sha(p.get("sha"))]
     head = commit if commits else "unknown"
     subject = f"PR {prs[-1]['number'] if prs else 'unknown'}"
     review_sha = commit if commits else None
@@ -335,6 +342,11 @@ def summary(events: list[dict]) -> str:
                 subject += "; historical reviews (PR association unknown)"
         else:
             reviews = scoped
+        # Older shipped artifacts carry only reviews of the producing Git head.
+        # Otherwise an artifact review must match the exact recorded bytes.
+        git_reviews_only = outcome.get("outcome") == "shipped" and all(len(p["sha"]) == 40 for p in reviews)
+        if outcome.get("sha256") and not git_reviews_only:
+            reviews = [p for p in reviews if artifact and p["sha"] == artifact["sha256"]]
         heads = {p["sha"] for p in reviews}
         if len(heads) == 1:
             review_sha, = heads
@@ -352,7 +364,7 @@ def summary(events: list[dict]) -> str:
     line = f"{subject} at {head}"
     line += f", gate {verdicts.get('gate', 'unknown')}, read {verdicts.get('read', 'unknown')}"
     if artifact:
-        line = f"shipped {artifact['path']} ({artifact['sha256'][:12]}); " + line
+        line = f"{outcome.get('outcome', 'unknown')} {artifact['path']} ({artifact['sha256'][:12]}); " + line
     elif outcome.get("outcome") != "shipped":
         line = str(outcome.get("outcome", "unknown")) + "; " + line
     return line
@@ -365,11 +377,11 @@ def main() -> int:
     writer.add_argument("bead")
     writer.add_argument("--outcome", required=True, choices=OUTCOMES)
     writer.add_argument("--commit", default="")
-    writer.add_argument("--artifact", metavar="PATH", help="absolute path to a shipped file, used with --sha256")
-    writer.add_argument("--sha256", metavar="HEX", help="64 lowercase hex digits hashing the shipped file")
+    writer.add_argument("--artifact", metavar="PATH", help="absolute file or SHA256SUMS path for shipped, staged or ran")
+    writer.add_argument("--sha256", metavar="HEX", help="64 lowercase hex digits hashing the artifact file")
     writer.add_argument("--pr", default="")
     writer.add_argument("--reviews", metavar="FILE",
-                        help="path to a JSON array file: stage, round, verdict, sha, ref; "
+                        help="path to a JSON array file: stage, round, verdict, sha (Git SHA or SHA-256), ref; "
                              "a file containing [] for no reviews")
     writer.add_argument("--evidence-dir", default="")
     reader = commands.add_parser("summary", help="render typed provenance; no metadata fallback")

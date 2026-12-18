@@ -389,10 +389,11 @@ RAN_AND_ARTIFACT_CLOSE = (
     # The ran form, in the words of the recorder's help.
     "Use `ran` for a completed run with no deliverable: "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.',
-    # The artifact form and its conditions, in the words of the recorder's help.
-    "A shipped artifact requires an absolute path to a regular file and the SHA-256 of its "
-    "contents in 64 lowercase hex digits. For a staged directory, supply its manifest file. "
-    "Files inside a Git work tree must be ignored to use this form: "
+    # Shipped files, staged manifests and run reports use the same verifier.
+    "For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit `--commit`. "
+    "Supply the absolute path to a regular file and the SHA-256 of its contents in 64 lowercase "
+    "hex digits. For a staged directory, pass the path to `SHA256SUMS` and hash that file. "
+    "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
     '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
     "The recorder stores the verified path in `gc.work_commit`.",
