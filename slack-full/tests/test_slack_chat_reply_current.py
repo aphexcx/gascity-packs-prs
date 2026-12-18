@@ -8,9 +8,11 @@ explicit ``--via adapter`` opt-in skips gc and hits the local adapter.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import pathlib
 import sys
+import urllib.error
 import urllib.parse
 from typing import Any
 
@@ -274,6 +276,108 @@ def test_reply_current_exits_nonzero_on_gc_outbound_delivered_false(
     err = capsys.readouterr().err
     assert "delivered=false" in err
     assert "failure_kind=not_found" in err
+
+
+@pytest.mark.parametrize("outcome", [
+    "accepted", "pending", "refused", "timeout", "missing", "wrong_key", "old_server", "unreadable",
+])
+def test_outbound_timeout_checks_receipt_without_reposting(monkeypatch, capsys, outcome):
+    rc, common = _import_modules()
+    key = "key + /?&=#"
+    session = "session+1&2"
+    calls = []
+
+    class StalledResponse(io.BytesIO):
+        def read(self):
+            raise TimeoutError("body stalled after POST")
+
+    def urlopen(req, *, timeout):
+        calls.append(req.get_method())
+        url = urllib.parse.urlsplit(req.full_url)
+        if req.get_method() == "POST":
+            assert url.path == "/v0/city/test-city/extmsg/outbound"
+            assert json.loads(req.data)["idempotency_key"] == key
+            return StalledResponse()
+        assert url.path == "/v0/city/test-city/extmsg/outbound/receipt"
+        assert urllib.parse.parse_qs(url.query) == {"session_id": [session], "idempotency_key": [key]}
+        if outcome == "timeout":
+            raise TimeoutError("lookup stalled")
+        if outcome == "old_server":
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO())
+        if outcome == "unreadable":
+            return io.BytesIO(b"\xff")
+        receipt = {
+            "accepted": {"Delivered": True, "MessageID": "1700.001"},
+            "pending": {"Delivered": None, "FailureKind": "unknown"},
+            "refused": {"Delivered": False, "FailureKind": "rate_limited"},
+            "missing": {},
+            "wrong_key": {"Delivered": True, "MessageID": "wrong", "IdempotencyKey": "other"},
+        }[outcome]
+        return io.BytesIO(json.dumps({"IdempotencyKey": key, **receipt}).encode())
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: pytest.fail("unsafe fallback"))
+    code = rc.main(["--session", session, "--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
+                    "--body", "hello", "--idempotency-key", key])
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert calls == ["POST", "GET"]
+    assert result["thread_ts"] == "1690.5"
+    if outcome == "accepted":
+        assert code == 0 and result["delivered"] is True
+        assert result["message_id"] == "1700.001"
+    elif outcome == "refused":
+        assert code == 1 and result["delivered"] is False
+        assert result["failure_kind"] == "rate_limited"
+    else:
+        assert code != 0 and result["delivered"] is None
+        assert result["failure_kind"] == "unknown"
+        assert result["idempotency_key"] == key
+        assert "delivered=false" not in output.err
+        assert "read the thread" in output.err and "do not resend" in output.err
+
+
+def test_late_post_replays_same_key_without_second_slack_send(monkeypatch, capsys):
+    rc, common = _import_modules()
+    sends = []
+    requests = []
+
+    def urlopen(req, *, timeout):
+        requests.append(req.get_method())
+        if req.get_method() == "GET":
+            assert urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)["idempotency_key"] == sends
+            return io.BytesIO(b'{"Delivered":null,"FailureKind":"unknown"}')
+        key = json.loads(req.data)["idempotency_key"]
+        # Model gc's keyed replay window. The first request finishes after
+        # the lookup and its stored receipt answers the caller's retry.
+        if key not in sends:
+            sends.append(key)
+            raise urllib.error.URLError(TimeoutError("no response"))
+        return io.BytesIO(b'{"Receipt":{"Delivered":true,"MessageID":"1700.002"}}')
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    argv = ["--conversation-id", "C0123ROOM", "--reply-to", "1690.5", "--body", "hello"]
+    assert rc.main(argv + ["--verbose"]) != 0
+    first = json.loads(capsys.readouterr().out)["result"]["Receipt"]
+    assert first["Delivered"] is None
+    assert first["IdempotencyKey"] == sends[0] and sends[0]
+    assert requests == ["POST", "GET"]
+    assert rc.main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["message_id"] == "1700.002"
+    assert requests == ["POST", "GET", "POST"]
+    assert len(sends) == 1
+
+
+def test_replayed_unknown_receipt_stays_unknown(monkeypatch, capsys):
+    rc, common = _import_modules()
+    receipt = {"Delivered": None, "FailureKind": "unknown", "IdempotencyKey": "pending"}
+    monkeypatch.setattr(common, "gc_post", lambda *_: {"Receipt": receipt})
+    assert rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
+                    "--body", "hello", "--idempotency-key", "pending"]) != 0
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert result["delivered"] is None and result["idempotency_key"] == "pending"
+    assert "delivered=false" not in output.err
 
 
 # --------------------------------------------------------------------------

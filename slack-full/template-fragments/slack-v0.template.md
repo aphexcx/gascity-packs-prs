@@ -177,6 +177,9 @@ JSON it prints — only claim success after seeing `"status": "posted"`
 with a non-empty `posted_ts`. A `parked` outcome is not failure:
 recovery is automatic; do not re-run the command to "fix" it.
 
+If `reply-current` reports `"delivered": null` (unknown), the reply may have
+landed, so read the thread and never resend.
+
 Slack already attributes every reply to your agent identity. Write the message
 directly; do not prefix the message with your name or handle.
 Do not pipe the command through filters that can hide failures.
