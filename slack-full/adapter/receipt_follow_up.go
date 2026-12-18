@@ -773,6 +773,17 @@ func (m deliveryReceiptMember) landedWhole() bool {
 		m.Expected > 0 && m.Delivered >= m.Expected
 }
 
+// nothingLanded is positive proof that none of THIS member's payload is in
+// its pane yet: a counted zero in bytes, the contract's unit. On a pending
+// row gc forbids a resend, so the payload can only arrive whole, later —
+// most often from gc's queue for a replacement session ("queued for the
+// replacement session; do not resend", gp-ffcs). An absent or other-unit
+// count is not evidence, and a partial count stays with the hold loop: no
+// whole-payload proof can exist for it.
+func (m deliveryReceiptMember) nothingLanded() bool {
+	return m.DeliveredOK && m.DeliveredUnit == "bytes" && m.Delivered == 0
+}
+
 // --- wire ---------------------------------------------------------------------
 
 // pollInboundReceipt asks gc what became of one receipt. A transport error
