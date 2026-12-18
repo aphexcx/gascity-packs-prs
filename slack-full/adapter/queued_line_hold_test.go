@@ -38,12 +38,16 @@ type queuedLineRig struct {
 	posted    []externalInboundMessage
 	answer    string // the delivery block gc gives the POST
 	poll      string // the delivery block a concluded poll gives; "" = the POST's
+	pollState string // the poll's state; "" = concluded
+	polls     int
 	landedAt  time.Time
 	landedFor map[string]time.Time // per session, when set; overrides landedAt
 
 	lossMails   atomic.Int32
 	lossMailAt  []time.Time
+	lossBodies  []string
 	unseenMails int
+	unseenRows  []inboundJournalRecord
 }
 
 func gcQueuedAnswer(id string, expected int) string {
@@ -84,7 +88,12 @@ func newQueuedLineRig(t *testing.T, answer string) *queuedLineRig {
 			if block == "" {
 				block = rig.answer
 			}
-			fmt.Fprintf(w, `{"receipt_id":%q,"state":"concluded","delivery":%s}`, id, block)
+			state := rig.pollState
+			if state == "" {
+				state = "concluded"
+			}
+			rig.polls++
+			fmt.Fprintf(w, `{"receipt_id":%q,"state":%q,"delivery":%s}`, id, state, block)
 		case strings.Contains(r.URL.Path, "/extmsg/bindings"):
 			_, _ = w.Write([]byte(`{"items": []}`))
 		default:
@@ -110,6 +119,7 @@ func (rig *queuedLineRig) wire(startup bool) {
 		}
 		rig.mu.Lock()
 		rig.lossMailAt = append(rig.lossMailAt, rig.now)
+		rig.lossBodies = append(rig.lossBodies, body)
 		rig.mu.Unlock()
 		rig.lossMails.Add(1)
 		return operatorMailReceipt{ID: "mail", Notified: true}, nil
@@ -135,6 +145,7 @@ func (rig *queuedLineRig) wire(startup bool) {
 		},
 		notify: func(_ context.Context, rows []inboundJournalRecord) error {
 			rig.unseenMails++
+			rig.unseenRows = append(rig.unseenRows, rows...)
 			return nil
 		}}
 	if startup {
