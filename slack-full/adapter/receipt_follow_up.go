@@ -794,6 +794,19 @@ func (m deliveryReceiptMember) queued() bool {
 	return receiptStatusPending(m.Status) && m.nothingLanded()
 }
 
+// memberRefused reports whether gc named a member that did not take the line:
+// refused or failed (a negative status), or delivered short of its bytes.
+// Main replays such a receipt, and that replay is the member's copy, so
+// another member's queue must not hold it back (gp-idat).
+func (r deliveryReceipt) memberRefused() bool {
+	for _, m := range r.members {
+		if receiptStatusNegative(m.Status) || (receiptStatusPositive(m.Status) && m.shortfall()) {
+			return true
+		}
+	}
+	return false
+}
+
 // queuedAnswer reports whether a whole receipt is gc's queue answer: held,
 // at least one member queued, and every other member delivered whole. Any
 // other answer stays on the hold loop's own path. That includes a member

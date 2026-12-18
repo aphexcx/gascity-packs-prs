@@ -280,10 +280,13 @@ type ackedDeliveryEntry struct {
 }
 
 // targetQueuedLocked reports whether gc answered the target's own copy with
-// its queue (receipt member queued). A copy gc queued for another member of
-// the room says nothing of the target's, whose replay stays as it was.
+// its queue (receipt member queued). Only a member verified as the target or
+// one of its resolved aliases counts: a copy gc queued for another member of
+// the room says nothing of the target's, whose replay stays as it was. A
+// member gc refused, failed or delivered short keeps main's replay too, which
+// is how that member gets its copy (gp-idat).
 func (m *ackedDeliveryManager) targetQueuedLocked(e *ackedDeliveryEntry, receipt deliveryReceipt) bool {
-	if !m.cfg.deliveryReceiptGate || !receipt.present {
+	if !m.cfg.deliveryReceiptGate || !receipt.present || receipt.memberRefused() {
 		return false
 	}
 	aliases := m.targetAliasesLocked(e.TargetSession)
@@ -292,7 +295,7 @@ func (m *ackedDeliveryManager) targetQueuedLocked(e *ackedDeliveryEntry, receipt
 			return member.queued()
 		}
 	}
-	return len(receipt.members) == 1 && receipt.members[0].queued()
+	return false
 }
 
 // heldByGcQueue reports whether gc still holds this line in its queue, inside
