@@ -1,0 +1,333 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const openGroupBody = `{"session_id":"s1","asked_in":"C1","asked_message":"100.000001","people":["U2","U3"]}`
+const expectedIntro = "<@U1> asked me to join you here. I can't see the messages from your earlier group, so send me here anything from it you want me to know."
+
+// Both HTTP boundaries are real. Only the fake gc binding and Slack's own
+// messages survive an adapter restart.
+type groupFixture struct {
+	cfg                                       config
+	serve                                     http.HandlerFunc
+	ask, asker, person                        map[string]any
+	missingScope                              string
+	infoFailure, bindFailure, bound, existing bool
+	otherOwner, unknownSession                bool
+	intro, opened                             string
+	writes                                    []string
+}
+
+func newGroupFixture(t *testing.T) *groupFixture {
+	t.Helper()
+	f := &groupFixture{
+		ask:    map[string]any{"ts": "100.000001", "user": "U1"},
+		asker:  map[string]any{"team_id": "T1", "id": "U1"},
+		person: map[string]any{"team_id": "T1", "id": "U2", "is_restricted": true},
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		out := map[string]any{"ok": true}
+		call := strings.TrimPrefix(r.URL.Path, "/")
+		switch call {
+		case "users.info":
+			call += "/" + q.Get("user")
+		case "conversations.history":
+			call += "/" + q.Get("channel")
+		}
+		if call == f.missingScope {
+			if call == "users.info/U2" {
+				w.WriteHeader(http.StatusForbidden)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "missing_scope"})
+			return
+		}
+		switch r.URL.Path {
+		case "/auth.test":
+			out["team_id"], out["user_id"] = "T1", "UBOT"
+		case "/users.info":
+			switch id := q.Get("user"); id {
+			case "U1":
+				out["user"] = f.asker
+			case "U2":
+				if f.infoFailure {
+					out["ok"] = false
+				}
+				out["user"] = f.person
+			default:
+				out["user"] = map[string]string{"id": id, "team_id": "T1"}
+			}
+		case "/conversations.replies":
+			if q.Get("ts") != "99.000001" || q.Get("channel") != "C1" || q.Get("inclusive") != "true" ||
+				q.Get("oldest") != "100.000001" || q.Get("latest") != "100.000001" {
+				t.Errorf("wrong reply lookup: %v", q)
+			}
+			out["messages"] = []any{map[string]string{"user": "UPARENT", "ts": "99.000001"}, f.ask}
+		case "/conversations.history":
+			switch q.Get("channel") {
+			case "C1":
+				if q.Get("inclusive") != "true" || q.Get("latest") != "100.000001" || q.Get("limit") != "1" {
+					t.Errorf("wrong asking message lookup: %v", q)
+				}
+				out["messages"] = []any{f.ask}
+			case "G1":
+				out["messages"] = []any{}
+				if f.intro != "" && q.Get("latest") == "" {
+					out["has_more"] = true
+					out["messages"] = []any{map[string]string{"user": "U1", "ts": "300.000001"}}
+				} else if f.intro != "" && q.Get("latest") == "300.000001" {
+					out["messages"] = []any{map[string]string{"user": "UBOT", "text": f.intro, "ts": "200.000001"}}
+				}
+			default:
+				t.Errorf("unexpected history: %v", q)
+			}
+		case "/conversations.open":
+			var body struct{ Users string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			f.opened = body.Users
+			f.writes = append(f.writes, "open")
+			out["channel"] = map[string]any{"id": "G1", "is_mpim": true}
+			out["already_open"] = f.existing
+			f.existing = true
+		case "/v0/city/box/session/s1":
+			if f.unknownSession {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			out["id"], out["template"] = "s1", "mayor"
+		case "/v0/city/box/extmsg/bindings":
+			if q.Get("conversation_id") != "G1" || q.Get("scope_id") != "box" || q.Get("account_id") != "T1" ||
+				q.Get("provider") != "slack" || q.Get("kind") != "room" {
+				t.Errorf("wrong binding lookup: %v", q)
+			}
+			out["items"] = []any{}
+			if f.otherOwner {
+				out["items"] = []any{map[string]string{"Status": "active", "AgentName": "other"}}
+			} else if f.bound {
+				out["items"] = []any{map[string]string{"Status": "active", "AgentName": "mayor"}}
+			}
+		case "/v0/city/box/extmsg/bind":
+			var b struct {
+				Agent        string `json:"agent_name"`
+				Conversation conversationRef
+				Replace      bool
+			}
+			want := conversationRef{Provider: "slack", ScopeID: "box", AccountID: "T1", Kind: "room", ConversationID: "G1"}
+			if json.NewDecoder(r.Body).Decode(&b) != nil || b.Agent != "mayor" || b.Conversation != want || b.Replace || r.Header.Get("X-GC-Request") == "" {
+				t.Errorf("bad bind: %+v", b)
+			}
+			f.writes = append(f.writes, "bind")
+			if f.bindFailure {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			f.bound = true
+			out["ID"], out["AgentName"] = "binding", "mayor"
+		case "/chat.postMessage":
+			f.writes = append(f.writes, "post")
+			var b struct{ Channel, Text string }
+			if !f.bound || json.NewDecoder(r.Body).Decode(&b) != nil || b.Channel != "G1" {
+				t.Errorf("bad or premature post: %+v", b)
+			}
+			f.intro = b.Text
+			out["ts"] = "200.000001"
+		case "/chat.getPermalink":
+			if q.Get("channel") != "G1" || q.Get("message_ts") != "200.000001" {
+				t.Errorf("wrong permalink: %v", q)
+			}
+			out["permalink"] = "https://slack/link"
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	old := slackAPIBase
+	slackAPIBase = s.URL
+	t.Cleanup(func() { s.Close(); slackAPIBase = old })
+	f.cfg = config{cityName: "box", provider: "slack", accountID: "T1", slackBotToken: "fake", gcAPIBase: s.URL}
+	f.serve = handleOpenGroup(f.cfg)
+	return f
+}
+
+func (f *groupFixture) call(t *testing.T, body string) map[string]any {
+	t.Helper()
+	w := httptest.NewRecorder()
+	f.serve(w, httptest.NewRequest("POST", "/open-group", strings.NewReader(body)))
+	var res map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("response %d: %v", w.Code, err)
+	}
+	return res
+}
+
+func TestOpenGroupRefuses(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*groupFixture)
+	}{
+		{"foreign_asker", func(f *groupFixture) { f.asker["team_id"] = "T2" }},
+		{"guest", func(f *groupFixture) { f.asker["is_restricted"] = true }},
+		{"single_channel_guest", func(f *groupFixture) { f.asker["is_ultra_restricted"] = true }},
+		{"bot", func(f *groupFixture) { f.asker["is_bot"] = true }},
+		{"slackbot", func(f *groupFixture) { f.ask["user"] = "USLACKBOT" }},
+		{"bot_message", func(f *groupFixture) { f.ask["bot_id"] = "B1" }},
+		{"deleted", func(f *groupFixture) { f.asker["deleted"] = true }},
+		{"stranger", func(f *groupFixture) { f.asker["is_stranger"] = true }},
+		{"missing_message", func(f *groupFixture) { f.ask["ts"] = "99.000001" }},
+		{"foreign_person", func(f *groupFixture) { f.person["team_id"] = "T2" }},
+		{"user_lookup_failed", func(f *groupFixture) { f.infoFailure = true }},
+		{"mismatched_identity", func(f *groupFixture) { f.person["id"] = "UOTHER" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newGroupFixture(t)
+			tc.change(f)
+			res := f.call(t, openGroupBody)
+			msg, _ := res["message"].(string)
+			if res["ok"] != false || msg == "" || strings.Count(msg, ".") != 1 || len(f.writes) != 0 {
+				t.Fatalf("%v writes=%v", res, f.writes)
+			}
+		})
+	}
+}
+
+func TestOpenGroupMissingScope(t *testing.T) {
+	const want = "Your Slack administrator needs to grant my app one more permission by saving the updated app manifest and choosing Install App, then Reinstall, then Allow."
+	for _, call := range []string{
+		"conversations.history/C1", "conversations.replies", "auth.test",
+		"users.info/U1", "users.info/U2", "conversations.open",
+		"conversations.history/G1", "chat.postMessage", "chat.getPermalink",
+	} {
+		t.Run(call, func(t *testing.T) {
+			f := newGroupFixture(t)
+			f.missingScope = call
+			body := openGroupBody
+			var writes []string
+			switch call {
+			case "conversations.replies":
+				body = strings.Replace(body, `"people"`, `"thread_root":"99.000001","people"`, 1)
+			case "conversations.history/G1", "chat.postMessage":
+				writes = []string{"open", "bind"}
+			case "chat.getPermalink":
+				writes = []string{"open", "bind", "post"}
+			}
+			res := f.call(t, body)
+			if res["message"] != want || res["ok"] != false || !reflect.DeepEqual(f.writes, writes) {
+				t.Fatalf("%v writes=%v", res, f.writes)
+			}
+		})
+	}
+}
+
+func TestOpenGroupLimit(t *testing.T) {
+	f := newGroupFixture(t)
+	atLimit := strings.Replace(openGroupBody, `"U3"`, `"U3","U4","U5","U6","U7","U8"`, 1)
+	if res := f.call(t, strings.Replace(atLimit, `"U8"`, `"U8","U9"`, 1)); res["ok"] != false || len(f.writes) != 0 {
+		t.Fatalf("past limit: %v writes=%v", res, f.writes)
+	}
+	if res := f.call(t, atLimit); res["ok"] != true {
+		t.Fatalf("at limit: %v", res)
+	}
+}
+
+func TestOpenGroupAuthorBindAndRetry(t *testing.T) {
+	f := newGroupFixture(t)
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			// A just-posted message may not be visible in Slack history yet.
+			f.intro = ""
+		}
+		res := f.call(t, openGroupBody)
+		if res["ok"] != true || res["conversation_id"] != "G1" || res["permalink"] != "https://slack/link" || res["existing"] != (i > 0) {
+			t.Fatalf("attempt %d: %v", i, res)
+		}
+		if i == 0 && f.intro != expectedIntro {
+			t.Fatalf("intro=%q", f.intro)
+		}
+	}
+	if f.opened != "U1,U2,U3" || !reflect.DeepEqual(f.writes, []string{"open", "bind", "post", "open"}) {
+		t.Fatalf("users=%s intro=%q writes=%v", f.opened, f.intro, f.writes)
+	}
+}
+
+func TestOpenGroupReplyAuthorAndUniqueMembers(t *testing.T) {
+	f := newGroupFixture(t)
+	body := strings.Replace(openGroupBody, `"people":["U2"`, `"thread_root":"99.000001","people":["U1","UBOT","U2","U2"`, 1)
+	if res := f.call(t, body); res["ok"] != true || f.opened != "U1,U2,U3" || f.intro != expectedIntro {
+		t.Fatalf("%v users=%q intro=%q", res, f.opened, f.intro)
+	}
+}
+
+func TestOpenGroupNoOverrideOrEmbeddedList(t *testing.T) {
+	for _, body := range []string{
+		strings.Replace(openGroupBody, `"people"`, `"asker":"UFAKE","people"`, 1),
+		strings.Replace(openGroupBody, `"U2"`, `"U2,U4"`, 1),
+	} {
+		f := newGroupFixture(t)
+		if res := f.call(t, body); res["ok"] != false || len(f.writes) != 0 {
+			t.Fatalf("%v writes=%v", res, f.writes)
+		}
+	}
+}
+
+func TestOpenGroupRebindExistingWithoutReposting(t *testing.T) {
+	f := newGroupFixture(t)
+	f.intro = strings.Replace(expectedIntro, "U1", "U2", 1)
+	res := f.call(t, openGroupBody)
+	if res["existing"] != true || res["permalink"] != "https://slack/link" || !reflect.DeepEqual(f.writes, []string{"open", "bind"}) {
+		t.Fatalf("%v writes=%v", res, f.writes)
+	}
+}
+
+func TestOpenGroupRequiresRoomRouting(t *testing.T) {
+	for _, mode := range []string{"plain", "directory", "registered_app"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newGroupFixture(t)
+			gw := &companyGateway{dirStore: &companyDirectoryStore{}, agentApps: &agentAppsStore{}}
+			if mode == "directory" {
+				gw.dirStore.set(&CompanyDirectory{})
+			} else if mode == "registered_app" {
+				gw.agentApps.set(&AgentApps{byAppID: map[string]*AgentApp{"A1": {}}})
+			}
+			f.cfg.companyGateway = gw
+			f.serve = handleOpenGroup(f.cfg)
+			res := f.call(t, openGroupBody)
+			if res["ok"] != (mode == "plain") || (mode != "plain" && len(f.writes) != 0) {
+				t.Fatalf("%v writes=%v", res, f.writes)
+			}
+		})
+	}
+}
+
+func TestOpenGroupUnknownCaller(t *testing.T) {
+	f := newGroupFixture(t)
+	f.unknownSession = true
+	if res := f.call(t, openGroupBody); res["ok"] != false || len(f.writes) != 0 {
+		t.Fatalf("%v writes=%v", res, f.writes)
+	}
+}
+
+func TestOpenGroupDoesNotReplaceOwner(t *testing.T) {
+	f := newGroupFixture(t)
+	f.otherOwner = true
+	if res := f.call(t, openGroupBody); res["ok"] != false || !reflect.DeepEqual(f.writes, []string{"open"}) {
+		t.Fatalf("%v writes=%v", res, f.writes)
+	}
+}
+
+func TestOpenGroupBindingFailure(t *testing.T) {
+	f := newGroupFixture(t)
+	f.bindFailure = true
+	res := f.call(t, openGroupBody)
+	if res["ok"] != false || !reflect.DeepEqual(f.writes, []string{"open", "bind"}) {
+		t.Fatalf("%v writes=%v", res, f.writes)
+	}
+}

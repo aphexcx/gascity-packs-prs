@@ -51,6 +51,10 @@ Schema reference: <https://api.slack.com/reference/manifests>
   - `im:history` — read DM history (pairs with `message.im`)
   - `mpim:history` — read multi-party DM messages (pairs with
     `message.mpim`)
+  - `mpim:write` — start a group message with `gc slack open-group`.
+    For an existing install, save the updated manifest, then have the Slack
+    administrator choose **Install App**, **Reinstall to workspace**, **Allow**.
+    People can always start a new message with the app in **To** themselves.
   - `reactions:read` — human-reaction visibility (gp-by3): required by
     the `reaction_added`/`reaction_removed` event subscriptions
   - `reactions:write` — `gc slack react` emoji ack
