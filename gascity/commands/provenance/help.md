@@ -6,7 +6,8 @@ Usage:
   gc <binding> provenance record BEAD --outcome ran|no-op|blocked|abandoned|staged|waits [--pr URL] [--reviews FILE] [--evidence-dir DIR]
   gc <binding> provenance summary BEAD
 
-The close gate (gc bd close) lists shipped, ran, no-op, blocked and abandoned.
+In a gc build whose gc help bd lists ran, the close gate (gc bd close) lists
+shipped, ran, no-op, blocked and abandoned.
 Check gc help bd on older builds, which may omit ran.
 staged is not a closing word: it records finished work handed back open, and gc bd close warns on it in a gc build whose gc help bd does not list it (and refuses it where that build enforces the work record).
 waits is not a closing word either: it records work handed over and a bead given back open, blocked by a gate until an event that is not the worker's to make.
@@ -22,9 +23,16 @@ Without explicit flags, the dispatcher's city environment and normal rig routing
 For shipped, staged or ran, pair --artifact with --sha256 and omit --commit.
 Supply the absolute path to a regular file and the SHA-256 of its contents in
 64 lowercase hex digits. For a staged directory, pass the path to SHA256SUMS
-and hash that file. Files inside a Git work tree must be ignored to use this form.
+and hash that file. When recording SHA256SUMS, the recorder verifies each
+listed file in the folder against its digest, and the summary reads only the
+stored records. List at least one file, one per line, with 64 lowercase hex
+digits, two spaces or a space and a star, and a unique relative path without
+.. components. Each path must resolve to a regular file inside the folder.
+If the artifact is in a Git work tree, Git must ignore it.
 The recorder stores the verified path in gc.work_commit. A run can include a
 report as evidence. Without a file, use ran alone.
+The lane supplies the outcome and commit SHA, and the recorder checks their
+form without verifying that a run happened or a commit exists.
 Reviews are a JSON file containing an array of objects with stage (codex|gate|read), positive
 round, verdict, full reviewed sha, and ref (immutable record path or URL).
 Use 40 lowercase hex digits for a Git commit or 64 for a SHA-256 seal of the
@@ -41,6 +49,11 @@ workflow-control contract or promote it first. The close recipe stops before
 metadata updates, branch release, and close.
 Summary reads typed records only. It shows the outcome, verified artifact path
 and digest prefix when present. Sealed reviews must match that artifact's digest.
+For staged and ran artifacts, only matching seals count. For shipped artifacts,
+Git SHA reviews in the same PR scope also count. Distinct qualifying SHAs
+appear as conflicting.
+With neither a commit nor an artifact, the summary shows a sealed review as the
+lane's statement because no deliverable on the record carries that digest.
 Missing facts and stale reviews are unknown.
 For a read ticket with no commit, the summary names the reviewed SHA and the
 latest gate and read verdicts. Multiple reviewed SHAs are reported as conflicting.

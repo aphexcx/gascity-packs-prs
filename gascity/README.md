@@ -642,14 +642,27 @@ Omit unavailable optional flags (empty PR/evidence values are also accepted).
 Use `--outcome no-op`, `blocked`, or `abandoned` without manufacturing a SHA.
 
 Use `--outcome ran` for a completed run. Its report can serve as evidence.
+The lane supplies the outcome and commit SHA, and the recorder checks their
+form without verifying that a run happened or a commit exists.
 For `ran`, `staged` or `shipped`, record a file with
 `--artifact PATH --sha256 HEX` in place of `--commit`. Pass the absolute
 path to a regular file and its SHA-256 digest in lowercase hex. For a staged
 directory, pass the path to `SHA256SUMS` and hash the manifest itself.
-The recorder checks those bytes and requires Git to ignore files in a work
-tree. It writes the path to `gc.work_commit`. The summary shows the outcome,
-path and digest prefix, and only associates a sealed review with the matching
-digest. A read without a deliverable can supply the seal in `--reviews` alone.
+When recording `SHA256SUMS`, the recorder verifies each listed file in the
+folder against its digest, and the summary reads only the stored records.
+List at least one file, one per line, with 64 lowercase hex digits, two spaces
+or a space and a star, and a unique relative path without `..` components.
+Each path must resolve to a regular file inside the folder.
+If the artifact is in a Git work tree, Git must ignore it. The recorder
+writes the verified artifact path to `gc.work_commit`.
+
+The summary shows the outcome, path and digest prefix. For staged and ran
+artifacts, only reviews sealed with the recorded digest count. For shipped
+artifacts, Git SHA reviews in the same PR scope also count. Distinct qualifying
+SHAs appear as `conflicting` so a matching seal cannot hide a Git verdict.
+With neither a commit nor an artifact, the summary shows a sealed review in
+`--reviews` as the lane's statement because no deliverable on the record
+carries that digest.
 
 `--outcome staged` records finished work handed back open for a read: it is
 not a closing word, so the role gives the bead back instead of closing it

@@ -334,8 +334,10 @@ fits instead, after recording it with its facts, and say so in the close
 reason. In this order: after the same non-empty binding guard that opens the
 shipped recipe below, record it with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`
-(add every known commit, PR, review and evidence flag; `--artifact` is for
-`shipped` only, so keep a delivered file at a durable absolute path outside
+(add every known commit, PR, review and evidence flag. When the recorder's
+`provenance --help` lists `shipped|staged|ran` for files, use `--artifact`
+and `--sha256` for a staged file and omit `--commit`. In all cases, keep a
+delivered file at a durable absolute path outside
 your lane worktree, never a temporary directory, and name its directory with
 `--evidence-dir` and its path in the hand-back message); set `gc.outcome` as
 the bead's result contract asks and `gc.work_outcome=staged` (with a commit,
@@ -453,11 +455,6 @@ done
 printf 'Provenance binding: %s\n' "$PROVENANCE_PACK_ALIAS"
 ```
 
-Check the selected binding's `provenance --help`. The restriction on
-`--artifact` to `shipped` above applies to older recorders. When help lists
-`shipped|staged|ran` for files, use the artifact flags below for any of
-those outcomes.
-
 The command writes one typed record per commit, artifact, PR, review,
 evidence directory, and work outcome.
 It also writes compatibility metadata and never closes the bead. A recording
@@ -539,7 +536,9 @@ deliverable:
 For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit
 `--commit`. Supply the absolute path to a regular file and the SHA-256 of its
 contents in 64 lowercase hex digits. For a staged directory, pass the path to
-`SHA256SUMS` and hash that file. Git must ignore files inside a work tree.
+`SHA256SUMS` and hash that file. When recording `SHA256SUMS`, the recorder
+verifies each listed file in the folder against its digest, and the summary
+reads only the stored records. Git must ignore files inside a work tree.
 For a shipped file, run
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`
 (`ARTIFACT_PATH` holds the file's absolute path, starting with `/`, and
