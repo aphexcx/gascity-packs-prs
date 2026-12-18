@@ -156,6 +156,25 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 	return rows, err
 }
 
+// queuedProven reads, from the journal alone, which sessions the observer
+// proved for one receipt. The hold loop uses it when it cannot rely on the
+// observer's report: right after a hand-off, and at its backstop (gp-oq5a).
+func (j *inboundJournal) queuedProven(receiptID string) (map[string]bool, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	rows, _, _, err := j.ingestionStateLocked(time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	proven := map[string]bool{}
+	for _, r := range rows {
+		if r.ReceiptID == receiptID && r.Status == "ingested" && len(r.TargetSessions) > 0 {
+			proven[r.TargetSessions[0]] = true
+		}
+	}
+	return proven, nil
+}
+
 func ingestionSettled(r inboundJournalRecord, now time.Time) bool {
 	// Batch completion proves mail acceptance, but retention must preserve
 	// the source until its individual completion row is durable as well.
@@ -207,6 +226,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 	started := make(map[string]time.Time)
 	held := make(map[string]bool)
 	concluded := make(map[string]bool)
+	retired := make(map[string]bool) // provisional queued rows a conclusion ended
 	skipped := 0
 	defer func() {
 		if skipped > 0 {
@@ -320,6 +340,25 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 			if r.Phase == "concluded" || r.Phase == receiptFollowUpEnded || receiptStatusPositive(r.Status) {
 				concluded[identity] = true
 			}
+			if r.Phase == "concluded" || r.Phase == receiptFollowUpEnded {
+				// A conclusion that shows a session neither handed off nor
+				// queued says the line did not land there, and the hold loop
+				// owns it again. Retire that session's provisional queued
+				// observation, so it raises no unseen alarm of its own
+				// (gp-ffcs gate r1 MINOR 4; gp-oq5a). A proof still counts.
+				for _, session := range r.TargetSessions {
+					key := ingestionKey(r, session)
+					if slices.Contains(r.HandoffSessions, session) {
+						delete(retired, key)
+						continue
+					}
+					if old, ok := rows[key]; ok && slices.Contains(old.QueuedSessions, session) && old.Status != "ingested" && old.Status != "delivered_unseen" {
+						delete(rows, key)
+						delete(days, key)
+						retired[key] = true
+					}
+				}
+			}
 			if r.Status != "delivered" && r.Status != "ingested" && r.Status != "delivered_unseen" && len(r.HandoffSessions) == 0 {
 				continue
 			}
@@ -336,6 +375,9 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 					continue
 				}
 				key := ingestionKey(r, session)
+				if retired[key] && r.Status != "ingested" {
+					continue // An observer row written before it read the conclusion.
+				}
 				recordDays := ingestionRecordDays{selected: day, latest: day}
 				copy := r
 				copy.TargetSessions = []string{session}
@@ -504,9 +546,28 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			if err := o.markIngested(r, proof); err != nil {
 				return err
 			}
+			// After the append: a report a crash loses is read back from
+			// the journal by the hold loop.
+			o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, r.TargetSessions[0], true)
 			continue
 		}
 		if o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
+			continue
+		}
+		if o.cfg.inboundRecovery.holdsQueued(r.ReceiptID) {
+			// gp-oq5a: the hold loop holds this line gc queued. Its dead
+			// letter and loss mail are the one alarm, so the verdict goes
+			// to it, and this row is recorded as covered by that mail.
+			if r.Alerted && r.Status == "delivered_unseen" {
+				continue // Keep looking for late proof without another row.
+			}
+			o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, r.TargetSessions[0], false)
+			r.Status, r.Phase, r.Alerted = "delivered_unseen", "ingestion_alert", true
+			r.AlertVersion = ingestionAlertCoverageVersion
+			r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, ingestionCoverageFor([]inboundJournalRecord{r}))
+			if err := o.cfg.inboundJournal.append(r); err != nil {
+				return err
+			}
 			continue
 		}
 		if r.Alerted && r.Status == "delivered_unseen" {

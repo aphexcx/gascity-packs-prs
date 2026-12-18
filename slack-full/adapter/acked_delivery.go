@@ -272,6 +272,19 @@ type ackedDeliveryEntry struct {
 	OverdueSince   time.Time               `json:"overdue_since,omitempty"`
 	NextRetryAt    time.Time               `json:"next_retry_at,omitempty"`
 	RetryCount     int                     `json:"retry_count,omitempty"`
+	// QueuedAt is when gc last answered this line with its queue (pending,
+	// nothing landed: "do not resend"). gc then delivers it at the target's
+	// next safe boundary, a new incarnation included, so no drain replays
+	// it until ingestionQueuedWindow has passed without proof (gp-oq5a).
+	QueuedAt time.Time `json:"queued_at,omitempty"`
+}
+
+// heldByGcQueue reports whether gc still holds this line in its queue, inside
+// the window the ingestion observer gives such a line. A replay inside it
+// would hand the target a second copy and every other room member a
+// duplicate. The transcript check can still acknowledge it.
+func (e *ackedDeliveryEntry) heldByGcQueue(now time.Time) bool {
+	return !e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow))
 }
 
 func (e *ackedDeliveryEntry) hasAttempt(incarnation string) bool {
@@ -816,8 +829,9 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 	}
 	aliases := m.targetAliasesLocked(target)
 	cur := m.state.Entries[deliveryID]
+	now := m.now()
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil {
+		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
 			continue
 		}
 		if e.DeliveryID == deliveryID {
@@ -943,6 +957,9 @@ func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession,
 		e.TargetSession = resolvedSession
 	} else if len(receipt.members) > 0 && receipt.members[0].SessionID != "" {
 		e.TargetSession = receipt.members[0].SessionID
+	}
+	if postErr == nil && receipt.queuedAnswer(m.cfg.deliveryReceiptGate) {
+		e.QueuedAt = now
 	}
 	verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
 	if postErr != nil || verdict == receiptUnconfirmed || !running || incarnation == "" {
@@ -1248,12 +1265,18 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 	if target == "" || incarnationKey == "" {
 		return 0, false
 	}
+	// Read the target's transcript before any replay. A line the session
+	// already shows is acknowledged here, even one whose proof the
+	// observer could not attribute while the target's alias was unresolved
+	// (gp-ffcs gate r2 MAJOR 3; gp-oq5a).
+	m.verifyRenderedTranscripts(ctx, target, incarnationKey)
 	release := m.acquireDrainGate(ctx, target)
 	defer release()
 
 	// Snapshot eligible rows under lock BEFORE dispatching.
 	m.mu.Lock()
 	aliases := m.targetAliasesLocked(target)
+	snapshotAt := m.now()
 	type candidate struct {
 		id         string
 		slackSeq   uint64
@@ -1264,7 +1287,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 	}
 	var queue []candidate
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil {
+		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(snapshotAt) {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
@@ -1359,6 +1382,9 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 					e.State = "in_flight"
 				}
 				e.NextRetryAt = time.Time{}
+				if receipt.queuedAnswer(m.cfg.deliveryReceiptGate) {
+					e.QueuedAt = now
+				}
 				_ = m.saveLedgerLocked()
 				m.appendEventLocked(ackedDeliveryEvent{
 					TS:             now,
@@ -1614,9 +1640,10 @@ func (m *ackedDeliveryManager) tick(ctx context.Context) {
 
 		if running && effKey != "" {
 			if incarnationChanged || drainedInc != effKey || m.hasDuePendingForIncarnation(canonical, effKey) {
-				m.drainForIncarnation(ctx, canonical, effKey, "poll")
+				m.drainForIncarnation(ctx, canonical, effKey, "poll") // reads the transcript first
+			} else {
+				m.verifyRenderedTranscripts(ctx, canonical, effKey)
 			}
-			m.verifyRenderedTranscripts(ctx, canonical, effKey)
 		}
 	}
 
@@ -1638,7 +1665,7 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	now := m.now()
 	aliases := m.targetAliasesLocked(target)
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil {
+		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
