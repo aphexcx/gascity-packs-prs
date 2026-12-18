@@ -897,8 +897,9 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			return
 		}
 		r.mu.Lock()
-		h := r.state.Entries[key].QueuedHandoff
+		snapshot := r.state.Entries[key]
 		r.mu.Unlock()
+		h := snapshot.QueuedHandoff
 		if h == nil || !h.Open {
 			continue
 		}
@@ -913,6 +914,17 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			result = cached
 		}
 		concluded := result.err == nil && result.state == receiptPollConcluded
+		failed := concluded && result.receipt.verdict(r.gated) == receiptUnconfirmed
+		if concluded && !failed && !journaled[h.ReceiptID] && r.journal != nil {
+			// Journal the conclusion before the save that ends the polls: a
+			// crash between the two polls and journals again, which is
+			// harmless. A failure is journaled by the main loop's own poll
+			// when it retries the line, and not at all when it lost the race
+			// to a verdict: it would end the rows of a line the observer
+			// still follows.
+			journaled[h.ReceiptID] = true
+			r.journal(snapshot, result.receipt)
+		}
 		r.mu.Lock()
 		e, exists := r.state.Entries[key]
 		if !exists || e.QueuedHandoff == nil || !e.QueuedHandoff.Open || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.Retiring {
@@ -921,7 +933,6 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		}
 		next := *e.QueuedHandoff
 		decided = decided || len(next.Proven) > 0 || next.Unseen != ""
-		failed := concluded && result.receipt.verdict(r.gated) == receiptUnconfirmed
 		switch {
 		case !decided && failed:
 			e.QueuedHandoff = nil
@@ -939,15 +950,8 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			log.Printf("inbound HOLD persist of a queued receipt's poll: %v", err)
 		}
 		r.mu.Unlock()
-		switch {
-		case !decided && failed:
-			// The main loop's poll of this receipt journals the conclusion.
+		if !decided && failed {
 			log.Printf("inbound HOLD: chan=%s ts=%s receipt=%s gc concluded its queued line failed; retrying it as a held line", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(next.ReceiptID))
-		case concluded && !failed && !journaled[next.ReceiptID] && r.journal != nil:
-			// A failure that lost the race to a verdict is not journaled:
-			// it would end the observer's rows of a line it still follows.
-			journaled[next.ReceiptID] = true
-			r.journal(e, result.receipt)
 		}
 	}
 }
