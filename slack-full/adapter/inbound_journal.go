@@ -115,9 +115,12 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 			r.TargetSessions = append(r.TargetSessions, m.SessionID)
 			// A completed paste may still have an unconfirmed submit. Keep
 			// that transport fact separate from actual session ingestion.
+			// A pending member with nothing landed is also a handoff: gc
+			// forbids a resend, so the session's proof or the unseen alarm
+			// is the only way that line ends (gp-ffcs).
 			if (receiptStatusPositive(m.Status) && !m.shortfall()) ||
 				(m.Status == "" && receiptStatusPositive(r.Status) && !receipt.shortfall()) ||
-				(receiptStatusPending(m.Status) && m.landedWhole()) {
+				(receiptStatusPending(m.Status) && (m.landedWhole() || m.nothingLanded())) {
 				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
 			}
 		}

@@ -979,8 +979,9 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
-			Type   string          `json:"type"`
-			Prompt json.RawMessage `json:"prompt"`
+			Type    string          `json:"type"`
+			Prompt  json.RawMessage `json:"prompt"`
+			Content json.RawMessage `json:"content"`
 		} `json:"attachment"`
 		Rendered []struct {
 			Content string `json:"content"`
@@ -1006,7 +1007,9 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 	if entry.Timestamp.Before(start.Add(-30*time.Second)) || entry.Timestamp.After(r.DeliveredAt.Add(ingestionLateWindow)) {
 		return nil
 	}
-	var texts []string
+	// queued holds text that proves ingestion only in gc's queued-reminder
+	// form; see ingestionMatchesQueued.
+	var texts, queued []string
 	if entry.Type == "response_item" && entry.Payload.Type == "message" && entry.Payload.Role == "user" {
 		// Native Codex records have no UUID or ordinal. Hash the complete
 		// record after removing insignificant JSON whitespace for a stable
@@ -1045,6 +1048,16 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		for _, rendered := range entry.Rendered {
 			texts = append(texts, rendered.Content)
 		}
+	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" {
+		// gc drains a session's queue through its prompt hook at the next
+		// safe boundary (gp-ffcs: a redrive queued for the replacement
+		// session landed this way). Hook output is model input, but other
+		// hook text (mail, clocks) can quote a line without delivering it,
+		// so it proves ingestion only in gc's queued-reminder form.
+		var content string
+		if json.Unmarshal(entry.Attachment.Content, &content) == nil && content != "" {
+			queued = append(queued, content)
+		}
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string
 		if json.Unmarshal(entry.Message.Content, &text) == nil {
@@ -1068,7 +1081,12 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		return nil
 	}
 	for _, text := range texts {
-		if ingestionMatches(text, r) {
+		if ingestionMatches(text, r) || ingestionMatchesQueued(text, r) {
+			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}
+		}
+	}
+	for _, text := range queued {
+		if ingestionMatchesQueued(text, r) {
 			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}
 		}
 	}
@@ -1114,22 +1132,125 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 		if last < 0 {
 			continue
 		}
-		// Display names and message text may themselves contain actor-like
-		// separators. The complete payload digest selects the real boundary.
-		for _, kind := range []string{"human", "agent"} {
-			separator := " (" + kind + "): "
-			for from := 0; from < last; {
-				n := strings.Index(body[from:last], separator)
-				if n < 0 || strings.Contains(body[:from+n], "\n") {
+		if ingestionPayloadBefore(body, last, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// ingestionPayloadBefore reports whether body, an extmsg reminder from just
+// after its "- " up to last (where its footer starts), carries r's payload.
+// Display names and message text may themselves contain actor-like
+// separators. The complete payload digest selects the real boundary.
+func ingestionPayloadBefore(body string, last int, r inboundJournalRecord) bool {
+	for _, kind := range []string{"human", "agent"} {
+		separator := " (" + kind + "): "
+		for from := 0; from < last; {
+			n := strings.Index(body[from:last], separator)
+			if n < 0 || strings.Contains(body[:from+n], "\n") {
+				break
+			}
+			actorEnd := from + n + len(separator)
+			if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+				return true
+			}
+			from = actorEnd
+		}
+	}
+	return false
+}
+
+// ingestionMatchesQueued finds r's line in gc's queued-reminder block. gc
+// queues a reminder its session cannot take now (gp-ffcs: "queued for the
+// replacement session; do not resend") and drains the queue at the next safe
+// boundary as one block (gascity cmd/gc formatNudgeInjectOutput):
+//
+//	<system-reminder>
+//	You have N deferred reminders that were queued until a safe boundary:
+//
+//	- [source] <a reminder with its system-reminder tags stripped>
+//	...
+//
+//	Handle them after this turn.
+//	</system-reminder>
+//
+// An item keeps the extmsg reminder's header, body and footer, so the same
+// payload digest selects r's body. The header counts only at the start of a
+// "- [source]" line, so a quote in the middle of a line does not. A sender
+// who reproduces a whole item on its own line, the other line's full text and
+// id included, could pass; that message itself puts the line in front of the
+// session.
+func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
+	if r.ProofKind != "extmsg" {
+		return false
+	}
+	const open = "<system-reminder>\n"
+	const close = "</system-reminder>"
+	provider := r.Provider
+	if provider == "" {
+		provider = "slack" // compatibility with journal rows before provider recording
+	}
+	header := "] \nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
+	footer := "\n\nMessage id: " + r.MessageTS
+	if r.ThreadTS != "" {
+		footer += " (in thread " + r.ThreadTS + ")"
+	}
+	footer += "\n\n"
+	for offset := 0; offset < len(text); {
+		i := strings.Index(text[offset:], open)
+		if i < 0 {
+			break
+		}
+		offset = i + offset + len(open)
+		end := strings.Index(text[offset:], close)
+		if end < 0 {
+			break
+		}
+		block := text[offset : offset+end]
+		if !ingestionQueuedPreamble(block) {
+			continue
+		}
+		for from := 0; ; {
+			n := strings.Index(block[from:], header)
+			if n < 0 {
+				break
+			}
+			at := from + n
+			from = at + len(header)
+			if line := block[strings.LastIndex(block[:at], "\n")+1 : at]; !strings.HasPrefix(line, "- [") {
+				continue
+			}
+			body := block[from:]
+			for last := 0; ; {
+				k := strings.Index(body[last:], footer)
+				if k < 0 {
 					break
 				}
-				actorEnd := from + n + len(separator)
-				if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+				last += k
+				if ingestionPayloadBefore(body, last, r) {
 					return true
 				}
-				from = actorEnd
+				last += len(footer)
 			}
 		}
 	}
 	return false
+}
+
+// ingestionQueuedPreamble reports whether a reminder block opens the way gc's
+// queue drain does, for one item or for N.
+func ingestionQueuedPreamble(block string) bool {
+	if strings.HasPrefix(block, "You have a deferred reminder that was queued until a safe boundary:\n\n") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(block, "You have ")
+	if !ok {
+		return false
+	}
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	return digits > 0 && strings.HasPrefix(rest[digits:], " deferred reminders that were queued until a safe boundary:\n\n")
 }
