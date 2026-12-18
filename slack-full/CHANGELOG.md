@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Slack group messages** (gp-3721). The mayor explains how to start a
+  group with the app in **To**. With `mpim:write`, `gc slack open-group`
+  can also open a group for a verified workspace member, bind it to the
+  calling session's agent and introduce the app with the asker's name.
+
 - **Inbound HOLD review corrections** (gp-k1vn, PR 85 round 2): alias replay
   restores provisional reply routing and resolves the current handle; vouches
   and follower rungs wake ordered retries, including a final attempt at the

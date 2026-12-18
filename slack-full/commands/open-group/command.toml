@@ -1,0 +1,2 @@
+description = "Open a Slack group message for a verified workspace member"
+run = "../open-group.sh"
