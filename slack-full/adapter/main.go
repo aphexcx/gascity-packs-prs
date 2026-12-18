@@ -796,6 +796,13 @@ type config struct {
 	// legacy-path self-guard (a bot must never see its own posts). Nil
 	// disables peer delivery entirely (fail closed).
 	peerAuthors companyAuthorResolver
+	// unlistedBotTagsPerHour is SLACK_UNLISTED_BOT_TAGS_PER_HOUR: how many
+	// native tags of our bot user one bot outside peerBots may deliver an
+	// hour (gp-expz). 0 admits none; every such tag is then held.
+	unlistedBotTagsPerHour int
+	// peerBotTags enforces that cap and alarms every tag of our bot user
+	// that is not delivered at once. Nil admits no unlisted tag.
+	peerBotTags *peerBotTags
 
 	// --- token-efficiency pass (gp-729) ---
 	//
@@ -1284,6 +1291,19 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 		return cfg, fmt.Errorf("SLACK_THREAD_CONTEXT_LIMIT must be > 0, got %d", limit)
 	}
 	cfg.slackThreadContextLimit = limit
+
+	// unlistedBotTagsPerHour (gp-expz): 0 is meaningful (hold every tag by
+	// an unlisted bot); negative or non-numeric fails startup, like the
+	// limits above, rather than silently widening or closing the door.
+	rawTags := envOrFn("SLACK_UNLISTED_BOT_TAGS_PER_HOUR", strconv.Itoa(defaultUnlistedBotTagsPerHour))
+	tagsPerHour, err := strconv.Atoi(rawTags)
+	if err != nil {
+		return cfg, fmt.Errorf("SLACK_UNLISTED_BOT_TAGS_PER_HOUR %q is not an integer: %w", rawTags, err)
+	}
+	if tagsPerHour < 0 {
+		return cfg, fmt.Errorf("SLACK_UNLISTED_BOT_TAGS_PER_HOUR must be >= 0, got %d", tagsPerHour)
+	}
+	cfg.unlistedBotTagsPerHour = tagsPerHour
 
 	if cfg.serviceSocket != "" {
 		// proxy_process mode: gc reaches us via $GC_API_BASE_URL +
@@ -1920,6 +1940,9 @@ func main() {
 	cfg.peerBots = peerBots
 	cfg.peerContext = newPeerContextBuffer()
 	cfg.peerAuthors = newBotInfoResolver(cfg.slackBotToken)
+	cfg.peerBotTags = newPeerBotTags(cfg.unlistedBotTagsPerHour, botTagAlarmMail(cfg))
+	log.Printf("peer bots: a bot outside the registry that tags our bot user is delivered at most %d time(s) an hour per bot (SLACK_UNLISTED_BOT_TAGS_PER_HOUR); the rest are held and alarmed",
+		cfg.unlistedBotTagsPerHour)
 
 	channelMapReg, err := newChannelMappingRegistry(cfg.channelMappingPath)
 	if err != nil {
