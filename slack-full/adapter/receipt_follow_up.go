@@ -786,6 +786,51 @@ func (m deliveryReceiptMember) nothingLanded() bool {
 	return m.DeliveredOK && m.DeliveredUnit == "bytes" && m.Delivered == 0
 }
 
+// queued is gc's queue answer for one member: pending, with nothing landed.
+// The journal follows exactly these members (queued_sessions), and the hold
+// loop hands exactly these lines to the observer (gp-oq5a), so the two
+// cannot disagree about which lines the observer owns.
+func (m deliveryReceiptMember) queued() bool {
+	return receiptStatusPending(m.Status) && m.nothingLanded()
+}
+
+// memberRefused reports whether gc named a member that did not take the line:
+// refused or failed (a negative status), or delivered short of its bytes.
+// Main replays such a receipt, and that replay is the member's copy, so
+// another member's queue must not hold it back (gp-idat).
+func (r deliveryReceipt) memberRefused() bool {
+	for _, m := range r.members {
+		if receiptStatusNegative(m.Status) || (receiptStatusPositive(m.Status) && m.shortfall()) {
+			return true
+		}
+	}
+	return false
+}
+
+// queuedAnswer reports whether a whole receipt is gc's queue answer: held,
+// at least one member queued, and every other member delivered whole. Any
+// other answer stays on the hold loop's own path. That includes a member
+// with part of its payload landed, a member with no session, and a summary
+// with no members.
+func (r deliveryReceipt) queuedAnswer(gated bool) bool {
+	if r.id == "" || len(r.members) == 0 || r.verdict(gated) != receiptHeld {
+		return false
+	}
+	queued := false
+	for _, m := range r.members {
+		switch {
+		case m.SessionID == "":
+			return false
+		case m.queued():
+			queued = true
+		case receiptStatusPositive(m.Status) && !m.shortfall():
+		default:
+			return false
+		}
+	}
+	return queued
+}
+
 // --- wire ---------------------------------------------------------------------
 
 // pollInboundReceipt asks gc what became of one receipt. A transport error

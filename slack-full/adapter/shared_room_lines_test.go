@@ -292,7 +292,10 @@ func TestBurstFromSeveralPeopleInOneSecondReachesGcWhole(t *testing.T) {
 	}))
 	t.Cleanup(gcSrv.Close)
 
-	cfg := coalescingTestConfig(gcSrv.URL, 60*time.Millisecond)
+	// An hour-long window: nothing flushes until the test flushes it, so
+	// the asserts below read a journal the flush has finished writing
+	// (gp-ffcs gate r1 NOTE 5; gp-oq5a).
+	cfg := coalescingTestConfig(gcSrv.URL, time.Hour)
 	cfg.inboundJournal = &inboundJournal{dir: t.TempDir()}
 	deliverCfg := cfg
 	cfg.coalescer.deliver = func(channel string, batch []pendingChannelInbound) error {
@@ -318,12 +321,7 @@ func TestBurstFromSeveralPeopleInOneSecondReachesGcWhole(t *testing.T) {
 		send(join, fmt.Sprintf("Ev-join-%d", i))
 		send(ev, fmt.Sprintf("Ev-line-%d", i))
 	}
-	waitFor(t, "the burst's flush", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(inbounds) == 1
-	})
-	time.Sleep(150 * time.Millisecond)
+	cfg.coalescer.flushAll()
 	mu.Lock()
 	got := append([]externalInboundMessage(nil), inbounds...)
 	mu.Unlock()
