@@ -71,6 +71,10 @@ class GCAPIError(RuntimeError):
     """Raised when a gc API call fails."""
 
 
+class GCAPITimeout(GCAPIError):
+    """The deadline expired without a response confirming the outcome."""
+
+
 class AdapterError(RuntimeError):
     """Raised when the local Slack adapter rejects a publish."""
 
@@ -189,6 +193,8 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
             detail = f"<{exc.reason}; error body unreadable: {body_exc}>"
         raise GCAPIError(f"{method} {url} -> {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise GCAPITimeout(f"{method} {url} timed out after {timeout}s") from exc
         raise GCAPIError(f"{method} {url} failed: {exc}") from exc
     except TimeoutError as exc:
         # A *wedged* gc — headers sent, body stalled — surfaces here as a
@@ -197,7 +203,7 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # lookups like find_latest_inbound_thread_for_session) would crash
         # on the one outage shape they exist to survive. socket.timeout is
         # an alias of TimeoutError on the Python versions this pack runs.
-        raise GCAPIError(f"{method} {url} timed out after {timeout}s") from exc
+        raise GCAPITimeout(f"{method} {url} timed out after {timeout}s") from exc
     except http.client.HTTPException as exc:
         # A peer that answers but breaks the protocol: a body shorter than its
         # own Content-Length (IncompleteRead), a malformed status line
@@ -220,7 +226,7 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         return {}
     try:
         return json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise GCAPIError(f"{method} {url}: response is not JSON: {raw!r}") from exc
 
 
@@ -229,9 +235,9 @@ def gc_post(path: str, body: dict[str, Any]) -> dict[str, Any]:
     return _request("POST", url, body)
 
 
-def gc_get(path: str) -> dict[str, Any]:
+def gc_get(path: str, *, timeout: float = 30.0) -> dict[str, Any]:
     url = f"{gc_api_base()}/v0/city/{gc_city_name()}{path}"
-    return _request("GET", url, csrf=False)
+    return _request("GET", url, csrf=False, timeout=timeout)
 
 
 # --- publish --------------------------------------------------------------
@@ -288,6 +294,21 @@ def publish_via_gc_outbound(
     return gc_post("/extmsg/outbound", body)
 
 
+def lookup_outbound_receipt(session_id: str, idempotency_key: str) -> dict[str, Any]:
+    """Check a timed-out POST once. A missing or unreadable receipt proves nothing."""
+    query = urllib.parse.urlencode({"session_id": session_id, "idempotency_key": idempotency_key})
+    try:
+        # The GET returns the receipt directly, unlike the POST envelope.
+        receipt = gc_get(f"/extmsg/outbound/receipt?{query}", timeout=3.0)
+    except GCAPIError:
+        receipt = None
+    if (isinstance(receipt, dict)
+            and receipt.get("IdempotencyKey", idempotency_key) == idempotency_key
+            and isinstance(receipt.get("Delivered"), bool)):
+        return receipt
+    return {"Delivered": None, "FailureKind": "unknown", "IdempotencyKey": idempotency_key}
+
+
 def publish_via_adapter(
     *,
     session_id: str,
@@ -339,12 +360,13 @@ def _publish_receipt(result: Any) -> dict[str, Any]:
     return {}
 
 
-def interpret_publish_receipt(result: Any) -> tuple[bool, str]:
+def interpret_publish_receipt(result: Any) -> tuple[bool | None, str]:
     """Return acceptance and publish failure for adapter or gc receipt JSON.
 
     A message timestamp proves Slack accepted the post, including legacy
     receipts that incorrectly reported a readback miss as delivered=false.
-    Unknown shapes without acceptance evidence still fail closed.
+    An explicit null means gc cannot yet confirm delivery or refusal.
+    Unrecognized shapes without acceptance evidence still fail closed.
     """
     if not isinstance(result, dict):
         return False, "non_dict_response"
@@ -354,6 +376,8 @@ def interpret_publish_receipt(result: Any) -> tuple[bool, str]:
         return True, ""
     for delivered_key, failure_key in (("Delivered", "FailureKind"), ("delivered", "failure_kind")):
         if delivered_key in receipt:
+            if receipt[delivered_key] is None:
+                return None, "unknown"
             delivered = bool(receipt[delivered_key])
             return delivered, str(receipt.get(failure_key, "")) if not delivered else ""
     return False, "schema_mismatch"
@@ -362,6 +386,9 @@ def interpret_publish_receipt(result: Any) -> tuple[bool, str]:
 def publish_receipt_exit_code(result: Any) -> int:
     """Report readback uncertainty on stderr without inducing a duplicate post."""
     delivered, failure_kind = interpret_publish_receipt(result)
+    if delivered is None:
+        print("slack publish delivery unknown: read the thread, do not resend", file=sys.stderr)
+        return 1
     if not delivered:
         print(f"slack publish failed: delivered=false failure_kind={failure_kind or 'unknown'}",
               file=sys.stderr)
@@ -398,7 +425,8 @@ def summarize_publish_receipt(
 
     Handles the same three receipt shapes as
     :func:`interpret_publish_receipt` (adapter-direct lowercase,
-    gc-wrapped capitalized, gc-wrapped lowercase); unknown shapes
+    gc-wrapped capitalized, gc-wrapped lowercase). Pending sends retain
+    their null delivery flag and idempotency key. Unrecognized shapes
     surface as delivered=false / failure_kind=schema_mismatch, exactly
     like the interpreter.
     """
@@ -424,6 +452,8 @@ def summarize_publish_receipt(
     metadata = receipt.get("Metadata") or receipt.get("metadata")
     if isinstance(metadata, dict) and metadata:
         summary["metadata"] = metadata
+    if delivered is None:
+        summary["idempotency_key"] = receipt.get("IdempotencyKey") or receipt.get("idempotency_key", "")
     if not delivered:
         if failure_kind:
             summary["failure_kind"] = failure_kind
