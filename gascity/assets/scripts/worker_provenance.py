@@ -104,6 +104,49 @@ def require_ignored_in_worktree(path: Path, submitted_path: str) -> None:
         raise ValueError(f"{submitted_path}: cannot determine Git ignore status")
 
 
+def file_sha256(path: str) -> str:
+    checksum = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            checksum.update(chunk)
+    return checksum.hexdigest()
+
+
+def verified_manifest_sha256(path: Path) -> str:
+    """Hash the very lines we check, relative to the submitted manifest's folder."""
+    folder = path.parent.resolve()
+    checksum = hashlib.sha256()
+    seen = set()
+    with path.open("rb") as stream:
+        for number, line in enumerate(stream, 1):
+            checksum.update(line)
+            prefix = f"{path} line {number}"
+            match = re.fullmatch(rb"([0-9a-f]{64}) [ *](.+)\n?", line)
+            if not match:
+                raise ValueError(f"{prefix}: expected a SHA-256 sum and relative path")
+            name = os.fsdecode(match[2])
+            relative = Path(name)
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ValueError(f"{prefix}: expected a relative path without '..': {name!r}")
+            if relative in seen:
+                raise ValueError(f"{prefix}: duplicate path {name!r}")
+            seen.add(relative)
+            # Preserve trailing slashes and other path syntax when opening the file.
+            member = os.path.join(folder, name)
+            try:
+                if folder not in Path(member).resolve(strict=True).parents:
+                    raise ValueError("path leaves the manifest folder")
+                if not stat.S_ISREG(os.stat(member).st_mode):
+                    raise ValueError("not a regular file")
+                if file_sha256(member) != match[1].decode("ascii"):
+                    raise ValueError("checksum mismatch")
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise ValueError(f"{prefix}: {name!r}: {exc}") from None
+    if not seen:
+        raise ValueError(f"{path} line 1: empty manifest")
+    return checksum.hexdigest()
+
+
 def verified_artifact(value: str, digest: str) -> dict:
     nonempty(value)
     path = Path(value)
@@ -121,11 +164,8 @@ def verified_artifact(value: str, digest: str) -> dict:
     entry = path.parent.resolve() / path.name
     for candidate in dict.fromkeys((entry, path.resolve())):
         require_ignored_in_worktree(candidate, value)
-    checksum = hashlib.sha256()
-    with open(value, "rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            checksum.update(chunk)
-    if checksum.hexdigest() != digest:
+    actual = verified_manifest_sha256(path) if path.name == "SHA256SUMS" else file_sha256(value)
+    if actual != digest:
         raise ValueError(f"{value}: checksum mismatch")
     # Store the full path in the payload. Beads limits the indexed ref to 255 characters.
     return fact("used", "transcript", digest, "artifact", path=value, sha256=digest)
@@ -342,11 +382,12 @@ def summary(events: list[dict]) -> str:
                 subject += "; historical reviews (PR association unknown)"
         else:
             reviews = scoped
-        # Older shipped artifacts carry only reviews of the producing Git head.
-        # Otherwise an artifact review must match the exact recorded bytes.
-        git_reviews_only = outcome.get("outcome") == "shipped" and all(len(p["sha"]) == 40 for p in reviews)
-        if outcome.get("sha256") and not git_reviews_only:
-            reviews = [p for p in reviews if artifact and p["sha"] == artifact["sha256"]]
+        if outcome.get("sha256"):
+            # A shipped artifact can also have reviews of the producing Git head.
+            # Keep them independent of seals so adding a seal cannot hide a block.
+            shipped = outcome.get("outcome") == "shipped"
+            reviews = [p for p in reviews if (shipped and len(p["sha"]) == 40)
+                       or (artifact and p["sha"] == artifact["sha256"])]
         heads = {p["sha"] for p in reviews}
         if len(heads) == 1:
             review_sha, = heads
