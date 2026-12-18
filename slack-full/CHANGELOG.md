@@ -194,6 +194,9 @@ deliveries also log their registry label.
 
 ### Fixed
 
+- After a gc send timeout, `reply-current` checks the original receipt by
+  idempotency key. If delivery is still unknown, it reports `delivered: null`
+  with the key and directs the sender to read the thread without resending.
 - Pending inbound receipts stop polling at the hold bound, including after a
   restart. A final delivery confirmation settles the line. Unresolved lines
   stay visible for hand verification without another paste or duplicate alert.
