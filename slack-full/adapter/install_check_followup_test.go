@@ -427,7 +427,9 @@ type icMailLog struct {
 	inFlight    int
 	maxInFlight int
 	bodies      []string
-	hold        time.Duration
+	// gate, when set, holds every send until the test closes it, so any
+	// second sender is in flight at the same time as the first.
+	gate chan struct{}
 }
 
 func (m *icMailLog) send(_ context.Context, _, _, _, body string) {
@@ -437,7 +439,9 @@ func (m *icMailLog) send(_ context.Context, _, _, _, body string) {
 		m.maxInFlight = m.inFlight
 	}
 	m.mu.Unlock()
-	time.Sleep(m.hold)
+	if m.gate != nil {
+		<-m.gate
+	}
 	m.mu.Lock()
 	m.inFlight--
 	m.bodies = append(m.bodies, body)
@@ -469,7 +473,7 @@ func TestInstallCheckMailOneAtATimeAndHourlyCap(t *testing.T) {
 	ic := newInstallChecker(cfg)
 	ic.now = func() time.Time { return now }
 	ic.armed.Store(true)
-	mail := &icMailLog{hold: 20 * time.Millisecond}
+	mail := &icMailLog{gate: make(chan struct{})}
 	ic.mailSend = mail.send
 	req := httptest.NewRequest(http.MethodPost, "/slack/events", nil)
 
@@ -478,6 +482,9 @@ func TestInstallCheckMailOneAtATimeAndHourlyCap(t *testing.T) {
 			t.Fatalf("unproven event %d allowed, want refused", i)
 		}
 	}
+	// Every send so far is held at the gate: one sender means one in flight.
+	time.Sleep(100 * time.Millisecond)
+	close(mail.gate)
 	ic.wait(10 * time.Second)
 	bodies, maxInFlight := mail.snapshot()
 	if maxInFlight != 1 {
