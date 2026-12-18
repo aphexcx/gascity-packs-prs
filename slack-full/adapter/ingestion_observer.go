@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -23,6 +24,21 @@ import (
 )
 
 const ingestionWindow = 3 * time.Minute
+
+// A line gc queued for its session's next safe boundary (pending, nothing
+// landed; gp-ffcs) arrives when that session next takes a turn, often well
+// after 3 minutes: 31 such Slack lines of 12/12-12/18 arrived 10 s to 23 min
+// after their POST, 12 of them later than 3 minutes. Give them the inbound
+// hold's own 30-minute bound before the unseen alarm.
+const ingestionQueuedWindow = 30 * time.Minute
+
+// ingestionWindowFor is the observation window for one per-session row.
+func ingestionWindowFor(r inboundJournalRecord) time.Duration {
+	if len(r.TargetSessions) > 0 && slices.Contains(r.QueuedSessions, r.TargetSessions[0]) {
+		return ingestionQueuedWindow
+	}
+	return ingestionWindow
+}
 
 // The measured consolidator tool call lasts 60-90 minutes. Allow two hours
 // from handoff for rendered input to appear, while still alerting at 3 minutes.
@@ -482,7 +498,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 			continue
 		}
-		if o.now().Before(r.DeliveredAt.Add(ingestionWindow)) {
+		if o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
 			continue
 		}
 		if r.Alerted && r.Status == "delivered_unseen" {
@@ -587,7 +603,7 @@ func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestio
 	if r.CanonicalSessionID != "" {
 		proof.SessionID = r.CanonicalSessionID
 	}
-	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindow))
+	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r)))
 	r.Status, r.Phase, r.Evidence = "ingested", "ingestion", proof
 	if proof.Kind == "reaction" || proof.Kind == "reply" {
 		r.ProofKind = proof.Kind
@@ -936,7 +952,7 @@ func ingestionAlertMessageWithBudget(rows []inboundJournalRecord, budget int) (s
 		count += len(windows[i])
 	}
 	subject := fmt.Sprintf("Slack delivered_unseen: %d lines in %s", count, rows[0].Channel)
-	footer := fmt.Sprintf("No rendered input, explicit session reaction, or session reply was found within %s of hand-off. Read these Slack threads now. Transport delivery is not ingestion; the dead-letter file is unchanged.", ingestionWindow)
+	footer := fmt.Sprintf("No rendered input, explicit session reaction, or session reply was found within %s of hand-off (%s for a line gc queued for its session). Read these Slack threads now. Transport delivery is not ingestion; the dead-letter file is unchanged.", ingestionWindow, ingestionQueuedWindow)
 	key := rows[0].AlertBatchID
 	if key == "" {
 		key = ingestionAlertID(ingestionAlertMembers(rows))
@@ -979,9 +995,10 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
-			Type    string          `json:"type"`
-			Prompt  json.RawMessage `json:"prompt"`
-			Content json.RawMessage `json:"content"`
+			Type      string          `json:"type"`
+			HookEvent string          `json:"hookEvent"`
+			Prompt    json.RawMessage `json:"prompt"`
+			Content   json.RawMessage `json:"content"`
 		} `json:"attachment"`
 		Rendered []struct {
 			Content string `json:"content"`
@@ -1048,12 +1065,14 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		for _, rendered := range entry.Rendered {
 			texts = append(texts, rendered.Content)
 		}
-	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" {
+	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" &&
+		(entry.Attachment.HookEvent == "UserPromptSubmit" || entry.Attachment.HookEvent == "SessionStart") {
 		// gc drains a session's queue through its prompt hook at the next
 		// safe boundary (gp-ffcs: a redrive queued for the replacement
-		// session landed this way). Hook output is model input, but other
-		// hook text (mail, clocks) can quote a line without delivering it,
-		// so it proves ingestion only in gc's queued-reminder form.
+		// session landed this way). Only these two hook events put their
+		// output in front of the model. Hook output is model input, but
+		// other hook text (mail, clocks) can quote a line without
+		// delivering it, so it proves ingestion only in gc's queued form.
 		var content string
 		if json.Unmarshal(entry.Attachment.Content, &content) == nil && content != "" {
 			queued = append(queued, content)
@@ -1205,7 +1224,10 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 		offset = i + offset + len(open)
 		end := strings.Index(text[offset:], close)
 		if end < 0 {
-			break
+			// Claude Code keeps only a preview of a long hook output, so the
+			// closing tag can fall past the cut while whole items before it
+			// were shown. The digest still refuses an item the cut split.
+			end = len(text) - offset
 		}
 		block := text[offset : offset+end]
 		if !ingestionQueuedPreamble(block) {

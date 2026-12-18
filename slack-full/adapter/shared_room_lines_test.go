@@ -49,10 +49,16 @@ func gcDeferredBlock(reminders ...string) string {
 // hookEntry is a transcript row for gc's UserPromptSubmit hook output.
 func hookEntry(t *testing.T, uuid string, at time.Time, content string) json.RawMessage {
 	t.Helper()
+	return hookEventEntry(t, uuid, at, "UserPromptSubmit", "Current time: Fri 2026-01-02 03:25Z UTC\n"+content)
+}
+
+// hookEventEntry is a transcript row for any hook's recorded output.
+func hookEventEntry(t *testing.T, uuid string, at time.Time, event, content string) json.RawMessage {
+	t.Helper()
 	b, err := json.Marshal(map[string]any{
 		"type": "attachment", "uuid": uuid, "timestamp": at,
-		"attachment": map[string]any{"type": "hook_success", "hookName": "UserPromptSubmit", "hookEvent": "UserPromptSubmit",
-			"content": "Current time: Fri 2026-01-02 03:25Z UTC\n" + content, "exitCode": 0},
+		"attachment": map[string]any{"type": "hook_success", "hookName": event, "hookEvent": event,
+			"content": content, "exitCode": 0},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,6 +77,8 @@ func queuedForReplacementReceipt(id, session string, expected int) deliveryRecei
 // A held line whose dead-letter redrive gc queued for the replacement
 // session must end ingested on the session's own proof, or in one unseen
 // alarm. Before gp-ffcs it ended in neither: the journal said pending forever.
+// The observer runs every 5 s, as it does live, so an alarm raised before a
+// late queued delivery would show here.
 func TestHeldLineRedriveStaysPendingEndsIngestedOrAlarmed(t *testing.T) {
 	for _, landed := range []bool{true, false} {
 		t.Run(fmt.Sprintf("landed=%v", landed), func(t *testing.T) {
@@ -100,26 +108,30 @@ func TestHeldLineRedriveStaysPendingEndsIngestedOrAlarmed(t *testing.T) {
 
 			// gc drains the queue into the replacement session 4m15s later,
 			// together with a line from another room.
-			var transcript []json.RawMessage
-			if landed {
-				other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
-				mine := gcExtmsgReminder("C1", line.ProviderMessageID, "Example Person", redrive.Text)
-				transcript = append(transcript, hookEntry(t, "hook-1", redriveAt.Add(4*time.Minute+15*time.Second), gcDeferredBlock(other, mine)))
-			}
+			landedAt := redriveAt.Add(4*time.Minute + 15*time.Second)
+			other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
+			mine := gcExtmsgReminder("C1", line.ProviderMessageID, "Example Person", redrive.Text)
+			drain := hookEntry(t, "hook-1", landedAt, gcDeferredBlock(other, mine))
 			var alarms []inboundJournalRecord
+			alarmAt := time.Time{}
 			o := &ingestionObserver{cfg: cfg, now: func() time.Time { return now },
 				fetch: func(_ context.Context, session string) ([]json.RawMessage, error) {
 					if session != "s1" {
 						t.Errorf("observer read session %q, want s1", session)
 					}
-					return transcript, nil
+					if landed && !now.Before(landedAt) {
+						return []json.RawMessage{drain}, nil
+					}
+					return nil, nil
 				},
 				notify: func(_ context.Context, batch []inboundJournalRecord) error {
+					if alarmAt.IsZero() {
+						alarmAt = now
+					}
 					alarms = append(alarms, batch...)
 					return nil
 				}}
-			now = redriveAt.Add(5 * time.Minute)
-			for pass := 0; pass < 2; pass++ {
+			for now = redriveAt.Add(4 * time.Second); !now.After(redriveAt.Add(ingestionQueuedWindow + time.Minute)); now = now.Add(5 * time.Second) {
 				if err := o.step(context.Background()); err != nil {
 					t.Fatal(err)
 				}
@@ -136,20 +148,54 @@ func TestHeldLineRedriveStaysPendingEndsIngestedOrAlarmed(t *testing.T) {
 			}
 			if landed {
 				if final["ir-redrive"] != "ingested" || len(alarms) != 0 {
-					t.Fatalf("queued redrive delivered in gc's deferred block: want ingested and no alarm, got states=%v alarms=%d", final, len(alarms))
+					t.Fatalf("queued redrive delivered in gc's deferred block 4m15s later: want ingested and no alarm, got states=%v alarms=%d first at %v", final, len(alarms), alarmAt.Sub(redriveAt))
 				}
 				return
 			}
 			if final["ir-redrive"] != "delivered_unseen" || len(alarms) != 1 || alarms[0].ReceiptID != "ir-redrive" || alarms[0].MessageTS != line.ProviderMessageID {
 				t.Fatalf("queued redrive never delivered: want one unseen alarm for it, got states=%v alarms=%+v", final, alarms)
 			}
+			if wait := alarmAt.Sub(redriveAt); wait < ingestionQueuedWindow || wait > ingestionQueuedWindow+10*time.Second {
+				t.Fatalf("unseen alarm %v after the redrive, want at the %v queued window", wait, ingestionQueuedWindow)
+			}
 		})
+	}
+}
+
+// The queued window applies to the queued session alone: in one receipt a
+// delivered member keeps the 3-minute window. A direct session send answered
+// pending with nothing landed is not followed, since gc's queue renders it in
+// a form no session-digest proof can match.
+func TestQueuedWindowIsPerSessionAndDirectSendsStayWithTheHold(t *testing.T) {
+	j := &inboundJournal{dir: t.TempDir()}
+	cfg := config{inboundJournal: j}
+	line := externalInboundMessage{Conversation: conversationRef{Provider: "slack", ConversationID: "C1"}, ProviderMessageID: "1700000000.000300", Text: "a fanned-out line"}
+	mixed := queuedForReplacementReceipt("ir-mixed", "s-queued", 40)
+	mixed.members = append(mixed.members, deliveryReceiptMember{SessionID: "s-live", Status: "delivered",
+		Delivered: 40, DeliveredOK: true, DeliveredUnit: "bytes", Expected: 40, ExpectedOK: true, ExpectedUnit: "bytes"})
+	j.record(cfg, line, mixed)
+	direct := externalInboundMessage{Conversation: conversationRef{Provider: "slack", ConversationID: "C1"}, ProviderMessageID: "1700000000.000400", Text: "an alias line"}
+	j.recordDirect(cfg, direct, queuedForReplacementReceipt("ir-direct", "s-alias", 30), "s-alias", "a direct body")
+
+	o := &ingestionObserver{cfg: cfg}
+	rows, err := o.pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows := map[string]time.Duration{}
+	for _, row := range rows {
+		windows[row.ReceiptID+"/"+row.TargetSessions[0]] = ingestionWindowFor(row)
+	}
+	want := map[string]time.Duration{"ir-mixed/s-queued": ingestionQueuedWindow, "ir-mixed/s-live": ingestionWindow}
+	if len(windows) != len(want) || windows["ir-mixed/s-queued"] != want["ir-mixed/s-queued"] || windows["ir-mixed/s-live"] != want["ir-mixed/s-live"] {
+		t.Fatalf("observed rows and windows = %v, want %v (no direct send)", windows, want)
 	}
 }
 
 // gc's deferred-reminder block is model input, so it proves ingestion; the
 // same text quoted anywhere else, a block naming another line, a partial body
-// or another room's line does not. Hook output only counts in gc's queued form.
+// or another room's line does not. Hook output only counts in gc's queued form,
+// from a hook whose output the model sees.
 func TestIngestionProofReadsGcDeferredReminderBlock(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 21, 7, 0, time.UTC)
 	payload := "[delivered late: dead-lettered at 2026-01-02T03:04:05Z]\na held line from the room"
@@ -159,22 +205,31 @@ func TestIngestionProofReadsGcDeferredReminderBlock(t *testing.T) {
 	other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
 	mine := gcExtmsgReminder("C1", r.MessageTS, "Example Person", payload)
 	landedAt := at.Add(4*time.Minute + 15*time.Second)
+	block := gcDeferredBlock(other, mine)
+	// Claude Code keeps a preview of a long hook output; the closing tag
+	// can fall past the cut.
+	preview := func(cutAfter string) string {
+		full := gcDeferredBlock(mine, other)
+		i := strings.Index(full, cutAfter)
+		return "<persisted-output>\nOutput too large (31.2KB). Full output saved to: /tmp/hook-output.txt\n\nPreview (first 2KB):\n" + full[:i+len(cutAfter)] + "\n...\n</persisted-output>"
+	}
 
-	for name, block := range map[string]string{
-		"single":        gcDeferredBlock(mine),
-		"second of two": gcDeferredBlock(other, mine),
-		"first of two":  gcDeferredBlock(mine, other),
+	for name, raw := range map[string]json.RawMessage{
+		"single":                    hookEntry(t, "hook-single", landedAt, gcDeferredBlock(mine)),
+		"second of two":             hookEntry(t, "hook-second", landedAt, block),
+		"first of two":              hookEntry(t, "hook-first", landedAt, gcDeferredBlock(mine, other)),
+		"session start hook":        hookEventEntry(t, "hook-start", landedAt, "SessionStart", block),
+		"preview cut after my item": hookEventEntry(t, "hook-preview", landedAt, "UserPromptSubmit", preview("- [session] \nNew message in shared conversation slack/C2")),
+		"user input": func() json.RawMessage {
+			// A runtime that drains the queue into a user turn.
+			b, _ := json.Marshal(map[string]any{"type": "user", "uuid": "u-1", "timestamp": landedAt,
+				"message": map[string]any{"role": "user", "content": block}})
+			return b
+		}(),
 	} {
-		if ingestionProof(hookEntry(t, "hook-"+name, landedAt, block), r) == nil {
+		if ingestionProof(raw, r) == nil {
 			t.Errorf("%s: gc's deferred block did not prove ingestion", name)
 		}
-	}
-	block := gcDeferredBlock(other, mine)
-	// The same block as a user turn (a runtime that drains into input) counts.
-	user, _ := json.Marshal(map[string]any{"type": "user", "uuid": "u-1", "timestamp": landedAt,
-		"message": map[string]any{"role": "user", "content": block}})
-	if ingestionProof(user, r) == nil {
-		t.Error("deferred block as user input did not prove ingestion")
 	}
 	for name, raw := range map[string]json.RawMessage{
 		"tool result": func() json.RawMessage {
@@ -187,6 +242,8 @@ func TestIngestionProofReadsGcDeferredReminderBlock(t *testing.T) {
 				"message": map[string]any{"role": "assistant", "content": []map[string]any{{"type": "text", "text": block}}}})
 			return b
 		}(),
+		"a hook the model does not see":  hookEventEntry(t, "hook-tool", landedAt, "PostToolUse", block),
+		"preview cut inside my item":     hookEventEntry(t, "hook-cut", landedAt, "UserPromptSubmit", preview("- Example Person (human): [delivered late")),
 		"hook with the direct form only": hookEntry(t, "hook-direct", landedAt, mine),
 		"another line only":              hookEntry(t, "hook-other", landedAt, gcDeferredBlock(other)),
 		"partial body":                   hookEntry(t, "hook-partial", landedAt, gcDeferredBlock(gcExtmsgReminder("C1", r.MessageTS, "Example Person", "a held line from the room"))),
