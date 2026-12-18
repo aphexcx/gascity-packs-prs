@@ -34,11 +34,12 @@ type queuedLineRig struct {
 	o     *ingestionObserver
 	ts    string
 
-	mu       sync.Mutex
-	posted   []externalInboundMessage
-	answer   string // the delivery block gc gives the POST
-	poll     string // the delivery block a concluded poll gives; "" = the POST's
-	landedAt time.Time
+	mu        sync.Mutex
+	posted    []externalInboundMessage
+	answer    string // the delivery block gc gives the POST
+	poll      string // the delivery block a concluded poll gives; "" = the POST's
+	landedAt  time.Time
+	landedFor map[string]time.Time // per session, when set; overrides landedAt
 
 	lossMails   atomic.Int32
 	lossMailAt  []time.Time
@@ -49,6 +50,16 @@ func gcQueuedAnswer(id string, expected int) string {
 	return fmt.Sprintf(`{"receipt_id":%q,"status":"pending","delivered_bytes":0,"expected_bytes":%d,`+
 		`"members":[{"session_id":"s1","status":"pending","delivered_bytes":0,"expected_bytes":%d,`+
 		`"error":"queued for the replacement session; do not resend"}]}`, id, expected, expected)
+}
+
+// gcQueuedAndDeliveredAnswer is a room bound to two sessions: gc queued s1's
+// copy and handed s2 the whole line.
+func gcQueuedAndDeliveredAnswer(id string, expected int) string {
+	return fmt.Sprintf(`{"receipt_id":%q,"status":"pending","delivered_bytes":%d,"expected_bytes":%d,`+
+		`"members":[{"session_id":"s1","status":"pending","delivered_bytes":0,"expected_bytes":%d,`+
+		`"error":"queued for the replacement session; do not resend"},`+
+		`{"session_id":"s2","status":"delivered","delivered_bytes":%d,"expected_bytes":%d}]}`,
+		id, expected, 2*expected, expected, expected, expected)
 }
 
 func newQueuedLineRig(t *testing.T, answer string) *queuedLineRig {
@@ -109,14 +120,18 @@ func (rig *queuedLineRig) wire(startup bool) {
 		fetch: func(_ context.Context, session string) ([]json.RawMessage, error) {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
-			if rig.landedAt.IsZero() || rig.now.Before(rig.landedAt) || len(rig.posted) == 0 {
+			landed := rig.landedAt
+			if rig.landedFor != nil {
+				landed = rig.landedFor[session]
+			}
+			if landed.IsZero() || rig.now.Before(landed) || len(rig.posted) == 0 {
 				return nil, nil
 			}
 			// gc renders the line it took and drains it in its deferred block.
 			got := rig.posted[0]
 			mine := gcExtmsgReminder("C1", got.ProviderMessageID, "Example Person", got.Text)
 			other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
-			return []json.RawMessage{hookEntry(rig.t, "hook-drain", rig.landedAt, gcDeferredBlock(other, mine))}, nil
+			return []json.RawMessage{hookEntry(rig.t, "hook-drain-"+session, landed, gcDeferredBlock(other, mine))}, nil
 		},
 		notify: func(_ context.Context, rows []inboundJournalRecord) error {
 			rig.unseenMails++
@@ -266,6 +281,9 @@ func TestQueuedLineHandoffSurvivesARestart(t *testing.T) {
 					t.Fatalf("proven after a restart: journal %q, %d loss mails, %d dead-letter rows, %d unseen mails; want ingested and nothing else",
 						got, rig.lossMails.Load(), rig.deadLetterRows(), rig.unseenMails)
 				}
+				if c := rig.cfg.inboundRecovery.counts()["C1"]; c != (inboundRecoveryCounts{}) {
+					t.Fatalf("proven after a restart, the line still counts in the hold: %+v", c)
+				}
 				return
 			}
 			if n := rig.lossMails.Load(); n != 1 || rig.deadLetterRows() != 1 || rig.unseenMails != 0 {
@@ -275,6 +293,108 @@ func TestQueuedLineHandoffSurvivesARestart(t *testing.T) {
 				t.Fatalf("loss mail %v after the POST, want at the %v window", at, ingestionQueuedWindow)
 			}
 		})
+	}
+}
+
+// A room bound to two sessions: gc queued one copy and handed the other
+// session the whole line. The line has one bound, the queued window, for
+// every one of its rows: a delivered member's 3-minute window must not
+// retire it early, and a real loss still raises one mail at 30 minutes.
+func TestQueuedFanOutGetsOneMailAtTheQueuedWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		landed map[string]time.Duration
+	}{
+		{name: "both sessions show it at five minutes", landed: map[string]time.Duration{"s1": 5 * time.Minute, "s2": 5 * time.Minute}},
+		{name: "the delivered session never shows it", landed: map[string]time.Duration{"s1": 5 * time.Minute}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newQueuedLineRig(t, gcQueuedAndDeliveredAnswer("ir-fan", 120))
+			rig.landedFor = map[string]time.Time{}
+			for session, after := range tc.landed {
+				rig.landedFor[session] = rig.start.Add(after)
+			}
+			rig.send()
+			bound := rig.start.Add(ingestionQueuedWindow)
+			rig.run(bound.Add(time.Minute), func() {
+				if rig.now.Before(bound) && (rig.lossMails.Load() != 0 || rig.deadLetterRows() != 0) {
+					t.Fatalf("dead letter or loss mail %v after the POST, before the %v window", rig.now.Sub(rig.start), ingestionQueuedWindow)
+				}
+			})
+			if rig.unseenMails != 0 {
+				t.Fatalf("the observer mailed %d time(s) for a line the hold loop holds", rig.unseenMails)
+			}
+			if len(tc.landed) == 2 {
+				if n := rig.lossMails.Load(); n != 0 || rig.deadLetterRows() != 0 {
+					t.Fatalf("both sessions showed the line: %d loss mails, %d dead-letter rows, want none", n, rig.deadLetterRows())
+				}
+				if c := rig.cfg.inboundRecovery.counts()["C1"]; c != (inboundRecoveryCounts{}) {
+					t.Fatalf("the proven line still counts in the hold: %+v", c)
+				}
+				return
+			}
+			if n := rig.lossMails.Load(); n != 1 || rig.deadLetterRows() != 1 {
+				t.Fatalf("one session never showed the line: %d loss mails, %d dead-letter rows, want one of each", n, rig.deadLetterRows())
+			}
+		})
+	}
+}
+
+// The observer records a proof in the journal and then reports it to the hold
+// loop. If the adapter dies between the two, the report is lost and the row
+// is settled, so no later pass reports it again. After the restart the hold
+// loop reads the journal for each hand-off and settles the line at once. It
+// must never mail a loss for a line its session showed.
+func TestQueuedLineProofWhoseReportWasLostSettlesAfterRestart(t *testing.T) {
+	rig := newQueuedLineRig(t, gcQueuedAnswer("ir-q4", 120))
+	rig.landedAt = rig.start.Add(4 * time.Minute)
+	rig.send()
+	// Let the hold loop make its first journal read while nothing is proven.
+	rig.run(rig.start.Add(time.Minute), nil)
+	// The observer that proves the line has no hold loop to report to, as
+	// when the report dies with the process.
+	lost := rig.o
+	lostCfg := rig.cfg
+	lostCfg.inboundRecovery = nil
+	lost.cfg = lostCfg
+	for ; !rig.now.After(rig.start.Add(5 * time.Minute)); rig.now = rig.now.Add(5 * time.Second) {
+		rig.cfg.inboundRecovery.tick(false)
+		if err := lost.step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := rig.journalStatus(); got != "ingested" {
+		t.Fatalf("setup: journal %q, want ingested", got)
+	}
+	if err := installInboundRecovery(&rig.cfg); err != nil {
+		t.Fatal(err)
+	}
+	rig.wire(true)
+	if c := rig.cfg.inboundRecovery.counts()["C1"]; c != (inboundRecoveryCounts{}) {
+		t.Fatalf("after the restart the proven line still counts in the hold: %+v", c)
+	}
+	rig.run(rig.start.Add(ingestionQueuedWindow+queuedHandoffGrace+time.Minute), nil)
+	if n := rig.lossMails.Load(); n != 0 || rig.deadLetterRows() != 0 || rig.unseenMails != 0 {
+		t.Fatalf("a line its session showed got %d loss mails, %d dead-letter rows, %d unseen mails", n, rig.deadLetterRows(), rig.unseenMails)
+	}
+}
+
+// An observer that never answers (stuck on every pass) must not leave a
+// queued line silent. The hold loop's backstop, ingestionQueuedWindow plus
+// queuedHandoffGrace, retires it with one dead letter and one loss mail.
+func TestQueuedLineWithAStuckObserverStillMailsAtTheBackstop(t *testing.T) {
+	rig := newQueuedLineRig(t, gcQueuedAnswer("ir-q5", 120))
+	rig.send()
+	backstop := rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+	for ; !rig.now.After(backstop.Add(time.Minute)); rig.now = rig.now.Add(5 * time.Second) {
+		rig.cfg.inboundRecovery.tick(false) // the observer never steps
+		rig.cfg.inboundRecovery.deadLetterAlerts.wait()
+		if rig.now.Before(backstop) && rig.lossMails.Load() != 0 {
+			t.Fatalf("loss mail %v after the POST, before the backstop", rig.now.Sub(rig.start))
+		}
+	}
+	if n := rig.lossMails.Load(); n != 1 || rig.deadLetterRows() != 1 {
+		t.Fatalf("a stuck observer: %d loss mails and %d dead-letter rows, want one of each", n, rig.deadLetterRows())
 	}
 }
 

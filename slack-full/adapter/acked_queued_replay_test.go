@@ -161,6 +161,39 @@ func TestAckedDrainLeavesAQueuedLineToGcsQueue(t *testing.T) {
 	}
 }
 
+// Guard: gc's queue answer for another member of the room says nothing of the
+// target's own copy. When the target took the line whole and its new
+// incarnation starts before its transcript shows it, the drain replays it at
+// once, as on main.
+func TestAckedDrainHoldsOnlyTheTargetsOwnQueuedCopy(t *testing.T) {
+	at := time.Date(2026, 1, 2, 12, 30, 0, 0, time.UTC)
+	now := at
+	g, url := newFakeAckedGC(t)
+	g.now = func() time.Time { return now }
+	g.sessions["s-a"] = map[string]any{"id": "s-a", "running": true, "state": "active", "activity": "idle"}
+	g.tokens["s-a"] = "inc-1"
+	m := newTestAckedManager(t, url, "s-a", &now)
+	line := externalInboundMessage{Conversation: conversationRef{Provider: "slack", ConversationID: "C1", Kind: "room"},
+		Actor: externalActor{ID: "U1", DisplayName: "Example Person"}, ProviderMessageID: "1700000350.000350", Text: "a priority line the target took whole"}
+	id, _, _, err := m.Admit(line, nil, "U1", "priority", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := deliveredReceipt("ir-whole", "s-a", 90)
+	shared.status = "pending"
+	shared.members = append(shared.members, queuedForReplacementReceipt("", "s-b", 90).members...)
+	m.RecordDispatchResult(id, "s-a", "inc-1", true, shared, nil)
+	m.tick(context.Background())
+	now = at.Add(2 * time.Minute)
+	g.mu.Lock()
+	g.tokens["s-a"] = "inc-2"
+	g.mu.Unlock()
+	m.tick(context.Background())
+	if posts := g.postTimes(); len(posts) != 1 || posts[0].Sub(at) != 2*time.Minute {
+		t.Fatalf("the target's new incarnation got %d replays (%v), want one at once, as on main", len(posts), posts)
+	}
+}
+
 // Round two's MAJOR 3 (gp-ffcs gate r2): a named target whose first probe
 // failed. The live POST reached its canonical session, whose transcript then
 // shows the line, but the ledger still names the alias, so the observer's
