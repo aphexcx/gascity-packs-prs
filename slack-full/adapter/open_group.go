@@ -133,12 +133,11 @@ func (g *groupOpener) checkUser(ctx context.Context, id, team string, asker bool
 }
 
 func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupResult {
-	// Mirror tryHandleMpimEvent's routing boundary without changing ingress.
-	// In company mode the main app's copy never reaches a gc room binding.
-	gw := g.cfg.companyGateway
-	if gw.agentAppsSnapshot().Len() != 0 || (gw != nil && gw.dirStore != nil && gw.dirStore.Snapshot() != nil) {
-		return openGroupResult{Message: "Please start a new group message in Slack with the same people and me in the To line."}
-	}
+	// The group holds the asker, the people named and this app's bot, every
+	// one a verified workspace human but the bot, so no agent identity app is
+	// in it. tryHandleMpimEvent therefore hands this app's copy of its lines
+	// to the legacy room path and the binding below, company mode or not
+	// (gp-va02).
 	asker, problem := g.asker(ctx, req)
 	if problem != "" {
 		return openGroupResult{Message: problem}

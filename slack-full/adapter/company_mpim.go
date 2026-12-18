@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -75,24 +77,33 @@ const (
 )
 
 // tryHandleMpimEvent applies the group-DM admission gate for a message.mpim
-// event. With neither a directory nor registered agent apps, it returns false
-// without writing a response. Otherwise the gateway owns every copy, including
-// the switchboard's, so the legacy room path cannot deliver a duplicate.
-// A registered agent app's copy admits and origin-key dedup absorbs the other
-// member apps' copies. apps is the caller's once-per-request
-// registration snapshot (m7), the SAME one the HMAC verification consulted.
+// event. A registered agent app's copy admits and origin-key dedup absorbs the
+// other member apps' copies. The switchboard's copy (any app that is not a
+// registered agent app) is decided per group (gp-va02): when no registered
+// agent app is in the group, it returns false without writing a response and
+// the legacy room path delivers it; when one is, the gateway acks it with 200
+// and no receipt, so the legacy room path cannot deliver a duplicate; when
+// membership cannot be read, 503 so Slack redelivers. apps is the caller's
+// once-per-request registration snapshot (m7), the SAME one the HMAC
+// verification consulted.
 func (g *companyGateway) tryHandleMpimEvent(w http.ResponseWriter, r *http.Request, env slackEventEnvelope, ev slackMessageEvent, apps *AgentApps) bool {
 	if _, ok := apps.Get(env.APIAppID); !ok {
-		// Without company routing, no agent app can admit another copy of
-		// this group DM. Leave the response and delivery to the legacy room path.
-		if apps.Len() == 0 && g.dirStore.Snapshot() == nil {
+		switch g.mpimSwitchboardVerdict(ev.Channel, apps) {
+		case mpimGroupNoAgent:
+			// No agent app can hold a copy of this group DM: the legacy room
+			// path owns the response and the delivery.
 			return false
+		case mpimGroupUndecided:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
 		}
-		// Not a registered agent app (the switchboard, or any other unowned app):
-		// ack 200, create no receipt, and do NOT fall through to legacy.
+		// An agent app is in the group and admits its own copy: ack 200,
+		// create no receipt, and do NOT fall through to legacy.
 		w.WriteHeader(http.StatusOK)
 		return true
 	}
+	// A verified copy from a registered agent app proves it is in the group.
+	g.noteMpimMember(ev.Channel, env.APIAppID, true)
 	// Admissibility gate: the SAME subtype allowlist as rooms/DMs.
 	if !AdmissibleSubtype(ev.Subtype) {
 		if ev.Subtype == "message_deleted" && ev.DeletedTS != "" {
@@ -689,6 +700,187 @@ func addDMFamilyTarget(r *IngressReceipt, agent *CompanyAgent, dmb *DMBindings, 
 		UpdatedAt:      now,
 		Agent:          agent.Name,
 	}
+}
+
+// mpimGroupVerdict is what the switchboard's copy of a group DM gets (gp-va02).
+type mpimGroupVerdict int
+
+const (
+	// mpimGroupNoAgent: no registered agent app can hold a copy of the group;
+	// the legacy room path owns the switchboard's copy.
+	mpimGroupNoAgent mpimGroupVerdict = iota
+	// mpimGroupAgent: an agent app is in the group; its copy admits and the
+	// switchboard's is absorbed.
+	mpimGroupAgent
+	// mpimGroupUndecided: a membership read failed; refuse with 503 so Slack
+	// redelivers, rather than drop the line or deliver it twice.
+	mpimGroupUndecided
+)
+
+// Group-DM membership tunables. Slack opens a new conversation when someone is
+// added to a group DM, so an answer seldom changes; the TTL only bounds how
+// long one is trusted, and the cap bounds the map.
+const (
+	mpimMembershipTTL         = time.Hour
+	mpimMembershipMaxEntries  = 4096
+	mpimMembershipReadTimeout = 2 * time.Second
+)
+
+// mpimMemberEntry is one remembered membership answer.
+type mpimMemberEntry struct {
+	member bool
+	at     time.Time
+}
+
+// mpimSwitchboardVerdict decides the switchboard's copy of a group DM in
+// channel. The agent apps that could take this group's lines are the
+// registered ones that join a directory agent (an unjoined app admits
+// nothing) and hold their bot token (the delivery probe blocks a tokenless
+// agent's wake). For each, membership comes from what it remembers (a
+// verified copy from that app, or an earlier read), else one Slack read with
+// the app's own token. A Slack call happens only for a group not seen yet.
+func (g *companyGateway) mpimSwitchboardVerdict(channel string, apps *AgentApps) mpimGroupVerdict {
+	if channel == "" {
+		return mpimGroupNoAgent
+	}
+	dir := g.dirStore.Snapshot()
+	type unread struct{ appID, token string }
+	var reads []unread
+	for _, id := range apps.AppIDs() {
+		agent, ok := dir.AgentByAppID(id)
+		if !ok {
+			continue
+		}
+		token, err := g.ownerTokenFor(agent.Name)
+		if err != nil || token == "" {
+			continue
+		}
+		member, known := g.mpimMemberKnown(channel, id)
+		switch {
+		case known && member:
+			return mpimGroupAgent
+		case !known:
+			reads = append(reads, unread{appID: id, token: token})
+		}
+	}
+	if len(reads) == 0 {
+		return mpimGroupNoAgent
+	}
+	client := g.slackClient
+	if client == nil {
+		client = slackAPIClient
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mpimMembershipReadTimeout)
+	defer cancel()
+	type answer struct {
+		member bool
+		err    error
+	}
+	answers := make([]answer, len(reads))
+	var wg sync.WaitGroup
+	for i, rd := range reads {
+		wg.Add(1)
+		go func(i int, rd unread) {
+			defer wg.Done()
+			member, err := readMpimMembership(ctx, client, rd.token, channel)
+			answers[i] = answer{member: member, err: err}
+		}(i, rd)
+	}
+	wg.Wait()
+	verdict := mpimGroupNoAgent
+	for i, a := range answers {
+		if a.err != nil {
+			log.Printf("company mpim: membership of api_app_id=%q in %s unread: %v; refusing the switchboard's copy so Slack redelivers", reads[i].appID, channel, a.err)
+			if verdict == mpimGroupNoAgent {
+				verdict = mpimGroupUndecided
+			}
+			continue
+		}
+		g.noteMpimMember(channel, reads[i].appID, a.member)
+		if a.member {
+			verdict = mpimGroupAgent
+		}
+	}
+	return verdict
+}
+
+// mpimMemberKnown returns a remembered, unexpired membership answer.
+func (g *companyGateway) mpimMemberKnown(channel, appID string) (member, known bool) {
+	g.mpimMembersMu.Lock()
+	defer g.mpimMembersMu.Unlock()
+	e, ok := g.mpimMembers[channel+"|"+appID]
+	if !ok || time.Since(e.at) >= mpimMembershipTTL {
+		return false, false
+	}
+	return e.member, true
+}
+
+// noteMpimMember remembers one membership answer. At the cap it sheds expired
+// entries first, then arbitrary ones: a forgotten answer costs one more read.
+func (g *companyGateway) noteMpimMember(channel, appID string, member bool) {
+	if channel == "" || appID == "" {
+		return
+	}
+	now := time.Now()
+	g.mpimMembersMu.Lock()
+	defer g.mpimMembersMu.Unlock()
+	if g.mpimMembers == nil {
+		g.mpimMembers = make(map[string]mpimMemberEntry)
+	}
+	key := channel + "|" + appID
+	if _, ok := g.mpimMembers[key]; !ok && len(g.mpimMembers) >= mpimMembershipMaxEntries {
+		for k, e := range g.mpimMembers {
+			if now.Sub(e.at) >= mpimMembershipTTL {
+				delete(g.mpimMembers, k)
+			}
+		}
+		for k := range g.mpimMembers {
+			if len(g.mpimMembers) < mpimMembershipMaxEntries {
+				break
+			}
+			delete(g.mpimMembers, k)
+		}
+	}
+	g.mpimMembers[key] = mpimMemberEntry{member: member, at: now}
+}
+
+// readMpimMembership asks Slack whether the agent app that owns token is in
+// the group DM channel: conversations.history for one message with that app's
+// own token (mpim:history, which manifest/agent-app.json grants;
+// conversations.info and conversations.members need mpim:read, which neither
+// manifest asks). The message itself is not used. ok is a member;
+// channel_not_found or not_in_channel is not; missing_scope is not either,
+// because an app without mpim:history gets no message.mpim events. Any other
+// answer is an error.
+func readMpimMembership(ctx context.Context, client *http.Client, token, channel string) (bool, error) {
+	q := url.Values{}
+	q.Set("channel", channel)
+	q.Set("limit", "1")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, slackAPIBase+"/conversations.history?"+q.Encode(), nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return false, fmt.Errorf("conversations.history: http %d: %w", resp.StatusCode, err)
+	}
+	if out.OK && resp.StatusCode < 300 {
+		return true, nil
+	}
+	switch out.Error {
+	case "channel_not_found", "not_in_channel", "missing_scope":
+		return false, nil
+	}
+	return false, fmt.Errorf("conversations.history: http %d %s", resp.StatusCode, out.Error)
 }
 
 // slackConversationsInfoResp is the subset of conversations.info the membership
