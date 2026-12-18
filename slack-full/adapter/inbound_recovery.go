@@ -371,16 +371,23 @@ type inboundRecoveryEntry struct {
 
 // recoveryQueuedHandoff is a live line gc queued for its session (gp-oq5a).
 // gc said "do not resend" and delivers the line at the session's next safe
-// boundary, so the hold loop neither polls nor posts it again. The ingestion
-// observer follows it, and its verdict ends the line. The line settles when
-// every session proved it. It is retired, with the one dead letter and the
-// one loss mail, when a session's observation window ends without proof.
+// boundary, so the hold loop never posts it again. The ingestion observer
+// follows it, and its verdict ends the line. The line settles when every
+// session proved it. It is retired, with the one dead letter and the one loss
+// mail, when a session's observation window ends without proof.
+//
+// Open says gc has not concluded the receipt: its answer to a POST is
+// provisional, so the hold loop keeps polling it (gp-idat). A concluded
+// failure hands the line back to the hold loop's own retry, as on main. Any
+// other conclusion leaves it with the observer and ends the polls.
 type recoveryQueuedHandoff struct {
-	ReceiptID string    `json:"receipt_id"`
-	Sessions  []string  `json:"sessions"`
-	Since     time.Time `json:"since"`
-	Proven    []string  `json:"proven,omitempty"`
-	Unseen    string    `json:"unseen,omitempty"`
+	ReceiptID  string    `json:"receipt_id"`
+	Sessions   []string  `json:"sessions"`
+	Since      time.Time `json:"since"`
+	Proven     []string  `json:"proven,omitempty"`
+	Unseen     string    `json:"unseen,omitempty"`
+	Open       bool      `json:"open,omitempty"`
+	NextPollAt time.Time `json:"next_poll_at,omitempty"`
 }
 
 func (h recoveryQueuedHandoff) provenAll() bool {
@@ -799,7 +806,7 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	if deadline := e.HeldAt.Add(r.bound); e.NextAttemptAt.After(deadline) {
 		e.NextAttemptAt = deadline
 	}
-	if h := r.queuedHandoffFor(e, receipt, now); h != nil {
+	if h := r.queuedHandoffFor(e, receipt, now, true); h != nil {
 		e.QueuedHandoff, e.NextAttemptAt = h, time.Time{}
 	} else if receipt.verdict(r.gated) == receiptHeld {
 		e.PendingReceiptID = receipt.id
@@ -824,12 +831,16 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 // queue (gp-oq5a), or nil when the line stays on the hold loop's own path.
 // That path keeps every other answer, a dead letter's redrive, an alias or
 // direct send (gc's queue renders it in a form no proof can match), a
-// reaction, and any line when no observer runs to follow it.
-func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliveryReceipt, now time.Time) *recoveryQueuedHandoff {
+// reaction, and any line when no observer runs to follow it. open says the
+// answer is a POST's own, which gc has not concluded.
+func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliveryReceipt, now time.Time, open bool) *recoveryQueuedHandoff {
 	if !r.followQueued || e.QueuedHandoff != nil || !e.DeadLetteredAt.IsZero() || e.AliasSessionID != "" || e.Reaction || !receipt.queuedAnswer(r.gated) {
 		return nil
 	}
-	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now}
+	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open}
+	if open {
+		h.NextPollAt = now.Add(activeReceiptInterval)
+	}
 	for _, m := range receipt.members {
 		if !slices.Contains(h.Sessions, m.SessionID) {
 			h.Sessions = append(h.Sessions, m.SessionID)
@@ -857,28 +868,118 @@ func (r *inboundRecovery) handOffQueued(key string, e inboundRecoveryEntry, h *r
 	logQueuedHandoff(e)
 }
 
-// holdsQueued reports whether the hold loop holds the line behind receiptID
-// as a queued hand-off, live or already retired. For such a line the hold
-// loop, never the observer, raises the one mail.
-func (r *inboundRecovery) holdsQueued(receiptID string) bool {
+// pollOpenHandoffs polls the receipts of queued hand-offs gc has not yet
+// concluded (gp-idat). A POST's pending answer with nothing landed is gc's
+// first word, not its last: it can still conclude failed, and on main the
+// hold loop's poll learns that and retries the line at once. A concluded
+// failure gives the line back to the hold loop's own path, due now, so this
+// pass's main loop reads the same poll result and retries it as main does.
+// That is only while no session has a verdict: a line its session showed is
+// never posted again, and an unseen one is already raising its alarm. Any
+// other conclusion leaves the line with the observer, and its polls end.
+func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) {
+	if r.poll == nil {
+		return
+	}
+	r.mu.Lock()
+	now := r.now()
+	var keys []string
+	for key, e := range r.state.Entries {
+		if h := e.QueuedHandoff; h != nil && h.Open && !now.Before(h.NextPollAt) && e.DeadLetteredAt.IsZero() && e.DeliveredAt.IsZero() && e.AcknowledgedAt.IsZero() && !e.Retiring {
+			keys = append(keys, key)
+		}
+	}
+	r.mu.Unlock()
+	sort.Strings(keys)
+	journaled := map[string]bool{}
+	for _, key := range keys {
+		if r.stopping != nil && r.stopping() {
+			return
+		}
+		r.mu.Lock()
+		h := r.state.Entries[key].QueuedHandoff
+		r.mu.Unlock()
+		if h == nil || !h.Open {
+			continue
+		}
+		decided := len(h.Proven) > 0 || h.Unseen != ""
+		var result recoveryPollResult
+		if !decided {
+			cached, ok := polls[h.ReceiptID]
+			if !ok {
+				cached.state, cached.receipt, cached.err = r.poll(context.Background(), h.ReceiptID)
+				polls[h.ReceiptID] = cached
+			}
+			result = cached
+		}
+		concluded := result.err == nil && result.state == receiptPollConcluded
+		r.mu.Lock()
+		e, exists := r.state.Entries[key]
+		if !exists || e.QueuedHandoff == nil || !e.QueuedHandoff.Open || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.Retiring {
+			r.mu.Unlock()
+			continue
+		}
+		next := *e.QueuedHandoff
+		decided = decided || len(next.Proven) > 0 || next.Unseen != ""
+		failed := concluded && result.receipt.verdict(r.gated) == receiptUnconfirmed
+		switch {
+		case !decided && failed:
+			e.QueuedHandoff = nil
+			e.PendingReceipt, e.PendingReceiptID = true, next.ReceiptID
+			e.PendingSince, e.NextPollAt, e.NextAttemptAt = next.Since, now, now
+		case decided || concluded:
+			next.Open, next.NextPollAt = false, time.Time{}
+			e.QueuedHandoff = &next
+		default:
+			next.NextPollAt = r.now().Add(activeReceiptInterval)
+			e.QueuedHandoff = &next
+		}
+		r.state.Entries[key] = e
+		if err := r.saveLocked(); err != nil {
+			log.Printf("inbound HOLD persist of a queued receipt's poll: %v", err)
+		}
+		r.mu.Unlock()
+		switch {
+		case !decided && failed:
+			// The main loop's poll of this receipt journals the conclusion.
+			log.Printf("inbound HOLD: chan=%s ts=%s receipt=%s gc concluded its queued line failed; retrying it as a held line", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(next.ReceiptID))
+		case concluded && !failed && !journaled[next.ReceiptID] && r.journal != nil:
+			// A failure that lost the race to a verdict is not journaled:
+			// it would end the observer's rows of a line it still follows.
+			journaled[next.ReceiptID] = true
+			r.journal(e, result.receipt)
+		}
+	}
+}
+
+// queuedHeld names the Slack messages behind receiptID that the hold loop
+// holds as queued hand-offs, live or already retired, each by its
+// recoveryKey (channel and ts). For those messages the hold loop, never the
+// observer, raises the one mail. Every other message of the receipt keeps
+// the observer's own alarm (gp-idat).
+func (r *inboundRecovery) queuedHeld(receiptID string) map[string]bool {
 	if r == nil || receiptID == "" {
-		return false
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var held map[string]bool
 	for _, e := range r.state.Entries {
 		if e.QueuedHandoff != nil && e.QueuedHandoff.ReceiptID == receiptID {
-			return true
+			if held == nil {
+				held = map[string]bool{}
+			}
+			held[recoveryKey(e.Inbound)] = true
 		}
 	}
-	return false
+	return held
 }
 
-// queuedVerdict takes the observer's verdict on one session's row of a
-// queued hand-off: proven, or its window ended without proof. It is
-// persisted with the entry and applied by the hold loop's next tick.
-// Repeats are harmless.
-func (r *inboundRecovery) queuedVerdict(receiptID, session string, proven bool) {
+// queuedVerdict takes the observer's verdict for one Slack message (message,
+// its recoveryKey) on one session's row of a queued hand-off: proven, or its
+// window ended without proof. It is persisted with the entry and applied by
+// the hold loop's next tick. Repeats are harmless.
+func (r *inboundRecovery) queuedVerdict(receiptID, message, session string, proven bool) {
 	if r == nil || receiptID == "" || session == "" {
 		return
 	}
@@ -886,7 +987,7 @@ func (r *inboundRecovery) queuedVerdict(receiptID, session string, proven bool) 
 	changed := false
 	for key, e := range r.state.Entries {
 		h := e.QueuedHandoff
-		if h == nil || h.ReceiptID != receiptID || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || e.Retiring {
+		if h == nil || h.ReceiptID != receiptID || recoveryKey(e.Inbound) != message || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || e.Retiring {
 			continue
 		}
 		next := *h
@@ -943,6 +1044,7 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 			continue
 		}
 		h := *current
+		message := recoveryKey(r.state.Entries[key].Inbound)
 		if r.queuedRead == nil {
 			r.queuedRead = map[string]bool{}
 		}
@@ -955,7 +1057,7 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 				log.Printf("inbound HOLD: journal read for queued receipt %s: %v", receiptLogID(h.ReceiptID), err)
 			} else {
 				for session := range proven {
-					r.queuedVerdict(h.ReceiptID, session, true)
+					r.queuedVerdict(h.ReceiptID, message, session, true)
 				}
 			}
 			r.mu.Lock()
@@ -1401,6 +1503,10 @@ func (r *inboundRecovery) tick(startup bool) {
 		c.mu.Unlock()
 		defer c.endDelivery()
 	}
+	// One poll per submitted envelope per pass. Its rows can have slightly
+	// different deadlines because they were persisted one at a time.
+	polls := make(map[string]recoveryPollResult)
+	r.pollOpenHandoffs(polls)
 	r.mu.Lock()
 	now := r.now()
 	sessions, manual := r.sessions, r.manual
@@ -1490,9 +1596,6 @@ func (r *inboundRecovery) tick(startup bool) {
 	r.mu.Unlock()
 	blocked := map[string]bool{}
 	released := map[string]bool{}
-	// One poll per submitted envelope per pass. Its rows can have slightly
-	// different deadlines because they were persisted one at a time.
-	polls := make(map[string]recoveryPollResult)
 	for _, key := range keys {
 		if r.stopping != nil && r.stopping() {
 			break
@@ -1673,8 +1776,9 @@ func (r *inboundRecovery) tick(startup bool) {
 		log.Printf("inbound HOLD attempt: chan=%s ts=%s alias=%s receipt=%s poll=%t outcome=%s error=%v", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, e.AliasSessionID, receiptLogID(receipt.id), wasPending, receipt.logField(verdict), err)
 		if err == nil || errors.Is(err, errRecoveryUncertain) || errors.Is(err, errDeliveryUnvouched) {
 			// gc answered with its queue: the observer follows the line
-			// from here, and its verdict ends it (gp-oq5a).
-			if h := r.queuedHandoffFor(e, receipt, now); h != nil {
+			// from here, and its verdict ends it (gp-oq5a). A POST's answer
+			// is provisional and keeps its polls (gp-idat).
+			if h := r.queuedHandoffFor(e, receipt, now, sent); h != nil {
 				r.handOffQueued(key, e, h)
 				continue
 			}

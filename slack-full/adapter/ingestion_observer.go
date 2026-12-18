@@ -536,8 +536,9 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		if proof != nil && o.cfg.ackedDelivery != nil {
 			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
 		}
+		var missing []injectionWindow
 		if proof == nil {
-			proof, _, err = o.cfg.inboundJournal.sessionActProof(r)
+			proof, missing, err = o.cfg.inboundJournal.sessionActProof(r)
 			if err != nil {
 				return err
 			}
@@ -547,34 +548,41 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 			// After the append: a report a crash loses is read back from
-			// the journal by the hold loop.
-			o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, r.TargetSessions[0], true)
+			// the journal by the hold loop. The row's whole proof covers
+			// every message its envelope carried.
+			for message := range o.cfg.inboundRecovery.queuedHeld(r.ReceiptID) {
+				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+			}
 			continue
 		}
 		if o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
 			continue
 		}
-		if o.cfg.inboundRecovery.holdsQueued(r.ReceiptID) {
-			// gp-oq5a: the hold loop holds this line gc queued. Its dead
-			// letter and loss mail are the one alarm, so the verdict goes
-			// to it, and this row is recorded as covered by that mail.
-			// Every row of such a line waits the queued window, a member
-			// gc delivered whole included: the line's one bound is the
-			// queued session's.
+		if held := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
+			// gp-oq5a: the hold loop holds messages of this receipt gc
+			// queued. Every row of such a line waits the queued window, a
+			// member gc delivered whole included: the line's one bound is
+			// the queued session's.
 			if o.now().Before(r.DeliveredAt.Add(ingestionQueuedWindow)) {
 				continue
 			}
 			if r.Alerted && r.Status == "delivered_unseen" {
 				continue // Keep looking for late proof without another row.
 			}
-			o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, r.TargetSessions[0], false)
-			r.Status, r.Phase, r.Alerted = "delivered_unseen", "ingestion_alert", true
+			// The hold loop's dead letter and loss mail are the one alarm
+			// for the messages it holds, and the row records them as
+			// covered by that mail. Its other unproven messages keep the
+			// observer's own alarm below (gp-idat).
+			covered, all := o.reportQueued(r, held, missing)
 			r.AlertVersion = ingestionAlertCoverageVersion
-			r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, ingestionCoverageFor([]inboundJournalRecord{r}))
-			if err := o.cfg.inboundJournal.append(r); err != nil {
-				return err
+			r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, covered)
+			if all {
+				r.Status, r.Phase, r.Alerted = "delivered_unseen", "ingestion_alert", true
+				if err := o.cfg.inboundJournal.append(r); err != nil {
+					return err
+				}
+				continue
 			}
-			continue
 		}
 		if r.Alerted && r.Status == "delivered_unseen" {
 			continue // Keep looking for late proof without another alert or row.
@@ -672,6 +680,39 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// reportQueued gives the hold loop its verdict, at the end of a queued row's
+// window, for each Slack message of the receipt it holds (gp-idat). A held
+// message that is one of the row's windows is proven by its own session act,
+// as the observer's own alarm reads it. A held message outside the row's
+// windows (a peer rider carried in the same envelope) has no proof but the
+// row's whole one, which this row lacks. It returns the coverage of the row's
+// unproven windows the hold loop's mail names, and whether every unproven
+// window is now covered.
+func (o *ingestionObserver) reportQueued(r inboundJournalRecord, held map[string]bool, missing []injectionWindow) ([]ingestionAlertCoverage, bool) {
+	session := r.TargetSessions[0]
+	unproven := map[string]bool{}
+	for _, w := range missing {
+		unproven[originKey(r.Channel, w.MessageTS)] = true
+	}
+	inRow := map[string]bool{}
+	for _, w := range ingestionMessageWindows(r) {
+		inRow[originKey(r.Channel, w.MessageTS)] = true
+	}
+	for message := range held {
+		o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, session, inRow[message] && !unproven[message])
+	}
+	var covered []ingestionAlertCoverage
+	all := true
+	for _, w := range missing {
+		if held[originKey(r.Channel, w.MessageTS)] {
+			covered = append(covered, ingestionAlertCoverage{Receipt: ingestionKey(r, ""), MessageTS: w.MessageTS, ThreadTS: w.ThreadTS, Session: session})
+		} else if !ingestionMessageAlerted(r, w) {
+			all = false
+		}
+	}
+	return covered, all
 }
 
 func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestionEvidence) error {
