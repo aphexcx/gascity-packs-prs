@@ -558,6 +558,12 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// gp-oq5a: the hold loop holds this line gc queued. Its dead
 			// letter and loss mail are the one alarm, so the verdict goes
 			// to it, and this row is recorded as covered by that mail.
+			// Every row of such a line waits the queued window, a member
+			// gc delivered whole included: the line's one bound is the
+			// queued session's.
+			if o.now().Before(r.DeliveredAt.Add(ingestionQueuedWindow)) {
+				continue
+			}
 			if r.Alerted && r.Status == "delivered_unseen" {
 				continue // Keep looking for late proof without another row.
 			}

@@ -279,6 +279,22 @@ type ackedDeliveryEntry struct {
 	QueuedAt time.Time `json:"queued_at,omitempty"`
 }
 
+// targetQueuedLocked reports whether gc answered the target's own copy with
+// its queue (receipt member queued). A copy gc queued for another member of
+// the room says nothing of the target's, whose replay stays as it was.
+func (m *ackedDeliveryManager) targetQueuedLocked(e *ackedDeliveryEntry, receipt deliveryReceipt) bool {
+	if !m.cfg.deliveryReceiptGate || !receipt.present {
+		return false
+	}
+	aliases := m.targetAliasesLocked(e.TargetSession)
+	for _, member := range receipt.members {
+		if slices.Contains(aliases, member.SessionID) {
+			return member.queued()
+		}
+	}
+	return len(receipt.members) == 1 && receipt.members[0].queued()
+}
+
 // heldByGcQueue reports whether gc still holds this line in its queue, inside
 // the window the ingestion observer gives such a line. A replay inside it
 // would hand the target a second copy and every other room member a
@@ -958,7 +974,7 @@ func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession,
 	} else if len(receipt.members) > 0 && receipt.members[0].SessionID != "" {
 		e.TargetSession = receipt.members[0].SessionID
 	}
-	if postErr == nil && receipt.queuedAnswer(m.cfg.deliveryReceiptGate) {
+	if postErr == nil && m.targetQueuedLocked(e, receipt) {
 		e.QueuedAt = now
 	}
 	verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
@@ -1382,7 +1398,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 					e.State = "in_flight"
 				}
 				e.NextRetryAt = time.Time{}
-				if receipt.queuedAnswer(m.cfg.deliveryReceiptGate) {
+				if m.targetQueuedLocked(e, receipt) {
 					e.QueuedAt = now
 				}
 				_ = m.saveLedgerLocked()
