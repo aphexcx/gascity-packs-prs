@@ -2114,6 +2114,7 @@ func main() {
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
 	internalMux.HandleFunc("/publish-file", handlePublishFile(cfg, identityReg))
 	internalMux.HandleFunc("/react", handleReact(cfg))
+	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
 	internalMux.HandleFunc("GET /never-silent/status", cfg.neverSilentStatus)
 	internalMux.HandleFunc("POST /identity", handleIdentity(identityReg))
 	internalMux.HandleFunc("DELETE /identity", handleIdentityDelete(identityReg))
