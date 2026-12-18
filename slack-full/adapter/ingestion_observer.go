@@ -16,13 +16,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
 const ingestionWindow = 3 * time.Minute
+
+// A line gc queued for its session's next safe boundary (pending, nothing
+// landed; gp-ffcs) arrives when that session next takes a turn, often well
+// after 3 minutes: 31 such Slack lines of 12/12-12/18 arrived 10 s to 23 min
+// after their POST, 12 of them later than 3 minutes. Give them the inbound
+// hold's own 30-minute bound before the unseen alarm.
+const ingestionQueuedWindow = 30 * time.Minute
+
+// ingestionWindowFor is the observation window for one per-session row.
+func ingestionWindowFor(r inboundJournalRecord) time.Duration {
+	if len(r.TargetSessions) > 0 && slices.Contains(r.QueuedSessions, r.TargetSessions[0]) {
+		return ingestionQueuedWindow
+	}
+	return ingestionWindow
+}
 
 // The measured consolidator tool call lasts 60-90 minutes. Allow two hours
 // from handoff for rendered input to appear, while still alerting at 3 minutes.
@@ -325,6 +342,13 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 				if len(r.HandoffSessions) > 0 {
 					copy.HandoffSessions = []string{session}
 				}
+				// Each row names only its own session as queued: a queued
+				// fan-out would otherwise repeat its whole list on every row
+				// appended for every session.
+				copy.QueuedSessions = nil
+				if slices.Contains(r.QueuedSessions, session) {
+					copy.QueuedSessions = []string{session}
+				}
 				if copy.DeliveredAt.IsZero() {
 					copy.DeliveredAt = copy.TS
 				}
@@ -482,7 +506,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 			continue
 		}
-		if o.now().Before(r.DeliveredAt.Add(ingestionWindow)) {
+		if o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
 			continue
 		}
 		if r.Alerted && r.Status == "delivered_unseen" {
@@ -587,7 +611,7 @@ func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestio
 	if r.CanonicalSessionID != "" {
 		proof.SessionID = r.CanonicalSessionID
 	}
-	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindow))
+	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r)))
 	r.Status, r.Phase, r.Evidence = "ingested", "ingestion", proof
 	if proof.Kind == "reaction" || proof.Kind == "reply" {
 		r.ProofKind = proof.Kind
@@ -936,7 +960,7 @@ func ingestionAlertMessageWithBudget(rows []inboundJournalRecord, budget int) (s
 		count += len(windows[i])
 	}
 	subject := fmt.Sprintf("Slack delivered_unseen: %d lines in %s", count, rows[0].Channel)
-	footer := fmt.Sprintf("No rendered input, explicit session reaction, or session reply was found within %s of hand-off. Read these Slack threads now. Transport delivery is not ingestion; the dead-letter file is unchanged.", ingestionWindow)
+	footer := fmt.Sprintf("No rendered input, explicit session reaction, or session reply was found within %s of hand-off (%s for a line gc queued for its session). Read these Slack threads now. Transport delivery is not ingestion; the dead-letter file is unchanged.", ingestionWindow, ingestionQueuedWindow)
 	key := rows[0].AlertBatchID
 	if key == "" {
 		key = ingestionAlertID(ingestionAlertMembers(rows))
@@ -979,8 +1003,10 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
-			Type   string          `json:"type"`
-			Prompt json.RawMessage `json:"prompt"`
+			Type      string          `json:"type"`
+			HookEvent string          `json:"hookEvent"`
+			Prompt    json.RawMessage `json:"prompt"`
+			Content   json.RawMessage `json:"content"`
 		} `json:"attachment"`
 		Rendered []struct {
 			Content string `json:"content"`
@@ -1006,7 +1032,9 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 	if entry.Timestamp.Before(start.Add(-30*time.Second)) || entry.Timestamp.After(r.DeliveredAt.Add(ingestionLateWindow)) {
 		return nil
 	}
-	var texts []string
+	// queued holds text that proves ingestion only in gc's queued-reminder
+	// form; see ingestionMatchesQueued.
+	var texts, queued []string
 	if entry.Type == "response_item" && entry.Payload.Type == "message" && entry.Payload.Role == "user" {
 		// Native Codex records have no UUID or ordinal. Hash the complete
 		// record after removing insignificant JSON whitespace for a stable
@@ -1045,6 +1073,18 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		for _, rendered := range entry.Rendered {
 			texts = append(texts, rendered.Content)
 		}
+	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" &&
+		(entry.Attachment.HookEvent == "UserPromptSubmit" || entry.Attachment.HookEvent == "SessionStart") {
+		// gc drains a session's queue through its prompt hook at the next
+		// safe boundary (gp-ffcs: a redrive queued for the replacement
+		// session landed this way). Only these two hook events put their
+		// output in front of the model. Hook output is model input, but
+		// other hook text (mail, clocks) can quote a line without
+		// delivering it, so it proves ingestion only in gc's queued form.
+		var content string
+		if json.Unmarshal(entry.Attachment.Content, &content) == nil && content != "" {
+			queued = append(queued, content)
+		}
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string
 		if json.Unmarshal(entry.Message.Content, &text) == nil {
@@ -1068,7 +1108,12 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		return nil
 	}
 	for _, text := range texts {
-		if ingestionMatches(text, r) {
+		if ingestionMatches(text, r) || ingestionMatchesQueued(text, r) {
+			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}
+		}
+	}
+	for _, text := range queued {
+		if ingestionMatchesQueued(text, r) {
 			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}
 		}
 	}
@@ -1105,31 +1150,183 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 			continue
 		}
 		body := block[len(header):]
-		footer := "\n\nMessage id: " + r.MessageTS
-		if r.ThreadTS != "" {
-			footer += " (in thread " + r.ThreadTS + ")"
+		if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
+			return true
 		}
-		footer += "\n\n"
-		last := strings.LastIndex(body, footer)
-		if last < 0 {
-			continue
+	}
+	return false
+}
+
+// ingestionFooterLabel starts the footer gc writes after an extmsg line's
+// text (gascity formatExtmsgNotifyReminder).
+const ingestionFooterLabel = "\n\nMessage id: "
+
+// ingestionOwnFooter finds the footer that ends one extmsg item. body is the
+// item from just after its "- " to the item's end. gc writes the footer after
+// the sender's text, and only gc's reply line follows it (the adapter's reply
+// templates and gc's default carry no footer), so the item's own footer is the
+// last footer label in it. A footer quoted in the text, this line's or any
+// other, is never the last one. It reports where that footer starts when it
+// names r's line.
+func ingestionOwnFooter(body string, r inboundJournalRecord) (int, bool) {
+	footer := ingestionFooterLabel + r.MessageTS
+	if r.ThreadTS != "" {
+		footer += " (in thread " + r.ThreadTS + ")"
+	}
+	footer += "\n\n"
+	last := strings.LastIndex(body, ingestionFooterLabel)
+	if last < 0 || !strings.HasPrefix(body[last:], footer) {
+		return 0, false
+	}
+	return last, true
+}
+
+// ingestionPayloadBefore reports whether body, an extmsg reminder from just
+// after its "- " up to last (where its footer starts), carries r's payload.
+// Display names and message text may themselves contain actor-like
+// separators. The complete payload digest selects the real boundary.
+func ingestionPayloadBefore(body string, last int, r inboundJournalRecord) bool {
+	for _, kind := range []string{"human", "agent"} {
+		separator := " (" + kind + "): "
+		for from := 0; from < last; {
+			n := strings.Index(body[from:last], separator)
+			if n < 0 || strings.Contains(body[:from+n], "\n") {
+				break
+			}
+			actorEnd := from + n + len(separator)
+			if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+				return true
+			}
+			from = actorEnd
 		}
-		// Display names and message text may themselves contain actor-like
-		// separators. The complete payload digest selects the real boundary.
-		for _, kind := range []string{"human", "agent"} {
-			separator := " (" + kind + "): "
-			for from := 0; from < last; {
-				n := strings.Index(body[from:last], separator)
-				if n < 0 || strings.Contains(body[:from+n], "\n") {
-					break
-				}
-				actorEnd := from + n + len(separator)
-				if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
-					return true
-				}
-				from = actorEnd
+	}
+	return false
+}
+
+// ingestionMatchesQueued finds r's line in gc's queued-reminder block. gc
+// queues a reminder its session cannot take now (gp-ffcs: "queued for the
+// replacement session; do not resend") and drains the queue at the next safe
+// boundary as one block (gascity cmd/gc formatNudgeInjectOutput):
+//
+//	<system-reminder>
+//	You have N deferred reminders that were queued until a safe boundary:
+//
+//	- [source] <a reminder with its system-reminder tags stripped>
+//	...
+//
+//	Handle them after this turn.
+//	</system-reminder>
+//
+// An item keeps the extmsg reminder's header, body and footer, so the same
+// payload digest selects r's body, and the footer that ends r's own item must
+// name r's line (ingestionOwnFooter). A block proves only what
+// ingestionQueuedItems can delimit.
+func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
+	if r.ProofKind != "extmsg" {
+		return false
+	}
+	const open = "<system-reminder>\n"
+	const close = "</system-reminder>"
+	provider := r.Provider
+	if provider == "" {
+		provider = "slack" // compatibility with journal rows before provider recording
+	}
+	header := "\nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
+	for offset := 0; offset < len(text); {
+		i := strings.Index(text[offset:], open)
+		if i < 0 {
+			break
+		}
+		offset = i + offset + len(open)
+		end := strings.Index(text[offset:], close)
+		if end < 0 {
+			// Claude Code keeps only a preview of a long hook output. A block
+			// cut before its closing line cannot show its item count, so a
+			// cut block proves nothing (ingestionQueuedItems).
+			break
+		}
+		for _, item := range ingestionQueuedItems(text[offset : offset+end]) {
+			nl := strings.IndexByte(item, '\n')
+			if nl < 0 || !strings.HasSuffix(item[:nl], "] ") {
+				continue
+			}
+			body, ok := strings.CutPrefix(item[nl:], header)
+			if !ok {
+				continue
+			}
+			if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
+				return true
 			}
 		}
 	}
 	return false
+}
+
+// ingestionQueuedClosing ends gc's queued-reminder block, after its last item.
+const ingestionQueuedClosing = "\nHandle them after this turn.\n"
+
+// ingestionQueuedItems splits a reminder block in gc's queued form into its
+// items, each from its "- [source] " line to the next item's. A sender's text
+// can hold a line that starts "- [" too: a quoted item, or the line after
+// one, reads as one more item start, and there the boundaries are ambiguous.
+// gc's preamble counts the items it wrote, so the block is delimited only
+// when its item starts number exactly that. A block without gc's closing line
+// (cut by a preview) cannot be counted. Either way it yields no item: a line
+// it holds stays unproven and keeps its unseen alarm.
+func ingestionQueuedItems(block string) []string {
+	n, rest, ok := ingestionQueuedPreamble(block)
+	if !ok {
+		return nil
+	}
+	if rest, ok = strings.CutSuffix(rest, ingestionQueuedClosing); !ok || !strings.HasPrefix(rest, "- [") {
+		return nil
+	}
+	var starts []int
+	for at := 0; at < len(rest); {
+		if strings.HasPrefix(rest[at:], "- [") {
+			if len(starts) == n {
+				return nil
+			}
+			starts = append(starts, at)
+		}
+		nl := strings.IndexByte(rest[at:], '\n')
+		if nl < 0 {
+			break
+		}
+		at += nl + 1
+	}
+	if len(starts) != n {
+		return nil
+	}
+	items := make([]string, n)
+	for k, start := range starts {
+		end := len(rest)
+		if k+1 < n {
+			end = starts[k+1]
+		}
+		items[k] = rest[start:end]
+	}
+	return items
+}
+
+// ingestionQueuedPreamble reads the opening of gc's queue drain, for one item
+// or for N, and returns the item count it states and the block after it.
+func ingestionQueuedPreamble(block string) (int, string, bool) {
+	if rest, ok := strings.CutPrefix(block, "You have a deferred reminder that was queued until a safe boundary:\n\n"); ok {
+		return 1, rest, true
+	}
+	rest, ok := strings.CutPrefix(block, "You have ")
+	if !ok {
+		return 0, "", false
+	}
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	n, err := strconv.Atoi(rest[:digits])
+	if err != nil || n < 1 {
+		return 0, "", false
+	}
+	rest, ok = strings.CutPrefix(rest[digits:], " deferred reminders that were queued until a safe boundary:\n\n")
+	return n, rest, ok
 }

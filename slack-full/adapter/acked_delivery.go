@@ -1452,17 +1452,24 @@ func (m *ackedDeliveryManager) AckExplicit(ctx context.Context, deliveryID, sess
 	return true, nil
 }
 
-// AckFromTranscript records a verified rendered-transcript proof for any
-// unacked entry matching (channel, messageTS).
+// AckFromTranscript records a verified rendered-transcript proof found in
+// sessionID's transcript for the unacked entry matching (channel, messageTS)
+// whose target is sessionID or a verified alias of it. A room bound to several
+// sessions shows a line in each of them, and one session's proof says nothing
+// of another's: acknowledging the target's entry on it would clear the replay
+// payload the target still needs.
 func (m *ackedDeliveryManager) AckFromTranscript(ctx context.Context, channel, messageTS, sessionID string, evidence *ingestionEvidence) {
-	if m == nil || evidence == nil {
+	if m == nil || evidence == nil || sessionID == "" {
 		return
 	}
 	m.mu.Lock()
 	now := m.now()
 	flipped := false
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.Channel != channel || e.MessageTS != messageTS {
+		if e.State == "acked" || e.Channel != channel || e.MessageTS != messageTS || e.TargetSession == "" {
+			continue
+		}
+		if !slices.Contains(m.targetAliasesLocked(e.TargetSession), sessionID) {
 			continue
 		}
 		inc := ""
