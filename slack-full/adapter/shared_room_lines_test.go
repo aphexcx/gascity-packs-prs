@@ -207,7 +207,10 @@ func TestIngestionProofReadsGcDeferredReminderBlock(t *testing.T) {
 	landedAt := at.Add(4*time.Minute + 15*time.Second)
 	block := gcDeferredBlock(other, mine)
 	// Claude Code keeps a preview of a long hook output; the closing tag
-	// can fall past the cut.
+	// can fall past the cut. Round 2 refuses a cut block even after the
+	// whole of an item: it cannot show its item count, so a forged item
+	// before the cut would read as real
+	// (TestQueuedBlockProvesOnlyAnItemItCanDelimit).
 	preview := func(cutAfter string) string {
 		full := gcDeferredBlock(mine, other)
 		i := strings.Index(full, cutAfter)
@@ -215,11 +218,10 @@ func TestIngestionProofReadsGcDeferredReminderBlock(t *testing.T) {
 	}
 
 	for name, raw := range map[string]json.RawMessage{
-		"single":                    hookEntry(t, "hook-single", landedAt, gcDeferredBlock(mine)),
-		"second of two":             hookEntry(t, "hook-second", landedAt, block),
-		"first of two":              hookEntry(t, "hook-first", landedAt, gcDeferredBlock(mine, other)),
-		"session start hook":        hookEventEntry(t, "hook-start", landedAt, "SessionStart", block),
-		"preview cut after my item": hookEventEntry(t, "hook-preview", landedAt, "UserPromptSubmit", preview("- [session] \nNew message in shared conversation slack/C2")),
+		"single":             hookEntry(t, "hook-single", landedAt, gcDeferredBlock(mine)),
+		"second of two":      hookEntry(t, "hook-second", landedAt, block),
+		"first of two":       hookEntry(t, "hook-first", landedAt, gcDeferredBlock(mine, other)),
+		"session start hook": hookEventEntry(t, "hook-start", landedAt, "SessionStart", block),
 		"user input": func() json.RawMessage {
 			// A runtime that drains the queue into a user turn.
 			b, _ := json.Marshal(map[string]any{"type": "user", "uuid": "u-1", "timestamp": landedAt,

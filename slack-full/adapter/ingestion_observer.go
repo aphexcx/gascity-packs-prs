@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -340,6 +341,13 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 				copy.TargetSessions = []string{session}
 				if len(r.HandoffSessions) > 0 {
 					copy.HandoffSessions = []string{session}
+				}
+				// Each row names only its own session as queued: a queued
+				// fan-out would otherwise repeat its whole list on every row
+				// appended for every session.
+				copy.QueuedSessions = nil
+				if slices.Contains(r.QueuedSessions, session) {
+					copy.QueuedSessions = []string{session}
 				}
 				if copy.DeliveredAt.IsZero() {
 					copy.DeliveredAt = copy.TS
@@ -1142,20 +1150,35 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 			continue
 		}
 		body := block[len(header):]
-		footer := "\n\nMessage id: " + r.MessageTS
-		if r.ThreadTS != "" {
-			footer += " (in thread " + r.ThreadTS + ")"
-		}
-		footer += "\n\n"
-		last := strings.LastIndex(body, footer)
-		if last < 0 {
-			continue
-		}
-		if ingestionPayloadBefore(body, last, r) {
+		if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
 			return true
 		}
 	}
 	return false
+}
+
+// ingestionFooterLabel starts the footer gc writes after an extmsg line's
+// text (gascity formatExtmsgNotifyReminder).
+const ingestionFooterLabel = "\n\nMessage id: "
+
+// ingestionOwnFooter finds the footer that ends one extmsg item. body is the
+// item from just after its "- " to the item's end. gc writes the footer after
+// the sender's text, and only gc's reply line follows it (the adapter's reply
+// templates and gc's default carry no footer), so the item's own footer is the
+// last footer label in it. A footer quoted in the text, this line's or any
+// other, is never the last one. It reports where that footer starts when it
+// names r's line.
+func ingestionOwnFooter(body string, r inboundJournalRecord) (int, bool) {
+	footer := ingestionFooterLabel + r.MessageTS
+	if r.ThreadTS != "" {
+		footer += " (in thread " + r.ThreadTS + ")"
+	}
+	footer += "\n\n"
+	last := strings.LastIndex(body, ingestionFooterLabel)
+	if last < 0 || !strings.HasPrefix(body[last:], footer) {
+		return 0, false
+	}
+	return last, true
 }
 
 // ingestionPayloadBefore reports whether body, an extmsg reminder from just
@@ -1195,11 +1218,9 @@ func ingestionPayloadBefore(body string, last int, r inboundJournalRecord) bool 
 //	</system-reminder>
 //
 // An item keeps the extmsg reminder's header, body and footer, so the same
-// payload digest selects r's body. The header counts only at the start of a
-// "- [source]" line, so a quote in the middle of a line does not. A sender
-// who reproduces a whole item on its own line, the other line's full text and
-// id included, could pass; that message itself puts the line in front of the
-// session.
+// payload digest selects r's body, and the footer that ends r's own item must
+// name r's line (ingestionOwnFooter). A block proves only what
+// ingestionQueuedItems can delimit.
 func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 	if r.ProofKind != "extmsg" {
 		return false
@@ -1210,12 +1231,7 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 	if provider == "" {
 		provider = "slack" // compatibility with journal rows before provider recording
 	}
-	header := "] \nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
-	footer := "\n\nMessage id: " + r.MessageTS
-	if r.ThreadTS != "" {
-		footer += " (in thread " + r.ThreadTS + ")"
-	}
-	footer += "\n\n"
+	header := "\nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
 	for offset := 0; offset < len(text); {
 		i := strings.Index(text[offset:], open)
 		if i < 0 {
@@ -1224,55 +1240,93 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 		offset = i + offset + len(open)
 		end := strings.Index(text[offset:], close)
 		if end < 0 {
-			// Claude Code keeps only a preview of a long hook output, so the
-			// closing tag can fall past the cut while whole items before it
-			// were shown. The digest still refuses an item the cut split.
-			end = len(text) - offset
+			// Claude Code keeps only a preview of a long hook output. A block
+			// cut before its closing line cannot show its item count, so a
+			// cut block proves nothing (ingestionQueuedItems).
+			break
 		}
-		block := text[offset : offset+end]
-		if !ingestionQueuedPreamble(block) {
-			continue
-		}
-		for from := 0; ; {
-			n := strings.Index(block[from:], header)
-			if n < 0 {
-				break
-			}
-			at := from + n
-			from = at + len(header)
-			if line := block[strings.LastIndex(block[:at], "\n")+1 : at]; !strings.HasPrefix(line, "- [") {
+		for _, item := range ingestionQueuedItems(text[offset : offset+end]) {
+			nl := strings.IndexByte(item, '\n')
+			if nl < 0 || !strings.HasSuffix(item[:nl], "] ") {
 				continue
 			}
-			body := block[from:]
-			for last := 0; ; {
-				k := strings.Index(body[last:], footer)
-				if k < 0 {
-					break
-				}
-				last += k
-				if ingestionPayloadBefore(body, last, r) {
-					return true
-				}
-				last += len(footer)
+			body, ok := strings.CutPrefix(item[nl:], header)
+			if !ok {
+				continue
+			}
+			if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-// ingestionQueuedPreamble reports whether a reminder block opens the way gc's
-// queue drain does, for one item or for N.
-func ingestionQueuedPreamble(block string) bool {
-	if strings.HasPrefix(block, "You have a deferred reminder that was queued until a safe boundary:\n\n") {
-		return true
+// ingestionQueuedClosing ends gc's queued-reminder block, after its last item.
+const ingestionQueuedClosing = "\nHandle them after this turn.\n"
+
+// ingestionQueuedItems splits a reminder block in gc's queued form into its
+// items, each from its "- [source] " line to the next item's. A sender's text
+// can hold a line that starts "- [" too: a quoted item, or the line after
+// one, reads as one more item start, and there the boundaries are ambiguous.
+// gc's preamble counts the items it wrote, so the block is delimited only
+// when its item starts number exactly that. A block without gc's closing line
+// (cut by a preview) cannot be counted. Either way it yields no item: a line
+// it holds stays unproven and keeps its unseen alarm.
+func ingestionQueuedItems(block string) []string {
+	n, rest, ok := ingestionQueuedPreamble(block)
+	if !ok {
+		return nil
+	}
+	if rest, ok = strings.CutSuffix(rest, ingestionQueuedClosing); !ok || !strings.HasPrefix(rest, "- [") {
+		return nil
+	}
+	var starts []int
+	for at := 0; at < len(rest); {
+		if strings.HasPrefix(rest[at:], "- [") {
+			if len(starts) == n {
+				return nil
+			}
+			starts = append(starts, at)
+		}
+		nl := strings.IndexByte(rest[at:], '\n')
+		if nl < 0 {
+			break
+		}
+		at += nl + 1
+	}
+	if len(starts) != n {
+		return nil
+	}
+	items := make([]string, n)
+	for k, start := range starts {
+		end := len(rest)
+		if k+1 < n {
+			end = starts[k+1]
+		}
+		items[k] = rest[start:end]
+	}
+	return items
+}
+
+// ingestionQueuedPreamble reads the opening of gc's queue drain, for one item
+// or for N, and returns the item count it states and the block after it.
+func ingestionQueuedPreamble(block string) (int, string, bool) {
+	if rest, ok := strings.CutPrefix(block, "You have a deferred reminder that was queued until a safe boundary:\n\n"); ok {
+		return 1, rest, true
 	}
 	rest, ok := strings.CutPrefix(block, "You have ")
 	if !ok {
-		return false
+		return 0, "", false
 	}
 	digits := 0
 	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
 		digits++
 	}
-	return digits > 0 && strings.HasPrefix(rest[digits:], " deferred reminders that were queued until a safe boundary:\n\n")
+	n, err := strconv.Atoi(rest[:digits])
+	if err != nil || n < 1 {
+		return 0, "", false
+	}
+	rest, ok = strings.CutPrefix(rest[digits:], " deferred reminders that were queued until a safe boundary:\n\n")
+	return n, rest, ok
 }

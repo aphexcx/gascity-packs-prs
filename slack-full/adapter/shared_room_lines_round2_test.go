@@ -320,28 +320,50 @@ func TestQueuedFanOutRowCarriesOnlyItsOwnSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	unseen := map[string]bool{}
-	widest, appended := 0, 0
+	widest, widestPhase, appended := 0, "", 0
 	for _, row := range ingestionJournalRows(t, j) {
 		if row.Phase == "accepted" || row.Phase == "concluded" {
 			continue // the receipt's own rows hold its one queue list
 		}
 		appended++
-		b, err := json.Marshal(row)
-		if err != nil {
-			t.Fatal(err)
-		}
-		widest = max(widest, len(b))
 		if len(row.QueuedSessions) > 1 {
 			t.Fatalf("observer appended a %s row naming %d queued sessions", row.Phase, len(row.QueuedSessions))
 		}
 		if row.Status == "delivered_unseen" && len(row.TargetSessions) == 1 {
 			unseen[row.TargetSessions[0]] = true
 		}
+		if row.Phase == "ingestion_batch" {
+			continue // one alarm plan for the whole batch, not a per-session row
+		}
+		b, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > widest {
+			widest, widestPhase = len(b), row.Phase
+		}
 	}
 	if widest > 4096 {
-		t.Fatalf("widest appended row is %d bytes, want at most 4096", widest)
+		t.Fatalf("widest per-session row appended is %d bytes (phase %s), want at most 4096", widest, widestPhase)
 	}
 	if len(unseen) != sessions {
 		t.Fatalf("%d of %d queued sessions reached delivered_unseen (%d rows appended)", len(unseen), sessions, appended)
+	}
+	// The whole journal, the receipt's own rows and the alarm plan included,
+	// grows with the fan-out: a few KiB per session, not a queue list each.
+	files, err := filepath.Glob(filepath.Join(j.dir, "*.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var total int64
+	for _, path := range files {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += info.Size()
+	}
+	if total > sessions*8192 {
+		t.Fatalf("journal holds %d bytes for %d sessions (%d each), want at most 8192 each", total, sessions, total/sessions)
 	}
 }
