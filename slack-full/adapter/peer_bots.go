@@ -660,7 +660,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		// An unlisted bot that natively tags our bot user asks us, as a
 		// human's tag does (gp-expz): admitted under the hourly cap below,
 		// and marked as an outside party's words.
-		entry = peerBotEntry{Label: unlistedBotLabelPrefix + unknownBotLabel(msg, botID, info)}
+		entry = peerBotEntry{Label: unlistedBotLabel(msg, botID, info)}
 		unlisted = true
 	}
 

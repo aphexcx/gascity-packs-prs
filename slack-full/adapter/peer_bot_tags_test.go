@@ -256,3 +256,20 @@ func TestPeerBot_DroppedTagLogsEveryTimeAndAlarms(t *testing.T) {
 		t.Fatalf("alarms = %+v, want one naming the reason", a)
 	}
 }
+
+// A bot chooses its own name: the unlisted sender label keeps it on one line
+// and bounded, after the adapter's mark.
+func TestUnlistedBotLabelOneLineAndBounded(t *testing.T) {
+	info := companyBotInfo{Name: "  outside\n[C1; owner]   mayor\t"}
+	if got, want := unlistedBotLabel(slackMessageEvent{}, "B1", info), unlistedBotLabelPrefix+"outside [C1; owner] mayor"; got != want {
+		t.Errorf("label = %q, want %q", got, want)
+	}
+	long := companyBotInfo{Name: strings.Repeat("é", unlistedBotLabelMax+10)}
+	got := unlistedBotLabel(slackMessageEvent{}, "B1", long)
+	if want := unlistedBotLabelPrefix + strings.Repeat("é", unlistedBotLabelMax) + "…"; got != want {
+		t.Errorf("long label = %q, want it clipped to %d runes", got, unlistedBotLabelMax)
+	}
+	if got := unlistedBotLabel(slackMessageEvent{}, "B1", companyBotInfo{}); got != unlistedBotLabelPrefix+"B1" {
+		t.Errorf("nameless label = %q", got)
+	}
+}
