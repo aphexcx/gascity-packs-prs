@@ -287,7 +287,10 @@ func TestOpenGroupRebindExistingWithoutReposting(t *testing.T) {
 	}
 }
 
-func TestOpenGroupRequiresRoomRouting(t *testing.T) {
+// A group the adapter opens holds no agent identity app, so its lines reach
+// the room binding beside a company directory or registered agent apps too
+// (gp-va02): the group opens and binds in every mode.
+func TestOpenGroupBesideCompanyMode(t *testing.T) {
 	for _, mode := range []string{"plain", "directory", "registered_app"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newGroupFixture(t)
@@ -300,7 +303,7 @@ func TestOpenGroupRequiresRoomRouting(t *testing.T) {
 			f.cfg.companyGateway = gw
 			f.serve = handleOpenGroup(f.cfg)
 			res := f.call(t, openGroupBody)
-			if res["ok"] != (mode == "plain") || (mode != "plain" && len(f.writes) != 0) {
+			if res["ok"] != true || !reflect.DeepEqual(f.writes, []string{"open", "bind", "post"}) {
 				t.Fatalf("%v writes=%v", res, f.writes)
 			}
 		})
