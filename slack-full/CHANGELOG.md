@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted completion history) whenever proof arrives later.
   With `SLACK_ACKED_DELIVERY=on`, a line its ledger still owes is left to its drain.
   So is a line the ledger records as posted to another incarnation, acked or not.
-- **Handoff carry follow-up** (gp-p9s4, gp-hsf0): only gc's own item head, naming a source gc queues, starts a queue-block item, so a checklist row or a bracketed label of any case no longer leaves a taken line unproven; a carry post counts once its receipt vouches for it, and one gc queued stays gc's across later conversations; a held fanout keeps each session's proof and retries only the sessions without one, never the room; one carry per line and session across retries; a deleted member of a coalesced batch has its own text redacted, in the carry and a held submission, and the others still arrive.
+- **Handoff carry follow-up** (gp-p9s4, gp-hsf0, gp-q83hk): only gc's own item head, naming a source gc queues, starts a queue-block item, so a checklist row or a bracketed label of any case no longer leaves a taken line unproven; a carry post counts once its receipt vouches for it, and one gc queued stays gc's across later conversations; a held fanout keeps each session's proof and retries only the sessions without one, never the room; one carry per line and session across retries; a deleted member of a coalesced batch has its own text redacted, in the carry, a held submission and a direct body, and the others still arrive, once; a carry so rewritten is proven by what it carried, so it raises no unseen alarm and is not carried again.
 
 ### Added
 
