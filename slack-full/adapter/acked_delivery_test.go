@@ -881,6 +881,9 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 		counts := ledgerEntriesByState(readLedgerMap(t, cityDir))
 		return counts["acked"] == 4 && counts["in_flight"] == 0 && counts["pending"] == 0
 	})
+	// Keep counting through three more 200 ms poll intervals. A duplicate
+	// can arrive after the ledger already shows all four acknowledgements.
+	time.Sleep(600 * time.Millisecond)
 	got := gcMock.deliveriesFor("tok-incarnation-2")
 	wantOrder := []string{ts1, ts2, ts3, ts4}
 	if len(got) != len(wantOrder) {
