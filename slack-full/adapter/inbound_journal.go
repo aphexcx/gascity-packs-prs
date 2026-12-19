@@ -121,14 +121,14 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 				(m.Status == "" && receiptStatusPositive(r.Status) && !receipt.shortfall()) ||
 				(receiptStatusPending(m.Status) && m.landedWhole()) {
 				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
-			} else if m.queued() && !msg.injectionDirect {
+			} else if m.queued() && (!msg.injectionDirect || msg.injectionRoomRetry) {
 				// gc forbids a resend and nothing is in the pane yet; most
 				// often gc queued the line for its session's next safe
 				// boundary (gp-ffcs). The hold loop hands that answer to the
 				// observer (gp-oq5a), which follows the line on the longer
 				// queued window.
-				// A direct session send is left out: gc's queue renders it in
-				// a form no session-digest proof can match.
+				// A room retry proves by its direct reminder digest, including
+				// in a deferred hook. Other aliases keep their own hold path.
 				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
 				r.QueuedSessions = append(r.QueuedSessions, m.SessionID)
 			}
@@ -148,13 +148,17 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 // delayed confirmation cannot silently switch a reminder to extmsg proof.
 func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, receipt deliveryReceipt, sessionID, body string, phase ...string) (inboundJournalRecord, error) {
 	msg.Text, msg.injectionDirect = body, true
+	return j.record(cfg, msg, receipt.withDirectMember(sessionID), phase...)
+}
+
+func (receipt deliveryReceipt) withDirectMember(sessionID string) deliveryReceipt {
 	if len(receipt.members) == 0 {
 		receipt.members = []deliveryReceiptMember{{SessionID: sessionID, Status: receipt.status,
 			Delivered: receipt.delivered, Expected: receipt.expected,
 			DeliveredOK: receipt.deliveredOK, ExpectedOK: receipt.expectedOK,
 			DeliveredUnit: receipt.deliveredUnit, ExpectedUnit: receipt.expectedUnit}}
 	}
-	return j.record(cfg, msg, receipt, phase...)
+	return receipt
 }
 
 func (j *inboundJournal) append(r inboundJournalRecord) error {
