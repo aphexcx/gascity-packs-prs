@@ -648,6 +648,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	trusted := append([]string(nil), msg.trustedFilePaths...)
 	members := append([]string{cleanMsg.ProviderMessageID}, batchMessageTS(msg)...)
 	for _, ts := range members {
 		channel := cleanMsg.Conversation.ConversationID
@@ -655,6 +656,9 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		if !(c != nil && c.isDeletedLocked(channel, ts, time.Now())) && !(held && e.Inbound.Text == deletedBySenderNotice) {
 			continue
 		}
+		// The envelope's files are not told apart by member: a deleted
+		// member's files go with all of them, as applyDeletion drops them.
+		cleanMsg.Attachments, trusted = nil, nil
 		if text, s2, ok := redactBatchMember(cleanMsg.Text, spans, ts); ok {
 			cleanMsg.Text, spans = text, s2
 			continue
@@ -691,7 +695,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			TargetSession:     session,
 			DirectBody:        directBody,
 			Inbound:           cleanMsg,
-			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
+			TrustedFilePaths:  trusted,
 			DeliveredAt:       now,
 			BatchMessageTS:    batchMessageTS(msg),
 			BatchSpans:        append([]batchMemberSpan(nil), spans...),

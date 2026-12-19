@@ -389,7 +389,9 @@ func TestHandoffBatchDeletionPreservesOnlyUndeletedMembers(t *testing.T) {
 			}
 			deliverCfg := rig.cfg
 			rig.cfg.coalescer.deliver = func(ch string, b []pendingChannelInbound) error { return deliverCoalescedBatch(deliverCfg, ch, b) }
-			rig.cfg.coalescer.enqueue(channel, member(olderTS, "UEXAMPLE1", "Person One", tc.olderText))
+			olderMember := member(olderTS, "UEXAMPLE1", "Person One", tc.olderText)
+			olderMember.inbound.Attachments = []externalAttachment{{ProviderID: "F0EXAMPLE1", URL: "https://files.example.invalid/older-kites.txt", MIMEType: "text/plain"}}
+			rig.cfg.coalescer.enqueue(channel, olderMember)
 			rig.cfg.coalescer.enqueue(channel, member(newerTS, "UEXAMPLE2", "Person Two", newer))
 			rig.cfg.coalescer.flushAheadOf(channel, "")
 			if !tc.inFlight {
@@ -431,6 +433,22 @@ func TestHandoffBatchDeletionPreservesOnlyUndeletedMembers(t *testing.T) {
 			if c.deadLetters != 0 || c.lossMails != 0 {
 				t.Fatalf("dead-letter rows %d, loss mails %d; want none", c.deadLetters, c.lossMails)
 			}
+			// No stored copy keeps the deleted text or the batch's files.
+			r := rig.cfg.inboundRecovery
+			r.mu.Lock()
+			for _, carry := range r.state.HandoffCarry {
+				if strings.Contains(carry.Inbound.Text, gone) || len(carry.Inbound.Attachments) > 0 || len(carry.TrustedFilePaths) > 0 {
+					r.mu.Unlock()
+					t.Fatalf("a stored carry keeps the deleted text or the batch's files: %+v", carry.Inbound)
+				}
+			}
+			for _, e := range r.state.Entries {
+				if s := e.Submission; s != nil && (strings.Contains(s.Inbound.Text, gone) || len(s.Inbound.Attachments) > 0) {
+					r.mu.Unlock()
+					t.Fatalf("a held submission keeps the deleted text or the batch's files: %+v", s.Inbound)
+				}
+			}
+			r.mu.Unlock()
 			if tc.pending {
 				shas := map[string][]string{}
 				files, _ := filepath.Glob(filepath.Join(rig.cfg.inboundJournal.dir, "*.jsonl"))

@@ -1318,6 +1318,9 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		if sub.PayloadSHA256 == "" {
 			sub.PayloadSHA256 = submittedPayloadSHA(sub.message())
 		}
+		// The envelope's files are not told apart by member: a deleted
+		// member's files go with all of them, as applyDeletion drops them.
+		sub.Inbound.Attachments, sub.TrustedFilePaths = nil, nil
 		if text, spans, ok := redactBatchMember(sub.Inbound.Text, sub.BatchSpans, ts); ok && !sub.Direct {
 			sub.Inbound.Text, sub.BatchSpans = text, spans
 		} else {
@@ -1337,6 +1340,7 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		if carry.DirectBody == "" {
 			if text, spans, ok := redactBatchMember(carry.Inbound.Text, carry.BatchSpans, ts); ok {
 				carry.Inbound.Text, carry.BatchSpans = text, spans
+				carry.Inbound.Attachments, carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil, nil
 				r.state.HandoffCarry[key] = carry
 				continue
 			}
