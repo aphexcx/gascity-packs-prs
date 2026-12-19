@@ -59,7 +59,7 @@ type groupOpener struct {
 }
 
 type groupPost struct {
-	ts string
+	ts string // Empty when Slack may have accepted the post but we lack a timestamp.
 	at time.Time
 }
 
@@ -233,8 +233,9 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 			delete(g.recent, key)
 		}
 	}
-	if post, ok := g.recent[id]; ok {
-		return post.ts, true, ""
+	last, recent := g.recent[id]
+	if recent && last.ts != "" {
+		return last.ts, true, ""
 	}
 
 	// Slack can return the same group without saying it's a repeat. Recover
@@ -253,6 +254,9 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		existing = existing || len(page.Messages) > 0
 		for _, m := range page.Messages {
 			if m.User == bot && strings.HasPrefix(m.Text, "<@") && strings.HasSuffix(m.Text, groupIntro) {
+				if recent && m.TS != "" {
+					g.recent[id] = groupPost{ts: m.TS, at: time.Now()}
+				}
 				return m.TS, true, ""
 			}
 		}
@@ -268,16 +272,22 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		}
 		q.Set("latest", oldest)
 	}
+	const unconfirmed = "I couldn't confirm my introduction in that group."
+	// An empty history can lag a successful write. Recheck on each retry
+	// without extending the original one-minute window.
+	if recent {
+		return "", existing, unconfirmed
+	}
 	if ctx.Err() != nil {
 		return "", existing, "I couldn't finish opening the group."
 	}
 	post, err := postMessageWithClient(slackAPIClient, g.cfg.slackBotToken, slackPostMessageReq{Channel: id, Text: "<@" + asker + groupIntro})
-	const unconfirmed = "I couldn't confirm my introduction in that group."
-	if err != nil {
-		return "", existing, unconfirmed
-	}
-	if !post.OK || post.TS == "" {
+	if err == nil && !post.OK && post.Error != "" {
 		return "", existing, groupRefusal(post.Error, unconfirmed)
+	}
+	if err != nil || !post.OK || post.TS == "" {
+		g.recent[id] = groupPost{at: time.Now()}
+		return "", existing, unconfirmed
 	}
 	g.recent[id] = groupPost{ts: post.TS, at: time.Now()}
 	return post.TS, existing, ""
