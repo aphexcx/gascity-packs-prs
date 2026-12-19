@@ -155,7 +155,7 @@ func deadLetterMailReason(reason string) string {
 	}
 	switch reason {
 	case "verify by hand: no pollable receipt", "verify by hand: delivery proof unavailable", "verify by hand: receipt gate is off",
-		queuedUnseenReason, queuedNoVerdictReason:
+		queuedUnseenReason, queuedNoVerdictReason, roomMemberBoundReason:
 		return reason
 	}
 	return "delivery refused (see file for details)"

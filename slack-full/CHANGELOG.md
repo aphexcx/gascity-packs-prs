@@ -213,6 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade
 
+Rolling back to PR #192 with a split delivery in progress can send both
+the whole room message again and the saved direct member retry.
+
 Before rolling back past PR #192, let queued lines settle if possible.
 Older adapters skip replay but count each live queue guard as a hand check
 and can mail a delivery failure while gc still has the line queued. The
@@ -242,9 +245,11 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Fixed
 
-- Shared rooms retry only the members whose copies failed, were held or
-  arrived incomplete when gc queued another member's copy. This also
-  applies when the concluding receipt identifies the missed members.
+- Shared rooms retry only missing copies when another member's copy was
+  queued or delivered. Pending pastes wait for the conclusion. Queued
+  member retries get the same observation window as queued room messages.
+- A member first reported missing at the hold bound gets a specific loss
+  alert. Saved journal writes continue to retry after settlement.
 - Queued receipt polls stop at the hold bound while observation continues.
   Failed journal writes retry across restarts. A later queued line no
   longer delays the outcome of an earlier hold notice.

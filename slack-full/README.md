@@ -489,16 +489,20 @@ receipts every five seconds. Lines in one batch share a receipt check during
 each recovery pass. Polls do not consume repost rungs. At the hold bound,
 including on startup, the adapter checks a pending receipt one last time.
 For a line gc queued for a session, the ingestion observer keeps watching
-for proof for up to 30 minutes even if the hold bound ends sooner. If the
-final journal write fails, the adapter saves the conclusion and retries
-the write across restarts without polling gc again. A line that went
+for proof for up to 30 minutes even if the hold bound ends sooner. With
+a shorter bound, a failure after the last poll can go unreported until
+that observation window ends. If the final journal write fails, the
+adapter saves the conclusion and retries the write across restarts and
+after settlement without polling gc again. A line that went
 straight into gc's queue does not delay an earlier hold notice in the room.
 
-When gc queues one room member's copy and reports a failed, held or
-incomplete copy for another member, the adapter retries only the missing
-copies through direct session messages. The queued and complete copies
-stay with the observer. The same rule applies when a poll first reveals
-which members missed the line.
+When gc queues or delivers one room member's copy and reports a failed,
+held or incomplete copy for another member, the adapter retries only the
+missing copies through direct session messages. A paste still in progress
+gets a chance to finish before the adapter retries it. The observer follows
+queued copies, including queued direct retries. If the last poll at the hold
+bound first identifies a missed member, the adapter records a dead letter
+and sends an alert for that member without another send.
 
 For other pending receipts, proof of delivery or a complete paste settles
 the line. Otherwise the line needs verification by hand. The adapter records
@@ -1364,6 +1368,9 @@ gc events --city "${GC_CITY_NAME:-<city>}" --type extmsg.inbound --since 2m
 **Rolling back the adapter binary**
 
 > after a rollback, a 'did not reach the session' mail for a line queued before it is expected: read the room before acting on it
+
+Rolling back to PR #192 while a split room delivery is active can repost
+the whole room and also send the saved direct retry, causing duplicates.
 
 Before switching to a version from
 before PR #192, check for live `queued_handoff` entries. If possible, let
