@@ -49,6 +49,28 @@ type inboundHandoffCarry struct {
 	// RedeliveryNextAt paces the next post after a refused one and the
 	// polls of a pending one.
 	RedeliveryNextAt time.Time `json:"redelivery_next_at,omitempty"`
+	// BatchMessageTS names the other Slack messages a coalesced envelope
+	// carries (its injection windows), so that a sender's deletion of any of
+	// them redacts the carry's copy (redact).
+	BatchMessageTS []string `json:"batch_message_ts,omitempty"`
+}
+
+// carriesMessage reports whether the carry's copy holds the Slack message
+// ts of channel: the envelope's own or a coalesced member's.
+func (c inboundHandoffCarry) carriesMessage(channel, ts string) bool {
+	return c.Channel == channel && (c.MessageTS == ts || slices.Contains(c.BatchMessageTS, ts))
+}
+
+// batchMessageTS lists the Slack messages msg's injection windows name
+// besides its own.
+func batchMessageTS(msg externalInboundMessage) []string {
+	var out []string
+	for _, w := range msg.injectionWindows {
+		if w.MessageTS != "" && w.MessageTS != msg.ProviderMessageID && !slices.Contains(out, w.MessageTS) {
+			out = append(out, w.MessageTS)
+		}
+	}
+	return out
 }
 
 // transcriptConversationInfo summarizes conversation identity, readiness,
@@ -569,6 +591,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			Inbound:           cleanMsg,
 			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
 			DeliveredAt:       now,
+			BatchMessageTS:    batchMessageTS(msg),
 		}
 		changed = true
 	}
@@ -1108,20 +1131,43 @@ func (r *inboundRecovery) settleBySessionAct(cfg config, act ingestionSessionAct
 			continue
 		}
 		probe := recoveryIngestionProbe(cfg, e)
+		if !slices.Contains(probe.TargetSessions, act.SessionID) {
+			continue
+		}
+		// The entry holds the line for every target session: one session's
+		// act settles it only when each of the others has acted on it too.
+		// Otherwise the observer's pass reads their transcripts.
+		var proofs []*ingestionEvidence
 		for _, sess := range probe.TargetSessions {
-			if sess != act.SessionID {
+			if sess == "" {
 				continue
 			}
 			p := probe
 			p.TargetSessions = []string{sess}
 			p.CanonicalSessionID = sess
 			proof, _, err := j.sessionActProof(p)
-			if err == nil && proof != nil {
-				r.settleEntryBySessionProof(key, proof)
+			if err != nil || proof == nil {
+				proofs = nil
 				break
 			}
+			proofs = append(proofs, proof)
+		}
+		if len(proofs) > 0 {
+			r.settleEntryBySessionProof(key, latestIngestionProof(proofs))
 		}
 	}
+}
+
+// latestIngestionProof is the proof that came last: a line held for several
+// sessions arrived when the last of them showed it.
+func latestIngestionProof(proofs []*ingestionEvidence) *ingestionEvidence {
+	var latest *ingestionEvidence
+	for _, p := range proofs {
+		if latest == nil || p.Timestamp.After(latest.Timestamp) {
+			latest = p
+		}
+	}
+	return latest
 }
 
 func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, cache map[string][]json.RawMessage, fetchErr map[string]error) {
@@ -1144,6 +1190,15 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 		}
 		e := entries[key]
 		probe := recoveryIngestionProbe(o.cfg, e)
+		// The entry holds the line for every target session, a fanout's
+		// pending member included: it settles only when each of them shows
+		// the line. Until then the hold loop keeps polling and retrying the
+		// rest.
+		type sessionProof struct {
+			p     inboundJournalRecord
+			proof *ingestionEvidence
+		}
+		var proven []sessionProof
 		for _, session := range probe.TargetSessions {
 			if session == "" {
 				continue
@@ -1169,16 +1224,27 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 			if proof == nil && o.cfg.inboundJournal != nil {
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 			}
-			if proof != nil {
-				if o.cfg.inboundRecovery.settleEntryBySessionProof(key, proof) && o.cfg.inboundJournal != nil {
-					if !slices.Contains(p.HandoffSessions, session) {
-						p.HandoffSessions = []string{session}
-					}
-					if err := o.markIngested(p, proof); err != nil {
-						log.Printf("ingestion observer: record recovered ingestion: %v", err)
-					}
-				}
+			if proof == nil {
+				proven = nil
 				break
+			}
+			if !slices.Contains(p.HandoffSessions, session) {
+				p.HandoffSessions = []string{session}
+			}
+			proven = append(proven, sessionProof{p: p, proof: proof})
+		}
+		if len(proven) == 0 {
+			continue
+		}
+		proofs := make([]*ingestionEvidence, 0, len(proven))
+		for _, sp := range proven {
+			proofs = append(proofs, sp.proof)
+		}
+		if o.cfg.inboundRecovery.settleEntryBySessionProof(key, latestIngestionProof(proofs)) && o.cfg.inboundJournal != nil {
+			for _, sp := range proven {
+				if err := o.markIngested(sp.p, sp.proof); err != nil {
+					log.Printf("ingestion observer: record recovered ingestion: %v", err)
+				}
 			}
 		}
 	}
@@ -1192,13 +1258,17 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 	if len(probe.TargetSessions) == 0 {
 		return nil
 	}
+	// Every target session must show the line, as the observer's pass reads
+	// it (settleRecoveryBySessionProof).
 	obs := &ingestionObserver{cfg: cfg, now: now}
+	var proofs []*ingestionEvidence
 	for _, session := range probe.TargetSessions {
 		if session == "" {
 			continue
 		}
 		p := probe
 		p.TargetSessions = []string{session}
+		var proof *ingestionEvidence
 		if cfg.gcAPIBase != "" {
 			reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			messages, err := obs.fetchTranscript(reqCtx, session)
@@ -1207,16 +1277,21 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 				if canonical := obs.resolved[session]; canonical != "" {
 					p.CanonicalSessionID = canonical
 				}
-				if proof := ingestionTranscriptProof(messages, p); proof != nil {
-					return proof
-				}
+				proof = ingestionTranscriptProof(messages, p)
 			}
 		}
-		if cfg.inboundJournal != nil {
-			if proof, _, err := cfg.inboundJournal.sessionActProof(p); err == nil && proof != nil {
-				return proof
+		if proof == nil && cfg.inboundJournal != nil {
+			if act, _, err := cfg.inboundJournal.sessionActProof(p); err == nil {
+				proof = act
 			}
 		}
+		if proof == nil {
+			return nil
+		}
+		proofs = append(proofs, proof)
 	}
-	return nil
+	if len(proofs) == 0 {
+		return nil
+	}
+	return latestIngestionProof(proofs)
 }

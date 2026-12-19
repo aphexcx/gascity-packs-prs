@@ -1184,7 +1184,9 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		r.state.Entries[key] = e
 	}
 	for key, carry := range r.state.HandoffCarry {
-		if carry.Channel != channel || carry.MessageTS != ts {
+		// A coalesced envelope's carry holds every member's text: a
+		// deletion of any of them redacts the whole copy.
+		if !carry.carriesMessage(channel, ts) {
 			continue
 		}
 		carry.Inbound.Text, carry.Inbound.Attachments = deletedBySenderNotice, nil

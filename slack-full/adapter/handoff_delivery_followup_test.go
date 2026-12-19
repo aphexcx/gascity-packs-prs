@@ -242,3 +242,141 @@ func TestHandoffCarryChecksItsReceipt(t *testing.T) {
 		})
 	}
 }
+
+// Codex P2 on packs 163, handoff_delivery.go:1089: a held fanout line is
+// settled by session proof only when every target session shows it. Session
+// A took the line and session B's member is pending with no byte counts, so
+// the hold loop keeps one entry for both. A's transcript alone no longer
+// settles it: the hold loop keeps polling B's receipt, and when gc concludes
+// B failed it posts the line again, as main does for a failed member.
+func TestHeldFanoutSettlesOnlyWhenEverySessionShowsTheLine(t *testing.T) {
+	const otherSession = "sess-other-fanout"
+	for i, tc := range []struct {
+		name        string
+		concludeB   string
+		wantExtmsg  int
+		wantSettled bool
+	}{
+		{name: "B concluded failed after A showed the line", concludeB: "failed", wantExtmsg: 2, wantSettled: true},
+		{name: "B concluded delivered after A showed the line", concludeB: "delivered", wantExtmsg: 1, wantSettled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bead := fmt.Sprintf("sess-mayor-fanout-%d", i)
+			convOld := fmt.Sprintf("conv-old-fanout-%d", i)
+			ts := fmt.Sprintf("17000080%02d.000100", i)
+			rig := newJoinRig(t, bead, convOld, "conv-new-fanout", "DTEST11", ts)
+			// A living conversation: drop the rig's handoff request.
+			rig.city.mu.Lock()
+			rig.city.transcripts[convOld] = rig.city.transcripts[convOld][:2]
+			rig.city.mu.Unlock()
+			fanout := func(id, status, b string) string {
+				return fmt.Sprintf(`{"receipt_id":%q,"status":%q,"members":[{"session_id":%q,"status":"delivered"},{"session_id":%q,"status":%q}]}`,
+					id, status, bead, otherSession, b)
+			}
+			rig.city.inboundReceipts[ts] = `{"delivery":` + fanout("rcpt-fanout-1", "pending", "pending") + `}`
+			rig.city.pollResponses["rcpt-fanout-1"] = `{"receipt_id":"rcpt-fanout-1","state":"pending"}`
+			msg := rig.line(externalInboundMessage{Text: "check release status after restart"})
+			rig.send(msg)
+			rig.run(rig.base.Add(10*time.Minute), map[time.Duration]func(){
+				5 * time.Second: func() {
+					rig.city.appendEntry(convOld, fakeUserEntry(convOld, "fanout-taken", rig.now,
+						fakeExtmsgReminder("DTEST11", "Person Five", "check release status after restart", ts, "")))
+				},
+				20 * time.Second: func() {
+					rig.city.mu.Lock()
+					defer rig.city.mu.Unlock()
+					status := "partial"
+					if tc.concludeB == "delivered" {
+						status = "delivered"
+					}
+					rig.city.pollResponses["rcpt-fanout-1"] = `{"receipt_id":"rcpt-fanout-1","state":"concluded","delivery":` + fanout("rcpt-fanout-1", status, tc.concludeB) + `}`
+					rig.city.inboundReceipts[ts] = `{"delivery":` + fanout("rcpt-fanout-2", "delivered", "delivered") + `}`
+				},
+			})
+			c := rig.counts()
+			rig.report(tc.name, c)
+			if c.extmsg != tc.wantExtmsg || c.carry != 0 || c.otherPosts != 0 {
+				t.Fatalf("live posts %d, carries %d, other posts %d; want %d, 0, 0", c.extmsg, c.carry, c.otherPosts, tc.wantExtmsg)
+			}
+			if c.deadLetters != 0 || c.lossMails != 0 {
+				t.Fatalf("dead-letter rows %d, loss mails %d; want none", c.deadLetters, c.lossMails)
+			}
+			if rig.settled(msg) != tc.wantSettled {
+				t.Fatalf("settled = %t, want %t", rig.settled(msg), tc.wantSettled)
+			}
+		})
+	}
+}
+
+// restartRecovery reloads the hold loop from its saved state, as an adapter
+// restart does.
+func (rig *joinRig) restartRecovery() {
+	rig.t.Helper()
+	alerts := rig.cfg.inboundRecovery.deadLetterAlerts
+	cfg := rig.cfg
+	cfg.coalescer = newInboundCoalescer(time.Second, nil)
+	if err := installInboundRecovery(&cfg); err != nil {
+		rig.t.Fatalf("restart: installInboundRecovery: %v", err)
+	}
+	cfg.inboundRecovery.now = func() time.Time { return rig.now }
+	cfg.inboundRecovery.deadLetterAlerts = alerts
+	rig.cfg = cfg
+	rig.obs.cfg = cfg
+}
+
+// Codex P2 on packs 163, inbound_recovery.go:1188: a coalesced batch of two
+// lines is one envelope whose message ts is the newer line's, and the carry
+// keeps its copy under that ts. When the sender deletes the older line
+// before the successor starts, the carry's copy is redacted too, after an
+// adapter restart as well: the successor never gets the deleted text.
+func TestHandoffCarryRedactsADeletedMemberOfACoalescedBatch(t *testing.T) {
+	const (
+		channel = "DTEST12"
+		olderTS = "1700009000.000100"
+		newerTS = "1700009001.000100"
+		older   = "copper kites and plum lanterns arrive by tuesday"
+		newer   = "seven paper boats sail past the mill"
+	)
+	rig := newJoinRig(t, "sess-mayor-batch", "conv-old-batch", "conv-new-batch", channel, newerTS)
+	member := func(ts string, msg externalInboundMessage) pendingChannelInbound {
+		msg.ProviderMessageID = ts
+		msg.Conversation = conversationRef{Provider: "slack", ConversationID: channel, Kind: "dm"}
+		msg.Actor = externalActor{ID: "UEXAMPLE5", DisplayName: "Person Five"}
+		msg.DedupKey = "slack-" + ts
+		msg.ReceivedAt, msg.injectionStartedAt = rig.now, rig.now
+		return pendingChannelInbound{inbound: msg}
+	}
+	batch := []pendingChannelInbound{
+		member(olderTS, externalInboundMessage{Text: older}),
+		member(newerTS, externalInboundMessage{Text: newer}),
+	}
+	// The envelope deliverCoalescedBatch posts for a batch of two.
+	env := batch[1].inbound
+	env.Text = formatCoalescedBlock(rig.cfg, channel, batch)
+	env.DedupKey = coalesceBatchDedupKey(batch)
+	env.injectionWindows = []injectionWindow{{MessageTS: olderTS}, {MessageTS: newerTS}}
+	if !strings.Contains(env.Text, older) || !strings.Contains(env.Text, newer) {
+		t.Fatalf("the batch's envelope does not hold both lines: %q", env.Text)
+	}
+	if _, err := postInboundWithReceipt(rig.cfg, env); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+
+	rig.restartRecovery()
+	rig.cfg.inboundRecovery.redact(channel, olderTS)
+	rig.run(rig.base.Add(2*time.Minute), map[time.Duration]func(){30 * time.Second: rig.startSuccessor})
+
+	rig.city.mu.Lock()
+	defer rig.city.mu.Unlock()
+	if len(rig.city.sessionDirectPosts) != 1 {
+		t.Fatalf("carried %d times, want once", len(rig.city.sessionDirectPosts))
+	}
+	for _, body := range rig.city.sessionDirectPosts {
+		if strings.Contains(body, older) {
+			t.Fatalf("the successor got the text its sender deleted: %q", body)
+		}
+		if !strings.Contains(body, deletedBySenderNotice) {
+			t.Fatalf("the carried copy does not say the sender deleted it: %q", body)
+		}
+	}
+}
