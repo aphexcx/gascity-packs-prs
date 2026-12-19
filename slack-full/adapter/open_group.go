@@ -53,6 +53,7 @@ var groupMessageTS = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 
 type groupOpener struct {
 	cfg config
+	now func() time.Time // Optional clock for checking the introduction hold.
 	// Serialize binding and the history-check/post pair. Keep only recent
 	// timestamps to bridge Slack's read-after-write delay, never message text.
 	mu     sync.Mutex
@@ -233,8 +234,12 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 	if !ok {
 		return "", false, "I couldn't connect the group to this session, so I didn't post anything."
 	}
+	now := g.now
+	if now == nil {
+		now = time.Now
+	}
 	for key, post := range g.recent {
-		if time.Since(post.at) > time.Minute {
+		if now().Sub(post.at) > time.Minute {
 			delete(g.recent, key)
 		}
 	}
