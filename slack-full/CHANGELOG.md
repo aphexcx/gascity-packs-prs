@@ -217,9 +217,13 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Fixed
 
-- If the adapter loses Slack's response to an introduction, retries of
-  `open-group` in the next minute check the group's history for the link
-  without posting a second introduction.
+- If Slack's reply is lost or it reports `fatal_error` or `internal_error`,
+  retries of `open-group` check the group's history without posting a second
+  introduction for one minute from the original attempt.
+- When Slack denies permission to read the link, `open-group` confirms that
+  the introduction was posted before explaining how to grant permission.
+  A retry can reuse the timestamp even if the introduction was found in
+  history. A missing timestamp no longer triggers an empty link lookup.
 - Pending inbound receipts stop polling at the hold bound, including after a
   restart. A final delivery confirmation settles the line. Unresolved lines
   stay visible for hand verification without another paste or duplicate alert.
