@@ -29,6 +29,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Install check on the legacy path** (gp-zquq, gp-331c). Before a legacy
+  dispatch, the adapter checks which installation of the Slack app an event
+  was sent for. `SLACK_INSTALL_CHECK=observe` (the default) refuses nothing
+  and logs `WOULD REFUSE` lines. `enforce` refuses `FOREIGN` and `UNPROVEN`
+  events once `auth.test` proves the token's workspace. New settings:
+  `SLACK_INSTALL_CHECK`, `SLACK_ENTERPRISE_ID`, `SLACK_INSTALL_CHECK_DIR`,
+  `SLACK_INSTALL_CHECK_ARM_RETRY` and `SLACK_INSTALL_CHECK_RETENTION_DAYS`
+  (default 30 days of records). It adds an `install_check=…` line on
+  `/healthz` and an `install_check=not-armed` degraded reason. Fields-only
+  refusal records are kept under `.gc/slack/install-check/`. Operator mail
+  goes out one at a time, at most six an hour, and its limits and any mail
+  not yet sent are kept across restarts. An install field in a JSON type Slack does not document
+  is a verdict (`UNPROVEN`), never a 400. `SLACK_ENTERPRISE_ID` admits every
+  installation inside its org. An invalid mode, retry or retention value
+  stops the adapter at start. See README, "Install check".
+
 - **Slack group messages** (gp-3721). The mayor explains how to start a
   group with the app in **To**. With `mpim:write`, `gc slack open-group`
   can also open a group for a verified workspace member, bind it to the
