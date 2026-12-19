@@ -384,6 +384,31 @@ func TestAckedDrainSplitRoomSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestAckedSplitRoomDoesNotHideAnUnlistedTarget(t *testing.T) {
+	now := time.Date(2026, 1, 2, 13, 0, 0, 0, time.UTC)
+	g, url := newFakeAckedGC(t)
+	g.now = func() time.Time { return now }
+	m := newTestAckedManager(t, url, "s3", &now)
+	r := recoveryTestConfig(t, url).inboundRecovery
+	r.now = m.now
+	m.cfg.inboundRecovery = r
+	id, _, _, err := m.Admit(examplePending("C1", "101.04", "room").inbound, nil, "U1", "priority", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := queuedForReplacementReceipt("ir-room", "s1", 90)
+	mixed.status = "partial"
+	mixed.members = append(mixed.members, deliveryReceiptMember{SessionID: "s2", Status: "failed"})
+	m.RecordDispatchResult(id, "s3", "first", true, mixed, nil)
+	m.drainForIncarnation(context.Background(), "s3", "next", "poll")
+	r.tick(false)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.posts) != 0 || len(g.direct["s1"]) != 0 || len(g.direct["s2"]) != 1 || len(g.direct["s3"]) != 1 {
+		t.Fatalf("want only the missed and unlisted targets, got room=%d direct=%v", len(g.posts), g.direct)
+	}
+}
+
 func TestAckedNamedQueueAfterProbeFailure(t *testing.T) {
 	for _, target := range []string{"s1", "s2"} {
 		t.Run(target, func(t *testing.T) {
