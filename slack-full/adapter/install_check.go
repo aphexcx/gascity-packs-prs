@@ -56,8 +56,9 @@ const (
 	// It also bounds the send queue: no more than this many mails can be
 	// queued in an hour.
 	installCheckMailsPerHour = 6
-	// installCheckMailLimitsFile keeps the mail limits across a restart,
-	// in the record folder; retention never touches it.
+	// installCheckMailLimitsFile keeps the mail limits, and every mail
+	// decided but not yet sent, across a restart, in the record folder;
+	// retention never touches it.
 	installCheckMailLimitsFile = "mail-limits.json"
 
 	installCheckDefaultRetentionDays = 30
@@ -203,12 +204,15 @@ type installChecker struct {
 	ownAuthPerChannel map[string]int
 	unprovenMailLast  map[string]time.Time
 	foreignMailLast   map[string]time.Time
-	// mailLimitsRead marks the one read of the persisted limits (lazily, at
-	// the first mail decision); mailQueue and mailSending are the one
-	// sender's queue (gp-331c item 4). All three under mu.
-	mailLimitsRead bool
-	mailQueue      []installCheckMail
-	mailSending    bool
+	// mailStateRead marks the one read of mail-limits.json (at start, or at
+	// the first mail decision), and mailStateDir is where it lives.
+	// mailQueue, mailCurrent and mailSending are the one sender's queue, the
+	// mail it is sending, and whether it runs (gp-331c item 4). All under mu.
+	mailStateRead bool
+	mailStateDir  string
+	mailQueue     []installCheckMail
+	mailCurrent   *installCheckMail
+	mailSending   bool
 
 	recordMu   sync.Mutex
 	prunedDay  string // under recordMu: the UTC day retention last ran for
@@ -547,13 +551,15 @@ func (c *installChecker) armOnce(ctx context.Context) installCheckArmResult {
 // startArming runs the startup auth.test check synchronously once and, on a
 // transient failure, spawns a bounded-backoff retry goroutine tied to ctx. It
 // is the only caller of auth.test at start; main() calls it before any handler
-// is built. It also applies the record folder's retention, in either mode.
+// is built. It also applies the record folder's retention and sends any
+// operator mail an earlier process left unsent, in either mode.
 func (c *installChecker) startArming(ctx context.Context) {
 	if c == nil {
 		return
 	}
 	c.armInitOnce.Do(func() {
 		c.pruneRecords(c.recordDir)
+		c.resumeMail()
 		if c.mode != installCheckEnforce {
 			log.Printf("slack install check: mode=observe workspace=%q enterprise=%q dir=%q",
 				clipTeamIDForLog(c.workspaceID), clipTeamIDForLog(c.enterpriseID), c.recordDir)
@@ -871,16 +877,23 @@ func (c *installChecker) pruneRecordsLocked(recordDir string, now time.Time) {
 	}
 }
 
-// installCheckMail is one queued operator mail.
+// installCheckMail is one operator mail decided and not yet sent. It is
+// kept in mail-limits.json until its send has run, so a stop never loses it.
 type installCheckMail struct {
-	localKey, remoteKey, subject, body string
-	eventWG                            *sync.WaitGroup
+	LocalKey  string `json:"local_key"`
+	RemoteKey string `json:"remote_key"`
+	Subject   string `json:"subject"`
+	Body      string `json:"body"`
+
+	eventWG *sync.WaitGroup
 }
 
-// installCheckMailLimits is mail-limits.json: when each key last mailed.
-type installCheckMailLimits struct {
+// installCheckMailState is mail-limits.json: when each key's mail was decided,
+// and the mails decided but not yet sent (the one in flight first).
+type installCheckMailState struct {
 	Unproven map[string]time.Time `json:"unproven"`
 	Foreign  map[string]time.Time `json:"foreign"`
+	Unsent   []installCheckMail   `json:"unsent,omitempty"`
 }
 
 func (c *installChecker) maybeNotifyOperator(cfg config, verdict string, env slackEventEnvelope, auth slackEventAuthorization, meta installCheckEventMeta, workspaceID, enterpriseID, recordDir, recPath string) {
@@ -925,7 +938,7 @@ func (c *installChecker) maybeNotifyOperator(cfg config, verdict string, env sla
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.readMailLimitsLocked(recordDir, now)
+	c.readMailStateLocked(recordDir, now)
 	if last, ok := limits[rateKey]; ok && now.Sub(last) < interval {
 		return
 	}
@@ -937,7 +950,6 @@ func (c *installChecker) maybeNotifyOperator(cfg config, verdict string, env sla
 		return
 	}
 	limits[rateKey] = now
-	c.writeMailLimitsLocked(recordDir)
 	capNote := ""
 	if sent+1 == installCheckMailsPerHour {
 		capNote = fmt.Sprintf("\nmail limit: this is install check mail %d this hour, the most an hour sends; until an hour has passed, further refusals are only in the record folder (%s)",
@@ -982,13 +994,22 @@ func (c *installChecker) maybeNotifyOperator(cfg config, verdict string, env sla
 	}
 	body += capNote
 
-	// One sender at a time, first in first sent: a burst never starts more
-	// than one gc mail send (gp-331c item 4). The hourly cap bounds the queue.
+	// The key's mark and the unsent mail are saved together, before the
+	// sender takes it: a stop from here on leaves the mail to the next
+	// process (gp-331c gate r1), never a mark with no mail.
+	c.queueMailLocked(installCheckMail{LocalKey: localKey, RemoteKey: remoteKey, Subject: subject, Body: body, eventWG: cfg.eventWG})
+	c.writeMailStateLocked()
+}
+
+// queueMailLocked hands one mail to the one sender, first in first sent: a
+// burst never starts more than one gc mail send (gp-331c item 4). The hourly
+// cap bounds the queue. Caller holds mu.
+func (c *installChecker) queueMailLocked(m installCheckMail) {
 	c.mailWG.Add(1)
-	if cfg.eventWG != nil {
-		cfg.eventWG.Add(1)
+	if m.eventWG != nil {
+		m.eventWG.Add(1)
 	}
-	c.mailQueue = append(c.mailQueue, installCheckMail{localKey: localKey, remoteKey: remoteKey, subject: subject, body: body, eventWG: cfg.eventWG})
+	c.mailQueue = append(c.mailQueue, m)
 	if !c.mailSending {
 		c.mailSending = true
 		go c.sendQueuedMail()
@@ -1007,10 +1028,16 @@ func (c *installChecker) sendQueuedMail() {
 		}
 		m := c.mailQueue[0]
 		c.mailQueue = c.mailQueue[1:]
+		c.mailCurrent = &m
 		c.mu.Unlock()
 		if c.mailSend != nil {
-			c.mailSend(context.Background(), m.localKey, m.remoteKey, m.subject, m.body)
+			c.mailSend(context.Background(), m.LocalKey, m.RemoteKey, m.Subject, m.Body)
 		}
+		// Its send has run: it leaves the unsent list.
+		c.mu.Lock()
+		c.mailCurrent = nil
+		c.writeMailStateLocked()
+		c.mu.Unlock()
 		if m.eventWG != nil {
 			m.eventWG.Done()
 		}
@@ -1040,21 +1067,34 @@ func (c *installChecker) mailsInLastHourLocked(now time.Time) int {
 	return n
 }
 
-// readMailLimitsLocked reads mail-limits.json once, at the first mail
-// decision, so a restart inside a key's hour or day mails neither road again
-// (the remote gc does not forward --dedup). A missing file is a fresh start;
-// an unreadable one is logged and treated as one. Caller holds mu.
-func (c *installChecker) readMailLimitsLocked(recordDir string, now time.Time) {
-	if c.mailLimitsRead || recordDir == "" {
+// resumeMail reads mail-limits.json at start and sends what an earlier process
+// decided and did not send (gp-331c gate r1).
+func (c *installChecker) resumeMail() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.readMailStateLocked(c.recordDir, c.currentTime().UTC())
+}
+
+// readMailStateLocked reads mail-limits.json once, at start or at the first
+// mail decision, whichever comes first. The limits it holds keep a restart
+// inside a key's hour or day from mailing either road again (the remote gc
+// does not forward --dedup); each mail it holds as unsent is queued again, so
+// a stop between a decision and its send loses nothing. A mail whose send was
+// cut off may then go twice, and the local road's --dedup drops the second.
+// A missing file is a fresh start; an unreadable one is logged and treated
+// as one. Caller holds mu.
+func (c *installChecker) readMailStateLocked(recordDir string, now time.Time) {
+	if c.mailStateRead || recordDir == "" {
 		return
 	}
-	c.mailLimitsRead = true
+	c.mailStateRead = true
+	c.mailStateDir = recordDir
 	path := filepath.Join(recordDir, installCheckMailLimitsFile)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	var saved installCheckMailLimits
+	var saved installCheckMailState
 	if err == nil {
 		err = json.Unmarshal(data, &saved)
 	}
@@ -1072,17 +1112,29 @@ func (c *installChecker) readMailLimitsLocked(recordDir string, now time.Time) {
 			}
 		}
 	}
+	for _, m := range saved.Unsent {
+		c.queueMailLocked(m)
+	}
+	if len(saved.Unsent) > 0 {
+		log.Printf("slack install check: resuming %d operator mail(s) an earlier process decided and did not send", len(saved.Unsent))
+	}
 }
 
-// writeMailLimitsLocked replaces mail-limits.json (0600, temp file + rename).
-// A failure is logged; the limits still hold in memory. Caller holds mu.
-func (c *installChecker) writeMailLimitsLocked(recordDir string) {
-	if recordDir == "" {
+// writeMailStateLocked replaces mail-limits.json (0600, temp file + rename):
+// the limits, and the unsent mails, the one in flight first. A failure is
+// logged; the limits and the queue still hold in memory. Caller holds mu.
+func (c *installChecker) writeMailStateLocked() {
+	if c.mailStateDir == "" {
 		return
 	}
-	data, err := json.Marshal(installCheckMailLimits{Unproven: c.unprovenMailLast, Foreign: c.foreignMailLast})
+	state := installCheckMailState{Unproven: c.unprovenMailLast, Foreign: c.foreignMailLast}
+	if c.mailCurrent != nil {
+		state.Unsent = append(state.Unsent, *c.mailCurrent)
+	}
+	state.Unsent = append(state.Unsent, c.mailQueue...)
+	data, err := json.Marshal(state)
 	if err == nil {
-		err = companyWriteFileAtomic(filepath.Join(recordDir, installCheckMailLimitsFile), data)
+		err = companyWriteFileAtomic(filepath.Join(c.mailStateDir, installCheckMailLimitsFile), data)
 	}
 	if err != nil {
 		log.Printf("slack install check: save mail limits: %v", err)
