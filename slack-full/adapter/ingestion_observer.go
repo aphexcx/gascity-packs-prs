@@ -1503,41 +1503,30 @@ func ingestionQueuedItems(block string) []string {
 
 // ingestionQueuedItemHead reports whether line can be the head gc prints for
 // one queued item: "- [source] " and then the first line of the item's
-// message (gascity cmd/gc formatNudgeInjectOutput). A reminder, such as a
-// Slack line, opens with its own tag, which gc strips, so its head ends at
-// "] " and the reminder begins on the next line. A plain nudge (gc's mail,
-// sling or wait notice) goes on after "] " with its own text, behind gc's
-// source word (ingestionQueuedSourceWord). A checklist row ("- [ ] step",
-// "- [x] done") or a sender's display name in brackets ("- [Ext] Name
-// (human): ...") is neither.
+// message (gascity cmd/gc formatNudgeInjectOutput), where source is one gc
+// queues (ingestionQueuedSources). A reminder, such as a Slack line, opens
+// with its own tag, which gc strips, so its head ends at "] " and the
+// reminder begins on the next line; a plain nudge (gc's mail, sling or wait
+// notice) goes on after "] " with its own text. A checklist row ("- [ ]
+// step", "- [todo] step") or a sender's display name in brackets ("- [ext]
+// Name (human): ...") names no gc source, so it is part of its item.
 func ingestionQueuedItemHead(line string) bool {
 	rest, ok := strings.CutPrefix(line, "- [")
 	if !ok {
 		return false
 	}
-	if strings.HasSuffix(rest, "] ") {
-		return true
-	}
 	source, _, ok := strings.Cut(rest, "] ")
-	return ok && ingestionQueuedSourceWord(source)
+	return ok && ingestionQueuedSources[source]
 }
 
-// ingestionQueuedSourceWord reports whether s has the form of gc's own item
-// sources (session, mail, sling, wait, queue, session-hold): two or more of
-// lowercase letters, digits, "-" and "_", starting with a letter. A checklist
-// mark (" ", "x", "X") never has it.
-func ingestionQueuedSourceWord(s string) bool {
-	if len(s) < 2 || s[0] < 'a' || s[0] > 'z' {
-		return false
-	}
-	for i := 1; i < len(s); i++ {
-		c := s[i]
-		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return false
-		}
-	}
-	return true
-}
+// ingestionQueuedSources are the sources of the items gc's queue drain
+// prints, read from gascity cmd/gc at integration a25b145d: "session" (the
+// default of every session nudge and deferred submit, a Slack line's
+// included), "order" (gc session nudge with an order key), "mail", "sling"
+// and "wait". "queue" and "session-hold" name gc's own sends of a drain and
+// of a held turn, never an item. A source gc adds later is not counted, and
+// a block holding it stays unproven: its line keeps its unseen alarm.
+var ingestionQueuedSources = map[string]bool{"session": true, "order": true, "mail": true, "sling": true, "wait": true}
 
 // ingestionQueuedPreamble reads the opening of gc's queue drain, for one item
 // or for N, and returns the item count it states and the block after it.
