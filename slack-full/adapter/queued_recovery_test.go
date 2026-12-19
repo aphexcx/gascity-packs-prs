@@ -406,14 +406,107 @@ func TestRoomSplitDeliveredAlarm(t *testing.T) {
 			t.Fatal("alarm before the delivered member's observation window")
 		}
 		rig.run(rig.start.Add(ingestionWindow+time.Minute), nil)
-		if len(rig.lossBodies) != 1 || !strings.Contains(rig.lossBodies[0], "no proof of ingestion") || strings.Contains(rig.lossBodies[0], "gc queued") {
-			t.Errorf("want one timely alarm for a delivered copy, got %v", rig.lossBodies)
+		if len(rig.unseenRows) != 1 || len(rig.unseenRows[0].TargetSessions) != 1 || rig.unseenRows[0].TargetSessions[0] != "s1" {
+			t.Errorf("want one timely unseen alarm for s1, got %+v", rig.unseenRows)
 		}
 		rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
 		rig.run(rig.now, nil)
-		if rig.lossMails.Load() != 1 || rig.unseenMails != 0 || rig.postCount() != 1 || len(rig.direct["s2"]) != 1 {
+		if rig.lossMails.Load() != 0 || rig.deadLetterRows() != 0 || rig.unseenMails != 1 || rig.postCount() != 1 || len(rig.direct["s2"]) != 1 {
 			t.Errorf("loss=%d unseen=%d room=%d direct=%v", rig.lossMails.Load(), rig.unseenMails, rig.postCount(), rig.direct)
 		}
+	}
+}
+
+func TestRoomSplitDeliveredLateProof(t *testing.T) {
+	for _, status := range []string{"delivered", "pending"} {
+		t.Run(status, func(t *testing.T) {
+			post := `{"receipt_id":"ir-room","status":"pending","members":[
+				{"session_id":"s1","status":"` + status + `","delivered_bytes":90,"expected_bytes":90},
+				{"session_id":"s2","status":"failed"}]}`
+			rig := newQueuedLineRig(t, post)
+			rig.send()
+			rig.landedFor = map[string]time.Time{
+				"s1": rig.start.Add(ingestionWindow + 5*time.Second),
+				"s2": rig.start.Add(time.Minute),
+			}
+			rig.run(rig.start.Add(ingestionWindow), nil)
+			if rig.unseenMails != 1 || rig.lossMails.Load() != 0 {
+				t.Errorf("at window: unseen=%d loss=%d", rig.unseenMails, rig.lossMails.Load())
+			}
+			rig.run(rig.now.Add(10*time.Second), nil)
+			proven, err := rig.cfg.inboundJournal.queuedProven()
+			if err != nil || !proven["ir-room"]["s1"] {
+				t.Fatalf("late proof lost: %v, %v", proven, err)
+			}
+			rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+			rig.run(rig.now, nil)
+			if rig.deadLetterRows() != 0 || rig.unseenMails != 1 || rig.lossMails.Load() != 0 ||
+				rig.postCount() != 1 || len(rig.direct) != 1 || len(rig.direct["s2"]) != 1 {
+				t.Fatalf("dead=%d unseen=%d loss=%d room=%d direct=%v", rig.deadLetterRows(), rig.unseenMails, rig.lossMails.Load(), rig.postCount(), rig.direct)
+			}
+		})
+	}
+}
+
+func TestRoomStalledPasteFinishesInTranscript(t *testing.T) {
+	for _, conclude := range []bool{false, true} {
+		post := strings.TrimSuffix(gcQueuedAnswer("ir-room", 90), "]}") +
+			`,{"session_id":"s2","status":"pending","delivered_bytes":20,"expected_bytes":90}]}`
+		rig := newQueuedLineRig(t, post)
+		rig.pollState = "pending"
+		rig.send()
+		rig.landedFor = map[string]time.Time{"s2": rig.start.Add(10 * time.Second), "s1": rig.start.Add(6 * time.Minute)}
+		rig.run(rig.start.Add(15*time.Second), nil)
+		e := rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)]
+		if h := e.QueuedHandoff; h == nil || len(h.Proven) != 1 || h.Proven[0] != "s2" || !e.observingQueue() {
+			t.Fatalf("want proof only for the finished paste while s1 waits, got %+v", h)
+		}
+		if conclude {
+			rig.mu.Lock()
+			rig.pollState, rig.poll = "concluded", post
+			rig.mu.Unlock()
+		}
+		rig.now = rig.start.Add(6 * time.Minute)
+		rig.run(rig.now.Add(10*time.Second), nil)
+		rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+		rig.run(rig.now, nil)
+		e = rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)]
+		if e.DeliveredAt.IsZero() || rig.deadLetterRows() != 0 || rig.lossMails.Load() != 0 || rig.unseenMails != 0 ||
+			rig.postCount() != 1 || len(rig.direct) != 0 {
+			t.Fatalf("concluded=%t delivered=%v dead=%d loss=%d unseen=%d room=%d direct=%v", conclude, e.DeliveredAt, rig.deadLetterRows(), rig.lossMails.Load(), rig.unseenMails, rig.postCount(), rig.direct)
+		}
+	}
+}
+
+func TestRoomStalledPasteProofAfterLastPoll(t *testing.T) {
+	const post = `{"receipt_id":"ir-room","status":"pending","members":[
+		{"session_id":"s1","status":"delivered","delivered_bytes":90,"expected_bytes":90},
+		{"session_id":"s2","status":"pending","delivered_bytes":20,"expected_bytes":90}]}`
+	rig := newQueuedLineRig(t, post)
+	rig.pollState = "pending"
+	rig.send()
+	rig.run(rig.start.Add(ingestionWindow+5*time.Second), nil)
+	key := originKey("C1", rig.ts)
+	e := rig.cfg.inboundRecovery.state.Entries[key]
+	if !e.observingQueue() || !e.QueuedHandoff.Open || rig.unseenMails != 1 || rig.lossMails.Load() != 0 {
+		t.Fatal("s1's unseen alarm must leave s2's receipt polls running")
+	}
+	if err := installInboundRecovery(&rig.cfg); err != nil {
+		t.Fatal(err)
+	}
+	rig.wire(true)
+	rig.now = rig.start.Add(ingestionQueuedWindow)
+	rig.run(rig.now, nil)
+	if rig.cfg.inboundRecovery.state.Entries[key].QueuedHandoff.Open {
+		t.Fatal("receipt polls still active at the hold bound")
+	}
+	rig.landedFor = map[string]time.Time{"s2": rig.now}
+	rig.run(rig.now.Add(5*time.Second), nil)
+	rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+	rig.run(rig.now, nil)
+	if rig.cfg.inboundRecovery.state.Entries[key].DeliveredAt.IsZero() || rig.unseenMails != 1 ||
+		rig.lossMails.Load() != 0 || rig.deadLetterRows() != 0 || len(rig.direct) != 0 {
+		t.Fatalf("unseen=%d loss=%d dead=%d direct=%v", rig.unseenMails, rig.lossMails.Load(), rig.deadLetterRows(), rig.direct)
 	}
 }
 
@@ -439,7 +532,7 @@ func TestRoomDeliveredProofDoesNotShortenPastePoll(t *testing.T) {
 	rig := newQueuedLineRig(t, post)
 	rig.pollState = "pending"
 	rig.send()
-	rig.landedAt = rig.start.Add(10 * time.Second)
+	rig.landedFor = map[string]time.Time{"s1": rig.start.Add(10 * time.Second)}
 	rig.run(rig.start.Add(15*time.Second), nil)
 	rig.now = rig.start.Add(ingestionWindow + queuedHandoffGrace)
 	rig.run(rig.now, nil)
@@ -473,6 +566,31 @@ func TestRoomSettledJournalRetrySlowsDown(t *testing.T) {
 	}
 	if attempts != 1 || rig.pollCount() != 1 || rig.postCount() != 1 {
 		t.Fatalf("one local retry in a minute after settlement, got %d retries, %d polls, %d posts", attempts, rig.pollCount(), rig.postCount())
+	}
+}
+
+func TestQueuedRoomLateLookupRepeatsMemberRows(t *testing.T) {
+	// A member-bearing POST is already gc's conclusion. Even a lookup
+	// after the short backstop returns the original queued member.
+	post := gcQueuedAndDeliveredAnswer("ir-room", 90)
+	rig := newQueuedLineRig(t, post)
+	rig.pollState = "pending"
+	rig.send()
+	rig.run(rig.start.Add(5*time.Second), nil)
+	rig.mu.Lock()
+	rig.pollState, rig.poll = "concluded", post
+	rig.mu.Unlock()
+	rig.now = rig.start.Add(15 * time.Minute)
+	rig.landedAt = rig.now.Add(5 * time.Second)
+	rig.run(rig.now, nil)
+	h := rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)].QueuedHandoff
+	if h == nil || h.Open || h.NoQueue || rig.pollCount() < 2 || rig.unseenMails != 0 || rig.lossMails.Load() != 0 {
+		t.Fatalf("late lookup changed queue: %+v polls=%d", h, rig.pollCount())
+	}
+	rig.run(rig.now.Add(5*time.Second), nil)
+	if rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)].DeliveredAt.IsZero() ||
+		rig.deadLetterRows() != 0 || rig.postCount() != 1 || len(rig.direct) != 0 {
+		t.Fatalf("room=%d direct=%v dead=%d", rig.postCount(), rig.direct, rig.deadLetterRows())
 	}
 }
 

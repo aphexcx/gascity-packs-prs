@@ -504,14 +504,19 @@ same session, a complete or queued copy takes precedence over a failed one.
 A replacement session can receive a guaranteed message directly when its
 predecessor received the paste but did not acknowledge it.
 
-The observer waits three minutes for proof of a delivered copy when nobody
-was queued. A queued copy, including a queued direct retry, has a 30-minute
-window. An unfinished paste waits for a concluding receipt before a retry.
-If the other copies are proven and no conclusion arrives, the adapter
-reports the partial paste for manual verification after 40 minutes. If the
-last poll at the hold bound first identifies a missed member, the adapter
-records a dead letter and sends an alert for that member without another
-send.
+When nobody was queued, the observer sends an unseen alert after three
+minutes without proof of a delivered copy. It keeps looking for late proof
+without recording a dead letter. A queued copy, including a queued direct
+retry, has a 30-minute window.
+
+A response that lists members is already gc's conclusion. For a partial
+paste, the adapter normally reads those same counts at the first five-second
+poll and retries that member directly. If the session has already shown the
+whole line, the adapter skips the retry. If lookup stays unavailable, the
+observer keeps checking the session transcript. A paste still unproven
+after 40 minutes is reported for manual verification. If the last poll at
+the hold bound first identifies a missed member, the adapter records a dead
+letter and sends an alert for that member without another send.
 
 For other pending receipts, proof of delivery or a complete paste settles
 the line. Otherwise the line needs verification by hand. The adapter records
