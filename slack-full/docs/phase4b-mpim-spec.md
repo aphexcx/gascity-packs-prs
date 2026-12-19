@@ -50,11 +50,20 @@ mpim any registered agent secret can forge events for group channels
   `mpim:history`).
 - Admission accepts `channel_type == "mpim"` from a REGISTERED agent
   app (verification order unchanged). The switchboard ALREADY
-  subscribes to `message.mpim` (existing manifest): switchboard-signed
-  mpim events are acked 200 with NO receipt and NO legacy dispatch —
-  they must not double-deliver nor fall through (the switchboard has
-  no business in agent group DMs; documented, not manifest-changed).
-- A city with no company directory loaded and no registered agent apps hands group DMs to the legacy room path.
+  subscribes to `message.mpim` (existing manifest): in an agent group
+  DM (a registered agent app that joins a directory agent and holds its
+  bot token is a member) switchboard-signed mpim events are acked 200
+  with NO receipt and NO legacy dispatch — they must not double-deliver
+  nor fall through (the switchboard has no business in agent group DMs;
+  documented, not manifest-changed).
+- Amended (gp-va02): a group DM with no such agent app in it is not an
+  agent group DM. The switchboard's copy goes to the legacy room path,
+  directory or not, so a person's group DM with the switchboard's bot
+  keeps reaching the switchboard's session. Membership is that app's own
+  verified copies, else one `conversations.history` read (limit 1) with
+  the agent's token per group and app, remembered for an hour
+  (`conversations.info` would need `mpim:read`, which the agent template
+  lacks). A failed read answers 503 so Slack redelivers.
 - Origin key `(team_id, mpim_channel_id, ts)` dedups multi-app
   observation: the first member app's event admits; the rest absorb
   as replays. Receipt kind `mpim`; receipt-level `owner_app_id` =
