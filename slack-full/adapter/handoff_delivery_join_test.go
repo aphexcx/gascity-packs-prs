@@ -34,6 +34,12 @@ type joinRig struct {
 	posts        []string // every POST gc received, by path
 	lossMailAt   []time.Time
 	unseenAlarms int
+	// answerCarry, when set, answers a post to the session's messages
+	// endpoint in place of the fake city (gp-p9s4); it reports whether it did.
+	answerCarry func(w http.ResponseWriter, r *http.Request) bool
+	// intercept, when set, answers any request first, for a session the
+	// fake city does not serve (gp-hsf0); it reports whether it did.
+	intercept func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newJoinRig(t *testing.T, sessionBead, convOld, convNew, channel, ts string) *joinRig {
@@ -46,10 +52,21 @@ func newJoinRig(t *testing.T, sessionBead, convOld, convNew, channel, ts string)
 	rig.city = newFakeHandoffCity(sessionBead, convOld, func() time.Time { return rig.now })
 	inner := rig.city.handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var answer func(http.ResponseWriter, *http.Request) bool
 		if r.Method != http.MethodGet {
 			rig.mu.Lock()
 			rig.posts = append(rig.posts, r.URL.Path)
+			answer = rig.answerCarry
 			rig.mu.Unlock()
+		}
+		rig.mu.Lock()
+		intercept := rig.intercept
+		rig.mu.Unlock()
+		if intercept != nil && intercept(w, r) {
+			return
+		}
+		if answer != nil && strings.HasSuffix(r.URL.Path, "/session/"+sessionBead+"/messages") && answer(w, r) {
+			return
 		}
 		inner.ServeHTTP(w, r)
 	}))

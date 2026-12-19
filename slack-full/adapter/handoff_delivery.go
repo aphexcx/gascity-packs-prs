@@ -42,6 +42,102 @@ type inboundHandoffCarry struct {
 	RedeliveredAt      time.Time              `json:"redelivered_at,omitempty"`
 	RedeliveredCount   int                    `json:"redelivered_count,omitempty"`
 	RedeliveredReceipt string                 `json:"redelivered_receipt,omitempty"`
+	// RedeliveryPending marks a carry post gc answered pending: the carry
+	// polls its receipt (RedeliveredReceipt) until gc concludes it, and a
+	// refusal gives the conversation back to the carry.
+	RedeliveryPending bool `json:"redelivery_pending,omitempty"`
+	// RedeliveryNextAt paces the next post after a refused one and the
+	// polls of a pending one.
+	RedeliveryNextAt time.Time `json:"redelivery_next_at,omitempty"`
+	// BatchMessageTS names the other Slack messages a coalesced envelope
+	// carries (its injection windows), so that a sender's deletion of any of
+	// them redacts the carry's copy (redact).
+	BatchMessageTS []string `json:"batch_message_ts,omitempty"`
+	// RedeliveryQueued marks a carry post gc answered with its queue
+	// (pending, nothing landed: "do not resend"). gc drains that copy into
+	// whatever conversation the session has next, so the carry posts the
+	// line no more, across conversations and restarts, until gc concludes
+	// the post refused (gp-hsf0).
+	RedeliveryQueued bool `json:"redelivery_queued,omitempty"`
+	// BatchSpans locate each coalesced member's own text in Inbound.Text,
+	// so that a sender's deletion redacts that member's text alone and the
+	// others still reach the successor (gp-hsf0). Without them (a copy
+	// that is no coalesced block, or whose offsets no longer fit) a
+	// deletion redacts the whole copy.
+	BatchSpans []batchMemberSpan `json:"batch_spans,omitempty"`
+}
+
+// batchMemberSpan is one coalesced member's own text in an envelope's text:
+// the bytes [Start, End), recorded where formatCoalescedBlock writes it, so
+// that nothing reads member boundaries out of sender text.
+type batchMemberSpan struct {
+	TS      string `json:"ts"`
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
+	Deleted bool   `json:"deleted,omitempty"`
+}
+
+// shiftBatchSpans moves spans by the bytes put in front of their text.
+func shiftBatchSpans(spans []batchMemberSpan, by int) []batchMemberSpan {
+	if len(spans) == 0 {
+		return nil
+	}
+	out := append([]batchMemberSpan(nil), spans...)
+	for i := range out {
+		out[i].Start += by
+		out[i].End += by
+	}
+	return out
+}
+
+// redactBatchMember puts the deletion notice in place of member ts's text
+// and shifts the spans after it. ok is false when the spans do not fit text
+// in order or name no member ts; the caller then redacts the whole text.
+func redactBatchMember(text string, spans []batchMemberSpan, ts string) (string, []batchMemberSpan, bool) {
+	at, prev := -1, 0
+	for i, s := range spans {
+		if s.Start < prev || s.End < s.Start || s.End > len(text) {
+			return text, spans, false
+		}
+		prev = s.End
+		if s.TS == ts {
+			at = i
+		}
+	}
+	if at < 0 {
+		return text, spans, false
+	}
+	out := append([]batchMemberSpan(nil), spans...)
+	s := out[at]
+	if s.Deleted {
+		return text, out, true
+	}
+	text = text[:s.Start] + deletedBySenderNotice + text[s.End:]
+	delta := len(deletedBySenderNotice) - (s.End - s.Start)
+	out[at].End, out[at].Deleted = s.Start+len(deletedBySenderNotice), true
+	for i := at + 1; i < len(out); i++ {
+		out[i].Start += delta
+		out[i].End += delta
+	}
+	return text, out, true
+}
+
+// carriesMessage reports whether the carry's copy holds the Slack message
+// ts of channel: the envelope's own or a coalesced member's.
+func (c inboundHandoffCarry) carriesMessage(channel, ts string) bool {
+	return c.Channel == channel && (c.MessageTS == ts || slices.Contains(c.BatchMessageTS, ts))
+}
+
+// batchMessageTS lists the Slack messages msg's injection windows name
+// besides its own.
+func batchMessageTS(msg externalInboundMessage) []string {
+	var out []string
+	for _, w := range msg.injectionWindows {
+		if w.MessageTS != "" && w.MessageTS != msg.ProviderMessageID && !slices.Contains(out, w.MessageTS) {
+			out = append(out, w.MessageTS)
+		}
+	}
+	return out
 }
 
 // transcriptConversationInfo summarizes conversation identity, readiness,
@@ -525,14 +621,53 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		}
 	}
 	sha := ingestionDigest(payload)
+	if msg.payloadSHA256 != "" {
+		sha = msg.payloadSHA256
+	}
+	// Spans index the envelope's own text: a redaction that changed it, or
+	// a direct body rendered from it, leaves the whole copy to redact.
+	spans := msg.batchSpans
+	if cleanMsg.Text != msg.Text || directBody != "" {
+		spans = nil
+	}
 	now := r.now()
 	origReceipt := msg.originalReceiptID
 	if origReceipt == "" {
 		origReceipt = receipt.id
 	}
 
+	// A member deleted before its carry existed (during the POST, or while
+	// the hold loop held a copy read before the deletion) is redacted as
+	// the carry is made: by the coalescer's live tombstone, or by the
+	// member's own held row, which the deletion already redacted and which
+	// survives a restart (gp-hsf0). Lock order c.mu -> r.mu, as holdEntry.
+	c := r.coalescer
+	if c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	trusted := append([]string(nil), msg.trustedFilePaths...)
+	members := append([]string{cleanMsg.ProviderMessageID}, batchMessageTS(msg)...)
+	for _, ts := range members {
+		channel := cleanMsg.Conversation.ConversationID
+		e, held := r.state.Entries[originKey(channel, ts)]
+		if !(c != nil && c.isDeletedLocked(channel, ts, time.Now())) && !(held && e.Inbound.Text == deletedBySenderNotice) {
+			continue
+		}
+		// The envelope's files are not told apart by member: a deleted
+		// member's files go with all of them, as applyDeletion drops them.
+		cleanMsg.Attachments, trusted = nil, nil
+		if text, s2, ok := redactBatchMember(cleanMsg.Text, spans, ts); ok {
+			cleanMsg.Text, spans = text, s2
+			continue
+		}
+		cleanMsg.Text, cleanMsg.Attachments, spans = deletedBySenderNotice, nil, nil
+		if directBody != "" {
+			directBody = deletedBySenderNotice
+		}
+	}
 	if r.state.HandoffCarry == nil {
 		r.state.HandoffCarry = map[string]inboundHandoffCarry{}
 	}
@@ -545,7 +680,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			PayloadSHA256: sha,
 		}
 		key := ingestionKey(rec, session)
-		if _, exists := r.state.HandoffCarry[key]; exists {
+		if _, exists := r.state.HandoffCarry[key]; exists || r.carriesLineLocked(rec, session) {
 			continue
 		}
 		r.state.HandoffCarry[key] = inboundHandoffCarry{
@@ -560,8 +695,10 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			TargetSession:     session,
 			DirectBody:        directBody,
 			Inbound:           cleanMsg,
-			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
+			TrustedFilePaths:  trusted,
 			DeliveredAt:       now,
+			BatchMessageTS:    batchMessageTS(msg),
+			BatchSpans:        append([]batchMemberSpan(nil), spans...),
 		}
 		changed = true
 	}
@@ -570,6 +707,19 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			log.Printf("inbound handoff carry persist: %v", err)
 		}
 	}
+}
+
+// carriesLineLocked reports whether a carry already keeps this payload of
+// rec's line for session, under any receipt. A retry of the line gets a new
+// receipt, and so a new journal row and carry key; one carry per line,
+// payload and session keeps the successor to one copy. The caller holds r.mu.
+func (r *inboundRecovery) carriesLineLocked(rec inboundJournalRecord, session string) bool {
+	for _, c := range r.state.HandoffCarry {
+		if c.Channel == rec.Channel && c.MessageTS == rec.MessageTS && c.PayloadSHA256 == rec.PayloadSHA256 && c.TargetSession == session {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *inboundRecovery) rememberRecoveryHandoffCarry(cfg config, e inboundRecoveryEntry, receipt deliveryReceipt) {
@@ -638,7 +788,28 @@ func (r *inboundRecovery) observeHandoffCarry(rec inboundJournalRecord, info tra
 	return carry, true
 }
 
-func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, convID, receiptID string, at time.Time) {
+// markHandoffCarryRedelivered records a carry post gc took for convID. A
+// pending one keeps its receipt polled (followHandoffCarry).
+func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, convID, receiptID string, at time.Time, pending, queued bool) {
+	r.updateHandoffCarry(rec, func(carry *inboundHandoffCarry) {
+		carry.RedeliveryQueued = queued
+		carry.RedeliveredConvID = convID
+		carry.RedeliveredAt = at
+		carry.RedeliveredCount++
+		if receiptID != "" {
+			carry.RedeliveredReceipt = receiptID
+		}
+		carry.RedeliveryPending = pending && receiptID != ""
+		carry.RedeliveryNextAt = time.Time{}
+		if carry.RedeliveryPending {
+			carry.RedeliveryNextAt = at.Add(activeReceiptInterval)
+		}
+	})
+}
+
+// updateHandoffCarry applies change to rec's carry, if it still has one,
+// and saves it.
+func (r *inboundRecovery) updateHandoffCarry(rec inboundJournalRecord, change func(*inboundHandoffCarry)) {
 	if r == nil || len(rec.TargetSessions) == 0 {
 		return
 	}
@@ -649,12 +820,7 @@ func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, 
 	if !ok {
 		return
 	}
-	carry.RedeliveredConvID = convID
-	carry.RedeliveredAt = at
-	carry.RedeliveredCount++
-	if receiptID != "" {
-		carry.RedeliveredReceipt = receiptID
-	}
+	change(&carry)
 	r.state.HandoffCarry[key] = carry
 	if err := r.saveLocked(); err != nil {
 		log.Printf("inbound handoff carry redeliver persist: %v", err)
@@ -833,9 +999,17 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	if !ok || !info.ready || info.convID == "" {
 		return
 	}
+	now := o.currentTime()
+	if carry.RedeliveryPending {
+		o.followHandoffCarry(ctx, r, carry, now)
+		return
+	}
+	if carry.RedeliveryQueued {
+		return
+	}
 	convChanged := carry.ObservedConvID != "" && info.convID != carry.ObservedConvID
 	startedAfterDelivery := carry.ObservedConvID == "" && !info.earliestTS.IsZero() && info.earliestTS.After(r.DeliveredAt)
-	if (!convChanged && !startedAfterDelivery) || carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries {
+	if (!convChanged && !startedAfterDelivery) || carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries || now.Before(carry.RedeliveryNextAt) {
 		return
 	}
 	body := renderHandoffCarryBody(o.cfg, carry)
@@ -845,7 +1019,25 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100), err)
 		return
 	}
-	o.cfg.inboundRecovery.markHandoffCarryRedelivered(r, info.convID, receipt.id, o.currentTime())
+	// gc took the post, and its receipt says whether the line arrived. A
+	// refused or short one leaves the conversation to the carry, which tries
+	// again on a later pass within its bound; a pending one is polled until
+	// gc concludes it (followHandoffCarry). Only then is the line given.
+	verdict := receipt.verdict(o.cfg.deliveryReceiptGate)
+	if verdict == receiptUnconfirmed || verdict == receiptNoRoute {
+		o.cfg.inboundRecovery.updateHandoffCarry(r, func(c *inboundHandoffCarry) {
+			c.RedeliveredCount++
+			if receipt.id != "" {
+				c.RedeliveredReceipt = receipt.id
+			}
+			c.RedeliveryPending = false
+			c.RedeliveryNextAt = now.Add(activeReceiptInterval)
+		})
+		log.Printf("ingestion observer: handoff redeliver chan=%s ts=%s session=%s refused by its receipt: %s",
+			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100), receipt.logField(verdict))
+		return
+	}
+	o.cfg.inboundRecovery.markHandoffCarryRedelivered(r, info.convID, receipt.id, now, verdict == receiptHeld, receipt.queuedAny())
 	if o.cfg.inboundJournal != nil {
 		audit := inboundJournalRecord{
 			Phase:              "handoff_redeliver",
@@ -874,6 +1066,50 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	log.Printf("ingestion observer: handoff redelivered chan=%s ts=%s session=%s conv=%s orig_receipt=%s receipt=%s",
 		sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100),
 		sanitizeReceiptLogValue(info.convID, 64), receiptLogID(r.ReceiptID), receiptLogID(receipt.id))
+}
+
+// followHandoffCarry polls the receipt of a carry post gc answered pending.
+// When gc concludes it refused or short, the conversation goes back to the
+// carry, which posts again within its bound; any other conclusion, or a
+// receipt gc no longer knows, leaves the post given. Until then the carry
+// posts nothing more: gc may still deliver the pending one.
+func (o *ingestionObserver) followHandoffCarry(ctx context.Context, r inboundJournalRecord, carry inboundHandoffCarry, now time.Time) {
+	if now.Before(carry.RedeliveryNextAt) {
+		return
+	}
+	pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	state, receipt, err := pollInboundReceipt(pollCtx, o.cfg, carry.RedeliveredReceipt)
+	cancel()
+	concluded := err == nil && (state == receiptPollConcluded || state == receiptPollUnknown)
+	refused, queued := false, false
+	if err == nil && state == receiptPollConcluded {
+		verdict := receipt.verdict(o.cfg.deliveryReceiptGate)
+		refused = verdict == receiptUnconfirmed || verdict == receiptNoRoute
+		queued = receipt.queuedAny()
+	}
+	o.cfg.inboundRecovery.updateHandoffCarry(r, func(c *inboundHandoffCarry) {
+		if !c.RedeliveryPending || c.RedeliveredReceipt != carry.RedeliveredReceipt {
+			return
+		}
+		c.RedeliveryNextAt = now.Add(activeReceiptInterval)
+		if !concluded {
+			return
+		}
+		c.RedeliveryPending = false
+		if refused {
+			c.RedeliveredConvID = ""
+			c.RedeliveryQueued = false
+		} else {
+			c.RedeliveryNextAt = time.Time{}
+			// A conclusion that still says queued keeps the line gc's; a
+			// receipt gc no longer knows keeps what its answer said.
+			c.RedeliveryQueued = c.RedeliveryQueued || queued
+		}
+	})
+	if refused {
+		log.Printf("ingestion observer: handoff redeliver chan=%s ts=%s receipt=%s concluded refused; the carry tries again",
+			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), receiptLogID(carry.RedeliveredReceipt))
+	}
 }
 
 func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRecord {
@@ -921,7 +1157,7 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 		MessageTS:      msg.ProviderMessageID,
 		ReceiptID:      e.OriginalReceiptID,
 		ProofKind:      proofKind,
-		PayloadSHA256:  ingestionDigest(payload),
+		PayloadSHA256:  pinnedPayloadSHA(msg, payload),
 		Windows:        windows,
 		StartedAt:      startedAt,
 		DeliveredAt:    deliveredAt,
@@ -1024,20 +1260,140 @@ func (r *inboundRecovery) settleBySessionAct(cfg config, act ingestionSessionAct
 			continue
 		}
 		probe := recoveryIngestionProbe(cfg, e)
+		if !slices.Contains(probe.TargetSessions, act.SessionID) {
+			continue
+		}
+		// The entry holds the line for every target session: one session's
+		// act settles it only when each of the others has shown it too, now
+		// or on an earlier pass (ProvenSessions). An act that does not
+		// settle it is kept: that session is never posted the line again.
+		var proofs []*ingestionEvidence
+		var fresh []string
+		missing := false
 		for _, sess := range probe.TargetSessions {
-			if sess != act.SessionID {
+			if sess == "" || slices.Contains(e.ProvenSessions, sess) || slices.Contains(fresh, sess) {
 				continue
 			}
 			p := probe
 			p.TargetSessions = []string{sess}
 			p.CanonicalSessionID = sess
 			proof, _, err := j.sessionActProof(p)
-			if err == nil && proof != nil {
-				r.settleEntryBySessionProof(key, proof)
-				break
+			if err != nil || proof == nil {
+				missing = true
+				continue
 			}
+			proofs = append(proofs, proof)
+			fresh = append(fresh, sess)
+		}
+		r.settleOrKeepSessionProofs(key, e, fresh, proofs, missing)
+	}
+}
+
+// settleOrKeepSessionProofs settles the entry at key when no target session
+// is missing its proof, and otherwise keeps the fresh ones (gp-hsf0). It
+// reports whether it settled the entry or kept a proof.
+func (r *inboundRecovery) settleOrKeepSessionProofs(key string, e inboundRecoveryEntry, fresh []string, proofs []*ingestionEvidence, missing bool) bool {
+	if !missing {
+		proof := latestIngestionProof(proofs)
+		if proof == nil {
+			if len(e.ProvenSessions) == 0 {
+				return false
+			}
+			proof = &ingestionEvidence{Kind: "session_proofs_kept", Timestamp: r.now()}
+		}
+		return r.settleEntryBySessionProof(key, proof)
+	}
+	return r.keepSessionProofs(key, fresh)
+}
+
+// keepSessionProofs records that sessions showed the line of the entry at
+// key, while the entry still waits on its other sessions (gp-hsf0).
+func (r *inboundRecovery) keepSessionProofs(key string, sessions []string) bool {
+	if r == nil || len(sessions) == 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.state.Entries[key]
+	if !ok || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.ManualRecovery || e.Reaction {
+		return false
+	}
+	changed := false
+	for _, s := range sessions {
+		if s != "" && slices.Contains(e.TargetSessions, s) && !slices.Contains(e.ProvenSessions, s) {
+			e.ProvenSessions = append(slices.Clone(e.ProvenSessions), s)
+			changed = true
 		}
 	}
+	if !changed {
+		return false
+	}
+	r.state.Entries[key] = e
+	if err := r.saveLocked(); err != nil {
+		r.dirty = true
+		log.Printf("inbound recovery session-proof persist: %v", err)
+	}
+	log.Printf("inbound HOLD: chan=%s ts=%s shown by %d of its %d sessions; the others are still awaited",
+		e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, len(e.ProvenSessions), len(e.TargetSessions))
+	return true
+}
+
+// splitProvenFanout takes a fanout line off the room road once some of its
+// sessions showed it (gp-hsf0): each session without proof gets its own
+// direct retry, as a split room's missed member does (holdRoomMembersLocked),
+// and the room entry is settled for the sessions that showed it. A room POST
+// would paste the line into those sessions again. It reports whether it
+// split the line; the caller then sends nothing.
+func (r *inboundRecovery) splitProvenFanout(key string) bool {
+	if r == nil {
+		return false
+	}
+	r.retireMu.Lock()
+	r.mu.Lock()
+	e, ok := r.state.Entries[key]
+	if !ok || len(e.ProvenSessions) == 0 || e.inactive() || e.Retiring || e.AliasSessionID != "" || e.RoomRetry || e.Reaction || !e.DeadLetteredAt.IsZero() {
+		r.mu.Unlock()
+		r.retireMu.Unlock()
+		return false
+	}
+	var missing []string
+	for _, s := range e.TargetSessions {
+		if s != "" && !slices.Contains(e.ProvenSessions, s) && !slices.Contains(missing, s) {
+			missing = append(missing, s)
+		}
+	}
+	r.holdRoomMembersLocked(e, missing)
+	e.DeliveredAt = r.now()
+	e.ReplayBlockedReason = ""
+	e.PendingReceipt, e.PendingReceiptID = false, ""
+	e.UncertainSince = time.Time{}
+	e.NextAttemptAt, e.NextPollAt = time.Time{}, time.Time{}
+	e.Reason = "shown by the sessions that took it; each other session gets its own retry"
+	r.state.Entries[key] = compactRecoveryEntry(e)
+	if err := r.saveLocked(); err != nil {
+		r.dirty = true
+		log.Printf("inbound HOLD persist of a fanout split: %v", err)
+	}
+	r.mu.Unlock()
+	r.retireMu.Unlock()
+	if r.finished != nil {
+		r.finished(e)
+	}
+	log.Printf("inbound HOLD settled: chan=%s ts=%s shown by %d of its sessions; %d retried directly, never the room",
+		e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, len(e.ProvenSessions), len(missing))
+	return true
+}
+
+// latestIngestionProof is the proof that came last: a line held for several
+// sessions arrived when the last of them showed it.
+func latestIngestionProof(proofs []*ingestionEvidence) *ingestionEvidence {
+	var latest *ingestionEvidence
+	for _, p := range proofs {
+		if latest == nil || p.Timestamp.After(latest.Timestamp) {
+			latest = p
+		}
+	}
+	return latest
 }
 
 func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, cache map[string][]json.RawMessage, fetchErr map[string]error) {
@@ -1060,8 +1416,20 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 		}
 		e := entries[key]
 		probe := recoveryIngestionProbe(o.cfg, e)
+		// The entry holds the line for every target session, a fanout's
+		// pending member included: it settles only when each of them has
+		// shown the line, on this pass or an earlier one (ProvenSessions).
+		// Until then each proof is kept, and the hold loop polls and
+		// retries only the sessions without one (gp-hsf0).
+		type sessionProof struct {
+			p     inboundJournalRecord
+			proof *ingestionEvidence
+		}
+		var proven []sessionProof
+		var fresh []string
+		missing := false
 		for _, session := range probe.TargetSessions {
-			if session == "" {
+			if session == "" || slices.Contains(e.ProvenSessions, session) || slices.Contains(fresh, session) {
 				continue
 			}
 			messages, ok := cache[session]
@@ -1085,16 +1453,25 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 			if proof == nil && o.cfg.inboundJournal != nil {
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 			}
-			if proof != nil {
-				if o.cfg.inboundRecovery.settleEntryBySessionProof(key, proof) && o.cfg.inboundJournal != nil {
-					if !slices.Contains(p.HandoffSessions, session) {
-						p.HandoffSessions = []string{session}
-					}
-					if err := o.markIngested(p, proof); err != nil {
-						log.Printf("ingestion observer: record recovered ingestion: %v", err)
-					}
+			if proof == nil {
+				missing = true
+				continue
+			}
+			if !slices.Contains(p.HandoffSessions, session) {
+				p.HandoffSessions = []string{session}
+			}
+			proven = append(proven, sessionProof{p: p, proof: proof})
+			fresh = append(fresh, session)
+		}
+		proofs := make([]*ingestionEvidence, 0, len(proven))
+		for _, sp := range proven {
+			proofs = append(proofs, sp.proof)
+		}
+		if o.cfg.inboundRecovery.settleOrKeepSessionProofs(key, e, fresh, proofs, missing) && o.cfg.inboundJournal != nil {
+			for _, sp := range proven {
+				if err := o.markIngested(sp.p, sp.proof); err != nil {
+					log.Printf("ingestion observer: record recovered ingestion: %v", err)
 				}
-				break
 			}
 		}
 	}
@@ -1108,13 +1485,18 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 	if len(probe.TargetSessions) == 0 {
 		return nil
 	}
+	// Every target session must have shown the line, now or on an earlier
+	// pass, as the observer's pass reads it (settleRecoveryBySessionProof):
+	// a session that handed off since keeps its earlier proof (gp-hsf0).
 	obs := &ingestionObserver{cfg: cfg, now: now}
+	var proofs []*ingestionEvidence
 	for _, session := range probe.TargetSessions {
-		if session == "" {
+		if session == "" || slices.Contains(e.ProvenSessions, session) {
 			continue
 		}
 		p := probe
 		p.TargetSessions = []string{session}
+		var proof *ingestionEvidence
 		if cfg.gcAPIBase != "" {
 			reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			messages, err := obs.fetchTranscript(reqCtx, session)
@@ -1123,16 +1505,34 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 				if canonical := obs.resolved[session]; canonical != "" {
 					p.CanonicalSessionID = canonical
 				}
-				if proof := ingestionTranscriptProof(messages, p); proof != nil {
-					return proof
-				}
+				proof = ingestionTranscriptProof(messages, p)
 			}
 		}
-		if cfg.inboundJournal != nil {
-			if proof, _, err := cfg.inboundJournal.sessionActProof(p); err == nil && proof != nil {
-				return proof
+		if proof == nil && cfg.inboundJournal != nil {
+			if act, _, err := cfg.inboundJournal.sessionActProof(p); err == nil {
+				proof = act
 			}
 		}
+		if proof == nil {
+			return nil
+		}
+		proofs = append(proofs, proof)
 	}
-	return nil
+	if len(proofs) == 0 {
+		if len(e.ProvenSessions) == 0 {
+			return nil
+		}
+		return &ingestionEvidence{Kind: "session_proofs_kept", Timestamp: now()}
+	}
+	return latestIngestionProof(proofs)
+}
+
+// pinnedPayloadSHA is the digest of the bytes gc took for msg: the one
+// pinned before a deletion redacted a member of its submission, or else
+// the digest of payload (gp-hsf0).
+func pinnedPayloadSHA(msg externalInboundMessage, payload string) string {
+	if msg.payloadSHA256 != "" {
+		return msg.payloadSHA256
+	}
+	return ingestionDigest(payload)
 }
