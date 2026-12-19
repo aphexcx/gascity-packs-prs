@@ -940,6 +940,15 @@ func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time, includePaste
 			}
 			continue
 		}
+		if h := e.QueuedHandoff; h != nil && !e.DeadLetteredAt.IsZero() {
+			// The room's original targets include proven siblings and
+			// misses with their own retry entries. Only probe copies that
+			// this hand-off still owes, against the original attempt.
+			e.TargetSessions = slices.DeleteFunc(slices.Clone(h.Sessions), func(id string) bool {
+				return slices.Contains(h.Proven, id)
+			})
+			e.OriginalReceiptID, e.HeldAt = h.ReceiptID, h.Since
+		}
 		if len(e.TargetSessions) == 0 && e.AliasSessionID == "" {
 			continue
 		}
@@ -973,6 +982,26 @@ func (r *inboundRecovery) settleEntryBySessionProof(key string, proof *ingestion
 		r.mu.Unlock()
 		r.retireMu.Unlock()
 		return false
+	}
+	if h := e.QueuedHandoff; h != nil {
+		// A single session cannot clear a room's dead letter. Recheck
+		// under the retirement lock in case another proof raced this one.
+		if e.DeadLetteredAt.IsZero() || !slices.Contains(h.Sessions, proof.SessionID) || slices.Contains(h.Proven, proof.SessionID) {
+			r.mu.Unlock()
+			r.retireMu.Unlock()
+			return false
+		}
+		e.QueuedHandoff = h.withProof(proof.SessionID)
+		if !e.QueuedHandoff.provenAll() {
+			r.state.Entries[key] = e
+			if err := r.saveLocked(); err != nil {
+				r.dirty = true
+				log.Printf("inbound recovery late room proof persist: %v", err)
+			}
+			r.mu.Unlock()
+			r.retireMu.Unlock()
+			return false
+		}
 	}
 	arrivedAt := proof.Timestamp
 	if arrivedAt.IsZero() {
@@ -1096,7 +1125,10 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 			}
 			if proof != nil {
-				if o.cfg.inboundRecovery.settleEntryBySessionProof(key, proof) && o.cfg.inboundJournal != nil {
+				if !o.cfg.inboundRecovery.settleEntryBySessionProof(key, proof) {
+					continue
+				}
+				if o.cfg.inboundJournal != nil {
 					if !slices.Contains(p.HandoffSessions, session) {
 						p.HandoffSessions = []string{session}
 					}

@@ -574,9 +574,8 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			if r.Alerted && r.Status == "delivered_unseen" {
 				continue // Keep looking for late proof without another row.
 			}
-			// Report every held message, but claim mail coverage only
-			// where a queue makes the hold loop responsible for the
-			// alarm. Delivered copies keep the observer's normal mail.
+			// Delivered copies keep their usual unseen mail unless
+			// recovery already retired the line with a loss alarm.
 			covered, all := o.reportQueued(r, held, missing)
 			r.AlertVersion = ingestionAlertCoverageVersion
 			r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, covered)
