@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -381,6 +382,66 @@ func TestAckedDrainSplitRoomSurvivesRestart(t *testing.T) {
 	defer g.mu.Unlock()
 	if e.QueuedAt.IsZero() || len(g.posts) != 1 || len(g.direct) != 2 || len(g.direct["s3"]) != 1 || len(g.direct["s4"]) != 1 {
 		t.Fatalf("after restart: queue=%v room=%d direct=%v", e.QueuedAt, len(g.posts), g.direct)
+	}
+}
+
+func TestAckedDeclinedSplitKeepsRoomReplay(t *testing.T) {
+	for _, shape := range []struct {
+		name, id, status string
+		extra            []deliveryReceiptMember
+	}{
+		{"failed summary", "ir-room", "failed", nil},
+		{"unnamed member", "ir-room", "partial", []deliveryReceiptMember{{Status: "delivered"}}},
+		{"uncounted pending", "ir-room", "partial", []deliveryReceiptMember{{SessionID: "s3", Status: "pending"}}},
+		{"no receipt ID", "", "partial", nil},
+	} {
+		for _, sibling := range []deliveryReceiptMember{
+			{SessionID: "s2", Status: "failed"},
+			{SessionID: "s2", Status: "held"},
+			{SessionID: "s2", Status: "partial"},
+			{SessionID: "s2", Status: "delivered", Delivered: 40, DeliveredOK: true, DeliveredUnit: "bytes", Expected: 90, ExpectedOK: true, ExpectedUnit: "bytes"},
+		} {
+			t.Run(shape.name+"/"+sibling.Status, func(t *testing.T) {
+				now := time.Date(2026, 1, 2, 13, 0, 0, 0, time.UTC)
+				g, url := newFakeAckedGC(t)
+				g.now = func() time.Time { return now }
+				m := newTestAckedManager(t, url, "s1", &now)
+				r := recoveryTestConfig(t, url).inboundRecovery
+				r.now = m.now
+				m.cfg.inboundRecovery = r
+				var mails atomic.Int32
+				r.deadLetterAlerts = newDeadLetterAlerts(t.TempDir())
+				r.deadLetterAlerts.send = func(string, string) (operatorMailReceipt, error) {
+					mails.Add(1)
+					return operatorMailReceipt{ID: "mail", Notified: true}, nil
+				}
+				id, _, _, err := m.Admit(examplePending("C1", "101.05", "room").inbound, nil, "U1", "priority", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				mixed := queuedForReplacementReceipt(shape.id, "s1", 90)
+				mixed.status = shape.status
+				mixed.members = append(mixed.members, sibling)
+				mixed.members = append(mixed.members, shape.extra...)
+				m.RecordDispatchResult(id, "s1", "first", true, mixed, nil)
+				e := ackedEntry(m, id)
+
+				// The room replay is s2's only copy before s1's ack retires the line.
+				now = now.Add(time.Minute)
+				m.drainForIncarnation(t.Context(), "s1", "next", "poll")
+				r.tick(false)
+				if _, err := m.AckExplicit(t.Context(), id, "s1", "next"); err != nil {
+					t.Fatal(err)
+				}
+				r.deadLetterAlerts.wait()
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				if !e.QueuedAt.IsZero() || e.RoomSplit != nil || len(g.posts) != 1 || len(g.direct) != 0 || mails.Load() != 0 {
+					t.Fatalf("want one room replay before ack: queued=%v split=%v room=%d direct=%v loss mails=%d",
+						e.QueuedAt, e.RoomSplit, len(g.posts), g.direct, mails.Load())
+				}
+			})
+		}
 	}
 }
 

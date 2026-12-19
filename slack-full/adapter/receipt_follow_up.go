@@ -794,6 +794,15 @@ func (m deliveryReceiptMember) queued() bool {
 	return receiptStatusPending(m.Status) && m.nothingLanded()
 }
 
+func (r deliveryReceipt) memberRefused() bool {
+	for _, m := range r.members {
+		if receiptStatusNegative(m.Status) || (receiptStatusPositive(m.Status) && m.shortfall()) {
+			return true
+		}
+	}
+	return false
+}
+
 // queuedAnswer is the all-safe case. A split room still has an unconfirmed
 // verdict: its missing members need their own deliveries.
 func (r deliveryReceipt) queuedAnswer(gated bool) bool {
