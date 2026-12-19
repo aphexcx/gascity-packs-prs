@@ -194,6 +194,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade
 
+Before rolling back past PR #192, let queued lines settle if possible.
+Older adapters skip replay but count each live queue guard as a hand check
+and can mail a delivery failure while gc still has the line queued. The
+PR #188 adapter also skips retry if gc later confirms failure. Verify the
+receipt and session transcript before acknowledging or resending.
+
 From the peer-parity change (PR 63, gp-j5p4), a city with no `peer_bots.json`,
 or entries naming stale bot ids, receives no peer posts in any reminder.
 They remain readable with `gc slack read` and quoted as thread context.
