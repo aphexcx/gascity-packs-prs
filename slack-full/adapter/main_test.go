@@ -3507,6 +3507,15 @@ func TestTightenStorePermissions(t *testing.T) {
 		tightenStorePermissions(config{})
 	})
 
+	t.Run("setgid in requested mode", func(t *testing.T) {
+		// Exercise the migration's mode calculation on filesystems that
+		// silently strip setgid from the directory fixture below.
+		got := tightenedStoreMode(os.ModeDir|os.ModeSetgid|0o755, 0o700)
+		if got != os.ModeSetgid|0o700 {
+			t.Errorf("requested chmod mode = %v, want setgid and 0700", got)
+		}
+	})
+
 	t.Run("setgid bit preserved on dir", func(t *testing.T) {
 		dir := t.TempDir()
 		inboundDir := filepath.Join(dir, "inbound")
@@ -3520,17 +3529,14 @@ func TestTightenStorePermissions(t *testing.T) {
 			t.Logf("could not select the test process group: %v", err)
 		}
 		if err := os.Chmod(inboundDir, os.ModeSetgid|0o755); err != nil {
-			if os.IsPermission(err) {
-				t.Skipf("host forbids setting setgid on the fixture: %v", err)
+			if !os.IsPermission(err) {
+				t.Fatalf("chmod setgid: %v", err)
 			}
-			t.Fatalf("chmod setgid: %v", err)
+			t.Logf("host forbids setting setgid on the fixture: %v", err)
 		}
 		before, err := os.Stat(inboundDir)
 		if err != nil {
 			t.Fatal(err)
-		}
-		if before.Mode()&os.ModeSetgid == 0 {
-			t.Skip("host stripped setgid before the permission migration ran")
 		}
 		cfg := config{inboundFileStore: inboundDir}
 		tightenStorePermissions(cfg)
@@ -3538,8 +3544,8 @@ func TestTightenStorePermissions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stat: %v", err)
 		}
-		if info.Mode()&os.ModeSetgid == 0 {
-			t.Errorf("setgid bit was stripped: mode = %v", info.Mode())
+		if before.Mode()&os.ModeSetgid != info.Mode()&os.ModeSetgid {
+			t.Errorf("setgid changed: %v -> %v", before.Mode(), info.Mode())
 		}
 		if perm := info.Mode().Perm(); perm != 0o700 {
 			t.Errorf("perm bits = %#o, want 0o700", perm)
