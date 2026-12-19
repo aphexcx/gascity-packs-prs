@@ -3812,7 +3812,9 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// message the adapter already saw from one it missed. A message
 		// the backfill already synthesized and delivered is dropped here
 		// — the late live copy would otherwise double-deliver. An agent
-		// identity app's event records nothing (gp-va02). Nil-safe.
+		// identity app's event records nothing, except that a seat app's
+		// admitted group-DM line is marked seen, and dropped here the same
+		// way when the backfill already delivered it (gp-va02). Nil-safe.
 		if env.Type == "event_callback" {
 			// Re-check the shutdown admission barrier at the ADMISSION
 			// POINT (gp-9e7 round 3, 2a): the entry check races the
@@ -3826,7 +3828,7 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				http.Error(w, "shutting down", http.StatusServiceUnavailable)
 				return
 			}
-			if cfg.inboundLiveness.noteSwitchboardEnvelope(env, trustedTransportName(r), agentApps) == inboundOriginBackfilled {
+			if cfg.inboundLiveness.noteSwitchboardEnvelope(env, trustedTransportName(r), agentApps, cfg.companyGateway.mpimSeatApp) == inboundOriginBackfilled {
 				w.WriteHeader(http.StatusOK)
 				log.Printf("slack event: dropping live copy of a backfilled message event_id=%s team_id=%q",
 					env.EventID, clipTeamIDForLog(env.TeamID))
