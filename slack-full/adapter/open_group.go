@@ -30,6 +30,7 @@ type openGroupResult struct {
 }
 
 const groupIntro = "> asked me to join you here. I can't see the messages from your earlier group, so send me here anything from it you want me to know."
+const groupLinkUnavailable = "I introduced myself in the group but couldn't get the link from Slack."
 
 // Older installations can lack read permissions as well as mpim:write.
 // Keep the same actionable refusal whichever Slack method discovers it.
@@ -214,7 +215,10 @@ func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupR
 	}
 	q := url.Values{"channel": {id}, "message_ts": {ts}}
 	if !g.slack(ctx, "chat.getPermalink?"+q.Encode(), nil, &link) || !link.OK || link.Permalink == "" {
-		res.Message = groupRefusal(link.Error, "I introduced myself in the group but couldn't get the link from Slack.")
+		res.Message = groupLinkUnavailable
+		if advice := groupRefusal(link.Error, ""); advice != "" {
+			res.Message += " " + advice
+		}
 		return res
 	}
 	res.OK, res.Permalink = true, link.Permalink
@@ -254,8 +258,13 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		existing = existing || len(page.Messages) > 0
 		for _, m := range page.Messages {
 			if m.User == bot && strings.HasPrefix(m.Text, "<@") && strings.HasSuffix(m.Text, groupIntro) {
-				if recent && m.TS != "" {
+				// Remember a match even if the link lookup fails. A missing
+				// timestamp must not extend an existing retry window.
+				if !recent || m.TS != "" {
 					g.recent[id] = groupPost{ts: m.TS, at: time.Now()}
+				}
+				if m.TS == "" {
+					return "", true, groupLinkUnavailable
 				}
 				return m.TS, true, ""
 			}
@@ -282,8 +291,14 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		return "", existing, "I couldn't finish opening the group."
 	}
 	post, err := postMessageWithClient(slackAPIClient, g.cfg.slackBotToken, slackPostMessageReq{Channel: id, Text: "<@" + asker + groupIntro})
-	if err == nil && !post.OK && post.Error != "" {
-		return "", existing, groupRefusal(post.Error, unconfirmed)
+	if err == nil && !post.OK {
+		switch post.Error {
+		case "", "fatal_error", "internal_error":
+			// No definite refusal. Slack documents that part of the
+			// operation may have succeeded for both server errors.
+		default:
+			return "", existing, groupRefusal(post.Error, unconfirmed)
+		}
 	}
 	if err != nil || !post.OK || post.TS == "" {
 		g.recent[id] = groupPost{at: time.Now()}
