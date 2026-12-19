@@ -7161,9 +7161,9 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		if cfg.inboundRecovery != nil {
 			cfg.inboundRecovery.rememberHandoffCarry(cfg, msg, result, sessionID, body)
 		}
-		// The body is its own rendering: spans of the envelope's text do
-		// not index it (gp-hsf0).
-		msg.Text, msg.injectionDirect, msg.batchSpans = body, true, nil
+		// The body is its own rendering of the envelope: its spans locate
+		// each member's text inside it (gp-q83hk).
+		msg.Text, msg.injectionDirect, msg.batchSpans = body, true, batchSpansIn(body, msg)
 		result.submission = captureRecoverySubmission(msg)
 		result.targetSessionID = sessionID
 		cfg.inboundRecovery.observe(result)
@@ -7402,11 +7402,11 @@ func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt del
 			cfg.observeNeverSilent(msg, receipt, postErr)
 		}
 	}()
-	preRedact := msg.Text
+	// The redactor runs member by member, so the spans still locate each
+	// member's text in what gc takes (gp-q83hk).
+	text, spans := redactBatchText(msg)
 	msg = redactInboundMessage(msg)
-	if msg.Text != preRedact {
-		msg.batchSpans = nil // offsets no longer exact: fail closed
-	}
+	msg.Text, msg.batchSpans = text, spans
 	body, _ := json.Marshal(map[string]any{
 		"message": msg,
 	})

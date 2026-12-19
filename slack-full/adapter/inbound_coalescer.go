@@ -3306,12 +3306,22 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		var units []string
 		var attachments []externalAttachment
 		var trustedPaths []string
-		for _, p := range batch {
+		var spans []batchMemberSpan
+		at := 0
+		for i, p := range batch {
 			body, files, anchor := p.body, p.files, p.threadAnchor
 			if !p.hasReminderParts() {
 				body = p.inbound.Text
 			}
-			units = append(units, minimalReminder(minimalCfg, p.inbound, body, files, anchor))
+			unit := minimalReminder(minimalCfg, p.inbound, body, files, anchor)
+			if i > 0 {
+				at += len("\n\n")
+			}
+			// Each member's unit is its own text in the block: a deletion
+			// takes that unit alone (gp-q83hk).
+			spans = append(spans, batchMemberSpan{TS: p.inbound.ProviderMessageID, Start: at, End: at + len(unit)})
+			at += len(unit)
+			units = append(units, unit)
 			env.injectionWindows = append(env.injectionWindows, injectionWindow{MessageTS: p.inbound.ProviderMessageID, ThreadTS: p.inbound.ReplyToMessageID, Known: true})
 			attachments = append(attachments, p.inbound.Attachments...)
 			trustedPaths = append(trustedPaths, p.inbound.trustedFilePaths...)
@@ -3320,6 +3330,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		env.Attachments, env.trustedFilePaths = attachments, trustedPaths
 		if len(batch) > 1 {
 			env.DedupKey = coalesceBatchDedupKey(batch)
+			env.batchSpans = spans
 		}
 	} else if len(batch) == 1 {
 		// A single entry uses the same whole-message contract as the

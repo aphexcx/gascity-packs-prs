@@ -94,16 +94,10 @@ func shiftBatchSpans(spans []batchMemberSpan, by int) []batchMemberSpan {
 // and shifts the spans after it. ok is false when the spans do not fit text
 // in order or name no member ts; the caller then redacts the whole text.
 func redactBatchMember(text string, spans []batchMemberSpan, ts string) (string, []batchMemberSpan, bool) {
-	at, prev := -1, 0
-	for i, s := range spans {
-		if s.Start < prev || s.End < s.Start || s.End > len(text) {
-			return text, spans, false
-		}
-		prev = s.End
-		if s.TS == ts {
-			at = i
-		}
+	if !batchSpansFit(text, spans) {
+		return text, spans, false
 	}
+	at := slices.IndexFunc(spans, func(s batchMemberSpan) bool { return s.TS == ts })
 	if at < 0 {
 		return text, spans, false
 	}
@@ -120,6 +114,79 @@ func redactBatchMember(text string, spans []batchMemberSpan, ts string) (string,
 		out[i].End += delta
 	}
 	return text, out, true
+}
+
+// batchSpansFit reports whether spans locate members of text, in order.
+func batchSpansFit(text string, spans []batchMemberSpan) bool {
+	prev := 0
+	for _, s := range spans {
+		if s.Start < prev || s.End < s.Start || s.End > len(text) {
+			return false
+		}
+		prev = s.End
+	}
+	return len(spans) > 0
+}
+
+// transformBatchText applies f to text, member by member: to each member's
+// own text and to the text between them, so the spans of the result still
+// locate each member (gp-q83hk). The text it returns is always f(text); the
+// spans are nil when they did not fit text, or when f applied piece by
+// piece is not f applied whole (a change that crosses a member's edge):
+// no span of the result could then be trusted.
+func transformBatchText(text string, spans []batchMemberSpan, f func(string) string) (string, []batchMemberSpan) {
+	whole := f(text)
+	if !batchSpansFit(text, spans) {
+		return whole, nil
+	}
+	var b strings.Builder
+	out := make([]batchMemberSpan, len(spans))
+	prev := 0
+	for i, s := range spans {
+		b.WriteString(f(text[prev:s.Start]))
+		start := b.Len()
+		b.WriteString(f(text[s.Start:s.End]))
+		out[i] = batchMemberSpan{TS: s.TS, Start: start, End: b.Len(), Deleted: s.Deleted}
+		prev = s.End
+	}
+	b.WriteString(f(text[prev:]))
+	if b.String() != whole {
+		return whole, nil
+	}
+	return whole, out
+}
+
+// redactBatchText is the inbound redactor applied to msg's text, with spans
+// that still locate its members (redactInboundMessage's text).
+func redactBatchText(msg externalInboundMessage) (string, []batchMemberSpan) {
+	return transformBatchText(msg.Text, msg.batchSpans, func(s string) string { return redactAttachmentText(s, msg) })
+}
+
+// batchSpansIn locates msg's members in rendered, a direct body rendered
+// from msg (formatRoomReminder, renderAliasDispatch): the envelope's text
+// stands in it exactly once, as it is or as those renderers print it
+// (redacted, then markup boundaries neutralized). It returns nil when no
+// such form stands in it exactly once (gp-q83hk).
+func batchSpansIn(rendered string, msg externalInboundMessage) []batchMemberSpan {
+	if len(msg.batchSpans) == 0 {
+		return nil
+	}
+	for _, f := range []func(string) string{
+		func(s string) string { return s },
+		func(s string) string { return redactAttachmentText(s, msg) },
+		func(s string) string { return neutralizeMarkupBoundaries(redactAttachmentText(s, msg)) },
+	} {
+		text, spans := transformBatchText(msg.Text, msg.batchSpans, f)
+		if spans == nil {
+			continue
+		}
+		at := strings.Index(rendered, text)
+		if at < 0 || strings.Contains(rendered[at+1:], text) {
+			continue
+		}
+		return shiftBatchSpans(spans, at)
+	}
+	return nil
 }
 
 // carriesMessage reports whether the carry's copy holds the Slack message
@@ -624,11 +691,14 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 	if msg.payloadSHA256 != "" {
 		sha = msg.payloadSHA256
 	}
-	// Spans index the envelope's own text: a redaction that changed it, or
-	// a direct body rendered from it, leaves the whole copy to redact.
-	spans := msg.batchSpans
-	if cleanMsg.Text != msg.Text || directBody != "" {
-		spans = nil
+	// The redactor ran member by member, so the spans still locate each
+	// member's text; a direct body is its own rendering of the envelope,
+	// whose members are located inside it, and it is the copy's text
+	// (gp-q83hk). Without spans a deletion redacts the whole copy.
+	var spans []batchMemberSpan
+	cleanMsg.Text, spans = redactBatchText(msg)
+	if directBody != "" {
+		cleanMsg.Text, spans = directBody, batchSpansIn(directBody, msg)
 	}
 	now := r.now()
 	origReceipt := msg.originalReceiptID
@@ -661,11 +731,11 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		cleanMsg.Attachments, trusted = nil, nil
 		if text, s2, ok := redactBatchMember(cleanMsg.Text, spans, ts); ok {
 			cleanMsg.Text, spans = text, s2
-			continue
+		} else {
+			cleanMsg.Text, cleanMsg.Attachments, spans = deletedBySenderNotice, nil, nil
 		}
-		cleanMsg.Text, cleanMsg.Attachments, spans = deletedBySenderNotice, nil, nil
 		if directBody != "" {
-			directBody = deletedBySenderNotice
+			directBody = cleanMsg.Text
 		}
 	}
 	if r.state.HandoffCarry == nil {
