@@ -406,6 +406,9 @@ func (h recoveryQueuedHandoff) provenAll() bool {
 const queuedHandoffGrace = 10 * time.Minute
 
 const (
+	// Older adapters ignore queued_handoff. Keep their inactive() guard
+	// until a failed poll returns the line to recovery or proof settles it.
+	queuedReplayGuard     = "gc queued this line for its session; do not resend"
 	queuedUnseenReason    = "verify by hand: gc queued it and its session showed no proof of ingestion"
 	queuedNoVerdictReason = "verify by hand: gc queued it and the ingestion observer gave no verdict"
 )
@@ -530,9 +533,9 @@ type inboundRecovery struct {
 	busyRemovals    map[string]chan struct{}
 	// followQueued says the ingestion observer runs, so a line gc queued
 	// can be handed to it (gp-oq5a). readQueued reads the journal's proven
-	// sessions for one receipt; queuedRead marks the hand-offs read once.
+	// sessions by receipt; queuedRead marks the hand-offs read once.
 	followQueued bool
-	readQueued   func(receiptID string) (map[string]bool, error)
+	readQueued   func() (queuedProofIndex, error)
 	queuedRead   map[string]bool
 }
 
@@ -568,6 +571,11 @@ func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
 			for key, e := range r.state.Entries {
 				if e.RetryStep == 0 {
 					e.RetryStep = e.Attempts
+				}
+				// Upgrade handoffs saved before rollback protection existed.
+				if e.observingQueue() && e.ReplayBlockedReason == "" {
+					e.ReplayBlockedReason = queuedReplayGuard
+					r.dirty = true
 				}
 				r.state.Entries[key] = compactRecoveryEntry(e)
 			}
@@ -808,6 +816,7 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	}
 	if h := r.queuedHandoffFor(e, receipt, now, true); h != nil {
 		e.QueuedHandoff, e.NextAttemptAt = h, time.Time{}
+		e.ReplayBlockedReason = queuedReplayGuard
 	} else if receipt.verdict(r.gated) == receiptHeld {
 		e.PendingReceiptID = receipt.id
 		e.PendingReceipt = true
@@ -859,6 +868,7 @@ func logQueuedHandoff(e inboundRecoveryEntry) {
 // into a hand-off: no more polls, no POST, no dead letter yet.
 func (r *inboundRecovery) handOffQueued(key string, e inboundRecoveryEntry, h *recoveryQueuedHandoff) {
 	e.QueuedHandoff = h
+	e.ReplayBlockedReason = queuedReplayGuard
 	e.PendingReceipt, e.PendingReceiptID, e.LegacyUncertain = false, "", false
 	e.NextPollAt, e.NextAttemptAt = time.Time{}, time.Time{}
 	if e.OriginalReceiptID == "" {
@@ -936,6 +946,8 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		switch {
 		case !decided && failed:
 			e.QueuedHandoff = nil
+			e.ReplayBlockedReason = ""
+			delete(r.queuedRead, key)
 			e.PendingReceipt, e.PendingReceiptID = true, next.ReceiptID
 			e.PendingSince, e.NextPollAt, e.NextAttemptAt = next.Since, now, now
 		case decided || concluded:
@@ -1028,10 +1040,12 @@ func (r *inboundRecovery) queuedVerdict(receiptID, message, session string, prov
 // reads the journal itself, which catches a proof recorded before the
 // hand-off existed or whose report a crash lost.
 func (r *inboundRecovery) settleQueued(now time.Time) {
+	// Reconstruct lazily, at most once even when a burst spans receipts.
+	readProofs := sync.OnceValues(r.readQueued)
 	r.mu.Lock()
 	var keys []string
 	for key, e := range r.state.Entries {
-		if e.QueuedHandoff != nil && e.DeadLetteredAt.IsZero() && e.DeliveredAt.IsZero() && e.AcknowledgedAt.IsZero() && !e.Retiring {
+		if e.observingQueue() {
 			keys = append(keys, key)
 		}
 	}
@@ -1056,11 +1070,11 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 		r.mu.Unlock()
 		backstop := !now.Before(h.Since.Add(ingestionQueuedWindow + queuedHandoffGrace))
 		if (first || backstop) && h.Unseen == "" && !h.provenAll() && r.readQueued != nil {
-			proven, err := r.readQueued(h.ReceiptID)
+			proven, err := readProofs()
 			if err != nil {
 				log.Printf("inbound HOLD: journal read for queued receipt %s: %v", receiptLogID(h.ReceiptID), err)
 			} else {
-				for session := range proven {
+				for session := range proven[h.ReceiptID] {
 					r.queuedVerdict(h.ReceiptID, message, session, true)
 				}
 			}
@@ -1070,13 +1084,14 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 		}
 		r.mu.Lock()
 		e, exists := r.state.Entries[key]
-		if !exists || e.QueuedHandoff == nil || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.Retiring {
+		if !exists || !e.observingQueue() {
 			r.mu.Unlock()
 			continue
 		}
 		h = *e.QueuedHandoff
 		if h.provenAll() {
 			e.DeliveredAt = r.now()
+			e.ReplayBlockedReason = ""
 			e.Reason = "ingested by its session after gc queued it"
 			r.state.Entries[key] = compactRecoveryEntry(e)
 			if err := r.saveLocked(); err != nil {
@@ -1457,6 +1472,10 @@ func recoveryOrderKeys(e inboundRecoveryEntry) []string {
 	return keys
 }
 
+func (e inboundRecoveryEntry) observingQueue() bool {
+	return e.QueuedHandoff != nil && e.DeadLetteredAt.IsZero() && e.DeliveredAt.IsZero() && e.AcknowledgedAt.IsZero() && !e.Retiring
+}
+
 func (e inboundRecoveryEntry) inactive() bool {
 	return e.ManualRecovery || e.ReplayBlockedReason != "" || !e.AcknowledgedAt.IsZero() || !e.DeliveredAt.IsZero() || e.QueuedHandoff != nil
 }
@@ -1783,6 +1802,10 @@ func (r *inboundRecovery) tick(startup bool) {
 			// from here, and its verdict ends it (gp-oq5a). A POST's answer
 			// is provisional and keeps its polls (gp-idat).
 			if h := r.queuedHandoffFor(e, receipt, now, sent); h != nil {
+				if receipt.submission != nil {
+					e.Submission = receipt.submission
+				}
+				e.TargetSessions = receiptSessions(receipt)
 				r.handOffQueued(key, e, h)
 				continue
 			}
@@ -2040,7 +2063,7 @@ func (r *inboundRecovery) restoreBusy(e inboundRecoveryEntry) (chan struct{}, []
 	if r.busyMarks == nil || !r.state.Entries[key].BusyReaction {
 		return nil, nil
 	}
-	return r.busyMarks.markBoth(e.Inbound.Conversation.ConversationID, e.Inbound.ReplyToMessageID, e.Inbound.ProviderMessageID)
+	return r.busyMarks.markThread(e.Inbound.Conversation.ConversationID, e.Inbound.ReplyToMessageID, e.Inbound.ProviderMessageID, true)
 }
 
 func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, thread, cutoff string) []busyTaken {
@@ -2544,6 +2567,7 @@ func (r *inboundRecovery) updateNotices() {
 		var latest time.Time
 		dead, unknown, gateOff, paste, acknowledged := false, false, false, false, false
 		unconfirmed := false
+		observing := false
 		for _, e := range entries {
 			if e.Inbound.Conversation.ConversationID != channel || e.HeldAt.Before(n.Since) || e.Reaction || e.Inbound.Actor.IsBot {
 				continue
@@ -2555,11 +2579,20 @@ func (r *inboundRecovery) updateNotices() {
 				acknowledged = true
 				continue
 			}
+			if e.observingQueue() {
+				observing = true
+				break
+			}
 			unconfirmed = unconfirmed || e.DeliveredAt.IsZero()
 			dead = dead || (!e.DeadLetteredAt.IsZero() && e.DeliveredAt.IsZero() && e.AcknowledgedAt.IsZero())
 			unknown = unknown || strings.Contains(e.Reason, "proof unavailable")
 			gateOff = gateOff || strings.Contains(e.Reason, "gate is off")
 			paste = paste || strings.Contains(e.Reason, "submission unconfirmed")
+		}
+		if observing {
+			// Keep an existing notice open without issuing new notices for
+			// receipts that went straight to the observer.
+			continue
 		}
 		text := fmt.Sprintf("Held since %s; handed to the session's terminal by %s, with reading unconfirmed.", n.Since.UTC().Format(time.RFC3339), latest.UTC().Format(time.RFC3339))
 		if paste {
@@ -2744,6 +2777,9 @@ func (r *inboundRecovery) deadLetterAlarmSet(now time.Time) map[string]alarmMess
 func recoveryCountClass(e inboundRecoveryEntry) int {
 	if !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.Reaction || e.Inbound.Actor.IsBot {
 		return 0
+	}
+	if e.observingQueue() {
+		return 1 // the rollback guard is not a request for manual recovery
 	}
 	if e.ManualRecovery || e.ReplayBlockedReason != "" || (e.PendingReceipt && e.PendingReceiptID == "") {
 		return 3
