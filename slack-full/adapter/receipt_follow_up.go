@@ -752,6 +752,9 @@ func (r deliveryReceipt) landedUnconfirmed() bool {
 			// took the complete payload
 		case receiptStatusPending(m.Status) && m.landedWhole():
 			pending++
+		case r.coveredByAnotherSelector(m):
+			// The other row must itself pass this loop's whole-paste test.
+			continue
 		default:
 			return false
 		}
@@ -828,13 +831,23 @@ func (r deliveryReceipt) roomStateFor(session string) roomMemberState {
 	return state
 }
 
+// A second selector for the same session can fail independently. It
+// cannot undo a complete or queued copy. Never group unnamed rows.
+func (r deliveryReceipt) coveredByAnotherSelector(m deliveryReceiptMember) bool {
+	switch m.roomState() {
+	case memberMissed, memberPasting:
+		return m.SessionID != "" && r.roomStateFor(m.SessionID) == memberCovered
+	}
+	return false
+}
+
 // Even if the summary or another member prevents a split, never hold
 // the room replay while a missing copy has no other recovery path.
 func (r deliveryReceipt) memberRefused() bool {
 	for _, m := range r.members {
 		switch m.roomState() {
 		case memberMissed, memberPasting:
-			if m.SessionID != "" && r.roomStateFor(m.SessionID) == memberCovered {
+			if r.coveredByAnotherSelector(m) {
 				continue
 			}
 			return true
