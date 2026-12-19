@@ -1474,6 +1474,7 @@ type externalInboundMessage struct {
 	ackedIncarnationKey  string
 	injectionPrepared    bool
 	injectionDirect      bool
+	injectionRoomRetry   bool
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
 	injectionLeanWindows []injectionWindow

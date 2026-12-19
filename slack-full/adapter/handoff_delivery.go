@@ -768,43 +768,30 @@ func (o *ingestionObserver) currentTime() time.Time {
 	return time.Now()
 }
 
-// owesLine reports whether acknowledged delivery's ledger holds an entry not
-// yet acked for the line with this channel and message ts: a line its drain
-// still owes. An acked entry is one the drain never posts again.
-func (m *ackedDeliveryManager) owesLine(channel, messageTS string) bool {
-	if m == nil || channel == "" || messageTS == "" {
+// The ledger owns a carry only if its drain still owes this session a
+// copy or already posted one to another incarnation. After a split, the
+// drain sends directly to the guaranteed target, never to its siblings.
+func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session string) bool {
+	if m == nil || row.Channel == "" || row.MessageTS == "" {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.state.Entries {
-		if e.Channel == channel && e.MessageTS == messageTS && e.State != "acked" {
+		if e.Channel != row.Channel || e.MessageTS != row.MessageTS {
+			continue
+		}
+		if e.RoomSplit != nil && !slices.Contains(m.targetAliasesLocked(e.TargetSession), session) {
+			continue
+		}
+		if e.State != "acked" {
 			return true
 		}
-	}
-	return false
-}
-
-// postedToAnotherIncarnation reports whether acknowledged delivery's ledger
-// records a post of the line with this channel and message ts to an
-// incarnation other than postedTo, the incarnation the carried row's own post
-// went to (its journal row's incarnation key), whatever the entry's state.
-// For the live dispatch's row that other post is the drain's, to a later
-// incarnation; for the drain's own row it is the live dispatch's, and the
-// drain's row went to the later incarnation itself. A row with no
-// incarnation key (an alias post, a line outside the ledger) is never matched.
-func (m *ackedDeliveryManager) postedToAnotherIncarnation(channel, messageTS, postedTo string) bool {
-	if m == nil || channel == "" || messageTS == "" || postedTo == "" {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, e := range m.state.Entries {
-		if e.Channel != channel || e.MessageTS != messageTS {
+		if row.IncarnationKey == "" {
 			continue
 		}
 		for _, a := range e.Attempts {
-			if a.IncarnationKey != "" && a.IncarnationKey != postedTo {
+			if a.IncarnationKey != "" && a.IncarnationKey != row.IncarnationKey {
 				return true
 			}
 		}
@@ -825,7 +812,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	// ending conversation's queued command after the drain posted it. Any
 	// other line acknowledged delivery acked, which its drain never posts
 	// again, stays with the carry.
-	if m := o.cfg.ackedDelivery; m != nil && (m.owesLine(r.Channel, r.MessageTS) || m.postedToAnotherIncarnation(r.Channel, r.MessageTS, r.IncarnationKey)) {
+	if o.cfg.ackedDelivery.coversHandoff(r, session) {
 		return
 	}
 	info := analyzeTranscript(messages)
