@@ -1148,11 +1148,14 @@ func (r *inboundRecovery) settleBySessionAct(cfg config, act ingestionSessionAct
 			continue
 		}
 		// The entry holds the line for every target session: one session's
-		// act settles it only when each of the others has acted on it too.
-		// Otherwise the observer's pass reads their transcripts.
+		// act settles it only when each of the others has shown it too, now
+		// or on an earlier pass (ProvenSessions). An act that does not
+		// settle it is kept: that session is never posted the line again.
 		var proofs []*ingestionEvidence
+		var fresh []string
+		missing := false
 		for _, sess := range probe.TargetSessions {
-			if sess == "" {
+			if sess == "" || slices.Contains(e.ProvenSessions, sess) || slices.Contains(fresh, sess) {
 				continue
 			}
 			p := probe
@@ -1160,15 +1163,109 @@ func (r *inboundRecovery) settleBySessionAct(cfg config, act ingestionSessionAct
 			p.CanonicalSessionID = sess
 			proof, _, err := j.sessionActProof(p)
 			if err != nil || proof == nil {
-				proofs = nil
-				break
+				missing = true
+				continue
 			}
 			proofs = append(proofs, proof)
+			fresh = append(fresh, sess)
 		}
-		if len(proofs) > 0 {
-			r.settleEntryBySessionProof(key, latestIngestionProof(proofs))
+		r.settleOrKeepSessionProofs(key, e, fresh, proofs, missing)
+	}
+}
+
+// settleOrKeepSessionProofs settles the entry at key when no target session
+// is missing its proof, and otherwise keeps the fresh ones (gp-hsf0). It
+// reports whether it settled the entry or kept a proof.
+func (r *inboundRecovery) settleOrKeepSessionProofs(key string, e inboundRecoveryEntry, fresh []string, proofs []*ingestionEvidence, missing bool) bool {
+	if !missing {
+		proof := latestIngestionProof(proofs)
+		if proof == nil {
+			if len(e.ProvenSessions) == 0 {
+				return false
+			}
+			proof = &ingestionEvidence{Kind: "session_proofs_kept", Timestamp: r.now()}
+		}
+		return r.settleEntryBySessionProof(key, proof)
+	}
+	return r.keepSessionProofs(key, fresh)
+}
+
+// keepSessionProofs records that sessions showed the line of the entry at
+// key, while the entry still waits on its other sessions (gp-hsf0).
+func (r *inboundRecovery) keepSessionProofs(key string, sessions []string) bool {
+	if r == nil || len(sessions) == 0 {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.state.Entries[key]
+	if !ok || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.ManualRecovery || e.Reaction {
+		return false
+	}
+	changed := false
+	for _, s := range sessions {
+		if s != "" && slices.Contains(e.TargetSessions, s) && !slices.Contains(e.ProvenSessions, s) {
+			e.ProvenSessions = append(slices.Clone(e.ProvenSessions), s)
+			changed = true
 		}
 	}
+	if !changed {
+		return false
+	}
+	r.state.Entries[key] = e
+	if err := r.saveLocked(); err != nil {
+		r.dirty = true
+		log.Printf("inbound recovery session-proof persist: %v", err)
+	}
+	log.Printf("inbound HOLD: chan=%s ts=%s shown by %d of its %d sessions; the others are still awaited",
+		e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, len(e.ProvenSessions), len(e.TargetSessions))
+	return true
+}
+
+// splitProvenFanout takes a fanout line off the room road once some of its
+// sessions showed it (gp-hsf0): each session without proof gets its own
+// direct retry, as a split room's missed member does (holdRoomMembersLocked),
+// and the room entry is settled for the sessions that showed it. A room POST
+// would paste the line into those sessions again. It reports whether it
+// split the line; the caller then sends nothing.
+func (r *inboundRecovery) splitProvenFanout(key string) bool {
+	if r == nil {
+		return false
+	}
+	r.retireMu.Lock()
+	r.mu.Lock()
+	e, ok := r.state.Entries[key]
+	if !ok || len(e.ProvenSessions) == 0 || e.inactive() || e.Retiring || e.AliasSessionID != "" || e.RoomRetry || e.Reaction || !e.DeadLetteredAt.IsZero() {
+		r.mu.Unlock()
+		r.retireMu.Unlock()
+		return false
+	}
+	var missing []string
+	for _, s := range e.TargetSessions {
+		if s != "" && !slices.Contains(e.ProvenSessions, s) && !slices.Contains(missing, s) {
+			missing = append(missing, s)
+		}
+	}
+	r.holdRoomMembersLocked(e, missing)
+	e.DeliveredAt = r.now()
+	e.ReplayBlockedReason = ""
+	e.PendingReceipt, e.PendingReceiptID = false, ""
+	e.UncertainSince = time.Time{}
+	e.NextAttemptAt, e.NextPollAt = time.Time{}, time.Time{}
+	e.Reason = "shown by the sessions that took it; each other session gets its own retry"
+	r.state.Entries[key] = compactRecoveryEntry(e)
+	if err := r.saveLocked(); err != nil {
+		r.dirty = true
+		log.Printf("inbound HOLD persist of a fanout split: %v", err)
+	}
+	r.mu.Unlock()
+	r.retireMu.Unlock()
+	if r.finished != nil {
+		r.finished(e)
+	}
+	log.Printf("inbound HOLD settled: chan=%s ts=%s shown by %d of its sessions; %d retried directly, never the room",
+		e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, len(e.ProvenSessions), len(missing))
+	return true
 }
 
 // latestIngestionProof is the proof that came last: a line held for several
@@ -1204,16 +1301,19 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 		e := entries[key]
 		probe := recoveryIngestionProbe(o.cfg, e)
 		// The entry holds the line for every target session, a fanout's
-		// pending member included: it settles only when each of them shows
-		// the line. Until then the hold loop keeps polling and retrying the
-		// rest.
+		// pending member included: it settles only when each of them has
+		// shown the line, on this pass or an earlier one (ProvenSessions).
+		// Until then each proof is kept, and the hold loop polls and
+		// retries only the sessions without one (gp-hsf0).
 		type sessionProof struct {
 			p     inboundJournalRecord
 			proof *ingestionEvidence
 		}
 		var proven []sessionProof
+		var fresh []string
+		missing := false
 		for _, session := range probe.TargetSessions {
-			if session == "" {
+			if session == "" || slices.Contains(e.ProvenSessions, session) || slices.Contains(fresh, session) {
 				continue
 			}
 			messages, ok := cache[session]
@@ -1238,22 +1338,20 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 			}
 			if proof == nil {
-				proven = nil
-				break
+				missing = true
+				continue
 			}
 			if !slices.Contains(p.HandoffSessions, session) {
 				p.HandoffSessions = []string{session}
 			}
 			proven = append(proven, sessionProof{p: p, proof: proof})
-		}
-		if len(proven) == 0 {
-			continue
+			fresh = append(fresh, session)
 		}
 		proofs := make([]*ingestionEvidence, 0, len(proven))
 		for _, sp := range proven {
 			proofs = append(proofs, sp.proof)
 		}
-		if o.cfg.inboundRecovery.settleEntryBySessionProof(key, latestIngestionProof(proofs)) && o.cfg.inboundJournal != nil {
+		if o.cfg.inboundRecovery.settleOrKeepSessionProofs(key, e, fresh, proofs, missing) && o.cfg.inboundJournal != nil {
 			for _, sp := range proven {
 				if err := o.markIngested(sp.p, sp.proof); err != nil {
 					log.Printf("ingestion observer: record recovered ingestion: %v", err)
@@ -1271,12 +1369,13 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 	if len(probe.TargetSessions) == 0 {
 		return nil
 	}
-	// Every target session must show the line, as the observer's pass reads
-	// it (settleRecoveryBySessionProof).
+	// Every target session must have shown the line, now or on an earlier
+	// pass, as the observer's pass reads it (settleRecoveryBySessionProof):
+	// a session that handed off since keeps its earlier proof (gp-hsf0).
 	obs := &ingestionObserver{cfg: cfg, now: now}
 	var proofs []*ingestionEvidence
 	for _, session := range probe.TargetSessions {
-		if session == "" {
+		if session == "" || slices.Contains(e.ProvenSessions, session) {
 			continue
 		}
 		p := probe
@@ -1304,7 +1403,10 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 		proofs = append(proofs, proof)
 	}
 	if len(proofs) == 0 {
-		return nil
+		if len(e.ProvenSessions) == 0 {
+			return nil
+		}
+		return &ingestionEvidence{Kind: "session_proofs_kept", Timestamp: now()}
 	}
 	return latestIngestionProof(proofs)
 }

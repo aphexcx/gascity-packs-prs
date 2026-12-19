@@ -246,18 +246,20 @@ func TestHandoffCarryChecksItsReceipt(t *testing.T) {
 // Codex P2 on packs 163, handoff_delivery.go:1089: a held fanout line is
 // settled by session proof only when every target session shows it. Session
 // A took the line and session B's member is pending with no byte counts, so
-// the hold loop keeps one entry for both. A's transcript alone no longer
-// settles it: the hold loop keeps polling B's receipt, and when gc concludes
-// B failed it posts the line again, as main does for a failed member.
+// the hold loop keeps one entry for both. A's transcript alone does not
+// settle it: the hold loop keeps polling B's receipt, and when gc concludes
+// B failed it retries B alone, never A, which showed the line (the Codex
+// gate's MAJOR 1 on PR 200, gp-hsf0).
 func TestHeldFanoutSettlesOnlyWhenEverySessionShowsTheLine(t *testing.T) {
 	const otherSession = "sess-other-fanout"
 	for i, tc := range []struct {
 		name        string
 		concludeB   string
 		wantExtmsg  int
+		wantDirectB int
 		wantSettled bool
 	}{
-		{name: "B concluded failed after A showed the line", concludeB: "failed", wantExtmsg: 2, wantSettled: true},
+		{name: "B concluded failed after A showed the line", concludeB: "failed", wantExtmsg: 1, wantDirectB: 1, wantSettled: true},
 		{name: "B concluded delivered after A showed the line", concludeB: "delivered", wantExtmsg: 1, wantSettled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -265,6 +267,8 @@ func TestHeldFanoutSettlesOnlyWhenEverySessionShowsTheLine(t *testing.T) {
 			convOld := fmt.Sprintf("conv-old-fanout-%d", i)
 			ts := fmt.Sprintf("17000080%02d.000100", i)
 			rig := newJoinRig(t, bead, convOld, "conv-new-fanout", "DTEST11", ts)
+			peer := &fanoutPeer{id: otherSession}
+			peer.serve(rig)
 			// A living conversation: drop the rig's handoff request.
 			rig.city.mu.Lock()
 			rig.city.transcripts[convOld] = rig.city.transcripts[convOld][:2]
@@ -295,8 +299,9 @@ func TestHeldFanoutSettlesOnlyWhenEverySessionShowsTheLine(t *testing.T) {
 			})
 			c := rig.counts()
 			rig.report(tc.name, c)
-			if c.extmsg != tc.wantExtmsg || c.carry != 0 || c.otherPosts != 0 {
-				t.Fatalf("live posts %d, carries %d, other posts %d; want %d, 0, 0", c.extmsg, c.carry, c.otherPosts, tc.wantExtmsg)
+			if c.extmsg != tc.wantExtmsg || c.carry != 0 || c.otherPosts != tc.wantDirectB || peer.directPosts() != tc.wantDirectB {
+				t.Fatalf("live posts %d, carries %d, other posts %d, B's direct retries %d; want %d, 0, %d, %d",
+					c.extmsg, c.carry, c.otherPosts, peer.directPosts(), tc.wantExtmsg, tc.wantDirectB, tc.wantDirectB)
 			}
 			if c.deadLetters != 0 || c.lossMails != 0 {
 				t.Fatalf("dead-letter rows %d, loss mails %d; want none", c.deadLetters, c.lossMails)
