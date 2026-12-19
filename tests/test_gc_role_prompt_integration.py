@@ -214,22 +214,19 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "CLAIMED_CONTINUATION_GROUP" in prompt
     assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
     assert "An absent key is an empty value, never a failed claim." in prompt
+    # Keep the guard-tested commands intact when the worker role is rendered.
+    for block, after, before in (
+        (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        (RENDERED_CAPTURE, "On `action=work`, read", "While you hold the bead"),
+    ):
+        fenced_block = "```bash\n" + block + "```"
+        assert prompt.count(fenced_block) == 1, block
+        assert prompt.index(after) < prompt.index(fenced_block) < prompt.index(before), block
     assert prompt.count("BOUNDED WAIT") == 1
     # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
     # in one paragraph with the role's redaction sentence, just before the
     # bounded wait.
     assert prompt.count(GUARD_BLOCK_WORDS) == 1
-    # gp-tvcx: the boundary test renders as a block of literal commands in
-    # Workspace, and the bead read as one saved file and jq, at the claim
-    # read in Claim and after the bounded wait.
-    for block, after, before in (
-        (RENDERED_CLAIM_READ, "On `action=work`, read", "Use no bead id except"),
-        (RENDERED_WAIT_READ, "forbids a silent idle", "Before ending a turn, check your last paragraph."),
-        (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
-    ):
-        fenced_block = "```bash\n" + block + "```"
-        assert prompt.count(fenced_block) == 1, block
-        assert prompt.index(after) < prompt.index(fenced_block) < prompt.index(before), block
     guard_tail, after_guard = prompt.split(GUARD_BLOCK_WORDS, 1)[1].split("\n\n", 1)
     assert " ".join(guard_tail.split()) == GUARD_BLOCK_REDACT
     assert after_guard.startswith("BOUNDED WAIT:")
@@ -273,6 +270,14 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
         "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
         "with the block and both errors in the close reason."
     ) in close
+    # The postmortem note (gp-kdqx) renders once, as written, at the end of the
+    # blocked or abandoned bullet: after the guard-block clause, and the blank
+    # line after it ends the bullet list.
+    assert prompt.count(POSTMORTEM_LINES) == 1
+    assert ("  and both errors in the close reason.\n" + POSTMORTEM_LINES
+            + "\nA bead that names any other `gc.work_outcome` word") in prompt
+    blocked = close.split("- `blocked` or `abandoned`:", 1)[1].split(" A bead that names any other", 1)[0]
+    assert blocked.endswith(" ".join(POSTMORTEM_LINES.split()))
     # The five gc.work_outcome words the close gate accepts, one bullet each
     # (blocked and abandoned share one), and the recorder's ran and artifact forms.
     for bullet in ("- `shipped`:", "- `ran`:", "- `no-op`:", "- `blocked` or `abandoned`:"):
@@ -774,23 +779,46 @@ GUARD_BLOCK_REDACT = (
     "write any secret or private message text in the blocked command (a token, "
     "a key, a password, a signed URL, the words of a message) as a placeholder."
 )
-# gp-tvcx: the literal forms the shell guard passes, as the worker renders them
-# (tests/test_gc_role_worker_fragment.py pins the same text in the fragment).
 RENDERED_BOUNDARY = r"""printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
-git -C "$GC_DIR" rev-parse --show-prefix
-git -C "$GC_DIR" rev-parse --show-toplevel
-git -C "$GC_RIG_ROOT" rev-parse --show-toplevel
-git -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir
+pwd -P
+git -C /work/lane rev-parse --show-toplevel
+git -C /work/lane rev-parse --git-common-dir
+git -C /work/lane branch --show-current
 """
-RENDERED_CLAIM_READ = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
-jq -r '.[0].description' .gc/claimed-bead.json
-jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
-jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
+RENDERED_CAPTURE = """mkdir -p /abs/literal
+gc bd show ID --json | dcg create-new /abs/literal/claim.json
+jq -er '.[0] | select(.id == "ID") | .description' /abs/literal/claim.json
 """
-RENDERED_WAIT_READ = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
-jq '.[0] | {id, status, assignee, "gc.session_id": .metadata["gc.session_id"]}' .gc/claimed-bead.json
-jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
-"""
+
+# The postmortem note's lines at the end of the blocked or abandoned bullet
+# (gp-kdqx), byte for byte, with the two phrases the mayor's ruling changed
+# and the RULE head that names a check first (gp-rhgs);
+# tests/test_gc_role_worker_fragment.py pins the fragment to them.
+POSTMORTEM_LINES = (
+    "  Before a blocked or abandoned close, write one postmortem note\n"
+    "  of at most 1,500 characters\n"
+    "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
+    '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
+    '  ticket, a papercut, or "nothing yet"), RULE (first `CHECK: <path> <the\n'
+    "  lint, hook, guard refusal, spec-lint row or test in it that now fails\n"
+    "  on this mistake>`, the path first: a city file as\n"
+    "  `$GC_CITY_PATH/<its path under the city>`, never the expanded path, or\n"
+    "  a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line\n"
+    "  on how it was shown to fail on the mistake, or `not proven` and the\n"
+    "  read that would tell; else `PROPOSED:` one sentence of manner for the\n"
+    "  mayor, only when no check can catch the mistake, with\n"
+    "  `JUDGMENT: <why no check can>` on its own line; or `none, because ...`),\n"
+    "  and SOURCES. Its first line\n"
+    "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
+    "  (your evidence folder when you have one) and add it to the bead as one\n"
+    '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'
+    "  city's prompt names a postmortem home, also copy it there as\n"
+    "  `<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close\n"
+    "  reason. The note is a record, not a rule: add no rule, memory or prompt\n"
+    "  line for it. A guard-block close with no wait writes the same note, with any\n"
+    "  secret or private message text from the blocked command written as a\n"
+    "  placeholder.\n"
+)
 CODE_OWNERSHIP_SENTENCE = (
     "This codebase is yours: what it's for and how it's built are your call, "
     "and you'll keep building on it."

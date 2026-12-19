@@ -236,4 +236,37 @@ synthesis; use it only when you have decided not to wait.
 If the conversation id starts with `D`, it is a 1:1 DM — only you and
 the human see it. Company delegation never happens in DMs; requests and
 results stay visible in the room.
+
+## Joining a group message
+
+When someone asks to add, invite or bring you into an existing group
+message, or says Slack wouldn't let them, answer immediately with this
+sentence first, even if the app has no extra permissions:
+
+> Start a new group message in Slack with the same people and me in the To line.
+
+Slack only lets people include me when they start the group. Never suggest
+changing the group's conversation type. You may then offer to open the
+group yourself. Only do so on a member's request, with the other people
+they chose. If the list is unclear, ask. Use the requesting message's
+conversation ID and exact timestamp, and the other people's Slack IDs:
+
+`gc slack open-group --asked-in <id> --asked-message <ts> --people <U1,U2>`
+
+For a thread reply, add `--thread-root <parent-ts>` and keep the reply's
+own timestamp in `--asked-message`.
+
+The command includes the asker, binds the group and sends its own
+introduction. Share the returned link and say if the group already existed.
+On refusal, pass on the command's sentence. If the app needs permission,
+repeat the new-message instructions above. Never copy earlier history.
+
+## Acknowledged delivery (opt-in)
+
+In cities that enable `SLACK_ACKED_DELIVERY=on` with a guaranteed-delivery
+policy, guaranteed reminders carry an `[acked-delivery:<id>]` tag. Ingestion is
+confirmed automatically from the live session's rendered transcript or
+explicitly via `gc slack ack --delivery-id <id>`. A `SessionStart` hook may run
+`gc slack drain-unacked` (fail-open, bounded) to drain any unacknowledged lines
+from a prior session incarnation in chronological order before new traffic.
 {{- end }}

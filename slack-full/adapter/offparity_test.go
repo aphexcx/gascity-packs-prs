@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -318,6 +319,32 @@ func TestOffParityWithTheBaseNeverSilentOn(t *testing.T) {
 }
 
 func offParityScript(t *testing.T, neverSilent bool) {
+	// Run the script in an isolated test subprocess so captureLog observes
+	// only log lines emitted by this script itself, never background timers
+	// (such as retrying coalescers) left running by earlier tests in the same
+	// package test binary.
+	if os.Getenv("GO_OFF_PARITY_SUBPROCESS") != "1" {
+		target := "^TestOffParityWithTheBase$"
+		if neverSilent {
+			target = "^TestOffParityWithTheBaseNeverSilentOn$"
+		}
+		args := []string{"-test.run=" + target, "-test.count=1"}
+		if testing.Verbose() {
+			args = append(args, "-test.v")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+		cmd.Env = append(os.Environ(), "GO_OFF_PARITY_SUBPROCESS=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("isolated off-parity run (%s) failed: %v\n%s", target, err, string(out))
+		}
+		if testing.Verbose() {
+			t.Logf("\n%s", strings.TrimSpace(string(out)))
+		}
+		return
+	}
 	now := time.Now()
 	sec := strconv.FormatInt(now.Unix(), 10)
 	ts := func(n int) string { return fmt.Sprintf("%s.%06d", sec, n) }
@@ -535,3 +562,45 @@ var (
 	offParityWantLogs    = []string{"company: roster-drift eligibility overlay admitted agent=riley bot_user_id=U0AAAAAA2 room=orchestrator-team channel=C0AAAAAAA (live channel member, directory roster stale — recapture declaratively)", "inbound: chan=CEXAMPLE user=U0AAAAAA1 ts=<now>.000103 thread= target=\"\" bot_mention=true files=0 spooled=0 text=24ch posted=24ch receipt=unsupported", "inbound: chan=CEXAMPLE user=U0AAAAAA1 ts=<now>.000104 thread= target=\"\" bot_mention=false files=0 spooled=0 text=15ch posted=15ch receipt=unsupported", "inbound: chan=DEXAMPLE user=U0AAAAAA1 ts=<now>.000101 thread= target=\"\" bot_mention=false files=0 spooled=0 text=16ch posted=16ch receipt=unsupported", "inbound: chan=GEXAMPLE user=U0AAAAAA1 ts=<now>.000102 thread= target=\"\" bot_mention=true files=0 spooled=0 text=23ch posted=23ch receipt=unsupported", "publish-file: conv=CEXAMPLE file=answer.txt size=9 reply_to= session= as=\"\"", "publish: conv=CEXAMPLE text=32ch posted=32ch reply_to= idem=offparity-root session=gc-offparity as=\"\" mentions_rewritten=false", "publish: conv=CEXAMPLE text=33ch posted=33ch reply_to=<now>.000300 idem=offparity-child session=gc-offparity as=\"\" mentions_rewritten=false", "react: op=reactions.add conv=CEXAMPLE ts=<now>.000103 emoji=thumbsup"}
 	offParityWantState   = []string{".gc/", ".gc/slack/", ".gc/slack/inbound-journal/", ".gc/slack/inbound-journal/<date>.jsonl rows=accepted@CEXAMPLE/<now>.000103/thread=,accepted@CEXAMPLE/<now>.000104/thread=,accepted@DEXAMPLE/<now>.000101/thread=,accepted@GEXAMPLE/<now>.000102/thread=,reaction@CEXAMPLE/<now>.000103/thread=,reply@CEXAMPLE/<now>.000501/thread=,reply@CEXAMPLE/<now>.000502/thread=<now>.000300", ".gc/slack/publish-receipts/", ".gc/slack/publish-receipts/11f3a8939e248e75a8027adc52c8b4f2f94cab4b721b1f5a176f82cd0e923876.json message=<now>.000502 thread=<now>.000300 reply_to=<now>.000300 delivered=true readback=confirmed", ".gc/slack/publish-receipts/ed059699115662aeca1fcd2785a50a6348f8f6877ae71e9b6bb765319f9f2a51.json message=<now>.000501 thread= reply_to= delivered=true readback=confirmed", "uploads/", "uploads/answer.txt"}
 )
+
+// TestAckedDeliveryOffParityUnsetAndOff verifies that with SLACK_ACKED_DELIVERY
+// unset or explicitly "off", the adapter's turns, vendor calls, company
+// counters, healthz output, logs, state tree (no acked-delivery ledger or
+// never-silent-health.json), and /never-silent/status schema (no acked_delivery
+// key) remain byte-for-byte identical to the base. Passes on origin/main by
+// construction.
+func TestAckedDeliveryOffParityUnsetAndOff(t *testing.T) {
+	for _, val := range []string{"", "off"} {
+		name := "unset"
+		if val != "" {
+			name = "off"
+		}
+		for _, neverSilent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/never_silent_%t", name, neverSilent), func(t *testing.T) {
+				t.Setenv("SLACK_ACKED_DELIVERY", val)
+				offParityScript(t, neverSilent)
+
+				// Also verify /never-silent/status omits acked_delivery when feature is off.
+				city := t.TempDir()
+				t.Setenv("NEVER_SILENT", "")
+				if neverSilent {
+					t.Setenv("NEVER_SILENT", "on")
+				}
+				cfg := config{cityPath: city, cityName: "test-city"}
+				var err error
+				if cfg.neverSilent, err = newNeverSilent(cfg, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				rec := httptest.NewRecorder()
+				cfg.neverSilentStatus(rec, httptest.NewRequest(http.MethodGet, "/never-silent/status", nil))
+				var payload map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+					t.Fatalf("parse /never-silent/status: %v", err)
+				}
+				if _, exists := payload["acked_delivery"]; exists {
+					t.Fatalf("OFF-PARITY /never-silent/status leaked acked_delivery when SLACK_ACKED_DELIVERY=%q: %s", val, rec.Body.String())
+				}
+			})
+		}
+	}
+}

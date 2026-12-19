@@ -463,16 +463,17 @@ which bypasses `/publish` entirely and is unaffected by this guard.
 An accepted channel, DM, peer-bot message or alias injection whose receipt does
 not vouch for delivery becomes a durable **HOLD**, outside the normal coalescing
 buffer. Fresh traffic continues. Recovery preserves Slack timestamp order per
-target session, using the channel only when no session is known. The quiet
-ladder attempts at 20s, 1m20s, 3m20s, 8m20s and 18m20s, then makes a final attempt
+target session, using the channel only when no session is known. Active holds
+retry after five seconds when a `held` or `failed` receipt explicitly reports
+zero bytes delivered overall and for every recipient. The quiet ladder for
+other failures attempts at 20s, 1m20s, 3m20s, 8m20s and 18m20s, then makes a final attempt
 at the default 30-minute bound. Longer bounds permit 15-minute intervals.
 A vouch releases held lines for that session, at most once per line per minute.
 A follower's due rung wakes its FIFO head; when that head settles, due followers
 run in order in the same tick.
 After an HTTP 2xx receipt says `held` and all its members and parsed counts agree
 that nothing landed, the adapter records the time of the answer. With receipt
-checking enabled, it offers the oldest eligible line again after 60 seconds,
-or sooner when an existing trigger makes it due.
+checking enabled, it offers the oldest eligible line again within 60 seconds.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -483,11 +484,51 @@ or sooner when an existing trigger makes it due.
 | `SLACK_INBOUND_REPLAY_MAX_AGE` | `24h` | Positive duration limiting automatic and bare-command replay; `0` or `off` disables those paths |
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
-receipts, targets and deadlines across restart. Pending receipts use their own
-clock: every 5 seconds, widening to 30 seconds after two minutes, including
-after replay. Polls do not consume repost rungs. Nothing pending is reposted
-until gc establishes loss. The gc gf-52ym `held` status means nothing landed
-and permits a retry; per-member composer details remain recorded as evidence.
+receipts, targets and deadlines across restart. Active holds poll pending
+receipts every five seconds. Lines in one batch share a receipt check during
+each recovery pass. Polls do not consume repost rungs. At the hold bound,
+including on startup, the adapter checks a pending receipt one last time.
+For a line gc queued for a session, the ingestion observer keeps watching
+for proof for up to 30 minutes even if the hold bound ends sooner. With
+a shorter bound, a failure after the last poll can go unreported until
+that observation window ends. If the final journal write fails, the
+adapter saves the conclusion and retries the write across restarts without
+polling gc again. After settlement, repeated failures slow to one retry per
+minute. A line that went straight into gc's queue does not delay an earlier
+hold notice in the room.
+
+When gc queues or delivers one room member's copy and reports a failed,
+held or incomplete copy for another member, the adapter retries only the
+missing copies through direct session messages. If two selectors name the
+same session, a complete or queued copy takes precedence over a failed one.
+A replacement session can receive a guaranteed message directly when its
+predecessor received the paste but did not acknowledge it.
+
+When nobody was queued, the observer sends an unseen alert after three
+minutes without proof of a delivered copy. It keeps looking for late proof
+without recording a dead letter. A queued copy, including a queued direct
+retry, has a 30-minute window.
+
+A response that lists members is already gc's conclusion. For a partial
+paste, the adapter normally reads those same counts at the first five-second
+poll and retries that member directly. If the session has already shown the
+whole line, the adapter skips the retry. If lookup stays unavailable, the
+observer keeps checking the session transcript. A paste still unproven
+after 40 minutes is reported for manual verification. If the last poll at
+the hold bound first identifies a missed member, the adapter records a dead
+letter and sends an alert for that member without another send.
+
+For other pending receipts, proof of delivery or a complete paste settles
+the line. Otherwise the line needs verification by hand. The adapter records
+a dead letter and alerts the
+mayor once, then stops polling and blocks replay. An unknown receipt ID alone
+never authorizes another paste.
+
+A replay that gets a new pending receipt has its own hold bound starting at
+that submission. Its polls slow to every 30 seconds after two minutes.
+If it expires, the original dead letter remains open for verification without
+a second alert. The gc gf-52ym `held` status means nothing landed and permits
+a retry. Per-member composer details remain recorded as evidence.
 An unpollable receipt or a concluded `pending` without landing evidence stays
 visible for verification by hand and cannot block later lines. Pending deliveries
 can hold their FIFO only within the bound.
@@ -544,6 +585,12 @@ bots, archived channels and permanent edit refusals end that incident's notice.
 
 For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and less than a day old. The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
+### Messages in flight across a session handoff
+
+When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
+
+With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger still owes (held and not yet acked): that line's own drain posts it to the new incarnation when the session starts, so the successor receives it once, not twice. It also stands down, acked since or not, for a line the ledger records as posted to an incarnation other than the one the carried post went to: the drain has already given that line to the later incarnation. Any other line acknowledged delivery has acked, which its drain never posts again, stays with the carry. One order is left open: acknowledged delivery's poll acks a line off an ending conversation's queued command by its plain per-line proof. There, if the ledger recorded no attempt for the live post (an unconfirmed receipt), the successor can receive the line twice; if the drained paste is acked off a first conversation of the new incarnation that also ends, the next conversation receives it from neither road, and the observer's ingestion alert fires. It closes when that poll takes the observer's transcript-level proof (pull request 164).
+
 These posts use `chat.postMessage`/`chat.update` outside the session act
 journal. They cannot count as session acknowledgement or own-thread evidence.
 The hourglass is removed on HOLD and restored after confirmed recovery of an
@@ -561,7 +608,8 @@ concurrent message/app-mention twin cannot add a stale hourglass after removal.
 Dead letters within the configured age limit replay at startup, on a vouched
 delivery to their target, or through
 `gc slack inbound-redrive --conversation-id C…`. A marked line is also offered
-every 60 seconds until the replay age ends. The bare verb prints how many
+every 60 seconds until the replay age ends. An explicit redrive that still
+finds a held composer can trigger one earlier retry. The bare verb prints how many
 records it skips for age and the oldest skipped timestamp. To deliberately
 replay older history, use `--include-older`; the CLI previews and flushes the
 eligible count before requesting replay. The service log records the flag and
@@ -581,6 +629,11 @@ receipt; after proven loss, it refreshes the destination and FIFO before any
 replacement send. Its mention-only routing record remains
 provisional while held, is removed on refusal/dead-letter, and becomes confirmed
 with a fresh timestamp after recovery, including after restart.
+
+In supervised cities, `inbound-redrive`, `company-status`, `company-redrive`
+and `company-redact` use the private Slack service through `GC_API_SOCKET`
+or `GC_API_BASE_URL`. Explicit `GC_SERVICE_SOCKET` or `LISTEN_INTERNAL`
+settings select the adapter directly. Standalone fallback is `127.0.0.1:8766`.
 
 Use `gc slack inbound-redrive --conversation-id C… --acknowledge MESSAGE_TS`
 after checking an outstanding line by hand. This appends `acknowledged_at`
@@ -621,7 +674,9 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 
 | Location | Added fields | Meaning and zero default |
 | --- | --- | --- |
-| Entry and history | `replay_blocked_reason` | Empty permits existing eligibility; nonempty requires a hand check and prevents replay/FIFO blocking |
+| Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
+| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Absent for ordinary holds. |
+| Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
 | Entry and history | `reaction_receipt_generation` | Zero is the initial/legacy receipt; increases when a buffered reaction acquires a new receipt so older history writes cannot replace it |
@@ -645,8 +700,8 @@ retains original records. Delivery remains at least once: a crash after gc
 vouches but before durable completion can repeat a notification. This work
 changes only `slack-full`; other adapters need their own assessment.
 
-While gc holds a session's input box closed to a line, the adapter posts that
-session's oldest held line to gc once a minute, for at most 24 hours a line.
+After dead-lettering, the adapter offers a session's oldest composer-held
+line once a minute for up to 24 hours by default.
 Each such post costs gc up to 30 seconds of waiting for the session and one read
 of its pane, and costs the adapter one log line, one journal row and two saves
 of its state file. A line that has its 30 minute row and is still marked keeps
@@ -1174,6 +1229,7 @@ package docstring at the top of that file. Summary:
 | `INBOUND_FILE_TTL`             | `168h` (7 days)                                  | Janitor retention. `0` disables sweeping.                                       |
 | `INBOUND_FILE_SWEEP_INTERVAL`  | `1h`                                             | Janitor scan period. `0` disables sweeping.                                     |
 | `SLACK_DISPATCH_CONCURRENCY`   | `50`                                             | Cap on in-flight inbound-dispatch goroutines (slash-command, slack-event, alias-resolved). On saturation the adapter drops the dispatch with a `dispatch queue full` log line; the inbound POST itself is not affected. Must be a positive integer; 0/negative/non-numeric values fail at startup. (sec-S-04) |
+| `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` | `6`                                          | How many native tags of the adapter's bot user one bot outside `peer_bots.json` may deliver an hour, marked as an outside party's words. Over it, tags are held for the channel's next delivery and alarmed to the mayor. `0` delivers none. Negative or non-numeric values fail at startup. See [Peer posts](adapter/SETUP.md#peer-posts). (gp-expz) |
 | `SLACK_APP_TOKEN`              | unset                                            | `xapp-…` app-level token (`connections:write`). Enables the **Socket Mode** inbound transport: the adapter dials out to Slack over a WebSocket and receives events/slash-commands/interactions with no public Request URL (gp-3og). Unset = HTTP Events API only. |
 | `SLACK_SOCKET_MODE`            | `auto`                                           | Socket Mode policy: `auto` (connect iff `SLACK_APP_TOKEN` is set), `on` (require the token; fail startup without it), `off` (never connect — rollback lever). |
 | `SLACK_LIVENESS_STALL_AFTER`   | `10m`                                            | Inbound-liveness watchdog: with zero inbound events for this long, probe watched channels' history (`conversations.history` via the bot token) for human messages the adapter never received, and **alarm** if any exist. `0` disables the watchdog. |
@@ -1323,7 +1379,23 @@ curl -s -X POST -H "Content-Type: application/json" -H "X-GC-Request: cutover" \
 gc events --city "${GC_CITY_NAME:-<city>}" --type extmsg.inbound --since 2m
 ```
 
-Rollback: remove (or comment out) the `[[service]]` block in
+**Rolling back the adapter binary**
+
+> after a rollback, a 'did not reach the session' mail for a line queued before it is expected: read the room before acting on it
+
+Rolling back to PR #192 while a split room delivery is active can repost
+the whole room and also send the saved direct retry, causing duplicates.
+
+Before switching to a version from
+before PR #192, check for live `queued_handoff` entries. If possible, let
+them settle first. Older adapters honor the no-replay guard but count each
+such line as a hand check. Their dead-letter alarm can mail “a message did
+not reach the session” while gc still has the line queued. The version from
+PR #188 also leaves the line blocked if gc later reports failure. Check the
+session transcript and receipt before acknowledging a delivered line or
+recovering a confirmed loss. The alarm alone is no reason to resend.
+
+To roll back the service configuration, remove (or comment out) the `[[service]]` block in
 `pack.toml`, `gc reload`, then restart the manual adapter via the
 legacy script:
 

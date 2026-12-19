@@ -1,0 +1,15 @@
+# marketplace: one skill for a city's mayor.
+#
+# Before the mayor builds or installs what its owner asks for, it sends
+# search words of its own making to the Dynasty marketplace's search
+# address, offers at most three listings that fit, and on the owner's yes
+# installs a listed gc pack at its pinned commit with `gc import add`. It
+# installs nothing else and never asks for a key in chat.
+#
+# The pack holds no program, no service and no key: only
+# skills/marketplace/SKILL.md. README.md says what it sends and to whom.
+
+[pack]
+name = "marketplace"
+version = "0.0.1"
+schema = 2

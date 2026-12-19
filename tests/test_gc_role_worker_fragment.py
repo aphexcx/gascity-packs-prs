@@ -36,6 +36,14 @@ def test_claim_section_tolerates_omitted_lifecycle_keys() -> None:
     assert "An absent key is an empty value, never a failed claim." in claim
 
 
+def test_claim_evidence_uses_a_fresh_literal_path_after_lane_checks() -> None:
+    claim = fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+    capture = "gc bd show ID --json | dcg create-new /abs/literal/claim.json"
+    assert claim.index("prove and pin your lane") < claim.index("mkdir -p /abs/literal") < claim.index(capture)
+    assert "choose a fresh literal filename" in claim
+    assert not re.search(r'gc bd show [^\n]*>\s*"?\$', fragment())
+
+
 def blocked_wait_paragraph() -> str:
     text = fragment()
     assert text.count("BOUNDED WAIT") == 1
@@ -165,6 +173,8 @@ STAGED_HAND_BACK = (
     # (b) the order: record, keys, hand-back message, give the bead back
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
     "add every known commit, PR, review and evidence flag",
+    "When the recorder's `provenance --help` lists `shipped|staged|ran` for files, use "
+    "`--artifact` and `--sha256` for a staged file and omit `--commit`.",
     # a delivered file outlives the lane, as a shipped artifact does
     "keep a delivered file at a durable absolute path outside your lane worktree, never a "
     "temporary directory, and name its directory with `--evidence-dir` and its path in the "
@@ -389,10 +399,13 @@ RAN_AND_ARTIFACT_CLOSE = (
     # The ran form, in the words of the recorder's help.
     "Use `ran` for a completed run with no deliverable: "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.',
-    # The artifact form and its conditions, in the words of the recorder's help.
-    "A shipped artifact requires an absolute path to a regular file and the SHA-256 of its "
-    "contents in 64 lowercase hex digits. For a staged directory, supply its manifest file. "
-    "Files inside a Git work tree must be ignored to use this form: "
+    # Shipped files, staged manifests and run reports use the same verifier.
+    "For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit `--commit`. "
+    "Supply the absolute path to a regular file and the SHA-256 of its contents in 64 lowercase "
+    "hex digits. For a staged directory, pass the path to `SHA256SUMS` and hash that file. "
+    "When recording `SHA256SUMS`, the recorder verifies each listed file in the folder "
+    "against its digest, and the summary reads only the stored records. "
+    "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
     '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
     "The recorder stores the verified path in `gc.work_commit`.",
@@ -700,24 +713,31 @@ def test_session_outside_a_lane_creates_no_worktree_and_fails_closed_no_lane() -
         "no conditional workspace paragraph: there is no fallback to condition"
     )
 
-    # ONE paragraph for a session outside a lane, after the primary text.
+    # Check the commands, the comparison and the no-lane rule in order.
     workspace = workspace_section()
     opener = "A session outside a gc-made lane has no lane"
-    no_lane = [para for para in paragraphs(workspace) if para.startswith(opener)]
-    assert len(no_lane) == 1, "exactly one no-lane paragraph"
-    para = " ".join(no_lane[0].split())
+    assert workspace.count(opener) == 1
     assert workspace.index("You never pick, create, or hunt for") < workspace.index(opener)
-    # The three-part boundary test, in order, then the rule that depends on it.
+    para = " ".join(workspace[workspace.index(opener):workspace.index("After the claim, compare")].split())
     probes = (
-        '`git -C "$GC_DIR" rev-parse --show-toplevel` is `$GC_DIR` itself',
-        "that top-level is neither the rig root (`$GC_RIG_ROOT`) nor inside it",
-        '`git -C "$GC_DIR" rev-parse --git-common-dir` is the rig root\'s `.git`',
+        "Prove the lane before you write, with the three-part boundary test.",
+        "git -C /work/lane rev-parse --show-toplevel",
+        "git -C /work/lane rev-parse --git-common-dir",
+        "git -C /work/lane branch --show-current",
+        "resolve relative paths from the lane and all symlinks before checking",
+        "that the first two paths both equal `$GC_DIR`",
+        "which must be neither `$GC_RIG_ROOT` nor inside it",
+        "and the third equals `$GC_RIG_ROOT/.git`",
+        "When any part fails",
+        "`gc.failure_class=no-lane`",
     )
-    positions = [para.index(probe) for probe in probes]
-    assert positions == sorted(positions), para
+    previous = -1
+    for probe in probes:
+        position = para.find(probe)
+        assert position > previous, f"missing or out of order: {probe!r}"
+        previous = position
     for clause in (
         "this role has no `work_dir` in your city",
-        "Prove the lane before you write, with the three-part boundary test",
         "When any part fails (`$GC_DIR` is the rig root, a directory inside it, or a checkout of another repository)",
         "create no worktree and write nothing into the rig checkout: no `switch`, no detach, no branch, no commit there",
         'Read the item by `git -C "$GC_DIR" show <commit>:<path>` and `git -C "$GC_DIR" log -1 <commit>` only',
@@ -728,7 +748,6 @@ def test_session_outside_a_lane_creates_no_worktree_and_fails_closed_no_lane() -
         "A formula step whose own text creates the item's worktree (`do-work/prepare-worktree` in the rig root) runs unchanged",
     ):
         assert clause in para, f"the no-lane paragraph lacks: {clause!r}"
-    assert positions[-1] < para.index("When any part fails") < para.index("`gc.failure_class=no-lane`")
 
     # README, Worker workspaces: the same rule, and no fallback left half-removed.
     readme = " ".join(README.read_text(encoding="utf-8").split())
@@ -1065,10 +1084,10 @@ def test_close_says_the_recorder_also_records_waits() -> None:
         "It records `waits`, the wait above, too")
 
 
-# The staged hand-back and the bounded wait read as they did at a67bc498, byte for byte.
+# Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("0ff433ecccfb6b68b4ff417f1b5eb9d6beb5617522ab37e865f82deee16a3bfd", "\n\n"),
+        ("9bf58e2f7ad657d554ed365107fea1239c9b79ac383cf4ef79805a1713ce980e", "\n\n"),
     "BOUNDED WAIT:":
         ("d4a017acd025deef98ac950b94dd052db7b71a92256847269f25fc39ec982d3d", "\n\n"),
     "The staged hand-back is the second exception":
@@ -1085,378 +1104,214 @@ def test_staged_hand_back_and_bounded_wait_are_unchanged_byte_for_byte() -> None
         assert hashlib.sha256(text[start:stop].encode("utf-8")).hexdigest() == digest, opener
 
 
-# gp-tvcx: a lane's first two acts after a claim are proving its lane and
-# reading the bead. With the boundary test as a sentence and the read as the
-# whole JSON, lanes wrote a small Python program that ran git with an argument
-# list built at run time, and piped the JSON into a Python parser; the shell
-# guard refuses both. The fragment now gives both acts as literal commands the
-# guard passes, one per call.
-import json  # noqa: E402
-import os  # noqa: E402
-import shlex  # noqa: E402
-import shutil  # noqa: E402
-import subprocess  # noqa: E402
-
-import pytest  # noqa: E402
-
-BOUNDARY_BLOCK = r"""printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
-git -C "$GC_DIR" rev-parse --show-prefix
-git -C "$GC_DIR" rev-parse --show-toplevel
-git -C "$GC_RIG_ROOT" rev-parse --show-toplevel
-git -C "$GC_DIR" rev-parse --path-format=absolute --git-common-dir
-"""
-CLAIM_READ_BLOCK = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
-jq -r '.[0].description' .gc/claimed-bead.json
-jq '.[0] | {id, status, assignee, metadata}' .gc/claimed-bead.json
-jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
-"""
-WAIT_READ_BLOCK = r"""gc bd show "$CLAIMED_BEAD_ID" --json --include-comments > .gc/claimed-bead.json
-jq '.[0] | {id, status, assignee, "gc.session_id": .metadata["gc.session_id"]}' .gc/claimed-bead.json
-jq -r '.[0].comments[]? | "\(.created_at) \(.author): \(.text)"' .gc/claimed-bead.json
-"""
-NEW_BLOCKS = (BOUNDARY_BLOCK, CLAIM_READ_BLOCK, WAIT_READ_BLOCK)
-# The metadata keys the fragment reads elsewhere; the claim read names them all.
-READ_KEYS = ("gc.root_bead_id", "gc.continuation_group", "wait.gate", "gc.work_branch",
-             "gc.pr", "gc.session_id", "gc.routed_to", "gc.kind")
-# A word that starts a program the guard cannot read statically, or a loop,
-# matched on its basename so `/usr/bin/python3` and `python3.12` count.
-NOT_LITERAL = re.compile(
-    r"(?:python[0-9.]*|node|nodejs|ruby|perl|php|osascript|awk|gawk|sh|bash|zsh|dash|ksh"
-    r"|eval|exec|xargs|source|\.|for|while|until)")
-OPERATOR_CHARS = frozenset("();<>|&")
-PIPED_BEAD = re.compile(r"gc bd show[^\n]*\|")
-VARIABLE_REDIRECT = re.compile(r">>?\s*\"?\$")
-REFUSED_SHAPES = (
-    'gc bd show "$CLAIMED_BEAD_ID" --json | python3 -Ic "import json"',
-    "python3 -c 'import subprocess; subprocess.check_output(args)'",
-    "/usr/bin/python3 -c 'print(1)'",
-    "python3.12 -c x",
-    "awk -f lane.awk",
-    '[ "$(git rev-parse --show-toplevel)" = "$GC_DIR" ]',
-    'sh -c "git -C $GC_DIR rev-parse --show-toplevel"',
-    'gc bd show "$CLAIMED_BEAD_ID" --json > "$GC_DIR/.gc/bead.json"',
-    'git rev-parse --show-toplevel 2> "$LOG"',
-    'git rev-parse --show-toplevel &> "$LOG"',
-    "diff <(git -C a rev-parse --show-toplevel) b",
-    "for p in a b; do git -C $p rev-parse --show-toplevel; done",
-    "pwd -P; git rev-parse --show-toplevel",
-    "pwd -P && cd /",
+# The postmortem note (gp-kdqx): before a `blocked` or `abandoned` close a
+# worker writes one short note on its bead. The city staged twelve lines for it;
+# the mayor's ruling on this ticket changed two phrases (RULED_CHANGES, old
+# beside new). The lines end that bullet, indented two spaces so they stay
+# inside it; ten of the twelve staged lines stand byte for byte, and the two
+# that carry a ruled phrase are wrapped at its growth. An operator's later
+# decision (gp-rhgs) put eight lines in place of the RULE head's two: a
+# mistake is caught by a check first, and by a written rule only when no
+# check can catch it, with the reason. Its second round names a city file
+# by `$GC_CITY_PATH`, never the expanded path, since the note becomes a
+# bead comment, and puts the judgment on its own line. Twenty-three lines
+# in all.
+POSTMORTEM_LINES = (
+    "  Before a blocked or abandoned close, write one postmortem note\n"
+    "  of at most 1,500 characters\n"
+    "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
+    '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
+    '  ticket, a papercut, or "nothing yet"), RULE (first `CHECK: <path> <the\n'
+    "  lint, hook, guard refusal, spec-lint row or test in it that now fails\n"
+    "  on this mistake>`, the path first: a city file as\n"
+    "  `$GC_CITY_PATH/<its path under the city>`, never the expanded path, or\n"
+    "  a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line\n"
+    "  on how it was shown to fail on the mistake, or `not proven` and the\n"
+    "  read that would tell; else `PROPOSED:` one sentence of manner for the\n"
+    "  mayor, only when no check can catch the mistake, with\n"
+    "  `JUDGMENT: <why no check can>` on its own line; or `none, because ...`),\n"
+    "  and SOURCES. Its first line\n"
+    "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
+    "  (your evidence folder when you have one) and add it to the bead as one\n"
+    '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'
+    "  city's prompt names a postmortem home, also copy it there as\n"
+    "  `<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close\n"
+    "  reason. The note is a record, not a rule: add no rule, memory or prompt\n"
+    "  line for it. A guard-block close with no wait writes the same note, with any\n"
+    "  secret or private message text from the blocked command written as a\n"
+    "  placeholder.\n"
 )
+# The staged phrase, then the ruled one. The first makes the note cover every
+# blocked or abandoned close, not only the guard-block close the sentence
+# before it names; the second keeps a secret from a blocked command out of the
+# note, which becomes a bead comment, as the guard-block report already does.
+RULED_CHANGES = (
+    ("Before that close,", "Before a blocked or abandoned close,"),
+    ("A guard-block close with no wait writes the same note.",
+     "A guard-block close with no wait writes the same note, with any secret or private "
+     "message text from the blocked command written as a placeholder."),
+)
+POSTMORTEM_HEADS = ["WHAT HAPPENED", "WHAT IT COST", "THE CAUSE", "WHAT CHANGED", "RULE", "SOURCES"]
+POSTMORTEM_OPENER = "Before a blocked or abandoned close, write one postmortem note"
+# The bullet's last line before the note, found once in the fragment.
+BLOCKED_BULLET_LAST_LINE = "  and both errors in the close reason.\n"
 
 
-def fenced(block: str) -> str:
-    return "```bash\n" + block + "```"
+def blocked_bullet() -> str:
+    """The blocked or abandoned bullet as written, from its marker to the
+    blank line that ends the bullet list."""
+    close = close_section()
+    assert close.count("- `blocked` or `abandoned`:") == 1
+    start = close.index("- `blocked` or `abandoned`:")
+    return close[start:close.index("\n\n", start) + 1]
 
 
-def bash_blocks(text: str) -> list[str]:
-    """The body of every fenced bash block, each with its trailing newline."""
-    return re.findall(r"^```bash\n(.*?)^```$", text, re.M | re.S)
+def postmortem_note_rule() -> str:
+    bullet = flat(blocked_bullet())
+    assert bullet.count(POSTMORTEM_OPENER) == 1
+    return bullet[bullet.index(POSTMORTEM_OPENER):]
 
 
-def shell_words(line: str) -> list[str]:
-    """Words and operators of one shell line; quoted text stays one word."""
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    return list(lexer)
-
-
-def literal_line_faults(line: str) -> list[str]:
-    """Why a line is not one literal command. The only operator a line may
-    hold is a single `>` into a literal path."""
-    faults = []
-    if any(mark in line for mark in ("$(", "`", "<(", ">(")):
-        faults.append("command or process substitution")
-    words = shell_words(line)
-    redirects = 0
-    for i, word in enumerate(words):
-        if NOT_LITERAL.fullmatch(os.path.basename(word)):
-            faults.append(f"runs {word}")
-        if word and set(word) <= OPERATOR_CHARS:
-            if word == ">" and i + 1 < len(words):
-                redirects += 1
-                if "$" in words[i + 1]:
-                    faults.append(f"a redirect into a path held in a variable: {words[i + 1]}")
-            else:
-                faults.append(f"the shell operator {word!r}")
-    if redirects > 1:
-        faults.append("more than one redirect")
-    return faults
-
-
-def test_literal_line_check_catches_each_refused_shape() -> None:
-    """The check below would have caught what the lanes ran (shapes from the
-    cuts), and the forms a looser check let through."""
-    for shape in REFUSED_SHAPES:
-        assert literal_line_faults(shape), shape
-    for block in NEW_BLOCKS:
-        for line in block.splitlines():
-            assert literal_line_faults(line) == [], line
-
-
-def test_every_line_of_the_new_blocks_is_one_literal_command() -> None:
+def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
+    assert len(POSTMORTEM_LINES.splitlines()) == 23
+    assert len(POSTMORTEM_LINES) == 1495
+    assert POSTMORTEM_LINES.isascii()
     text = fragment()
-    for block in NEW_BLOCKS:
-        assert text.count(fenced(block)) == 1, block
-        for line in block.splitlines():
-            assert line and not line.startswith("#"), line
-            assert literal_line_faults(line) == [], f"{line!r}: {literal_line_faults(line)}"
+    assert text.count(POSTMORTEM_LINES) == 1
+    assert text.count(BLOCKED_BULLET_LAST_LINE) == 1
+    assert blocked_bullet().endswith(BLOCKED_BULLET_LAST_LINE + POSTMORTEM_LINES)
+    # No template action inside them: every role prompt renders them as written.
+    assert "{{" not in POSTMORTEM_LINES and "}}" not in POSTMORTEM_LINES
 
 
-def test_no_bash_block_in_the_fragment_pipes_the_bead_or_redirects_into_a_variable_path() -> None:
-    # Raw lines, not shell words: the provenance discovery block holds a
-    # command that spans lines inside quotes.
-    assert PIPED_BEAD.search('gc bd show "$CLAIMED_BEAD_ID" --json | python3 -Ic "import json"')
-    for redirect in ('gc bd show gp-1 --json > "$GC_DIR/.gc/bead.json"', "printf x >>$EVIDENCE_DIR/log",
-                     'git status 2> "$LOG"'):
-        assert VARIABLE_REDIRECT.search(redirect), redirect
-    for literal in ("printf '%s\\n' 'No binding' >&2", "gc import list 2>/dev/null",
-                    'gc bd show "$CLAIMED_BEAD_ID" --json > .gc/claimed-bead.json'):
-        assert not VARIABLE_REDIRECT.search(literal), literal
-    blocks = bash_blocks(fragment())
-    assert len(blocks) >= 5
-    for block in blocks:
-        for line in block.splitlines():
-            assert not PIPED_BEAD.search(line), f"the bead's JSON is piped: {line!r}"
-            assert not VARIABLE_REDIRECT.search(line), f"redirect into a variable path: {line!r}"
+def test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it() -> None:
+    close = close_section()
+    bullet = blocked_bullet()
+    # The bullet's last lines in the fragment are the note's, and each
+    # continues the bullet: indented, not blank, not a bullet of its own.
+    tail = bullet.splitlines()[-len(POSTMORTEM_LINES.splitlines()):]
+    assert tail == POSTMORTEM_LINES.splitlines()
+    for line in tail:
+        assert line.startswith("  ") and line.strip() and not line.lstrip().startswith("- ")
+    # The blank line after them ends the bullet list, and the sentence that
+    # maps every other word to the five opens the next paragraph.
+    after = close[close.index(bullet) + len(bullet):]
+    assert after.startswith("\nA bead that names any other `gc.work_outcome` word")
+    # The note is told in this bullet and nowhere else in the role prompt.
+    assert fragment().lower().count("postmortem") == bullet.lower().count("postmortem") == 3
 
 
-def boundary_window() -> tuple[str, int, int]:
-    """The Workspace section, the end of the no-lane paragraph, and the start
-    of the restamp paragraph: the new boundary text sits between them."""
-    workspace = workspace_section()
-    sentence = "Prove the lane before you write, with the three-part boundary test"
-    assert workspace.count(sentence) == 1
-    no_lane_end = workspace.index("runs unchanged.", workspace.index(sentence))
-    restamp = workspace.index("After the claim, compare the bead's `gc.work_branch`")
-    return workspace, no_lane_end, restamp
+def test_postmortem_note_names_its_six_heads_in_order() -> None:
+    rule = postmortem_note_rule()
+    heads = rule.split("under six heads:", 1)[1].split("Its first line", 1)[0]
+    # Every word in capitals there is a head, in order, save UTC, the
+    # CHECK:, PROPOSED: and JUDGMENT: markers the RULE head carries, and the
+    # GC, CITY and PATH of `$GC_CITY_PATH`.
+    found = [word for word in re.findall(r"[A-Z]{2,}(?: [A-Z]{2,})*", heads)
+             if word not in ("UTC", "CHECK", "PROPOSED", "JUDGMENT", "GC", "CITY", "PATH")]
+    assert found == POSTMORTEM_HEADS
+    assert ("RULE (first `CHECK: <path> <the lint, hook, guard refusal, spec-lint row or test in it "
+            "that now fails on this mistake>`, the path first: a city file as "
+            "`$GC_CITY_PATH/<its path under the city>`, never the expanded path, or "
+            "a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line on how it was "
+            "shown to fail on the mistake, or `not proven` and the read that would tell; else "
+            "`PROPOSED:` one sentence of manner for the mayor, only when no check can catch the "
+            "mistake, with `JUDGMENT: <why no check can>` on its own line; "
+            "or `none, because ...`)") in heads
 
 
-def test_boundary_test_is_a_block_of_literal_commands_under_its_sentence() -> None:
-    workspace, no_lane_end, restamp = boundary_window()
-    assert fenced(BOUNDARY_BLOCK) in workspace, "Workspace has no boundary block"
-    block_at = workspace.index(fenced(BOUNDARY_BLOCK))
-    assert no_lane_end < block_at < restamp
-    # The block is introduced by its own paragraph, and followed by what each
-    # line must print for the test to pass, before the restamp paragraph.
-    intro = flat(workspace[no_lane_end:block_at])
-    assert intro == "runs unchanged. The three-part test is five read-only commands, each its own call:"
-    after = flat(workspace[block_at + len(fenced(BOUNDARY_BLOCK)):restamp])
-    clauses = (
-        "It passes when all of these hold: the first prints two lines, neither empty;",
-        "the second prints an empty line (`$GC_DIR` is its checkout's top level);",
-        "the third prints a path that is neither what the fourth printed nor under it "
-        "(it does not start with the fourth followed by `/`);",
-        "and the fifth prints the fourth followed by `/.git`.",
-        "Git prints each path resolved through symlinks (`--path-format` needs git 2.31 or later).",
-        "Compare the printed values by reading them, or with `test` on the values pasted in as "
-        "literals (`test '<one>' = '<other>'`), not by feeding one command's output into "
-        "another's arguments.",
-    )
-    for clause in clauses:
-        assert clause in after, clause
-    positions = [after.index(clause) for clause in clauses]
-    assert positions == sorted(positions)
+def test_postmortem_rule_head_names_a_check_first_and_a_written_rule_only_with_its_judgment() -> None:
+    # An operator's decision: a mistake is caught by a check first, and by a
+    # written rule only when no check can catch it, with the reason. The
+    # check's path comes first, where a count of the notes reads it.
+    rule_head = postmortem_note_rule().split("RULE (", 1)[1].split("), and SOURCES.", 1)[0]
+    assert rule_head.startswith("first `CHECK: <path> ")
+    markers = ("`CHECK:", "`PROPOSED:`", "`JUDGMENT: <", "`none, because ...`")
+    for marker in markers:
+        assert rule_head.count(marker) == 1, marker
+    places = [rule_head.index(marker) for marker in markers]
+    assert places == sorted(places)
 
 
-def test_read_only_git_standing_sentence_sits_beside_the_boundary_block() -> None:
-    workspace, _, restamp = boundary_window()
-    standing = ("Read-only git is called directly, one literal command per call, never through "
-                "an interpreter's subprocess with a built argument list; a recipe this prompt "
-                "gives as one block runs as one call, as written.")
-    assert flat(fragment()).count(standing) == 1
-    block_end = workspace.index(fenced(BOUNDARY_BLOCK)) + len(fenced(BOUNDARY_BLOCK))
-    assert standing in flat(workspace[block_end:restamp])
+def test_postmortem_rule_head_names_a_city_file_without_a_home_path_and_the_judgment_on_its_own_line() -> None:
+    # The note becomes a bead comment, and this rig's tickets are public: a
+    # city file is named by `$GC_CITY_PATH`, never by the expanded path,
+    # which carries the host's home directory. The city's note form asks
+    # for the judgment on its own line.
+    rule_head = postmortem_note_rule().split("RULE (", 1)[1].split("), and SOURCES.", 1)[0]
+    assert rule_head.count("a city file as `$GC_CITY_PATH/<its path under the city>`, "
+                           "never the expanded path, or") == 1
+    assert "absolute path" not in postmortem_note_rule()
+    assert rule_head.count("with `JUDGMENT: <why no check can>` on its own line;") == 1
 
 
-def test_literal_redirect_path_standing_sentence_follows_the_git_one() -> None:
-    """The mayor's ruling (2026-12-08, scope option (b)): one sentence, pinned by one test."""
-    redirect = ("A file you write takes a literal path in its redirect: print a path held in a "
-                "variable first, then paste it.")
-    workspace, _, restamp = boundary_window()
-    flat_text = flat(fragment())
-    assert flat_text.count(redirect) == 1
-    assert flat_text.index("Read-only git is called directly") < flat_text.index(redirect)
-    assert redirect in flat(workspace[workspace.index(fenced(BOUNDARY_BLOCK)):restamp])
+def test_postmortem_note_is_capped_at_1500_characters() -> None:
+    assert "write one postmortem note of at most 1,500 characters under six heads" in postmortem_note_rule()
 
 
-def test_claim_read_saves_the_json_once_then_projects_it_with_jq() -> None:
-    text = fragment()
-    claim = text.split("## Claim", 1)[1].split("## Codex gates", 1)[0]
-    order = "On `action=work`, read `gc bd show \"$CLAIMED_BEAD_ID\" --json` for the"
-    assert claim.count(order) == 1
-    assert fenced(CLAIM_READ_BLOCK) in claim, "Claim has no save-then-jq read block"
-    intro_at = claim.index("Read it in two steps, from `$GC_DIR`")
-    block_at = claim.index(fenced(CLAIM_READ_BLOCK))
-    next_at = claim.index("Use no bead id except one from immediately preceding claim.")
-    # Right after the paragraph that orders the read, before the bead-id rule.
-    assert claim.index(order) < claim.index("an absent continuation group is empty.") < intro_at < block_at < next_at
-    intro = flat(claim[intro_at:block_at])
-    for clause in (
-        "Read it in two steps, from `$GC_DIR`: save the JSON once into the lane's git-ignored "
-        "`.gc` folder, then project each field with `jq` on that file.",
-        "gc's store notice goes to stderr, so the file holds the JSON alone.",
-        "The JSON is never piped into an interpreter (`python`, `node`, `ruby` or `perl`): the "
-        "shell guard refuses that pipe.",
-    ):
-        assert clause in intro, clause
-    after = flat(claim[block_at + len(fenced(CLAIM_READ_BLOCK)):next_at])
-    for clause in (
-        "The first `jq` prints the description with its result contract; the second the bead's "
-        "id, status and assignee and all its metadata, among them every key this prompt reads "
-        "(`gc.root_bead_id`, `gc.continuation_group`, `wait.gate`, `gc.work_branch`, `gc.pr`, "
-        "`gc.session_id`, `gc.routed_to` and `gc.kind`); the third the comments, oldest first.",
-        "Every later read of the bead in this prompt takes the same steps, and reads the id "
-        "first: a file that names another bead is not yours to act on.",
-        "A save that exits non-zero leaves no bead in the file: read nothing from it.",
-        "When gc refuses `--include-comments` because the bead's store does not serve comments "
-        "(below), save without it and skip the comments `jq`.",
-        "Save nothing when `$GC_DIR` is the rig root itself (a session outside a gc-made lane, "
-        "see Workspace), when there is no `.gc` folder, or when `jq` is not on your PATH: read "
-        "the `gc bd show` output whole instead, still never through an interpreter.",
-    ):
-        assert clause in after, clause
-    # Each key the projection is said to carry is one the rest of the prompt reads.
-    rest = text.replace(claim[intro_at:next_at], "")
-    for key in READ_KEYS:
-        assert key in rest, key
-    # The store that does not serve comments is the one the holding paragraph names.
-    assert "When gc refuses the comment read or `gc bd comment` because the\nbead's store does not serve it" in rest
+def test_postmortem_note_opens_with_its_bead_id() -> None:
+    assert "Its first line is `POSTMORTEM <bead id>`." in postmortem_note_rule()
 
 
-def test_bounded_wait_reads_the_bead_with_the_steps_after_its_paragraph() -> None:
-    text = fragment()
-    wait_end = text.index("\n\n", text.index("BOUNDED WAIT:"))
-    assert fenced(WAIT_READ_BLOCK) in text, "the bounded wait has no save-then-jq read block"
-    block_at = text.index(fenced(WAIT_READ_BLOCK))
-    next_para = text.index("Before ending a turn, check your last paragraph.")
-    assert wait_end < block_at < next_para
-    intro = flat(text[wait_end:block_at])
-    assert intro == ("The wait reads the bead with the Claim section's steps, projecting the "
-                     "fields it checks (the bead's id, its status, its assignee and "
-                     "`gc.session_id`, and the comments):")
-    # The pinned wait paragraph itself is untouched (UNCHANGED above).
-    assert "jq" not in blocked_wait_paragraph()
+def test_postmortem_lines_carry_the_two_ruled_phrases_and_not_the_staged_ones() -> None:
+    bullet = flat(blocked_bullet())
+    for staged, ruled in RULED_CHANGES:
+        assert bullet.count(ruled) == 1, ruled
+        assert staged not in bullet, staged
 
 
-BEAD_FIXTURE = [{
-    "id": "gp-zz1",
-    "status": "in_progress",
-    "assignee": "rig/worker",
-    "description": "Do the thing.\nRESULT: set gc.outcome=pass.",
-    "metadata": {"gc.session_id": "s-1", "gc.routed_to": "rig/worker", "wait.gate": ""},
-    "comments": [
-        {"id": 1, "issue_id": "gp-zz1", "author": "mayor", "created_at": "2026-01-01T00:00:00Z",
-         "text": "first"},
-        {"id": 2, "issue_id": "gp-zz1", "author": "mayor", "created_at": "2026-01-02T00:00:00Z",
-         "text": "RULING: go on\nsecond line"},
-    ],
-}]
+def test_postmortem_note_is_written_before_every_blocked_or_abandoned_close() -> None:
+    # Not only before the guard-block close the sentence above it names.
+    assert postmortem_note_rule().startswith("Before a blocked or abandoned close, write one postmortem note")
 
 
-def run_jq_line(line: str, cwd: Path) -> str:
-    """Run one projection line as written: its words, its relative path."""
-    return subprocess.run(shlex.split(line), cwd=cwd, capture_output=True, text=True,
-                          check=True, timeout=30).stdout
+def test_postmortem_note_goes_on_the_bead_as_one_comment_before_the_close() -> None:
+    rule = postmortem_note_rule()
+    assert rule.startswith("Before a blocked or abandoned close,")
+    assert ("Write it to a file outside your lane worktree (your evidence folder when you have one) "
+            "and add it to the bead as one comment: "
+            '`gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`.') in rule
 
 
-@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is not on PATH")
-def test_each_jq_projection_prints_its_fields_from_the_saved_bead(tmp_path: Path) -> None:
-    saved = tmp_path / ".gc" / "claimed-bead.json"
-    saved.parent.mkdir()
-    saved.write_text(json.dumps(BEAD_FIXTURE), encoding="utf-8")
-    description, record, comments = CLAIM_READ_BLOCK.splitlines()[1:]
-    wait_record, wait_comments = WAIT_READ_BLOCK.splitlines()[1:]
-    assert run_jq_line(description, tmp_path) == "Do the thing.\nRESULT: set gc.outcome=pass.\n"
-    bead = BEAD_FIXTURE[0]
-    assert json.loads(run_jq_line(record, tmp_path)) == {
-        key: bead[key] for key in ("id", "status", "assignee", "metadata")}
-    expected_comments = ("2026-01-01T00:00:00Z mayor: first\n"
-                         "2026-01-02T00:00:00Z mayor: RULING: go on\nsecond line\n")
-    assert run_jq_line(comments, tmp_path) == expected_comments
-    assert json.loads(run_jq_line(wait_record, tmp_path)) == {
-        "id": "gp-zz1", "status": "in_progress", "assignee": "rig/worker", "gc.session_id": "s-1"}
-    assert run_jq_line(wait_comments, tmp_path) == expected_comments
-    # A bead saved without `--include-comments` has no comments to print, and no error.
-    saved.write_text(json.dumps([{k: v for k, v in bead.items() if k != "comments"}]), encoding="utf-8")
-    assert run_jq_line(comments, tmp_path) == ""
+def test_postmortem_note_is_copied_to_the_home_a_citys_prompt_names_and_the_pack_names_none() -> None:
+    rule = postmortem_note_rule()
+    # The copy is conditional on the city's own prompt naming a home.
+    assert ("When your city's prompt names a postmortem home, also copy it there as "
+            "`<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close reason.") in rule
+    assert rule.count("copy it") == 1
+    # The pack itself names no path for that home: the note's two slashes
+    # sit in the RULE head's two placeholders, a check's city file and a
+    # check's repository file.
+    placeholders = ("`$GC_CITY_PATH/<its path under the city>`", "`<owner/repo>:<path>@<40-hex sha>`")
+    for placeholder in placeholders:
+        assert rule.count(placeholder) == 1, placeholder
+    assert rule.count("/") == 2
+    rest = rule
+    for placeholder in placeholders:
+        rest = rest.replace(placeholder, "")
+    assert "/" not in rest
 
 
-def git(*args: str, cwd: Path) -> None:
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                   cwd=cwd, check=True, capture_output=True, timeout=60)
+def test_postmortem_note_is_a_record_not_a_rule() -> None:
+    assert ("The note is a record, not a rule: add no rule, memory or prompt line for it."
+            in postmortem_note_rule())
 
 
-def boundary_lines(gc_dir: str, rig_root: str, cwd: Path) -> list[str]:
-    """What each line of the block prints, run as written by a POSIX shell."""
-    env = {**os.environ, "GC_DIR": gc_dir, "GC_RIG_ROOT": rig_root}
-    printed = []
-    for line in BOUNDARY_BLOCK.splitlines():
-        done = subprocess.run(["sh", "-c", line], cwd=cwd, env=env, capture_output=True,
-                              text=True, timeout=30)
-        printed.append(done.stdout if done.returncode == 0 else f"<exit {done.returncode}>")
-    return printed
+def test_a_guard_block_close_with_no_wait_writes_the_same_note() -> None:
+    bullet = flat(blocked_bullet())
+    guard = bullet.index("A shell guard block the ticket cannot finish without closes `blocked` "
+                         "once its mail to the mayor is sent, with no wait")
+    assert guard < bullet.index(POSTMORTEM_OPENER)
+    assert bullet.endswith("A guard-block close with no wait writes the same note, with any secret or "
+                           "private message text from the blocked command written as a placeholder.")
 
 
-def boundary_passes(printed: list[str]) -> bool:
-    """The pass rule the fragment states under the block, applied to the printed values."""
-    variables, prefix, top, rig, common = printed
-    if variables.count("\n") != 2 or "" in variables.split("\n")[:2]:
-        return False
-    if prefix != "\n":
-        return False
-    top, rig, common = (value.rstrip("\n") for value in (top, rig, common))
-    if top == rig or top.startswith(rig + "/"):
-        return False
-    return common == rig + "/.git"
-
-
-@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
-def test_the_boundary_block_passes_in_a_lane_and_fails_everywhere_else(tmp_path: Path) -> None:
-    rig = tmp_path / "rig"
-    rig.mkdir()
-    git("init", "-q", cwd=rig)
-    git("commit", "-q", "--allow-empty", "-m", "init", cwd=rig)
-    (rig / "sub").mkdir()
-    lane = tmp_path / "lane"
-    git("worktree", "add", "-q", str(lane), "-b", "gp-zz1", cwd=rig)
-    (lane / "sub").mkdir()
-    other = tmp_path / "other"
-    other.mkdir()
-    git("init", "-q", cwd=other)
-    link = tmp_path / "lane-link"
-    link.symlink_to(lane)
-
-    assert boundary_passes(boundary_lines(str(lane), str(rig), cwd=lane))
-    assert boundary_passes(boundary_lines(str(link), str(rig), cwd=lane)), "a symlinked lane path"
-    for gc_dir, cwd, case in (
-        (rig, rig, "the rig root"),
-        (rig / "sub", rig, "a folder inside the rig root"),
-        (other, other, "a checkout of another repository"),
-        (lane / "sub", lane, "a folder inside the lane"),
-        ("", lane, "an empty GC_DIR in a lane"),
-    ):
-        assert not boundary_passes(boundary_lines(str(gc_dir), str(rig), cwd=cwd)), case
-    assert not boundary_passes(boundary_lines(str(lane), "", cwd=lane)), "an empty GC_RIG_ROOT"
-
-
-def test_readme_worker_workspaces_shows_the_boundary_block() -> None:
-    readme = README.read_text(encoding="utf-8")
-    section = readme[readme.index("## Worker workspaces"):readme.index("## Build Methodology Contract")]
-    assert section.count(fenced(BOUNDARY_BLOCK)) == 1
-    pin = section.index("otherwise it writes nothing and mails the mayor).")
-    block_at = section.index(fenced(BOUNDARY_BLOCK))
-    assert pin < block_at < section.index("The pack does not set these keys on its role agents by default.")
-    text = flat(section[pin:section.index("The pack does not set these keys")])
-    for clause in (
-        "A lane proves itself before its first write with the role prompt's three-part boundary "
-        "test, given there as five literal read-only commands, one call each.",
-        "A shell guard refuses git run through an interpreter's subprocess with an argument list "
-        "built at run time, so the prompt never asks for that form:",
-        "The first must print two non-empty lines and the second an empty line; the third must "
-        "print a path that is neither the fourth nor under it; and the fifth must print the "
-        "fourth followed by `/.git` (`--path-format` needs git 2.31 or later).",
-        "The prompt reads the claimed bead the same way: `gc bd show` saved once to "
-        "`.gc/claimed-bead.json` in the lane, then `jq` on that file, never a pipe into an "
-        "interpreter.",
-    ):
-        assert clause in text, clause
+def test_a_guard_block_note_writes_a_secret_from_the_blocked_command_as_a_placeholder() -> None:
+    # The note becomes a bead comment, so it takes the placeholder rule the
+    # guard-block report and mail already follow.
+    body = fragment()
+    report_rule = flat(body.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0])
+    assert ("write any secret or private message text in the blocked command (a token, a key, "
+            "a password, a signed URL, the words of a message) as a placeholder.") in report_rule
+    assert ("with any secret or private message text from the blocked command written as a "
+            "placeholder.") in postmortem_note_rule()

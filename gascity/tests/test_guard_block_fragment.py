@@ -192,11 +192,14 @@ def test_a_guard_block_the_ticket_cannot_finish_without_closes_blocked_citing_it
     """For one block a worker reports or mails, never both: after the mail to
     the mayor it closes `blocked` with no wait, and the close reason (and any
     report the step still writes) cites the mail instead of naming the block
-    again. A send that fails twice leaves the close reason as the report."""
+    again. A send that fails twice leaves the close reason as the report.
+    The postmortem note's lines (gp-kdqx) follow the clause at the bullet's
+    end; tests/test_gc_role_worker_fragment.py checks them."""
     body = role_worker_body()
     close = flat(body.split("## Close", 1)[1].split("## Continue", 1)[0])
     bullet = close.split("- `blocked` or `abandoned`:", 1)[1].split(" A bead that names", 1)[0]
-    assert bullet.endswith(CLOSE_CLAUSE)
+    before_note = bullet.split(" Before a blocked or abandoned close, write one postmortem note", 1)[0]
+    assert before_note.endswith(CLOSE_CLAUSE)
 
 
 def test_every_role_prompt_carries_the_fragment_or_is_left_out_with_its_reason() -> None:

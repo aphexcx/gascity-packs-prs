@@ -100,7 +100,12 @@ type Manager struct {
 	renewAt         time.Time
 	statusMu        sync.Mutex
 	status          statusSnapshot
+	// gone is the saved subscription the last lookup proved absent, kept
+	// until a create replaces it so the log can say so in one line.
+	gone goneRecord
 }
+
+type goneRecord struct{ name, cause string }
 
 type statusSnapshot struct {
 	err      error
@@ -221,45 +226,68 @@ func (m *Manager) reconcile(ctx context.Context) (_ ledger.SubscriptionState, re
 		}
 	}
 	if sub == nil {
-		if m.clock.Now().Before(m.ambiguousUntil) {
-			return saved, m.holdError("events: awaiting discovery after a failed mutation")
-		}
-		m.mutationStarted = m.clock.Now()
-		m.pendingKind = "create"
-		requestCtx, cancel := context.WithTimeout(ctx, operationTimeout)
-		op, err := m.service.Subscriptions.Create(&api.Subscription{TargetResource: Target, EventTypes: slices.Clone(m.types), PayloadOptions: &api.PayloadOptions{IncludeResource: true}, NotificationEndpoint: &api.NotificationEndpoint{PubsubTopic: m.topic}}).Context(requestCtx).Do()
-		cancel()
-		if isHTTP(err, http.StatusConflict) {
-			return m.adopt(ctx)
-		}
-		if err != nil {
-			m.ambiguousUntil = m.clock.Now().Add(operationTimeout)
-			m.ambiguousState = ledger.SubscriptionState{}
-			m.ambiguousCause = fmt.Errorf("events: create: %w", err)
-			return saved, m.ambiguousCause
-		}
-		return m.finish(ctx, op)
+		return m.create(ctx, saved)
 	}
 	return m.reconcileExisting(ctx, sub)
 }
 
+// create runs only after an authoritative read found no live subscription.
+func (m *Manager) create(ctx context.Context, saved ledger.SubscriptionState) (ledger.SubscriptionState, error) {
+	if m.clock.Now().Before(m.ambiguousUntil) {
+		return saved, m.holdError("events: awaiting discovery after a failed mutation")
+	}
+	m.mutationStarted = m.clock.Now()
+	m.pendingKind = "create"
+	requestCtx, cancel := context.WithTimeout(ctx, operationTimeout)
+	op, err := m.service.Subscriptions.Create(&api.Subscription{TargetResource: Target, EventTypes: slices.Clone(m.types), PayloadOptions: &api.PayloadOptions{IncludeResource: true}, NotificationEndpoint: &api.NotificationEndpoint{PubsubTopic: m.topic}}).Context(requestCtx).Do()
+	cancel()
+	if isHTTP(err, http.StatusConflict) {
+		return m.adopt(ctx)
+	}
+	if err != nil {
+		m.ambiguousUntil = m.clock.Now().Add(operationTimeout)
+		m.ambiguousState = ledger.SubscriptionState{}
+		m.ambiguousCause = fmt.Errorf("events: create: %w", err)
+		return saved, m.ambiguousCause
+	}
+	return m.finish(ctx, op)
+}
+
+// lookup reads the saved subscription, and the List when the Get cannot
+// show it live. Google deletes a subscription once it expires, and it checks
+// permission before existence (AIP-211), so a Get of a deleted one can answer
+// 403 "(or it may not exist)" as well as 404. Neither answer is absence on
+// its own: the List with this filter decides. A List that answers and shows
+// no live subscription proves the saved one gone; a refused List is a real
+// permission fault, and its error is the one returned.
 func (m *Manager) lookup(ctx context.Context, name string) (*api.Subscription, error) {
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
+	m.gone = goneRecord{}
+	var cause string
 	if name != "" {
 		sub, err := m.service.Subscriptions.Get(name).Context(ctx).Do()
-		if err == nil {
-			if !m.expiredOrDeleted(sub) {
-				if _, err := m.validate(sub); err != nil {
-					return nil, err
-				}
-				return sub, nil
+		switch {
+		case err == nil && !m.expiredOrDeleted(sub):
+			if _, err := m.validate(sub); err != nil {
+				return nil, err
 			}
-		} else if !isHTTP(err, http.StatusNotFound) {
+			return sub, nil
+		case err == nil:
+			cause = "get shows it expired or deleted"
+		case isHTTP(err, http.StatusNotFound):
+			cause = "get answered HTTP 404"
+		case isHTTP(err, http.StatusForbidden):
+			cause = "get answered HTTP 403"
+		default:
 			return nil, fmt.Errorf("events: get: %w", err)
 		}
 	}
-	return m.discover(ctx)
+	sub, err := m.discover(ctx)
+	if err == nil && sub == nil && name != "" {
+		m.gone = goneRecord{name: name, cause: cause + " and the list shows no live subscription"}
+	}
+	return sub, err
 }
 
 func (m *Manager) discover(ctx context.Context) (*api.Subscription, error) {
@@ -371,6 +399,18 @@ func (m *Manager) reconcileExisting(ctx context.Context, sub *api.Subscription) 
 		if m.pendingKind == "reactivate" && (isHTTP(err, http.StatusForbidden) || isHTTP(err, http.StatusUnauthorized)) {
 			m.scopeReloaded = false
 		}
+		// The Get or List just showed this name live, but Google may have
+		// deleted it since, at its expiry, and a deleted subscription can
+		// answer 403 (AIP-211). The List decides, as in lookup.
+		for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+			if !isHTTP(err, code) {
+				continue
+			}
+			if found, listErr := m.discover(ctx); listErr == nil && found == nil {
+				m.gone = goneRecord{name: sub.Name, cause: fmt.Sprintf("%s answered HTTP %d and the list shows no live subscription", m.pendingKind, code)}
+				return m.create(ctx, state)
+			}
+		}
 		m.ambiguousUntil = m.clock.Now().Add(operationTimeout)
 		m.ambiguousState = state
 		m.ambiguousCause = fmt.Errorf("events: reconcile %s: %w", sub.Name, err)
@@ -386,8 +426,8 @@ func (m *Manager) resume(ctx context.Context) (ledger.SubscriptionState, error) 
 	defer cancel()
 	op, err := m.service.Operations.Get(m.pending.Name).Context(ctx).Do()
 	if err != nil {
-		if isHTTP(err, http.StatusNotFound) {
-			m.pending = nil
+		if unreadable := m.dropUnreadable(m.pending.Name, err); unreadable != nil {
+			return ledger.SubscriptionState{}, unreadable
 		}
 		return ledger.SubscriptionState{}, fmt.Errorf("events: resume operation: %w", err)
 	}
@@ -419,10 +459,10 @@ func (m *Manager) finish(ctx context.Context, op *api.Operation) (ledger.Subscri
 		}
 		next, err := m.service.Operations.Get(op.Name).Context(ctx).Do()
 		if err != nil {
-			if isHTTP(err, http.StatusNotFound) {
+			if unreadable := m.dropUnreadable(op.Name, err); unreadable != nil {
 				// Operation retention is not subscription retention. The next
 				// attempt must reconcile the resource instead of polling forever.
-				m.pending = nil
+				return ledger.SubscriptionState{}, unreadable
 			}
 			return ledger.SubscriptionState{}, fmt.Errorf("events: poll %s: %w", op.Name, err)
 		}
@@ -456,8 +496,46 @@ func (m *Manager) finish(ctx context.Context, op *api.Operation) (ledger.Subscri
 	if m.pendingKind == "renew" && !m.clock.Now().Before(m.renewAt) {
 		return state, errors.New("events: renewal did not extend the subscription")
 	}
+	if m.pendingKind == "create" && m.gone.name != "" {
+		m.log.InfoContext(ctx, "subscription made again", "gone", m.gone.name, "cause", m.gone.cause, "name", state.Name)
+		m.gone = goneRecord{}
+	}
 	m.scopeReloaded = false
 	return state, nil
+}
+
+// unreadableOperation is the error for an operation Google no longer shows:
+// 404, or 403, which Google also answers for a record it has dropped, since
+// it checks permission before existence (AIP-211). Operations have no List
+// to tell the two apart, so the caller drops the operation and the next
+// attempt reads the subscription, whose List decides whether a permission
+// fault is real. The error keeps only the status, so it never reads as a
+// refusal of the subscription itself.
+func unreadableOperation(name string, err error) error {
+	for _, code := range []int{http.StatusNotFound, http.StatusForbidden} {
+		if isHTTP(err, code) {
+			return fmt.Errorf("events: operation %s is no longer readable (HTTP %d); the next attempt reads the subscription", name, code)
+		}
+	}
+	return nil
+}
+
+// dropUnreadable drops a pending operation Google no longer shows. A create
+// may still be running at Google and not yet in the List, so a dropped
+// create holds as a failed create does: no second Create until discovery
+// finds the first or the hold ends.
+func (m *Manager) dropUnreadable(name string, err error) error {
+	unreadable := unreadableOperation(name, err)
+	if unreadable == nil {
+		return nil
+	}
+	m.pending = nil
+	if m.pendingKind == "create" {
+		m.ambiguousUntil = m.clock.Now().Add(operationTimeout)
+		m.ambiguousState = ledger.SubscriptionState{}
+		m.ambiguousCause = unreadable
+	}
+	return unreadable
 }
 
 func (m *Manager) validate(sub *api.Subscription) (time.Time, error) {
@@ -518,7 +596,17 @@ func (m *Manager) persist(sub *api.Subscription, started time.Time) (ledger.Subs
 	if err != nil {
 		return previous, fmt.Errorf("events: persist subscription: %w", err)
 	}
-	if state.State == "ACTIVE" && (previous.Name != state.Name || previous.State == "SUSPENDED") {
+	// Google can make a subscription again under the name of the one it
+	// deleted at its expiry (gp-grf2), so a changed name is not the only sign
+	// of a lapse: so is a saved expiry that had passed when this subscription
+	// began, which is when the adapter asked for it or else when a read found
+	// it. A renewal is asked for before that expiry.
+	began := started
+	if began.IsZero() {
+		began = m.clock.Now()
+	}
+	lapsed := !previous.Expiry.IsZero() && !began.Before(previous.Expiry)
+	if state.State == "ACTIVE" && (previous.Name != state.Name || previous.State == "SUSPENDED" || lapsed) {
 		select {
 		case m.recoveryNeeded <- struct{}{}:
 		default:

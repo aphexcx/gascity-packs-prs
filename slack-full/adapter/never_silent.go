@@ -22,7 +22,7 @@ func newNeverSilent(cfg config, identities *identityRegistry, aliases *handleAli
 	if health == "" {
 		health = filepath.Join(cfg.cityPath, ".gc", "mayor-health.json")
 	}
-	return neversilent.New(neversilent.Options{Enabled: os.Getenv("NEVER_SILENT") == "on", City: cfg.cityName, Channel: "slack", Path: companyStateDirDefault(cfg.cityPath, "never-silent.json"), HealthFile: health,
+	opts := neversilent.Options{Enabled: os.Getenv("NEVER_SILENT") == "on", City: cfg.cityName, Channel: "slack", Path: companyStateDirDefault(cfg.cityPath, "never-silent.json"), HealthFile: health,
 		OperatorContext: os.Getenv("NEVER_SILENT_OPERATOR_CONTEXT"), OperatorAgent: os.Getenv("NEVER_SILENT_OPERATOR_AGENT"), GC: os.Getenv("GC_BIN"),
 		Post: func(_ context.Context, m neversilent.Message, line string) error {
 			post := slackPostMessageReq{Channel: m.Conversation, ThreadTS: m.Thread, Text: line}
@@ -70,7 +70,11 @@ func newNeverSilent(cfg config, identities *identityRegistry, aliases *handleAli
 			body := fmt.Sprintf("The adapter told the owner: %q\nChannel: %s\nThread: %s\nStatus: gc slack status\n", line, m.Conversation, m.Thread)
 			return sendOperatorMail(ctx, bin, cfg.operatorMailCity(), key, "slack: owner delivery notice", body, true)
 		},
-	})
+	}
+	if cfg.ackedDelivery != nil {
+		opts.UnackedOverdue = cfg.ackedDelivery.OverdueForNeverSilent
+	}
+	return neversilent.New(opts)
 }
 
 func neverSilentID(channel, ts string) string { return channel + ":" + ts }
@@ -217,5 +221,9 @@ func (cfg config) runNeverSilent(ctx context.Context) {
 
 func (cfg config) neverSilentStatus(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(cfg.neverSilent.Status())
+	st := cfg.neverSilent.Status()
+	if cfg.ackedDelivery != nil && st.AckedDelivery == nil {
+		st.AckedDelivery = cfg.ackedDelivery.HealthStatus()
+	}
+	_ = json.NewEncoder(w).Encode(st)
 }

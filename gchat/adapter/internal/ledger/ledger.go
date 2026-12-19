@@ -77,6 +77,11 @@ type Ledger struct {
 	// MediaRoots remembers configured inbound stores across reloads/restarts,
 	// including stores containing legacy files without attachment links.
 	MediaRoots []string `json:"media_roots,omitempty"`
+	// CredentialOutage is when the identity's credential was first refused
+	// (or found missing) in the outage still running; zero while it works.
+	// It names the outage's one credentials mail, so a restart within the
+	// outage reuses the name and the next outage never shares it.
+	CredentialOutage time.Time `json:"credential_outage,omitzero"`
 }
 
 // MediaState stores resource IDs and file-name digests, never file names,
@@ -181,6 +186,11 @@ type ChangeState struct {
 	// door's answer to an owner code. History leaves that line out; older
 	// readers ignore the field.
 	FixedLine bool `json:"fixed_line,omitempty"`
+	// ThreadLine marks a turn whose last line the adapter added because a
+	// room set to mentions delivered it only as a person's untagged reply in
+	// a thread where the identity posted earlier. History leaves that line
+	// out; older readers ignore the field.
+	ThreadLine bool `json:"thread_line,omitempty"`
 	// HeldUntil marks an unsent act in a durable coalescing window. Older
 	// readers ignore it and deliver the retained single turn through intent.
 	HeldUntil time.Time `json:"held_until,omitzero"`
