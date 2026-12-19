@@ -492,17 +492,26 @@ For a line gc queued for a session, the ingestion observer keeps watching
 for proof for up to 30 minutes even if the hold bound ends sooner. With
 a shorter bound, a failure after the last poll can go unreported until
 that observation window ends. If the final journal write fails, the
-adapter saves the conclusion and retries the write across restarts and
-after settlement without polling gc again. A line that went
-straight into gc's queue does not delay an earlier hold notice in the room.
+adapter saves the conclusion and retries the write across restarts without
+polling gc again. After settlement, repeated failures slow to one retry per
+minute. A line that went straight into gc's queue does not delay an earlier
+hold notice in the room.
 
 When gc queues or delivers one room member's copy and reports a failed,
 held or incomplete copy for another member, the adapter retries only the
-missing copies through direct session messages. A paste still in progress
-gets a chance to finish before the adapter retries it. The observer follows
-queued copies, including queued direct retries. If the last poll at the hold
-bound first identifies a missed member, the adapter records a dead letter
-and sends an alert for that member without another send.
+missing copies through direct session messages. If two selectors name the
+same session, a complete or queued copy takes precedence over a failed one.
+A replacement session can receive a guaranteed message directly when its
+predecessor received the paste but did not acknowledge it.
+
+The observer waits three minutes for proof of a delivered copy when nobody
+was queued. A queued copy, including a queued direct retry, has a 30-minute
+window. An unfinished paste waits for a concluding receipt before a retry.
+If the other copies are proven and no conclusion arrives, the adapter
+reports the partial paste for manual verification after 40 minutes. If the
+last poll at the hold bound first identifies a missed member, the adapter
+records a dead letter and sends an alert for that member without another
+send.
 
 For other pending receipts, proof of delivery or a complete paste settles
 the line. Otherwise the line needs verification by hand. The adapter records
