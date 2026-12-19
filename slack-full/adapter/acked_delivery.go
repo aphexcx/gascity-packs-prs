@@ -311,18 +311,23 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 	e.UnresolvedQueue = nil
 	aliases := m.targetAliasesLocked(e.TargetSession)
 	split := false
-	if observed, missed := receipt.queuedMembers(true); len(missed) != 0 && e.ReplayInbound != nil {
+	if observed, missed, pasting := receipt.queuedMembers(true); len(missed)+len(pasting) != 0 && e.ReplayInbound != nil {
 		if r := m.cfg.inboundRecovery; r != nil {
 			r.mu.Lock()
-			r.holdRoomMembersLocked(inboundRecoveryEntry{
+			room := inboundRecoveryEntry{
 				Inbound: *e.ReplayInbound, OriginalReceiptID: receipt.id, HeldAt: now,
-			}, missed)
+			}
+			r.holdRoomMembersLocked(room, missed)
+			// The ledger has no room poll of its own. Persist each wait
+			// independently so even an immediate target ack cannot end it.
+			room.PendingReceiptID = receipt.id
+			r.holdRoomMembersLocked(room, pasting)
 			if err := r.saveLocked(); err != nil {
 				log.Printf("acked-delivery: persist room member retries: %v", err)
 			}
 			r.mu.Unlock()
 			split = true
-			e.RoomSplit = &receiptMembership{At: now, Sessions: append(observed, missed...)}
+			e.RoomSplit = &receiptMembership{At: now, Sessions: append(append(observed, missed...), pasting...)}
 			if e.RoomSplit.matches(aliases) {
 				e.RoomSplit.Sessions = []string{e.TargetSession}
 			}
@@ -333,18 +338,21 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 		return
 	}
 	var queued []string
+	listed := false
 	for _, member := range receipt.members {
 		if slices.Contains(aliases, member.SessionID) {
+			listed = true
 			if member.queued() {
 				e.QueuedAt = now
+				return
 			}
-			return
+			continue
 		}
 		if member.SessionID != "" && member.queued() {
 			queued = append(queued, member.SessionID)
 		}
 	}
-	if len(queued) > 0 && m.state.Incarnations[e.TargetSession] == nil {
+	if !listed && len(queued) > 0 && m.state.Incarnations[e.TargetSession] == nil {
 		e.UnresolvedQueue = &receiptMembership{At: now, Sessions: queued}
 	}
 }

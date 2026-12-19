@@ -3515,8 +3515,22 @@ func TestTightenStorePermissions(t *testing.T) {
 		}
 		// Set 0o2755 — setgid + world-readable. Tightener should drop
 		// the world bits but preserve the setgid bit.
+		// A temporary directory can inherit a group we do not belong to.
+		if err := os.Chown(inboundDir, -1, os.Getegid()); err != nil {
+			t.Logf("could not select the test process group: %v", err)
+		}
 		if err := os.Chmod(inboundDir, os.ModeSetgid|0o755); err != nil {
+			if os.IsPermission(err) {
+				t.Skipf("host forbids setting setgid on the fixture: %v", err)
+			}
 			t.Fatalf("chmod setgid: %v", err)
+		}
+		before, err := os.Stat(inboundDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before.Mode()&os.ModeSetgid == 0 {
+			t.Skip("host stripped setgid before the permission migration ran")
 		}
 		cfg := config{inboundFileStore: inboundDir}
 		tightenStorePermissions(cfg)

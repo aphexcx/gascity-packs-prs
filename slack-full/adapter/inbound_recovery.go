@@ -166,6 +166,7 @@ func installInboundRecovery(cfg *config) error {
 		}
 		e.Inbound.originalReceiptID = e.OriginalReceiptID
 		if e.AliasSessionID != "" {
+			e.Inbound.injectionRoomRetry = e.RoomRetry
 			return copyCfg.inboundJournal.recordDirect(copyCfg, e.Inbound, receipt, e.AliasSessionID, e.AliasBody, "concluded")
 		}
 		return copyCfg.inboundJournal.record(copyCfg, e.Inbound, receipt, "concluded")
@@ -265,6 +266,7 @@ func installInboundRecovery(cfg *config) error {
 		var err error
 		if e.RoomRetry {
 			var accepted bool
+			e.Inbound.injectionRoomRetry = true
 			receipt, accepted = sendAliasDispatch(attemptCfg, e.AliasSessionID, "", e.AliasBody, e.Inbound)
 			if !accepted {
 				err = errors.New("room member retry not accepted")
@@ -449,6 +451,7 @@ const (
 	// Older adapters ignore queued_handoff. Keep their inactive() guard
 	// until a failed poll returns the line to recovery or proof settles it.
 	queuedReplayGuard     = "gc queued this line for its session; do not resend"
+	roomMemberBoundReason = "room member delivery unconfirmed at the hold bound"
 	queuedUnseenReason    = "verify by hand: gc queued it and its session showed no proof of ingestion"
 	queuedNoVerdictReason = "verify by hand: gc queued it and the ingestion observer gave no verdict"
 )
@@ -891,16 +894,15 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 
 // queuedHandoffFor returns the hand-off for a live line gc answered with its
 // queue (gp-oq5a), or nil when the line stays on the hold loop's own path.
-// That path keeps every other answer, a dead letter's redrive, an alias or
-// direct send (gc's queue renders it in a form no proof can match), a
-// reaction, and ordinary queues when no observer runs. A split room still
+// That path keeps every other answer, a dead letter's redrive, ordinary
+// aliases, reactions, and ordinary queues when no observer runs. A split room still
 // needs the guard and the backstop even with the observer disabled.
 func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliveryReceipt, now time.Time, open bool) *recoveryQueuedHandoff {
-	if e.QueuedHandoff != nil || !e.DeadLetteredAt.IsZero() || e.AliasSessionID != "" || e.Reaction {
+	if e.QueuedHandoff != nil || !e.DeadLetteredAt.IsZero() || (e.AliasSessionID != "" && !e.RoomRetry) || e.Reaction {
 		return nil
 	}
-	observed, missed := receipt.queuedMembers(r.gated)
-	if len(observed) == 0 || (!r.followQueued && len(missed) == 0) {
+	observed, missed := e.handoffMembers(receipt, r.gated, open)
+	if len(observed) == 0 || (!r.followQueued && !e.RoomRetry && len(missed) == 0) {
 		return nil
 	}
 	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed}
@@ -908,6 +910,19 @@ func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliv
 		h.NextPollAt = now.Add(activeReceiptInterval)
 	}
 	return h
+}
+
+func (e inboundRecoveryEntry) handoffMembers(receipt deliveryReceipt, gated, open bool) ([]string, []string) {
+	if !e.RoomRetry {
+		return receipt.handoffMembers(gated, open)
+	}
+	// A direct response can only vouch for the addressed session. Never
+	// turn extra rows on that response into a new round of member sends.
+	observed, _, _ := receipt.withDirectMember(e.AliasSessionID).queuedMembers(gated)
+	if slices.Contains(observed, e.AliasSessionID) {
+		return []string{e.AliasSessionID}, nil
+	}
+	return nil, nil
 }
 
 // Use the durable direct-send path for a missing copy. Its key is shared
@@ -933,11 +948,15 @@ func (r *inboundRecovery) holdRoomMembersLocked(e inboundRecoveryEntry, missed [
 			AliasSessionID: id, AliasBody: body, TargetSessions: []string{id},
 			OriginalReceiptID: e.OriginalReceiptID, HeldAt: e.HeldAt, NextAttemptAt: r.now(),
 		}
+		if e.PendingReceiptID != "" {
+			child.PendingReceipt, child.PendingReceiptID = true, e.PendingReceiptID
+			child.PendingSince, child.NextPollAt = e.HeldAt, e.HeldAt.Add(activeReceiptInterval)
+		}
 		if r.holdBoundReached(child, child.NextAttemptAt) {
 			// The final poll may identify a miss, but cannot authorize
 			// another send after the original hold deadline.
 			child.Retiring = true
-			child.Reason = "room member delivery unconfirmed at the hold bound"
+			child.Reason = roomMemberBoundReason
 		}
 		r.state.Entries[key] = child
 		r.noteMissedLocked(child)
@@ -973,14 +992,18 @@ func (r *inboundRecovery) handOffQueued(key string, e inboundRecoveryEntry, h *r
 // never posted again, and an unseen one is already raising its alarm. Any
 // other conclusion leaves the line with the observer, and its polls end.
 func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) {
-	if r.poll == nil {
-		return
-	}
 	r.mu.Lock()
 	now := r.now()
 	var keys []string
 	for key, e := range r.state.Entries {
-		if h := e.QueuedHandoff; e.observingQueue() && h.Open && (!now.Before(h.NextPollAt) || (h.PendingJournal == nil && r.holdBoundReached(e, now))) {
+		h := e.QueuedHandoff
+		if h == nil {
+			continue
+		}
+		// Settlement ends network polls, never a saved local append.
+		due := !now.Before(h.NextPollAt)
+		if h.PendingJournal != nil && due ||
+			h.PendingJournal == nil && e.observingQueue() && h.Open && r.poll != nil && (due || r.holdBoundReached(e, now)) {
 			keys = append(keys, key)
 		}
 	}
@@ -996,21 +1019,16 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		snapshot := r.state.Entries[key]
 		r.mu.Unlock()
 		h := snapshot.QueuedHandoff
-		if h == nil || !h.Open {
+		if h == nil || (h.PendingJournal == nil && (!snapshot.observingQueue() || !h.Open || r.poll == nil)) {
 			continue
 		}
 		decided := h.provenAll() || h.Unseen != ""
 		var result recoveryPollResult
 		if !decided && h.PendingJournal == nil {
-			cached, ok := polls[h.ReceiptID]
-			if !ok {
-				cached.state, cached.receipt, cached.err = r.poll(context.Background(), h.ReceiptID)
-				polls[h.ReceiptID] = cached
-			}
-			result = cached
+			result = r.pollOnce(polls, h.ReceiptID)
 		}
 		concluded := result.err == nil && result.state == receiptPollConcluded
-		observed, missed := result.receipt.queuedMembers(r.gated)
+		observed, missed := snapshot.handoffMembers(result.receipt, r.gated, false)
 		failed := concluded && result.receipt.verdict(r.gated) == receiptUnconfirmed && len(missed) == 0
 		pending, tried := journaled[h.ReceiptID]
 		if !tried && h.PendingJournal != nil {
@@ -1033,7 +1051,9 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		}
 		r.mu.Lock()
 		e, exists := r.state.Entries[key]
-		if !exists || e.QueuedHandoff == nil || !e.QueuedHandoff.Open || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.Retiring {
+		if !exists || e.QueuedHandoff == nil || e.QueuedHandoff.ReceiptID != h.ReceiptID ||
+			e.QueuedHandoff.PendingJournal != h.PendingJournal ||
+			(h.PendingJournal == nil && (!e.observingQueue() || !e.QueuedHandoff.Open)) {
 			r.mu.Unlock()
 			continue
 		}
@@ -1632,6 +1652,15 @@ type recoveryPollResult struct {
 	err     error
 }
 
+func (r *inboundRecovery) pollOnce(polls map[string]recoveryPollResult, id string) recoveryPollResult {
+	result, ok := polls[id]
+	if !ok {
+		result.state, result.receipt, result.err = r.poll(context.Background(), id)
+		polls[id] = result
+	}
+	return result
+}
+
 func (r *inboundRecovery) tick(startup bool) {
 	r.runMu.Lock()
 	defer r.runMu.Unlock()
@@ -1845,6 +1874,35 @@ func (r *inboundRecovery) tick(startup bool) {
 				block()
 			}
 			continue
+		}
+		// A guaranteed room's partial paste has no direct POST yet. Read
+		// only this member's result from the original room receipt. The
+		// target's acknowledgement does not cancel the sibling's wait.
+		if e.RoomRetry && e.PendingReceipt && e.Attempts == 0 && e.PendingReceiptID == e.OriginalReceiptID {
+			var outcome roomMemberState
+			if r.gated && r.poll != nil {
+				result := r.pollOnce(polls, e.PendingReceiptID)
+				if result.err == nil && result.state == receiptPollConcluded {
+					outcome = result.receipt.roomStateFor(e.AliasSessionID)
+				}
+			}
+			switch {
+			case outcome == memberCovered:
+				e.DeliveredAt, e.Reason = r.now(), "room receipt confirmed member handoff"
+				r.put(key, e)
+				continue
+			case r.holdBoundReached(e, r.now()):
+				e.Reason = roomMemberBoundReason
+				r.retire(key, e)
+				continue
+			case outcome == memberUnknown:
+				e.NextPollAt = now.Add(r.pollDelay(e))
+				r.put(key, e)
+				block()
+				continue
+			default:
+				e.PendingReceipt, e.PendingReceiptID, e.NextPollAt = false, "", time.Time{}
+			}
 		}
 		wasPending := e.PendingReceipt
 		receipt, err, clearPending := r.attempt(key, e, !blockedHere, polls)
@@ -2453,11 +2511,7 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 		return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, errRecoveryUncertain, false
 	}
 	if e.PendingReceiptID != "" && r.poll != nil {
-		result, ok := polls[e.PendingReceiptID]
-		if !ok {
-			result.state, result.receipt, result.err = r.poll(context.Background(), e.PendingReceiptID)
-			polls[e.PendingReceiptID] = result
-		}
+		result := r.pollOnce(polls, e.PendingReceiptID)
 		state, receipt, err := result.state, result.receipt, result.err
 		if err == nil && state == receiptPollConcluded && r.queuedHandoffFor(e, receipt, r.now(), false) != nil {
 			// The caller journals the hand-off. A split room must never

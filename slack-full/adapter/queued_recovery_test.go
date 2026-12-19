@@ -87,6 +87,69 @@ func TestQueuedPollStopsAtHoldBound(t *testing.T) {
 	}
 }
 
+func TestQueuedMissAtHoldBoundExplainsLoss(t *testing.T) {
+	rig := newQueuedLineRig(t, gcQueuedAnswer("ir-room", 90))
+	rig.poll = strings.TrimSuffix(rig.answer, "]}") + `,{"session_id":"s2","status":"failed"}]}`
+	rig.cfg.inboundRecovery.bound = 5 * time.Second
+	rig.send()
+	rig.run(rig.start.Add(15*time.Second), nil)
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	if len(rig.posted) != 1 || len(rig.direct) != 0 || len(rig.lossBodies) != 1 ||
+		!strings.Contains(rig.lossBodies[0], "room member delivery unconfirmed at the hold bound") {
+		t.Fatalf("want one specific loss report and no retry, got room=%d direct=%d mail=%v", len(rig.posted), len(rig.direct), rig.lossBodies)
+	}
+}
+
+func TestQueuedJournalRetryAfterBackstop(t *testing.T) {
+	for _, proven := range []bool{false, true} {
+		name := "retired"
+		if proven {
+			name = "delivered"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newQueuedLineRig(t, gcQueuedAnswer("ir-late", 90))
+			rig.send()
+			r := rig.cfg.inboundRecovery
+			key := originKey("C1", rig.ts)
+			j := rig.cfg.inboundJournal
+			dir := j.dir
+			files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+			if err != nil || len(files) != 1 {
+				t.Fatalf("initial journal: %v %v", files, err)
+			}
+			j.dir = files[0]
+			rig.now = rig.start.Add(5 * time.Second)
+			r.tick(false)
+			if proven {
+				r.queuedVerdict("ir-late", key, "s1", true)
+			}
+			rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+			r.tick(false)
+			r.deadLetterAlerts.wait()
+			e := r.state.Entries[key]
+			if e.observingQueue() || e.DeliveredAt.IsZero() == proven || e.DeadLetteredAt.IsZero() != proven {
+				t.Fatalf("backstop did not settle: delivered=%v dead=%v", e.DeliveredAt, e.DeadLetteredAt)
+			}
+			j.dir = dir
+			for range 2 {
+				if err := installInboundRecovery(&rig.cfg); err != nil {
+					t.Fatal(err)
+				}
+				rig.now = rig.now.Add(10 * time.Second)
+				rig.wire(true)
+			}
+			data, err := os.ReadFile(files[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(string(data), `"phase":"concluded"`); n != 1 || rig.postCount() != 1 || rig.pollCount() != 1 {
+				t.Fatalf("conclusions=%d posts=%d polls=%d, want one each", n, rig.postCount(), rig.pollCount())
+			}
+		})
+	}
+}
+
 func TestQueuedConclusionRetriesJournalAppend(t *testing.T) {
 	for _, tc := range []struct{ name, post string }{
 		{"queued post", gcQueuedAnswer("ir-append", 90)},
@@ -257,6 +320,101 @@ func TestQueuedMixedRoomKeepsOnePost(t *testing.T) {
 	}
 }
 
+func TestQueuedRoomConcludesWithOneDeliveredOneFailed(t *testing.T) {
+	const queued = `{"receipt_id":"ir-room","status":"pending","members":[
+		{"session_id":"s1","status":"pending","delivered_bytes":0,"expected_bytes":90},
+		{"session_id":"s2","status":"pending","delivered_bytes":0,"expected_bytes":90}]}`
+	const mixed = `{"receipt_id":"ir-room","status":"partial","members":[
+		{"session_id":"s1","status":"delivered","delivered_bytes":90,"expected_bytes":90},
+		{"session_id":"s2","status":"failed"}]}`
+	for _, tc := range []struct{ name, post string }{
+		{"queued poll", queued}, {"ordinary poll", `{"receipt_id":"ir-room","status":"pending"}`}, {"post", mixed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newQueuedLineRig(t, tc.post)
+			rig.poll = mixed
+			rig.send()
+			rig.landedAt = rig.start.Add(time.Minute)
+			rig.run(rig.start.Add(2*time.Minute), nil)
+			rig.mu.Lock()
+			defer rig.mu.Unlock()
+			if len(rig.posted) != 1 || len(rig.direct["s1"]) != 0 || len(rig.direct["s2"]) != 1 {
+				t.Fatalf("want one room send and one retry to s2 only, got room=%d direct=%v", len(rig.posted), rig.direct)
+			}
+			e := rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)]
+			if e.DeliveredAt.IsZero() || rig.lossMails.Load() != 0 || rig.unseenMails != 0 {
+				t.Fatalf("delivery=%v loss=%d unseen=%d", e.DeliveredAt, rig.lossMails.Load(), rig.unseenMails)
+			}
+		})
+	}
+}
+
+func TestQueuedRoomWaitsForPartialPaste(t *testing.T) {
+	for _, status := range []string{"pending", "partial"} {
+		t.Run(status, func(t *testing.T) {
+			post := strings.TrimSuffix(gcQueuedAnswer("ir-room", 90), "]}") +
+				`,{"session_id":"s2","status":"pending","delivered_bytes":20,"expected_bytes":90}]}`
+			post = strings.Replace(post, `"status":"pending"`, `"status":"`+status+`"`, 1)
+			rig := newQueuedLineRig(t, post)
+			rig.pollState = "pending"
+			rig.send()
+			rig.run(rig.start.Add(5*time.Second), nil)
+			rig.mu.Lock()
+			rig.pollState, rig.poll = "concluded", gcQueuedAndDeliveredAnswer("ir-room", 90)
+			rig.mu.Unlock()
+			rig.landedAt = rig.start.Add(time.Minute)
+			rig.run(rig.start.Add(2*time.Minute), nil)
+			rig.mu.Lock()
+			defer rig.mu.Unlock()
+			if len(rig.posted) != 1 || len(rig.direct) != 0 || rig.polls < 2 {
+				t.Fatalf("want one copy per member after the paste completed, got room=%d direct=%v polls=%d", len(rig.posted), rig.direct, rig.polls)
+			}
+		})
+	}
+}
+
+func TestQueuedRoomMemberRetryWaitsForProof(t *testing.T) {
+	mixed := strings.TrimSuffix(gcQueuedAnswer("ir-room", 90), "]}") + `,{"session_id":"s2","status":"failed"}]}`
+	rig := newQueuedLineRig(t, mixed)
+	rig.directQueue = strings.Replace(gcQueuedAnswer("ir-direct", 90), "s1", "s2", 1)
+	rig.send()
+	rig.run(rig.start.Add(15*time.Second), nil)
+	if err := installInboundRecovery(&rig.cfg); err != nil {
+		t.Fatal(err)
+	}
+	rig.wire(true)
+	rig.landedAt = rig.start.Add(4 * time.Minute)
+	rig.now = rig.start.Add(4 * time.Minute)
+	rig.run(rig.now.Add(15*time.Second), nil)
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	e := rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)+"|alias:s2"]
+	if len(rig.posted) != 1 || len(rig.direct["s1"]) != 0 || len(rig.direct["s2"]) != 1 ||
+		e.DeliveredAt.IsZero() || !e.DeadLetteredAt.IsZero() || rig.lossMails.Load() != 0 || rig.unseenMails != 0 {
+		t.Fatalf("room=%d direct=%d/%d delivery=%v dead=%v loss=%d unseen=%d", len(rig.posted),
+			len(rig.direct["s1"]), len(rig.direct["s2"]), e.DeliveredAt, e.DeadLetteredAt, rig.lossMails.Load(), rig.unseenMails)
+	}
+}
+
+func TestQueuedRoomMemberRetryUnseenOnlyAtWindow(t *testing.T) {
+	mixed := strings.TrimSuffix(gcQueuedAnswer("ir-room", 90), "]}") + `,{"session_id":"s2","status":"failed"}]}`
+	rig := newQueuedLineRig(t, mixed)
+	// Direct receipts may have only summary counts. The destination is
+	// known from the request, unlike the members of a room.
+	rig.directQueue = `{"receipt_id":"ir-direct","status":"pending","delivered_bytes":0,"expected_bytes":90}`
+	rig.landedFor = map[string]time.Time{"s1": rig.start.Add(10 * time.Second)}
+	rig.send()
+	rig.run(rig.start.Add(20*time.Second), nil)
+	bound := rig.start.Add(ingestionQueuedWindow)
+	rig.now = bound.Add(-10 * time.Second)
+	rig.run(bound.Add(time.Minute), nil)
+	if rig.postCount() != 1 || len(rig.direct) != 1 || len(rig.direct["s2"]) != 1 ||
+		len(rig.lossMailAt) != 1 || rig.lossMailAt[0].Before(bound) || rig.deadLetterRows() != 1 || rig.unseenMails != 0 {
+		t.Fatalf("want one retry and one loss only after the window, got room=%d direct=%v loss=%v unseen=%d",
+			rig.postCount(), rig.direct, rig.lossMailAt, rig.unseenMails)
+	}
+}
+
 func TestQueuedRoomReplaysOnlyMissingMembers(t *testing.T) {
 	for _, miss := range []string{
 		`"status":"failed"`, `"status":"held"`,
@@ -389,17 +547,23 @@ func TestAckedDeclinedSplitKeepsRoomReplay(t *testing.T) {
 	for _, shape := range []struct {
 		name, id, status string
 		extra            []deliveryReceiptMember
+		noLoop, covered  bool
 	}{
-		{"failed summary", "ir-room", "failed", nil},
-		{"unnamed member", "ir-room", "partial", []deliveryReceiptMember{{Status: "delivered"}}},
-		{"uncounted pending", "ir-room", "partial", []deliveryReceiptMember{{SessionID: "s3", Status: "pending"}}},
-		{"no receipt ID", "", "partial", nil},
+		{"failed summary", "ir-room", "failed", nil, false, false},
+		{"unknown summary", "ir-room", "unknown", nil, false, false},
+		{"unnamed member", "ir-room", "partial", []deliveryReceiptMember{{Status: "delivered"}}, false, false},
+		{"uncounted pending", "ir-room", "partial", []deliveryReceiptMember{{SessionID: "s3", Status: "pending"}}, false, false},
+		{"unknown member", "ir-room", "partial", []deliveryReceiptMember{{SessionID: "s3", Status: "unknown"}}, false, false},
+		{"no receipt ID", "", "partial", nil, false, false},
+		{"no hold loop", "ir-room", "partial", nil, true, false},
+		{"also delivered", "ir-room", "partial", []deliveryReceiptMember{{SessionID: "s2", Status: "delivered"}}, false, true},
 	} {
 		for _, sibling := range []deliveryReceiptMember{
 			{SessionID: "s2", Status: "failed"},
 			{SessionID: "s2", Status: "held"},
 			{SessionID: "s2", Status: "partial"},
 			{SessionID: "s2", Status: "delivered", Delivered: 40, DeliveredOK: true, DeliveredUnit: "bytes", Expected: 90, ExpectedOK: true, ExpectedUnit: "bytes"},
+			{SessionID: "s2", Status: "pending", Delivered: 40, DeliveredOK: true, DeliveredUnit: "bytes", Expected: 90, ExpectedOK: true, ExpectedUnit: "bytes"},
 		} {
 			t.Run(shape.name+"/"+sibling.Status, func(t *testing.T) {
 				now := time.Date(2026, 1, 2, 13, 0, 0, 0, time.UTC)
@@ -408,7 +572,9 @@ func TestAckedDeclinedSplitKeepsRoomReplay(t *testing.T) {
 				m := newTestAckedManager(t, url, "s1", &now)
 				r := recoveryTestConfig(t, url).inboundRecovery
 				r.now = m.now
-				m.cfg.inboundRecovery = r
+				if !shape.noLoop {
+					m.cfg.inboundRecovery = r
+				}
 				var mails atomic.Int32
 				r.deadLetterAlerts = newDeadLetterAlerts(t.TempDir())
 				r.deadLetterAlerts.send = func(string, string) (operatorMailReceipt, error) {
@@ -426,7 +592,7 @@ func TestAckedDeclinedSplitKeepsRoomReplay(t *testing.T) {
 				m.RecordDispatchResult(id, "s1", "first", true, mixed, nil)
 				e := ackedEntry(m, id)
 
-				// The room replay is s2's only copy before s1's ack retires the line.
+				// Only an affirmative row for s2 makes its fallback copy unnecessary.
 				now = now.Add(time.Minute)
 				m.drainForIncarnation(t.Context(), "s1", "next", "poll")
 				r.tick(false)
@@ -436,12 +602,119 @@ func TestAckedDeclinedSplitKeepsRoomReplay(t *testing.T) {
 				r.deadLetterAlerts.wait()
 				g.mu.Lock()
 				defer g.mu.Unlock()
+				if shape.covered {
+					if e.QueuedAt.IsZero() || len(g.posts) != 0 || len(g.direct) != 0 || mails.Load() != 0 {
+						t.Fatalf("duplicate row caused a replay: queued=%v room=%d direct=%v", e.QueuedAt, len(g.posts), g.direct)
+					}
+					return
+				}
 				if !e.QueuedAt.IsZero() || e.RoomSplit != nil || len(g.posts) != 1 || len(g.direct) != 0 || mails.Load() != 0 {
 					t.Fatalf("want one room replay before ack: queued=%v split=%v room=%d direct=%v loss mails=%d",
 						e.QueuedAt, e.RoomSplit, len(g.posts), g.direct, mails.Load())
 				}
 			})
 		}
+	}
+}
+
+func TestAckedSplitWaitsForRoomConclusion(t *testing.T) {
+	for _, status := range []string{"delivered", "failed", "pending"} {
+		t.Run(status, func(t *testing.T) {
+			rig := newQueuedLineRig(t, "")
+			m := newTestAckedManager(t, rig.cfg.gcAPIBase, "s1", &rig.now)
+			r := rig.cfg.inboundRecovery
+			m.cfg.inboundRecovery = r
+			id, _, _, err := m.Admit(examplePending("C1", rig.ts, "room").inbound, nil, "U1", "priority", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			mixed := queuedForReplacementReceipt("ir-room", "s1", 90)
+			mixed.members = append(mixed.members, deliveryReceiptMember{SessionID: "s2", Status: "pending",
+				Delivered: 40, DeliveredOK: true, DeliveredUnit: "bytes", Expected: 90, ExpectedOK: true, ExpectedUnit: "bytes"})
+			m.RecordDispatchResult(id, "s1", "first", true, mixed, nil)
+			if e := ackedEntry(m, id); e.QueuedAt.IsZero() || e.RoomSplit == nil {
+				t.Fatalf("missing queue or split while waiting: queued=%v split=%v", e.QueuedAt, e.RoomSplit)
+			}
+			rig.pollState = "pending"
+			rig.now = rig.now.Add(time.Minute)
+			m.drainForIncarnation(t.Context(), "s1", "next", "poll")
+			r.tick(false)
+			if rig.postCount() != 0 || len(rig.direct) != 0 {
+				t.Fatal("retried before the room conclusion")
+			}
+			if _, err := m.AckExplicit(t.Context(), id, "s1", "next"); err != nil {
+				t.Fatal(err)
+			}
+			if err := installInboundRecovery(&rig.cfg); err != nil {
+				t.Fatal(err)
+			}
+			rig.wire(false)
+			r = rig.cfg.inboundRecovery
+			rig.mu.Lock()
+			rig.pollState = "concluded"
+			rig.poll = gcQueuedAndDeliveredAnswer("ir-room", 90)
+			want := 0
+			if status != "delivered" {
+				want = 1
+				rig.poll = strings.Replace(rig.poll, `"status":"delivered","delivered_bytes":90`, `"status":"`+status+`","delivered_bytes":40`, 1)
+			}
+			rig.mu.Unlock()
+			rig.now = rig.now.Add(time.Minute)
+			r.tick(true)
+			rig.now = rig.now.Add(time.Minute)
+			r.tick(false)
+			if rig.postCount() != 0 || len(rig.direct["s1"]) != 0 || len(rig.direct["s2"]) != want || rig.pollCount() < 2 {
+				t.Fatalf("after target ack: posts=%d direct=%v polls=%d, want %d copies to s2", rig.postCount(), rig.direct, rig.pollCount(), want)
+			}
+		})
+	}
+}
+
+func TestHandoffCarriesConcludedSplitMemberBeforeTargetAck(t *testing.T) {
+	rig := newQueuedLineRig(t, "")
+	m := newTestAckedManager(t, rig.cfg.gcAPIBase, "s1", &rig.now)
+	r := rig.cfg.inboundRecovery
+	m.cfg.inboundRecovery = r
+	rig.o.cfg.ackedDelivery = m
+	id, _, _, err := m.Admit(examplePending("C1", rig.ts, "room").inbound, nil, "U1", "priority", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed := queuedForReplacementReceipt("ir-room", "s1", 90)
+	mixed.members = append(mixed.members, deliveryReceiptMember{SessionID: "s2", Status: "failed"})
+	m.RecordDispatchResult(id, "s1", "first", true, mixed, nil)
+	if e := ackedEntry(m, id); e.QueuedAt.IsZero() || e.RoomSplit == nil {
+		t.Fatalf("armed sibling retry lost the target queue: queued=%v split=%v", e.QueuedAt, e.RoomSplit)
+	}
+	rig.directQueue = `{"receipt_id":"ir-direct","status":"pending"}`
+	r.tick(false)
+	if len(r.state.HandoffCarry) != 0 {
+		t.Fatal("pending POST already has a carry")
+	}
+	rig.mu.Lock()
+	rig.directQueue = `{"receipt_id":"ir-direct","status":"delivered","members":[{"session_id":"s2","status":"delivered"}]}`
+	rig.mu.Unlock()
+	rig.now = rig.now.Add(time.Minute)
+	m.drainForIncarnation(t.Context(), "s1", "next", "poll")
+	r.tick(false)
+	if len(r.state.HandoffCarry) != 1 || rig.postCount() != 0 || len(rig.direct["s2"]) != 1 {
+		t.Fatalf("want one carry from the concluding poll, got carries=%d posts=%d direct=%v", len(r.state.HandoffCarry), rig.postCount(), rig.direct)
+	}
+	rows, err := rig.o.pending()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("pending rows=%d err=%v", len(rows), err)
+	}
+	rig.now = rig.now.Add(time.Second)
+	messages := []json.RawMessage{fakeUserEntry("successor", "first", rig.now, "start")}
+	for _, row := range rows {
+		for range 2 {
+			rig.o.maybeCarryAcrossHandoff(t.Context(), row, "s2", messages)
+		}
+	}
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	if copies := rig.direct["s2"]; len(copies) != 2 || copies[0] != copies[1] || ackedEntry(m, id).State == "acked" {
+		t.Fatalf("want one initial retry and one carry before ack, got %d copies", len(copies))
 	}
 }
 
