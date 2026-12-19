@@ -36,6 +36,7 @@ type queuedLineRig struct {
 
 	mu        sync.Mutex
 	posted    []externalInboundMessage
+	direct    map[string][]string
 	answer    string // the delivery block gc gives the POST
 	poll      string // the delivery block a concluded poll gives; "" = the POST's
 	pollState string // the poll's state; "" = concluded
@@ -82,6 +83,18 @@ func newQueuedLineRig(t *testing.T, answer string) *queuedLineRig {
 			_ = json.NewDecoder(r.Body).Decode(&env)
 			rig.posted = append(rig.posted, env.Message)
 			fmt.Fprintf(w, `{"delivery":%s}`, rig.answer)
+		case strings.HasSuffix(r.URL.Path, "/messages") && r.Method == http.MethodPost:
+			parts := strings.Split(r.URL.Path, "/")
+			id := parts[len(parts)-2]
+			var body gcSessionMessageRequest
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if rig.direct == nil {
+				rig.direct = make(map[string][]string)
+			}
+			rig.direct[id] = append(rig.direct[id], body.Message)
+			fmt.Fprintf(w, `{"delivery":{"receipt_id":"ir-direct","status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}}`, id)
 		case strings.Contains(r.URL.Path, "/extmsg/inbound/receipts/"):
 			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 			block := rig.poll
@@ -136,6 +149,9 @@ func (rig *queuedLineRig) wire(startup bool) {
 			}
 			if landed.IsZero() || rig.now.Before(landed) || len(rig.posted) == 0 {
 				return nil, nil
+			}
+			if direct := rig.direct[session]; len(direct) > 0 {
+				return []json.RawMessage{userTextEntry(rig.t, "direct-"+session, landed, direct[0])}, nil
 			}
 			// gc renders the line it took and drains it in its deferred block.
 			got := rig.posted[0]

@@ -794,10 +794,6 @@ func (m deliveryReceiptMember) queued() bool {
 	return receiptStatusPending(m.Status) && m.nothingLanded()
 }
 
-// memberRefused reports whether gc named a member that did not take the line:
-// refused or failed (a negative status), or delivered short of its bytes.
-// Main replays such a receipt, and that replay is the member's copy, so
-// another member's queue must not hold it back (gp-idat).
 func (r deliveryReceipt) memberRefused() bool {
 	for _, m := range r.members {
 		if receiptStatusNegative(m.Status) || (receiptStatusPositive(m.Status) && m.shortfall()) {
@@ -807,34 +803,60 @@ func (r deliveryReceipt) memberRefused() bool {
 	return false
 }
 
-// queuedAnswer reports whether a whole receipt is gc's queue answer:
-// at least one member queued, and every other member delivered whole. Any
-// other answer stays on the hold loop's own path. That includes a member
-// with part of its payload landed, a member with no session, and a summary
-// with no members.
+// queuedAnswer is the all-safe case. A split room still has an unconfirmed
+// verdict: its missing members need their own deliveries.
 func (r deliveryReceipt) queuedAnswer(gated bool) bool {
+	observed, missed := r.queuedMembers(gated)
+	return len(observed) != 0 && len(missed) == 0
+}
+
+// queuedMembers separates the sessions the ingestion observer follows
+// from the ones that need a direct retry. Only counted partial pastes
+// qualify among pending members. Never infer a destination from position.
+func (r deliveryReceipt) queuedMembers(gated bool) (observed, missed []string) {
 	if !gated || !r.present || r.id == "" {
-		return false
+		return nil, nil
 	}
 	switch normalizeReceiptStatus(r.status) {
 	case "pending", "partial", "delivered":
 	default:
-		return false
+		return nil, nil
 	}
 	queued := false
+	safe := make(map[string]bool)
 	for _, m := range r.members {
 		switch {
 		case m.SessionID == "":
-			return false
+			return nil, nil
 		case m.queued():
 			queued = true
 		case receiptStatusPositive(m.Status) && !m.shortfall():
 		case receiptStatusPending(m.Status) && m.landedWhole():
+		case receiptStatusNegative(m.Status), receiptStatusPositive(m.Status) && m.shortfall(),
+			receiptStatusPending(m.Status) && m.shortfall() && m.DeliveredUnit == "bytes" && m.Delivered > 0:
+			// An affirmative hand-off wins over a duplicate failure row.
+			if !safe[m.SessionID] {
+				safe[m.SessionID] = false
+			}
+			continue
 		default:
-			return false
+			return nil, nil
+		}
+		safe[m.SessionID] = true
+	}
+	if !queued {
+		return nil, nil
+	}
+	for id, ok := range safe {
+		if ok {
+			observed = append(observed, id)
+		} else {
+			missed = append(missed, id)
 		}
 	}
-	return queued
+	sort.Strings(observed)
+	sort.Strings(missed)
+	return observed, missed
 }
 
 // --- wire ---------------------------------------------------------------------
