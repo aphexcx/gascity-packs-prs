@@ -356,6 +356,10 @@ func (r deliveryReceipt) verdict(gated bool) receiptVerdict {
 		}
 	}
 	switch {
+	case normalizeReceiptStatus(r.status) == "partial" && r.queuedAnswer(gated):
+		// A mixed room can summarize a queue plus complete pastes as
+		// partial. No member needs a replacement POST in this case.
+		return receiptHeld
 	case receiptStatusNegative(r.status):
 		return receiptUnconfirmed
 	case receiptStatusPending(r.status):

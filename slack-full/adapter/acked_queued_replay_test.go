@@ -24,6 +24,8 @@ type fakeAckedGC struct {
 	probeFails map[string]int            // failing probes left by name
 	posts      []time.Time
 	transcript map[string][]json.RawMessage // by canonical id
+	olderPages string
+	postAnswer string
 }
 
 func newFakeAckedGC(t *testing.T) (*fakeAckedGC, string) {
@@ -37,6 +39,10 @@ func newFakeAckedGC(t *testing.T) (*fakeAckedGC, string) {
 		switch {
 		case path == "extmsg/inbound" && r.Method == http.MethodPost:
 			g.posts = append(g.posts, g.now())
+			if g.postAnswer != "" {
+				fmt.Fprintf(w, `{"delivery":%s}`, g.postAnswer)
+				return
+			}
 			fmt.Fprintf(w, `{"delivery":{"receipt_id":"ir-drain-%d","status":"delivered","delivered_bytes":10,"expected_bytes":10,`+
 				`"members":[{"session_id":"s-any","status":"delivered","delivered_bytes":10,"expected_bytes":10}]}}`, len(g.posts))
 		case strings.HasPrefix(path, "bead/"):
@@ -44,8 +50,17 @@ func newFakeAckedGC(t *testing.T) (*fakeAckedGC, string) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]string{"instance_token": g.tokens[id]}})
 		case strings.HasPrefix(path, "session/") && strings.HasSuffix(path, "/transcript"):
 			id := strings.TrimSuffix(strings.TrimPrefix(path, "session/"), "/transcript")
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "format": "raw", "messages": g.transcript[id],
-				"pagination": map[string]any{"has_older_messages": false}})
+			before := r.URL.Query().Get("before")
+			if g.olderPages == "unavailable" && before != "" {
+				http.Error(w, "older page unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			messages := g.transcript[id]
+			if before != "" {
+				messages = nil // proof exists only on the first page
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "format": "raw", "messages": messages,
+				"pagination": map[string]any{"has_older_messages": g.olderPages != "", "truncated_before_message": before + "x"}})
 		case strings.HasPrefix(path, "session/"):
 			name := strings.TrimPrefix(path, "session/")
 			if g.probeFails[name] > 0 {
@@ -200,6 +215,12 @@ func TestAckedDrainHoldsOnlyTheTargetsOwnQueuedCopy(t *testing.T) {
 // proof is refused. When the next poll resolves the alias, the drain must
 // read the transcript before it replays, not after.
 func TestAckedDrainVerifiesTheTranscriptBeforeReplay(t *testing.T) {
+	t.Run("complete", func(t *testing.T) { checkPreReplayProof(t, "") })
+	t.Run("older page unavailable", func(t *testing.T) { checkPreReplayProof(t, "unavailable") })
+	t.Run("page budget exhausted", func(t *testing.T) { checkPreReplayProof(t, "unbounded") })
+}
+
+func checkPreReplayProof(t *testing.T, olderPages string) {
 	at := time.Date(2026, 1, 2, 13, 0, 0, 0, time.UTC)
 	now := at
 	g, url := newFakeAckedGC(t)
@@ -224,6 +245,7 @@ func TestAckedDrainVerifiesTheTranscriptBeforeReplay(t *testing.T) {
 	rendered := userTextEntry(t, "u-live", at.Add(3*time.Second), gcExtmsgReminder("C1", tagged.ProviderMessageID, "Example Person", redactInboundMessage(tagged).Text))
 	g.mu.Lock()
 	g.transcript["canon-1"] = []json.RawMessage{rendered}
+	g.olderPages = olderPages
 	g.mu.Unlock()
 	now = at.Add(10 * time.Second)
 	m.AckFromTranscript(context.Background(), "C1", line.ProviderMessageID, "canon-1", &ingestionEvidence{SessionID: "canon-1", EntryID: "u-live", Timestamp: at.Add(3 * time.Second), Kind: "user"})
