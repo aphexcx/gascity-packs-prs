@@ -278,7 +278,7 @@ func TestQueuedProofIndexOncePerPass(t *testing.T) {
 		}
 		return proofs, err
 	}
-	r.settleQueued(rig.now)
+	r.tick(false)
 	if reads != 1 {
 		t.Fatalf("journal reads=%d for three entries, want one", reads)
 	}
@@ -287,7 +287,7 @@ func TestQueuedProofIndexOncePerPass(t *testing.T) {
 			t.Fatalf("receipt %s settled with the wrong proof", e.QueuedHandoff.ReceiptID)
 		}
 	}
-	r.settleQueued(rig.now)
+	r.tick(false)
 	if reads != 1 {
 		t.Fatalf("read journal again without new work")
 	}
@@ -414,6 +414,110 @@ func TestRoomSplitDeliveredAlarm(t *testing.T) {
 		if rig.lossMails.Load() != 0 || rig.deadLetterRows() != 0 || rig.unseenMails != 1 || rig.postCount() != 1 || len(rig.direct["s2"]) != 1 {
 			t.Errorf("loss=%d unseen=%d room=%d direct=%v", rig.lossMails.Load(), rig.unseenMails, rig.postCount(), rig.direct)
 		}
+	}
+}
+
+func TestRoomSilentObserverAfterLoss(t *testing.T) {
+	const post = `{"receipt_id":"ir-room","status":"pending","members":[
+		{"session_id":"s1","status":"delivered","delivered_bytes":90,"expected_bytes":90},
+		{"session_id":"s2","status":"failed"}]}`
+	rig := newQueuedLineRig(t, post)
+	rig.send()
+	rig.landedFor = map[string]time.Time{"s2": rig.start.Add(time.Minute)}
+	r := rig.cfg.inboundRecovery
+	// Run only recovery until the delivered copy's 13-minute backstop.
+	r.tick(false)
+	rig.now = rig.start.Add(13 * time.Minute)
+	r.tick(false)
+	r.deadLetterAlerts.wait()
+	if rig.lossMails.Load() != 1 || rig.deadLetterRows() != 1 {
+		t.Fatalf("silent observer: loss=%d dead=%d", rig.lossMails.Load(), rig.deadLetterRows())
+	}
+	rig.now = rig.start.Add(14 * time.Minute)
+	rig.run(rig.now, nil)
+	if rig.unseenMails != 0 || rig.lossMails.Load() != 1 {
+		t.Fatalf("observer resumed: unseen=%d loss=%d", rig.unseenMails, rig.lossMails.Load())
+	}
+}
+
+func TestRoomSiblingProofAfterLoss(t *testing.T) {
+	post := strings.TrimSuffix(gcQueuedAnswer("ir-room", 90), "]}") +
+		`,{"session_id":"s2","status":"pending","delivered_bytes":20,"expected_bytes":90}]}`
+	rig := newQueuedLineRig(t, post)
+	rig.pollState = "pending"
+	rig.send()
+	rig.landedFor = map[string]time.Time{"s1": rig.start.Add(10 * time.Second)}
+	rig.run(rig.start.Add(15*time.Second), nil)
+	rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+	rig.run(rig.now.Add(5*time.Second), nil)
+	e := rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)]
+	if rig.lossMails.Load() != 1 || e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || e.Reason != roomPasteReason {
+		t.Fatalf("s1 cannot settle s2's stalled paste: loss=%d dead=%v delivered=%v reason=%q", rig.lossMails.Load(), e.DeadLetteredAt, e.DeliveredAt, e.Reason)
+	}
+	rig.landedFor["s2"] = rig.now
+	rig.run(rig.now, nil)
+	if rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)].DeliveredAt.IsZero() {
+		t.Fatal("the missing paste's own late proof did not complete the dead letter")
+	}
+}
+
+func TestRoomNeedsEveryLateProof(t *testing.T) {
+	rig := newQueuedLineRig(t, gcQueuedAndDeliveredAnswer("ir-room", 90))
+	rig.send()
+	rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+	rig.cfg.inboundRecovery.tick(false)
+	rig.cfg.inboundRecovery.deadLetterAlerts.wait()
+	key := originKey("C1", rig.ts)
+	rig.landedFor = map[string]time.Time{"s1": rig.now}
+	rig.run(rig.now, nil)
+	e := rig.cfg.inboundRecovery.state.Entries[key]
+	if e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || len(e.QueuedHandoff.Proven) != 1 {
+		t.Fatalf("first late proof should leave one member outstanding: %+v", e.QueuedHandoff)
+	}
+	if err := installInboundRecovery(&rig.cfg); err != nil {
+		t.Fatal(err)
+	}
+	rig.wire(true)
+	rig.landedFor = map[string]time.Time{"s2": rig.now}
+	rig.run(rig.now, nil)
+	if rig.cfg.inboundRecovery.state.Entries[key].DeliveredAt.IsZero() || rig.lossMails.Load() != 1 {
+		t.Fatal("both proofs should complete the dead letter across restart without another alarm")
+	}
+}
+
+func TestRoomPasteProofSurvivesLostVerdict(t *testing.T) {
+	post := strings.TrimSuffix(gcQueuedAnswer("ir-room", 90), "]}") +
+		`,{"session_id":"s2","status":"pending","delivered_bytes":20,"expected_bytes":90}]}`
+	rig := newQueuedLineRig(t, post)
+	rig.pollState = "pending"
+	rig.send()
+	r := rig.cfg.inboundRecovery
+	before, err := os.ReadFile(r.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.landedFor = map[string]time.Time{"s2": rig.start.Add(10 * time.Second)}
+	rig.now = rig.start.Add(15 * time.Second)
+	if err := rig.o.step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	proofs, err := rig.cfg.inboundJournal.queuedProven()
+	if err != nil || !proofs["ir-room"]["s2"] {
+		t.Fatalf("missing paste proof in journal: %v, %v", proofs, err)
+	}
+	// Crash between the journal append and the recovery state save.
+	if err := os.WriteFile(r.path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installInboundRecovery(&rig.cfg); err != nil {
+		t.Fatal(err)
+	}
+	rig.mu.Lock()
+	rig.pollState = "concluded"
+	rig.mu.Unlock()
+	rig.wire(true)
+	if rig.pollCount() == 0 || rig.postCount() != 1 || len(rig.direct) != 0 {
+		t.Fatalf("first poll retried a proven paste: polls=%d room=%d direct=%v", rig.pollCount(), rig.postCount(), rig.direct)
 	}
 }
 

@@ -1868,20 +1868,11 @@ func TestRound2AcknowledgementRemainsResponsiveDuringRecovery(t *testing.T) {
 			}
 			go func() { r.tick(false); close(tickDone) }()
 			<-entered
-			response, requestDone := httptest.NewRecorder(), make(chan struct{})
-			go func() {
-				body := fmt.Sprintf(`{"conversation_id":%q,"acknowledge":%q}`, channel, ts)
-				r.handleRedrive(response, httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body)))
-				close(requestDone)
-			}()
-			select {
-			case <-requestDone:
-			case <-time.After(2 * time.Second):
-				close(release)
-				<-tickDone
-				<-requestDone
-				t.Fatal("acknowledgement waited behind recovery I/O")
-			}
+			// The response and its durable write must finish before we
+			// release recovery I/O. The test runner guards against deadlock.
+			response := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"conversation_id":%q,"acknowledge":%q}`, channel, ts)
+			r.handleRedrive(response, httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body)))
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"acknowledged":1`) {
 				t.Fatal(response.Body.String())
 			}

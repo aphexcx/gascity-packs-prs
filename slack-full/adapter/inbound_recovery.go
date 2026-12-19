@@ -470,6 +470,17 @@ func (h recoveryQueuedHandoff) provenAll() bool {
 	return len(h.Sessions) > 0
 }
 
+// Keep published hand-offs immutable. A late proof can arrive after the
+// hold loop has retired a room with more than one outstanding member.
+func (h recoveryQueuedHandoff) withProof(session string) *recoveryQueuedHandoff {
+	h.Proven = append(slices.Clone(h.Proven), session)
+	if i := slices.Index(h.Pasting, session); i >= 0 {
+		h.Pasting = slices.Delete(slices.Clone(h.Pasting), i, i+1)
+		h.PartialPaste = len(h.Pasting) > 0
+	}
+	return &h
+}
+
 // A delivered sibling's unseen alert belongs to the observer. It cannot
 // end receipt polls for a paste still in progress.
 func (h recoveryQueuedHandoff) decided() bool {
@@ -1030,7 +1041,7 @@ func (r *inboundRecovery) handOffQueued(key string, e inboundRecoveryEntry, h *r
 // That is only while no session has a verdict: a line its session showed is
 // never posted again, and an unseen one is already raising its alarm. Any
 // other conclusion leaves the line with the observer, and its polls end.
-func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) {
+func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult, readProofs func() (queuedProofIndex, error)) {
 	r.mu.Lock()
 	now := r.now()
 	var keys []string
@@ -1056,10 +1067,26 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		}
 		r.mu.Lock()
 		snapshot := r.state.Entries[key]
+		first := !r.queuedRead[key]
 		r.mu.Unlock()
 		h := snapshot.QueuedHandoff
 		if h == nil || (h.PendingJournal == nil && (!snapshot.observingQueue() || !h.Open || r.poll == nil)) {
 			continue
+		}
+		// A crash can leave a completed paste in the journal alone. The
+		// first concluded lookup can immediately arm a direct retry, so
+		// restore that proof before polling. Retry a failed read next tick.
+		if first && h.PartialPaste && h.PendingJournal == nil && r.readQueued != nil {
+			if !r.restoreQueuedProofs(key, snapshot, readProofs) {
+				continue
+			}
+			r.mu.Lock()
+			snapshot = r.state.Entries[key]
+			r.mu.Unlock()
+			h = snapshot.QueuedHandoff
+			if !snapshot.observingQueue() || !h.Open {
+				continue
+			}
 		}
 		decided := h.decided()
 		var result recoveryPollResult
@@ -1140,8 +1167,8 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 // queuedHeld names the Slack messages behind receiptID that the hold loop
 // holds as queued hand-offs, live or already retired, each by its
 // recoveryKey (channel and ts). Membership requests a verdict. The value
-// is true only when a queued copy makes the hold loop own the alarm.
-// Otherwise the observer sends its usual unseen mail.
+// is true when a queued copy makes the hold loop own the alarm or
+// the backstop already retired the line with a loss alarm.
 func (r *inboundRecovery) queuedHeld(receiptID string) (map[string]bool, time.Duration) {
 	if r == nil || receiptID == "" {
 		return nil, 0
@@ -1157,7 +1184,7 @@ func (r *inboundRecovery) queuedHeld(receiptID string) (map[string]bool, time.Du
 				held = map[string]bool{}
 			}
 			message := recoveryKey(e.Inbound)
-			held[message] = held[message] || !e.QueuedHandoff.NoQueue
+			held[message] = held[message] || !e.QueuedHandoff.NoQueue || !e.DeadLetteredAt.IsZero()
 		}
 	}
 	return held, window
@@ -1178,20 +1205,16 @@ func (r *inboundRecovery) queuedVerdict(receiptID, message, session string, prov
 		if h == nil || h.ReceiptID != receiptID || recoveryKey(e.Inbound) != message || !e.DeadLetteredAt.IsZero() || !e.DeliveredAt.IsZero() || e.Retiring {
 			continue
 		}
-		next := *h
 		switch {
-		case proven && !slices.Contains(next.Proven, session):
-			next.Proven = append(slices.Clone(next.Proven), session)
-			if i := slices.Index(next.Pasting, session); i >= 0 {
-				next.Pasting = slices.Delete(slices.Clone(next.Pasting), i, i+1)
-				next.PartialPaste = len(next.Pasting) > 0
-			}
-		case !proven && next.Unseen == "" && !slices.Contains(next.Proven, session):
+		case proven && !slices.Contains(h.Proven, session):
+			e.QueuedHandoff = h.withProof(session)
+		case !proven && h.Unseen == "" && !slices.Contains(h.Proven, session):
+			next := *h
 			next.Unseen = session
+			e.QueuedHandoff = &next
 		default:
 			continue
 		}
-		e.QueuedHandoff = &next
 		r.state.Entries[key] = e
 		changed = true
 	}
@@ -1209,15 +1232,32 @@ func (r *inboundRecovery) queuedVerdict(receiptID, message, session string, prov
 	}
 }
 
+func (r *inboundRecovery) restoreQueuedProofs(key string, e inboundRecoveryEntry, readProofs func() (queuedProofIndex, error)) bool {
+	id := e.QueuedHandoff.ReceiptID
+	proven, err := readProofs()
+	if err != nil {
+		log.Printf("inbound HOLD: journal read for queued receipt %s: %v", receiptLogID(id), err)
+		return false
+	}
+	for session := range proven[id] {
+		r.queuedVerdict(id, recoveryKey(e.Inbound), session, true)
+	}
+	r.mu.Lock()
+	if r.queuedRead == nil {
+		r.queuedRead = map[string]bool{}
+	}
+	r.queuedRead[key] = true
+	r.mu.Unlock()
+	return true
+}
+
 // settleQueued ends the queued hand-offs on the observer's verdicts. Every
 // session proven settles the line with no dead letter and no mail. Only a
 // queued line gets a loss alarm on an unseen verdict. Delivered copies
 // stay with the observer for unseen mail and late proof. The hold loop
 // reads the journal itself, which catches a proof recorded before the
 // hand-off existed or whose report a crash lost.
-func (r *inboundRecovery) settleQueued(now time.Time) {
-	// Reconstruct lazily, at most once even when a burst spans receipts.
-	readProofs := sync.OnceValues(r.readQueued)
+func (r *inboundRecovery) settleQueued(now time.Time, readProofs func() (queuedProofIndex, error)) {
 	r.mu.Lock()
 	var keys []string
 	for key, e := range r.state.Entries {
@@ -1232,16 +1272,12 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 			return
 		}
 		r.mu.Lock()
-		current := r.state.Entries[key].QueuedHandoff
-		if current == nil {
+		snapshot := r.state.Entries[key]
+		if !snapshot.observingQueue() {
 			r.mu.Unlock()
 			continue
 		}
-		h := *current
-		message := recoveryKey(r.state.Entries[key].Inbound)
-		if r.queuedRead == nil {
-			r.queuedRead = map[string]bool{}
-		}
+		h := *snapshot.QueuedHandoff
 		first := !r.queuedRead[key]
 		r.mu.Unlock()
 		// A delivered sibling gets its normal observation deadline. Its
@@ -1252,17 +1288,7 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 		}
 		backstop := !now.Before(h.Since.Add(window + queuedHandoffGrace))
 		if (first || backstop) && !h.decided() && r.readQueued != nil {
-			proven, err := readProofs()
-			if err != nil {
-				log.Printf("inbound HOLD: journal read for queued receipt %s: %v", receiptLogID(h.ReceiptID), err)
-			} else {
-				for session := range proven[h.ReceiptID] {
-					r.queuedVerdict(h.ReceiptID, message, session, true)
-				}
-			}
-			r.mu.Lock()
-			r.queuedRead[key] = err == nil
-			r.mu.Unlock()
+			r.restoreQueuedProofs(key, snapshot, readProofs)
 		}
 		r.mu.Lock()
 		e, exists := r.state.Entries[key]
@@ -1749,7 +1775,9 @@ func (r *inboundRecovery) tick(startup bool) {
 	// One poll per submitted envelope per pass. Its rows can have slightly
 	// different deadlines because they were persisted one at a time.
 	polls := make(map[string]recoveryPollResult)
-	r.pollOpenHandoffs(polls)
+	// Share one lazy journal reconstruction across polling and settlement.
+	readProofs := sync.OnceValues(r.readQueued)
+	r.pollOpenHandoffs(polls, readProofs)
 	r.mu.Lock()
 	now := r.now()
 	sessions, manual := r.sessions, r.manual
@@ -2210,7 +2238,7 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		r.put(key, e)
 	}
-	r.settleQueued(r.now())
+	r.settleQueued(r.now(), readProofs)
 	r.updateNotices()
 	r.mu.Lock()
 	if r.dirty {
