@@ -535,6 +535,14 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 		proof := ingestionTranscriptProof(messages, r)
+		if proof == nil {
+			// A carry whose copy a deletion rewrote is proven by what it
+			// carried: the row keeps the digest of the bytes gc took
+			// (gp-q83hk).
+			if carried, ok := o.cfg.inboundRecovery.carriedProofRecord(r); ok {
+				proof = ingestionTranscriptProof(messages, carried)
+			}
+		}
 		if proof != nil && o.cfg.ackedDelivery != nil {
 			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
 		}

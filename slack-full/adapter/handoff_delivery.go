@@ -65,6 +65,13 @@ type inboundHandoffCarry struct {
 	// that is no coalesced block, or whose offsets no longer fit) a
 	// deletion redacts the whole copy.
 	BatchSpans []batchMemberSpan `json:"batch_spans,omitempty"`
+	// CarriedProofKind and CarriedSHA256 are the proof kind and payload
+	// digest of the copy the carry last posted: what was carried. A copy a
+	// deletion rewrote can never match the digest of the bytes gc first
+	// took, which the journal row keeps, so its successor's copy is proven
+	// by these (carriedProofRecord, gp-q83hk).
+	CarriedProofKind string `json:"carried_proof_kind,omitempty"`
+	CarriedSHA256    string `json:"carried_sha256,omitempty"`
 }
 
 // batchMemberSpan is one coalesced member's own text in an envelope's text:
@@ -860,8 +867,9 @@ func (r *inboundRecovery) observeHandoffCarry(rec inboundJournalRecord, info tra
 
 // markHandoffCarryRedelivered records a carry post gc took for convID. A
 // pending one keeps its receipt polled (followHandoffCarry).
-func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, convID, receiptID string, at time.Time, pending, queued bool) {
+func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, convID, receiptID string, at time.Time, pending, queued bool, carried handoffCarryCopy) {
 	r.updateHandoffCarry(rec, func(carry *inboundHandoffCarry) {
+		carry.CarriedProofKind, carry.CarriedSHA256 = carried.proofKind, carried.sha
 		carry.RedeliveryQueued = queued
 		carry.RedeliveredConvID = convID
 		carry.RedeliveredAt = at
@@ -918,8 +926,18 @@ func (r *inboundRecovery) pruneHandoffCarry(now time.Time) {
 }
 
 func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
+	return handoffCarryRender(cfg, carry).body
+}
+
+// handoffCarryCopy is a carry's post as rendered: its body, and the proof
+// kind and payload digest a transcript proof of that body matches.
+type handoffCarryCopy struct {
+	body, proofKind, sha string
+}
+
+func handoffCarryRender(cfg config, carry inboundHandoffCarry) handoffCarryCopy {
 	if carry.ProofKind == "session" && carry.DirectBody != "" {
-		return carry.DirectBody
+		return handoffCarryCopy{body: carry.DirectBody, proofKind: "session", sha: ingestionDigest(carry.DirectBody)}
 	}
 	provider := carry.Provider
 	if provider == "" {
@@ -953,8 +971,31 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
 	if cfg.minimalInjection() {
 		replyLine = "reply-to " + replyTo
 	}
-	return "<system-reminder>\nNew message in shared conversation " + provider + "/" + carry.Channel + ":\n\n- " +
-		actor + " (" + kind + "): " + body + footer + "\n\n" + replyLine + "\n</system-reminder>"
+	return handoffCarryCopy{
+		body: "<system-reminder>\nNew message in shared conversation " + provider + "/" + carry.Channel + ":\n\n- " +
+			actor + " (" + kind + "): " + body + footer + "\n\n" + replyLine + "\n</system-reminder>",
+		proofKind: "extmsg",
+		sha:       ingestionDigest(body),
+	}
+}
+
+// carriedProofRecord is rec as its carry last posted it (gp-q83hk): the
+// same line, proven by the payload digest of what was carried. ok is false
+// when rec has no carry that posted, or that post is the copy rec names.
+func (r *inboundRecovery) carriedProofRecord(rec inboundJournalRecord) (inboundJournalRecord, bool) {
+	if r == nil || len(rec.TargetSessions) == 0 {
+		return rec, false
+	}
+	key := ingestionKey(rec, rec.TargetSessions[0])
+	r.mu.Lock()
+	carry, ok := r.state.HandoffCarry[key]
+	r.mu.Unlock()
+	if !ok || carry.CarriedSHA256 == "" || carry.CarriedSHA256 == rec.PayloadSHA256 && carry.CarriedProofKind == rec.ProofKind {
+		return rec, false
+	}
+	carried := rec
+	carried.ProofKind, carried.PayloadSHA256 = carry.CarriedProofKind, carry.CarriedSHA256
+	return carried, true
 }
 
 func postHandoffCarry(ctx context.Context, cfg config, sessionID, body string, carry inboundHandoffCarry) (deliveryReceipt, error) {
@@ -1069,7 +1110,8 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	if (!convChanged && !startedAfterDelivery) || carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries || now.Before(carry.RedeliveryNextAt) {
 		return
 	}
-	body := renderHandoffCarryBody(o.cfg, carry)
+	carried := handoffCarryRender(o.cfg, carry)
+	body := carried.body
 	receipt, err := postHandoffCarry(ctx, o.cfg, session, body, carry)
 	if err != nil {
 		log.Printf("ingestion observer: handoff redeliver chan=%s ts=%s session=%s failed: %v",
@@ -1094,7 +1136,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100), receipt.logField(verdict))
 		return
 	}
-	o.cfg.inboundRecovery.markHandoffCarryRedelivered(r, info.convID, receipt.id, now, verdict == receiptHeld, receipt.queuedAny())
+	o.cfg.inboundRecovery.markHandoffCarryRedelivered(r, info.convID, receipt.id, now, verdict == receiptHeld, receipt.queuedAny(), carried)
 	if o.cfg.inboundJournal != nil {
 		audit := inboundJournalRecord{
 			Phase:              "handoff_redeliver",

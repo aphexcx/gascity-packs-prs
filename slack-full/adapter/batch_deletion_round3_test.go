@@ -264,3 +264,60 @@ func TestBatchDeletionNeverLosesAnUndeletedMember(t *testing.T) {
 		}
 	}
 }
+
+// TestRedactedCarryIsProvenByItsSuccessor is the Fable read's finding 2: a
+// batch reaches an ending conversation, one member is deleted, the successor
+// takes the redacted carry and finishes a turn; the run goes past the
+// 3-minute unseen window and through a second handoff inside the carry's
+// 2 hours, with an adapter restart after the deletion and another between
+// the carry's post and its proof. The carry posts once, the third
+// conversation never gets the line, no unseen alarm rises, and the journal
+// row is ingested. The single deleted line (no batch) is the same class at
+// main.
+func TestRedactedCarryIsProvenByItsSuccessor(t *testing.T) {
+	for i, tc := range []struct {
+		name, deleted string
+		single        bool
+	}{
+		{name: "the older member deleted", deleted: r3OlderTS},
+		{name: "the newer member deleted", deleted: r3NewerTS},
+		{name: "control: nothing deleted"},
+		{name: "a single line deleted, no batch", deleted: r3NewerTS, single: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newR3Rig(t, 100+i, false)
+			if tc.single {
+				b.flush(b.member(r3NewerTS, "UEXAMPLE2", "Person Two", r3Newer))
+			} else {
+				b.flush(b.member(r3OlderTS, "UEXAMPLE1", "Person One", r3Older), b.member(r3NewerTS, "UEXAMPLE2", "Person Two", r3Newer))
+			}
+			if tc.deleted != "" {
+				b.cfg.coalescer.markDeleted(r3Channel, tc.deleted)
+			}
+			b.restartRecovery()
+			convC := b.convNew + "-third"
+			b.run(b.base.Add(12*time.Minute), map[time.Duration]func(){
+				30 * time.Second: b.startSuccessorHere,
+				// Between the carry's post and its proof: what was carried
+				// is read back from the saved state.
+				35 * time.Second: b.restartRecovery,
+				60 * time.Second: func() {
+					b.city.appendEntry(b.convNew, fakeAssistantEntry(b.convNew, "r3-second-done", b.now, "end_turn"))
+				},
+				6 * time.Minute: func() {
+					b.city.setActiveConv(convC)
+					b.city.appendEntry(convC, fakeUserEntry(convC, "r3-third-boot", b.now, "new mayor startup prompt"))
+				},
+			})
+			c := b.counts()
+			inThird := b.city.deliveriesFor(convC, r3NewerTS)
+			_, ingested := journalHasStatus(t, b.cfg.inboundJournal, r3Channel, r3NewerTS, "ingested")
+			t.Logf("R3 %s: carries=%d in_second=%d in_third=%d unseen=%d dead_letters=%d loss_mails=%d journal_ingested=%t",
+				tc.name, c.carry, c.successor, inThird, c.unseen, c.deadLetters, c.lossMails, ingested)
+			if c.carry != 1 || inThird != 0 || c.unseen != 0 || !ingested {
+				t.Fatalf("carries %d, copies in the third conversation %d, unseen alarms %d, journal ingested %t; want 1, 0, 0, true",
+					c.carry, inThird, c.unseen, ingested)
+			}
+		})
+	}
+}
