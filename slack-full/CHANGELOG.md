@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persisted completion history) whenever proof arrives later.
   With `SLACK_ACKED_DELIVERY=on`, a line its ledger still owes is left to its drain.
   So is a line the ledger records as posted to another incarnation, acked or not.
+- **Handoff carry follow-up** (gp-p9s4): only gc's own item head starts a queue-block item, so a checklist row or a bracketed sender name no longer leaves a taken line unproven; a carry post counts once its receipt vouches for it; a held fanout settles only on every session's proof; one carry per line and session across retries; a deleted member of a coalesced batch redacts the carry.
 
 ### Added
 
