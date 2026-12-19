@@ -219,7 +219,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 - If Slack's reply is lost or it reports `fatal_error` or `internal_error`,
   retries of `open-group` check the group's history without posting a second
-  introduction for one minute from the original attempt.
+  introduction for one minute from the original attempt. If the app still
+  can't confirm the introduction, it tells you to ask again in a minute.
 - When Slack denies permission to read the link, `open-group` confirms that
   the introduction was posted before explaining how to grant permission.
   A retry can reuse the timestamp even if the introduction was found in
