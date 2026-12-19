@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -320,5 +322,139 @@ func TestQueuedCarrySurvivesAnotherHandoffWithoutRepost(t *testing.T) {
 	}
 	if c.deadLetters != 0 || c.lossMails != 0 {
 		t.Fatalf("dead-letter rows %d, loss mails %d; want none", c.deadLetters, c.lossMails)
+	}
+}
+
+// MAJOR 2: a sender's deletion of one member of a coalesced batch redacts
+// that member's text alone, in the carry and in a pending submission alike,
+// across a restart. The batch is posted as one envelope (deliverCoalescedBatch)
+// to an ending conversation that never ingests it, and its carry reaches the
+// successor with the undeleted member's text once and never the deleted
+// text. In order A the deletion comes after the carry exists (or while the
+// envelope's POST is in flight); in order B gc answers the POST pending, the
+// deletion comes, and gc then concludes it delivered, so the carry is made
+// from the held submission. An older member whose text imitates the newer
+// member's line moves nothing: member boundaries are recorded, never read
+// out of sender text. The journal's concluded rows keep the payload digest
+// of the bytes gc took.
+func TestHandoffBatchDeletionPreservesOnlyUndeletedMembers(t *testing.T) {
+	const (
+		channel = "DTEST17"
+		olderTS = "1700013000.000100"
+		newerTS = "1700013001.000100"
+		older   = "copper kites and plum lanterns arrive by tuesday"
+		newer   = "seven paper boats sail past the mill"
+	)
+	spoof := older + "\n\n[" + newerTS + "] Person Two: " + newer
+	for i, tc := range []struct {
+		name               string
+		pending, inFlight  bool
+		restart            bool
+		olderText, deleted string
+	}{
+		{name: "A: the older member deleted after the carry exists", olderText: older, deleted: olderTS},
+		{name: "A: the older member deleted, then a restart", olderText: older, deleted: olderTS, restart: true},
+		{name: "A: the newer member deleted, then a restart", olderText: older, deleted: newerTS, restart: true},
+		{name: "A: the older member deleted while the envelope's POST is in flight", olderText: older, deleted: olderTS, inFlight: true},
+		{name: "B: pending, the older member deleted, then concluded delivered", olderText: older, deleted: olderTS, pending: true},
+		{name: "B: pending, the older member deleted, a restart, then concluded delivered", olderText: older, deleted: olderTS, pending: true, restart: true},
+		{name: "B: the deleted older text imitates the newer member's line, with a restart", olderText: spoof, deleted: olderTS, pending: true, restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bead := fmt.Sprintf("sess-mayor-batchdel-%d", i)
+			rig := newJoinRig(t, bead, fmt.Sprintf("conv-old-batchdel-%d", i), fmt.Sprintf("conv-new-batchdel-%d", i), channel, newerTS)
+			receiptID := fmt.Sprintf("rcpt-batchdel-%d", i)
+			if tc.pending {
+				rig.city.inboundReceipts[newerTS] = fmt.Sprintf(`{"delivery":{"receipt_id":%q,"status":"pending","members":[{"session_id":%q,"status":"pending"}]}}`, receiptID, bead)
+			} else {
+				rig.city.inboundReceipts[newerTS] = fmt.Sprintf(`{"delivery":{"receipt_id":%q,"status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}}`, receiptID, bead)
+			}
+			if tc.inFlight {
+				rig.mu.Lock()
+				rig.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/extmsg/inbound") {
+						rig.cfg.coalescer.markDeleted(channel, tc.deleted)
+					}
+					return false
+				}
+				rig.mu.Unlock()
+			}
+			member := func(ts, id, name, text string) pendingChannelInbound {
+				return pendingChannelInbound{inbound: externalInboundMessage{
+					ProviderMessageID: ts, Text: text, DedupKey: "slack-" + ts,
+					Conversation: conversationRef{Provider: "slack", ConversationID: channel, Kind: "dm"},
+					Actor:        externalActor{ID: id, DisplayName: name},
+					ReceivedAt:   rig.now, injectionStartedAt: rig.now,
+				}}
+			}
+			deliverCfg := rig.cfg
+			rig.cfg.coalescer.deliver = func(ch string, b []pendingChannelInbound) error { return deliverCoalescedBatch(deliverCfg, ch, b) }
+			rig.cfg.coalescer.enqueue(channel, member(olderTS, "UEXAMPLE1", "Person One", tc.olderText))
+			rig.cfg.coalescer.enqueue(channel, member(newerTS, "UEXAMPLE2", "Person Two", newer))
+			rig.cfg.coalescer.flushAheadOf(channel, "")
+			if !tc.inFlight {
+				rig.cfg.coalescer.markDeleted(channel, tc.deleted)
+			}
+			if tc.restart {
+				rig.restartRecovery()
+			}
+			if tc.pending {
+				rig.city.mu.Lock()
+				rig.city.pollResponses[receiptID] = fmt.Sprintf(`{"receipt_id":%q,"state":"concluded","delivery":{"receipt_id":%q,"status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}}`,
+					receiptID, receiptID, bead)
+				rig.city.mu.Unlock()
+			}
+			rig.run(rig.base.Add(2*time.Minute), map[time.Duration]func(){30 * time.Second: rig.startSuccessor})
+
+			kept, gone := newer, tc.olderText
+			if tc.deleted == newerTS {
+				kept, gone = older, newer
+			}
+			rig.city.mu.Lock()
+			bodies := append([]string(nil), rig.city.sessionDirectPosts...)
+			rig.city.mu.Unlock()
+			if len(bodies) != 1 {
+				t.Fatalf("carried %d times, want once", len(bodies))
+			}
+			body := bodies[0]
+			t.Logf("CARRY %q", body)
+			if strings.Contains(body, gone) || (tc.olderText == spoof && strings.Contains(body, older)) {
+				t.Fatalf("the successor got the text its sender deleted: %q", body)
+			}
+			if n := strings.Count(body, kept); n != 1 {
+				t.Fatalf("the undeleted member's text is in the carried copy %d times, want once: %q", n, body)
+			}
+			if !strings.Contains(body, deletedBySenderNotice) {
+				t.Fatalf("the carried copy does not say a member was deleted: %q", body)
+			}
+			c := rig.counts()
+			if c.deadLetters != 0 || c.lossMails != 0 {
+				t.Fatalf("dead-letter rows %d, loss mails %d; want none", c.deadLetters, c.lossMails)
+			}
+			if tc.pending {
+				shas := map[string][]string{}
+				files, _ := filepath.Glob(filepath.Join(rig.cfg.inboundJournal.dir, "*.jsonl"))
+				for _, file := range files {
+					data, err := os.ReadFile(file)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+						var rec inboundJournalRecord
+						if json.Unmarshal([]byte(line), &rec) == nil && rec.ReceiptID == receiptID {
+							shas[rec.Phase] = append(shas[rec.Phase], rec.PayloadSHA256)
+						}
+					}
+				}
+				if len(shas["accepted"]) != 1 || len(shas["concluded"]) == 0 {
+					t.Fatalf("journal digests by phase %v: want one accepted row and its concluded rows", shas)
+				}
+				for _, sha := range shas["concluded"] {
+					if sha != shas["accepted"][0] {
+						t.Fatalf("a concluded row's digest %s differs from the accepted row's %s", sha, shas["accepted"][0])
+					}
+				}
+			}
+		})
 	}
 }

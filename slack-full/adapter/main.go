@@ -1477,6 +1477,10 @@ type externalInboundMessage struct {
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
 	injectionLeanWindows []injectionWindow
+	// Each coalesced member's text span in Text, and the submitted
+	// payload's digest pinned before a member's redaction (gp-hsf0).
+	batchSpans    []batchMemberSpan
+	payloadSHA256 string
 	// Adapter-only provenance for paths retained after gc rejects attachments.
 	// Never accepted from or serialized to the gc wire message.
 	trustedFilePaths  []string
@@ -7153,7 +7157,9 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		if cfg.inboundRecovery != nil {
 			cfg.inboundRecovery.rememberHandoffCarry(cfg, msg, result, sessionID, body)
 		}
-		msg.Text, msg.injectionDirect = body, true
+		// The body is its own rendering: spans of the envelope's text do
+		// not index it (gp-hsf0).
+		msg.Text, msg.injectionDirect, msg.batchSpans = body, true, nil
 		result.submission = captureRecoverySubmission(msg)
 		result.targetSessionID = sessionID
 		cfg.inboundRecovery.observe(result)
@@ -7392,7 +7398,11 @@ func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt del
 			cfg.observeNeverSilent(msg, receipt, postErr)
 		}
 	}()
+	preRedact := msg.Text
 	msg = redactInboundMessage(msg)
+	if msg.Text != preRedact {
+		msg.batchSpans = nil // offsets no longer exact: fail closed
+	}
 	body, _ := json.Marshal(map[string]any{
 		"message": msg,
 	})
