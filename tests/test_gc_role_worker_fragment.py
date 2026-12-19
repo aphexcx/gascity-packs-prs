@@ -36,6 +36,14 @@ def test_claim_section_tolerates_omitted_lifecycle_keys() -> None:
     assert "An absent key is an empty value, never a failed claim." in claim
 
 
+def test_claim_evidence_uses_a_fresh_literal_path_after_lane_checks() -> None:
+    claim = fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+    capture = "gc bd show ID --json | dcg create-new /abs/literal/claim.json"
+    assert claim.index("prove and pin your lane") < claim.index("mkdir -p /abs/literal") < claim.index(capture)
+    assert "choose a fresh literal filename" in claim
+    assert not re.search(r'gc bd show [^\n]*>\s*"?\$', fragment())
+
+
 def blocked_wait_paragraph() -> str:
     text = fragment()
     assert text.count("BOUNDED WAIT") == 1
@@ -626,8 +634,7 @@ def test_workspace_section_never_names_the_rig_root_as_a_place_to_work() -> None
     workspace = fragment().split("## Workspace", 1)[1].split("## Close", 1)[0]
     assert "never work in the rig root" in workspace
     assert "the rig root is a human\ncheckout" in workspace
-    # Only the boundary test may change directory, and only into the assigned lane.
-    assert "cd " not in workspace.replace('`cd "$GC_DIR"`', "", 1)
+    assert "cd " not in workspace
 
 
 HUNTING_RULES = (
@@ -706,18 +713,17 @@ def test_session_outside_a_lane_creates_no_worktree_and_fails_closed_no_lane() -
         "no conditional workspace paragraph: there is no fallback to condition"
     )
 
-    # ONE paragraph for a session outside a lane, after the primary text.
+    # Check the commands, the comparison and the no-lane rule in order.
     workspace = workspace_section()
     opener = "A session outside a gc-made lane has no lane"
-    no_lane = [para for para in paragraphs(workspace) if para.startswith(opener)]
-    assert len(no_lane) == 1, "exactly one no-lane paragraph"
-    para = " ".join(no_lane[0].split())
+    assert workspace.count(opener) == 1
     assert workspace.index("You never pick, create, or hunt for") < workspace.index(opener)
-    # Enter the lane before reading the paths, then check all three boundaries
-    # before applying the no-lane rule.
+    para = " ".join(workspace[workspace.index(opener):workspace.index("After the claim, compare")].split())
     probes = (
         "Prove the lane before you write, with the three-part boundary test.",
-        'Run `cd "$GC_DIR"` first, then run `pwd -P`, `git rev-parse --show-toplevel` and `git rev-parse --git-common-dir`',
+        "git -C /work/lane rev-parse --show-toplevel",
+        "git -C /work/lane rev-parse --git-common-dir",
+        "git -C /work/lane branch --show-current",
         "resolve relative paths from the lane and all symlinks before checking",
         "that the first two paths both equal `$GC_DIR`",
         "which must be neither `$GC_RIG_ROOT` nor inside it",
