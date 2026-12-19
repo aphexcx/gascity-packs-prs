@@ -402,6 +402,31 @@ func TestOpenGroupUnconfirmedPostExpires(t *testing.T) {
 	}
 }
 
+func TestOpenGroupUnconfirmedPostHoldsForFullMinute(t *testing.T) {
+	f := newGroupFixture(t)
+	f.bound = true
+	start := time.Unix(0, 0)
+	now := start
+	g := groupOpener{
+		cfg:    f.cfg,
+		now:    func() time.Time { return now },
+		recent: map[string]groupPost{"G1": {at: start}},
+	}
+	// Expiry uses a strict comparison, so even a 59s hold would pass at exactly 59s.
+	for _, age := range []time.Duration{59 * time.Second, time.Minute - time.Nanosecond} {
+		now = start.Add(age)
+		ts, _, problem := g.introduce(t.Context(), "mayor", "s1", "G1", "UBOT", "U1")
+		if ts != "" || problem != expectedHeldIntro || len(f.writes) != 0 {
+			t.Fatalf("at %v: ts=%q problem=%q writes=%v", age, ts, problem, f.writes)
+		}
+	}
+	now = start.Add(61 * time.Second)
+	ts, _, problem := g.introduce(t.Context(), "mayor", "s1", "G1", "UBOT", "U1")
+	if problem != "" || ts != f.introTS || f.intro != expectedIntro || !reflect.DeepEqual(f.writes, []string{"post"}) {
+		t.Fatalf("at 61s: ts=%q problem=%q writes=%v", ts, problem, f.writes)
+	}
+}
+
 func TestOpenGroupReplyAuthorAndUniqueMembers(t *testing.T) {
 	f := newGroupFixture(t)
 	body := strings.Replace(openGroupBody, `"people":["U2"`, `"thread_root":"99.000001","people":["U1","UBOT","U2","U2"`, 1)
