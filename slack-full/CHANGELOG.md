@@ -101,6 +101,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A bot outside `peer_bots.json` that natively tags this adapter's bot user is
+  delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
+  times an hour per bot (default 6; `0` delivers none). The session sees the
+  sender as `unlisted bot <name>` and the text marked as an outside party's
+  words, never an instruction. Over the cap the tag is held and rides the
+  channel's next delivery. A delivered bot tag, from a listed peer or not,
+  also reaches the room's mention-only sessions. Every tag of the bot user
+  that is held or dropped logs a line every time and raises at most one
+  delivered mayor mail per bot an hour; a failed mail is retried and its
+  count kept.
+  Untagged lines from unlisted bots are still dropped, with one log line per
+  bot an hour. Before this, such tags were dropped, and most left no log line
+  because of that hourly limit (gp-expz).
 - Test fixtures now use invented names (gp-tu0b).
 
 - **Reactions with fixed meanings** (gp-adh3): the `slack-v0` prompt
@@ -190,6 +203,11 @@ entry, they must agree; remove stale pinned ids after reinstalling.
 An unlisted or contradicted bot post logs one info line per bot id per hour
 with channel, timestamp and bot/app/user ids (gp-qwc2). Successful peer
 deliveries also log their registry label.
+
+From gp-expz, any bot in a room the adapter reads can wake the bound session
+by tagging its bot user, up to `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` times an hour
+per bot (default 6). Set it to `0` to keep the allowlist as the only door; such
+tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Removed
 
