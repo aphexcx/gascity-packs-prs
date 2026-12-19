@@ -537,6 +537,7 @@ type seatGroupRig struct {
 	h     *companyHarness
 	gc    *fakeGC
 	l     *inboundLiveness
+	lcfg  config
 	clock *fakeClock
 	hist  *fakeHistory
 	base  time.Time
@@ -552,10 +553,11 @@ func newSeatGroupRig(t *testing.T) *seatGroupRig {
 	base := time.Now()
 	clock := &fakeClock{t: base}
 	hist := newFakeHistory()
-	l := newTestLiveness(t, config{accountID: testTeamID, livenessStallAfter: 10 * time.Minute, backfillMaxWindow: time.Hour}, hist, clock)
+	lcfg := config{accountID: testTeamID, livenessStallAfter: 10 * time.Minute, backfillMaxWindow: time.Hour, livenessStatePath: filepath.Join(t.TempDir(), "inbound_liveness.json")}
+	l := newTestLiveness(t, lcfg, hist, clock)
 	rig := newSwitchboardRig(t, h, gc.server.URL, l, "")
 	l.deliver = deliverViaHandler(rig.events)
-	s := &seatGroupRig{switchboardRig: rig, h: h, gc: gc, l: l, clock: clock, hist: hist, base: base}
+	s := &seatGroupRig{switchboardRig: rig, h: h, gc: gc, l: l, lcfg: lcfg, clock: clock, hist: hist, base: base}
 
 	one := groupMsg(sbAgentGroup, s.ts(1), "<@U0AAAAAA1> line one")
 	if out := rig.socket(t, "env-seat-1", sbEnvelope(t, switchAppID, "EvSeatSB1", sbBotUser, one), 0); !out.acked || out.status != http.StatusOK {
@@ -618,10 +620,11 @@ func (s *seatGroupRig) pending() []string {
 }
 
 // After the switchboard misses a line of a group DM that holds a seat's own
-// app, the seat's copy delivers it and the backfill does not hand it to the
-// legacy room path as well, in either order and after a failed replay. The
-// seat app's copy moves neither the switchboard's identity, its live clock
-// nor its watched channels.
+// app, the line is delivered once: the seat's copy delivers it and the
+// backfill does not hand it to the legacy room path as well, after a failed
+// replay and across a restart too; when the replay comes first, the seat's
+// late copy is dropped. The seat app's copy moves neither the switchboard's
+// identity, its live clock nor its watched channels.
 func TestBackfillBesideSeatAppGroupLine(t *testing.T) {
 	t.Run("SeatCopyThenProbe", func(t *testing.T) {
 		s := newSeatGroupRig(t)
@@ -681,11 +684,41 @@ func TestBackfillBesideSeatAppGroupLine(t *testing.T) {
 		if !eventually(func() bool { return s.gc.inboundCalls() == 1 }) {
 			t.Fatalf("legacy deliveries = %d, want 1 (the replay of line two)", s.gc.inboundCalls())
 		}
-		// Slack's retry of ollie's copy lands after the replay.
+		// Slack's retry of ollie's copy lands after the replay: dropped as
+		// already delivered, as the switchboard's own late copy is. The line
+		// went once, by the legacy room path.
 		s.ollieLineTwo(t, "EvSeatOllie2Late")
 		time.Sleep(100 * time.Millisecond)
-		if got, legacy := len(s.gc.sessionCalls())-1, s.gc.inboundCalls(); got+legacy != 1 {
-			t.Errorf("deliveries of line two = %d (seat %d, legacy %d), want exactly 1", got+legacy, got, legacy)
+		if seat, legacy := len(s.gc.sessionCalls())-1, s.gc.inboundCalls(); seat != 0 || legacy != 1 {
+			t.Errorf("deliveries of line two: seat %d, legacy %d; want 0 and 1 (exactly once, by the replay)", seat, legacy)
+		}
+	})
+
+	t.Run("SeatCopyThenRestart", func(t *testing.T) {
+		s := newSeatGroupRig(t)
+		s.clock.advance(time.Minute)
+		s.ollieLineTwo(t, "EvSeatOllie2BeforeRestart")
+		s.l.saveState()
+
+		// The adapter restarts before any probe: a new tracker from the
+		// state file, and its startup probe.
+		s.historyHolds()
+		s.clock.advance(time.Minute)
+		l2 := newTestLiveness(t, s.lcfg, s.hist, s.clock)
+		rig2 := newSwitchboardRig(t, s.h, s.gc.server.URL, l2, "")
+		l2.deliver = deliverViaHandler(rig2.events)
+		l2.probe(context.Background(), probeModeReconnect, "startup (persisted watermarks)")
+		rig2.cfg.eventWG.Wait()
+		s.h.wait()
+		if got := l2.backfilledTotal.Load(); got != 0 {
+			t.Errorf("backfilled after the restart = %d, want 0 (ollie's copy already delivered line two)", got)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if got := s.gc.inboundCalls(); got != 0 {
+			t.Errorf("legacy deliveries = %d, want 0 (line two was replayed to the legacy room path after the restart)", got)
+		}
+		if got := len(s.gc.sessionCalls()); got != 2 {
+			t.Errorf("seat deliveries = %d, want 2 (one per line)", got)
 		}
 	})
 
@@ -727,22 +760,27 @@ func TestBackfillBesideSeatAppGroupLine(t *testing.T) {
 	})
 }
 
-// Guards: a missed group-DM line that no seat app delivered is still replayed
-// to the legacy room path once: a group with no agent app in it, and a group
-// whose registered agent app joins no directory agent (its copy admits
-// nothing, so the switchboard's copy is the one that delivers).
+// Guards: a missed group-DM line beside which the switchboard's own copy is
+// not absorbed is still replayed to the legacy room path once: a group with
+// no agent app in it; a group whose registered agent app joins no directory
+// agent (its copy admits nothing); and a group whose agent app joins one but
+// has no bot token (the switchboard's copy goes to legacy beside it, so the
+// replay does too).
 func TestBackfillReplaysGroupLineNoSeatAppDelivered(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		appID  string // "" = no agent app copy at all
-		secret string
+		name     string
+		appID    string // "" = no agent app copy at all
+		secret   string
+		botUser  string
+		register bool // add the app to the registry (not a directory agent)
 	}{
 		{name: "NoAgentAppInGroup"},
-		{name: "UnjoinedAgentApp", appID: "A0AAAAAA9", secret: "unjoined-secret"},
+		{name: "UnjoinedAgentApp", appID: "A0AAAAAA9", secret: "unjoined-secret", botUser: "U0AAAAAA9", register: true},
+		{name: "TokenlessAgentApp", appID: rileyAppID, secret: "riley-secret", botUser: "U0AAAAAA2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, gc, _, _ := setupMpim(t)
-			if tc.appID != "" {
+			if tc.register {
 				f := baseAgentAppsFile()
 				f.AgentApps = append(f.AgentApps, AgentApp{TeamID: testTeamID, APIAppID: tc.appID, SigningSecret: tc.secret})
 				h.gw.agentApps = loadAgentAppsStore(t, h, f)
@@ -766,8 +804,8 @@ func TestBackfillReplaysGroupLineNoSeatAppDelivered(t *testing.T) {
 			two := groupMsg(sbGroup, tsAt(base, 2*time.Minute), "line two")
 			if tc.appID != "" {
 				for i, ev := range []map[string]any{one, two} {
-					if code := rig.signed(t, tc.secret, sbEnvelope(t, tc.appID, "EvUnjoined"+string(rune('1'+i)), "U0AAAAAA9", ev)); code != http.StatusOK {
-						t.Fatalf("the unjoined app's copy of line %d: status %d", i+1, code)
+					if code := rig.signed(t, tc.secret, sbEnvelope(t, tc.appID, "EvAgent"+string(rune('1'+i)), tc.botUser, ev)); code != http.StatusOK {
+						t.Fatalf("the agent app's copy of line %d: status %d", i+1, code)
 					}
 				}
 				h.wait()
