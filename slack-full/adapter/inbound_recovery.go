@@ -386,6 +386,13 @@ func (s *recoverySubmission) carries(channel, ts string) bool {
 	return false
 }
 
+// directBatch reports whether body is this submission's direct body, sent
+// from a coalesced envelope whose members its spans locate: a deletion then
+// redacts the deleted member's text in both alike (gp-q83hk).
+func (s *recoverySubmission) directBatch(body string) bool {
+	return s != nil && s.Direct && body != "" && s.Inbound.Text == body && len(s.BatchSpans) > 0
+}
+
 // submittedPayloadSHA is the digest the journal recorded for the bytes gc
 // took (inboundJournal.record's formula).
 func submittedPayloadSHA(msg externalInboundMessage) string {
@@ -1425,14 +1432,16 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		e.Inbound.Text, e.Inbound.Attachments = deletedBySenderNotice, nil
 		e.TrustedFilePaths, e.Inbound.trustedFilePaths = nil, nil
 		e.Parts = nil
-		if e.AliasBody != "" {
+		// A direct body sent from a coalesced envelope is its submission's
+		// text: it loses the deleted member's text only, below (gp-q83hk).
+		if e.AliasBody != "" && !e.Submission.directBatch(e.AliasBody) {
 			e.AliasBody = deletedBySenderNotice
 		}
 		r.state.Entries[key] = e
 	}
 	// A submission that holds ts, pending or held, loses that member's text
-	// only, before any carry is made from it; its digest stays the one
-	// gc's bytes had (gp-hsf0).
+	// only, before any carry is made from it, a direct body as well; its
+	// digest stays the one gc's bytes had (gp-hsf0, gp-q83hk).
 	for key, e := range r.state.Entries {
 		if !e.Submission.carries(channel, ts) {
 			continue
@@ -1444,10 +1453,14 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		// The envelope's files are not told apart by member: a deleted
 		// member's files go with all of them, as applyDeletion drops them.
 		sub.Inbound.Attachments, sub.TrustedFilePaths = nil, nil
-		if text, spans, ok := redactBatchMember(sub.Inbound.Text, sub.BatchSpans, ts); ok && !sub.Direct {
+		direct := e.Submission.directBatch(e.AliasBody)
+		if text, spans, ok := redactBatchMember(sub.Inbound.Text, sub.BatchSpans, ts); ok {
 			sub.Inbound.Text, sub.BatchSpans = text, spans
 		} else {
-			sub.Inbound.Text, sub.Inbound.Attachments, sub.TrustedFilePaths, sub.BatchSpans = deletedBySenderNotice, nil, nil, nil
+			sub.Inbound.Text, sub.BatchSpans = deletedBySenderNotice, nil
+		}
+		if direct {
+			e.AliasBody = sub.Inbound.Text
 		}
 		e.Submission = &sub
 		r.state.Entries[key] = e
@@ -1457,22 +1470,18 @@ func (r *inboundRecovery) redact(channel, ts string) {
 			continue
 		}
 		// A coalesced envelope's carry holds every member's text: the
-		// deleted member's alone is redacted where its spans locate it.
-		// A copy without them, or a direct body rendered from the
-		// envelope, is redacted whole (gp-hsf0).
-		if carry.DirectBody == "" {
-			if text, spans, ok := redactBatchMember(carry.Inbound.Text, carry.BatchSpans, ts); ok {
-				carry.Inbound.Text, carry.BatchSpans = text, spans
-				carry.Inbound.Attachments, carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil, nil
-				r.state.HandoffCarry[key] = carry
-				continue
-			}
+		// deleted member's alone is redacted where its spans locate it,
+		// in a direct body too, which is the carry's text (gp-hsf0,
+		// gp-q83hk). A copy without them is redacted whole.
+		direct := carry.DirectBody != ""
+		if text, spans, ok := redactBatchMember(carry.Inbound.Text, carry.BatchSpans, ts); ok && (!direct || carry.DirectBody == carry.Inbound.Text) {
+			carry.Inbound.Text, carry.BatchSpans = text, spans
+		} else {
+			carry.Inbound.Text, carry.BatchSpans = deletedBySenderNotice, nil
 		}
-		carry.Inbound.Text, carry.Inbound.Attachments = deletedBySenderNotice, nil
-		carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil
-		carry.BatchSpans = nil
-		if carry.DirectBody != "" {
-			carry.DirectBody = deletedBySenderNotice
+		carry.Inbound.Attachments, carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil, nil
+		if direct {
+			carry.DirectBody = carry.Inbound.Text
 		}
 		r.state.HandoffCarry[key] = carry
 	}
