@@ -1,7 +1,11 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -107,5 +111,160 @@ func TestQueuedBlockDistinguishesGcSourcesFromSenderLabels(t *testing.T) {
 			}
 		})
 	}
-	_ = strings.Contains
+}
+
+// fanoutPeer is session B of a fanout, which the fake city does not serve: it
+// answers B's direct posts delivered, lands them in B's transcript, and
+// serves that transcript.
+type fanoutPeer struct {
+	mu         sync.Mutex
+	id         string
+	transcript []json.RawMessage
+	direct     []string
+}
+
+func (p *fanoutPeer) serve(rig *joinRig) {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	rig.intercept = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/session/"+p.id+"/messages"):
+			var req gcSessionMessageRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return true
+			}
+			p.mu.Lock()
+			p.direct = append(p.direct, req.Message)
+			n := len(p.direct)
+			p.mu.Unlock()
+			p.show(fakeUserEntry("conv-peer", fmt.Sprintf("peer-direct-%d", n), rig.city.clock(), req.Message))
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"delivery":{"receipt_id":"rcpt-peer-%d","status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}}`, n, p.id)
+			return true
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/session/"+p.id+"/transcript"):
+			p.mu.Lock()
+			msgs := append([]json.RawMessage(nil), p.transcript...)
+			p.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": p.id, "format": "raw", "messages": msgs,
+				"pagination": map[string]any{"has_older_messages": false}})
+			return true
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/session/"+p.id):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":%q,"alias":"peer","session_name":"peer"}`, p.id)
+			return true
+		}
+		return false
+	}
+}
+
+func (p *fanoutPeer) show(entry json.RawMessage) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.transcript = append(p.transcript, entry)
+}
+
+func (p *fanoutPeer) directPosts() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.direct)
+}
+
+// MAJOR 1: a held fanout keeps each session's proof as the session shows the
+// line, and a retry goes only to the sessions without one. Session A took the
+// line and showed it; session B's member was pending with no counts. When gc
+// concludes B failed or short, B gets its own direct retry and A is never
+// posted the line again. When A hands off before B shows the line, A's kept
+// proof still counts, across an adapter restart: no loss mail for a line
+// both sessions took. Copies are counted per session: every room POST lands
+// in A; B takes a room POST only when gc's answer to it says so.
+func TestHeldFanoutPreservesPerSessionProofAcrossRetriesAndHandoffs(t *testing.T) {
+	const text = "check release status after restart"
+	for i, tc := range []struct {
+		name string
+		// concludeB is B's member in gc's conclusion of the first POST at
+		// 20 s; empty leaves the receipt pending.
+		concludeB string
+		handoff   bool
+		// bShowsAt is when B's transcript shows the first POST's copy.
+		bShowsAt               time.Duration
+		wantA, wantB, wantDirB int
+		// wantLoss is the loss mails: one only when B truly lacks the line.
+		wantLoss int
+	}{
+		{name: "B concluded failed after A showed the line", concludeB: `"status":"failed"`, wantA: 1, wantB: 1, wantDirB: 1},
+		{name: "B concluded short after A showed the line", concludeB: `"status":"delivered","delivered_bytes":40,"expected_bytes":160`, wantA: 1, wantB: 1, wantDirB: 1},
+		{name: "A hands off, then B shows the line, with a restart between", handoff: true, bShowsAt: 40 * time.Second, wantA: 1, wantB: 1},
+		{name: "A hands off, and B never takes the line", handoff: true, wantA: 1, wantB: 0, wantLoss: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bead := fmt.Sprintf("sess-mayor-perproof-%d", i)
+			peer := &fanoutPeer{id: fmt.Sprintf("sess-peer-perproof-%d", i)}
+			convOld := fmt.Sprintf("conv-old-perproof-%d", i)
+			ts := fmt.Sprintf("17000110%02d.000100", i)
+			rig := newJoinRig(t, bead, convOld, fmt.Sprintf("conv-new-perproof-%d", i), "DTEST15", ts)
+			peer.serve(rig)
+			if !tc.handoff {
+				// A living conversation: drop the rig's handoff request.
+				rig.city.mu.Lock()
+				rig.city.transcripts[convOld] = rig.city.transcripts[convOld][:2]
+				rig.city.mu.Unlock()
+			}
+			fanout := func(id, status, b string) string {
+				return fmt.Sprintf(`{"receipt_id":%q,"status":%q,"members":[{"session_id":%q,"status":"delivered"},{"session_id":%q,%s}]}`,
+					id, status, bead, peer.id, b)
+			}
+			rig.city.inboundReceipts[ts] = `{"delivery":` + fanout("rcpt-perproof-1", "pending", `"status":"pending"`) + `}`
+			rig.city.pollResponses["rcpt-perproof-1"] = `{"receipt_id":"rcpt-perproof-1","state":"pending"}`
+			msg := rig.line(externalInboundMessage{Text: text})
+			rig.send(msg)
+			// A later room POST lands in both sessions.
+			rig.city.inboundReceipts[ts] = `{"delivery":` + fanout("rcpt-perproof-2", "delivered", `"status":"delivered"`) + `}`
+			reminder := fakeExtmsgReminder("DTEST15", "Person Five", text, ts, "")
+			events := map[time.Duration]func(){
+				5 * time.Second: func() {
+					rig.city.appendEntry(convOld, fakeUserEntry(convOld, "perproof-taken", rig.now, reminder))
+				},
+			}
+			if tc.concludeB != "" {
+				events[20*time.Second] = func() {
+					rig.city.mu.Lock()
+					defer rig.city.mu.Unlock()
+					rig.city.pollResponses["rcpt-perproof-1"] = `{"receipt_id":"rcpt-perproof-1","state":"concluded","delivery":` +
+						fanout("rcpt-perproof-1", "partial", tc.concludeB) + `}`
+				}
+			}
+			if tc.handoff {
+				events[10*time.Second] = rig.startSuccessor
+				events[20*time.Second] = rig.restartRecovery
+			}
+			if tc.bShowsAt > 0 {
+				events[tc.bShowsAt] = func() { peer.show(fakeUserEntry("conv-peer", "peer-taken", rig.now, reminder)) }
+			}
+			rig.run(rig.base.Add(35*time.Minute), events)
+
+			c := rig.counts()
+			rig.report(tc.name, c)
+			copiesA := c.extmsg + c.carry
+			copiesB := c.extmsg - 1 + peer.directPosts()
+			if tc.bShowsAt > 0 {
+				copiesB++ // the first POST, which B showed
+			}
+			t.Logf("COPIES A=%d B=%d (room POSTs %d, B direct %d)", copiesA, copiesB, c.extmsg, peer.directPosts())
+			if copiesA != tc.wantA || copiesB != tc.wantB || peer.directPosts() != tc.wantDirB {
+				t.Fatalf("copies in A %d, in B %d, B's direct retries %d; want %d, %d, %d (room POSTs %d, carries %d)",
+					copiesA, copiesB, peer.directPosts(), tc.wantA, tc.wantB, tc.wantDirB, c.extmsg, c.carry)
+			}
+			if c.successor != 0 || c.otherPosts != peer.directPosts() {
+				t.Fatalf("copies in A's successor %d, other posts %d; want 0 and B's %d direct retries", c.successor, c.otherPosts, peer.directPosts())
+			}
+			if c.deadLetters != tc.wantLoss || c.lossMails != tc.wantLoss {
+				t.Fatalf("dead-letter rows %d, loss mails %d; want %d each", c.deadLetters, c.lossMails, tc.wantLoss)
+			}
+			if rig.settled(msg) != (tc.wantLoss == 0) {
+				t.Fatalf("settled = %t, want %t", rig.settled(msg), tc.wantLoss == 0)
+			}
+		})
+	}
 }

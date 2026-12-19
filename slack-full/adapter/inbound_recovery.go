@@ -403,6 +403,11 @@ type inboundRecoveryEntry struct {
 	ReplayNotBefore           time.Time              `json:"replay_not_before,omitempty"`
 	Reason                    string                 `json:"reason,omitempty"`
 	QueuedHandoff             *recoveryQueuedHandoff `json:"queued_handoff,omitempty"`
+	// ProvenSessions are the target sessions that showed the line, by
+	// transcript or session act, each kept as it shows it (gp-hsf0). A
+	// session that hands off keeps its proof, and the hold loop never
+	// posts the line to it again (splitProvenFanout).
+	ProvenSessions []string `json:"proven_sessions,omitempty"`
 }
 
 // recoveryQueuedHandoff is a live line gc queued for its session (gp-oq5a).
@@ -2509,6 +2514,11 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 	}
 	if e.Reaction {
 		return deliveryReceipt{}, errRecoveryReaction, true
+	}
+	// A fanout line some of whose sessions showed it goes to the others
+	// alone: the room POST would paste it into those sessions again.
+	if r.splitProvenFanout(key) {
+		return deliveryReceipt{}, errRecoveryInactive, false
 	}
 	if !allowSend {
 		return deliveryReceipt{}, errRecoveryOrder, true
