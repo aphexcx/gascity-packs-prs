@@ -297,6 +297,87 @@ func partialQueueAnswer() string {
 	return strings.Replace(gcQueuedAndDeliveredAnswer("ir-room", 90), `"status":"pending"`, `"status":"partial"`, 1)
 }
 
+const roomWithPartialPaste = `{"receipt_id":"ir-room","status":"pending","members":[
+	{"session_id":"s1","status":"delivered","delivered_bytes":90,"expected_bytes":90},
+	{"session_id":"s2","status":"pending","delivered_bytes":20,"expected_bytes":90}]}`
+
+func TestQueuedPasteJournalReadBound(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		failedTicks int
+		proof       bool
+		wantCopyAt  int
+	}{
+		{"healthy", 0, false, 1},
+		{"one failed tick", 1, false, 2},
+		{"proof recovered on retry", 1, true, 0},
+		{"journal stays unreadable", 4, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newQueuedLineRig(t, roomWithPartialPaste)
+			rig.send()
+			r := rig.cfg.inboundRecovery
+			tick := 0
+			r.readQueued = func() (queuedProofIndex, error) {
+				if tick <= tc.failedTicks {
+					return nil, os.ErrPermission
+				}
+				if tc.proof {
+					return queuedProofIndex{"ir-room": {"s2": true}}, nil
+				}
+				return nil, nil
+			}
+			for tick = 1; tick <= 4; tick++ {
+				rig.now = rig.start.Add(time.Duration(tick) * 5 * time.Second)
+				r.tick(false)
+				want := 0
+				if tc.wantCopyAt != 0 && tick >= tc.wantCopyAt {
+					want = 1
+				}
+				if len(rig.direct["s2"]) != want || len(rig.direct["s1"]) != 0 || rig.postCount() != 1 {
+					t.Fatalf("tick %d: room=%d direct=%v, want one room POST and %d copies to s2 only", tick, rig.postCount(), rig.direct, want)
+				}
+			}
+		})
+	}
+}
+
+func TestQueuedProofBetweenPollAndHandoff(t *testing.T) {
+	rig := newQueuedLineRig(t, roomWithPartialPaste)
+	rig.send()
+	r := rig.cfg.inboundRecovery
+	line := examplePending("C2", "101.02", "next line")
+	pending := deliveryReceipt{present: true, id: "ir-next", status: "pending", targetSessionID: "s3"}
+	if err := r.hold(line, pending, false); err != nil {
+		t.Fatal(err)
+	}
+	// The paste needs a snapshot before its poll. The observer then
+	// proves the second line while its ordinary receipt poll is in flight,
+	// before there is a hand-off to receive the live verdict.
+	reads := 0
+	var proofs queuedProofIndex
+	r.readQueued = func() (queuedProofIndex, error) {
+		reads++
+		return proofs, nil
+	}
+	r.poll = func(_ context.Context, id string) (receiptPollState, deliveryReceipt, error) {
+		if id == "ir-room" {
+			return receiptPollPending, deliveryReceipt{}, nil
+		}
+		if id != "ir-next" || reads != 1 {
+			t.Fatalf("unexpected poll of %q after %d journal reads", id, reads)
+		}
+		proofs = queuedProofIndex{id: {"s3": true}}
+		return receiptPollConcluded, queuedForReplacementReceipt(id, "s3", 90), nil
+	}
+	rig.now = rig.start.Add(5 * time.Second)
+	r.tick(false)
+	e := r.state.Entries[recoveryKey(line.inbound)]
+	if e.DeliveredAt.IsZero() || e.QueuedHandoff == nil || !e.QueuedHandoff.provenAll() {
+		t.Fatalf("new hand-off missed mid-tick proof: reads=%d handoff=%+v", reads, e.QueuedHandoff)
+	}
+}
+
 func TestQueuedMixedRoomKeepsOnePost(t *testing.T) {
 	whole := strings.Replace(gcQueuedAndDeliveredAnswer("ir-room", 90), `"status":"delivered"`, `"status":"pending"`, 1)
 	for _, tc := range []struct{ name, post, poll string }{
