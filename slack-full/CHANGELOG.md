@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Session handoff delivery continuity and false dead-letter prevention** (gp-9nvo):
+  during a session handoff (while the bound session bead stays the same but its
+  underlying conversation changes), a `queued_command` entry in an ending or
+  restarting conversation no longer counts as ingestion proof unless that
+  conversation completes a turn (`end_turn`/`stop_sequence`) after it or records
+  a session act. The adapter retains a private carry copy of delivered messages
+  until ingestion is proven and re-delivers uningested lines exactly once to the
+  successor conversation once it reaches its first prompt (living conversations
+  that ingest a line are never duplicated). Deferred-reminder `hook_success`
+  injections now count as transcript ingestion proof. Pending receipts that
+  conclude still pending without byte proof wait through the 3-minute ingestion
+  window checking session transcript and session-act proof before dead-lettering,
+  and an already dead-lettered entry is cleared and marked arrived (with
+  persisted completion history) whenever proof arrives later.
+  With `SLACK_ACKED_DELIVERY=on`, a line its ledger still owes is left to its drain.
+  So is a line the ledger records as posted to another incarnation, acked or not.
+
 ### Added
 
 - **Slack group messages** (gp-3721). The mayor explains how to start a
@@ -229,9 +248,13 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 - Queued receipt polls stop at the hold bound while observation continues.
   Failed journal writes retry across restarts. A later queued line no
   longer delays the outcome of an earlier hold notice.
-- If the adapter loses Slack's response to an introduction, retries of
-  `open-group` in the next minute check the group's history for the link
-  without posting a second introduction.
+- If Slack's reply is lost or it reports `fatal_error` or `internal_error`,
+  retries of `open-group` check the group's history without posting a second
+  introduction for one minute from the original attempt.
+- When Slack denies permission to read the link, `open-group` confirms that
+  the introduction was posted before explaining how to grant permission.
+  A retry can reuse the timestamp even if the introduction was found in
+  history. A missing timestamp no longer triggers an empty link lookup.
 - Pending inbound receipts stop polling at the hold bound, including after a
   restart. A final delivery confirmation settles the line. Unresolved lines
   stay visible for hand verification without another paste or duplicate alert.

@@ -139,6 +139,18 @@ func installInboundRecovery(cfg *config) error {
 	if copyCfg.inboundJournal != nil {
 		r.reappend = copyCfg.inboundJournal.append
 	}
+	r.verifyProof = func(ctx context.Context, e inboundRecoveryEntry) *ingestionEvidence {
+		return verifyRecoverySessionProof(ctx, copyCfg, func() time.Time { return r.now() }, e)
+	}
+	r.onConcludedHandoff = func(e inboundRecoveryEntry, receipt deliveryReceipt) {
+		r.rememberRecoveryHandoffCarry(copyCfg, e, receipt)
+	}
+	if cfg.inboundJournal != nil {
+		journal := cfg.inboundJournal
+		journal.onSessionAct = func(act ingestionSessionAct) {
+			r.settleBySessionAct(copyCfg, act, journal)
+		}
+	}
 	r.journal = func(e inboundRecoveryEntry, receipt deliveryReceipt) (inboundJournalRecord, error) {
 		if e.Submission == nil {
 			// Legacy records lack the submitted batch identity. Do not
@@ -360,6 +372,7 @@ type inboundRecoveryEntry struct {
 	AcknowledgedAt            time.Time              `json:"acknowledged_at,omitempty"`
 	LastAttemptAt             time.Time              `json:"last_attempt_at,omitempty"`
 	PendingSince              time.Time              `json:"pending_since,omitempty"`
+	UncertainSince            time.Time              `json:"uncertain_since,omitempty"`
 	NextPollAt                time.Time              `json:"next_poll_at,omitempty"`
 	RetryStep                 int                    `json:"retry_step,omitempty"`
 	ManualRecovery            bool                   `json:"manual_recovery,omitempty"`
@@ -517,42 +530,48 @@ func compactRecoveryEntry(e inboundRecoveryEntry) inboundRecoveryEntry {
 	e.TrustedFilePaths = nil
 	e.AliasBody = ""
 	e.PendingReceiptID, e.PendingReceipt = "", false
+	e.UncertainSince = time.Time{}
+	e.ReplayBlockedReason = ""
 	return e
 }
 
 type inboundRecoveryState struct {
-	Entries map[string]inboundRecoveryEntry `json:"entries"`
-	Notices map[string]inboundHoldNotice    `json:"notices"`
+	Entries      map[string]inboundRecoveryEntry `json:"entries"`
+	Notices      map[string]inboundHoldNotice    `json:"notices"`
+	HandoffCarry map[string]inboundHandoffCarry  `json:"handoff_carry,omitempty"`
 }
 
 type inboundRecovery struct {
-	coalescer        *inboundCoalescer
-	busyMarks        *busyReactionRegistry
-	mu, runMu, ackMu sync.Mutex
-	state            inboundRecoveryState
-	path             string
-	deadDir          string
-	deadLetterAlerts *deadLetterAlerts
-	ceiling          time.Duration
-	bound            time.Duration
-	replayMaxAge     time.Duration
-	gated            bool
-	now              func() time.Time
-	send             func(inboundRecoveryEntry) (deliveryReceipt, error)
-	renderRoom       func(externalInboundMessage) string
-	poll             receiptPollFunc
-	notice           func(channel, thread, ts, text string) (string, error)
-	noticeRooms      []string
-	recordNotice     func(channel string, report holdNoticeReport) error
-	journal          func(inboundRecoveryEntry, deliveryReceipt) (inboundJournalRecord, error)
-	reappend         func(inboundJournalRecord) error
-	finished         func(inboundRecoveryEntry)
-	resolveAlias     func(string) (string, bool)
-	forgetAliasRoute func(inboundRecoveryEntry)
-	counted          map[string]bool
-	missesPending    uint64
-	dirty            bool
-	stopping         func() bool
+	coalescer          *inboundCoalescer
+	busyMarks          *busyReactionRegistry
+	mu, runMu, ackMu   sync.Mutex
+	retireMu           sync.Mutex // see retire; taken before mu, never inside it
+	state              inboundRecoveryState
+	path               string
+	deadDir            string
+	deadLetterAlerts   *deadLetterAlerts
+	ceiling            time.Duration
+	bound              time.Duration
+	replayMaxAge       time.Duration
+	gated              bool
+	now                func() time.Time
+	send               func(inboundRecoveryEntry) (deliveryReceipt, error)
+	renderRoom         func(externalInboundMessage) string
+	poll               receiptPollFunc
+	verifyProof        func(context.Context, inboundRecoveryEntry) *ingestionEvidence
+	onConcludedHandoff func(inboundRecoveryEntry, deliveryReceipt)
+	notice             func(channel, thread, ts, text string) (string, error)
+	noticeRooms        []string
+	recordNotice       func(channel string, report holdNoticeReport) error
+	journal            func(inboundRecoveryEntry, deliveryReceipt) (inboundJournalRecord, error)
+	reappend           func(inboundJournalRecord) error
+	finished           func(inboundRecoveryEntry)
+	resolveAlias       func(string) (string, bool)
+	forgetAliasRoute   func(inboundRecoveryEntry)
+	counted            map[string]bool
+	missesPending      uint64
+	dirty              bool
+	stopping           func() bool
 	// One worker owns retries and redrives. Success observations only enqueue
 	// session IDs; they never acquire a channel lock inside a delivery callback.
 	wake            chan struct{}
@@ -573,7 +592,7 @@ func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
 		bound: 30 * time.Minute, replayMaxAge: 24 * time.Hour, gated: true, now: time.Now, wake: make(chan struct{}, 1),
 		counted: map[string]bool{}, queuedReactions: map[string]bool{}, queuedRead: map[string]bool{},
 		sessions: map[string]bool{}, manual: map[string]bool{},
-		state: inboundRecoveryState{Entries: map[string]inboundRecoveryEntry{}, Notices: map[string]inboundHoldNotice{}}}
+		state: inboundRecoveryState{Entries: map[string]inboundRecoveryEntry{}, Notices: map[string]inboundHoldNotice{}, HandoffCarry: map[string]inboundHandoffCarry{}}}
 	if path != "" {
 		created, err := missingAncestors(filepath.Dir(path))
 		if err != nil {
@@ -596,6 +615,9 @@ func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
 				log.Printf("inbound HOLD: LOSS invalid state %s; recovering from history only", path)
 			} else {
 				r.state = *loaded
+				if r.state.HandoffCarry == nil {
+					r.state.HandoffCarry = map[string]inboundHandoffCarry{}
+				}
 			}
 			for key, e := range r.state.Entries {
 				if e.RetryStep == 0 {
@@ -1244,6 +1266,17 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		}
 		r.state.Entries[key] = e
 	}
+	for key, carry := range r.state.HandoffCarry {
+		if carry.Channel != channel || carry.MessageTS != ts {
+			continue
+		}
+		carry.Inbound.Text, carry.Inbound.Attachments = deletedBySenderNotice, nil
+		carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil
+		if carry.DirectBody != "" {
+			carry.DirectBody = deletedBySenderNotice
+		}
+		r.state.HandoffCarry[key] = carry
+	}
 	if err := r.saveLocked(); err != nil {
 		log.Printf("inbound HOLD deletion persistence: %v", err)
 	}
@@ -1339,6 +1372,12 @@ func (r *inboundRecovery) importDeadLetters() error {
 					cur = inboundRecoveryEntry{Inbound: rec.Inbound, DeadLetteredAt: rec.DeadLetteredAt}
 				}
 				cur.DeliveredAt = rec.ReplayedAt
+				cur.ReplayBlockedReason = ""
+				cur.PendingReceipt, cur.PendingReceiptID = false, ""
+				cur.UncertainSince = time.Time{}
+				if rec.Reason != "" {
+					cur.Reason = rec.Reason
+				}
 				r.state.Entries[key] = compactRecoveryEntry(cur)
 				continue
 			}
@@ -1901,6 +1940,28 @@ func (r *inboundRecovery) tick(startup bool) {
 				continue
 			}
 		}
+		if errors.Is(err, errRecoveryUncertain) {
+			if len(e.TargetSessions) == 0 {
+				e.TargetSessions = receiptSessions(receipt)
+			}
+			if r.verifyProof != nil {
+				if proof := r.verifyProof(context.Background(), e); proof != nil {
+					r.settleEntryBySessionProof(key, proof)
+					continue
+				}
+				if e.UncertainSince.IsZero() && (receipt.partlyLanded() || r.holdBoundReached(e, now)) {
+					// Main's hand check: gc counted part of the line landed,
+					// or the hold's own bound has passed.
+				} else if e.UncertainSince.IsZero() {
+					e.UncertainSince = now
+				}
+				if !e.UncertainSince.IsZero() && now.Before(e.UncertainSince.Add(ingestionWindow)) {
+					e.NextPollAt = now.Add(r.pollDelay(e))
+					r.put(key, e)
+					continue
+				}
+			}
+		}
 		if errors.Is(err, errRecoveryUncertain) || (err == nil && verdict == receiptUnsupported && !receipt.followUpLanded && !receipt.landedUnconfirmed()) {
 			e.ReplayBlockedReason = "verify by hand: delivery proof unavailable"
 			if !r.gated {
@@ -1916,6 +1977,9 @@ func (r *inboundRecovery) tick(startup bool) {
 			continue
 		}
 		if err == nil && (verdict == receiptVouched || receipt.followUpLanded || receipt.landedUnconfirmed()) {
+			if r.onConcludedHandoff != nil {
+				r.onConcludedHandoff(e, receipt)
+			}
 			e.DeliveredAt = r.now()
 			e.Reason = "terminal handoff confirmed"
 			if receipt.followUpLanded || receipt.landedUnconfirmed() {
@@ -2030,7 +2094,19 @@ func (r *inboundRecovery) tick(startup bool) {
 	r.mu.Unlock()
 }
 
+// retire holds retireMu from its arrived check until the dead letter is
+// written and saved, and settleEntryBySessionProof holds it too, so the two
+// are one step: a settle lands before the check (retire stands down) or after
+// the dead letter is saved (the settle then writes its completion row).
 func (r *inboundRecovery) retire(key string, e inboundRecoveryEntry) {
+	r.retireMu.Lock()
+	r.mu.Lock()
+	if cur, exists := r.state.Entries[key]; exists && !cur.DeliveredAt.IsZero() {
+		r.mu.Unlock()
+		r.retireMu.Unlock()
+		return
+	}
+	r.mu.Unlock()
 	// Even the last permitted POST can come back pending. Preserve its ID
 	// for verification, but never arm another poll or replay on restart.
 	if e.PendingReceipt {
@@ -2051,6 +2127,7 @@ func (r *inboundRecovery) retire(key string, e inboundRecoveryEntry) {
 		log.Printf("inbound HOLD dead-letter write: %v; retrying the write in %s", err, e.NextAttemptAt.Sub(r.now()))
 	}
 	r.put(key, e)
+	r.retireMu.Unlock()
 	if !e.Retiring {
 		path := filepath.Join(r.deadDir, safePathComponent(e.Inbound.Conversation.ConversationID)+".jsonl")
 		r.deadLetterAlerts.notify(path, e.Inbound, deadLetterMailReason(e.Reason))
@@ -2065,6 +2142,9 @@ func (r *inboundRecovery) put(key string, e inboundRecoveryEntry) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cur, exists := r.state.Entries[key]; exists {
+		if !cur.DeliveredAt.IsZero() && e.DeliveredAt.IsZero() {
+			return
+		}
 		// A command accepted during network I/O is a newer durable intent.
 		// Keep its permission and schedule while adopting this receipt's
 		// outcome. Terminal delivery/refusal still ends replay eligibility.
@@ -2368,6 +2448,9 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 			return deliveryReceipt{}, errRecoveryUncertain, false
 		}
 		return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, nil, false
+	}
+	if !e.UncertainSince.IsZero() {
+		return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, errRecoveryUncertain, false
 	}
 	if e.PendingReceiptID != "" && r.poll != nil {
 		result, ok := polls[e.PendingReceiptID]
@@ -3113,4 +3196,15 @@ func inboundHoldPoster(token string) func(string, string, string, string) (strin
 		}
 		return ts, nil
 	}
+}
+
+// partlyLanded reports whether gc counted some, but not all, of the line's
+// bytes landed for a member.
+func (receipt deliveryReceipt) partlyLanded() bool {
+	for _, m := range receipt.members {
+		if m.DeliveredOK && m.Delivered > 0 && !m.landedWhole() {
+			return true
+		}
+	}
+	return false
 }
