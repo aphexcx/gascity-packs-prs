@@ -214,6 +214,10 @@ deliveries also log their registry label.
   failed read answers 503 so Slack redelivers. `gc slack open-group` now
   opens groups in company mode too. The docs no longer say Socket Mode is
   unbuilt for company rooms; a test proves admission over the socket.
+  A seat app's admitted copy of a group-DM line marks that line seen, and
+  nothing more, so a line the switchboard missed is no longer replayed by
+  the backfill to the legacy room path as well; a seat's copy that comes
+  after the replay is dropped, as the switchboard's own late copy is.
 
 - Pending inbound receipts stop polling at the hold bound, including after a
   restart. A final delivery confirmation settles the line. Unresolved lines

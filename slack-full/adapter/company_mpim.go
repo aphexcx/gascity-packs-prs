@@ -804,6 +804,18 @@ func (g *companyGateway) mpimSwitchboardVerdict(channel string, apps *AgentApps)
 	return verdict
 }
 
+// mpimSeatApp reports whether a registered agent app's own group-DM copies
+// are admitted by tryHandleMpimEvent's owner-join rule: the app joins a
+// directory agent. The liveness tracker marks such a copy's line seen, so the
+// backfill does not replay it to the legacy room path (gp-va02). Nil-safe.
+func (g *companyGateway) mpimSeatApp(appID string) bool {
+	if g == nil || g.dirStore == nil {
+		return false
+	}
+	_, ok := g.dirStore.Snapshot().AgentByAppID(appID)
+	return ok
+}
+
 // mpimMemberKnown returns a remembered, unexpired membership answer.
 func (g *companyGateway) mpimMemberKnown(channel, appID string) (member, known bool) {
 	g.mpimMembersMu.Lock()

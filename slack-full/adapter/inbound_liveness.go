@@ -524,13 +524,71 @@ func originKey(channel, ts string) string { return channel + "|" + ts }
 // over HTTP beside a Socket Mode switchboard) must not move the remembered
 // app id or bot user, or a recovered DM to the switchboard would be stamped
 // with the agent's id and admitted as that agent's DM; nor add its channel,
-// which the switchboard's token cannot read. Another app's envelope records
-// nothing and returns inboundOriginUnknown. Nil-safe.
-func (l *inboundLiveness) noteSwitchboardEnvelope(env slackEventEnvelope, transport string, agentApps *AgentApps) inboundOriginSource {
-	if l == nil || !l.switchboardEnvelope(env, transport, agentApps) {
+// which the switchboard's token cannot read. A seat app's group-DM line only
+// marks that line seen (noteSeatGroupLine; seatApp is the group-DM gate's
+// owner-join rule). Another app's envelope records nothing and returns
+// inboundOriginUnknown. Nil-safe.
+func (l *inboundLiveness) noteSwitchboardEnvelope(env slackEventEnvelope, transport string, agentApps *AgentApps, seatApp func(appID string) bool) inboundOriginSource {
+	if l == nil {
 		return inboundOriginUnknown
 	}
+	if !l.switchboardEnvelope(env, transport, agentApps) {
+		return l.noteSeatGroupLine(env, transport, agentApps, seatApp)
+	}
 	return l.noteInboundEnvelope(env, transport)
+}
+
+// noteSeatGroupLine marks a group-DM line seen when a seat's own app sent
+// the copy the group-DM gate admits: a registered agent app that joins a
+// directory agent (seatApp), a message in an mpim, an admissible subtype
+// (gp-va02). That copy delivers the line, and the switchboard's own copy
+// beside it is absorbed; the backfill, which reads the group with the
+// switchboard's token and replays as the switchboard, must not hand a line
+// the switchboard missed to the legacy room path as well. Only the origin
+// key is recorded: the remembered app id and bot user, the live clock and
+// the watched channels stay the switchboard's. A replay held for this very
+// line (one that failed before the copy came) is released, as a live copy
+// releases it. When the backfill already delivered the line, it returns
+// inboundOriginBackfilled and the caller drops the copy, as it drops the
+// switchboard's own late copy. Any other envelope records nothing.
+func (l *inboundLiveness) noteSeatGroupLine(env slackEventEnvelope, transport string, agentApps *AgentApps, seatApp func(appID string) bool) inboundOriginSource {
+	if env.Type != "event_callback" || transport == transportBackfill || seatApp == nil {
+		return inboundOriginUnknown
+	}
+	if _, ok := agentApps.Get(env.APIAppID); !ok || !seatApp(env.APIAppID) {
+		return inboundOriginUnknown
+	}
+	var ev struct {
+		Type        string `json:"type"`
+		Subtype     string `json:"subtype"`
+		Channel     string `json:"channel"`
+		ChannelType string `json:"channel_type"`
+		TS          string `json:"ts"`
+	}
+	if err := json.Unmarshal(env.Event, &ev); err != nil {
+		return inboundOriginUnknown
+	}
+	if ev.Type != "message" || ev.ChannelType != "mpim" || ev.Channel == "" || ev.TS == "" || !AdmissibleSubtype(ev.Subtype) {
+		return inboundOriginUnknown
+	}
+	key := originKey(ev.Channel, ev.TS)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.origins[key]; ok && e.source != inboundOriginUnknown {
+		// Seen already (the switchboard's copy, an earlier copy) or
+		// replayed: leave the entry as it is.
+		return e.source
+	}
+	l.originsPutLocked(key, inboundOriginLive, l.now())
+	if ch := l.channels[ev.Channel]; ch != nil {
+		if i := slices.Index(ch.PendingTS, ev.TS); i >= 0 && !ch.PendingMessages[ev.TS].Listing {
+			ch.PendingTS = slices.Delete(ch.PendingTS, i, i+1)
+			delete(ch.PendingMessages, ev.TS)
+			ch.releaseHeldAdvanceLocked()
+			l.stateDirty = true
+		}
+	}
+	return inboundOriginLive
 }
 
 // switchboardEnvelope reports whether env is the switchboard's own. Anything
