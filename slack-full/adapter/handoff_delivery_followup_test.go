@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -120,5 +123,122 @@ func TestHandoffCarryStandsDownAfterTheDrainsPostLands(t *testing.T) {
 	}
 	if drain != switchDrain || carry != switchCarry {
 		t.Fatalf("the successor of the ending conversation got %d drain posts and %d carries, want none", drain-switchDrain, carry-switchCarry)
+	}
+}
+
+// carryAnswer is gc's answer to one carry post: the receipt's delivery block,
+// and whether the paste lands in the conversation gc serves.
+type carryAnswer struct {
+	delivery string
+	lands    bool
+}
+
+// answerCarries makes gc answer the rig's carry posts in turn; a post past
+// the list is answered delivered and lands.
+func (rig *joinRig) answerCarries(answers ...carryAnswer) {
+	n := 0
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	rig.answerCarry = func(w http.ResponseWriter, r *http.Request) bool {
+		var req gcSessionMessageRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return true
+		}
+		rig.mu.Lock()
+		i := n
+		n++
+		rig.mu.Unlock()
+		id := fmt.Sprintf("rcpt-carry-%d", i+1)
+		a := carryAnswer{delivery: fmt.Sprintf(`{"receipt_id":%q,"status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}`, id, rig.sessionBead), lands: true}
+		if i < len(answers) {
+			a = answers[i]
+		}
+		rig.city.mu.Lock()
+		rig.city.sessionDirectPosts = append(rig.city.sessionDirectPosts, req.Message)
+		conv := rig.city.activeConv
+		rig.city.mu.Unlock()
+		if a.lands {
+			rig.city.appendEntry(conv, fakeUserEntry(conv, "carry-landed-"+id, rig.city.clock(), req.Message))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"delivery":`+a.delivery+`}`)
+		return true
+	}
+}
+
+// Codex P2 on packs 163, handoff_delivery.go:848: a carry post gc took with
+// a receipt that refuses it, counts it short, or stays pending is not the
+// line given. The carry posts again within its bound when gc refuses it or
+// concludes the pending one refused, and stands by while gc may still
+// deliver a pending one. A line the successor never shows keeps the
+// observer's unseen alarm.
+func TestHandoffCarryChecksItsReceipt(t *testing.T) {
+	refused := func(id, session string) string {
+		return fmt.Sprintf(`{"receipt_id":%q,"status":"failed","members":[{"session_id":%q,"status":"failed"}]}`, id, session)
+	}
+	short := func(id, session string) string {
+		return fmt.Sprintf(`{"receipt_id":%q,"status":"delivered","delivered_bytes":50,"expected_bytes":160,`+
+			`"members":[{"session_id":%q,"status":"delivered","delivered_bytes":50,"expected_bytes":160}]}`, id, session)
+	}
+	pending := func(id, session string) string {
+		return fmt.Sprintf(`{"receipt_id":%q,"status":"pending","members":[{"session_id":%q,"status":"pending"}]}`, id, session)
+	}
+	delivered := func(id, session string) string {
+		return fmt.Sprintf(`{"receipt_id":%q,"status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}`, id, session)
+	}
+	for i, tc := range []struct {
+		name                     string
+		answers                  func(bead string) []carryAnswer
+		polls                    func(bead string) map[string]string
+		wantCarry, wantSuccessor int
+		wantUnseen               int
+	}{
+		{name: "refused, then delivered", answers: func(b string) []carryAnswer {
+			return []carryAnswer{{delivery: refused("rcpt-carry-1", b)}}
+		}, wantCarry: 2, wantSuccessor: 1},
+		{name: "counted short, then delivered", answers: func(b string) []carryAnswer {
+			return []carryAnswer{{delivery: short("rcpt-carry-1", b)}}
+		}, wantCarry: 2, wantSuccessor: 1},
+		{name: "pending, concluded refused, then delivered", answers: func(b string) []carryAnswer {
+			return []carryAnswer{{delivery: pending("rcpt-carry-1", b)}}
+		}, polls: func(b string) map[string]string {
+			return map[string]string{"rcpt-carry-1": `{"receipt_id":"rcpt-carry-1","state":"concluded","delivery":` + refused("rcpt-carry-1", b) + `}`}
+		}, wantCarry: 2, wantSuccessor: 1},
+		{name: "pending, landed, concluded delivered", answers: func(b string) []carryAnswer {
+			return []carryAnswer{{delivery: pending("rcpt-carry-1", b), lands: true}}
+		}, polls: func(b string) map[string]string {
+			return map[string]string{"rcpt-carry-1": `{"receipt_id":"rcpt-carry-1","state":"concluded","delivery":` + delivered("rcpt-carry-1", b) + `}`}
+		}, wantCarry: 1, wantSuccessor: 1},
+		{name: "refused every time", answers: func(b string) []carryAnswer {
+			var out []carryAnswer
+			for k := 1; k <= 5; k++ {
+				out = append(out, carryAnswer{delivery: refused(fmt.Sprintf("rcpt-carry-%d", k), b)})
+			}
+			return out
+		}, wantCarry: maxHandoffCarryRedeliveries, wantUnseen: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bead := fmt.Sprintf("sess-mayor-receipt-%d", i)
+			ts := fmt.Sprintf("17000070%02d.000100", i)
+			rig := newJoinRig(t, bead, "conv-old-receipt", "conv-new-receipt", "DTEST10", ts)
+			rig.answerCarries(tc.answers(bead)...)
+			if tc.polls != nil {
+				for id, body := range tc.polls(bead) {
+					rig.city.pollResponses[id] = body
+				}
+			}
+			msg := rig.line(externalInboundMessage{Text: "check release status after restart"})
+			rig.send(msg)
+			rig.run(rig.base.Add(10*time.Minute), map[time.Duration]func(){30 * time.Second: rig.startSuccessor})
+			c := rig.counts()
+			rig.report(tc.name, c)
+			if c.extmsg != 1 || c.carry != tc.wantCarry || c.successor != tc.wantSuccessor {
+				t.Fatalf("live posts %d, carries %d, copies in the successor %d; want 1, %d, %d", c.extmsg, c.carry, c.successor, tc.wantCarry, tc.wantSuccessor)
+			}
+			if c.unseen != tc.wantUnseen || c.deadLetters != 0 || c.lossMails != 0 {
+				t.Fatalf("unseen alarms %d, dead-letter rows %d, loss mails %d; want %d, 0, 0", c.unseen, c.deadLetters, c.lossMails, tc.wantUnseen)
+			}
+		})
 	}
 }
