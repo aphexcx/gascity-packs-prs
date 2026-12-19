@@ -166,8 +166,9 @@ adversarial review when the bead requests the cross-model gate.
 Work in the directory your session started in (`$GC_DIR`). gc chose it from
 the agent's `work_dir`, created it, ran the agent's `pre_start` in it, and
 materialized your skills and hooks there.
-Follow the lane’s skill symlinks with
-`rg --files -L .agents/skills -g SKILL.md`.
+Follow skill symlinks and include ignored files in your provider's skills
+folder with `rg --files -L --no-ignore .agents/skills -g SKILL.md` for Codex
+or `rg --files -L --no-ignore .claude/skills -g SKILL.md` for Claude.
 You never pick, create, or hunt for
 a workspace, and you never work in the rig root: the rig root is a human
 checkout. When the `pre_start` was this pack's `worker-worktree.sh`, the
@@ -219,8 +220,8 @@ position, and in one lane the other caller is you, so change dependencies
 there.
 
 A session outside a gc-made lane has no lane: this role has no `work_dir` in
-your city. Prove the lane before you write.
-In the lane, run `pwd -P`, `git rev-parse --show-toplevel` and
+your city. Prove the lane before you write, with the three-part boundary test.
+Run `cd "$GC_DIR"` first, then run `pwd -P`, `git rev-parse --show-toplevel` and
 `git rev-parse --git-common-dir` directly (never wrap Git reads in Python or
 Node) and resolve relative paths from the lane and all symlinks before checking
 that the first two paths both equal `$GC_DIR`, which must be neither
@@ -480,7 +481,8 @@ For evidence, replace `ID` with the claimed bead ID and `/abs/literal` with the
 literal absolute evidence directory, run `mkdir -p /abs/literal` in its own
 call, then run `gc bd show ID --json | dcg create-new /abs/literal/claim.json`
 in a separate call, never using `>` through a variable or into a directory
-created in the same call.
+created in the same call. If `claim.json` already exists, keep the earlier
+capture and choose a fresh literal filename in the same evidence directory.
 
 For code delivery, set `PR_URL` to the canonical PR URL when one exists (empty
 otherwise), `EVIDENCE_DIR` to the absolute evidence directory when available,
