@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In split rooms where nobody was queued, a delivered copy without proof
+  now gets the usual unseen alert after three minutes instead of a loss
+  alert and a dead letter. Queued copies retain the 30-minute window.
+  Alerts distinguish missing ingestion proof, a missing observer verdict
+  and a stalled partial paste. Transcript proof of a finished paste prevents
+  a needless retry or stalled-paste alert.
+
 - **Session handoff delivery continuity and false dead-letter prevention** (gp-9nvo):
   during a session handoff (while the bound session bead stays the same but its
   underlying conversation changes), a `queued_command` entry in an ending or
