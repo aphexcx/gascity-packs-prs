@@ -268,3 +268,57 @@ func TestHeldFanoutPreservesPerSessionProofAcrossRetriesAndHandoffs(t *testing.T
 		})
 	}
 }
+
+// MAJOR 4: a carry post gc answered with its queue (pending, nothing landed,
+// "do not resend") stays gc's to deliver after gc concludes it with the same
+// queued answer, across an adapter restart and another handoff: gc drains
+// that queued copy into whatever conversation the session has next, so the
+// carry never posts the line again. Only gc's definite refusal of it gives
+// the line back to the carry (TestHandoffCarryChecksItsReceipt).
+func TestQueuedCarrySurvivesAnotherHandoffWithoutRepost(t *testing.T) {
+	const (
+		bead    = "sess-mayor-queuedcarry"
+		convOld = "conv-old-queuedcarry"
+		convNew = "conv-new-queuedcarry"
+		convC   = "conv-third-queuedcarry"
+		channel = "DTEST16"
+		ts      = "1700012000.000100"
+	)
+	queued := `{"receipt_id":"rcpt-carry-1","status":"pending","delivered_bytes":0,"expected_bytes":160,` +
+		`"members":[{"session_id":"` + bead + `","status":"pending","delivered_bytes":0,"expected_bytes":160,` +
+		`"error":"queued for the replacement session; do not resend"}]}`
+	rig := newJoinRig(t, bead, convOld, convNew, channel, ts)
+	rig.answerCarries(carryAnswer{delivery: queued})
+	rig.city.pollResponses["rcpt-carry-1"] = `{"receipt_id":"rcpt-carry-1","state":"concluded","delivery":` + queued + `}`
+	msg := rig.line(externalInboundMessage{Text: "check release status after restart"})
+	rig.send(msg)
+	rig.run(rig.base.Add(10*time.Minute), map[time.Duration]func(){
+		30 * time.Second: rig.startSuccessor,
+		90 * time.Second: rig.restartRecovery,
+		// The session hands off again before gc drains its queue.
+		120 * time.Second: func() {
+			rig.city.setActiveConv(convC)
+			rig.city.appendEntry(convC, fakeUserEntry(convC, "third-boot", rig.now, "new mayor startup prompt"))
+		},
+		// gc drains the queued carry into the conversation the session has now.
+		150 * time.Second: func() {
+			rig.city.mu.Lock()
+			body := rig.city.sessionDirectPosts[0]
+			rig.city.mu.Unlock()
+			rig.city.appendEntry(convC, hookEntry(t, "third-drain", rig.now, gcDeferredBlock(body)))
+		},
+	})
+	c := rig.counts()
+	rig.report("queued carry", c)
+	inC := rig.city.deliveriesFor(convC, ts)
+	t.Logf("COPIES in the third conversation %d", inC)
+	if c.extmsg != 1 || c.carry != 1 {
+		t.Fatalf("live posts %d, carries %d; want 1 and 1: gc owns the queued carry", c.extmsg, c.carry)
+	}
+	if inC != 1 || c.successor != 0 {
+		t.Fatalf("copies in the third conversation %d, in the second %d; want 1 (gc's drain) and 0", inC, c.successor)
+	}
+	if c.deadLetters != 0 || c.lossMails != 0 {
+		t.Fatalf("dead-letter rows %d, loss mails %d; want none", c.deadLetters, c.lossMails)
+	}
+}
