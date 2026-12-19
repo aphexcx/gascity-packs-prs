@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -56,6 +57,7 @@ type Source struct {
 	current        *oauth2.Token
 	identityUserID string
 	state          State
+	refusal        string // what Google said when state became NeedsSignIn
 	generation     uint64
 	observed       os.FileInfo // owned by the single Watch loop after New
 	watchInterval  time.Duration
@@ -115,6 +117,20 @@ func (s *Source) State() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state
+}
+
+// Refusal names what Google answered when it refused the credential for
+// good, as "invalid_grant" or "invalid_grant (invalid_rapt)", while the
+// source needs sign-in. It is empty otherwise, and when Google said nothing
+// that may be repeated: only its error code and a code-shaped error_subtype
+// are kept, never a description, a URI or a body.
+func (s *Source) Refusal() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != NeedsSignIn {
+		return ""
+	}
+	return s.refusal
 }
 
 // IdentityUserID is the canonical Chat user learned during consent. An empty
@@ -305,7 +321,7 @@ func (s *Source) acquire(ctx context.Context, required bool) (*oauth2.Token, err
 			continue
 		}
 		if required && errors.Is(err, ErrNeedsSignIn) {
-			s.state = NeedsSignIn
+			s.state, s.refusal = NeedsSignIn, refusalOf(err)
 		}
 		if err == nil {
 			s.current, s.state = tok, Ready
@@ -486,7 +502,7 @@ func (s *Source) refresh(ctx context.Context, current *oauth2.Token) (*oauth2.To
 				if failure.Response != nil {
 					safe.Response = &http.Response{StatusCode: failure.Response.StatusCode}
 				}
-				return nil, fmt.Errorf("%w: %w", ErrNeedsSignIn, safe)
+				return nil, fmt.Errorf("%w: %w", ErrNeedsSignIn, refusedGrant{safe, googleSubtype(failure.Body)})
 			}
 		}
 		if attempt >= 2 || !transient(err) {
@@ -500,6 +516,40 @@ func (s *Source) refresh(ctx context.Context, current *oauth2.Token) (*oauth2.To
 		case <-timer.C:
 		}
 	}
+}
+
+// refusedGrant is a permanent OAuth refusal reduced to Google's short codes:
+// its error, and its error_subtype when it gave one (invalid_rapt when a
+// Workspace's Google Cloud session control ended the sign-in).
+type refusedGrant struct {
+	*oauth2.RetrieveError
+	subtype string
+}
+
+func (r refusedGrant) Unwrap() error { return r.RetrieveError }
+
+// subtypeShape admits a code, never free text that could carry a token.
+var subtypeShape = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+func googleSubtype(body []byte) string {
+	var reply struct {
+		Subtype string `json:"error_subtype"`
+	}
+	if json.Unmarshal(body, &reply) != nil || !subtypeShape.MatchString(reply.Subtype) {
+		return ""
+	}
+	return reply.Subtype
+}
+
+func refusalOf(err error) string {
+	var grant refusedGrant
+	if !errors.As(err, &grant) {
+		return ""
+	}
+	if grant.subtype == "" {
+		return grant.ErrorCode
+	}
+	return grant.ErrorCode + " (" + grant.subtype + ")"
 }
 
 func permanentOAuthCode(code string) bool {

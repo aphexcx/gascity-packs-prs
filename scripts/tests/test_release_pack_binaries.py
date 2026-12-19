@@ -132,20 +132,92 @@ def test_existing_local_tag_is_refused(release_repo):
     assert not invocations()
 
 
-def test_publish_targets_source_commit_with_all_assets(release_repo):
-    _, _, commit, run, invocations = release_repo
-    result = run("slack-full", "--publish")
+@pytest.mark.parametrize("os_args", [(), ("--os", "linux")])
+def test_publish_targets_source_commit_with_all_assets(release_repo, os_args):
+    _, git, commit, run, invocations = release_repo
+    result = run("slack-full", *os_args, "--publish")
     assert result.returncode == 0, result.stderr
     calls = invocations()
     assert [call["tool"] for call in calls] == ["gh", "gh", "go", "go", "go", "go", "gh", "gh"]
-    for call in calls[-2:]:
+    short = git("rev-parse", "--short=8", commit)
+    for call, arch in zip(calls[-2:], ("amd64", "arm64")):
         args = call["args"]
-        assert args[:2] == ["release", "create"]
+        assert args[:3] == ["release", "create", f"slack-full-linux-{arch}-{short}"]
         assert "--prerelease" in args
         assert args[args.index("--target") + 1] == commit
         assert args[args.index("--repo") + 1] == "aphexcx/gascity-packs-prs"
+        assert args[args.index("--title") + 1] == f"slack-full 1.2.3 (linux/{arch})"
+        assert args[args.index("--notes") + 1] == (
+            f"Pack version 1.2.3. Source commit: {commit}. "
+            "Static Linux binaries with SHA-256 sidecars.")
         assert {Path(arg).name for arg in args[-4:]} == {
             "gc-slack-adapter", "gc-slack-adapter.sha256", "gc-slack-cli", "gc-slack-cli.sha256"}
+
+
+@pytest.mark.parametrize("pack,binaries", [
+    ("gchat", {"gc-gchat-adapter"}),
+    ("slack-full", {"gc-slack-adapter", "gc-slack-cli"}),
+])
+def test_darwin_builds_apple_silicon_only_under_darwin_tags(release_repo, pack, binaries):
+    repo, git, commit, run, invocations = release_repo
+    result = run(pack, "--os", "darwin", "--commit", commit)
+    assert result.returncode == 0, result.stderr
+    calls = invocations()
+    assert len(calls) == len(binaries)
+    for call in calls:
+        assert call["tool"] == "go"
+        assert (call["os"], call["arch"], call["cgo"]) == ("darwin", "arm64", "0")
+        assert "-trimpath" in call["args"]
+        assert "-s -w -X main.Version=1.2.3" in call["args"]
+    short = git("rev-parse", "--short=8", commit)
+    release = f"{pack}-darwin-arm64-{short}"
+    rows = result.stdout.splitlines()
+    assert rows[0] == "release\tasset\tsha256\tsize_bytes"
+    assert len(rows) == 1 + len(binaries)
+    for row in rows[1:]:
+        row_release, binary, digest, size = row.split("\t")
+        assert row_release == release
+        assert binary in binaries
+        asset = repo / "dist" / release / binary
+        assert int(size) == asset.stat().st_size
+        assert digest == hashlib.sha256(asset.read_bytes()).hexdigest()
+        assert asset.with_suffix(".sha256").read_text() == f"{digest}  {binary}\n"
+    assert sorted(path.name for path in (repo / "dist").iterdir()) == [release]
+
+
+def test_darwin_publish_checks_and_creates_only_its_own_release(release_repo):
+    _, git, commit, run, invocations = release_repo
+    short = git("rev-parse", "--short=8", commit)
+    # The Linux releases of the same commit already exist; they do not block macOS.
+    git("tag", f"slack-full-linux-amd64-{short}")
+    git("tag", f"slack-full-linux-arm64-{short}")
+    result = run("slack-full", "--os", "darwin", "--publish")
+    assert result.returncode == 0, result.stderr
+    calls = invocations()
+    assert [call["tool"] for call in calls] == ["gh", "go", "go", "gh"]
+    release = f"slack-full-darwin-arm64-{short}"
+    assert calls[0]["args"][:2] == ["api", f"repos/aphexcx/gascity-packs-prs/git/matching-refs/tags/{release}"]
+    args = calls[-1]["args"]
+    assert args[:3] == ["release", "create", release]
+    assert "--prerelease" in args
+    assert args[args.index("--target") + 1] == commit
+    assert args[args.index("--repo") + 1] == "aphexcx/gascity-packs-prs"
+    assert args[args.index("--title") + 1] == "slack-full 1.2.3 (darwin/arm64)"
+    assert args[args.index("--notes") + 1] == (
+        f"Pack version 1.2.3. Source commit: {commit}. "
+        "macOS arm64 binaries with SHA-256 sidecars.")
+    assert {Path(arg).name for arg in args[-4:]} == {
+        "gc-slack-adapter", "gc-slack-adapter.sha256", "gc-slack-cli", "gc-slack-cli.sha256"}
+
+
+def test_existing_local_darwin_tag_is_refused(release_repo):
+    _, git, commit, run, invocations = release_repo
+    short = git("rev-parse", "--short=8", commit)
+    git("tag", f"gchat-darwin-arm64-{short}")
+    result = run("gchat", "--os", "darwin", "--publish")
+    assert result.returncode != 0
+    assert f"refusing existing tag gchat-darwin-arm64-{short}" in result.stderr
+    assert not invocations()
 
 
 def test_build_failure_never_publishes(release_repo):
@@ -156,7 +228,10 @@ def test_build_failure_never_publishes(release_repo):
     assert not (repo / "dist").exists()
 
 
-@pytest.mark.parametrize("args", [("unknown",), ("gchat", "--commit"), ("gchat", "--typo")])
+@pytest.mark.parametrize("args", [
+    ("unknown",), ("gchat", "--commit"), ("gchat", "--typo"),
+    ("gchat", "--os"), ("gchat", "--os", ""), ("gchat", "--os", "windows"),
+])
 def test_invalid_arguments(release_repo, args):
     _, _, _, run, invocations = release_repo
     result = run(*args)

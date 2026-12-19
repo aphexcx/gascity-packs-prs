@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+- A Markdown link in a message reads `label: address`, or the bare address
+  when the label is empty or is the address. It was sent as Chat's
+  `<url|label>`, which Chat was seen to show as plain text in a message
+  sent as a person (the adapter sends as one); Chat's own linking then took
+  the address with `|` and the label's first word on its end, so a reader
+  opened a wrong address. The rule: an address is always followed by
+  whitespace or the end of its line. Emphasis that would close right after
+  a link closes before the address (`**[a](https://example.com/a)**` reads
+  `*a*: https://example.com/a`), and any other character right after a link
+  gets one space first (`[a](https://example.com/a).` reads
+  `a: https://example.com/a .`). The address is written byte for byte
+  (`|` no longer becomes `%7C`), except `<` and `>` (still `%3C` and `%3E`)
+  and a space or tab inside `<...>` (now `%20` or `%09`). A link whose label
+  holds `>`, once left as Markdown, now converts too.
+- A line-start list number (`1. `, `2) `) is sent with a no-break space after
+  it. Chat markup has no numbered list, so the line was already plain text
+  there; a reader that takes the message as Markdown made it a list item
+  and dropped its number from the text. The adapter sent the numbers before
+  this change too. Whether the line now shows its number on screen in every
+  case is unproven until a person reads a real message.
+
+- In a space set to `mentions`, the turn of a person's untagged reply in a
+  thread where the identity posted earlier, and of an untagged edit of it,
+  ends with the line `[reply in your thread]`, so the agent can tell it from
+  a tag; `gc gchat read` leaves that line out. A tag, a DM and a space set
+  to `all` keep their text.
+- A subscription Google deleted after it expired is made again. Google
+  can answer a Get of a deleted subscription with 403 "(or it may not
+  exist)", not 404, and the adapter took that 403 as final: it never
+  created a new subscription and mailed a wrong IAM cause. Now a 403 or 404
+  on the saved subscription is checked against the List with the adapter's
+  filter: a List with no live subscription proves it gone, the adapter
+  creates one and logs `subscription made again` once; a refused List keeps
+  its permission error and IAM text. A renewal or reactivation answered
+  403 or 404 asks the List the same way. A 403 or 404 on a pending
+  operation drops it (a dropped create first holds two minutes, as a
+  failed create does), and the next attempt reads the subscription.
+  Google can make a subscription again under its old name, so one made
+  again after the saved expiry starts the lapse's catch-up at once, as a
+  new name does, not at the hourly sweep.
+- One `gchat: credentials` mail at the first refusal of each credential
+  outage, not only at install. The mail's dedup key was the same for every
+  outage, so gc held back every later mail while the install's mail was
+  still unread. The key now names the outage by its start, kept in the
+  state file (`credential_outage`), so a restart within one outage mails
+  nothing more. The mail carries Google's error code and error subtype
+  (`invalid_grant (invalid_rapt)`) and never the token or the client secret;
+  `credentials recovered` is logged once when a credential works again. The
+  README says what `invalid_rapt` means and Google's cures for it.
+
 - `gc gchat join --space spaces/ID` with no other flag joins a teammate's
   direct chat with no owner's code. It does so only after Google shows the
   identity invited, and only when Google types the conversation a direct

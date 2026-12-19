@@ -8,7 +8,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- In split rooms where nobody was queued, a delivered copy without proof
+  now gets the usual unseen alert after three minutes instead of a loss
+  alert and a dead letter. Queued copies retain the 30-minute window.
+  Alerts distinguish missing ingestion proof, a missing observer verdict
+  and a stalled partial paste. Transcript proof of a finished paste prevents
+  a needless retry or stalled-paste alert.
+
+- **Session handoff delivery continuity and false dead-letter prevention** (gp-9nvo):
+  during a session handoff (while the bound session bead stays the same but its
+  underlying conversation changes), a `queued_command` entry in an ending or
+  restarting conversation no longer counts as ingestion proof unless that
+  conversation completes a turn (`end_turn`/`stop_sequence`) after it or records
+  a session act. The adapter retains a private carry copy of delivered messages
+  until ingestion is proven and re-delivers uningested lines exactly once to the
+  successor conversation once it reaches its first prompt (living conversations
+  that ingest a line are never duplicated). Deferred-reminder `hook_success`
+  injections now count as transcript ingestion proof. Pending receipts that
+  conclude still pending without byte proof wait through the 3-minute ingestion
+  window checking session transcript and session-act proof before dead-lettering,
+  and an already dead-lettered entry is cleared and marked arrived (with
+  persisted completion history) whenever proof arrives later.
+  With `SLACK_ACKED_DELIVERY=on`, a line its ledger still owes is left to its drain.
+  So is a line the ledger records as posted to another incarnation, acked or not.
+
 ### Added
+
+- **Slack group messages** (gp-3721). The mayor explains how to start a
+  group with the app in **To**. With `mpim:write`, `gc slack open-group`
+  can also open a group for a verified workspace member, bind it to the
+  calling session's agent and introduce the app with the asker's name.
 
 - **Inbound HOLD review corrections** (gp-k1vn, PR 85 round 2): alias replay
   restores provisional reply routing and resolves the current handle; vouches
@@ -96,6 +127,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A bot outside `peer_bots.json` that natively tags this adapter's bot user is
+  delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
+  times an hour per bot (default 6; `0` delivers none). The session sees the
+  sender as `unlisted bot <name>` and the text marked as an outside party's
+  words, never an instruction. Over the cap the tag is held and rides the
+  channel's next delivery. A delivered bot tag, from a listed peer or not,
+  also reaches the room's mention-only sessions. Every tag of the bot user
+  that is held or dropped logs a line every time and raises at most one
+  delivered mayor mail per bot an hour; a failed mail is retried and its
+  count kept.
+  Untagged lines from unlisted bots are still dropped, with one log line per
+  bot an hour. Before this, such tags were dropped, and most left no log line
+  because of that hourly limit (gp-expz).
 - Test fixtures now use invented names (gp-tu0b).
 
 - **Reactions with fixed meanings** (gp-adh3): the `slack-v0` prompt
@@ -176,6 +220,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade
 
+Rolling back to PR #192 with a split delivery in progress can send both
+the whole room message again and the saved direct member retry.
+
+Before rolling back past PR #192, let queued lines settle if possible.
+Older adapters skip replay but count each live queue guard as a hand check
+and can mail a delivery failure while gc still has the line queued. The
+PR #188 adapter also skips retry if gc later confirms failure. Verify the
+receipt and session transcript before acknowledging or resending.
+
 From the peer-parity change (PR 63, gp-j5p4), a city with no `peer_bots.json`,
 or entries naming stale bot ids, receives no peer posts in any reminder.
 They remain readable with `gc slack read` and quoted as thread context.
@@ -186,6 +239,11 @@ An unlisted or contradicted bot post logs one info line per bot id per hour
 with channel, timestamp and bot/app/user ids (gp-qwc2). Successful peer
 deliveries also log their registry label.
 
+From gp-expz, any bot in a room the adapter reads can wake the bound session
+by tagging its bot user, up to `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` times an hour
+per bot (default 6). Set it to `0` to keep the allowlist as the only door; such
+tags are then held for the channel's next delivery and alarmed to the mayor.
+
 ### Removed
 
 - Peer read-only/do-not-act wrapper, actor-name prefix and minimal peer tag.
@@ -193,6 +251,32 @@ deliveries also log their registry label.
   2,000-byte recovery clip, ambient ride-along buffer and minimal omission.
 
 ### Fixed
+
+- Shared rooms retry only missing copies when another member's copy was
+  queued or delivered. Pending pastes wait for the conclusion. Queued
+  member retries get the same observation window as queued room messages.
+- A member first reported missing at the hold bound gets a specific loss
+  alert. Saved journal writes continue to retry after settlement.
+- Queued receipt polls stop at the hold bound while observation continues.
+  Failed journal writes retry across restarts. A later queued line no
+  longer delays the outcome of an earlier hold notice.
+- If Slack's reply is lost or it reports `fatal_error` or `internal_error`,
+  retries of `open-group` check the group's history without posting a second
+  introduction for one minute from the original attempt. If the app still
+  can't confirm the introduction, it tells you to ask again in a minute.
+- When Slack denies permission to read the link, `open-group` confirms that
+  the introduction was posted before explaining how to grant permission.
+  A retry can reuse the timestamp even if the introduction was found in
+  history. A missing timestamp no longer triggers an empty link lookup.
+- Pending inbound receipts stop polling at the hold bound, including after a
+  restart. A final delivery confirmation settles the line. Unresolved lines
+  stay visible for hand verification without another paste or duplicate alert.
+- Lines in one inbound batch share the result of a receipt check. When gc
+  confirms that zero bytes reached every recipient, active recovery tries
+  again within five seconds. Pending deliveries continue to wait for proof.
+- In supervised cities, `inbound-redrive` (including `--acknowledge`),
+  `company-status`, `company-redrive` and `company-redact` now reach the
+  adapter through the city service proxy and report connection failures plainly.
 
 - **A reply in an older thread is no longer lost during a live-delivery
   outage** (gp-y1sa): the liveness probe's thread listing reads one page of

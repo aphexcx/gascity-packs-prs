@@ -1,0 +1,35 @@
+# gp-grf2 green: the same tests at 70c3eb07
+#
+# verify -C gchat/adapter go test -count=1 -v -run '^(TestRecoverySignalWhenTheSubscriptionComesBack|TestSameNameMadeAgainAtStartupRecoversTheLapseOnce)$' ./internal/events/ ./internal/app/
+
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/made_again_mid-run_under_the_same_name_at_the_saved_expiry
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/made_again_mid-run_under_the_same_name_after_the_saved_expiry,_the_Get_answered_403
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/renewed_on_time_under_the_same_name
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/renewed_a_second_before_the_saved_expiry_under_the_same_name
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/made_again_under_a_new_name_after_the_saved_expiry
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/made_again_under_a_new_name_before_the_saved_expiry
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/reactivated_before_the_saved_expiry
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/saved_SUSPENDED,_made_again_under_the_same_name_after_the_saved_expiry
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/saved_SUSPENDED,_made_again_under_a_new_name_after_the_saved_expiry
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/saved_with_no_expiry,_read_live_under_the_same_name
+=== RUN   TestRecoverySignalWhenTheSubscriptionComesBack/startup_after_the_saved_expiry,_made_again_under_the_same_name
+--- PASS: TestRecoverySignalWhenTheSubscriptionComesBack (1.50s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/made_again_mid-run_under_the_same_name_at_the_saved_expiry (0.05s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/made_again_mid-run_under_the_same_name_after_the_saved_expiry,_the_Get_answered_403 (0.06s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/renewed_on_time_under_the_same_name (0.05s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/renewed_a_second_before_the_saved_expiry_under_the_same_name (0.05s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/made_again_under_a_new_name_after_the_saved_expiry (0.05s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/made_again_under_a_new_name_before_the_saved_expiry (0.04s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/reactivated_before_the_saved_expiry (0.96s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/saved_SUSPENDED,_made_again_under_the_same_name_after_the_saved_expiry (0.06s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/saved_SUSPENDED,_made_again_under_a_new_name_after_the_saved_expiry (0.09s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/saved_with_no_expiry,_read_live_under_the_same_name (0.07s)
+    --- PASS: TestRecoverySignalWhenTheSubscriptionComesBack/startup_after_the_saved_expiry,_made_again_under_the_same_name (0.04s)
+PASS
+ok  	gchat-adapter/internal/events	1.727s
+=== RUN   TestSameNameMadeAgainAtStartupRecoversTheLapseOnce
+--- PASS: TestSameNameMadeAgainAtStartupRecoversTheLapseOnce (2.80s)
+PASS
+ok  	gchat-adapter/internal/app	3.032s
+rc=0

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
+import shlex
 import sys
 
 import pytest
@@ -31,7 +33,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> Non
         "SLACK_COMPANY_SECRETS_DIR", "SLACK_COMPANY_INTENTS_DIR",
         "SLACK_COMPANY_DELEGATIONS_DIR", "SLACK_COMPANY_TURNS_DIR",
         "SLACK_COMPANY_LOCKS_DIR", "SLACK_COMPANY_INGRESS_DIR",
-        "GC_SERVICE_SOCKET", "LISTEN_INTERNAL",
+        "GC_SERVICE_SOCKET", "LISTEN_INTERNAL", "GC_API_BASE_URL", "GC_API_SOCKET",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -181,6 +183,138 @@ def test_internal_connection_socket_wins_over_tcp(monkeypatch) -> None:
     monkeypatch.setenv("GC_SERVICE_SOCKET", "/run/gc/slack.sock")
     conn = mod.internal_connection()
     assert isinstance(conn, mod._UnixHTTPConnection)
+
+
+_ADMIN_COMMANDS = [
+    (["inbound-redrive", "--conversation-id", "CFAKE", "--acknowledge", "420.01"],
+     "POST", "/internal/inbound/redrive"),
+    (["company-status"], "GET", "/internal/company/receipts"),
+    (["company-redrive", "--receipt", "fake"], "POST", "/internal/company/redrive"),
+    (["company-redact", "--receipt", "fake"], "POST", "/internal/company/redact"),
+]
+
+
+@pytest.mark.parametrize("socket_only", [True, False])
+@pytest.mark.parametrize("args,method,path", _ADMIN_COMMANDS)
+def test_supervised_city_admin(monkeypatch, capsys, args, method, path, socket_only):
+    mod = _mod()
+    if socket_only:
+        monkeypatch.setenv("GC_API_SOCKET", "/fake/city.sock")
+    else:
+        monkeypatch.setenv("GC_API_BASE_URL", "http://localhost:9876/api/")
+    calls = []
+
+    def connect(host, port=None, **kwargs):
+        if socket_only:
+            assert (host, port) == ("/fake/city.sock", None)
+        else:
+            assert (host, port) == ("localhost", 9876)
+        return _FakeConn([(200, {"acknowledged": 1})], calls)
+
+    monkeypatch.setattr(mod, "_UnixHTTPConnection", connect)
+    monkeypatch.setattr(mod.http.client, "HTTPConnection", connect)
+    assert mod.main(args) == 0
+    assert len(calls) == 1
+    assert calls[0]["method"] == method
+    prefix = "" if socket_only else "/api"
+    assert calls[0]["url"] == prefix + "/v0/city/test-city/svc/slack" + path
+    assert calls[0]["headers"]["X-GC-Request"]
+    if args[0] == "inbound-redrive":
+        assert calls[0]["body"] == {"conversation_id": "CFAKE", "acknowledge": "420.01"}
+    assert not capsys.readouterr().err
+
+
+@pytest.mark.parametrize("args,method,path", _ADMIN_COMMANDS)
+def test_unreachable_admin_is_actionable(monkeypatch, capsys, args, method, path):
+    mod = _mod()
+    monkeypatch.setenv("GC_API_BASE_URL", "http://localhost:9876")
+
+    class Offline(_FakeConn):
+        def request(self, *args, **kwargs):
+            raise ConnectionRefusedError("offline")
+
+    monkeypatch.setattr(mod.http.client, "HTTPConnection", lambda *a, **kw: Offline([], []))
+    rc = mod.main(args)
+    out = capsys.readouterr()
+    if args[0] == "company-status":
+        assert rc == 0
+        diagnostic = json.loads(out.out)["receipts_error"]
+    else:
+        assert rc == 1
+        diagnostic = out.err
+    assert len(diagnostic.splitlines()) == 1
+    assert "gc slack status" in diagnostic
+    assert "Traceback" not in diagnostic
+
+
+def test_acknowledge_over_city_socket(monkeypatch, tmp_path, capsys):
+    import socketserver
+    import threading
+    from http.server import BaseHTTPRequestHandler
+
+    mod = _mod()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GC_API_SOCKET", "city.sock")
+    received = []
+
+    class CityProxy(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append((self.path, self.headers.get("X-GC-Request"),
+                             json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"acknowledged":1}')
+
+        def log_message(self, *args):
+            pass
+
+    args = ["inbound-redrive", "--conversation-id", "CFAKE", "--acknowledge", "420.01"]
+    with socketserver.UnixStreamServer("city.sock", CityProxy) as proxy:
+        proxy.timeout = 2
+        thread = threading.Thread(target=proxy.handle_request)
+        thread.start()
+        try:
+            assert mod.main(args) == 0
+        finally:
+            thread.join()
+    assert json.loads(capsys.readouterr().out) == {"acknowledged": 1}
+    assert received == [("/v0/city/test-city/svc/slack/internal/inbound/redrive",
+                         "gc-slack-admin", {"conversation_id": "CFAKE", "acknowledge": "420.01"})]
+    assert mod.main(args) == 1
+    error = capsys.readouterr().err
+    assert len(error.splitlines()) == 1 and "gc slack status" in error
+
+
+def test_dead_letter_commands_in_supervised_city(monkeypatch):
+    # The immediate notice and the repeated local alarm share this formatter.
+    # Exercise its actual command lines, including the unread-thread variant.
+    adapter = PACK_DIR / "adapter"
+    alarm = (adapter / "dead_letter_alarm.go").read_text()
+    assert "deadLetterRecoveryGuidance(" in (adapter / "inbound_dead_letter.go").read_text()
+    assert alarm.count("deadLetterRecoveryGuidance(") >= 2
+    commands = re.findall(r'gc slack ([\w% .-]+)', alarm)
+    mod = _mod()
+    monkeypatch.setenv("GC_API_BASE_URL", "http://localhost:9876")
+    calls = []
+    responses = [(200, {}), (200, {}), (202, {}), (200, {})]
+    monkeypatch.setattr(mod.http.client, "HTTPConnection",
+                        lambda *a, **kw: _FakeConn(responses, calls))
+    seen = set()
+    for command in commands:
+        args = shlex.split(command.replace("%s", "CFAKE", 1).replace("%s", "420.01"))
+        wrapper = (PACK_DIR / "commands" / (args[0] + ".sh")).read_text()
+        if args[0] == "status":
+            assert "slack_chat_status.py" in wrapper
+            assert args[1:] in ([], ["--json"])
+            assert '"--json"' in (SCRIPTS_DIR / "slack_chat_status.py").read_text()
+        else:
+            assert "slack_company_admin.py" in wrapper
+            assert mod.main(args) == 0
+        seen.add(command)
+    assert seen == {"status", "status --json", "inbound-redrive --conversation-id %s",
+                    "inbound-redrive --conversation-id %s --acknowledge %s"}
+    assert len(calls) == 4
+    assert all(c["url"] == "/v0/city/test-city/svc/slack/internal/inbound/redrive" for c in calls)
 
 
 # --------------------------------------------------------------------------

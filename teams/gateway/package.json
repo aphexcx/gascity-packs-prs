@@ -1,0 +1,20 @@
+{
+  "name": "teams-gateway",
+  "version": "0.1.0",
+  "description": "The Teams ingress: Microsoft Graph change notifications in, held per city (encrypted to the box key) until that city fetches and acknowledges them",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.20.0",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "wrangler deploy --dry-run --outdir dist"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.4.9",
+    "@cloudflare/workers-types": "5.20261024.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.154.0"
+  }
+}

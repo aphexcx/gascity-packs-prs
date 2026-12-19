@@ -1,0 +1,7 @@
+diff --git a/whatsapp/skills/whatsapp/SKILL.md b/whatsapp/skills/whatsapp/SKILL.md
+index b3a68470..27934d08 100644
+--- a/whatsapp/skills/whatsapp/SKILL.md
++++ b/whatsapp/skills/whatsapp/SKILL.md
+@@ -151 +151 @@ actual update is a finished task, a report that is ready, or a failure they
+-must know about. Never a nudge, never a reminder, never a check-in.
++must know about. A template is never a nudge, a reminder or a check-in.

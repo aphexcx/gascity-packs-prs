@@ -36,6 +36,7 @@ type inboundJournal struct {
 	preparedBatches     map[string]ingestionAlertBatch
 	coverageDays        map[string]string  // latest self-contained source for each message/target pair
 	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
+	onSessionAct        func(ingestionSessionAct)
 }
 
 type inboundJournalRecord struct {
@@ -48,7 +49,9 @@ type inboundJournalRecord struct {
 	Target             string                   `json:"target"`
 	TargetSessions     []string                 `json:"target_sessions,omitempty"`
 	HandoffSessions    []string                 `json:"handoff_sessions"`
+	QueuedSessions     []string                 `json:"queued_sessions,omitempty"` // handoffs gc answered pending with nothing landed (gp-ffcs)
 	CanonicalSessionID string                   `json:"canonical_session_id,omitempty"`
+	IncarnationKey     string                   `json:"incarnation_key,omitempty"`
 	Bytes              int                      `json:"bytes"`
 	Mode               string                   `json:"mode"`
 	ReceiptID          string                   `json:"receipt_id,omitempty"`
@@ -72,14 +75,15 @@ type inboundJournalRecord struct {
 	MailKey            string                   `json:"-"` // from this attempt's sidecar
 }
 
-func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt deliveryReceipt, phase ...string) {
+func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt deliveryReceipt, phase ...string) (inboundJournalRecord, error) {
 	cfg.observeNeverSilent(msg, receipt, nil, len(phase) > 0 && phase[0] == "concluded")
 	if j == nil {
-		return
+		return inboundJournalRecord{}, nil
 	}
 	r := inboundJournalRecord{Channel: msg.Conversation.ConversationID, ThreadTS: msg.ReplyToMessageID, MessageTS: msg.ProviderMessageID, Target: msg.ExplicitTarget, Bytes: len(msg.Text), Mode: cfg.injectionMode, ReceiptID: receipt.id, Status: receipt.status, Windows: msg.injectionWindows, HandoffSessions: []string{}}
 	r.StartedAt = msg.injectionStartedAt
 	r.OriginalReceiptID = msg.originalReceiptID
+	r.IncarnationKey = msg.ackedIncarnationKey
 	r.Provider = msg.Conversation.Provider
 	if r.Provider == "" {
 		r.Provider = cfg.provider
@@ -117,6 +121,16 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 				(m.Status == "" && receiptStatusPositive(r.Status) && !receipt.shortfall()) ||
 				(receiptStatusPending(m.Status) && m.landedWhole()) {
 				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
+			} else if m.queued() && (!msg.injectionDirect || msg.injectionRoomRetry) {
+				// gc forbids a resend and nothing is in the pane yet; most
+				// often gc queued the line for its session's next safe
+				// boundary (gp-ffcs). The hold loop hands that answer to the
+				// observer (gp-oq5a), which follows the line on the longer
+				// queued window.
+				// A room retry proves by its direct reminder digest, including
+				// in a deferred hook. Other aliases keep their own hold path.
+				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
+				r.QueuedSessions = append(r.QueuedSessions, m.SessionID)
 			}
 		}
 	}
@@ -125,20 +139,26 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 	}
 	if err := j.append(r); err != nil {
 		log.Printf("inbound journal: %v", err)
+		return r, err
 	}
+	return r, nil
 }
 
 // Used for both the initial direct send and its held-receipt callback, so
 // delayed confirmation cannot silently switch a reminder to extmsg proof.
-func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, receipt deliveryReceipt, sessionID, body string, phase ...string) {
+func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, receipt deliveryReceipt, sessionID, body string, phase ...string) (inboundJournalRecord, error) {
 	msg.Text, msg.injectionDirect = body, true
+	return j.record(cfg, msg, receipt.withDirectMember(sessionID), phase...)
+}
+
+func (receipt deliveryReceipt) withDirectMember(sessionID string) deliveryReceipt {
 	if len(receipt.members) == 0 {
 		receipt.members = []deliveryReceiptMember{{SessionID: sessionID, Status: receipt.status,
 			Delivered: receipt.delivered, Expected: receipt.expected,
 			DeliveredOK: receipt.deliveredOK, ExpectedOK: receipt.expectedOK,
 			DeliveredUnit: receipt.deliveredUnit, ExpectedUnit: receipt.expectedUnit}}
 	}
-	j.record(cfg, msg, receipt, phase...)
+	return receipt
 }
 
 func (j *inboundJournal) append(r inboundJournalRecord) error {
