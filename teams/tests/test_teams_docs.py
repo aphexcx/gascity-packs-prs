@@ -1,0 +1,175 @@
+"""The teams pack's skill, README and files say only what the pack does and hold no identity."""
+import hashlib
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+
+PACK = Path(__file__).resolve().parents[1]
+SKILL = PACK / "skills/teams/SKILL.md"
+README = PACK / "README.md"
+GRAPH_RULE = ("> It's a violation of the terms of use to use Microsoft Teams as a log file. "
+              "Only send messages that people will read.")
+GUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+
+
+def pack_files():
+    """Every file of the pack Git would ship: tracked plus untracked, ignored left out.
+
+    Python's own caches are left out too, even where no ignore file covers them:
+    a .pyc records its source's absolute path.
+    """
+    out = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+                                  cwd=PACK)
+    paths = [PACK / p for p in out.decode().split("\0") if p]
+    return [p for p in paths if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"]
+
+
+def verbs():
+    return {c.parent.name for c in (PACK / "commands").glob("*/command.toml")}
+
+
+class SkillTest(unittest.TestCase):
+    def setUp(self):
+        self.text = SKILL.read_text()
+
+    def test_frontmatter_names_the_skill(self):
+        head = re.match(r"^---\nname: teams\ndescription: (.+)\n---\n", self.text)
+        self.assertIsNotNone(head, "missing frontmatter")
+        self.assertIn("Teams", head[1])
+
+    def test_frontmatter_values_are_yaml_safe(self):
+        # A bare ": " in an unquoted one-line value makes a strict YAML parser
+        # read a nested mapping ("mapping values are not allowed"), and a
+        # YAML-based skill loader then drops the skill. The same check as
+        # contributing-to-gascity/tests/test_contributing_skill_frontmatter.py.
+        # A quoted value carries no escape either: gc's own reader strips one
+        # pair of quotes and reads no escapes, so both read the same words.
+        body = re.match(r"\A---\n(?P<body>.*?)\n---\n", self.text, re.S)["body"]
+        for line in body.splitlines():
+            m = re.match(r"^(?P<key>[A-Za-z][\w-]*):[ \t](?P<value>\S.*)$", line)
+            if not m:
+                continue
+            key, value = m["key"], m["value"]
+            if value[0] in "\"'":
+                self.assertEqual(value[-1], value[0], f"front matter '{key}' opens a quote it does not close")
+                self.assertNotRegex(value[1:-1], r"[\\" + value[0] + "]",
+                                    f"front matter '{key}' has an escape inside its quotes")
+            elif value[0] not in "|>[{":
+                self.assertNotIn(": ", value, f"front matter '{key}' has an unquoted ': ': quote the value")
+
+    def test_graphs_rule_is_quoted_verbatim(self):
+        self.assertIn(GRAPH_RULE + "\n", self.text)
+
+    def test_only_existing_verbs_are_named(self):
+        named = set(re.findall(r"gc teams ([a-z][\w-]*)", self.text))
+        self.assertTrue(named, "the skill names no verb")
+        self.assertLessEqual(named, verbs(), f"verbs that do not exist: {named - verbs()}")
+
+    def test_when_to_write_and_what_to_say_if_asked(self):
+        text = " ".join(self.text.split())
+        for phrase in ("gc teams reply-current --to", "gc teams publish --conversation-id",
+                       "When unsure, stay silent.", "something specific", "every message",
+                       "asked directly", "say you are an AI", "Never claim to be a person",
+                       "Do not add an AI line"):
+            self.assertIn(phrase, text)
+
+    def test_distinguishes_uncertain_delivery_from_a_definite_refusal(self):
+        text = " ".join(self.text.split())
+        self.assertIn("Never use a fresh key to retry an uncertain send", text)
+        self.assertIn("definite refusal", text)
+        self.assertIn("new key", text)
+
+    def test_every_refusal_code_the_skill_names_is_explained_by_the_adapter(self):
+        source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
+        for code in re.findall(r"^- `([a-z_]+)`:", self.text, re.M):
+            self.assertIn(f'case "{code}"', source)
+
+
+class ReadmeTest(unittest.TestCase):
+    def setUp(self):
+        self.text = README.read_text()
+
+    def section(self, title):
+        match = re.search(rf"^## {re.escape(title)}\n(.*?)(?=^## |\Z)", self.text, re.M | re.S)
+        self.assertIsNotNone(match, f"missing section {title}")
+        return match[1]
+
+    def test_names_every_verb_and_the_doctor_row(self):
+        for verb in verbs():
+            self.assertIn(f"gc teams {verb}", self.text)
+        self.assertIn("`teams` row", self.text)
+
+    def test_the_admins_list_has_five_steps(self):
+        self.assertEqual(len(re.findall(r"^\d\. ", self.section("What the customer's admin does"), re.M)), 5)
+
+    def test_outbound_and_the_ai_rule_are_settled(self):
+        questions = self.section("Open questions that bear on a customer")
+        self.assertEqual(len(re.findall(r"^- ", questions, re.M)), 4)
+        self.assertNotIn("AI", questions)
+        self.assertNotIn("Outbound", self.section("Not built yet"))
+        for phrase in ("gc teams reply-current", "gc teams publish", "asked directly",
+                       "never claims to be a person", "no automatic AI line"):
+            self.assertIn(phrase, " ".join(self.text.split()))
+
+    def test_the_app_registration_is_configuration(self):
+        text = self.section("The app registration is configuration")
+        self.assertIn("This pack holds no client id, tenant id or app name", text)
+
+    def test_every_code_the_adapter_explains_is_in_the_table(self):
+        source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
+        for code in re.findall(r'case "([a-z_]+)"', source):
+            self.assertIn(f"| `{code}` |", self.section("The key holder"))
+
+
+class HygieneTest(unittest.TestCase):
+    def test_no_guid_except_published_graph_examples(self):
+        publisher = "0bf30f3b-4a52-48df-9a82-234910c4a086"
+        # Apart from Graph's public notification service, allow exactly one
+        # known value per fixture as documented in gateway/test/fixtures/SOURCES.md.
+        examples = {
+            "gateway/test/fixtures/chat-message-created.json": "be41d4b0e8043b46e815ad7ded852fcc73c0d3da84d285560f97ed2ec86d064a",
+            "gateway/test/fixtures/message-basic.json": "459315c94bf6dc280ba1e3d7b035ddc0797f0ec4ccf285f408733ee8b21dad40",
+        }
+        found = []
+        for path in pack_files():
+            name = path.relative_to(PACK).as_posix()
+            matches = [m for m in GUID.findall(path.read_text(errors="replace")) if m != publisher]
+            if len(matches) == 1 and hashlib.sha256(matches[0].encode()).hexdigest() == examples.get(name):
+                continue
+            if matches:
+                found.append(name)
+        self.assertEqual(found, [], "a client id, tenant id or other GUID is in the pack")
+
+    def test_the_adapter_never_names_a_refresh_token_or_secret(self):
+        for path in pack_files():
+            self.assertNotRegex(path.read_text(errors="replace"),
+                                r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----", str(path.relative_to(PACK)))
+        for source in (PACK / "adapter").rglob("*.go"):
+            if source.name.endswith("_test.go"):
+                continue
+            text = source.read_text().lower()
+            for word in ("refresh_token", "refreshtoken", "client_secret", "offline_access\""):
+                self.assertNotIn(word, text, f"{source.relative_to(PACK)} names {word}")
+
+    def test_no_home_path_in_the_pack(self):
+        this = Path(__file__).resolve()
+        found = [str(p.relative_to(PACK)) for p in pack_files()
+                 if p.resolve() != this and re.search(r"/Users/|/home/[a-z]", p.read_text(errors="replace"))]
+        self.assertEqual(found, [])
+
+    def test_only_pinned_reader_dependencies(self):
+        mod = (PACK / "adapter/go.mod").read_text()
+        sums = (PACK / "adapter/go.sum").read_text()
+        deps = re.findall(r"^\s*(\S+) (v\S+)", mod, re.M)
+        self.assertEqual({name for name, _ in deps}, {
+            "github.com/coder/websocket", "github.com/golang-jwt/jwt/v5",
+            "golang.org/x/net", "golang.org/x/sys"})
+        for name, version in deps:
+            self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+            self.assertIn(f"{name} {version} h1:", sums)
+
+
+if __name__ == "__main__":
+    unittest.main()

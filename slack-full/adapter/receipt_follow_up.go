@@ -773,6 +773,70 @@ func (m deliveryReceiptMember) landedWhole() bool {
 		m.Expected > 0 && m.Delivered >= m.Expected
 }
 
+// nothingLanded is positive proof that none of THIS member's payload is in
+// its pane yet: a counted zero in bytes, the contract's unit. gc answers
+// pending with nothing landed when it queued the line for its session's next
+// safe boundary ("queued for the replacement session; do not resend",
+// gp-ffcs), and in rarer holds (a vouch with no bytes counted, ownership lost
+// or a paste not yet submitted before any byte was counted). gc forbids a
+// resend in every one, so only the session's own proof or an alarm can end
+// the line. An absent or other-unit count is not evidence, and a partial
+// count stays with the hold loop: no whole-payload proof can exist for it.
+func (m deliveryReceiptMember) nothingLanded() bool {
+	return m.DeliveredOK && m.DeliveredUnit == "bytes" && m.Delivered == 0
+}
+
+// queued is gc's queue answer for one member: pending, with nothing landed.
+// The journal follows exactly these members (queued_sessions), and the hold
+// loop hands exactly these lines to the observer (gp-oq5a), so the two
+// cannot disagree about which lines the observer owns.
+func (m deliveryReceiptMember) queued() bool {
+	return receiptStatusPending(m.Status) && m.nothingLanded()
+}
+
+// memberRefused reports whether gc named a member that did not take the line:
+// refused or failed (a negative status), or delivered short of its bytes.
+// Main replays such a receipt, and that replay is the member's copy, so
+// another member's queue must not hold it back (gp-idat).
+func (r deliveryReceipt) memberRefused() bool {
+	for _, m := range r.members {
+		if receiptStatusNegative(m.Status) || (receiptStatusPositive(m.Status) && m.shortfall()) {
+			return true
+		}
+	}
+	return false
+}
+
+// queuedAnswer reports whether a whole receipt is gc's queue answer:
+// at least one member queued, and every other member delivered whole. Any
+// other answer stays on the hold loop's own path. That includes a member
+// with part of its payload landed, a member with no session, and a summary
+// with no members.
+func (r deliveryReceipt) queuedAnswer(gated bool) bool {
+	if !gated || !r.present || r.id == "" {
+		return false
+	}
+	switch normalizeReceiptStatus(r.status) {
+	case "pending", "partial", "delivered":
+	default:
+		return false
+	}
+	queued := false
+	for _, m := range r.members {
+		switch {
+		case m.SessionID == "":
+			return false
+		case m.queued():
+			queued = true
+		case receiptStatusPositive(m.Status) && !m.shortfall():
+		case receiptStatusPending(m.Status) && m.landedWhole():
+		default:
+			return false
+		}
+	}
+	return queued
+}
+
 // --- wire ---------------------------------------------------------------------
 
 // pollInboundReceipt asks gc what became of one receipt. A transport error

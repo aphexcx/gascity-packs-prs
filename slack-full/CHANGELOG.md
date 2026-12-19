@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Slack group messages** (gp-3721). The mayor explains how to start a
+  group with the app in **To**. With `mpim:write`, `gc slack open-group`
+  can also open a group for a verified workspace member, bind it to the
+  calling session's agent and introduce the app with the asker's name.
+
 - **Inbound HOLD review corrections** (gp-k1vn, PR 85 round 2): alias replay
   restores provisional reply routing and resolves the current handle; vouches
   and follower rungs wake ordered retries, including a final attempt at the
@@ -115,6 +120,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A bot outside `peer_bots.json` that natively tags this adapter's bot user is
+  delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
+  times an hour per bot (default 6; `0` delivers none). The session sees the
+  sender as `unlisted bot <name>` and the text marked as an outside party's
+  words, never an instruction. Over the cap the tag is held and rides the
+  channel's next delivery. A delivered bot tag, from a listed peer or not,
+  also reaches the room's mention-only sessions. Every tag of the bot user
+  that is held or dropped logs a line every time and raises at most one
+  delivered mayor mail per bot an hour; a failed mail is retried and its
+  count kept.
+  Untagged lines from unlisted bots are still dropped, with one log line per
+  bot an hour. Before this, such tags were dropped, and most left no log line
+  because of that hourly limit (gp-expz).
 - Test fixtures now use invented names (gp-tu0b).
 
 - **Reactions with fixed meanings** (gp-adh3): the `slack-v0` prompt
@@ -205,6 +223,11 @@ An unlisted or contradicted bot post logs one info line per bot id per hour
 with channel, timestamp and bot/app/user ids (gp-qwc2). Successful peer
 deliveries also log their registry label.
 
+From gp-expz, any bot in a room the adapter reads can wake the bound session
+by tagging its bot user, up to `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` times an hour
+per bot (default 6). Set it to `0` to keep the allowlist as the only door; such
+tags are then held for the channel's next delivery and alarmed to the mayor.
+
 ### Removed
 
 - Peer read-only/do-not-act wrapper, actor-name prefix and minimal peer tag.
@@ -212,6 +235,19 @@ deliveries also log their registry label.
   2,000-byte recovery clip, ambient ride-along buffer and minimal omission.
 
 ### Fixed
+
+- If the adapter loses Slack's response to an introduction, retries of
+  `open-group` in the next minute check the group's history for the link
+  without posting a second introduction.
+- Pending inbound receipts stop polling at the hold bound, including after a
+  restart. A final delivery confirmation settles the line. Unresolved lines
+  stay visible for hand verification without another paste or duplicate alert.
+- Lines in one inbound batch share the result of a receipt check. When gc
+  confirms that zero bytes reached every recipient, active recovery tries
+  again within five seconds. Pending deliveries continue to wait for proof.
+- In supervised cities, `inbound-redrive` (including `--acknowledge`),
+  `company-status`, `company-redrive` and `company-redact` now reach the
+  adapter through the city service proxy and report connection failures plainly.
 
 - **A reply in an older thread is no longer lost during a live-delivery
   outage** (gp-y1sa): the liveness probe's thread listing reads one page of

@@ -311,9 +311,10 @@ func TestHandoffCarryStandsDownForLineDrainedToLaterIncarnation(t *testing.T) {
 		wantDrain   int
 		wantCarry   int
 	}{
-		{name: "06 drain at session start, a poll pass, then the switch", admitted: true, drainBy: "hook", wantDrain: 1},
-		{name: "07 one poll pass drains and acks off the ending conversation, then the switch", admitted: true, drainBy: "tick", wantDrain: 1},
-		{name: "08 as 07, the drained paste runs in the successor one pass later", admitted: true, drainBy: "tick", runs: true, wantDrain: 1},
+		// 06-08 pin main's read-before-replay (gp-oq5a): the drain reads the ending conversation's queued command first, acks the line undrained, and the carry gives the successor its one copy.
+		{name: "06 drain at session start, a poll pass, then the switch", admitted: true, drainBy: "hook", wantCarry: 1},
+		{name: "07 one poll pass drains and acks off the ending conversation, then the switch", admitted: true, drainBy: "tick", wantCarry: 1},
+		{name: "08 as 07, the drained paste runs in the successor one pass later", admitted: true, drainBy: "tick", runs: true, wantCarry: 1},
 		{name: "acked off the ending conversation before the handoff and never drained is carried once", admitted: true, ackedBefore: true, drainBy: "hook", wantCarry: 1},
 		{name: "acked off the ending conversation in the same incarnation is carried once", admitted: true, ackedBefore: true, sameInc: true, drainBy: "tick", wantCarry: 1},
 		{name: "line the ledger does not hold is carried once", drainBy: "hook", wantCarry: 1},
@@ -442,8 +443,8 @@ func TestHandoffCarryStandsDownForLineDrainedToLaterIncarnation(t *testing.T) {
 				if got := state(id); got != "acked" {
 					t.Fatalf("the line is %q before the switch, want it acked off the ending conversation's queued command", got)
 				}
-				if got := fmt.Sprint(attempts(id)); got != "[inc-old inc-new]" {
-					t.Fatalf("the ledger's attempts of %s are %s, want the live dispatch's and the drain's [inc-old inc-new]", id, got)
+				if got := fmt.Sprint(attempts(id)); got != "[inc-old]" {
+					t.Fatalf("the ledger's attempts of %s are %s, want the live dispatch's alone [inc-old]", id, got)
 				}
 			}
 			if tc.admitted && tc.ackedBefore {

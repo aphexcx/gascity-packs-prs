@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // company_mpim_test.go — Slack company-rooms Phase 4b (group-DM / mpim) coverage,
@@ -20,7 +21,7 @@ import (
 // the mpim pointer namespace + per-target owner_app_id, the membership probe
 // (not_in_channel fails; network error proceeds), the allowlist deny +
 // provenance downgrade, replay/spoof (redelivery, cross-app 401, hydration token
-// fallback, ack degradation counters), and the LIVE-captured wire fixture.
+// fallback, ack degradation counters), and a wire fixture with a live event's shape.
 
 const testMpimChannel = "G0GROUPDM01"
 
@@ -322,6 +323,233 @@ func TestMpimMultiAppDedupAndSwitchboardAbsorbed(t *testing.T) {
 	}
 }
 
+func TestMpimUnregisteredApp(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dir         *CompanyDirectory
+		apps        *AgentApps
+		wantHandled bool
+		wantCode    int
+	}{
+		{name: "NoCompanySetupFallsThrough"},
+		{name: "DirectoryOnly", dir: &CompanyDirectory{}, wantHandled: true, wantCode: http.StatusOK},
+		{
+			name:        "AgentAppOnly",
+			apps:        &AgentApps{byAppID: map[string]*AgentApp{"A0OTHERAPP": {}}},
+			wantHandled: true,
+			wantCode:    http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCompanyHarness(t, "", nil, nil, 1)
+			h.dirStore.set(tc.dir)
+			ev := mpimMessage("U0HUMAN01", "1700000000.001042", "hello")
+			ev.Type = "message"
+			env := slackEventEnvelope{TeamID: testTeamID, APIAppID: switchAppID}
+			req := httptest.NewRequest(http.MethodPost, "/slack/events", nil)
+			w := httptest.NewRecorder()
+			w.Code = 0 // The default 200 would hide the difference between an ack and no write.
+			handled := h.gw.tryHandleMpimEvent(w, req, env, ev, tc.apps)
+			if handled != tc.wantHandled || w.Code != tc.wantCode {
+				t.Errorf("handled=%v code=%d, want handled=%v code=%d", handled, w.Code, tc.wantHandled, tc.wantCode)
+			}
+			if r := getMpimReceipt(t, h, ev.TS); r != nil {
+				t.Errorf("unregistered app created a receipt %+v, want none", r)
+			}
+		})
+	}
+}
+
+func TestMpimNoCompanySetupDeliversLegacyRoomOnce(t *testing.T) {
+	capture := &inboundCapture{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+	gc := httptest.NewServer(mux)
+	defer gc.Close()
+
+	h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+	h.openBarrier()
+	env := baseSlackEnv()
+	cfg := coalescingTestConfig(gc.URL, 0)
+	cfg.accountID = env["SLACK_WORKSPACE_ID"]
+	cfg.slackSigningKey = env["SLACK_SIGNING_SECRET"]
+	cfg.companyGateway = h.gw
+	cfg.dispatchSem = h.gw.cfg.dispatchSem
+	cfg.eventWG = &sync.WaitGroup{}
+
+	ev := mpimMessage("U0HUMAN01", "1700000000.001043", "hello")
+	ev.Type = "message"
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Shape own: both envelope team_id and authorizations[0].team_id match the
+	// configured SLACK_WORKSPACE_ID (T01234567).
+	body, err := json.Marshal(map[string]any{
+		"type":       "event_callback",
+		"team_id":    env["SLACK_WORKSPACE_ID"],
+		"api_app_id": switchAppID,
+		"event_id":   "EvGroupDM",
+		"event":      json.RawMessage(raw),
+		"authorizations": []map[string]any{{
+			"team_id": env["SLACK_WORKSPACE_ID"],
+			"user_id": "U0BOT0001",
+			"is_bot":  true,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := signedSlackEventRequest(t, cfg.slackSigningKey, body)
+	w := httptest.NewRecorder()
+	handleSlackEvents(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil)(w, req)
+	cfg.eventWG.Wait()
+	if w.Code != http.StatusOK {
+		t.Fatalf("mpim status = %d, want 200", w.Code)
+	}
+	msgs := capture.snapshot()
+	if len(msgs) != 1 {
+		t.Fatalf("inbound deliveries = %d, want 1", len(msgs))
+	}
+	conv := msgs[0].Conversation
+	if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != env["SLACK_WORKSPACE_ID"] {
+		t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, env["SLACK_WORKSPACE_ID"])
+	}
+}
+
+// Twin of TestMpimNoCompanySetupDeliversLegacyRoomOnce: keeps the original
+// mismatched T0AAAAAAA envelope (no authorization) against workspace T01234567
+// (shape no-auth-other). Armed enforce refuses it with 0 posts; observe delivers
+// 1 post and counts 1 WOULD REFUSE.
+func TestMpimNoCompanySetupForeignTeamEnvelope(t *testing.T) {
+	ev := mpimMessage("U0HUMAN01", "1700000000.001044", "foreign group dm secret")
+	ev.Type = "message"
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(slackEventEnvelope{
+		Type: "event_callback", TeamID: testTeamID, APIAppID: switchAppID, EventID: "EvGroupDMForeign", Event: raw,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("EnforceArmed", func(t *testing.T) {
+		mail := newICMailFixture(t)
+		slack := &icFakeSlack{authTeam: baseSlackEnv()["SLACK_WORKSPACE_ID"]}
+		slackSrv := httptest.NewServer(slack.handler())
+		defer slackSrv.Close()
+		prev := slackAPIBase
+		slackAPIBase = slackSrv.URL
+		defer func() { slackAPIBase = prev }()
+
+		capture := &inboundCapture{}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+		gc := httptest.NewServer(mux)
+		defer gc.Close()
+
+		city := t.TempDir()
+		env := baseSlackEnv()
+		env["GC_CITY_PATH"] = city
+		env["GC_API_BASE_URL"] = gc.URL
+		env["SLACK_COALESCE_WINDOW"] = "0s"
+		env["SLACK_INSTALL_CHECK"] = "enforce"
+		env["SLACK_INBOUND_HOLD_NOTICE"] = "off"
+		cfg, err := loadConfigFromLookup(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := newCompanyHarness(t, gc.URL, nil, nil, 1)
+		h.openBarrier()
+		cfg.companyGateway = h.gw
+		cfg.dispatchSem = h.gw.cfg.dispatchSem
+		cfg.eventWG = &sync.WaitGroup{}
+		cfg.eventDedup = newEventDedupCache(eventDedupTTL)
+		cfg.channelClaims = newEventDedupCache(eventDedupTTL)
+
+		req := signedSlackEventRequest(t, cfg.slackSigningKey, body)
+		w := httptest.NewRecorder()
+		handleSlackEvents(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil)(w, req)
+		cfg.eventWG.Wait()
+		if w.Code != http.StatusOK || w.Body.String() != "" {
+			t.Fatalf("mpim enforce status=%d body=%q, want 200 empty", w.Code, w.Body.String())
+		}
+		if msgs := capture.snapshot(); len(msgs) != 0 {
+			t.Fatalf("inbound deliveries under enforce = %d, want 0", len(msgs))
+		}
+		recs, rawRec := icReadRecords(t, city)
+		if len(recs) != 1 || recs[0]["verdict"] != "UNPROVEN" {
+			t.Fatalf("records = %+v, want 1 UNPROVEN", recs)
+		}
+		if strings.Contains(rawRec, "foreign group dm secret") {
+			t.Errorf("record leaked text: %s", rawRec)
+		}
+		_ = mail.waitCalls(t, 1, 2*time.Second)
+	})
+
+	t.Run("Observe", func(t *testing.T) {
+		mail := newICMailFixture(t)
+		slack := &icFakeSlack{authTeam: baseSlackEnv()["SLACK_WORKSPACE_ID"]}
+		slackSrv := httptest.NewServer(slack.handler())
+		defer slackSrv.Close()
+
+		capture := &inboundCapture{}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /v0/city/test-city/extmsg/inbound", capture.handler())
+		gc := httptest.NewServer(mux)
+		defer gc.Close()
+
+		base := baseSlackEnv()
+		proc := startICProcess(t, gc.URL, slackSrv.URL, mail.bin,
+			"SLACK_WORKSPACE_ID="+base["SLACK_WORKSPACE_ID"],
+			"SLACK_SIGNING_SECRET="+base["SLACK_SIGNING_SECRET"],
+			"SLACK_INSTALL_CHECK=observe",
+		)
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		sig := signFor(base["SLACK_SIGNING_SECRET"], ts, body)
+		req, err := http.NewRequest(http.MethodPost, proc.public+"/slack/events", strings.NewReader(string(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Slack-Request-Timestamp", ts)
+		req.Header.Set("X-Slack-Signature", sig)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("observe status = %d, want 200", resp.StatusCode)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if len(capture.snapshot()) >= 1 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		msgs := capture.snapshot()
+		if len(msgs) != 1 {
+			t.Fatalf("observe inbound deliveries = %d, want 1", len(msgs))
+		}
+		conv := msgs[0].Conversation
+		if conv.Kind != "room" || conv.ConversationID != ev.Channel || conv.AccountID != base["SLACK_WORKSPACE_ID"] {
+			t.Errorf("conversation = %+v, want room %s on account %s", conv, ev.Channel, base["SLACK_WORKSPACE_ID"])
+		}
+		_, _, hz := proc.healthz(t)
+		if !strings.Contains(hz, "install_check=observe") || !strings.Contains(hz, "install_check_would_refuse_total=1") || !strings.Contains(hz, "install_check_refused_total=0") {
+			t.Fatalf("/healthz = %q, want install_check=observe, would_refuse=1, refused=0", hz)
+		}
+		logBytes, _ := os.ReadFile(proc.logPath)
+		if !strings.Contains(string(logBytes), "slack install check: WOULD REFUSE") {
+			t.Errorf("log missing WOULD REFUSE line:\n%s", string(logBytes))
+		}
+	})
+}
+
 // ---- item 7: membership probe ----------------------------------------------
 
 func TestMpimProbeNotMemberFailsNoWake(t *testing.T) {
@@ -576,28 +804,28 @@ func TestMpimMissingOwnerTokenAckDegradesCounted(t *testing.T) {
 	}
 }
 
-// ---- item 10: LIVE wire fixture (captured 2026-07-19, workspace T0ARJCFV8QL) --
+// ---- item 10: wire fixture with the shape of a live event ------------------
 
-// TestMpimWireFixtureParse pins the shape of the LIVE message.mpim capture
-// (workspace T0ARJCFV8QL, 2026-07-19, spec test-plan item 10): it proves Slack
-// synthesizes rich_text mention elements in mpim — the assumption the mention
-// extractor rests on — using the real event's app and user ids.
+// TestMpimWireFixtureParse pins the shape of a message.mpim event Slack sent on
+// 2026-07-19 (spec test-plan item 10): it proves Slack synthesizes rich_text
+// mention elements in mpim, the assumption the mention extractor rests on. The
+// fixture keeps the event's shape; its ids, times and words are made up.
 func TestMpimWireFixtureParse(t *testing.T) {
 	f := baseDirectoryFile()
 	f.Agents = []CompanyAgent{
-		{Name: "ollie", AppID: "A0BHQ812PL7", BotUserID: "U0BJ2AA5GMT"},
-		{Name: "olivia", AppID: "A0BJ5N5FNBU", BotUserID: "U0BHZEU1VQT"},
+		{Name: "ollie", AppID: "A0EXAMPLE1", BotUserID: "U0EXAMPLE5"},
+		{Name: "olivia", AppID: "A0EXAMPLE2", BotUserID: "U0EXAMPLE6"},
 	}
 	f.Rooms[0].Members = []string{"ollie", "olivia"}
 	f.Rooms[0].AmbientWake = []string{"ollie"}
 	f.Rooms[0].MentionWake = []string{"ollie", "olivia"}
 	dir, err := ParseCompanyDirectory(marshalDirectory(t, f))
 	if err != nil {
-		t.Fatalf("build live-id directory: %v", err)
+		t.Fatalf("build the fixture's directory: %v", err)
 	}
 	env := readEnvFixture(t, "message_mpim_human.json")
-	if env.APIAppID != "A0BHQ812PL7" {
-		t.Errorf("fixture api_app_id = %q, want live ollie app", env.APIAppID)
+	if env.APIAppID != "A0EXAMPLE1" {
+		t.Errorf("fixture api_app_id = %q, want the fixture's ollie app", env.APIAppID)
 	}
 	var ev slackMessageEvent
 	if err := json.Unmarshal(env.Event, &ev); err != nil {

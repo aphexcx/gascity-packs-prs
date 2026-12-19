@@ -28,6 +28,7 @@ func recoveryTestConfig(t *testing.T, url string) config {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GC_BIN", filepath.Join(bin, "gc"))
 	cfg := coalescingTestConfig(url, time.Hour)
 	cfg.cityPath = t.TempDir()
 	cfg.inboundDeadLetterDir = filepath.Join(cfg.cityPath, "dead")

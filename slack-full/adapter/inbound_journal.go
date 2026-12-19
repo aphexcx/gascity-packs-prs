@@ -49,6 +49,7 @@ type inboundJournalRecord struct {
 	Target             string                   `json:"target"`
 	TargetSessions     []string                 `json:"target_sessions,omitempty"`
 	HandoffSessions    []string                 `json:"handoff_sessions"`
+	QueuedSessions     []string                 `json:"queued_sessions,omitempty"` // handoffs gc answered pending with nothing landed (gp-ffcs)
 	CanonicalSessionID string                   `json:"canonical_session_id,omitempty"`
 	IncarnationKey     string                   `json:"incarnation_key,omitempty"`
 	Bytes              int                      `json:"bytes"`
@@ -120,6 +121,16 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 				(m.Status == "" && receiptStatusPositive(r.Status) && !receipt.shortfall()) ||
 				(receiptStatusPending(m.Status) && m.landedWhole()) {
 				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
+			} else if m.queued() && !msg.injectionDirect {
+				// gc forbids a resend and nothing is in the pane yet; most
+				// often gc queued the line for its session's next safe
+				// boundary (gp-ffcs). The hold loop hands that answer to the
+				// observer (gp-oq5a), which follows the line on the longer
+				// queued window.
+				// A direct session send is left out: gc's queue renders it in
+				// a form no session-digest proof can match.
+				r.HandoffSessions = append(r.HandoffSessions, m.SessionID)
+				r.QueuedSessions = append(r.QueuedSessions, m.SessionID)
 			}
 		}
 	}

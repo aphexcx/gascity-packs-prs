@@ -54,6 +54,7 @@ mpim any registered agent secret can forge events for group channels
   mpim events are acked 200 with NO receipt and NO legacy dispatch —
   they must not double-deliver nor fall through (the switchboard has
   no business in agent group DMs; documented, not manifest-changed).
+- A city with no company directory loaded and no registered agent apps hands group DMs to the legacy room path.
 - Origin key `(team_id, mpim_channel_id, ts)` dedups multi-app
   observation: the first member app's event admits; the rest absorb
   as replays. Receipt kind `mpim`; receipt-level `owner_app_id` =
