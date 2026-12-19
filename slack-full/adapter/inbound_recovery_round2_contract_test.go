@@ -1867,12 +1867,26 @@ func TestRound2AcknowledgementRemainsResponsiveDuringRecovery(t *testing.T) {
 				return receiptPollConcluded, recoveryReceipt("inflight", "s1", false), nil
 			}
 			go func() { r.tick(false); close(tickDone) }()
-			<-entered
+			wait := func(done <-chan struct{}, failure string) {
+				t.Helper()
+				select {
+				case <-done:
+				case <-time.After(2 * time.Second):
+					t.Fatal(failure)
+				}
+			}
+			wait(entered, "recovery did not enter I/O within 2s")
 			// The response and its durable write must finish before we
-			// release recovery I/O. The test runner guards against deadlock.
+			// release recovery I/O, even for an unrelated line.
 			response := httptest.NewRecorder()
 			body := fmt.Sprintf(`{"conversation_id":%q,"acknowledge":%q}`, channel, ts)
-			r.handleRedrive(response, httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body)))
+			req := httptest.NewRequest(http.MethodPost, "/internal/inbound/redrive", strings.NewReader(body))
+			ackDone := make(chan struct{})
+			go func() {
+				defer close(ackDone)
+				r.handleRedrive(response, req)
+			}()
+			wait(ackDone, "acknowledgement blocked behind recovery I/O for 2s")
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"acknowledged":1`) {
 				t.Fatal(response.Body.String())
 			}
@@ -1882,7 +1896,7 @@ func TestRound2AcknowledgementRemainsResponsiveDuringRecovery(t *testing.T) {
 				t.Fatalf("response preceded durable acknowledgement: %v", err)
 			}
 			close(release)
-			<-tickDone
+			wait(tickDone, "recovery did not finish within 2s of release")
 			e := r.state.Entries[key]
 			if e.AcknowledgedAt.IsZero() || (phase == "delivered-post" && e.DeliveredAt.IsZero()) || (phase == "pending-post" && e.PendingReceiptID != "new-pending") {
 				t.Fatalf("in-flight outcome overwrote acknowledgement or receipt: %+v", e)

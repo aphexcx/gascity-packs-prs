@@ -1041,7 +1041,8 @@ func (r *inboundRecovery) handOffQueued(key string, e inboundRecoveryEntry, h *r
 // That is only while no session has a verdict: a line its session showed is
 // never posted again, and an unseen one is already raising its alarm. Any
 // other conclusion leaves the line with the observer, and its polls end.
-func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult, readProofs func() (queuedProofIndex, error)) {
+func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) {
+	readProofs := sync.OnceValues(r.readQueued)
 	r.mu.Lock()
 	now := r.now()
 	var keys []string
@@ -1075,9 +1076,12 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult, 
 		}
 		// A crash can leave a completed paste in the journal alone. The
 		// first concluded lookup can immediately arm a direct retry, so
-		// restore that proof before polling. Retry a failed read next tick.
+		// restore that proof before polling. On read failure allow one
+		// extra poll interval, then let gc's answer drive recovery. Use
+		// the saved hand-off time so restarts cannot extend the wait.
 		if first && h.PartialPaste && h.PendingJournal == nil && r.readQueued != nil {
-			if !r.restoreQueuedProofs(key, snapshot, readProofs) {
+			if !r.restoreQueuedProofs(key, snapshot, readProofs) &&
+				now.Before(h.Since.Add(2*activeReceiptInterval)) && !r.holdBoundReached(snapshot, now) {
 				continue
 			}
 			r.mu.Lock()
@@ -1257,7 +1261,11 @@ func (r *inboundRecovery) restoreQueuedProofs(key string, e inboundRecoveryEntry
 // stay with the observer for unseen mail and late proof. The hold loop
 // reads the journal itself, which catches a proof recorded before the
 // hand-off existed or whose report a crash lost.
-func (r *inboundRecovery) settleQueued(now time.Time, readProofs func() (queuedProofIndex, error)) {
+func (r *inboundRecovery) settleQueued(now time.Time) {
+	// Share one lazy read across settlement, separate from the pre-poll
+	// snapshot. Proof may have arrived before a new hand-off existed to
+	// receive it, but after a partial paste needed its first lookup.
+	readProofs := sync.OnceValues(r.readQueued)
 	r.mu.Lock()
 	var keys []string
 	for key, e := range r.state.Entries {
@@ -1775,9 +1783,7 @@ func (r *inboundRecovery) tick(startup bool) {
 	// One poll per submitted envelope per pass. Its rows can have slightly
 	// different deadlines because they were persisted one at a time.
 	polls := make(map[string]recoveryPollResult)
-	// Share one lazy journal reconstruction across polling and settlement.
-	readProofs := sync.OnceValues(r.readQueued)
-	r.pollOpenHandoffs(polls, readProofs)
+	r.pollOpenHandoffs(polls)
 	r.mu.Lock()
 	now := r.now()
 	sessions, manual := r.sessions, r.manual
@@ -2238,7 +2244,7 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		r.put(key, e)
 	}
-	r.settleQueued(r.now(), readProofs)
+	r.settleQueued(r.now())
 	r.updateNotices()
 	r.mu.Lock()
 	if r.dirty {
