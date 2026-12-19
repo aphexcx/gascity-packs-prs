@@ -655,7 +655,7 @@ func spawnRealSessionChild(t *testing.T, dir string) *exec.Cmd {
 			_, _ = cmd.Process.Wait()
 		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(max(5*time.Second, ackedWaitFloor))
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(ready); err == nil {
 			return cmd
@@ -683,8 +683,13 @@ func writeGuaranteedPolicy(t *testing.T, cityDir string, policy map[string]any) 
 	return path
 }
 
+// Race builds can take much longer to start the real child processes
+// under load. Keep polling the actual state and return as soon as it changes.
+var ackedWaitFloor time.Duration
+
 func waitAckedUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
+	timeout = max(timeout, ackedWaitFloor)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if cond() {
