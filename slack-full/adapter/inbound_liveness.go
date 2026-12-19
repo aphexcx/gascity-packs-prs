@@ -539,23 +539,24 @@ func (l *inboundLiveness) noteSwitchboardEnvelope(env slackEventEnvelope, transp
 }
 
 // noteSeatGroupLine marks a group-DM line seen when a seat's own app sent
-// the copy the group-DM gate admits: a registered agent app that joins a
-// directory agent (seatApp), a message in an mpim, an admissible subtype
-// (gp-va02). That copy delivers the line, and the switchboard's own copy
-// beside it is absorbed; the backfill, which reads the group with the
+// the copy the group-DM gate admits, beside which it absorbs the
+// switchboard's copy: a registered agent app the gate counts (seatApp), a
+// keyable message in an mpim, an admissible subtype (gp-va02). That copy
+// delivers the line; the backfill, which reads the group with the
 // switchboard's token and replays as the switchboard, must not hand a line
-// the switchboard missed to the legacy room path as well. Only the origin
-// key is recorded: the remembered app id and bot user, the live clock and
-// the watched channels stay the switchboard's. A replay held for this very
-// line (one that failed before the copy came) is released, as a live copy
-// releases it. When the backfill already delivered the line, it returns
-// inboundOriginBackfilled and the caller drops the copy, as it drops the
-// switchboard's own late copy. Any other envelope records nothing.
+// the switchboard missed to the legacy room path as well. The remembered app
+// id and bot user, the live clock and the watched set stay the switchboard's.
+// In a group the switchboard already watches, the line lands as a live copy
+// does (touchChannelLocked): the watermark moves up to it, so the mark
+// survives a restart, and a replay held for it is released. When the
+// backfill already delivered the line, it returns inboundOriginBackfilled
+// and the caller drops the copy, as it drops the switchboard's own late
+// copy. Any other envelope records nothing.
 func (l *inboundLiveness) noteSeatGroupLine(env slackEventEnvelope, transport string, agentApps *AgentApps, seatApp func(appID string) bool) inboundOriginSource {
-	if env.Type != "event_callback" || transport == transportBackfill || seatApp == nil {
+	if env.Type != "event_callback" || env.TeamID == "" || transport == transportBackfill || seatApp == nil {
 		return inboundOriginUnknown
 	}
-	if _, ok := agentApps.Get(env.APIAppID); !ok || !seatApp(env.APIAppID) {
+	if _, ok := agentApps.Get(env.APIAppID); !ok {
 		return inboundOriginUnknown
 	}
 	var ev struct {
@@ -571,7 +572,11 @@ func (l *inboundLiveness) noteSeatGroupLine(env slackEventEnvelope, transport st
 	if ev.Type != "message" || ev.ChannelType != "mpim" || ev.Channel == "" || ev.TS == "" || !AdmissibleSubtype(ev.Subtype) {
 		return inboundOriginUnknown
 	}
+	if !seatApp(env.APIAppID) {
+		return inboundOriginUnknown
+	}
 	key := originKey(ev.Channel, ev.TS)
+	now := l.now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if e, ok := l.origins[key]; ok && e.source != inboundOriginUnknown {
@@ -579,14 +584,9 @@ func (l *inboundLiveness) noteSeatGroupLine(env slackEventEnvelope, transport st
 		// replayed: leave the entry as it is.
 		return e.source
 	}
-	l.originsPutLocked(key, inboundOriginLive, l.now())
-	if ch := l.channels[ev.Channel]; ch != nil {
-		if i := slices.Index(ch.PendingTS, ev.TS); i >= 0 && !ch.PendingMessages[ev.TS].Listing {
-			ch.PendingTS = slices.Delete(ch.PendingTS, i, i+1)
-			delete(ch.PendingMessages, ev.TS)
-			ch.releaseHeldAdvanceLocked()
-			l.stateDirty = true
-		}
+	l.originsPutLocked(key, inboundOriginLive, now)
+	if l.channels[ev.Channel] != nil {
+		l.touchChannelLocked(ev.Channel, env.TeamID, ev.TS, now)
 	}
 	return inboundOriginLive
 }

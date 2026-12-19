@@ -232,10 +232,15 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   failed read answers 503 so Slack redelivers. `gc slack open-group` now
   opens groups in company mode too. The docs no longer say Socket Mode is
   unbuilt for company rooms; a test proves admission over the socket.
-  A seat app's admitted copy of a group-DM line marks that line seen, and
-  nothing more, so a line the switchboard missed is no longer replayed by
-  the backfill to the legacy room path as well; a seat's copy that comes
-  after the replay is dropped, as the switchboard's own late copy is.
+  A seat app's admitted copy of a group-DM line (the app joins a directory
+  agent and holds its token) marks that line seen, and in a group the
+  switchboard watches moves its watermark as a live copy does, without
+  touching the remembered identity, the live clock or the watched set. So a
+  line the switchboard missed is no longer replayed by the backfill to the
+  legacy room path as well, after a restart too. When the replay comes first
+  (a restart, before Slack retries the seat's copy), the seat's late copy is
+  dropped as already delivered: the line goes once, by the legacy path, and
+  the seat it tags is not woken.
 
 - If the adapter loses Slack's response to an introduction, retries of
   `open-group` in the next minute check the group's history for the link
