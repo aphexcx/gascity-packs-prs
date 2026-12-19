@@ -53,6 +53,7 @@ var groupMessageTS = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 
 type groupOpener struct {
 	cfg config
+	now func() time.Time // Optional clock for checking the introduction hold.
 	// Serialize binding and the history-check/post pair. Keep only recent
 	// timestamps to bridge Slack's read-after-write delay, never message text.
 	mu     sync.Mutex
@@ -233,8 +234,12 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 	if !ok {
 		return "", false, "I couldn't connect the group to this session, so I didn't post anything."
 	}
+	now := g.now
+	if now == nil {
+		now = time.Now
+	}
 	for key, post := range g.recent {
-		if time.Since(post.at) > time.Minute {
+		if now().Sub(post.at) > time.Minute {
 			delete(g.recent, key)
 		}
 	}
@@ -283,10 +288,11 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		q.Set("latest", oldest)
 	}
 	const unconfirmed = "I couldn't confirm my introduction in that group."
+	const held = unconfirmed + " Ask me again in a minute."
 	// An empty history can lag a successful write. Recheck on each retry
 	// without extending the original one-minute window.
 	if recent {
-		return "", existing, unconfirmed
+		return "", existing, held
 	}
 	if ctx.Err() != nil {
 		return "", existing, "I couldn't finish opening the group."
@@ -303,7 +309,7 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 	}
 	if err != nil || !post.OK || post.TS == "" {
 		g.recent[id] = groupPost{at: time.Now()}
-		return "", existing, unconfirmed
+		return "", existing, held
 	}
 	g.recent[id] = groupPost{ts: post.TS, at: time.Now()}
 	return post.TS, existing, ""

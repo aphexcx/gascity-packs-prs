@@ -304,25 +304,35 @@ func (q *receiptMembership) matches(names []string) bool {
 // one of its resolved aliases counts: a copy gc queued for another member of
 // the room says nothing of the target's. In a split room, persist the
 // missing copies independently so even an immediate ack cannot cancel them.
-func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt deliveryReceipt, now time.Time) {
+// Return true when the split covers this target's current attempt, even
+// though a sibling's miss made the room verdict unconfirmed.
+func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt deliveryReceipt, now time.Time) bool {
 	if !m.cfg.deliveryReceiptGate || !receipt.present {
-		return
+		return false
 	}
 	e.UnresolvedQueue = nil
 	aliases := m.targetAliasesLocked(e.TargetSession)
 	split := false
-	if observed, missed := receipt.queuedMembers(true); len(missed) != 0 && e.ReplayInbound != nil {
+	if _, missed, pasting := receipt.queuedMembers(true); len(missed)+len(pasting) != 0 && e.ReplayInbound != nil {
 		if r := m.cfg.inboundRecovery; r != nil {
 			r.mu.Lock()
-			r.holdRoomMembersLocked(inboundRecoveryEntry{
+			room := inboundRecoveryEntry{
 				Inbound: *e.ReplayInbound, OriginalReceiptID: receipt.id, HeldAt: now,
-			}, missed)
+			}
+			r.holdRoomMembersLocked(room, missed)
+			// The ledger has no room poll of its own. Persist each wait
+			// independently so even an immediate target ack cannot end it.
+			room.PendingReceiptID = receipt.id
+			r.holdRoomMembersLocked(room, pasting)
 			if err := r.saveLocked(); err != nil {
 				log.Printf("acked-delivery: persist room member retries: %v", err)
 			}
 			r.mu.Unlock()
 			split = true
-			e.RoomSplit = &receiptMembership{At: now, Sessions: append(observed, missed...)}
+			// Only the members with independent recovery work need a
+			// guard against competing direct sends. QueuedAt handles a
+			// real queue. A delivered target can replay on replacement.
+			e.RoomSplit = &receiptMembership{At: now, Sessions: append(missed, pasting...)}
 			if e.RoomSplit.matches(aliases) {
 				e.RoomSplit.Sessions = []string{e.TargetSession}
 			}
@@ -330,23 +340,28 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 	}
 	// Without a member retry, the room replay is the refused member's copy.
 	if !split && receipt.memberRefused() {
-		return
+		return false
 	}
 	var queued []string
+	listed, covered := false, false
 	for _, member := range receipt.members {
 		if slices.Contains(aliases, member.SessionID) {
+			listed = true
 			if member.queued() {
 				e.QueuedAt = now
+				return split
 			}
-			return
+			covered = covered || member.roomState() == memberCovered
+			continue
 		}
 		if member.SessionID != "" && member.queued() {
 			queued = append(queued, member.SessionID)
 		}
 	}
-	if len(queued) > 0 && m.state.Incarnations[e.TargetSession] == nil {
+	if !listed && len(queued) > 0 && m.state.Incarnations[e.TargetSession] == nil {
 		e.UnresolvedQueue = &receiptMembership{At: now, Sessions: queued}
 	}
+	return split && covered
 }
 
 // heldByGcQueue reports whether gc still holds this line in its queue, inside
@@ -357,8 +372,8 @@ func (e *ackedDeliveryEntry) heldByGcQueue(now time.Time) bool {
 	if !e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow)) {
 		return true
 	}
-	// The split covers only members named in that receipt. A guaranteed
-	// target absent from the receipt still needs its direct replay.
+	// A split member with its own outstanding recovery must not get
+	// another direct send from a simultaneous incarnation drain.
 	q := e.RoomSplit
 	return q != nil && slices.Contains(q.Sessions, e.TargetSession) && now.Before(q.At.Add(ingestionQueuedWindow))
 }
@@ -1034,10 +1049,10 @@ func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession,
 	} else if len(receipt.members) > 0 && receipt.members[0].SessionID != "" {
 		e.TargetSession = receipt.members[0].SessionID
 	}
-	if postErr == nil {
-		m.recordQueueLocked(e, receipt, now)
-	}
 	verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
+	if postErr == nil && m.recordQueueLocked(e, receipt, now) {
+		verdict = receiptHeld
+	}
 	if postErr != nil || verdict == receiptUnconfirmed || !running || incarnation == "" {
 		if e.State != "overdue" {
 			e.State = "pending"
@@ -1453,8 +1468,8 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		e, ok = m.state.Entries[item.id]
 		if ok && e.State != "acked" {
 			now := m.now()
-			if err == nil {
-				m.recordQueueLocked(e, receipt, now)
+			if err == nil && m.recordQueueLocked(e, receipt, now) {
+				verdict = receiptHeld
 			}
 			if err != nil || verdict == receiptUnconfirmed {
 				failed++

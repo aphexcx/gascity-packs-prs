@@ -934,43 +934,30 @@ func (o *ingestionObserver) currentTime() time.Time {
 	return time.Now()
 }
 
-// owesLine reports whether acknowledged delivery's ledger holds an entry not
-// yet acked for the line with this channel and message ts: a line its drain
-// still owes. An acked entry is one the drain never posts again.
-func (m *ackedDeliveryManager) owesLine(channel, messageTS string) bool {
-	if m == nil || channel == "" || messageTS == "" {
+// The ledger owns a carry only if its drain still owes this session a
+// copy or already posted one to another incarnation. After a split, the
+// drain sends directly to the guaranteed target, never to its siblings.
+func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session string) bool {
+	if m == nil || row.Channel == "" || row.MessageTS == "" {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.state.Entries {
-		if e.Channel == channel && e.MessageTS == messageTS && e.State != "acked" {
+		if e.Channel != row.Channel || e.MessageTS != row.MessageTS {
+			continue
+		}
+		if e.RoomSplit != nil && !slices.Contains(m.targetAliasesLocked(e.TargetSession), session) {
+			continue
+		}
+		if e.State != "acked" {
 			return true
 		}
-	}
-	return false
-}
-
-// postedToAnotherIncarnation reports whether acknowledged delivery's ledger
-// records a post of the line with this channel and message ts to an
-// incarnation other than postedTo, the incarnation the carried row's own post
-// went to (its journal row's incarnation key), whatever the entry's state.
-// For the live dispatch's row that other post is the drain's, to a later
-// incarnation; for the drain's own row it is the live dispatch's, and the
-// drain's row went to the later incarnation itself. A row with no
-// incarnation key (an alias post, a line outside the ledger) is never matched.
-func (m *ackedDeliveryManager) postedToAnotherIncarnation(channel, messageTS, postedTo string) bool {
-	if m == nil || channel == "" || messageTS == "" || postedTo == "" {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, e := range m.state.Entries {
-		if e.Channel != channel || e.MessageTS != messageTS {
+		if row.IncarnationKey == "" {
 			continue
 		}
 		for _, a := range e.Attempts {
-			if a.IncarnationKey != "" && a.IncarnationKey != postedTo {
+			if a.IncarnationKey != "" && a.IncarnationKey != row.IncarnationKey {
 				return true
 			}
 		}
@@ -991,7 +978,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	// ending conversation's queued command after the drain posted it. Any
 	// other line acknowledged delivery acked, which its drain never posts
 	// again, stays with the carry.
-	if m := o.cfg.ackedDelivery; m != nil && (m.owesLine(r.Channel, r.MessageTS) || m.postedToAnotherIncarnation(r.Channel, r.MessageTS, r.IncarnationKey)) {
+	if o.cfg.ackedDelivery.coversHandoff(r, session) {
 		return
 	}
 	info := analyzeTranscript(messages)
@@ -1165,7 +1152,7 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 	}
 }
 
-func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time) map[string]inboundRecoveryEntry {
+func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time, includePastes bool) map[string]inboundRecoveryEntry {
 	if r == nil {
 		return nil
 	}
@@ -1175,6 +1162,28 @@ func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time) map[string]i
 	for key, e := range r.state.Entries {
 		if !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.ManualRecovery || e.Reaction {
 			continue
+		}
+		if e.observingQueue() {
+			// Partial bytes aren't a hand-off in the journal. Probe only
+			// those sessions, using the submitted envelope and this attempt's
+			// clock. A single session act must never settle the whole room.
+			h := e.QueuedHandoff
+			// The last network poll can precede the observation deadline.
+			if includePastes && len(h.Pasting) > 0 {
+				e.TargetSessions = h.Pasting
+				e.OriginalReceiptID, e.HeldAt = h.ReceiptID, h.Since
+				out[key] = e
+			}
+			continue
+		}
+		if h := e.QueuedHandoff; h != nil && !e.DeadLetteredAt.IsZero() {
+			// The room's original targets include proven siblings and
+			// misses with their own retry entries. Only probe copies that
+			// this hand-off still owes, against the original attempt.
+			e.TargetSessions = slices.DeleteFunc(slices.Clone(h.Sessions), func(id string) bool {
+				return slices.Contains(h.Proven, id)
+			})
+			e.OriginalReceiptID, e.HeldAt = h.ReceiptID, h.Since
 		}
 		if len(e.TargetSessions) == 0 && e.AliasSessionID == "" {
 			continue
@@ -1209,6 +1218,26 @@ func (r *inboundRecovery) settleEntryBySessionProof(key string, proof *ingestion
 		r.mu.Unlock()
 		r.retireMu.Unlock()
 		return false
+	}
+	if h := e.QueuedHandoff; h != nil {
+		// A single session cannot clear a room's dead letter. Recheck
+		// under the retirement lock in case another proof raced this one.
+		if e.DeadLetteredAt.IsZero() || !slices.Contains(h.Sessions, proof.SessionID) || slices.Contains(h.Proven, proof.SessionID) {
+			r.mu.Unlock()
+			r.retireMu.Unlock()
+			return false
+		}
+		e.QueuedHandoff = h.withProof(proof.SessionID)
+		if !e.QueuedHandoff.provenAll() {
+			r.state.Entries[key] = e
+			if err := r.saveLocked(); err != nil {
+				r.dirty = true
+				log.Printf("inbound recovery late room proof persist: %v", err)
+			}
+			r.mu.Unlock()
+			r.retireMu.Unlock()
+			return false
+		}
 	}
 	arrivedAt := proof.Timestamp
 	if arrivedAt.IsZero() {
@@ -1254,13 +1283,24 @@ func (r *inboundRecovery) settleBySessionAct(cfg config, act ingestionSessionAct
 	if r == nil || j == nil || !validIngestionAct(act) {
 		return
 	}
-	candidates := r.entriesNeedingSessionProof(r.now())
+	candidates := r.entriesNeedingSessionProof(r.now(), false)
 	for key, e := range candidates {
 		if e.Inbound.Conversation.ConversationID != act.Channel {
 			continue
 		}
 		probe := recoveryIngestionProbe(cfg, e)
 		if !slices.Contains(probe.TargetSessions, act.SessionID) {
+			continue
+		}
+		if e.QueuedHandoff != nil {
+			// A room hand-off keeps each session's proof itself (main's
+			// road): the act proves its own session only.
+			p := probe
+			p.TargetSessions = []string{act.SessionID}
+			p.CanonicalSessionID = act.SessionID
+			if proof, _, err := j.sessionActProof(p); err == nil && proof != nil {
+				r.settleEntryBySessionProof(key, proof)
+			}
 			continue
 		}
 		// The entry holds the line for every target session: one session's
@@ -1401,7 +1441,7 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 		return
 	}
 	now := o.currentTime()
-	entries := o.cfg.inboundRecovery.entriesNeedingSessionProof(now)
+	entries := o.cfg.inboundRecovery.entriesNeedingSessionProof(now, true)
 	if len(entries) == 0 {
 		return
 	}
@@ -1429,7 +1469,7 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 		var fresh []string
 		missing := false
 		for _, session := range probe.TargetSessions {
-			if session == "" || slices.Contains(e.ProvenSessions, session) || slices.Contains(fresh, session) {
+			if session == "" || slices.Contains(fresh, session) || e.QueuedHandoff == nil && slices.Contains(e.ProvenSessions, session) {
 				continue
 			}
 			messages, ok := cache[session]
@@ -1450,8 +1490,35 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				p.CanonicalSessionID = canonical
 			}
 			proof := ingestionTranscriptProof(messages, p)
+			if e.observingQueue() {
+				if proof != nil {
+					p.HandoffSessions = []string{session}
+					if err := o.markIngested(p, proof); err != nil {
+						log.Printf("ingestion observer: record finished paste: %v", err)
+					}
+					o.cfg.inboundRecovery.queuedVerdict(p.ReceiptID, recoveryKey(e.Inbound), session, true)
+				}
+				continue
+			}
 			if proof == nil && o.cfg.inboundJournal != nil {
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
+			}
+			if e.QueuedHandoff != nil {
+				// A room hand-off keeps each session's proof itself
+				// (QueuedHandoff.Proven, main's road): settle it one
+				// session at a time, as settleEntryBySessionProof allows.
+				if proof == nil || !o.cfg.inboundRecovery.settleEntryBySessionProof(key, proof) {
+					continue
+				}
+				if o.cfg.inboundJournal != nil {
+					if !slices.Contains(p.HandoffSessions, session) {
+						p.HandoffSessions = []string{session}
+					}
+					if err := o.markIngested(p, proof); err != nil {
+						log.Printf("ingestion observer: record recovered ingestion: %v", err)
+					}
+				}
+				continue
 			}
 			if proof == nil {
 				missing = true
@@ -1462,6 +1529,9 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 			}
 			proven = append(proven, sessionProof{p: p, proof: proof})
 			fresh = append(fresh, session)
+		}
+		if e.QueuedHandoff != nil {
+			continue
 		}
 		proofs := make([]*ingestionEvidence, 0, len(proven))
 		for _, sp := range proven {
