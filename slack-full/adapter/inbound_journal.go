@@ -99,6 +99,9 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 		r.ProofKind, payload = "session", msg.Text
 	}
 	r.PayloadSHA256 = ingestionDigest(payload)
+	if msg.payloadSHA256 != "" {
+		r.PayloadSHA256 = msg.payloadSHA256
+	}
 	r.Phase = "accepted"
 	if len(phase) > 0 {
 		r.Phase = phase[0]

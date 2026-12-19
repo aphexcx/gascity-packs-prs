@@ -59,6 +59,67 @@ type inboundHandoffCarry struct {
 	// line no more, across conversations and restarts, until gc concludes
 	// the post refused (gp-hsf0).
 	RedeliveryQueued bool `json:"redelivery_queued,omitempty"`
+	// BatchSpans locate each coalesced member's own text in Inbound.Text,
+	// so that a sender's deletion redacts that member's text alone and the
+	// others still reach the successor (gp-hsf0). Without them (a copy
+	// that is no coalesced block, or whose offsets no longer fit) a
+	// deletion redacts the whole copy.
+	BatchSpans []batchMemberSpan `json:"batch_spans,omitempty"`
+}
+
+// batchMemberSpan is one coalesced member's own text in an envelope's text:
+// the bytes [Start, End), recorded where formatCoalescedBlock writes it, so
+// that nothing reads member boundaries out of sender text.
+type batchMemberSpan struct {
+	TS      string `json:"ts"`
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
+	Deleted bool   `json:"deleted,omitempty"`
+}
+
+// shiftBatchSpans moves spans by the bytes put in front of their text.
+func shiftBatchSpans(spans []batchMemberSpan, by int) []batchMemberSpan {
+	if len(spans) == 0 {
+		return nil
+	}
+	out := append([]batchMemberSpan(nil), spans...)
+	for i := range out {
+		out[i].Start += by
+		out[i].End += by
+	}
+	return out
+}
+
+// redactBatchMember puts the deletion notice in place of member ts's text
+// and shifts the spans after it. ok is false when the spans do not fit text
+// in order or name no member ts; the caller then redacts the whole text.
+func redactBatchMember(text string, spans []batchMemberSpan, ts string) (string, []batchMemberSpan, bool) {
+	at, prev := -1, 0
+	for i, s := range spans {
+		if s.Start < prev || s.End < s.Start || s.End > len(text) {
+			return text, spans, false
+		}
+		prev = s.End
+		if s.TS == ts {
+			at = i
+		}
+	}
+	if at < 0 {
+		return text, spans, false
+	}
+	out := append([]batchMemberSpan(nil), spans...)
+	s := out[at]
+	if s.Deleted {
+		return text, out, true
+	}
+	text = text[:s.Start] + deletedBySenderNotice + text[s.End:]
+	delta := len(deletedBySenderNotice) - (s.End - s.Start)
+	out[at].End, out[at].Deleted = s.Start+len(deletedBySenderNotice), true
+	for i := at + 1; i < len(out); i++ {
+		out[i].Start += delta
+		out[i].End += delta
+	}
+	return text, out, true
 }
 
 // carriesMessage reports whether the carry's copy holds the Slack message
@@ -560,14 +621,49 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		}
 	}
 	sha := ingestionDigest(payload)
+	if msg.payloadSHA256 != "" {
+		sha = msg.payloadSHA256
+	}
+	// Spans index the envelope's own text: a redaction that changed it, or
+	// a direct body rendered from it, leaves the whole copy to redact.
+	spans := msg.batchSpans
+	if cleanMsg.Text != msg.Text || directBody != "" {
+		spans = nil
+	}
 	now := r.now()
 	origReceipt := msg.originalReceiptID
 	if origReceipt == "" {
 		origReceipt = receipt.id
 	}
 
+	// A member deleted before its carry existed (during the POST, or while
+	// the hold loop held a copy read before the deletion) is redacted as
+	// the carry is made: by the coalescer's live tombstone, or by the
+	// member's own held row, which the deletion already redacted and which
+	// survives a restart (gp-hsf0). Lock order c.mu -> r.mu, as holdEntry.
+	c := r.coalescer
+	if c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	members := append([]string{cleanMsg.ProviderMessageID}, batchMessageTS(msg)...)
+	for _, ts := range members {
+		channel := cleanMsg.Conversation.ConversationID
+		e, held := r.state.Entries[originKey(channel, ts)]
+		if !(c != nil && c.isDeletedLocked(channel, ts, time.Now())) && !(held && e.Inbound.Text == deletedBySenderNotice) {
+			continue
+		}
+		if text, s2, ok := redactBatchMember(cleanMsg.Text, spans, ts); ok {
+			cleanMsg.Text, spans = text, s2
+			continue
+		}
+		cleanMsg.Text, cleanMsg.Attachments, spans = deletedBySenderNotice, nil, nil
+		if directBody != "" {
+			directBody = deletedBySenderNotice
+		}
+	}
 	if r.state.HandoffCarry == nil {
 		r.state.HandoffCarry = map[string]inboundHandoffCarry{}
 	}
@@ -598,6 +694,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
 			DeliveredAt:       now,
 			BatchMessageTS:    batchMessageTS(msg),
+			BatchSpans:        append([]batchMemberSpan(nil), spans...),
 		}
 		changed = true
 	}
@@ -1056,7 +1153,7 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 		MessageTS:      msg.ProviderMessageID,
 		ReceiptID:      e.OriginalReceiptID,
 		ProofKind:      proofKind,
-		PayloadSHA256:  ingestionDigest(payload),
+		PayloadSHA256:  pinnedPayloadSHA(msg, payload),
 		Windows:        windows,
 		StartedAt:      startedAt,
 		DeliveredAt:    deliveredAt,
@@ -1424,4 +1521,14 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 		return &ingestionEvidence{Kind: "session_proofs_kept", Timestamp: now()}
 	}
 	return latestIngestionProof(proofs)
+}
+
+// pinnedPayloadSHA is the digest of the bytes gc took for msg: the one
+// pinned before a deletion redacted a member of its submission, or else
+// the digest of payload (gp-hsf0).
+func pinnedPayloadSHA(msg externalInboundMessage, payload string) string {
+	if msg.payloadSHA256 != "" {
+		return msg.payloadSHA256
+	}
+	return ingestionDigest(payload)
 }
