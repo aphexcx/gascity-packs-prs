@@ -53,6 +53,12 @@ type inboundHandoffCarry struct {
 	// carries (its injection windows), so that a sender's deletion of any of
 	// them redacts the carry's copy (redact).
 	BatchMessageTS []string `json:"batch_message_ts,omitempty"`
+	// RedeliveryQueued marks a carry post gc answered with its queue
+	// (pending, nothing landed: "do not resend"). gc drains that copy into
+	// whatever conversation the session has next, so the carry posts the
+	// line no more, across conversations and restarts, until gc concludes
+	// the post refused (gp-hsf0).
+	RedeliveryQueued bool `json:"redelivery_queued,omitempty"`
 }
 
 // carriesMessage reports whether the carry's copy holds the Slack message
@@ -683,8 +689,9 @@ func (r *inboundRecovery) observeHandoffCarry(rec inboundJournalRecord, info tra
 
 // markHandoffCarryRedelivered records a carry post gc took for convID. A
 // pending one keeps its receipt polled (followHandoffCarry).
-func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, convID, receiptID string, at time.Time, pending bool) {
+func (r *inboundRecovery) markHandoffCarryRedelivered(rec inboundJournalRecord, convID, receiptID string, at time.Time, pending, queued bool) {
 	r.updateHandoffCarry(rec, func(carry *inboundHandoffCarry) {
+		carry.RedeliveryQueued = queued
 		carry.RedeliveredConvID = convID
 		carry.RedeliveredAt = at
 		carry.RedeliveredCount++
@@ -896,6 +903,9 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 		o.followHandoffCarry(ctx, r, carry, now)
 		return
 	}
+	if carry.RedeliveryQueued {
+		return
+	}
 	convChanged := carry.ObservedConvID != "" && info.convID != carry.ObservedConvID
 	startedAfterDelivery := carry.ObservedConvID == "" && !info.earliestTS.IsZero() && info.earliestTS.After(r.DeliveredAt)
 	if (!convChanged && !startedAfterDelivery) || carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries || now.Before(carry.RedeliveryNextAt) {
@@ -926,7 +936,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 			sanitizeReceiptLogValue(r.Channel, 64), sanitizeReceiptLogValue(r.MessageTS, 64), sanitizeReceiptLogValue(session, 100), receipt.logField(verdict))
 		return
 	}
-	o.cfg.inboundRecovery.markHandoffCarryRedelivered(r, info.convID, receipt.id, now, verdict == receiptHeld)
+	o.cfg.inboundRecovery.markHandoffCarryRedelivered(r, info.convID, receipt.id, now, verdict == receiptHeld, receipt.queuedAny())
 	if o.cfg.inboundJournal != nil {
 		audit := inboundJournalRecord{
 			Phase:              "handoff_redeliver",
@@ -970,10 +980,11 @@ func (o *ingestionObserver) followHandoffCarry(ctx context.Context, r inboundJou
 	state, receipt, err := pollInboundReceipt(pollCtx, o.cfg, carry.RedeliveredReceipt)
 	cancel()
 	concluded := err == nil && (state == receiptPollConcluded || state == receiptPollUnknown)
-	refused := false
+	refused, queued := false, false
 	if err == nil && state == receiptPollConcluded {
 		verdict := receipt.verdict(o.cfg.deliveryReceiptGate)
 		refused = verdict == receiptUnconfirmed || verdict == receiptNoRoute
+		queued = receipt.queuedAny()
 	}
 	o.cfg.inboundRecovery.updateHandoffCarry(r, func(c *inboundHandoffCarry) {
 		if !c.RedeliveryPending || c.RedeliveredReceipt != carry.RedeliveredReceipt {
@@ -986,8 +997,12 @@ func (o *ingestionObserver) followHandoffCarry(ctx context.Context, r inboundJou
 		c.RedeliveryPending = false
 		if refused {
 			c.RedeliveredConvID = ""
+			c.RedeliveryQueued = false
 		} else {
 			c.RedeliveryNextAt = time.Time{}
+			// A conclusion that still says queued keeps the line gc's; a
+			// receipt gc no longer knows keeps what its answer said.
+			c.RedeliveryQueued = c.RedeliveryQueued || queued
 		}
 	})
 	if refused {
