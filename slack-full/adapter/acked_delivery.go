@@ -310,6 +310,7 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 	}
 	e.UnresolvedQueue = nil
 	aliases := m.targetAliasesLocked(e.TargetSession)
+	split := false
 	if observed, missed := receipt.queuedMembers(true); len(missed) != 0 && e.ReplayInbound != nil {
 		if r := m.cfg.inboundRecovery; r != nil {
 			r.mu.Lock()
@@ -320,11 +321,16 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 				log.Printf("acked-delivery: persist room member retries: %v", err)
 			}
 			r.mu.Unlock()
+			split = true
 			e.RoomSplit = &receiptMembership{At: now, Sessions: append(observed, missed...)}
 			if e.RoomSplit.matches(aliases) {
 				e.RoomSplit.Sessions = []string{e.TargetSession}
 			}
 		}
+	}
+	// Without a member retry, the room replay is the refused member's copy.
+	if !split && receipt.memberRefused() {
+		return
 	}
 	var queued []string
 	for _, member := range receipt.members {
