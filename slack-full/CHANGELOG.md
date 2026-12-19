@@ -214,6 +214,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade
 
+Before rolling back past PR #192, let queued lines settle if possible.
+Older adapters skip replay but count each live queue guard as a hand check
+and can mail a delivery failure while gc still has the line queued. The
+PR #188 adapter also skips retry if gc later confirms failure. Verify the
+receipt and session transcript before acknowledging or resending.
+
 From the peer-parity change (PR 63, gp-j5p4), a city with no `peer_bots.json`,
 or entries naming stale bot ids, receives no peer posts in any reminder.
 They remain readable with `gc slack read` and quoted as thread context.
@@ -237,6 +243,12 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Fixed
 
+- Shared rooms retry only the members whose copies failed, were held or
+  arrived incomplete when gc queued another member's copy. This also
+  applies when the concluding receipt identifies the missed members.
+- Queued receipt polls stop at the hold bound while observation continues.
+  Failed journal writes retry across restarts. A later queued line no
+  longer delays the outcome of an earlier hold notice.
 - If Slack's reply is lost or it reports `fatal_error` or `internal_error`,
   retries of `open-group` check the group's history without posting a second
   introduction for one minute from the original attempt.

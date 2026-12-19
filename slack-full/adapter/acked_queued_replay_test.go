@@ -17,15 +17,17 @@ import (
 // fakeAckedGC answers the acknowledged-delivery manager's calls: the session
 // probe and its bead, the room POST a drain makes, and a session transcript.
 type fakeAckedGC struct {
-	mu         sync.Mutex
-	now        func() time.Time
-	sessions   map[string]map[string]any // probe answer by the name asked
-	tokens     map[string]string         // instance token by canonical id
-	probeFails map[string]int            // failing probes left by name
-	posts      []time.Time
-	transcript map[string][]json.RawMessage // by canonical id
-	olderPages string
-	postAnswer string
+	mu          sync.Mutex
+	now         func() time.Time
+	sessions    map[string]map[string]any // probe answer by the name asked
+	tokens      map[string]string         // instance token by canonical id
+	probeFails  map[string]int            // failing probes left by name
+	posts       []time.Time
+	direct      map[string][]time.Time
+	transcript  map[string][]json.RawMessage // by canonical id
+	olderPages  string
+	postAnswer  string
+	onFirstPost func()
 }
 
 func newFakeAckedGC(t *testing.T) (*fakeAckedGC, string) {
@@ -39,12 +41,23 @@ func newFakeAckedGC(t *testing.T) (*fakeAckedGC, string) {
 		switch {
 		case path == "extmsg/inbound" && r.Method == http.MethodPost:
 			g.posts = append(g.posts, g.now())
+			if len(g.posts) == 1 && g.onFirstPost != nil {
+				g.onFirstPost()
+			}
 			if g.postAnswer != "" {
 				fmt.Fprintf(w, `{"delivery":%s}`, g.postAnswer)
 				return
 			}
 			fmt.Fprintf(w, `{"delivery":{"receipt_id":"ir-drain-%d","status":"delivered","delivered_bytes":10,"expected_bytes":10,`+
 				`"members":[{"session_id":"s-any","status":"delivered","delivered_bytes":10,"expected_bytes":10}]}}`, len(g.posts))
+		case strings.HasSuffix(path, "/messages") && r.Method == http.MethodPost:
+			if g.direct == nil {
+				g.direct = make(map[string][]time.Time)
+			}
+			parts := strings.Split(path, "/")
+			id := parts[len(parts)-2]
+			g.direct[id] = append(g.direct[id], g.now())
+			fmt.Fprintf(w, `{"delivery":{"receipt_id":"ir-target","status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}}`, id)
 		case strings.HasPrefix(path, "bead/"):
 			id := strings.TrimPrefix(path, "bead/")
 			_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]string{"instance_token": g.tokens[id]}})
