@@ -277,6 +277,9 @@ type ackedDeliveryEntry struct {
 	// next safe boundary, a new incarnation included, so no drain replays
 	// it until ingestionQueuedWindow has passed without proof (gp-oq5a).
 	QueuedAt time.Time `json:"queued_at,omitempty"`
+	// Recovery owns the missing copies of a split room. Later incarnation
+	// replays must address only the guaranteed target, never the room.
+	RoomSplitAt time.Time `json:"room_split_at,omitempty"`
 	// Preserve receipt evidence across restart when the first probe failed.
 	// No replay is suppressed until the target resolves to a queued member.
 	UnresolvedQueue *unresolvedQueue `json:"unresolved_queue,omitempty"`
@@ -290,16 +293,25 @@ type unresolvedQueue struct {
 // recordQueueLocked records when gc answered the target's own copy with
 // its queue (receipt member queued). Only a member verified as the target or
 // one of its resolved aliases counts: a copy gc queued for another member of
-// the room says nothing of the target's, whose replay stays as it was. A
-// member gc refused, failed or delivered short keeps main's replay too, which
-// is how that member gets its copy (gp-idat).
+// the room says nothing of the target's. In a split room, persist the
+// missing copies independently so even an immediate ack cannot cancel them.
 func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt deliveryReceipt, now time.Time) {
 	if !m.cfg.deliveryReceiptGate || !receipt.present {
 		return
 	}
 	e.UnresolvedQueue = nil
-	if receipt.memberRefused() {
-		return
+	if _, missed := receipt.queuedMembers(true); len(missed) != 0 && e.ReplayInbound != nil {
+		if r := m.cfg.inboundRecovery; r != nil {
+			r.mu.Lock()
+			r.holdRoomMembersLocked(inboundRecoveryEntry{
+				Inbound: *e.ReplayInbound, OriginalReceiptID: receipt.id, HeldAt: now,
+			}, missed)
+			if err := r.saveLocked(); err != nil {
+				log.Printf("acked-delivery: persist room member retries: %v", err)
+			}
+			r.mu.Unlock()
+			e.RoomSplitAt = now
+		}
 	}
 	aliases := m.targetAliasesLocked(e.TargetSession)
 	var queued []string
@@ -324,7 +336,8 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 // would hand the target a second copy and every other room member a
 // duplicate. The transcript check can still acknowledge it.
 func (e *ackedDeliveryEntry) heldByGcQueue(now time.Time) bool {
-	return !e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow))
+	return (!e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow))) ||
+		(!e.RoomSplitAt.IsZero() && now.Before(e.RoomSplitAt.Add(ingestionQueuedWindow)))
 }
 
 func (e *ackedDeliveryEntry) hasAttempt(incarnation string) bool {
@@ -1384,6 +1397,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		m.mu.Lock()
 		e, ok := m.state.Entries[item.id]
 		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || e.heldByGcQueue(m.now())
+		direct := ok && !e.RoomSplitAt.IsZero()
 		m.mu.Unlock()
 		if skip {
 			m.ReleaseDispatchClaim(item.id)
@@ -1399,13 +1413,26 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		msg.ReceivedAt = m.now()
 		msg.ackedIncarnationKey = incarnationKey
 
-		receipt, err := postInboundWithReceipt(m.cfg, msg)
+		var receipt deliveryReceipt
+		var err error
+		if direct {
+			var accepted bool
+			receipt, accepted = sendAliasDispatch(m.cfg, target, "", formatRoomReminder(m.cfg, msg, "room"), msg)
+			if !accepted {
+				err = errors.New("room member replay not accepted")
+			}
+		} else {
+			receipt, err = postInboundWithReceipt(m.cfg, msg)
+		}
 		verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
 
 		m.mu.Lock()
 		e, ok = m.state.Entries[item.id]
 		if ok && e.State != "acked" {
 			now := m.now()
+			if err == nil {
+				m.recordQueueLocked(e, receipt, now)
+			}
 			if err != nil || verdict == receiptUnconfirmed {
 				failed++
 				e.RetryCount++
@@ -1433,7 +1460,6 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 					e.State = "in_flight"
 				}
 				e.NextRetryAt = time.Time{}
-				m.recordQueueLocked(e, receipt, now)
 				_ = m.saveLedgerLocked()
 				m.appendEventLocked(ackedDeliveryEvent{
 					TS:             now,

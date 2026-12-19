@@ -74,10 +74,10 @@ type inboundJournalRecord struct {
 	MailKey            string                   `json:"-"` // from this attempt's sidecar
 }
 
-func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt deliveryReceipt, phase ...string) {
+func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt deliveryReceipt, phase ...string) (inboundJournalRecord, error) {
 	cfg.observeNeverSilent(msg, receipt, nil, len(phase) > 0 && phase[0] == "concluded")
 	if j == nil {
-		return
+		return inboundJournalRecord{}, nil
 	}
 	r := inboundJournalRecord{Channel: msg.Conversation.ConversationID, ThreadTS: msg.ReplyToMessageID, MessageTS: msg.ProviderMessageID, Target: msg.ExplicitTarget, Bytes: len(msg.Text), Mode: cfg.injectionMode, ReceiptID: receipt.id, Status: receipt.status, Windows: msg.injectionWindows, HandoffSessions: []string{}}
 	r.StartedAt = msg.injectionStartedAt
@@ -138,12 +138,14 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 	}
 	if err := j.append(r); err != nil {
 		log.Printf("inbound journal: %v", err)
+		return r, err
 	}
+	return r, nil
 }
 
 // Used for both the initial direct send and its held-receipt callback, so
 // delayed confirmation cannot silently switch a reminder to extmsg proof.
-func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, receipt deliveryReceipt, sessionID, body string, phase ...string) {
+func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, receipt deliveryReceipt, sessionID, body string, phase ...string) (inboundJournalRecord, error) {
 	msg.Text, msg.injectionDirect = body, true
 	if len(receipt.members) == 0 {
 		receipt.members = []deliveryReceiptMember{{SessionID: sessionID, Status: receipt.status,
@@ -151,7 +153,7 @@ func (j *inboundJournal) recordDirect(cfg config, msg externalInboundMessage, re
 			DeliveredOK: receipt.deliveredOK, ExpectedOK: receipt.expectedOK,
 			DeliveredUnit: receipt.deliveredUnit, ExpectedUnit: receipt.expectedUnit}}
 	}
-	j.record(cfg, msg, receipt, phase...)
+	return j.record(cfg, msg, receipt, phase...)
 }
 
 func (j *inboundJournal) append(r inboundJournalRecord) error {

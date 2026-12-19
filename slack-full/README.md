@@ -488,8 +488,21 @@ receipts, targets and deadlines across restart. Active holds poll pending
 receipts every five seconds. Lines in one batch share a receipt check during
 each recovery pass. Polls do not consume repost rungs. At the hold bound,
 including on startup, the adapter checks a pending receipt one last time.
-Proof of delivery or a complete paste settles the line. Otherwise the line
-needs verification by hand. The adapter records a dead letter and alerts the
+For a line gc queued for a session, the ingestion observer keeps watching
+for proof for up to 30 minutes even if the hold bound ends sooner. If the
+final journal write fails, the adapter saves the conclusion and retries
+the write across restarts without polling gc again. A line that went
+straight into gc's queue does not delay an earlier hold notice in the room.
+
+When gc queues one room member's copy and reports a failed, held or
+incomplete copy for another member, the adapter retries only the missing
+copies through direct session messages. The queued and complete copies
+stay with the observer. The same rule applies when a poll first reveals
+which members missed the line.
+
+For other pending receipts, proof of delivery or a complete paste settles
+the line. Otherwise the line needs verification by hand. The adapter records
+a dead letter and alerts the
 mayor once, then stops polling and blocks replay. An unknown receipt ID alone
 never authorizes another paste.
 
@@ -638,6 +651,8 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Location | Added fields | Meaning and zero default |
 | --- | --- | --- |
 | Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
+| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Absent for ordinary holds. |
+| Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
 | Entry and history | `reaction_receipt_generation` | Zero is the initial/legacy receipt; increases when a buffered reaction acquires a new receipt so older history writes cannot replace it |

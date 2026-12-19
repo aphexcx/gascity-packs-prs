@@ -223,6 +223,12 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Fixed
 
+- Shared rooms retry only the members whose copies failed, were held or
+  arrived incomplete when gc queued another member's copy. This also
+  applies when the concluding receipt identifies the missed members.
+- Queued receipt polls stop at the hold bound while observation continues.
+  Failed journal writes retry across restarts. A later queued line no
+  longer delays the outcome of an earlier hold notice.
 - If the adapter loses Slack's response to an introduction, retries of
   `open-group` in the next minute check the group's history for the link
   without posting a second introduction.
