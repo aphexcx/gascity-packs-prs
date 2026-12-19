@@ -217,6 +217,9 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Fixed
 
+- If the adapter loses Slack's response to an introduction, retries of
+  `open-group` in the next minute check the group's history for the link
+  without posting a second introduction.
 - Pending inbound receipts stop polling at the hold bound, including after a
   restart. A final delivery confirmation settles the line. Unresolved lines
   stay visible for hand verification without another paste or duplicate alert.
