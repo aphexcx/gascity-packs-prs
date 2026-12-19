@@ -1452,36 +1452,42 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 const ingestionQueuedClosing = "\nHandle them after this turn.\n"
 
 // ingestionQueuedItems splits a reminder block in gc's queued form into its
-// items, each from its "- [source] " line to the next item's. A sender's text
-// can hold a line that starts "- [" too: a quoted item, or the line after
-// one, reads as one more item start, and there the boundaries are ambiguous.
-// gc's preamble counts the items it wrote, so the block is delimited only
-// when its item starts number exactly that. A block without gc's closing line
-// (cut by a preview) cannot be counted. Either way it yields no item: a line
-// it holds stays unproven and keeps its unseen alarm.
+// items, each from its item head to the next item's. Only a line that can be
+// gc's own item head starts an item (ingestionQueuedItemHead), so a
+// checklist row or a display name in brackets in a sender's text is part of
+// its item. A sender's text can still hold an item head: a quoted whole item
+// adds one, and there the boundaries are ambiguous. gc's preamble counts the
+// items it wrote, so the block is delimited only when its item heads number
+// exactly that. A block without gc's closing line (cut by a preview) cannot
+// be counted. Either way it yields no item: a line it holds stays unproven
+// and keeps its unseen alarm.
 func ingestionQueuedItems(block string) []string {
 	n, rest, ok := ingestionQueuedPreamble(block)
 	if !ok {
 		return nil
 	}
-	if rest, ok = strings.CutSuffix(rest, ingestionQueuedClosing); !ok || !strings.HasPrefix(rest, "- [") {
+	if rest, ok = strings.CutSuffix(rest, ingestionQueuedClosing); !ok {
 		return nil
 	}
 	var starts []int
 	for at := 0; at < len(rest); {
-		if strings.HasPrefix(rest[at:], "- [") {
+		line := rest[at:]
+		nl := strings.IndexByte(line, '\n')
+		if nl >= 0 {
+			line = line[:nl]
+		}
+		if ingestionQueuedItemHead(line) {
 			if len(starts) == n {
 				return nil
 			}
 			starts = append(starts, at)
 		}
-		nl := strings.IndexByte(rest[at:], '\n')
 		if nl < 0 {
 			break
 		}
 		at += nl + 1
 	}
-	if len(starts) != n {
+	if len(starts) != n || starts[0] != 0 {
 		return nil
 	}
 	items := make([]string, n)
@@ -1493,6 +1499,44 @@ func ingestionQueuedItems(block string) []string {
 		items[k] = rest[start:end]
 	}
 	return items
+}
+
+// ingestionQueuedItemHead reports whether line can be the head gc prints for
+// one queued item: "- [source] " and then the first line of the item's
+// message (gascity cmd/gc formatNudgeInjectOutput). A reminder, such as a
+// Slack line, opens with its own tag, which gc strips, so its head ends at
+// "] " and the reminder begins on the next line. A plain nudge (gc's mail,
+// sling or wait notice) goes on after "] " with its own text, behind gc's
+// source word (ingestionQueuedSourceWord). A checklist row ("- [ ] step",
+// "- [x] done") or a sender's display name in brackets ("- [Ext] Name
+// (human): ...") is neither.
+func ingestionQueuedItemHead(line string) bool {
+	rest, ok := strings.CutPrefix(line, "- [")
+	if !ok {
+		return false
+	}
+	if strings.HasSuffix(rest, "] ") {
+		return true
+	}
+	source, _, ok := strings.Cut(rest, "] ")
+	return ok && ingestionQueuedSourceWord(source)
+}
+
+// ingestionQueuedSourceWord reports whether s has the form of gc's own item
+// sources (session, mail, sling, wait, queue, session-hold): two or more of
+// lowercase letters, digits, "-" and "_", starting with a letter. A checklist
+// mark (" ", "x", "X") never has it.
+func ingestionQueuedSourceWord(s string) bool {
+	if len(s) < 2 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // ingestionQueuedPreamble reads the opening of gc's queue drain, for one item
