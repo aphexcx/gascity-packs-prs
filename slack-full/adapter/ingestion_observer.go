@@ -552,7 +552,8 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// After the append: a report a crash loses is read back from
 			// the journal by the hold loop. The row's whole proof covers
 			// every message its envelope carried.
-			for message := range o.cfg.inboundRecovery.queuedHeld(r.ReceiptID) {
+			held, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
+			for message := range held {
 				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
 			}
 			o.cfg.inboundRecovery.forgetHandoffCarry(r)
@@ -564,12 +565,10 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		if o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
 			continue
 		}
-		if held := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
-			// gp-oq5a: the hold loop holds messages of this receipt gc
-			// queued. Every row of such a line waits the queued window, a
-			// member gc delivered whole included: the line's one bound is
-			// the queued session's.
-			if o.now().Before(r.DeliveredAt.Add(ingestionQueuedWindow)) {
+		if held, window := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
+			// One alarm per line. Wait for a queued sibling only when
+			// the receipt actually includes one.
+			if o.now().Before(r.DeliveredAt.Add(window)) {
 				continue
 			}
 			if r.Alerted && r.Status == "delivered_unseen" {
