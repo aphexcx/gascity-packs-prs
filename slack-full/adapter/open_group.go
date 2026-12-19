@@ -283,10 +283,11 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		q.Set("latest", oldest)
 	}
 	const unconfirmed = "I couldn't confirm my introduction in that group."
+	const held = unconfirmed + " Ask me again in a minute."
 	// An empty history can lag a successful write. Recheck on each retry
 	// without extending the original one-minute window.
 	if recent {
-		return "", existing, unconfirmed
+		return "", existing, held
 	}
 	if ctx.Err() != nil {
 		return "", existing, "I couldn't finish opening the group."
@@ -303,7 +304,7 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 	}
 	if err != nil || !post.OK || post.TS == "" {
 		g.recent[id] = groupPost{at: time.Now()}
-		return "", existing, unconfirmed
+		return "", existing, held
 	}
 	g.recent[id] = groupPost{ts: post.TS, at: time.Now()}
 	return post.TS, existing, ""
