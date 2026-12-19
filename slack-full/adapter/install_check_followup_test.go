@@ -563,6 +563,71 @@ func TestInstallCheckMailLimitsSurviveRestart(t *testing.T) {
 	}
 }
 
+// Gate r1 (gp-331c): a mail decided but not yet sent when the process stops
+// (one in flight, the rest queued) is sent by the next process, not lost
+// behind a limit that already says "mailed".
+func TestInstallCheckQueuedMailSurvivesRestart(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	cfg := config{accountID: icOwnTeam, installCheckMode: installCheckEnforce, installCheckDir: dir, cityName: "test-city"}
+	req := httptest.NewRequest(http.MethodPost, "/slack/events", nil)
+
+	// The first process decides three mails; its sender is stuck on the first.
+	first := newInstallChecker(cfg)
+	first.now = func() time.Time { return now }
+	first.armed.Store(true)
+	stuck := &icMailLog{gate: make(chan struct{})}
+	first.mailSend = stuck.send
+	first.check(cfg, req, icUnprovenEnv(t, "C0QRS001"), []byte(`{}`))
+	first.check(cfg, req, icUnprovenEnv(t, "C0QRS002"), []byte(`{}`))
+	first.check(cfg, req, icForeignEnv(t, "C0QRS003", slackEventAuthorization{TeamID: icOtherTeam}, icOtherTeam), []byte(`{}`))
+	t.Cleanup(func() {
+		close(stuck.gate)
+		first.wait(5 * time.Second)
+	})
+
+	// The process stops there. The next one starts ten minutes later.
+	now = now.Add(10 * time.Minute)
+	next := newInstallChecker(cfg)
+	next.now = func() time.Time { return now }
+	sent := &icMailLog{}
+	next.mailSend = sent.send
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	next.startArming(ctx)
+	next.wait(5 * time.Second)
+	bodies, _ := sent.snapshot()
+	if len(bodies) != 3 {
+		t.Fatalf("mails the next process sent for the three left unsent = %d, want 3", len(bodies))
+	}
+	for i, ch := range []string{"C0QRS001", "C0QRS002", "C0QRS003"} {
+		if !strings.Contains(bodies[i], "channel: "+ch) {
+			t.Fatalf("resumed mail %d is not channel %s (first in, first sent):\n%s", i, ch, bodies[i])
+		}
+	}
+
+	// Each was mailed once: a new refusal of the same keys inside their
+	// interval mails nothing more.
+	next.armed.Store(true)
+	next.check(cfg, req, icUnprovenEnv(t, "C0QRS001"), []byte(`{}`))
+	next.check(cfg, req, icForeignEnv(t, "C0QRS004", slackEventAuthorization{TeamID: icOtherTeam}, icOtherTeam), []byte(`{}`))
+	next.wait(5 * time.Second)
+	if bodies, _ := sent.snapshot(); len(bodies) != 3 {
+		t.Fatalf("after the resumed mails, mails = %d, want still 3", len(bodies))
+	}
+
+	// And a third process has nothing left to send.
+	third := newInstallChecker(cfg)
+	third.now = func() time.Time { return now }
+	again := &icMailLog{}
+	third.mailSend = again.send
+	third.startArming(ctx)
+	third.wait(5 * time.Second)
+	if bodies, _ := again.snapshot(); len(bodies) != 0 {
+		t.Fatalf("a third process sent %d mails, want 0 (nothing was left unsent)", len(bodies))
+	}
+}
+
 // ---- 2a: an org install's FOREIGN mail names the setting that would admit it ----
 
 func TestInstallCheckForeignOrgInstallMailNamesTheSetting(t *testing.T) {
