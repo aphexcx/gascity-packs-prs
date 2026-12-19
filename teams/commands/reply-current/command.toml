@@ -1,0 +1,2 @@
+description = "Answer a Teams item in its chat"
+run = "../reply-current.sh"

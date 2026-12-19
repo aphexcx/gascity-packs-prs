@@ -28,7 +28,7 @@ import (
 type Space = googlechat.Space
 
 // chatMarkup is the markup syntax every message the client creates states.
-// The markdown package writes Chat markup (*bold*, <url|label>), and a tag
+// The markdown package writes Chat markup (*bold*, _italic_), and a tag
 // <users/ID> is a mention only in that syntax. A message that states none
 // takes the syntax its project's Chat app saved, or Markdown if none is saved,
 // and a newly created Chat app defaults to Markdown ("Format messages").

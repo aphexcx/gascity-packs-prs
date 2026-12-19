@@ -463,16 +463,17 @@ which bypasses `/publish` entirely and is unaffected by this guard.
 An accepted channel, DM, peer-bot message or alias injection whose receipt does
 not vouch for delivery becomes a durable **HOLD**, outside the normal coalescing
 buffer. Fresh traffic continues. Recovery preserves Slack timestamp order per
-target session, using the channel only when no session is known. The quiet
-ladder attempts at 20s, 1m20s, 3m20s, 8m20s and 18m20s, then makes a final attempt
+target session, using the channel only when no session is known. Active holds
+retry after five seconds when a `held` or `failed` receipt explicitly reports
+zero bytes delivered overall and for every recipient. The quiet ladder for
+other failures attempts at 20s, 1m20s, 3m20s, 8m20s and 18m20s, then makes a final attempt
 at the default 30-minute bound. Longer bounds permit 15-minute intervals.
 A vouch releases held lines for that session, at most once per line per minute.
 A follower's due rung wakes its FIFO head; when that head settles, due followers
 run in order in the same tick.
 After an HTTP 2xx receipt says `held` and all its members and parsed counts agree
 that nothing landed, the adapter records the time of the answer. With receipt
-checking enabled, it offers the oldest eligible line again after 60 seconds,
-or sooner when an existing trigger makes it due.
+checking enabled, it offers the oldest eligible line again within 60 seconds.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -483,11 +484,20 @@ or sooner when an existing trigger makes it due.
 | `SLACK_INBOUND_REPLAY_MAX_AGE` | `24h` | Positive duration limiting automatic and bare-command replay; `0` or `off` disables those paths |
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
-receipts, targets and deadlines across restart. Pending receipts use their own
-clock: every 5 seconds, widening to 30 seconds after two minutes, including
-after replay. Polls do not consume repost rungs. Nothing pending is reposted
-until gc establishes loss. The gc gf-52ym `held` status means nothing landed
-and permits a retry; per-member composer details remain recorded as evidence.
+receipts, targets and deadlines across restart. Active holds poll pending
+receipts every five seconds. Lines in one batch share a receipt check during
+each recovery pass. Polls do not consume repost rungs. At the hold bound,
+including on startup, the adapter checks a pending receipt one last time.
+Proof of delivery or a complete paste settles the line. Otherwise the line
+needs verification by hand. The adapter records a dead letter and alerts the
+mayor once, then stops polling and blocks replay. An unknown receipt ID alone
+never authorizes another paste.
+
+A replay that gets a new pending receipt has its own hold bound starting at
+that submission. Its polls slow to every 30 seconds after two minutes.
+If it expires, the original dead letter remains open for verification without
+a second alert. The gc gf-52ym `held` status means nothing landed and permits
+a retry. Per-member composer details remain recorded as evidence.
 An unpollable receipt or a concluded `pending` without landing evidence stays
 visible for verification by hand and cannot block later lines. Pending deliveries
 can hold their FIFO only within the bound.
@@ -567,7 +577,8 @@ concurrent message/app-mention twin cannot add a stale hourglass after removal.
 Dead letters within the configured age limit replay at startup, on a vouched
 delivery to their target, or through
 `gc slack inbound-redrive --conversation-id C…`. A marked line is also offered
-every 60 seconds until the replay age ends. The bare verb prints how many
+every 60 seconds until the replay age ends. An explicit redrive that still
+finds a held composer can trigger one earlier retry. The bare verb prints how many
 records it skips for age and the oldest skipped timestamp. To deliberately
 replay older history, use `--include-older`; the CLI previews and flushes the
 eligible count before requesting replay. The service log records the flag and
@@ -587,6 +598,11 @@ receipt; after proven loss, it refreshes the destination and FIFO before any
 replacement send. Its mention-only routing record remains
 provisional while held, is removed on refusal/dead-letter, and becomes confirmed
 with a fresh timestamp after recovery, including after restart.
+
+In supervised cities, `inbound-redrive`, `company-status`, `company-redrive`
+and `company-redact` use the private Slack service through `GC_API_SOCKET`
+or `GC_API_BASE_URL`. Explicit `GC_SERVICE_SOCKET` or `LISTEN_INTERNAL`
+settings select the adapter directly. Standalone fallback is `127.0.0.1:8766`.
 
 Use `gc slack inbound-redrive --conversation-id C… --acknowledge MESSAGE_TS`
 after checking an outstanding line by hand. This appends `acknowledged_at`
@@ -651,8 +667,8 @@ retains original records. Delivery remains at least once: a crash after gc
 vouches but before durable completion can repeat a notification. This work
 changes only `slack-full`; other adapters need their own assessment.
 
-While gc holds a session's input box closed to a line, the adapter posts that
-session's oldest held line to gc once a minute, for at most 24 hours a line.
+After dead-lettering, the adapter offers a session's oldest composer-held
+line once a minute for up to 24 hours by default.
 Each such post costs gc up to 30 seconds of waiting for the session and one read
 of its pane, and costs the adapter one log line, one journal row and two saves
 of its state file. A line that has its 30 minute row and is still marked keeps
@@ -1180,6 +1196,7 @@ package docstring at the top of that file. Summary:
 | `INBOUND_FILE_TTL`             | `168h` (7 days)                                  | Janitor retention. `0` disables sweeping.                                       |
 | `INBOUND_FILE_SWEEP_INTERVAL`  | `1h`                                             | Janitor scan period. `0` disables sweeping.                                     |
 | `SLACK_DISPATCH_CONCURRENCY`   | `50`                                             | Cap on in-flight inbound-dispatch goroutines (slash-command, slack-event, alias-resolved). On saturation the adapter drops the dispatch with a `dispatch queue full` log line; the inbound POST itself is not affected. Must be a positive integer; 0/negative/non-numeric values fail at startup. (sec-S-04) |
+| `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` | `6`                                          | How many native tags of the adapter's bot user one bot outside `peer_bots.json` may deliver an hour, marked as an outside party's words. Over it, tags are held for the channel's next delivery and alarmed to the mayor. `0` delivers none. Negative or non-numeric values fail at startup. See [Peer posts](adapter/SETUP.md#peer-posts). (gp-expz) |
 | `SLACK_APP_TOKEN`              | unset                                            | `xapp-…` app-level token (`connections:write`). Enables the **Socket Mode** inbound transport: the adapter dials out to Slack over a WebSocket and receives events/slash-commands/interactions with no public Request URL (gp-3og). Unset = HTTP Events API only. |
 | `SLACK_SOCKET_MODE`            | `auto`                                           | Socket Mode policy: `auto` (connect iff `SLACK_APP_TOKEN` is set), `on` (require the token; fail startup without it), `off` (never connect — rollback lever). |
 | `SLACK_LIVENESS_STALL_AFTER`   | `10m`                                            | Inbound-liveness watchdog: with zero inbound events for this long, probe watched channels' history (`conversations.history` via the bot token) for human messages the adapter never received, and **alarm** if any exist. `0` disables the watchdog. |

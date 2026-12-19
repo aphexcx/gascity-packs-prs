@@ -165,6 +165,8 @@ STAGED_HAND_BACK = (
     # (b) the order: record, keys, hand-back message, give the bead back
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
     "add every known commit, PR, review and evidence flag",
+    "When the recorder's `provenance --help` lists `shipped|staged|ran` for files, use "
+    "`--artifact` and `--sha256` for a staged file and omit `--commit`.",
     # a delivered file outlives the lane, as a shipped artifact does
     "keep a delivered file at a durable absolute path outside your lane worktree, never a "
     "temporary directory, and name its directory with `--evidence-dir` and its path in the "
@@ -389,10 +391,13 @@ RAN_AND_ARTIFACT_CLOSE = (
     # The ran form, in the words of the recorder's help.
     "Use `ran` for a completed run with no deliverable: "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.',
-    # The artifact form and its conditions, in the words of the recorder's help.
-    "A shipped artifact requires an absolute path to a regular file and the SHA-256 of its "
-    "contents in 64 lowercase hex digits. For a staged directory, supply its manifest file. "
-    "Files inside a Git work tree must be ignored to use this form: "
+    # Shipped files, staged manifests and run reports use the same verifier.
+    "For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit `--commit`. "
+    "Supply the absolute path to a regular file and the SHA-256 of its contents in 64 lowercase "
+    "hex digits. For a staged directory, pass the path to `SHA256SUMS` and hash that file. "
+    "When recording `SHA256SUMS`, the recorder verifies each listed file in the folder "
+    "against its digest, and the summary reads only the stored records. "
+    "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
     '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
     "The recorder stores the verified path in `gc.work_commit`.",
@@ -1065,10 +1070,10 @@ def test_close_says_the_recorder_also_records_waits() -> None:
         "It records `waits`, the wait above, too")
 
 
-# The staged hand-back and the bounded wait read as they did at a67bc498, byte for byte.
+# Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("0ff433ecccfb6b68b4ff417f1b5eb9d6beb5617522ab37e865f82deee16a3bfd", "\n\n"),
+        ("9bf58e2f7ad657d554ed365107fea1239c9b79ac383cf4ef79805a1713ce980e", "\n\n"),
     "BOUNDED WAIT:":
         ("d4a017acd025deef98ac950b94dd052db7b71a92256847269f25fc39ec982d3d", "\n\n"),
     "The staged hand-back is the second exception":
@@ -1090,14 +1095,28 @@ def test_staged_hand_back_and_bounded_wait_are_unchanged_byte_for_byte() -> None
 # the mayor's ruling on this ticket changed two phrases (RULED_CHANGES, old
 # beside new). The lines end that bullet, indented two spaces so they stay
 # inside it; ten of the twelve staged lines stand byte for byte, and the two
-# that carry a ruled phrase are wrapped at its growth, fifteen lines in all.
+# that carry a ruled phrase are wrapped at its growth. An operator's later
+# decision (gp-rhgs) put eight lines in place of the RULE head's two: a
+# mistake is caught by a check first, and by a written rule only when no
+# check can catch it, with the reason. Its second round names a city file
+# by `$GC_CITY_PATH`, never the expanded path, since the note becomes a
+# bead comment, and puts the judgment on its own line. Twenty-three lines
+# in all.
 POSTMORTEM_LINES = (
     "  Before a blocked or abandoned close, write one postmortem note\n"
     "  of at most 1,500 characters\n"
     "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
     '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
-    '  ticket, a papercut, or "nothing yet"), RULE (`PROPOSED:` one sentence of\n'
-    "  manner for the mayor, or `none, because ...`), and SOURCES. Its first line\n"
+    '  ticket, a papercut, or "nothing yet"), RULE (first `CHECK: <path> <the\n'
+    "  lint, hook, guard refusal, spec-lint row or test in it that now fails\n"
+    "  on this mistake>`, the path first: a city file as\n"
+    "  `$GC_CITY_PATH/<its path under the city>`, never the expanded path, or\n"
+    "  a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line\n"
+    "  on how it was shown to fail on the mistake, or `not proven` and the\n"
+    "  read that would tell; else `PROPOSED:` one sentence of manner for the\n"
+    "  mayor, only when no check can catch the mistake, with\n"
+    "  `JUDGMENT: <why no check can>` on its own line; or `none, because ...`),\n"
+    "  and SOURCES. Its first line\n"
     "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
     "  (your evidence folder when you have one) and add it to the bead as one\n"
     '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'
@@ -1140,8 +1159,8 @@ def postmortem_note_rule() -> str:
 
 
 def test_postmortem_lines_end_the_blocked_bullet_word_for_word() -> None:
-    assert len(POSTMORTEM_LINES.splitlines()) == 15
-    assert len(POSTMORTEM_LINES) == 1001
+    assert len(POSTMORTEM_LINES.splitlines()) == 23
+    assert len(POSTMORTEM_LINES) == 1495
     assert POSTMORTEM_LINES.isascii()
     text = fragment()
     assert text.count(POSTMORTEM_LINES) == 1
@@ -1171,12 +1190,45 @@ def test_postmortem_lines_sit_inside_the_blocked_bullet_not_after_it() -> None:
 def test_postmortem_note_names_its_six_heads_in_order() -> None:
     rule = postmortem_note_rule()
     heads = rule.split("under six heads:", 1)[1].split("Its first line", 1)[0]
-    # Every word in capitals there is a head, in order, save UTC and the
-    # PROPOSED: marker the RULE head carries.
+    # Every word in capitals there is a head, in order, save UTC, the
+    # CHECK:, PROPOSED: and JUDGMENT: markers the RULE head carries, and the
+    # GC, CITY and PATH of `$GC_CITY_PATH`.
     found = [word for word in re.findall(r"[A-Z]{2,}(?: [A-Z]{2,})*", heads)
-             if word not in ("UTC", "PROPOSED")]
+             if word not in ("UTC", "CHECK", "PROPOSED", "JUDGMENT", "GC", "CITY", "PATH")]
     assert found == POSTMORTEM_HEADS
-    assert "RULE (`PROPOSED:` one sentence of manner for the mayor, or `none, because ...`)" in heads
+    assert ("RULE (first `CHECK: <path> <the lint, hook, guard refusal, spec-lint row or test in it "
+            "that now fails on this mistake>`, the path first: a city file as "
+            "`$GC_CITY_PATH/<its path under the city>`, never the expanded path, or "
+            "a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line on how it was "
+            "shown to fail on the mistake, or `not proven` and the read that would tell; else "
+            "`PROPOSED:` one sentence of manner for the mayor, only when no check can catch the "
+            "mistake, with `JUDGMENT: <why no check can>` on its own line; "
+            "or `none, because ...`)") in heads
+
+
+def test_postmortem_rule_head_names_a_check_first_and_a_written_rule_only_with_its_judgment() -> None:
+    # An operator's decision: a mistake is caught by a check first, and by a
+    # written rule only when no check can catch it, with the reason. The
+    # check's path comes first, where a count of the notes reads it.
+    rule_head = postmortem_note_rule().split("RULE (", 1)[1].split("), and SOURCES.", 1)[0]
+    assert rule_head.startswith("first `CHECK: <path> ")
+    markers = ("`CHECK:", "`PROPOSED:`", "`JUDGMENT: <", "`none, because ...`")
+    for marker in markers:
+        assert rule_head.count(marker) == 1, marker
+    places = [rule_head.index(marker) for marker in markers]
+    assert places == sorted(places)
+
+
+def test_postmortem_rule_head_names_a_city_file_without_a_home_path_and_the_judgment_on_its_own_line() -> None:
+    # The note becomes a bead comment, and this rig's tickets are public: a
+    # city file is named by `$GC_CITY_PATH`, never by the expanded path,
+    # which carries the host's home directory. The city's note form asks
+    # for the judgment on its own line.
+    rule_head = postmortem_note_rule().split("RULE (", 1)[1].split("), and SOURCES.", 1)[0]
+    assert rule_head.count("a city file as `$GC_CITY_PATH/<its path under the city>`, "
+                           "never the expanded path, or") == 1
+    assert "absolute path" not in postmortem_note_rule()
+    assert rule_head.count("with `JUDGMENT: <why no check can>` on its own line;") == 1
 
 
 def test_postmortem_note_is_capped_at_1500_characters() -> None:
@@ -1213,8 +1265,17 @@ def test_postmortem_note_is_copied_to_the_home_a_citys_prompt_names_and_the_pack
     assert ("When your city's prompt names a postmortem home, also copy it there as "
             "`<UTC YYYYMMDD-HHMMZ>-<slug>-<bead id>.md` and name that path in the close reason.") in rule
     assert rule.count("copy it") == 1
-    # The pack itself names no path for that home.
-    assert "/" not in rule
+    # The pack itself names no path for that home: the note's two slashes
+    # sit in the RULE head's two placeholders, a check's city file and a
+    # check's repository file.
+    placeholders = ("`$GC_CITY_PATH/<its path under the city>`", "`<owner/repo>:<path>@<40-hex sha>`")
+    for placeholder in placeholders:
+        assert rule.count(placeholder) == 1, placeholder
+    assert rule.count("/") == 2
+    rest = rule
+    for placeholder in placeholders:
+        rest = rest.replace(placeholder, "")
+    assert "/" not in rest
 
 
 def test_postmortem_note_is_a_record_not_a_rule() -> None:
