@@ -916,7 +916,7 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 	}
 }
 
-func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time) map[string]inboundRecoveryEntry {
+func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time, includePastes bool) map[string]inboundRecoveryEntry {
 	if r == nil {
 		return nil
 	}
@@ -925,6 +925,19 @@ func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time) map[string]i
 	out := map[string]inboundRecoveryEntry{}
 	for key, e := range r.state.Entries {
 		if !e.DeliveredAt.IsZero() || !e.AcknowledgedAt.IsZero() || e.ManualRecovery || e.Reaction {
+			continue
+		}
+		if e.observingQueue() {
+			// Partial bytes aren't a hand-off in the journal. Probe only
+			// those sessions, using the submitted envelope and this attempt's
+			// clock. A single session act must never settle the whole room.
+			h := e.QueuedHandoff
+			// The last network poll can precede the observation deadline.
+			if includePastes && len(h.Pasting) > 0 {
+				e.TargetSessions = h.Pasting
+				e.OriginalReceiptID, e.HeldAt = h.ReceiptID, h.Since
+				out[key] = e
+			}
 			continue
 		}
 		if len(e.TargetSessions) == 0 && e.AliasSessionID == "" {
@@ -1005,7 +1018,7 @@ func (r *inboundRecovery) settleBySessionAct(cfg config, act ingestionSessionAct
 	if r == nil || j == nil || !validIngestionAct(act) {
 		return
 	}
-	candidates := r.entriesNeedingSessionProof(r.now())
+	candidates := r.entriesNeedingSessionProof(r.now(), false)
 	for key, e := range candidates {
 		if e.Inbound.Conversation.ConversationID != act.Channel {
 			continue
@@ -1032,7 +1045,7 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 		return
 	}
 	now := o.currentTime()
-	entries := o.cfg.inboundRecovery.entriesNeedingSessionProof(now)
+	entries := o.cfg.inboundRecovery.entriesNeedingSessionProof(now, true)
 	if len(entries) == 0 {
 		return
 	}
@@ -1069,6 +1082,16 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				p.CanonicalSessionID = canonical
 			}
 			proof := ingestionTranscriptProof(messages, p)
+			if e.observingQueue() {
+				if proof != nil {
+					p.HandoffSessions = []string{session}
+					if err := o.markIngested(p, proof); err != nil {
+						log.Printf("ingestion observer: record finished paste: %v", err)
+					}
+					o.cfg.inboundRecovery.queuedVerdict(p.ReceiptID, recoveryKey(e.Inbound), session, true)
+				}
+				continue
+			}
 			if proof == nil && o.cfg.inboundJournal != nil {
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 			}

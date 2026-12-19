@@ -423,6 +423,8 @@ type recoveryQueuedHandoff struct {
 	// Older records default to the longer queue window.
 	NoQueue      bool `json:"no_queue,omitempty"`
 	PartialPaste bool `json:"partial_paste,omitempty"`
+	// Unproven paste targets. Older snapshots carry only PartialPaste.
+	Pasting []string `json:"pasting,omitempty"`
 	// The initial POST went straight to observation. This line never
 	// belonged to a hold notice, even if another line in the room did.
 	Initial bool `json:"initial,omitempty"`
@@ -438,13 +440,16 @@ type recoveryQueuedHandoff struct {
 func (h *recoveryQueuedHandoff) observeReceipt(receipt deliveryReceipt, open bool) {
 	// A queued direct retry may report only summary counts. Only
 	// explicit room rows can establish that nobody was queued.
-	h.NoQueue, h.PartialPaste = len(receipt.members) > 0, false
+	h.NoQueue, h.PartialPaste, h.Pasting = len(receipt.members) > 0, false, nil
 	for _, member := range receipt.members {
 		if member.queued() {
 			h.NoQueue = false
 		}
-		if open && member.roomState() == memberPasting && !receipt.coveredByAnotherSelector(member) {
+		if open && member.roomState() == memberPasting && slices.Contains(h.Sessions, member.SessionID) && !receipt.coveredByAnotherSelector(member) {
 			h.PartialPaste = true
+			if !slices.Contains(h.Pasting, member.SessionID) {
+				h.Pasting = append(h.Pasting, member.SessionID)
+			}
 		}
 	}
 }
@@ -463,6 +468,12 @@ func (h recoveryQueuedHandoff) provenAll() bool {
 		}
 	}
 	return len(h.Sessions) > 0
+}
+
+// A delivered sibling's unseen alert belongs to the observer. It cannot
+// end receipt polls for a paste still in progress.
+func (h recoveryQueuedHandoff) decided() bool {
+	return h.provenAll() || h.Unseen != "" && (!h.NoQueue || !h.PartialPaste)
 }
 
 // The observer decides at ingestionWindowFor's end. This grace only bounds a
@@ -1050,7 +1061,7 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		if h == nil || (h.PendingJournal == nil && (!snapshot.observingQueue() || !h.Open || r.poll == nil)) {
 			continue
 		}
-		decided := h.provenAll() || h.Unseen != ""
+		decided := h.decided()
 		var result recoveryPollResult
 		if !decided && h.PendingJournal == nil {
 			result = r.pollOnce(polls, h.ReceiptID)
@@ -1086,8 +1097,11 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			continue
 		}
 		next := *e.QueuedHandoff
-		decided = decided || next.provenAll() || next.Unseen != ""
+		decided = decided || next.decided()
 		if concluded && len(observed) > 0 {
+			// A delayed lookup repeats the original partial byte count.
+			// Never retry a copy the session has since shown in full.
+			missed = slices.DeleteFunc(missed, func(id string) bool { return slices.Contains(next.Proven, id) })
 			next.Sessions, next.Missed = observed, missed
 			next.observeReceipt(result.receipt, false)
 			r.holdRoomMembersLocked(e, missed)
@@ -1125,9 +1139,9 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 
 // queuedHeld names the Slack messages behind receiptID that the hold loop
 // holds as queued hand-offs, live or already retired, each by its
-// recoveryKey (channel and ts). For those messages the hold loop, never the
-// observer, raises the one mail. Every other message of the receipt keeps
-// the observer's own alarm (gp-idat).
+// recoveryKey (channel and ts). Membership requests a verdict. The value
+// is true only when a queued copy makes the hold loop own the alarm.
+// Otherwise the observer sends its usual unseen mail.
 func (r *inboundRecovery) queuedHeld(receiptID string) (map[string]bool, time.Duration) {
 	if r == nil || receiptID == "" {
 		return nil, 0
@@ -1142,7 +1156,8 @@ func (r *inboundRecovery) queuedHeld(receiptID string) (map[string]bool, time.Du
 			if held == nil {
 				held = map[string]bool{}
 			}
-			held[recoveryKey(e.Inbound)] = true
+			message := recoveryKey(e.Inbound)
+			held[message] = held[message] || !e.QueuedHandoff.NoQueue
 		}
 	}
 	return held, window
@@ -1167,6 +1182,10 @@ func (r *inboundRecovery) queuedVerdict(receiptID, message, session string, prov
 		switch {
 		case proven && !slices.Contains(next.Proven, session):
 			next.Proven = append(slices.Clone(next.Proven), session)
+			if i := slices.Index(next.Pasting, session); i >= 0 {
+				next.Pasting = slices.Delete(slices.Clone(next.Pasting), i, i+1)
+				next.PartialPaste = len(next.Pasting) > 0
+			}
 		case !proven && next.Unseen == "" && !slices.Contains(next.Proven, session):
 			next.Unseen = session
 		default:
@@ -1191,9 +1210,9 @@ func (r *inboundRecovery) queuedVerdict(receiptID, message, session string, prov
 }
 
 // settleQueued ends the queued hand-offs on the observer's verdicts. Every
-// session proven settles the line with no dead letter and no mail. A session
-// whose window ended unproven retires it: one dead-letter row and one loss
-// mail. Right after a hand-off, and again at the backstop, the hold loop
+// session proven settles the line with no dead letter and no mail. Only a
+// queued line gets a loss alarm on an unseen verdict. Delivered copies
+// stay with the observer for unseen mail and late proof. The hold loop
 // reads the journal itself, which catches a proof recorded before the
 // hand-off existed or whose report a crash lost.
 func (r *inboundRecovery) settleQueued(now time.Time) {
@@ -1232,7 +1251,7 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 			window = ingestionQueuedWindow
 		}
 		backstop := !now.Before(h.Since.Add(window + queuedHandoffGrace))
-		if (first || backstop) && h.Unseen == "" && !h.provenAll() && r.readQueued != nil {
+		if (first || backstop) && !h.decided() && r.readQueued != nil {
 			proven, err := readProofs()
 			if err != nil {
 				log.Printf("inbound HOLD: journal read for queued receipt %s: %v", receiptLogID(h.ReceiptID), err)
@@ -1256,10 +1275,14 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 			r.mu.Unlock()
 			continue
 		}
-		if h.provenAll() {
+		proven := h.provenAll()
+		if proven || h.NoQueue && h.Unseen != "" && !h.PartialPaste {
 			e.DeliveredAt = r.now()
 			e.ReplayBlockedReason = ""
 			e.Reason = "ingested by its session after hand-off"
+			if !proven {
+				e.Reason = "room copy delivered; ingestion unconfirmed"
+			}
 			r.state.Entries[key] = compactRecoveryEntry(e)
 			if err := r.saveLocked(); err != nil {
 				log.Printf("inbound HOLD persist: %v", err)
@@ -1274,9 +1297,7 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 		r.mu.Unlock()
 		reason := ""
 		switch {
-		case h.Unseen != "" && h.NoQueue:
-			reason = roomUnseenReason
-		case h.Unseen != "":
+		case h.Unseen != "" && !h.NoQueue:
 			reason = queuedUnseenReason
 		case backstop && h.PartialPaste:
 			reason = roomPasteReason
