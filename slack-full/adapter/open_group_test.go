@@ -12,6 +12,7 @@ import (
 
 const openGroupBody = `{"session_id":"s1","asked_in":"C1","asked_message":"100.000001","people":["U2","U3"]}`
 const expectedIntro = "<@U1> asked me to join you here. I can't see the messages from your earlier group, so send me here anything from it you want me to know."
+const expectedHeldIntro = "I couldn't confirm my introduction in that group. Ask me again in a minute."
 
 // Both HTTP boundaries are real. Only the fake gc binding and Slack's own
 // messages survive an adapter restart.
@@ -24,6 +25,7 @@ type groupFixture struct {
 	otherOwner, unknownSession                bool
 	intro, introTS, opened                    string
 	postReply                                 string
+	permalinkLookups                          int
 	writes                                    []string
 }
 
@@ -44,6 +46,8 @@ func newGroupFixture(t *testing.T) *groupFixture {
 			call += "/" + q.Get("user")
 		case "conversations.history":
 			call += "/" + q.Get("channel")
+		case "chat.getPermalink":
+			f.permalinkLookups++
 		}
 		if call == f.missingScope {
 			if call == "users.info/U2" {
@@ -314,8 +318,11 @@ func TestOpenGroupPostErrors(t *testing.T) {
 		t.Run(tc.code, func(t *testing.T) {
 			f := newGroupFixture(t)
 			f.postReply = `{"ok":false,"error":"` + tc.code + `"}`
-			const unconfirmed = "I couldn't confirm my introduction in that group."
-			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != unconfirmed || f.intro != expectedIntro {
+			wantMessage := "I couldn't confirm my introduction in that group."
+			if tc.hold {
+				wantMessage = expectedHeldIntro
+			}
+			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != wantMessage || f.intro != expectedIntro {
 				t.Fatalf("first attempt: %v writes=%v", res, f.writes)
 			}
 			// The fixture records every attempt. History is still empty after
@@ -324,7 +331,7 @@ func TestOpenGroupPostErrors(t *testing.T) {
 			res := f.call(t, openGroupBody)
 			want := []string{"open", "bind", "post", "open"}
 			if tc.hold {
-				if res["ok"] != false || res["message"] != unconfirmed {
+				if res["ok"] != false || res["message"] != expectedHeldIntro {
 					t.Fatalf("unconfirmed retry: %v writes=%v", res, f.writes)
 				}
 			} else {
@@ -349,13 +356,12 @@ func TestOpenGroupUnconfirmedPost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newGroupFixture(t)
 			f.postReply = tc.reply
-			const want = "I couldn't confirm my introduction in that group."
-			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != want || f.intro != expectedIntro {
+			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != expectedHeldIntro || f.intro != expectedIntro {
 				t.Fatalf("accepted post: %v intro=%q", res, f.intro)
 			}
 			// The POST succeeded, but history hasn't caught up yet.
 			f.postReply, f.intro = "", ""
-			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != want {
+			if res := f.call(t, openGroupBody); res["ok"] != false || res["message"] != expectedHeldIntro {
 				t.Fatalf("stale history: %v writes=%v", res, f.writes)
 			}
 			// Once seen, the timestamp should survive another stale read.
@@ -377,10 +383,10 @@ func TestOpenGroupUnconfirmedPost(t *testing.T) {
 func TestOpenGroupUnconfirmedPostExpires(t *testing.T) {
 	f := newGroupFixture(t)
 	f.bound = true
-	start := time.Now().Add(-59 * time.Second)
+	start := time.Now().Add(-50 * time.Second)
 	g := groupOpener{cfg: f.cfg, recent: map[string]groupPost{"G1": {at: start}}}
 	ts, _, problem := g.introduce(t.Context(), "mayor", "s1", "G1", "UBOT", "U1")
-	if ts != "" || problem != "I couldn't confirm my introduction in that group." || len(f.writes) != 0 {
+	if ts != "" || problem != expectedHeldIntro || len(f.writes) != 0 {
 		t.Fatalf("inside window: ts=%q problem=%q writes=%v", ts, problem, f.writes)
 	}
 	// Age the marker left by the retry, so refreshing it would keep blocking.
@@ -388,11 +394,37 @@ func TestOpenGroupUnconfirmedPostExpires(t *testing.T) {
 	if !marker.at.Equal(start) {
 		t.Errorf("retry changed marker time from %v to %v", start, marker.at)
 	}
-	marker.at = marker.at.Add(-2 * time.Second)
+	marker.at = marker.at.Add(-11 * time.Second)
 	g.recent["G1"] = marker
 	ts, _, problem = g.introduce(t.Context(), "mayor", "s1", "G1", "UBOT", "U1")
 	if problem != "" || ts != "200.000001" || f.intro != expectedIntro || !reflect.DeepEqual(f.writes, []string{"post"}) {
 		t.Fatalf("expired attempt: ts=%q problem=%q writes=%v", ts, problem, f.writes)
+	}
+}
+
+func TestOpenGroupUnconfirmedPostHoldsForFullMinute(t *testing.T) {
+	f := newGroupFixture(t)
+	f.bound = true
+	start := time.Unix(0, 0)
+	now := start
+	g := groupOpener{
+		cfg:    f.cfg,
+		now:    func() time.Time { return now },
+		recent: map[string]groupPost{"G1": {at: start}},
+	}
+	// The hold includes exactly one minute and expires one nanosecond later.
+	for _, age := range []time.Duration{59 * time.Second, time.Minute - time.Nanosecond, time.Minute} {
+		now = start.Add(age)
+		ts, _, problem := g.introduce(t.Context(), "mayor", "s1", "G1", "UBOT", "U1")
+		if ts != "" || problem != expectedHeldIntro || len(f.writes) != 0 {
+			t.Fatalf("at %v: ts=%q problem=%q writes=%v", age, ts, problem, f.writes)
+		}
+	}
+	age := time.Minute + time.Nanosecond
+	now = start.Add(age)
+	ts, _, problem := g.introduce(t.Context(), "mayor", "s1", "G1", "UBOT", "U1")
+	if problem != "" || ts != f.introTS || f.intro != expectedIntro || !reflect.DeepEqual(f.writes, []string{"post"}) {
+		t.Fatalf("at %v: ts=%q problem=%q writes=%v", age, ts, problem, f.writes)
 	}
 }
 
@@ -425,8 +457,27 @@ func TestOpenGroupHistoryWithoutTimestamp(t *testing.T) {
 	}
 	f.intro = ""
 	retry := f.call(t, openGroupBody)
-	if retry["message"] != "I couldn't confirm my introduction in that group." || !reflect.DeepEqual(f.writes, []string{"open", "bind", "open"}) {
+	if retry["message"] != expectedHeldIntro || !reflect.DeepEqual(f.writes, []string{"open", "bind", "open"}) {
 		t.Fatalf("stale retry: %v writes=%v", retry, f.writes)
+	}
+}
+
+func TestOpenGroupHistoryWithoutTimestampPreservesMarker(t *testing.T) {
+	f := newGroupFixture(t)
+	f.bound, f.intro, f.introTS = true, expectedIntro, ""
+	start := time.Now().Add(-30 * time.Second)
+	g := groupOpener{cfg: f.cfg, recent: map[string]groupPost{"G1": {at: start}}}
+	res := g.open(t.Context(), openGroupRequest{
+		SessionID: "s1", AskedIn: "C1", AskedMessage: "100.000001", People: []string{"U2", "U3"},
+	})
+	if res.OK || !res.Existing || res.Message != "I introduced myself in the group but couldn't get the link from Slack." {
+		t.Errorf("missing history timestamp: %+v", res)
+	}
+	if f.permalinkLookups != 0 {
+		t.Errorf("permalink lookups without a timestamp: %d", f.permalinkLookups)
+	}
+	if got := g.recent["G1"].at; !got.Equal(start) {
+		t.Errorf("history match changed marker time from %v to %v", start, got)
 	}
 }
 

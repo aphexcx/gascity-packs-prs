@@ -387,9 +387,9 @@ func TestHandoffCarryRedactsADeletedMemberOfACoalescedBatch(t *testing.T) {
 }
 
 // Codex P2 on packs 163, handoff_delivery.go:549: a fanout gc delivered to
-// session A and refused for session B is retried by the hold loop, and the
-// retry, under a new receipt, delivers to both before A's session hands off.
-// The carry keeps one copy of the line for A, not one per receipt, so A's
+// session A and refused for session B is retried by the hold loop before A's
+// session hands off. Since main's #201 that retry goes to B alone, directly,
+// never the room again. The carry keeps one copy of the line for A, so A's
 // successor gets the line once.
 func TestHandoffCarryKeepsOneCopyAcrossRetriesOfTheLine(t *testing.T) {
 	const (
@@ -416,8 +416,8 @@ func TestHandoffCarryKeepsOneCopyAcrossRetriesOfTheLine(t *testing.T) {
 	})
 	c := rig.counts()
 	rig.report("retry", c)
-	if c.extmsg != 2 {
-		t.Fatalf("live posts %d, want 2 (the first and the hold loop's retry)", c.extmsg)
+	if c.extmsg != 1 || c.otherPosts != 1 {
+		t.Fatalf("live posts %d, other posts %d; want 1 and 1 (the room POST, then B's direct retry)", c.extmsg, c.otherPosts)
 	}
 	if c.carry != 1 || c.successor != 1 {
 		t.Fatalf("carried %d times, %d copies in A's successor; want 1 and 1", c.carry, c.successor)

@@ -1474,6 +1474,7 @@ type externalInboundMessage struct {
 	ackedIncarnationKey  string
 	injectionPrepared    bool
 	injectionDirect      bool
+	injectionRoomRetry   bool
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
 	injectionLeanWindows []injectionWindow
@@ -6617,8 +6618,7 @@ func tightenPerm(path string, target os.FileMode) {
 	if mode.Perm()&^target == 0 {
 		return
 	}
-	preserved := mode & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
-	final := preserved | target
+	final := tightenedStoreMode(mode, target)
 	if err := os.Chmod(path, final); err != nil {
 		log.Printf("tighten store: chmod %s: %v", path, err)
 		return
@@ -6626,6 +6626,10 @@ func tightenPerm(path string, target os.FileMode) {
 	// Use %v to render special bits symbolically (e.g. "g+s" for setgid)
 	// so an operator reading the log can verify preservation.
 	log.Printf("tighten store: %s %v -> %v (legacy state)", path, mode, final)
+}
+
+func tightenedStoreMode(mode, target os.FileMode) os.FileMode {
+	return mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) | target
 }
 
 // parseHandlePrefix recognizes a leading address token of the form

@@ -489,16 +489,34 @@ receipts every five seconds. Lines in one batch share a receipt check during
 each recovery pass. Polls do not consume repost rungs. At the hold bound,
 including on startup, the adapter checks a pending receipt one last time.
 For a line gc queued for a session, the ingestion observer keeps watching
-for proof for up to 30 minutes even if the hold bound ends sooner. If the
-final journal write fails, the adapter saves the conclusion and retries
-the write across restarts without polling gc again. A line that went
-straight into gc's queue does not delay an earlier hold notice in the room.
+for proof for up to 30 minutes even if the hold bound ends sooner. With
+a shorter bound, a failure after the last poll can go unreported until
+that observation window ends. If the final journal write fails, the
+adapter saves the conclusion and retries the write across restarts without
+polling gc again. After settlement, repeated failures slow to one retry per
+minute. A line that went straight into gc's queue does not delay an earlier
+hold notice in the room.
 
-When gc queues one room member's copy and reports a failed, held or
-incomplete copy for another member, the adapter retries only the missing
-copies through direct session messages. The queued and complete copies
-stay with the observer. The same rule applies when a poll first reveals
-which members missed the line.
+When gc queues or delivers one room member's copy and reports a failed,
+held or incomplete copy for another member, the adapter retries only the
+missing copies through direct session messages. If two selectors name the
+same session, a complete or queued copy takes precedence over a failed one.
+A replacement session can receive a guaranteed message directly when its
+predecessor received the paste but did not acknowledge it.
+
+When nobody was queued, the observer sends an unseen alert after three
+minutes without proof of a delivered copy. It keeps looking for late proof
+without recording a dead letter. A queued copy, including a queued direct
+retry, has a 30-minute window.
+
+A response that lists members is already gc's conclusion. For a partial
+paste, the adapter normally reads those same counts at the first five-second
+poll and retries that member directly. If the session has already shown the
+whole line, the adapter skips the retry. If lookup stays unavailable, the
+observer keeps checking the session transcript. A paste still unproven
+after 40 minutes is reported for manual verification. If the last poll at
+the hold bound first identifies a missed member, the adapter records a dead
+letter and sends an alert for that member without another send.
 
 For other pending receipts, proof of delivery or a complete paste settles
 the line. Otherwise the line needs verification by hand. The adapter records
@@ -1366,6 +1384,9 @@ gc events --city "${GC_CITY_NAME:-<city>}" --type extmsg.inbound --since 2m
 **Rolling back the adapter binary**
 
 > after a rollback, a 'did not reach the session' mail for a line queued before it is expected: read the room before acting on it
+
+Rolling back to PR #192 while a split room delivery is active can repost
+the whole room and also send the saved direct retry, causing duplicates.
 
 Before switching to a version from
 before PR #192, check for live `queued_handoff` entries. If possible, let

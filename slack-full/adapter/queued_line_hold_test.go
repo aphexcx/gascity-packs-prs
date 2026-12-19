@@ -34,15 +34,16 @@ type queuedLineRig struct {
 	o     *ingestionObserver
 	ts    string
 
-	mu        sync.Mutex
-	posted    []externalInboundMessage
-	direct    map[string][]string
-	answer    string // the delivery block gc gives the POST
-	poll      string // the delivery block a concluded poll gives; "" = the POST's
-	pollState string // the poll's state; "" = concluded
-	polls     int
-	landedAt  time.Time
-	landedFor map[string]time.Time // per session, when set; overrides landedAt
+	mu          sync.Mutex
+	posted      []externalInboundMessage
+	direct      map[string][]string
+	directQueue string // receipt for a queued room member retry
+	answer      string // the delivery block gc gives the POST
+	poll        string // the delivery block a concluded poll gives; "" = the POST's
+	pollState   string // the poll's state; "" = concluded
+	polls       int
+	landedAt    time.Time
+	landedFor   map[string]time.Time // per session, when set; overrides landedAt
 
 	lossMails   atomic.Int32
 	lossMailAt  []time.Time
@@ -94,12 +95,19 @@ func newQueuedLineRig(t *testing.T, answer string) *queuedLineRig {
 				rig.direct = make(map[string][]string)
 			}
 			rig.direct[id] = append(rig.direct[id], body.Message)
+			if rig.directQueue != "" {
+				fmt.Fprintf(w, `{"delivery":%s}`, rig.directQueue)
+				return
+			}
 			fmt.Fprintf(w, `{"delivery":{"receipt_id":"ir-direct","status":"delivered","members":[{"session_id":%q,"status":"delivered"}]}}`, id)
 		case strings.Contains(r.URL.Path, "/extmsg/inbound/receipts/"):
 			id := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 			block := rig.poll
 			if block == "" {
 				block = rig.answer
+			}
+			if id == "ir-direct" && rig.directQueue != "" {
+				block = rig.directQueue
 			}
 			state := rig.pollState
 			if state == "" {
@@ -151,6 +159,9 @@ func (rig *queuedLineRig) wire(startup bool) {
 				return nil, nil
 			}
 			if direct := rig.direct[session]; len(direct) > 0 {
+				if rig.directQueue != "" {
+					return []json.RawMessage{hookEntry(rig.t, "queued-"+session, landed, gcDeferredBlock(direct[0]))}, nil
+				}
 				return []json.RawMessage{userTextEntry(rig.t, "direct-"+session, landed, direct[0])}, nil
 			}
 			// gc renders the line it took and drains it in its deferred block.
