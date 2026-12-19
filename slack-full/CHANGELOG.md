@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (default 30 days of records). It adds an `install_check=…` line on
   `/healthz` and an `install_check=not-armed` degraded reason. Fields-only
   refusal records are kept under `.gc/slack/install-check/`. Operator mail
-  goes out one at a time, at most six an hour, and its limits are kept
-  across restarts. An install field in a JSON type Slack does not document
+  goes out one at a time, at most six an hour, and its limits and any mail
+  not yet sent are kept across restarts. An install field in a JSON type Slack does not document
   is a verdict (`UNPROVEN`), never a 400. `SLACK_ENTERPRISE_ID` admits every
   installation inside its org. An invalid mode, retry or retention value
   stops the adapter at start. See README, "Install check".

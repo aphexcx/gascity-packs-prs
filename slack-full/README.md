@@ -888,8 +888,11 @@ no dispatch slot, and nothing is posted to gc. The refusal leaves four traces:
   most once an hour per channel ("read channel C at ts T in Slack by hand").
   `FOREIGN` mails at most once a day per authorization team. No more than six
   install-check mails go out in any hour; the sixth says so. One mail is sent
-  at a time. The limits are kept in `mail-limits.json` in the record folder,
-  so a restart does not send them again.
+  at a time. The limits, and every mail decided but not yet sent, are kept in
+  `mail-limits.json` in the record folder. A restart neither mails a key again
+  inside its hour or day nor drops a mail still waiting; it sends those first.
+  A mail whose send was cut off can go twice, and the local road's `--dedup`
+  drops the copy.
 
 **Fields Slack does not document.** The check reads its five fields
 (`authorizations[].team_id`, `enterprise_id`, `is_enterprise_install`, and the
