@@ -36,6 +36,7 @@ type inboundJournal struct {
 	preparedBatches     map[string]ingestionAlertBatch
 	coverageDays        map[string]string  // latest self-contained source for each message/target pair
 	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
+	onSessionAct        func(ingestionSessionAct)
 }
 
 type inboundJournalRecord struct {
