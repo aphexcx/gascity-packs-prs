@@ -41,6 +41,16 @@ Use no bead id except one from immediately preceding claim. If terminal calls
 do not retain shell variables, substitute the exact saved values; never update
 or close with an empty id. Never choose or assign continuation work.
 
+Read named gc or gh JSON fields with `jq -r` (claim with the claimed ID in place
+of `ID` via
+`gc bd show ID --json | jq -r '.[0] | [.id, .status, .assignee, .metadata["gc.session_id"]] | @tsv'`,
+lane sessions via
+`gc session list --json | jq -r --arg dir "$GC_DIR" '.sessions[] | select(.work_dir == $dir) | [.id, .state] | @tsv'`,
+inbox via
+`gc mail inbox --json | jq -r 'limit(20; .messages[]) | [.id, .subject[:120]] | @tsv'`)
+or use `python3 -I` to read a saved file by path, never piping into an
+interpreter.
+
 While you hold the bead, keep its 5-minute claim lease alive with
 `gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes. The bead's comments are
 part of its spec (amendments and rulings arrive as comments), and `--json`
@@ -155,7 +165,11 @@ adversarial review when the bead requests the cross-model gate.
 
 Work in the directory your session started in (`$GC_DIR`). gc chose it from
 the agent's `work_dir`, created it, ran the agent's `pre_start` in it, and
-materialized your skills and hooks there. You never pick, create, or hunt for
+materialized your skills and hooks there.
+Follow skill symlinks and include ignored files in your provider's skills
+folder with `rg --files -L --no-ignore .agents/skills -g SKILL.md` for Codex
+or `rg --files -L --no-ignore .claude/skills -g SKILL.md` for Claude.
+You never pick, create, or hunt for
 a workspace, and you never work in the rig root: the rig root is a human
 checkout. When the `pre_start` was this pack's `worker-worktree.sh`, the
 directory is a git worktree of the rig on a branch named for the claimed
@@ -206,11 +220,13 @@ position, and in one lane the other caller is you, so change dependencies
 there.
 
 A session outside a gc-made lane has no lane: this role has no `work_dir` in
-your city. Prove the lane before you write, with the three-part boundary test
-(every path resolved through symlinks, `pwd -P`): `git -C "$GC_DIR" rev-parse
---show-toplevel` is `$GC_DIR` itself; that top-level is neither the rig root
-(`$GC_RIG_ROOT`) nor inside it; `git -C "$GC_DIR" rev-parse --git-common-dir`
-is the rig root's `.git`. When any part fails (`$GC_DIR` is the rig root, a
+your city. Prove the lane before you write, with the three-part boundary test.
+Run `cd "$GC_DIR"` first, then run `pwd -P`, `git rev-parse --show-toplevel` and
+`git rev-parse --git-common-dir` directly (never wrap Git reads in Python or
+Node) and resolve relative paths from the lane and all symlinks before checking
+that the first two paths both equal `$GC_DIR`, which must be neither
+`$GC_RIG_ROOT` nor inside it, and the third equals `$GC_RIG_ROOT/.git`.
+When any part fails (`$GC_DIR` is the rig root, a
 directory inside it, or a checkout of another repository), create no
 worktree and write nothing into the rig checkout: no `switch`, no detach, no
 branch, no commit there. Read the item by `git -C "$GC_DIR" show
@@ -460,6 +476,13 @@ evidence directory, and work outcome.
 It also writes compatibility metadata and never closes the bead. A recording
 failure stops the close; retry safely after resolving it, or record the
 bead's failure contract. Do not silently close with metadata alone.
+
+For evidence, replace `ID` with the claimed bead ID and `/abs/literal` with the
+literal absolute evidence directory, run `mkdir -p /abs/literal` in its own
+call, then run `gc bd show ID --json | dcg create-new /abs/literal/claim.json`
+in a separate call, never using `>` through a variable or into a directory
+created in the same call. If `claim.json` already exists, keep the earlier
+capture and choose a fresh literal filename in the same evidence directory.
 
 For code delivery, set `PR_URL` to the canonical PR URL when one exists (empty
 otherwise), `EVIDENCE_DIR` to the absolute evidence directory when available,
