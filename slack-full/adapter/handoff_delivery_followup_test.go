@@ -380,3 +380,41 @@ func TestHandoffCarryRedactsADeletedMemberOfACoalescedBatch(t *testing.T) {
 		}
 	}
 }
+
+// Codex P2 on packs 163, handoff_delivery.go:549: a fanout gc delivered to
+// session A and refused for session B is retried by the hold loop, and the
+// retry, under a new receipt, delivers to both before A's session hands off.
+// The carry keeps one copy of the line for A, not one per receipt, so A's
+// successor gets the line once.
+func TestHandoffCarryKeepsOneCopyAcrossRetriesOfTheLine(t *testing.T) {
+	const (
+		bead         = "sess-mayor-retry"
+		otherSession = "sess-other-retry"
+		channel      = "DTEST13"
+		ts           = "1700009500.000100"
+	)
+	rig := newJoinRig(t, bead, "conv-old-retry", "conv-new-retry", channel, ts)
+	fanout := func(id, status, b string) string {
+		return fmt.Sprintf(`{"receipt_id":%q,"status":%q,"members":[{"session_id":%q,"status":"delivered"},{"session_id":%q,"status":%q}]}`,
+			id, status, bead, otherSession, b)
+	}
+	rig.city.inboundReceipts[ts] = `{"delivery":` + fanout("rcpt-retry-1", "partial", "failed") + `}`
+	msg := rig.line(externalInboundMessage{Text: "check release status after restart"})
+	rig.send(msg)
+	rig.run(rig.base.Add(5*time.Minute), map[time.Duration]func(){
+		1 * time.Second: func() {
+			rig.city.mu.Lock()
+			rig.city.inboundReceipts[ts] = `{"delivery":` + fanout("rcpt-retry-2", "delivered", "delivered") + `}`
+			rig.city.mu.Unlock()
+		},
+		90 * time.Second: rig.startSuccessor,
+	})
+	c := rig.counts()
+	rig.report("retry", c)
+	if c.extmsg != 2 {
+		t.Fatalf("live posts %d, want 2 (the first and the hold loop's retry)", c.extmsg)
+	}
+	if c.carry != 1 || c.successor != 1 {
+		t.Fatalf("carried %d times, %d copies in A's successor; want 1 and 1", c.carry, c.successor)
+	}
+}

@@ -574,7 +574,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			PayloadSHA256: sha,
 		}
 		key := ingestionKey(rec, session)
-		if _, exists := r.state.HandoffCarry[key]; exists {
+		if _, exists := r.state.HandoffCarry[key]; exists || r.carriesLineLocked(rec, session) {
 			continue
 		}
 		r.state.HandoffCarry[key] = inboundHandoffCarry{
@@ -600,6 +600,19 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			log.Printf("inbound handoff carry persist: %v", err)
 		}
 	}
+}
+
+// carriesLineLocked reports whether a carry already keeps this payload of
+// rec's line for session, under any receipt. A retry of the line gets a new
+// receipt, and so a new journal row and carry key; one carry per line,
+// payload and session keeps the successor to one copy. The caller holds r.mu.
+func (r *inboundRecovery) carriesLineLocked(rec inboundJournalRecord, session string) bool {
+	for _, c := range r.state.HandoffCarry {
+		if c.Channel == rec.Channel && c.MessageTS == rec.MessageTS && c.PayloadSHA256 == rec.PayloadSHA256 && c.TargetSession == session {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *inboundRecovery) rememberRecoveryHandoffCarry(cfg config, e inboundRecoveryEntry, receipt deliveryReceipt) {
