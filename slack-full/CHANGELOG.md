@@ -252,6 +252,31 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Fixed
 
+- **Company mode beside agent identity apps on a Socket Mode switchboard**
+  (gp-va02). An agent app's event (its DMs arrive over HTTP) no longer
+  replaces the app id and bot user the inbound-liveness watchdog remembers,
+  and no longer adds its channel to the watched set: the backfill stamped a
+  recovered DM to the switchboard with the agent's app id, and the DM gate
+  delivered it to the agent's session. The tracker now records only the
+  switchboard's envelopes (the socket's app, or `SLACK_APP_ID` over HTTP;
+  never a registered agent app) and replays carry the switchboard's app id.
+  A switchboard group DM is no longer dropped once a directory is loaded:
+  it goes to the legacy room path unless a registered agent app is in the
+  group, read once per group and app with the agent's token
+  (`conversations.history`, one message) and remembered for an hour; a
+  failed read answers 503 so Slack redelivers. `gc slack open-group` now
+  opens groups in company mode too. The docs no longer say Socket Mode is
+  unbuilt for company rooms; a test proves admission over the socket.
+  A seat app's admitted copy of a group-DM line (the app joins a directory
+  agent and holds its token) marks that line seen, and in a group the
+  switchboard watches moves its watermark as a live copy does, without
+  touching the remembered identity, the live clock or the watched set. So a
+  line the switchboard missed is no longer replayed by the backfill to the
+  legacy room path as well, after a restart too. When the replay comes first
+  (a restart, before Slack retries the seat's copy), the seat's late copy is
+  dropped as already delivered: the line goes once, by the legacy path, and
+  the seat it tags is not woken.
+
 - Shared rooms retry only missing copies when another member's copy was
   queued or delivered. Pending pastes wait for the conclusion. Queued
   member retries get the same observation window as queued room messages.
