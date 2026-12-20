@@ -162,6 +162,10 @@ type heldDelivery struct {
 	observeReceipt  func(deliveryReceipt)
 	receiptID       string
 	receiptResolved bool
+	// The inbound receipt store tracks fan-outs, not session-message
+	// requests. An unknown id cannot establish loss for a mention-only
+	// injection, even if another gc version supplied a synchronous id.
+	unknownIsInconclusive bool
 	// leg names the call site for the log line: inbound | coalesce |
 	// alias dispatch.
 	leg     string
@@ -192,8 +196,7 @@ const (
 	heldLanded
 	// heldNoRoute: gc concluded the held delivery had nobody to reach.
 	heldNoRoute
-	// heldLost: the follow-up recorded a loss — LOST with no vouched
-	// recovery copy, or STUCK (gc never concluded).
+	// heldLost: the delivery failed and recovery did not reach the target.
 	heldLost
 )
 
@@ -361,8 +364,10 @@ func (f *receiptFollowUps) note(h heldDelivery) {
 // and the alarm (codex r2 P1 #2).
 func (f *receiptFollowUps) recordNow(h heldDelivery, cause error) {
 	defer h.recordFollowUpEnded()
-	log.Printf("receipt follow-up: LOSS leg=%s chan=%s ts=%s receipt=%s recording an untrackable hold now — if no dead-letter line follows for this receipt, the process exited before the record landed: %s",
-		h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
+	if !h.unknownIsInconclusive {
+		log.Printf("receipt follow-up: LOSS leg=%s chan=%s ts=%s receipt=%s recording an untrackable hold now — if no dead-letter line follows for this receipt, the process exited before the record landed: %s",
+			h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
+	}
 	f.stuck(h, cause)
 }
 
@@ -540,6 +545,10 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 				log.Printf("receipt follow-up: %s receipt=%s gc offers no usable receipt status yet (404, not the agreed shape, or a different receipt) — retrying until the deadline", where, logID)
 			}
 		case state == receiptPollUnknown:
+			if h.unknownIsInconclusive {
+				f.stuck(h, fmt.Errorf("%w: inbound receipt store does not recognize session receipt %s", errReceiptFollowUpStuck, logID))
+				return
+			}
 			f.lost(h, repostsLeft, fmt.Errorf("gc holds no record of receipt %s — the background send died with its process or aged out; nobody is still trying", logID))
 			return
 		case state == receiptPollConcluded:
@@ -605,7 +614,7 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 				// A block this adapter cannot read. Not a vouch, not an
 				// accusation: for the original hold, fail open, loudly,
 				// without a re-post.
-				if recovery {
+				if recovery && !h.unknownIsInconclusive {
 					f.deadLetter(h, fmt.Errorf("%w: the held recovery copy concluded with a receipt this adapter cannot interpret — %s", errReceiptFollowUpLost, receipt.logField(verdict)))
 					return
 				}
@@ -628,7 +637,7 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 		}
 		if giveUp != "" {
 			switch {
-			case lastAnswer == receiptPollUnavailable && recovery:
+			case lastAnswer == receiptPollUnavailable && recovery && !h.unknownIsInconclusive:
 				// The original loss is established and the recovery
 				// copy could never be verified: the loss stands.
 				f.deadLetter(h, fmt.Errorf("%w: the held recovery copy's receipt %s could not be verified (gc offered no usable receipt status) %s", errReceiptFollowUpLost, logID, giveUp))
@@ -677,6 +686,11 @@ func (f *receiptFollowUps) lost(h heldDelivery, repostsLeft int, cause error) {
 	}
 	log.Printf("receipt follow-up: re-posting %s receipt=%s the identical envelope (dedup-keyed: gc dedups the transcript by provider message id)", where, logID)
 	receipt, err := h.repost()
+	if errors.Is(err, errReceiptFollowUpStuck) {
+		h.receiptResolved = false
+		f.stuck(h, err)
+		return
+	}
 	if err != nil {
 		f.deadLetter(h, fmt.Errorf("%w: %v; recovery re-post failed: %s", errReceiptFollowUpLost, cause, describeReceiptErr(err)))
 		return
@@ -708,6 +722,10 @@ func (f *receiptFollowUps) lost(h heldDelivery, repostsLeft int, cause error) {
 		// The session is still busy; the recovery copy is in the same
 		// position the original was. Follow IT, with one fewer copy left.
 		if receipt.id == "" {
+			if h.unknownIsInconclusive {
+				f.stuck(h, fmt.Errorf("%w: recovery held without a receipt id", errReceiptFollowUpStuck))
+				return
+			}
 			f.deadLetter(h, fmt.Errorf("%w: %v; recovery re-post held with no receipt id to follow", errReceiptFollowUpLost, cause))
 			return
 		}
@@ -724,8 +742,15 @@ func (f *receiptFollowUps) lost(h heldDelivery, repostsLeft int, cause error) {
 	}
 }
 
-// stuck handles "gc never concluded": durable record, no re-post.
+// stuck preserves an unresolved session destination or records an
+// unresolved fan-out for a hand check. Neither is safe to re-post.
 func (f *receiptFollowUps) stuck(h heldDelivery, cause error) {
+	if h.unknownIsInconclusive {
+		log.Printf("receipt follow-up: UNVERIFIED leg=%s chan=%s ts=%s receipt=%s %s — keeping the provisional record without re-posting",
+			h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
+		h.settle(heldUnverified)
+		return
+	}
 	log.Printf("receipt follow-up: STUCK leg=%s chan=%s ts=%s receipt=%s %s — not re-posting (a slow send is not a lost one); recording for a hand check",
 		h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
 	f.deadLetter(h, cause)
