@@ -977,8 +977,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// Frozen hydration (Phase 2c): fetch the verified root + bounded excerpt
 	// exactly once, at first delivery, and persist it so redrives re-render
 	// byte-identical reminders. Only fetched when at least one bound target is
-	// still pending (nobody to hydrate otherwise). The author names and each
-	// pending target's render view freeze in the same commit.
+	// still pending (nobody to hydrate otherwise). The author names freeze in
+	// the same commit; each target's view freezes right before its own POST.
 	//
 	// A persist failure must NOT deliver with unpersisted hydration: commitReceipt
 	// sets r.Hydration in memory before the Update, so proceeding would POST bytes
@@ -1043,7 +1043,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				// Self-heal a session-not-found hold: re-resolve a stale binding or
 				// materialize the cold session. Never fails the target — the notice
 				// stays suppressed while the attempts budget remains.
-				heal := g.healSessionMissing(r, room, key, td)
+				heal := g.healSessionMissing(r, room, key, td, false)
 				recordHeal(results, removeKeys, key, heal)
 				log.Printf("company: session guard held+heal receipt=%s session=%s attempts=%d detail=%s", id, heal.td.Session, heal.td.Attempts, heal.td.Detail)
 				continue
@@ -1137,7 +1137,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// stale binding or materialize the cold session — never a failure.
 			td.Status = companyTargetPending
 			td.Detail = companyDetailSessionMissing
-			heal := g.healSessionMissing(r, room, key, td)
+			heal := g.healSessionMissing(r, room, key, td, true)
 			recordHeal(results, removeKeys, key, heal)
 			log.Printf("company: delivery session-missing+heal receipt=%s session=%s attempts=%d detail=%s", id, heal.td.Session, heal.td.Attempts, heal.td.Detail)
 		default:
@@ -1784,14 +1784,23 @@ type sessionMissingHealResult struct {
 // The caller has already set td.Status=pending, bumped Attempts, and stamped
 // UpdatedAt; healSessionMissing owns only the Session/City/IdempotencyKey rewrite
 // and the recoverable Detail.
-func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom, key string, td TargetDelivery) sessionMissingHealResult {
-	// The frozen view described the session that is now missing; whatever
-	// answers next (a re-resolved or a materialized session) gets a view of
-	// its own before the next POST.
-	td = g.dropCompanyView(td)
+//
+// postMissing is true when gc itself answered the POST with session-not-found:
+// gc then released the Idempotency-Key, so the target's frozen view (which
+// described the vanished runtime) is dropped and the next POST freezes a new
+// one. On the guard path no request reached gc in this pass, and an earlier
+// POST under the key may still be what gc stored, so the view stays unless the
+// target moves to a new key.
+func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom, key string, td TargetDelivery, postMissing bool) sessionMissingHealResult {
+	if postMissing {
+		td = g.dropCompanyView(td)
+	}
 	session, city, bound := g.currentBindingSession(r, room, td.Agent)
 	switch {
 	case bound && session != "" && session != td.Session:
+		// A new session under a new key: a view frozen for the old one never
+		// describes it.
+		td = g.dropCompanyView(td)
 		old := td.Session
 		td.Session = session
 		td.City = city

@@ -304,7 +304,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			if guard.detail == companyDetailSessionMissing {
 				// Self-heal: re-resolve a stale dm_binding or materialize the cold
 				// session. room=nil → currentBindingSession resolves via dm_bindings.
-				heal := g.healSessionMissing(r, nil, key, td)
+				heal := g.healSessionMissing(r, nil, key, td, false)
 				recordHeal(results, removeKeys, key, heal)
 				log.Printf("company dm: session guard held+heal receipt=%s session=%s attempts=%d detail=%s", id, heal.td.Session, heal.td.Attempts, heal.td.Detail)
 				continue
@@ -394,7 +394,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			// materialize the cold session) rather than failing the target.
 			td.Status = companyTargetPending
 			td.Detail = companyDetailSessionMissing
-			heal := g.healSessionMissing(r, nil, key, td)
+			heal := g.healSessionMissing(r, nil, key, td, true)
 			recordHeal(results, removeKeys, key, heal)
 			log.Printf("company dm: delivery session-missing+heal receipt=%s session=%s attempts=%d detail=%s", id, heal.td.Session, heal.td.Attempts, heal.td.Detail)
 		default:

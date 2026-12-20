@@ -242,8 +242,10 @@ Before taking the compact company reminder, a city must compose the
 `slack-v0` fragment into every company seat's prompt with the line in the
 README (Company seats compose slack-v0): `append_fragments = ["slack-v0"]`
 under `[agent_defaults]`, or `inject_fragments_append = ["slack-v0"]` in a
-`[[patches.agent]]` block per seat. The turn rules no longer ride every
-turn; without the fragment a seat has them only once per adapter run.
+`[[patches.agent]]` block per seat. The seat's prompt must be a
+`.template.md` template, or gc composes no fragment into it. The turn rules
+no longer ride every turn; without the fragment a seat has them only once per
+adapter run.
 
 Right before restarting the adapter onto it, check that no company target is
 pending a retry:
@@ -256,7 +258,8 @@ Restart only when it prints `[]`, and right after it: a retry that starts in
 between still slips through. A target first sent in the old form and retried
 in the new one renders new bytes under its old Idempotency-Key; gc answers
 422 (`idempotency_mismatch`) and the target fails visibly in
-`gc slack company-status`.
+`gc slack company-status`. A `company-redrive` to the same session keeps that
+key and cannot recover it; tell the people in the thread instead.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.
