@@ -522,6 +522,8 @@ func newAckedDeliveryManager(cfg config) (*ackedDeliveryManager, error) {
 			OverdueCounts: emptyOverdueCounts(),
 		},
 	}
+	removeAckedSaveTemps(m.dir)
+	removeAckedSaveTemps(filepath.Dir(m.healthPath))
 	if err := m.loadLedger(); err != nil {
 		return nil, err
 	}
@@ -575,12 +577,46 @@ func (m *ackedDeliveryManager) saveLedgerLocked() error {
 	return ackedAtomicSave(m.ledgerPath, b)
 }
 
+// ackedSaveTempPrefix begins the name of every temp file ackedAtomicSave
+// creates. No other writer uses it in the ledger's or the health file's
+// directory.
+const ackedSaveTempPrefix = ".acked-"
+
+// removeAckedSaveTemps deletes the temp files that saves into dir left
+// behind. A process killed between ackedAtomicSave's CreateTemp and its
+// Rename leaves one holding the bytes it was saving: for the ledger, owed
+// rows with their message text. The ledger compacts a row's text at its
+// ack, but such a file would keep it on disk. Called at start-up, before
+// this process saves into dir, so every match is a dead process's (one
+// adapter serves a city, as the registries' start-up sweep also assumes).
+func removeAckedSaveTemps(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("acked-delivery: scan %s for temp files a killed save left: %v", dir, err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || len(name) <= len(ackedSaveTempPrefix) || !strings.HasPrefix(name, ackedSaveTempPrefix) {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("acked-delivery: remove %s, a temp file a killed save left: %v", path, err)
+			continue
+		}
+		log.Printf("acked-delivery: removed %s, a temp file a killed save left", path)
+	}
+}
+
 func ackedAtomicSave(path string, b []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".acked-*")
+	f, err := os.CreateTemp(dir, ackedSaveTempPrefix+"*")
 	if err != nil {
 		return err
 	}
