@@ -218,6 +218,7 @@ func assertReplyHelpThreadsMessages(t *testing.T, text string) {
 		"gc slack reply-current --conversation-id C1 --reply-to <ts> --body-file <file>",
 		"--reply-to <ts> replies in that message's thread; a top-level message's own ts starts its thread.",
 		"--no-thread forces a top-level post.",
+		"If delivered is null (unknown), the reply may have landed, so read the thread and never resend.",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("reply help missing %q:\n%s", want, help)
