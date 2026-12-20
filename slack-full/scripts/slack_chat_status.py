@@ -257,14 +257,21 @@ def format_reply_check(rc: dict[str, Any]) -> list[str]:
         head += " (fell back to the whole line this run: an agent lacks the command)"
     lines = [head]
     for path in ("channel", "company"):
+        # A company seat without the command always gets the whole command.
+        # A channel recipient gets the line registered for every session:
+        # the whole one, unless the compact one is registered (the fallback
+        # failed), when its reminders carry only reply-to <ts>.
+        carries = "its reminders carry the whole Reply command"
+        if path == "channel" and rc.get("registered") == "compact":
+            carries = "its reminders carry only reply-to <ts> (the whole line could not be registered)"
         for agent, res in sorted((rc.get(path) or {}).items()):
             res = res if isinstance(res, dict) else {}
             if res.get("has_command"):
                 state = "has the slack-v0 reply command"
             elif res.get("error"):
-                state = f"check failed ({res['error']}): its reminders carry the whole Reply command"
+                state = f"check failed ({res['error']}): {carries}"
             else:
-                state = "LACKS the slack-v0 reply command: its reminders carry the whole Reply command"
+                state = f"LACKS the slack-v0 reply command: {carries}"
             lines.append(f"  {path} {agent}: {state}")
     return lines
 

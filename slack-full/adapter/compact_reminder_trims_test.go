@@ -389,6 +389,7 @@ func TestChannelReplyGuardFallsBackOnce(t *testing.T) {
 	}
 	g.observe(deliveryReceipt{members: []deliveryReceiptMember{{SessionID: "s2"}}})
 	waitFor(t, "fallback registered", func() bool { return calls() == 2 })
+	waitFor(t, "whole line in effect", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return !g.compact })
 	g.observe(deliveryReceipt{targetSessionID: "s3"})
 	time.Sleep(50 * time.Millisecond)
 	if calls() != 2 {
@@ -462,5 +463,39 @@ func TestCompanyDeliveryFreezesFullReply(t *testing.T) {
 	}
 	if calls[0].body != calls[1].body {
 		t.Errorf("redrive diverged after the check result changed:\n%s\n---\n%s", calls[0].body, calls[1].body)
+	}
+}
+
+// TestRedriveMovingSeatToAnotherCityDropsView — a redrive that keeps a
+// target's session but moves it to another city drops the view frozen for
+// this city (its whole-command decision and its turn-rules claim), so the
+// next POST freezes one for the new city.
+func TestRedriveMovingSeatToAnotherCityDropsView(t *testing.T) {
+	gc := newFakeGC(t)
+	df := baseDirectoryFile()
+	bf := baseBindingsFile()
+	bf.Bindings[0].City = "team-b"
+	h := newCompanyHarness(t, gc.server.URL, &df, &bf, 4)
+	setFixedClock(h)
+	key := companyBoundTargetKeyPrefix + "ollie-main"
+	r := admitTargetsReceipt(t, h, "1700000000.001040", map[string]TargetDelivery{
+		key: {
+			Kind: "ambient", Status: companyTargetFailed, Detail: "attempts_exhausted",
+			Agent: "ollie", Session: "ollie-main",
+			IdempotencyKey: companyIdempotencyKey("in-x", "ollie-main"),
+			View:           &companyRenderView{Rules: true},
+		},
+	})
+	h.gw.turnRules.first("ollie-main") // the claim the frozen view holds
+	if _, err := h.gw.applyRedrive(r, companyRedriveRequest{Origin: &r.Origin, IncludeFailed: true}); err != nil {
+		t.Fatalf("applyRedrive: %v", err)
+	}
+	got, _ := h.gw.store().Get(r.Origin)
+	td := got.Targets[key]
+	if td.City != "team-b" || td.View != nil {
+		t.Errorf("target after the city move = city %q view %+v, want team-b with no view", td.City, td.View)
+	}
+	if !h.gw.turnRules.first("ollie-main") {
+		t.Error("the old city's turn-rules claim was not re-armed")
 	}
 }

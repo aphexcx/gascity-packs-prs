@@ -511,3 +511,17 @@ def test_reply_check_unavailable_is_not_a_warning(
     monkeypatch.setattr(common, "_adapter_json", down)
     assert status_mod.main(["--reply-check"]) == 0
     assert "Reply command: (adapter reply-check unavailable)" in capsys.readouterr().out
+
+
+def test_reply_check_says_what_a_lacking_channel_agent_carries() -> None:
+    """Under a compact registration the fallback failed to replace, a channel
+    agent without the command gets only reply-to; a company seat still gets
+    the whole command."""
+    status_mod, _ = _import_modules()
+    lines = "\n".join(status_mod.format_reply_check({
+        "registered": "compact", "fell_back": False,
+        "channel": {"bare": {"has_command": False}},
+        "company": {"seat": {"has_command": False}},
+    }))
+    assert "channel bare: LACKS the slack-v0 reply command: its reminders carry only reply-to <ts>" in lines
+    assert "company seat: LACKS the slack-v0 reply command: its reminders carry the whole Reply command" in lines

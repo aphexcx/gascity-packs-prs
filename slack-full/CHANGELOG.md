@@ -281,9 +281,10 @@ in the new one renders new bytes under its old Idempotency-Key; gc answers
 `gc slack company-status`. A `company-redrive` to the same session keeps that
 key and cannot recover it; tell the people in the thread instead.
 
-Before taking the shorter Slack reminders, a city composes the `slack-v0`
-fragment into every agent a Slack channel reaches, with the `[agent_defaults]`
-line of the README (Company seats compose slack-v0). The explanation of
+Before taking the shorter Slack reminders, a city must add the
+`[agent_defaults]` line of the README (Company seats compose slack-v0), so
+the `slack-v0` fragment reaches every agent a Slack channel reaches. The
+explanation of
 `--reply-to <ts>` and `--no-thread` moved from the once-per-channel reply
 line into the fragment, and a company reminder's Reply line now carries only
 the turn ref.
