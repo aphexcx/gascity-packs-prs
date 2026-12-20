@@ -947,13 +947,6 @@ func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, 
 	}
 }
 
-// postMentionOnlyReminder is postMentionOnlyInjection reduced to gc's
-// receipt and whether the injection was accepted; an uncertain one is not.
-func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mentionOnlyAsyncConfirm, journalMessages ...externalInboundMessage) (deliveryReceipt, bool) {
-	p := postMentionOnlyInjection(cfg, sessionID, body, confirm, journalMessages...)
-	return p.receipt, p.accepted
-}
-
 // mentionOnlyConfirmFor returns the confirmation hook for cfg: the company
 // gateway's event-stream await (confirmMentionOnlyAsync), which needs only
 // gc's API base and the city name. The legacy (non-company) lane uses it
@@ -1205,7 +1198,17 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
 		}
 		t.request = nil
+		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)
+		for attempt := 0; p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
+			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
+				t.binding.SessionID, channel, ts, p.receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
+			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
+			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
+		}
 		if p.uncertain {
+			// gc accepted this copy and nobody learned whether it landed
+			// (the first POST, or the in-place re-dispatch above): it may
+			// still land, so it is never posted again.
 			if p.request == nil {
 				concludeMentionOnlyUnknown(cfg, lane, t, inbound, "gc took the injection and named no request to ask about")
 				out.ended = append(out.ended, t)
@@ -1216,13 +1219,6 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			continue
 		}
 		ok, receipt := p.accepted, p.receipt
-		verdict := receipt.verdict(cfg.deliveryReceiptGate)
-		for attempt := 0; ok && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
-			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
-				t.binding.SessionID, channel, ts, receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
-			receipt, ok = postMentionOnlyReminder(cfg, t.binding.SessionID, body, lane.confirm, inbound)
-			verdict = receipt.verdict(cfg.deliveryReceiptGate)
-		}
 		if ok && verdict == receiptUnconfirmed {
 			log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s gc accepted the injection but did not vouch that it reached the session — %s",
 				t.binding.SessionID, channel, ts, receipt.logField(verdict))
@@ -1289,9 +1285,9 @@ func markMentionOnlyMiss(cfg config, channel, ts, sessionID string) {
 // concludeMentionOnlyUnknown ends an injection gc took without anyone
 // learning whether it landed. It is never posted again (a second copy is
 // the duplicate gp-00be item 2 removes); the claim commits so a twin does
-// not post one either; the record stays provisional, which no script picks
-// as the session's latest destination; the ⚠️ and lane.onLost say the
-// state is unknown.
+// not post one either; the record stays provisional, which never outranks
+// the session's confirmed deliveries, gc inbounds or company pointers; the
+// ⚠️ and lane.onLost say the state is unknown.
 func concludeMentionOnlyUnknown(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, why string) {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
 	cfg.channelClaims.commit(mentionOnlyDeliveryClaimKey(t.binding.SessionID, channel, ts))

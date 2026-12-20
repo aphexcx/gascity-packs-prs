@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Mention-only deliveries and bot tags** (gp-00be, the follow-up of
   gp-expz). A mention-only delivery stays provisional until gc establishes
   it: a `pending` receipt is followed to gc's conclusion before the room can
-  become the session's `--thread-current` destination, and a `no_route`
+  outrank the session's other conversations as its `--thread-current`
+  destination, and a `no_route`
   receipt or a held injection gc concludes lost removes the delivery and
   marks the message ⚠️. An injection gc accepted but whose result the event
   stream could not give is asked about again, never posted a second time;
