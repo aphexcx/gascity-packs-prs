@@ -1,6 +1,9 @@
 package main
 
-import "sync"
+import (
+	"strings"
+	"sync"
+)
 
 // --- delivered-message-id tracking (gp-729 item 2) --------------------------
 //
@@ -95,6 +98,26 @@ func (d *deliveredIDs) record(target, channel string, tss ...string) {
 		s.set[ts] = true
 		s.order = append(s.order, ts)
 	}
+}
+
+// forgetTarget drops every audience of target (all its channels), so its
+// next preamble quotes in full — the conservative direction.
+func (d *deliveredIDs) forgetTarget(target string) {
+	if d == nil {
+		return
+	}
+	prefix := target + "|"
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	kept := d.keyOrder[:0]
+	for _, key := range d.keyOrder {
+		if strings.HasPrefix(key, prefix) {
+			delete(d.perKey, key)
+			continue
+		}
+		kept = append(kept, key)
+	}
+	d.keyOrder = kept
 }
 
 // seen reports whether ts was recorded as delivered to the exact

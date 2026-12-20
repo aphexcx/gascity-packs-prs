@@ -643,6 +643,16 @@ func fetchThreadHasOwnBotPost(ctx context.Context, token, channel, threadTS, bot
 // pre-gp-729 behavior). The conservative direction is always the full
 // quote: an empty delivered-set only ever re-quotes, never loses.
 func formatThreadContextPreamble(replies []slackThreadMessage, threadTS, currentTS, sinceTS string, resolveName func(string) string, alreadyDelivered func(string) bool, botAuthor threadBotAuthorFunc, windows ...*injectionWindow) string {
+	return formatContextPreamble(threadContextLabel, replies, threadTS, currentTS, sinceTS, resolveName, alreadyDelivered, botAuthor, windows...)
+}
+
+// threadContextLabel names the thread-context preamble on the channel path.
+const threadContextLabel = "Thread context"
+
+// formatContextPreamble is formatThreadContextPreamble with the label as a
+// parameter: the company reminder prints the same "N earlier messages already
+// delivered" form for its room, DM and group DM context.
+func formatContextPreamble(label string, replies []slackThreadMessage, threadTS, currentTS, sinceTS string, resolveName func(string) string, alreadyDelivered func(string) bool, botAuthor threadBotAuthorFunc, windows ...*injectionWindow) string {
 	for _, window := range windows {
 		window.SinceTS = sinceTS
 	}
@@ -698,7 +708,7 @@ func formatThreadContextPreamble(replies []slackThreadMessage, threadTS, current
 	}
 	var b strings.Builder
 	if deliveredCount > 0 {
-		fmt.Fprintf(&b, "Thread context: %d earlier message", deliveredCount)
+		fmt.Fprintf(&b, "%s: %d earlier message", label, deliveredCount)
 		if deliveredCount != 1 {
 			b.WriteByte('s')
 		}
@@ -710,7 +720,7 @@ func formatThreadContextPreamble(replies []slackThreadMessage, threadTS, current
 		b.WriteString("\n---\n\n")
 		return b.String()
 	}
-	fmt.Fprintf(&b, "Thread context (%d earlier message", len(quoted))
+	fmt.Fprintf(&b, "%s (%d earlier message", label, len(quoted))
 	if len(quoted) != 1 {
 		b.WriteByte('s')
 	}

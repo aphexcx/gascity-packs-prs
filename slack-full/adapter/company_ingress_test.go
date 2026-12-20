@@ -500,13 +500,15 @@ func TestCompanyAmbientRoutingEndToEnd(t *testing.T) {
 	if !strings.HasSuffix(calls[0].path, "/session/ollie-main/messages") {
 		t.Errorf("ambient delivery path = %q, want ollie-main", calls[0].path)
 	}
-	if !strings.Contains(calls[0].body, "ambient delivery") {
+	// The compact form: an ambient line shows only "(human)", the
+	// room is named by its channel id, and the trust line (K4) marks the text.
+	if !strings.Contains(calls[0].body, "\n- Uhuman (human): ") {
 		t.Errorf("reminder body missing ambient kind: %q", calls[0].body)
 	}
-	if !strings.Contains(calls[0].body, "orchestrator-team") {
-		t.Errorf("reminder body missing room name: %q", calls[0].body)
+	if !strings.Contains(calls[0].body, "New message in shared conversation slack/"+testChannelID+":") {
+		t.Errorf("reminder body missing the room's channel: %q", calls[0].body)
 	}
-	if !strings.Contains(calls[0].body, "UNTRUSTED") {
+	if !strings.Contains(calls[0].body, companyReminderTrustLine) {
 		t.Errorf("reminder body not labeled untrusted: %q", calls[0].body)
 	}
 }
@@ -534,7 +536,7 @@ func TestCompanyMentionRoutingWakesOnlyMentioned(t *testing.T) {
 	if !strings.HasSuffix(calls[0].path, "/session/riley-main/messages") {
 		t.Errorf("mention delivery path = %q, want riley-main (ambient ollie suppressed)", calls[0].path)
 	}
-	if !strings.Contains(calls[0].body, "targeted delivery") {
+	if !strings.Contains(calls[0].body, " (human, targeted): ") {
 		t.Errorf("reminder body missing targeted kind: %q", calls[0].body)
 	}
 }

@@ -91,6 +91,22 @@ func getMpimReceipt(t *testing.T, h *companyHarness, ts string) *IngressReceipt 
 	return r
 }
 
+// frozenMpimProvenance reads the provenance verdict frozen into the receipt's
+// hydration. The compact reminder no longer prints it, so the
+// downgrade is asserted where it lives.
+func frozenMpimProvenance(t *testing.T, h *companyHarness, ts string) string {
+	t.Helper()
+	r := getMpimReceipt(t, h, ts)
+	if r == nil || len(r.Hydration) == 0 {
+		t.Fatalf("mpim receipt %s has no frozen hydration: %+v", ts, r)
+	}
+	var hy companyHydration
+	if err := json.Unmarshal(r.Hydration, &hy); err != nil {
+		t.Fatalf("decode frozen hydration: %v", err)
+	}
+	return hy.RootProvenance
+}
+
 func readMpimPointer(t *testing.T, h *companyHarness, session string) companyCurrentTurn {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(h.turnsDir, "mpim", session+".json"))
@@ -129,7 +145,8 @@ func TestMpimMentionOnlyWakesMentioned(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].path, "/session/ollie/messages") {
 		t.Fatalf("session calls = %+v, want exactly one to ollie", calls)
 	}
-	if !strings.Contains(calls[0].body, "group direct message to agent \"ollie\"") {
+	if !strings.Contains(calls[0].body, "New message in shared conversation slack/"+mpimOrigin(ts).ChannelID+":") ||
+		!strings.Contains(calls[0].body, " (human, mpim): ") {
 		t.Errorf("reminder missing mpim framing: %q", calls[0].body)
 	}
 	// No riley target at all (unmentioned, not merely failed).
@@ -691,8 +708,8 @@ func TestMpimProvenanceDowngradeUnlistedExcerpt(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("session calls = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceUnlisted) {
-		t.Errorf("reminder provenance not downgraded: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceUnlisted {
+		t.Errorf("frozen provenance = %q, want downgraded %q", got, companyRootProvenanceUnlisted)
 	}
 }
 
@@ -877,8 +894,8 @@ func TestMpimProvenanceDowngradeUnlistedRootAuthor(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("session calls = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceUnlisted) {
-		t.Errorf("unlisted root author not downgraded: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceUnlisted {
+		t.Errorf("unlisted root author not downgraded: frozen provenance %q", got)
 	}
 }
 
@@ -917,8 +934,8 @@ func TestMpimProvenanceIgnoresBotExcerptAuthors(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("session calls = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceVerified) {
-		t.Errorf("agent/bot excerpt lines wrongly downgraded provenance: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceVerified {
+		t.Errorf("agent/bot excerpt lines wrongly downgraded provenance: frozen %q", got)
 	}
 }
 
@@ -980,8 +997,8 @@ func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
 	if calls[0].body != calls[1].body {
 		t.Errorf("reminder bytes diverged across allowlist change:\n#1 %q\n#2 %q", calls[0].body, calls[1].body)
 	}
-	if !strings.Contains(calls[0].body, "root_provenance: "+companyRootProvenanceUnlisted) {
-		t.Errorf("frozen provenance not the downgraded value: %q", calls[0].body)
+	if got := frozenMpimProvenance(t, h, ts); got != companyRootProvenanceUnlisted {
+		t.Errorf("frozen provenance = %q, want the downgraded value", got)
 	}
 }
 

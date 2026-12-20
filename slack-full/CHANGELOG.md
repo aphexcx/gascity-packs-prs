@@ -127,6 +127,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Compact company reminders**. A company turn (room, thread, tag,
+  DM, group DM or peer turn) now reaches its session in the same form as the
+  main session's Slack reminders: a header naming the conversation,
+  `- <name> (<human|agent>[, <wake kind>]): <text>`, the `Message id` line and
+  a `Reply:` line bound to the turn's `--turn-ref`. The context excerpt and the
+  thread root quote only the lines that session has not had yet, and a
+  top-level line is no longer printed twice. Five lines stay beyond that form,
+  each with its reason in docs/company-rooms.md and beside its code: the
+  turn-bound Reply command, the wake kind for non-ambient turns, the
+  peer_result synthesis fields, one line marking Slack text as data, and the
+  turn rules once per session per adapter run. Gone from every turn: the room
+  name, the receipt and team ids, the route lines, the provenance and
+  context-status lines, the three contract paragraphs and three constant
+  synthesis lines. A sample ambient line in a busy room went from 2,918 to
+  538 characters. Authors are named by display name through the
+  main path's users.info cache, frozen with the hydration; a failed lookup
+  keeps the user id. The slack-v0 fragment describes the new form.
+
 - A bot outside `peer_bots.json` that natively tags this adapter's bot user is
   delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
   times an hour per bot (default 6; `0` delivers none). The session sees the
@@ -219,6 +237,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   UNPROVEN P6 (a later offer can submit gc's own stalled paste).
 
 ### Upgrade
+
+Before restarting an adapter onto the compact company reminder,
+check that no company target is pending a retry:
+
+```
+gc slack company-status --status routing | jq '[.receipts[] | select(any(.targets[]; .status == "pending" and .attempts > 0)) | .id]'
+```
+
+Restart only when it prints `[]`. A target first sent in the old form and
+retried in the new one renders new bytes under its old Idempotency-Key; gc
+answers 422 and the target fails visibly. A company seat whose prompt does not
+compose the slack-v0 fragment gets the turn rules only on its first delivery
+after each adapter start, so compose the fragment into every company seat's
+prompt.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.
