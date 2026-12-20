@@ -258,12 +258,18 @@ func companyContextPreamble(surface companyReminderSurface, h companyHydration, 
 	return notice + formatContextPreamble(surface.label, replies, rootTS, originTS, "", name, view.delivered, nil)
 }
 
+// companyContextLinesHint sizes companyContextLines' allocations: the
+// verified root and a full excerpt as the fetch bounds it. It is a constant
+// so no size read from a frozen hydration is added before an allocation; a
+// longer stored excerpt still renders whole, the slice and map grow past it.
+const companyContextLinesHint = companyExcerptMaxMessages + 1
+
 // companyContextLines is the frozen context of a turn: the verified root and
 // the bounded excerpt, oldest first, without duplicates and without the
 // current message (at top level the "root" IS the current message).
 func companyContextLines(h companyHydration, originTS string) []companyExcerptLine {
-	seen := make(map[string]bool, len(h.Excerpt)+1)
-	out := make([]companyExcerptLine, 0, len(h.Excerpt)+1)
+	seen := make(map[string]bool, companyContextLinesHint)
+	out := make([]companyExcerptLine, 0, companyContextLinesHint)
 	add := func(l companyExcerptLine) {
 		if l.TS == "" || l.TS == originTS || seen[l.TS] {
 			return
