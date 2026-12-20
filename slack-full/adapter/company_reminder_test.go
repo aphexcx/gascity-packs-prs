@@ -209,6 +209,44 @@ func TestCompanyContextCountsDeliveredQuotedAndOwnLines(t *testing.T) {
 	}
 }
 
+// TestCompanyContextLinesBoundIsAHint — companyContextLines sizes its
+// allocations by the constant companyContextLinesHint (the root and a full
+// fetched excerpt), never by a length read from the stored hydration plus
+// one. The hint is the fetch's bound: at it, below it and past it (a stored
+// excerpt longer than any fetch returns) every line still comes back, oldest
+// first, once, without the current message.
+func TestCompanyContextLinesBoundIsAHint(t *testing.T) {
+	if companyContextLinesHint != companyExcerptMaxMessages+1 {
+		t.Fatalf("companyContextLinesHint = %d, want the root and a full excerpt (%d)", companyContextLinesHint, companyExcerptMaxMessages+1)
+	}
+	for _, n := range []int{0, 1, companyExcerptMaxMessages, 4 * companyExcerptMaxMessages} {
+		t.Run(fmt.Sprintf("excerpt_%d", n), func(t *testing.T) {
+			const originTS = "1700000000.900000"
+			h := companyHydration{Root: &companyHydrationRoot{TS: "1700000000.000001", User: "U0ROOT", Text: "root"}}
+			want := []string{h.Root.TS}
+			for i := 1; i <= n; i++ {
+				want = append(want, fmt.Sprintf("1700000000.%06d", 100+i))
+			}
+			// Newest first, as conversations.history returns it, with the
+			// root and the current message among the lines.
+			for i := n; i >= 1; i-- {
+				h.Excerpt = append(h.Excerpt, companyExcerptLine{TS: want[i], User: "U0OTHER1", Text: "line"})
+			}
+			h.Excerpt = append(h.Excerpt,
+				companyExcerptLine{TS: h.Root.TS, User: "U0ROOT", Text: "root"},
+				companyExcerptLine{TS: originTS, User: "U0OTHER1", Text: "current"})
+			got := companyContextLines(h, originTS)
+			gotTS := make([]string, 0, len(got))
+			for _, l := range got {
+				gotTS = append(gotTS, l.TS)
+			}
+			if strings.Join(gotTS, ",") != strings.Join(want, ",") {
+				t.Errorf("context lines for an excerpt of %d:\n got %v\nwant %v", n, gotTS, want)
+			}
+		})
+	}
+}
+
 // TestCompanyTurnRulesOncePerSession — K5 rides the first delivery to a
 // session after an adapter start and no other; a restart re-arms it (with the
 // context quoted in full again), and so does a definitive failure of the
