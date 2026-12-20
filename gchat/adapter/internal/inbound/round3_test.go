@@ -24,20 +24,14 @@ func heldPartialAnswer() wire.Delivery {
 		{Status: "held", ExpectedBytes: 120}, {Status: "partial", DeliveredBytes: 40, ExpectedBytes: 120}}}
 }
 
-// M1: a fragment of the message reached the terminal on one POST, so the
-// message keeps the four-POST bound whatever gc answers to its other POSTs.
-// At 136dbae1 the bound read only the latest answer: partial, then three
-// failures, put the change back in intent with a next attempt, a fifth POST
-// followed, and the space's later messages could wait behind it for 24 hours.
-// A restart between the first and the second answer must not forget the
-// fragment. A message that never delivered a fragment retries as before.
-func TestFragmentOnAnyAnswerKeepsTheFourPOSTBound(t *testing.T) {
+// A partial write requires a repeat warning even if later attempts fail cleanly.
+func TestFragmentOnAnyAnswerMarksSubsequentRetries(t *testing.T) {
 	failed := failedWith(draftDeferred)
 	for _, tc := range []struct {
-		name    string
-		answers []wire.Delivery
-		restart bool
-		bounded bool
+		name     string
+		answers  []wire.Delivery
+		restart  bool
+		fragment bool
 	}{
 		{"partial then three failures", []wire.Delivery{partialAnswer(), failed, failed, failed}, false, true},
 		{"partial then three failures, restart after the first answer", []wire.Delivery{partialAnswer(), failed, failed, failed}, true, true},
@@ -68,9 +62,9 @@ func TestFragmentOnAnyAnswerKeepsTheFourPOSTBound(t *testing.T) {
 			if got := len(rf.gc.Inbound()); got != 4 {
 				t.Fatalf("first phase: %d POSTs, want 4", got)
 			}
-			// Two hours of polls: far past every wait of a retrying change.
-			for range 120 {
-				rf.clock.Add(time.Minute)
+			// Jump past both the cap and the old retry bound.
+			for range 3 {
+				rf.clock.Add(25 * time.Hour)
 				rf.poll(t)
 			}
 			c := rf.change(t, messageName)
@@ -79,7 +73,7 @@ func TestFragmentOnAnyAnswerKeepsTheFourPOSTBound(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !tc.bounded {
+			if !tc.fragment {
 				if posts <= 4 || c.Status != "intent" || c.Reason != reasonRetry || c.NextAttempt.IsZero() {
 					t.Fatalf("a message that never delivered a fragment stopped retrying: %d POSTs, %s %q", posts, c.Status, c.Reason)
 				}
@@ -88,39 +82,34 @@ func TestFragmentOnAnyAnswerKeepsTheFourPOSTBound(t *testing.T) {
 				}
 				return
 			}
-			if posts != 4 {
-				t.Fatalf("a message that delivered a fragment was POSTed %d times, want 4", posts)
-			}
-			if c.Status != "unresolved" || c.Reason != reasonExhausted || !c.NextAttempt.IsZero() || rf.l.Unresolved[messageName] == nil {
-				t.Fatalf("after four POSTs with a fragment: %s %q, next attempt %s", c.Status, c.Reason, c.NextAttempt)
+			if posts != 7 || c.Status != "intent" || !c.MayRepeat || c.NextAttempt.IsZero() ||
+				!strings.Contains(rf.gc.Inbound()[posts-1].Text, "may be a repeat") {
+				t.Fatalf("missing marked retry after a fragment: %+v", c)
 			}
 			if !strings.Contains(string(raw), `"fragment":true`) {
 				t.Fatalf("the ledger does not keep the fragment mark: %s", raw)
 			}
-			// The end mail does not say the fourth answer carried the fragment.
 			got := mailsFor(rf, messageName)
-			if len(got) != 1 || !got[0].Ended || strings.Contains(got[0].Body, "fourth or a later POST said") || !strings.Contains(got[0].Body, "fragment") {
-				t.Fatalf("end mail of a fragment message (%d mails):\n%+v", len(got), got)
-			}
-			// gc's last answer was draft_deferred: the mail says what that means.
-			if c.Cause != causeDraftDeferred || !strings.Contains(got[0].Body, "Cause: draft_deferred ("+causeMeaning[causeDraftDeferred]+"; ") {
-				t.Fatalf("the cause line does not tell its word (%s):\n%s", c.Cause, got[0].Body)
+			if len(got) != 1 || got[0].Ended || !strings.Contains(got[0].Body, "fragment") || c.Cause != causeDraftDeferred {
+				t.Fatalf("fragment waiting notice: %+v", got)
 			}
 		})
 	}
 }
 
-// M1: the space's later message is no longer held for hours behind a message
-// that delivered a fragment and then met "not delivered": the head ends at
-// its fourth POST, and the message behind it is POSTed at once.
-func TestFragmentMessageDoesNotHoldItsSpace(t *testing.T) {
+func TestFragmentKeepsSpaceOrderUntilItLands(t *testing.T) {
 	rf := retrySetup(t)
 	failed := failedWith(draftDeferred)
-	rf.script(append([]wire.Delivery{partialAnswer(), failed, failed, failed, {Status: "delivered"}}, repeat(40, failed)...)...)
+	rf.script(partialAnswer(), failed, failed, failed, wire.Delivery{Status: "delivered"}, wire.Delivery{Status: "delivered"})
 	handle(t, rf.fixture, event("head", "message.created", message()))
 	rf.clock.Add(time.Second)
 	second := secondMessage()
 	handle(t, rf.fixture, event("behind", "message.created", second))
+	if len(rf.gc.Inbound()) != 4 {
+		t.Fatal("second message overtook a fragment")
+	}
+	rf.clock.Add(time.Minute)
+	rf.poll(t)
 	if c := rf.change(t, second.Name); c.Status != "committed" {
 		t.Fatalf("the message behind the fragment head: %s %s %q after %d POSTs", c.Status, c.Cause, c.Reason, len(rf.gc.Inbound()))
 	}
@@ -134,9 +123,7 @@ func TestReplayClearsTheFragmentMark(t *testing.T) {
 	failed := failedWith(draftDeferred)
 	rf.script(partialAnswer(), failed, failed, failed)
 	handle(t, rf.fixture, event("first-life", "message.created", message()))
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != reasonExhausted {
-		t.Fatalf("first life: %s %q", c.Status, c.Reason)
-	}
+	legacyStop(t, rf, reasonExhausted)
 	rf.clock.Add(time.Hour)
 	replay(t, rf, messageName)
 	rf.script(repeat(40, failed)...)
@@ -151,7 +138,7 @@ func TestReplayClearsTheFragmentMark(t *testing.T) {
 	rf.script(partialAnswer())
 	rf.clock.Set(rf.change(t, messageName).NextAttempt)
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != reasonExhausted {
+	if c := rf.change(t, messageName); c.Status != "intent" || !c.Fragment || !c.MayRepeat {
 		t.Fatalf("a fragment in the replay's life: %s %q", c.Status, c.Reason)
 	}
 }
@@ -170,7 +157,7 @@ func replay(t *testing.T, rf *retryFixture, id string) {
 	c.Status, c.Attempts, c.ReceiptID, c.Reason = "intent", 0, "", "operator replay"
 	c.Created = rf.clock.Now().UTC()
 	c.NextAttempt, c.Posted, c.Cause = time.Time{}, time.Time{}, ""
-	c.Fragment = false
+	c.Fragment, c.MayRepeat = false, false
 	c.Raised, c.RaisedEnd = time.Time{}, time.Time{}
 	rf.l.Changes[id] = c
 	delete(rf.l.Unresolved, id)
@@ -256,6 +243,7 @@ func TestRaiseCompletingAcrossAReplayStampsNothing(t *testing.T) {
 	rf, g, b := dedupMail(t)
 	rf.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "surprise" })
 	handle(t, rf.fixture, event("first-life", "message.created", message()))
+	legacyStop(t, rf, "unrecognized delivery status")
 	if c := rf.change(t, messageName); c.Status != "unresolved" || !c.Raised.IsZero() {
 		t.Fatalf("setup: %s, raised %s", c.Status, c.Raised)
 	}
@@ -290,21 +278,18 @@ func TestRaiseCompletingAcrossAReplayStampsNothing(t *testing.T) {
 	if len(got) != 2 || got[1].Ended || !strings.Contains(got[1].Body, "Waiting behind it: 1 later message of this space") {
 		t.Fatalf("the replayed message's own waiting mail (%d mails for it at gc):\n%+v", len(got), got)
 	}
-	if n := len(g.deliveredFor(second.Name)); n != 0 {
-		t.Fatalf("the message behind the mailed head was mailed on its own: %d", n)
+	if n := len(g.deliveredFor(second.Name)); n != 1 {
+		t.Fatalf("the message behind the mailed head needs one waiting notice: %d", n)
 	}
 	if c := rf.change(t, messageName); c.Raised.IsZero() || c.Raised.Before(c.Created) {
 		t.Fatalf("the replayed record's own waiting mail is not marked: raised %s, created %s", c.Raised, c.Created)
 	}
-	// The replay ends for a reason other than its bound: the one more mail its
-	// waiting mail promised reaches gc.
-	rf.script()
-	rf.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "surprise" })
+	rf.script(wire.Delivery{Status: "delivered"})
 	rf.clock.Set(rf.change(t, messageName).NextAttempt)
 	rf.poll(t)
 	rf.poll(t)
 	got = g.deliveredFor(messageName)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.RaisedEnd.IsZero() || len(got) != 3 || !got[2].Ended {
+	if c := rf.change(t, messageName); c.Status != "committed" || c.RaisedEnd.IsZero() || len(got) != 3 || !got[2].Ended {
 		t.Fatalf("the replay's end: %s %q, raised_end %s, %d mails at gc", c.Status, c.Reason, c.RaisedEnd, len(got))
 	}
 }
@@ -332,6 +317,7 @@ func TestRaiseCompletingAcrossAReplayOfAWaitingMessage(t *testing.T) {
 	if err := rf.p.Pass(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	legacyStop(t, rf, reasonExhausted)
 	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != reasonExhausted {
 		t.Fatalf("setup: the first life did not end: %s %q", c.Status, c.Reason)
 	}
@@ -356,8 +342,8 @@ func TestRaiseCompletingAcrossAReplayOfAWaitingMessage(t *testing.T) {
 	if len(got) != 2 || got[0].Ended || got[1].Ended || !strings.Contains(got[1].Body, "Waiting behind it: 1 later message of this space") {
 		t.Fatalf("waiting mails at gc for the two lives: %d:\n%+v", len(got), got)
 	}
-	if n := len(g.deliveredFor(second.Name)); n != 0 {
-		t.Fatalf("the message behind the mailed head was mailed on its own: %d", n)
+	if n := len(g.deliveredFor(second.Name)); n != 1 {
+		t.Fatalf("the message behind the mailed head needs one waiting notice: %d", n)
 	}
 }
 

@@ -90,7 +90,7 @@ func TestHalfSavedAdmissionKeepsItsNotices(t *testing.T) {
 				t.Fatal(err)
 			}
 			failSave = false
-			f.gc.Configure(func(g *fakegc.Server) { g.NextDelivery = "no_route" })
+			f.gc.Configure(func(g *fakegc.Server) { g.Posts = []fakegc.PostStep{{HTTPStatus: 422}} })
 			if out, err := p.Handle(t.Context(), ev); out != puller.Ack || err != nil {
 				t.Fatalf("redelivery: outcome=%v err=%v", out, err)
 			}

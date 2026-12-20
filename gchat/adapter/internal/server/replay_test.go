@@ -60,6 +60,11 @@ func TestReplayReportsItsPassAndStartsANewMailLife(t *testing.T) {
 			f.l.Changes[id], f.l.Unresolved[id] = c, c
 			f.gc.Configure(func(g *fakegc.Server) {
 				g.NextDelivery = answer
+				if answer == "no_route" {
+					for range 12 {
+						g.Script = append(g.Script, wire.Delivery{Status: "no_route"})
+					}
+				}
 				if answer == "outage" {
 					g.CityNotRunning = true
 				}
@@ -83,11 +88,11 @@ func TestReplayReportsItsPassAndStartsANewMailLife(t *testing.T) {
 			} else if answer == "draft_deferred" {
 				wantReason = "input box"
 			} else if answer == "no_route" {
-				wantStatus, wantReason = "not_routed", "no route"
+				wantReason = "no route"
 			} else if answer == "outage" {
 				wantReason = "temporarily unavailable"
 			} else if answer == "fragment" {
-				wantReason = "clear the fragment first"
+				wantReason = "still retrying"
 			} else if answer == "fragment_then_outage" {
 				wantReason = "fragment"
 			}
@@ -113,9 +118,6 @@ func TestReplayReportsItsPassAndStartsANewMailLife(t *testing.T) {
 			replayed := *f.l.Changes[id]
 			f.mu.Unlock()
 			start := replayed.Created
-			if replayed.Status == "pending" && replayed.Posted.After(start) {
-				start = replayed.Posted
-			}
 			poll := func() {
 				t.Helper()
 				if err := p.Poll(context.Background()); err != nil {
@@ -131,19 +133,19 @@ func TestReplayReportsItsPassAndStartsANewMailLife(t *testing.T) {
 			poll()
 			poll()
 			wantMails := 1
-			if answer == "delivered" || answer == "no_route" {
+			if answer == "delivered" {
 				wantMails = 0
 			}
 			if len(mails) != wantMails {
 				t.Errorf("replay waiting mails = %d, want %d", len(mails), wantMails)
 			}
-			if answer == "delivered" || answer == "no_route" {
+			if answer == "delivered" {
 				return
 			}
 			if answer == "pending" {
-				f.gc.SetReceipt(replayed.ReceiptID, wire.ReceiptResponse{State: "unknown"})
+				f.gc.SetReceipt(replayed.ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "delivered"}})
 			} else {
-				f.gc.Configure(func(g *fakegc.Server) { g.Script = nil; g.NextDelivery = "partial" })
+				f.gc.Configure(func(g *fakegc.Server) { g.Script = nil; g.NextDelivery = "delivered" })
 				now = now.Add(time.Minute)
 			}
 			poll()
@@ -151,8 +153,8 @@ func TestReplayReportsItsPassAndStartsANewMailLife(t *testing.T) {
 			if len(mails) != 2 || !mails[1].Ended {
 				t.Fatalf("replay must get one waiting and one end mail: %+v", mails)
 			}
-			if answer == "draft_deferred" && !strings.Contains(mails[1].Body, "clear the fragment first") {
-				t.Errorf("end mail must say to clear the fragment first: %s", mails[1].Body)
+			if !strings.Contains(mails[1].Body, "landed") {
+				t.Errorf("missing delivery confirmation: %s", mails[1].Body)
 			}
 		})
 	}

@@ -216,11 +216,10 @@ func TestFailedDeliveryIsRetriedUntilItLands(t *testing.T) {
 	}
 }
 
-// (b) The waits double from the fourth POST, cap at RetryCap, never overflow,
-// and the retry bound ends a retrying change and one held back behind it.
-func TestRetryWaitsDoubleToTheCapAndEndAtTheBound(t *testing.T) {
+// The cap limits the wait, including after thousands of attempts.
+func TestRetryWaitsDoubleToTheCapAndContinuePastADay(t *testing.T) {
 	rf := retrySetup(t)
-	rf.script(repeat(12, failedWith(draftDeferred))...)
+	rf.script(repeat(40, failedWith(draftDeferred))...)
 	handle(t, rf.fixture, event("waits", "message.created", message()))
 	var waits []time.Duration
 	for range 5 {
@@ -257,14 +256,14 @@ func TestRetryWaitsDoubleToTheCapAndEndAtTheBound(t *testing.T) {
 	rf.poll(t)
 	for name, cause := range map[string]string{messageName: "draft_deferred", second.Name: "behind_earlier"} {
 		c := rf.change(t, name)
-		if c.Status != "unresolved" || c.Reason != "not delivered within the retry bound" || c.Cause != cause || rf.l.Unresolved[name] == nil {
+		if c.Status != "intent" || c.Cause != cause || rf.l.Unresolved[name] != nil {
 			t.Fatalf("bound for %s: %+v", name, c)
 		}
 	}
 	rf.clock.Add(time.Hour)
 	rf.poll(t)
-	if got := postedIDs(rf.fixture); len(got) != posts || slices.Contains(got, second.Name) {
-		t.Fatalf("POST after the bound or of the held-back message: %v", got)
+	if got := postedIDs(rf.fixture); len(got) <= posts || slices.Contains(got, second.Name) {
+		t.Fatalf("retry stopped or broke space order: %v", got)
 	}
 }
 
@@ -320,8 +319,8 @@ func TestSpaceOrderHoldsBehindAnUnsettledMessage(t *testing.T) {
 	}
 }
 
-// (d) A retry POST without a response is ambiguous and is never reposted.
-func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
+// Losing the response on a retry should also release the gate.
+func TestAmbiguousRetryPOSTIsRetriedOnSchedule(t *testing.T) {
 	rf := retrySetup(t)
 	posts := 0
 	ns, err := neversilent.New(neversilent.Options{Enabled: true, Path: filepath.Join(t.TempDir(), "notices.json"), Now: rf.clock.Now, Post: func(context.Context, neversilent.Message, string) error { posts++; return nil }})
@@ -360,7 +359,7 @@ func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
 	lose.Store(true)
 	rf.clock.Set(rf.change(t, messageName).NextAttempt)
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "POST response unavailable; delivery unknown" || c.Cause != "unknown" {
+	if c := rf.change(t, messageName); c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.Cause != "unknown" {
 		t.Fatalf("lost response: %+v", c)
 	}
 	if err = ns.Poll(context.Background()); err != nil {
@@ -373,12 +372,12 @@ func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
 		rf.clock.Add(time.Hour)
 		rf.poll(t)
 	}
-	if lost.Load() != 1 || len(rf.gc.Inbound()) != 4 {
-		t.Fatalf("ambiguous POST reposted: lost=%d posts=%d", lost.Load(), len(rf.gc.Inbound()))
+	if lost.Load() != 4 || len(rf.gc.Inbound()) != 4 {
+		t.Fatalf("unexpected retry count: lost=%d posts=%d", lost.Load(), len(rf.gc.Inbound()))
 	}
 }
 
-// (e) A stuck change is raised once; the bound does not raise it again.
+// A stuck change is raised once, even across the former age limit.
 func TestStuckChangeIsRaisedOnce(t *testing.T) {
 	rf := retrySetup(t)
 	rf.script(repeat(200, failedWith(draftDeferred))...)
@@ -399,7 +398,7 @@ func TestStuckChangeIsRaisedOnce(t *testing.T) {
 	}
 	body := got[0].Body
 	for _, want := range []string{space, space + "/threads/topic", messageName, "2026-11-10T20:22:58Z", "draft_deferred", "waiting",
-		"gc gchat read --space " + space + " --thread " + space + "/threads/topic --since 2026-10-22T09:00:00Z", "gc gchat status", "2026-11-11T20:22:58Z"} {
+		"gc gchat read --space " + space + " --thread " + space + "/threads/topic --since 2026-10-22T09:00:00Z", "gc gchat status", "delivery or withdrawal"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, body)
 		}
@@ -419,7 +418,7 @@ func TestStuckChangeIsRaisedOnce(t *testing.T) {
 	rf.clock.Set(retryStart.Add(24 * time.Hour))
 	rf.poll(t)
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || len(rf.raises.list()) != 1 {
+	if c := rf.change(t, messageName); c.Status != "intent" || len(rf.raises.list()) != 1 {
 		t.Fatalf("raised again at the bound: %d %+v", len(rf.raises.list()), c)
 	}
 }
@@ -456,34 +455,20 @@ func TestFailedRaiseIsRetriedAfterAMinute(t *testing.T) {
 	}
 }
 
-// (e)(m) A change that becomes unresolved is raised once, by the next poll
-// pass; a delivery status the adapter does not know is one such change.
-func TestUnknownDeliveryStatusIsUnresolvedAndRaisedOnce(t *testing.T) {
+func TestUnknownDeliveryStatusRetriesAndReportsRecovery(t *testing.T) {
 	rf := retrySetup(t)
 	rf.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "surprise" })
 	handle(t, rf.fixture, event("surprise", "message.created", message()))
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "unrecognized delivery status" || c.Cause != "unknown" {
+	if c := rf.change(t, messageName); c.Status != "intent" || !c.MayRepeat || c.Cause != causeUnknown {
 		t.Fatalf("unknown status: %+v", c)
 	}
-	if got := rf.raises.list(); len(got) != 0 {
-		t.Fatal("Handle raised; raising belongs to the poll pass")
-	}
+	rf.clock.Add(2 * time.Minute)
+	rf.p.RaiseDue(context.Background())
+	rf.poll(t)
 	rf.poll(t)
 	got := rf.raises.list()
-	if len(got) != 1 || got[0].ID != messageName {
-		t.Fatalf("unresolved raise: %+v", got)
-	}
-	for _, want := range []string{"unresolved", "unknown", "unrecognized delivery status", "gc gchat resolve " + messageName + " --accept", "gc gchat resolve " + messageName + " --replay", "duplicate"} {
-		if !strings.Contains(got[0].Body, want) {
-			t.Fatalf("body lacks %q:\n%s", want, got[0].Body)
-		}
-	}
-	for range 3 {
-		rf.clock.Add(time.Hour)
-		rf.poll(t)
-	}
-	if got := rf.raises.list(); len(got) != 1 || len(rf.gc.Inbound()) != 1 {
-		t.Fatalf("raised or posted again: raises=%d posts=%d", len(got), len(rf.gc.Inbound()))
+	if len(got) != 2 || got[0].Ended || !got[1].Ended || len(rf.gc.Inbound()) != 2 {
+		t.Fatalf("unexpected retry or notices: %+v", got)
 	}
 }
 
@@ -555,8 +540,8 @@ func TestRetryAndRaiseStateSurviveRestart(t *testing.T) {
 	rf.script(wire.Delivery{Status: "surprise"})
 	handle(t, rf.fixture, otherEvent("other"))
 	other := otherSpace + "/messages/three"
-	if c := rf.change(t, other); c.Status != "unresolved" || !c.Raised.IsZero() {
-		t.Fatalf("unresolved just before restart: %+v", c)
+	if c := rf.change(t, other); c.Status != "intent" || !c.MayRepeat || !c.Raised.IsZero() {
+		t.Fatalf("retry just before restart: %+v", c)
 	}
 	before := rf.change(t, messageName)
 	posts := len(rf.gc.Inbound())
@@ -567,13 +552,13 @@ func TestRetryAndRaiseStateSurviveRestart(t *testing.T) {
 	}
 	rf.poll(t)
 	rf.poll(t)
-	if got := rf.raises.list(); len(got) != 1 || got[0].ID != other {
+	if got := rf.raises.list(); len(got) != 0 {
 		t.Fatalf("after restart: %+v", got)
 	}
 	if len(rf.gc.Inbound()) != posts {
 		t.Fatal("POST before next_attempt after restart")
 	}
-	// An attempt in flight when the process stopped is never reposted.
+	// An attempt interrupted during the success checkpoint needs a warning.
 	rf.script()
 	rf.opts.Save = func(l *ledger.Ledger) error {
 		if c := l.Changes[messageName]; c != nil && c.Status == "committed" {
@@ -590,7 +575,7 @@ func TestRetryAndRaiseStateSurviveRestart(t *testing.T) {
 	rf.restart(t)
 	posts = len(rf.gc.Inbound())
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "interrupted POST; delivery unknown" || len(rf.gc.Inbound()) != posts {
+	if c := rf.change(t, messageName); c.Status != "intent" || !c.MayRepeat || len(rf.gc.Inbound()) != posts {
 		t.Fatalf("interrupted: posts=%d %+v", len(rf.gc.Inbound()), c)
 	}
 }
@@ -603,21 +588,21 @@ func TestConcludedPendingReceiptIsJudged(t *testing.T) {
 	pending := func(terminal bool, members ...wire.DeliveryMember) wire.Delivery {
 		return wire.Delivery{Status: "pending", Terminal: terminal, Members: members}
 	}
-	const held, landed, concluded = "gc holds the delivery; operator attention", "landed_unconfirmed", "receipt concluded with pending delivery"
+	const held, landed, concluded = reasonRetry, reasonLanded, reasonRetry
 	for _, tc := range []struct {
 		name          string
 		delivery      wire.Delivery
 		status, cause string
 		reason        string
 	}{
-		{"terminal delivery", pending(true, member("pending", 120, 120, true)), "unresolved", "held", held},
-		{"terminal member only", pending(false, member("delivered", 80, 80, false), member("pending", 0, 120, true)), "unresolved", "held", held},
+		{"terminal delivery", pending(true, member("pending", 120, 120, true)), "intent", "held", held},
+		{"terminal member only", pending(false, member("delivered", 80, 80, false), member("pending", 0, 120, true)), "intent", "held", held},
 		{"pasted whole", pending(false, member("pending", 120, 120, false)), "committed", "", landed},
 		{"whole across members", pending(false, member("delivered", 80, 80, false), member("pending", 100, 100, false)), "committed", "", landed},
-		{"no member rows", pending(false), "unresolved", "unknown", concluded},
-		{"fewer bytes than expected", pending(false, member("pending", 60, 120, false)), "unresolved", "unknown", concluded},
-		{"no bytes at all", pending(false, member("pending", 0, 0, false)), "unresolved", "unknown", concluded},
-		{"a failed member", pending(false, member("pending", 120, 120, false), member("failed", 0, 120, false)), "unresolved", "unknown", concluded},
+		{"no member rows", pending(false), "intent", "unknown", concluded},
+		{"fewer bytes than expected", pending(false, member("pending", 60, 120, false)), "intent", "unknown", concluded},
+		{"no bytes at all", pending(false, member("pending", 0, 0, false)), "intent", "unknown", concluded},
+		{"a failed member", pending(false, member("pending", 120, 120, false), member("failed", 0, 120, false)), "intent", "unknown", concluded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -630,14 +615,14 @@ func TestConcludedPendingReceiptIsJudged(t *testing.T) {
 			if c.Status != tc.status || c.Reason != tc.reason || c.Cause != tc.cause {
 				t.Fatalf("judged: %+v", c)
 			}
-			turns, unconfirmed, raises := int64(0), int64(0), 1
+			turns, unconfirmed, raises := int64(0), int64(0), 0
 			if tc.status == "committed" {
 				turns, unconfirmed, raises = 1, 1, 0
 				if n := strings.Count(logs.String(), "landed"); n != 1 || !strings.Contains(logs.String(), messageName) {
 					t.Fatalf("landed log lines=%d: %s", n, logs.String())
 				}
-			} else if rf.l.Unresolved[messageName] == nil {
-				t.Fatal("not in Unresolved")
+			} else if rf.l.Unresolved[messageName] != nil || !c.MayRepeat || c.NextAttempt.IsZero() {
+				t.Fatal("uncertainty did not schedule marked retry")
 			}
 			if rf.l.Counters["turns:"+space] != turns || rf.l.Counters["unconfirmed:"+space] != unconfirmed {
 				t.Fatalf("counters: %v", rf.l.Counters)
@@ -645,10 +630,15 @@ func TestConcludedPendingReceiptIsJudged(t *testing.T) {
 			if got := rf.raises.list(); len(got) != raises {
 				t.Fatalf("raises=%d, want %d", len(got), raises)
 			}
-			rf.clock.Add(time.Hour)
+			rf.clock.Add(2 * time.Hour)
+			rf.gc.Advance(2 * time.Hour)
 			rf.poll(t)
-			if len(rf.gc.Inbound()) != 1 || len(rf.raises.list()) != raises {
-				t.Fatal("judged change reposted or raised again")
+			wantPosts := 1
+			if tc.status == "intent" {
+				wantPosts++
+			}
+			if len(rf.gc.Inbound()) != wantPosts || rf.change(t, messageName).Status != "committed" {
+				t.Fatal("bad recovery after receipt conclusion")
 			}
 		})
 	}
@@ -675,7 +665,7 @@ func TestPendingReceiptDeadlineCountsFromThePOST(t *testing.T) {
 	}
 	rf.clock.Set(posted.Add(time.Hour))
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "receipt pending beyond deadline" || len(rf.gc.Inbound()) != 1 {
+	if c := rf.change(t, messageName); c.Status != "intent" || !c.MayRepeat || len(rf.gc.Inbound()) != 1 {
 		t.Fatalf("deadline from the POST: %+v", c)
 	}
 }
@@ -718,7 +708,6 @@ func TestHeldIsRetriedLikeFailed(t *testing.T) {
 func TestRetryOptionsMustBePositive(t *testing.T) {
 	for name, edit := range map[string]func(*Options){
 		"cap":   func(o *Options) { o.RetryCap = -time.Second },
-		"bound": func(o *Options) { o.RetryBound = -time.Second },
 		"stuck": func(o *Options) { o.StuckAfter = -time.Second },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -749,8 +738,7 @@ func TestClockRewindDoesNotParkARetry(t *testing.T) {
 	}
 }
 
-// The mail for a change pending at gc names the receipt's deadline as well
-// as the retry bound.
+// The receipt deadline does not end delivery.
 func TestPendingRaiseNamesTheReceiptDeadline(t *testing.T) {
 	rf := retrySetup(t)
 	rf.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "pending" })
@@ -761,7 +749,7 @@ func TestPendingRaiseNamesTheReceiptDeadline(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("raises: %+v", got)
 	}
-	for _, want := range []string{"pending", "2026-11-10T21:22:58Z", "2026-11-11T20:22:58Z", "POSTs made: 1"} {
+	for _, want := range []string{"pending", "2026-11-10T21:22:58Z", "delivery or withdrawal", "POSTs made: 1"} {
 		if !strings.Contains(got[0].Body, want) {
 			t.Fatalf("body lacks %q:\n%s", want, got[0].Body)
 		}
@@ -785,8 +773,9 @@ func TestNextAttemptIsClearedOnceUsed(t *testing.T) {
 // raise belongs to the app's own poll loop.
 func TestPassDoesNotRaise(t *testing.T) {
 	rf := retrySetup(t)
-	rf.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "surprise" })
+	rf.script(repeat(10, failedWith(draftDeferred))...)
 	handle(t, rf.fixture, event("pass", "message.created", message()))
+	rf.clock.Add(2 * time.Minute)
 	if err := rf.p.Pass(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -829,32 +818,32 @@ func TestRaiseBodyWording(t *testing.T) {
 		rf := retrySetup(t)
 		rf.script(repeat(4, wire.Delivery{Status: "partial", Members: []wire.DeliveryMember{{Status: "partial", DeliveredBytes: 40, ExpectedBytes: 120}}})...)
 		handle(t, rf.fixture, event("partial", "message.created", message()))
-		rf.poll(t)
+		rf.clock.Add(2 * time.Minute)
+		rf.p.RaiseDue(context.Background())
 		got := rf.raises.list()
 		if len(got) != 1 || !strings.Contains(got[0].Body, "fragment") || strings.Contains(got[0].Body, "nothing was delivered") {
 			t.Fatalf("partial body: %+v", got)
 		}
 	})
-	t.Run("one hour", func(t *testing.T) {
-		if got := hours(time.Hour); got != "1 hour" {
-			t.Fatalf("hours(1h) = %q", got)
-		}
-	})
 }
 
-// Self-review r1 m6: a change that never got an answer from gc and ends at
-// the bound does not claim gc answered.
-func TestBoundWithoutAnAnswerIsUnknown(t *testing.T) {
+func TestStoppedCityRetriesBeyondADay(t *testing.T) {
 	rf := retrySetup(t)
 	rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = true })
 	if out, _ := rf.p.Handle(context.Background(), event("never-answered", "message.created", message())); out != puller.Nack {
 		t.Fatalf("gc down: %v", out)
 	}
-	rf.clock.Set(retryStart.Add(24 * time.Hour))
-	if err := rf.p.Poll(context.Background()); err != nil {
-		t.Fatal(err)
+	rf.clock.Add(24 * time.Hour)
+	if err := rf.p.Poll(context.Background()); err == nil {
+		t.Fatal("missing unavailable error")
 	}
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "not delivered within the retry bound" || c.Cause != "unknown" {
-		t.Fatalf("never answered: %+v", c)
+	if c := rf.change(t, messageName); c.Status != "intent" || c.Attempts != 2 || c.NextAttempt.IsZero() {
+		t.Fatalf("stopped city: %+v", c)
+	}
+	rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = false })
+	rf.clock.Add(time.Minute)
+	rf.poll(t)
+	if rf.change(t, messageName).Reason != "delivered" {
+		t.Fatal("restart did not recover")
 	}
 }

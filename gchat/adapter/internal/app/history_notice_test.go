@@ -225,7 +225,10 @@ func TestOldActStartsNoNotice(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				f.gc.Configure(func(g *fakegc.Server) { g.NextDelivery = "no_route" })
+				// Keep the live message refused through all three retry passes.
+				f.gc.Configure(func(g *fakegc.Server) {
+					g.Posts = []fakegc.PostStep{{HTTPStatus: 422}, {HTTPStatus: 422}, {HTTPStatus: 422}, {HTTPStatus: 422}}
+				})
 				if _, err := p.Handle(t.Context(), ev); err != nil {
 					t.Fatal(err)
 				}
@@ -238,7 +241,7 @@ func TestOldActStartsNoNotice(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				if len(f.gc.Inbound()) != 1 || len(n.messages(t)) != 1 || n.posts != 1 || len(n.mails) != 1 || n.local != 1 {
+				if len(f.gc.Inbound()) != 4 || len(n.messages(t)) != 1 || n.posts != 1 || len(n.mails) != 1 || n.local != 1 {
 					t.Fatalf("new act: turns=%d tracked=%d posts=%d mails=%d local=%d", len(f.gc.Inbound()), len(n.messages(t)), n.posts, len(n.mails), n.local)
 				}
 			})

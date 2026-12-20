@@ -165,12 +165,23 @@ type MessageState struct {
 }
 
 type ChangeState struct {
-	ID              string    `json:"id"`
-	Space           string    `json:"space"`
-	Message         string    `json:"message"`
-	Kind            string    `json:"kind"`
-	Status          string    `json:"status"` // intent | pending | committed | unresolved
-	ReceiptID       string    `json:"receipt_id"`
+	ID        string `json:"id"`
+	Space     string `json:"space"`
+	Message   string `json:"message"`
+	Kind      string `json:"kind"`
+	Status    string `json:"status"` // intent | pending | committed | unresolved
+	ReceiptID string `json:"receipt_id"`
+	// MessageKey identifies one source change across POSTs and restarts.
+	// MayRepeat stays set after any ambiguous attempt, even if a later
+	// attempt fails cleanly. SourceTime is the Chat time, not receipt time.
+	MessageKey  string    `json:"message_key,omitempty"`
+	SourceTime  time.Time `json:"source_time,omitzero"`
+	MayRepeat   bool      `json:"may_repeat,omitempty"`
+	LastFailure string    `json:"last_failure,omitempty"` // sanitized diagnostic, never a response body
+	RetryNotice string    `json:"retry_notice,omitempty"` // rebuild an enrolled owner's observation after restart
+	// Delayed is set at successful delivery, so a late answer racing the
+	// mail worker cannot lose either notice or enroll old completed rows.
+	Delayed         bool      `json:"delayed,omitempty"`
 	Attempts        int       `json:"attempts"`
 	Created         time.Time `json:"created"`
 	Event           string    `json:"event"`
@@ -206,8 +217,7 @@ type ChangeState struct {
 	// delivery is refreshed after an edit. Older readers ignore this field and
 	// send the already-refreshed Event under the existing delivery key.
 	MemberRevision time.Time `json:"member_revision,omitzero"`
-	// NextAttempt is the earliest time of the next POST of a change that gc
-	// answered "not delivered" four or more times.
+	// NextAttempt is the earliest time of the next scheduled POST.
 	NextAttempt time.Time `json:"next_attempt,omitzero"`
 	// Posted is when the latest POST was made; a pending receipt's deadline
 	// counts from it. Records written before it existed count from Created.
@@ -218,9 +228,7 @@ type ChangeState struct {
 	Cause string `json:"cause,omitempty"`
 	// Fragment marks a change gc answered, on any POST of its current life,
 	// that a fragment of the message is in a terminal ("partial", or "held"
-	// with a "partial" member). Such a change is not POSTed after its fourth
-	// POST, or after that answer when it came later, whatever gc answers to
-	// its other POSTs. A replay clears it.
+	// with a "partial" member). Retries warn the reader. A replay clears it.
 	Fragment bool `json:"fragment,omitempty"`
 	// Raised is when the city's agent was first told about this change. It
 	// is set only after the mail was sent.

@@ -27,6 +27,7 @@ func TestCatchUpRetryCountsEveryAct(t *testing.T) {
 		t.Fatalf("refused pass = %d, %v", delivered, err)
 	}
 	f.gc.CityNotRunning = false
+	f.deliveryTime = frozen.Add(time.Minute)
 	previous := 0
 	for pass := 0; pass < 3; pass++ {
 		delivered, remaining, err := f.r.Pass(context.Background())

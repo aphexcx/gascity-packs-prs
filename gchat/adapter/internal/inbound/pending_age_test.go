@@ -11,9 +11,7 @@ import (
 	"gchat-adapter/internal/wire"
 )
 
-// A pending delivery's wait starts at the later of recording and the latest
-// POST, whether the delay came from its space's head, gc downtime or a retry.
-func TestPendingMailCountsFromTheLaterOfRecordingAndPOST(t *testing.T) {
+func TestPendingMailCountsFromRecordingAcrossPOSTs(t *testing.T) {
 	t.Run("five-message burst flows in 35 seconds", func(t *testing.T) {
 		rf := retrySetup(t)
 		rf.script(repeat(4, failedWith(draftDeferred))...)
@@ -29,8 +27,8 @@ func TestPendingMailCountsFromTheLaterOfRecordingAndPOST(t *testing.T) {
 		rf.clock.Set(retryStart.Add(3 * time.Minute))
 		rf.script(wire.Delivery{Status: "delivered"}, wire.Delivery{Status: "pending"}, wire.Delivery{Status: "pending"}, wire.Delivery{Status: "pending"}, wire.Delivery{Status: "pending"})
 		rf.poll(t)
-		if got := len(rf.raises.list()); got != 0 {
-			t.Errorf("fresh pending burst sent %d mails, want 0", got)
+		if got := len(rf.raises.list()); got != RaisesPerPass {
+			t.Errorf("overdue burst sent %d notices, want %d", got, RaisesPerPass)
 		}
 		rf.clock.Add(35 * time.Second)
 		for _, id := range ids {
@@ -46,8 +44,10 @@ func TestPendingMailCountsFromTheLaterOfRecordingAndPOST(t *testing.T) {
 				t.Errorf("%s: %s", id, c.Status)
 			}
 		}
-		if got := len(rf.raises.list()); got != 0 {
-			t.Errorf("flowing burst sent %d mails, want 0", got)
+		rf.poll(t)
+		rf.poll(t)
+		if got := len(rf.raises.list()); got != 10 {
+			t.Errorf("five delayed deliveries sent %d notices, want 10", got)
 		}
 	})
 	for _, scenario := range []string{"gc outage", "latest pending POST", "recorded later", "legacy no POST"} {
@@ -82,18 +82,14 @@ func TestPendingMailCountsFromTheLaterOfRecordingAndPOST(t *testing.T) {
 			}
 			c := rf.change(t, messageName)
 			start := c.Created
-			if c.Posted.After(start) {
-				start = c.Posted
+			if scenario != "gc outage" {
+				rf.clock.Set(start.Add(DefaultStuckAfter - time.Nanosecond))
+				rf.poll(t)
+				if got := len(rf.raises.list()); got != 0 {
+					t.Errorf("before threshold: %d mails", got)
+				}
+				rf.clock.Set(start.Add(DefaultStuckAfter))
 			}
-			if got := len(rf.raises.list()); got != 0 {
-				t.Errorf("fresh pending sent %d mails", got)
-			}
-			rf.clock.Set(start.Add(DefaultStuckAfter - time.Nanosecond))
-			rf.poll(t)
-			if got := len(rf.raises.list()); got != 0 {
-				t.Errorf("before threshold: %d mails", got)
-			}
-			rf.clock.Set(start.Add(DefaultStuckAfter))
 			rf.poll(t)
 			rf.poll(t)
 			if got := len(rf.raises.list()); got != 1 {

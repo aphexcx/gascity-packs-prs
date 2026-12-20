@@ -63,7 +63,8 @@ func (p *Processor) raise(ctx context.Context) {
 		if c == nil || !p.dueRaise(current, c, now) {
 			continue
 		}
-		if err := p.opts.Raise(ctx, p.report(current, c, now)); err != nil {
+		report := p.report(current, c, now)
+		if err := p.opts.Raise(ctx, report); err != nil {
 			p.raiseTried[c.ID] = p.opts.Now()
 			cause := RaiseFailure("mail_exit")
 			var failure RaiseFailure
@@ -77,7 +78,7 @@ func (p *Processor) raise(ctx context.Context) {
 			continue
 		}
 		at := p.opts.Now().UTC()
-		ended := c.Status == "unresolved"
+		ended := report.Ended
 		marked := false
 		err = p.update(func(l *ledger.Ledger) {
 			// resolve copies the Unresolved record back into Changes: mark both.
@@ -91,8 +92,11 @@ func (p *Processor) raise(ctx context.Context) {
 					continue
 				}
 				marked = true
-				if record.Raised.IsZero() {
+				if !waitingMailed(record) {
 					record.Raised = at
+					if !ended {
+						record.RaisedEnd = time.Time{}
+					}
 				}
 				if ended && record.RaisedEnd.IsZero() {
 					record.RaisedEnd = at
@@ -112,35 +116,23 @@ func (p *Processor) raise(ctx context.Context) {
 	}
 }
 
-// mailDue reports whether a change is due a mail, the throttle aside. A
-// message is mailed at most twice in one life (gp-dl26, rulings D and E; a
-// replay starts a new life, gp-t542):
-//   - Once while it waits: in intent or pending for StuckAfter since
-//     WaitingSince, never mailed in this life. A change in intent that waits behind an
-//     earlier one is named in the mail of the first of them whose mail
-//     covers it (covers), not mailed on its own; the live order test decides
-//     it, never the stored cause word. A pending change holds nothing back
-//     and is mailed on its own.
-//   - Once when it ends unresolved with a cause, unless its waiting mail, in
-//     this life, named the retry bound that ended it. A withdrawn message is
-//     mailed only to end a waiting mail of this life, which said it would
-//     still arrive. An unresolved row from before causes is never mailed.
-func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Time) bool {
+// mailDue allows one waiting mail per delivery life and one follow-up
+// when it lands or the sender withdraws it. Keep legacy operator notices.
+func (p *Processor) mailDue(_ *ledger.Ledger, c *ledger.ChangeState, now time.Time) bool {
 	if isHeld(c) {
 		return false
 	}
 	switch c.Status {
 	case "intent", "pending":
-		if !c.Raised.IsZero() || now.Sub(WaitingSince(c)) < p.opts.StuckAfter {
-			return false
-		}
-		return c.Status == "pending" || !coveredAhead(l, c)
+		return !waitingMailed(c) && now.Sub(WaitingSince(c)) >= p.opts.StuckAfter
+	case "committed":
+		return c.Delayed && (c.Reason == "delivered" || c.Reason == reasonLanded) && c.RaisedEnd.IsZero()
 	case "unresolved":
 		if c.Cause == "" || !c.RaisedEnd.IsZero() {
 			return false
 		}
 		if c.Cause == causeWithdrawn {
-			return waitingMailed(c)
+			return waitingMailed(c) || c.MayRepeat
 		}
 		return !waitingMailed(c) || c.Reason != reasonRetryBound
 	}
@@ -154,28 +146,8 @@ func waitingMailed(c *ledger.ChangeState) bool {
 	return !c.Raised.IsZero() && !c.Raised.Before(c.Created)
 }
 
-// WaitingSince is the start of the wait that can trigger a waiting mail.
-// While gc has a pending delivery, time before its latest POST does not count.
-// Created is also the fallback for ledgers that predate Posted.
-func WaitingSince(c *ledger.ChangeState) time.Time {
-	if c.Status == "pending" && c.Posted.After(c.Created) {
-		return c.Posted
-	}
-	return c.Created
-}
-
-// coveredAhead reports whether an earlier change of c's space in intent will
-// name c in its mail, or did: one never mailed (it is older than c, so it is
-// due first) or one mailed in its current life. A replayed change mailed only
-// in an earlier life covers nothing, so the changes behind it are mailed.
-func coveredAhead(l *ledger.Ledger, c *ledger.ChangeState) bool {
-	for _, other := range l.Changes {
-		if other.Space == c.Space && other.ID != c.ID && other.Status == "intent" && earlier(other, c) && (other.Raised.IsZero() || waitingMailed(other)) {
-			return true
-		}
-	}
-	return false
-}
+// WaitingSince counts from initial recording, across receipt and retry cycles.
+func WaitingSince(c *ledger.ChangeState) time.Time { return c.Created }
 
 // dueRaise is mailDue and not tried in the last minute.
 func (p *Processor) dueRaise(l *ledger.Ledger, c *ledger.ChangeState, now time.Time) bool {
@@ -198,24 +170,14 @@ func behind(l *ledger.Ledger, c *ledger.ChangeState) int {
 	return n
 }
 
-func hours(d time.Duration) string {
-	switch {
-	case d == time.Hour:
-		return "1 hour"
-	case d%time.Hour == 0:
-		return strconv.FormatInt(int64(d/time.Hour), 10) + " hours"
-	}
-	return d.String()
-}
-
 var causeMeaning = map[string]string{
 	causeDraftDeferred:      "text in the agent's input box held the message back",
 	causePendingInteraction: "the agent's session was waiting on a pending interaction",
-	causeNotDelivered:       "gc answered that nothing was delivered",
+	causeNotDelivered:       "the last attempt did not deliver the message",
 	causeBehindEarlier:      "an earlier message of the same space has not landed yet",
-	causeHeld:               "gc holds the delivery and needs an operator; check the agent's session before a replay",
+	causeHeld:               "gc reports a hold in the agent's session",
 	causeWithdrawn:          "the sender deleted or edited the message in Chat before it was delivered",
-	causeUnknown:            "the outcome is not known; the reason says why",
+	causeUnknown:            "delivery could not be confirmed",
 }
 
 // report writes the mail for one change. It names ids, times and commands
@@ -226,18 +188,28 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	if m := l.Messages[c.Message]; m != nil {
 		thread = m.Thread
 	}
+	if c.Status == "committed" {
+		if !waitingMailed(c) {
+			body := fmt.Sprintf("A Google Chat delivery exceeded the %s wait threshold before confirmation. A delivery update follows.\n\nSpace: %s\nMessage: %s\nDelivery ID: %s\n", p.opts.StuckAfter, c.Space, c.Message, c.ID)
+			return Raise{ID: c.ID, Space: c.Space, Thread: thread, Message: c.Message, Body: body, Recorded: c.Created}
+		}
+		body := fmt.Sprintf("The waiting Google Chat message landed. Delivery does not confirm that the agent read it.\n\nSpace: %s\nMessage: %s\nDelivery ID: %s\nRecorded: %s\n",
+			c.Space, c.Message, c.ID, c.Created.UTC().Format(time.RFC3339))
+		return Raise{ID: c.ID, Space: c.Space, Thread: thread, Message: c.Message, Body: body, Ended: true, Recorded: c.Created}
+	}
 	waiting := c.Status != "unresolved"
 	// The one mail that follows a waiting mail, when the message ended.
 	second := !waiting && !c.Raised.IsZero()
 	// A head released from behind an earlier message keeps that word until
 	// gc answers its POST; it no longer waits behind anything.
 	staleBehind := c.Status == "intent" && c.Cause == causeBehindEarlier && !heldBack(l, c)
-	stop := c.Created.Add(p.opts.RetryBound).UTC().Format(time.RFC3339)
 	var b strings.Builder
 	line := func(key, value string) { fmt.Fprintf(&b, "%s: %s\n", key, value) }
 	switch {
 	case waiting:
 		b.WriteString("A Google Chat message has not reached the agent yet. The gchat adapter keeps it and keeps trying.\n\n")
+	case c.Cause == causeWithdrawn && c.MayRepeat:
+		b.WriteString("The sender deleted or edited a Google Chat message before its delivery was confirmed. An earlier attempt may have landed. The withdrawn text will not be sent again.\n\n")
 	case second && c.Cause == causeWithdrawn:
 		b.WriteString("An earlier mail said this Google Chat message was waiting and would still be delivered. Its sender withdrew it: the message was deleted or edited in Chat, and the gchat adapter will not deliver it. An edit arrives as its own message.\n\n")
 	case second:
@@ -266,6 +238,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 		line("State", "unresolved")
 	}
 	switch {
+	case waiting && c.Fragment:
+		line("Cause", c.Cause+" (a fragment reached a terminal and the adapter will retry the whole message)")
 	case c.Cause == "" && c.Status == "pending":
 		line("Cause", "none (gc has the message and has not concluded its delivery)")
 	case c.Cause == "" || staleBehind:
@@ -294,12 +268,13 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	}
 	if waiting {
 		line("POSTs made", strconv.Itoa(c.Attempts))
-		bound := stop + " (" + hours(p.opts.RetryBound) + " after it was recorded)"
+		if c.LastFailure != "" {
+			line("Last response", c.LastFailure)
+		}
 		if c.Status == "pending" {
 			line("Receipt awaited until", sentAt(c).Add(p.opts.PendingDeadline).UTC().Format(time.RFC3339))
-			bound += ", if gc then answers that it was not delivered"
 		}
-		line("Retrying until", bound)
+		line("Retrying until", "delivery or withdrawal")
 	}
 	if c.Status == "intent" {
 		// The head of its space: the later messages of the space wait for it.
@@ -333,7 +308,7 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 			b.WriteString("The message ")
 		}
 		b.WriteString("will still be delivered to the agent when its session clears, with the same delivery ID. An agent that acts on it now from Chat history must not act on it again when it arrives.\n")
-		b.WriteString("No further mail is sent while it waits. If it ends unresolved for a reason other than this bound, one more mail says so. If it has not landed by " + stop + ", gc gchat status lists it for gc gchat resolve.\n")
+		b.WriteString("No further mail is sent while it waits. One more mail will report delivery or withdrawal.\n")
 	} else if c.Cause == causeWithdrawn {
 		b.WriteString("Nothing to deliver. gc gchat resolve " + c.ID + " --accept clears it from gc gchat status.\n")
 	} else {

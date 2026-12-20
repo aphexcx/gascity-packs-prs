@@ -165,7 +165,7 @@ func TestRetryTranscriptKeepsFirstText(t *testing.T) {
 	}
 }
 
-func TestMalformedHeldRecordIsOneUnresolved(t *testing.T) {
+func TestMalformedHeldRecordRetriesWithoutBlockingOtherSpaces(t *testing.T) {
 	for _, broken := range []int{1, 2} {
 		t.Run(fmt.Sprintf("member_%d", broken), func(t *testing.T) {
 			f := windowSetup(t, "8s")
@@ -179,6 +179,7 @@ func TestMalformedHeldRecordIsOneUnresolved(t *testing.T) {
 			f.send(t, 1, "message.created", nil)
 			f.send(t, 2, "message.created", nil)
 			bad := fmt.Sprintf("%s/messages/m%03d", space, broken)
+			original := f.l.Changes[bad].Event
 			f.l.Changes[bad].Event = "{broken"
 			dm := message()
 			dm.Space = &api.Space{Name: "spaces/anotherdm", SpaceType: "DIRECT_MESSAGE"}
@@ -200,11 +201,13 @@ func TestMalformedHeldRecordIsOneUnresolved(t *testing.T) {
 			if f.l.Changes[pending.Name].Status != "committed" {
 				t.Error("poll did not reach pending receipt")
 			}
-			if len(f.l.Unresolved) != 1 || f.l.Unresolved[bad] == nil || len(f.mails) != 1 {
-				t.Errorf("unresolved=%d mails=%d", len(f.l.Unresolved), len(f.mails))
+			if c := f.l.Changes[bad]; c.Status != "intent" || c.NextAttempt.IsZero() || c.Attempts != 0 || len(f.l.Unresolved) != 0 || len(f.mails) != 0 {
+				t.Fatalf("bad record was sent or abandoned: %+v", c)
 			}
+			f.l.Changes[bad].Event = original
+			f.advance(t, time.Minute)
 			text := joinTurns(f.gc.Inbound())
-			if strings.Count(text, "direct-body") != 1 || strings.Count(text, fmt.Sprintf("body-%03d", 3-broken)) != 1 {
+			if strings.Count(text, "direct-body") != 1 || strings.Count(text, "body-001") != 1 || strings.Count(text, "body-002") != 1 {
 				t.Errorf("survivor or DM lost/duplicated: %s", text)
 			}
 		})

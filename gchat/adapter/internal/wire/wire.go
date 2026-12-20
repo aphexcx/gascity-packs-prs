@@ -29,6 +29,8 @@ type Attachment struct {
 
 // InboundMessage is gc's ExternalInboundMessage.
 type InboundMessage struct {
+	// MessageKey travels in a header, outside gc's strict JSON schema.
+	MessageKey        string       `json:"-"`
 	ProviderMessageID string       `json:"provider_message_id"`
 	Conversation      Conversation `json:"conversation"`
 	Actor             Actor        `json:"actor"`

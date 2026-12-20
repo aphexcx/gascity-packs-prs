@@ -1861,7 +1861,9 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			c.Reason = "operator replay"
 			// POST at once, in the space's order by the new recorded time. A
 			// replay starts a new allowance of one waiting and one end mail.
-			// The fragment mark bounds the POSTs of one life too.
+			// A legacy replay can still repeat an earlier ambiguous paste.
+			c.MayRepeat = c.MayRepeat || c.Fragment || c.Cause == "unknown"
+			c.Delayed, c.LastFailure, c.RetryNotice = false, "", ""
 			c.Raised, c.RaisedEnd = time.Time{}, time.Time{}
 			c.NextAttempt, c.Posted, c.Cause, c.Fragment = time.Time{}, time.Time{}, "", false
 		} else {

@@ -42,7 +42,7 @@ func (f *fixture) withClock(t *testing.T) *settleClock {
 // catch-up items settle (gp-dl26, ruling A). Once HandleChange acknowledged an
 // item, a change that is retrying after a definite "not delivered", or that is
 // held back behind an earlier change of its space, belongs to Poll: the ledger
-// record is the obligation, Poll ends it committed or unresolved and raised.
+// record is the obligation, and Poll keeps trying until delivery.
 // Such an item settles, the cursor moves and a later pass writes nothing. A
 // pending receipt still holds its item (for at most an hour, as before), and
 // an item whose POST gc could not take is not handled and holds.
@@ -56,13 +56,13 @@ func TestHandledItemSettlesWhenThePollOwnsItsChange(t *testing.T) {
 		// remaining is what the first two passes report; zero means settled.
 		remaining int
 		wantErr   bool
-		// first and second are the states of the changes after the first pass.
+		// first and second are the states of the changes after both passes.
 		first, second string
 	}{
 		{name: "failed: the retrying head and the change behind it settle", answer: "failed", messages: 2, first: "intent/retry/4", second: "intent/behind_earlier/0"},
 		{name: "held: the retrying head and the change behind it settle", answer: "held", messages: 2, first: "intent/retry/4", second: "intent/behind_earlier/0"},
 		{name: "pending receipt holds its item", answer: "pending", messages: 1, remaining: 1, first: "pending//1"},
-		{name: "gc down: the item is not handled and holds", messages: 1, down: true, remaining: 1, wantErr: true, first: "intent/retry/0"},
+		{name: "gc down: the item is not handled and holds", messages: 1, down: true, remaining: 1, wantErr: true, first: "intent/retry/2"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := setup(t)
@@ -79,6 +79,9 @@ func TestHandledItemSettlesWhenThePollOwnsItsChange(t *testing.T) {
 			f.gc.CityNotRunning = row.down
 			f.freeze(t)
 			for pass := 1; pass <= 2; pass++ {
+				if row.down && pass == 2 {
+					clock.Add(time.Minute)
+				}
 				writes := 0
 				f.r.opts.Save = func(l *ledger.Ledger) error {
 					writes++

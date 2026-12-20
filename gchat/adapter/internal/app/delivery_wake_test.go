@@ -217,28 +217,36 @@ func deliveryApplication(t *testing.T, dir string, now func() time.Time) (*fixtu
 
 func TestDeliveryWakeWire(t *testing.T) {
 	dir := deliveryCommands(t)
-	f, send := deliveryApplication(t, dir, nil)
+	start := time.Now()
+	var advance atomic.Int64
+	f, send := deliveryApplication(t, dir, func() time.Time { return start.Add(time.Duration(advance.Load())) })
 	f.gc.Configure(func(s *fakegc.Server) {
 		s.Health = func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"uptime_sec":3600}`) }
 	})
 	send("sign")
 	waitFor(t, 3*time.Second, func() bool { return len(f.gc.Inbound()) == 1 })
-	f.gc.Configure(func(s *fakegc.Server) { s.Posts = []fakegc.PostStep{{Drop: true, HTTPStatus: 500}, {Drop: true}} })
+	f.gc.Configure(func(s *fakegc.Server) { s.Posts = []fakegc.PostStep{{Drop: true, HTTPStatus: 500}} })
 	send("lost")
-	waitFor(t, 3*time.Second, func() bool {
-		b, _ := os.ReadFile(filepath.Join(dir, "args"))
-		return strings.Contains(string(b), "--notify\n--json\n")
-	})
-	if n := len(f.gc.Inbound()); n != 3 {
-		t.Fatalf("total POSTs=%d want 3", n)
-	}
 	waitFor(t, 3*time.Second, func() bool {
 		l, err := ledger.Load(f.cfg.Endpoints.StateFile, true)
 		if err != nil {
 			return false
 		}
-		c := l.Unresolved["spaces/room/messages/lost"]
-		return c != nil && c.Attempts == 2 && c.Status == "unresolved" && c.Cause == "unknown" && c.Reason == "re-post not confirmed (no_answer); delivery unknown" && !c.RaisedEnd.IsZero()
+		c := l.Changes["spaces/room/messages/lost"]
+		return c != nil && c.MayRepeat && !c.NextAttempt.IsZero()
+	})
+	advance.Store(int64(3 * time.Minute))
+	waitFor(t, 3*time.Second, func() bool {
+		b, _ := os.ReadFile(filepath.Join(dir, "args"))
+		return strings.Contains(string(b), "--notify\n--json\n")
+	})
+	waitFor(t, 3*time.Second, func() bool {
+		l, err := ledger.Load(f.cfg.Endpoints.StateFile, true)
+		if err != nil {
+			return false
+		}
+		c := l.Changes["spaces/room/messages/lost"]
+		return c != nil && c.Attempts == 2 && c.Reason == "delivered" && !c.Raised.IsZero() && !c.RaisedEnd.IsZero() && len(f.gc.Inbound()) == 3
 	})
 }
 
@@ -268,7 +276,9 @@ func TestDeliveryWakeApart(t *testing.T) {
 
 func TestDeliveryWakeReceiptWhileMailIsHeld(t *testing.T) {
 	dir := deliveryCommands(t)
-	f, send := deliveryApplication(t, dir, nil)
+	start := time.Now()
+	var advance atomic.Int64
+	f, send := deliveryApplication(t, dir, func() time.Time { return start.Add(time.Duration(advance.Load())) })
 	writeFile(t, filepath.Join(dir, "mode"), "hold")
 	defer writeFile(t, filepath.Join(dir, "release"), "")
 	f.gc.Configure(func(s *fakegc.Server) {
@@ -277,7 +287,7 @@ func TestDeliveryWakeReceiptWhileMailIsHeld(t *testing.T) {
 	})
 	send("receipt")
 	waitFor(t, 3*time.Second, func() bool { return len(f.gc.Inbound()) == 1 })
-	send("lost")
+	advance.Store(int64(3 * time.Minute))
 	waitFor(t, 3*time.Second, func() bool {
 		b, _ := os.ReadFile(filepath.Join(dir, "calls"))
 		return strings.Contains(string(b), "mail")

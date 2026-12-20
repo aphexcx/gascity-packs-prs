@@ -628,29 +628,17 @@ message keeps its own sender, class and reply id. Edits inside a window replace
 unseen text, and messages created then deleted are omitted. Status shows the
 window and held act count; held acts are not stuck deliveries.
 
-The ledger saves held messages before acknowledging them and saves a merged
-turn before posting it. A stop leaves them there; the next start delivers them
-before that space's catch-up. A merged turn has one receipt, retry record and
-unresolved id, with its member count in status. Resolve that id once to replay
-the saved current text or accept every member. Before a retry, deleted members
-are removed and edited members use their current text. A surviving owner keeps
-the key; when the owner was deleted, the newest survivor owns the replacement,
-including the turn's attempt count, fragment marker and retry schedule.
-Changing the owner never resets the fragment retry bound. An interrupted intent
-with an unknown POST outcome becomes an unresolved surviving turn; inspect the
-delivery before accepting it or replaying its sanitized payload. If a turn was
-already unresolved when the withdrawal arrived, its frozen payload is cleared
-and only acceptance is available. An owner change never makes an unknown
-outcome automatically sendable.
-The deleted owner's retired record has no replayable payload and can be accepted.
-The edit or deletion follows that delivery. When gc had recorded a turn before
-it refused it, gc's saved transcript keeps that first text; the adapter sends
-the current text and then the withdrawal; a gc change is needed for the saved
-row itself. History reads still use each message's own text. Any pending or
-already unresolved merged or folded copy containing withdrawn text loses its
-replayable payload, even if it stopped for another reason or coalescing is now
-off. Its prior reason and cause remain intact. Pending receipts are still
-polled; a failed receipt may rebuild a replacement with current survivors.
+The ledger saves held messages before acknowledging them and saves the merged
+turn before its first POST. A merged turn has one delivery key and one retry
+schedule. After a restart, delivery resumes from disk. Before each retry the
+adapter removes deleted members and uses current edits. If a sender deletes
+the owner, the newest survivor takes over the key, attempt count, warning
+and schedule. The original transcript at gc can still show the first text.
+History reads use each message's own text.
+
+Withdrawn text is removed from pending and previously unresolved copies.
+The adapter polls a pending receipt and can rebuild a failed turn from current
+survivors. A retired owner has no replayable payload.
 Replaying an unresolved record whose payload was cleared returns
 `stored turn is malformed; cannot replay` (HTTP 400), preserves its reason,
 and makes no POST, including after a rollback to 0.5.0. Use `--accept` to settle
@@ -661,22 +649,20 @@ one unresolved record, requiring the usual explicit replay or acceptance.
 
 ### Delivery uncertainty
 
-gc answers every inbound POST with a delivery status. `delivered` and
-`no_route` settle the message. `failed` and `held` mean nothing reached the
-agent's terminal, so a retry is clean: the adapter retries the message until
-gc takes it. The first four POSTs follow each other within seven seconds.
-After that the adapter waits 8, 16 and 32 seconds, then one minute between
-POSTs, for up to 24 hours from the time it recorded the message. The usual
-cause is text in the agent's input box (`draft_deferred`): gc will not paste
-over it, and the message lands once the box clears. `partial` means a fragment
-already reached the terminal, and each retry can add another. So once gc has
-answered `partial` to any POST of a message, the message is not posted after
-its fourth POST, whatever gc answers to its other POSTs; if that answer comes
-after the fourth POST, the adapter stops there. The same goes for a message
-that gc answers `held` with a `partial` member: when a message goes to several
-sessions, gc ranks `held` above `partial`. The ledger keeps that mark
-(`fragment`) across a restart. A replay clears it: the replay's POSTs are
-counted from one again.
+Delivery is at least once. The adapter records the turn and its key before
+the first POST. Every attempt sends the same `X-GChat-Message-Key` header,
+derived from the space and source change ID. Today's gc does not enforce this
+key. A lost response can mean the agent already received the message.
+Retries after an ambiguous attempt or a partial delivery carry a plain
+warning with the original Chat time when available. Check the message ID
+before acting a second time.
+
+An inbound POST has a 120-second ceiling. After explicit delivery failures
+the first waits are 1, 2 and 4 seconds. Later waits double up to one minute.
+An unanswered POST releases the delivery gate and schedules a retry on disk.
+Failed, held, partial, unrouted and unrecognized responses keep retrying.
+Neither four attempts nor 24 hours ends a delivery. If a draft or a fragment
+is blocking a session, inspect the input area before clearing it.
 
 The messages of one space reach gc in the order the adapter recorded them. A
 message waits (`behind_earlier`) while an earlier message of its space is
@@ -690,76 +676,24 @@ When gc's receipt concludes with the status `pending`, the adapter reads its
 members. If every member took the whole paste and none is a terminal hold,
 the message commits as `landed_unconfirmed`, counted under `turns:<space>`
 and `unconfirmed:<space>`. gc vouches that the whole message is in the
-session's terminal. It does not prove that the agent read it. A terminal hold
-becomes unresolved with the cause `held`; any other concluded pending receipt
-stays unresolved as `receipt concluded with pending delivery`.
+session's terminal. It does not prove the agent read it. A terminal hold,
+a missing receipt or an inconclusive result schedules a marked retry. A
+pending receipt is checked for up to one hour from the latest POST, with a
+second lookup after a late lookup error. A restart preserves that deadline.
 
-`status` shows each delivery's age and cause, and for a waiting one its next
-attempt and the number of POSTs, plus the waiting and end mail times and any
-fragment mark. `stuck` counts deliveries waiting two minutes or more since
-they were recorded, or, while pending, since their latest POST if later.
-The adapter mails the identity's agent (`[[identity]].agent`,
-default `mayor`) about such a message, with the subject `gchat: delivery`.
-Every delivery mail asks gc for a turn of that agent. A notice the dedup key
-suppressed costs one line in the agent's session.
-When several messages of a space wait, only the first of them is mailed: the
-others wait behind it, and its mail says how many did when it was sent. The
-mail is not sent again when that count changes. A message that waited behind
-it is mailed on its own when it becomes the first waiting message itself, or
-when it ends unresolved. A message pending at gc holds nothing back and is
-mailed on its own. The mail names the space, thread, message, cause and age,
-the time the adapter stops retrying, and the commands to read the message and
-the status. It says that the message will still be delivered when the
-agent's session clears, with the same delivery ID, so an agent that acts on
-it from Chat history must not act on it again when it arrives.
+Run `gc gchat status` to see the age, cause, POST count, retry schedule and
+notice times. Each delivery waiting two minutes from its original recording
+triggers one `gchat: delivery` mail to the identity's agent (default `mayor`).
+The adapter requests a wake with `--notify`. It sends one more mail when
+the message lands. A sender withdrawal ends the retry and is reported if the
+message was already flagged or an earlier attempt may have landed.
+A failed mail is retried after a minute with its own deduplication key.
+The ledger keeps both mail timestamps across restarts. Notices omit the
+message text, sender and private response bodies.
 
-A message that becomes unresolved is mailed too, unless its sender withdrew
-it. A message is mailed at most twice in each life (its first, and each
-replay): once while it waits, and once more if it then ends unresolved for a reason other than the 24-hour bound its first
-mail named, a withdrawal by its sender included. That second mail says the
-adapter will not deliver it again on its own; the cause and reason say
-whether it reached the agent. The ledger keeps both marks (`raised`,
-`raised_end`), so a restart sends neither again. A replay clears both marks:
-it gets one new waiting mail if still waiting two minutes after the replay
-(or its latest pending POST, if later), and one new end mail under the same
-rule. A replay that lands sends no mail. Its waiting mail covers the messages
-behind it. A mail still in flight when a replay starts marks nothing in the
-new life. Each life has its own mail keys at gc, so an earlier mail never
-suppresses the replay's mail. A burst released by a stuck head, or after a gc
-outage, gets two minutes from each pending POST before a waiting mail is due.
-An upgrade does not clear marks on a replay already in flight under an older
-adapter: those marks keep their earlier suppression rules. Replays requested
-on this version start the new mail allowance.
-The mail never carries the message's text, its sender or gc's error text.
-The adapter records it after gc confirms the mail and the wake has been
-requested. The mail command may run up to 120 seconds and its wake command
-up to 60. A failed try is retried a minute later. The retry state lives in the
-ledger: after a restart the next POST still waits for its time, and a POST
-that was in flight when the adapter stopped is unresolved as `interrupted
-POST; delivery unknown`.
-
-Adapter 0.5.0 could stop between its two saves after a fourth "not
-delivered" answer, leaving a message in intent with four POSTs and no cause.
-This version never posts such a record again: it ends unresolved as
-`delivery retries exhausted` with the cause `unknown`, as 0.5.0 would have
-ended it, and is mailed. Going back to adapter 0.5.0 over a ledger this
-version wrote turns a waiting message with four or more POSTs unresolved
-without a mail, and posts a message that waited behind another at once:
-resolve the waiting rows before a roll back. This follow-up adds no ledger
-fields. Adapter 0.5.0 still reads it, but drops the retry and mail fields on
-save and does not implement the replay mail or pending-age rules.
-
-An inbound post may hold the adapter's gate up to 120 seconds instead of 35,
-and with a re-post up to 245. If the latest answered post supplied a receipt,
-an unanswered post triggers one GET of gc's `/health`, bounded at 5 seconds.
-Without a receipt sign there is no health check. For one re-post, gc's
-uptime must place its start at least five seconds before both posts. Without
-that proof the first post ends unknown. A restart while a re-post is pending
-loses this memory. A failed, held or partial receipt can then lead to another
-post. If the first post also delivers late and gc loses its claim, a duplicate
-turn is possible. The claim by message ID (P1), receipt as its sign (P2), and
-same-process health check (P3) are UNPROVEN, as are mail notification and
-deduplication (P6) and the wake command (P7).
+An upgrade resumes live intents, including older interrupted attempts.
+Check open deliveries before rolling back. Older writers can discard the
+message key and warning state, and can stop retrying after four attempts.
 
 An unresolved delivery stays in the ledger and is never automatically
 reposted. Read its ID, reason and cause in `status`; verify whether the turn
@@ -768,34 +702,12 @@ to post it again. Replay can duplicate a turn whose first outcome is unknown.
 If a space's history is retired before an unknown delivery's notice goes
 out, the notice stays due. Retirement redacts the stored turn, so only
 acceptance is available for that historical delivery.
-A replay is posted at once and takes its place in its space's order by the
-time of the replay. Its answer reports `landed`, or `waiting` and why, using
-the result of that pass; a message with no gc route reports `not_routed`.
-Once the replay is saved, the command succeeds even if its delivery pass
-cannot finish: the answer includes `pass_error` alongside the message's
-state. Previously that case returned HTTP 502. Scripts should inspect the
-answer's `status`, `reason` and optional `pass_error`; command success alone
-does not mean delivery. `waiting for an operator` means the adapter has
-stopped retrying, including when a withdrawn message only needs accepting.
-If a fragment remains in the input box, clear the fragment first, then replay.
-Status is authoritative: `receipt lookup failed beyond
-deadline; retry pending` is still pending and cannot be resolved. The
-terminal reason omits `; retry pending`.
-
-| Cause of an unresolved delivery | What happened | What to do |
-| --- | --- | --- |
-| `draft_deferred`, `pending_interaction`, `not_delivered` with `not delivered within the retry bound` | gc did not take the message for 24 hours. | Clear what blocks the agent's session, then `--replay`. |
-| `not_delivered` (or another waiting cause) with `delivery retries exhausted` | gc answered one of the message's POSTs `partial`, or `held` with a `partial` member, so the adapter stopped at the fourth POST, or at that answer when it came later: a fragment may be in the terminal. | Look at the session; `--accept` if the agent has the message. Otherwise clear any fragment left in the agent's input box, then `--replay`. A replay into a box that still holds the fragment meets `draft_deferred` and waits up to 24 hours. It gets its own waiting mail after two minutes; `gc gchat status` shows it. |
-| `behind_earlier` | It waited 24 hours behind an earlier message of its space and was never posted. | Settle the earlier message, then `--replay`. |
-| `held` | gc holds a paste it cannot finish without an operator. | Look at the session before anything else; `--accept` if the message is there, else `--replay`. |
-| `unknown` | The outcome is not known: a lost POST response, `re-post not confirmed (WORD); delivery unknown`, an interrupted POST, a rejected POST, a receipt past its deadline or concluded pending without a whole paste, a status the adapter does not know, no answer from gc at all for 24 hours (`not delivered within the retry bound` while gc was down), or a record adapter 0.5.0 left between two saves (`delivery retries exhausted`; gc's last answer was not recorded). The reason says which. | Check whether the turn arrived; `--accept` if it did, `--replay` if not. |
-| `withdrawn` | The sender deleted or edited the message before it was delivered. | Nothing; an edit arrives as its own message. It is mailed only when a waiting mail went out for it, to say it will not be delivered. |
-| none | Unresolved before causes were recorded. | Check, then accept or replay; it is not mailed. |
-
-`receipt pending beyond deadline` comes one hour after the latest POST (after
-the recorded time, for a record written before the POST time was kept). It is
-usually the `--accept` case after verifying the existing turn, rather than a
-reason to assume the message was never delivered.
+A replay starts a new wait interval. A successful command records the
+request. Check its delivery status and any `pass_error` to see if it landed.
+On older ledgers, `delivery retries exhausted` can indicate a partial paste.
+Inspect the terminal and clear any fragment before replay. An unknown
+outcome can mean the message already arrived. Accept a confirmed delivery
+or a withdrawn message with `--accept`. A later edit arrives separately.
 
 Space-unavailable, parent-unavailable and permanent lookup retentions are
 committed records, counted under `unavailable:<space>` and logged at WARN.

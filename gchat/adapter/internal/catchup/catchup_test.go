@@ -34,20 +34,21 @@ type transportFunc func(*http.Request) (*http.Response, error)
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type fixture struct {
-	r         *Runner
-	opts      Options
-	p         *inbound.Processor
-	google    *fakegoogle.Server
-	gc        *fakegc.Server
-	logs      bytes.Buffer
-	onRequest func(*http.Request) error
-	requests  []string
-	pageSize  int
+	deliveryTime time.Time
+	r            *Runner
+	opts         Options
+	p            *inbound.Processor
+	google       *fakegoogle.Server
+	gc           *fakegc.Server
+	logs         bytes.Buffer
+	onRequest    func(*http.Request) error
+	requests     []string
+	pageSize     int
 }
 
 func setup(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{google: fakegoogle.New(t, nil), gc: fakegc.New(t), pageSize: 17}
+	f := &fixture{google: fakegoogle.New(t, nil), gc: fakegc.New(t), pageSize: 17, deliveryTime: frozen}
 	f.google.Now = func() time.Time { return frozen }
 	dir := t.TempDir()
 	cfg := &config.Config{Secrets: config.Secrets{CityName: "examplecity"}, Endpoints: config.Endpoints{ChatAPIBase: f.google.URL(), StateFile: filepath.Join(dir, "state.json")}}
@@ -80,7 +81,7 @@ func setup(t *testing.T) *fixture {
 	l.SpacesListedAt = time.Unix(0, 0).UTC()
 	mu := &sync.Mutex{}
 	logger := slog.New(slog.NewTextHandler(&f.logs, nil))
-	f.p, err = inbound.New(inbound.Options{Config: cfg, Ledger: l, LedgerMu: mu, LedgerPath: cfg.Endpoints.StateFile, GC: gcclient.New(f.gc.URL(), "examplecity"), Chat: c, IdentityUserID: "users/123", Logger: logger, Now: func() time.Time { return frozen }, RetryDelay: time.Millisecond})
+	f.p, err = inbound.New(inbound.Options{Config: cfg, Ledger: l, LedgerMu: mu, LedgerPath: cfg.Endpoints.StateFile, GC: gcclient.New(f.gc.URL(), "examplecity"), Chat: c, IdentityUserID: "users/123", Logger: logger, Now: func() time.Time { return f.deliveryTime }, RetryDelay: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

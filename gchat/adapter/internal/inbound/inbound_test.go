@@ -432,14 +432,11 @@ func TestDeliveryOutcomes(t *testing.T) {
 			}
 			change = f.l.Changes[messageName]
 			wantTurns := int64(1)
-			if status == "no_route" {
-				wantTurns = 0
-			}
 			if change.Status != "committed" || f.l.Counters["turns:"+space] != wantTurns {
 				t.Fatalf("terminal: %+v, %v", change, f.l.Counters)
 			}
 			want := 1
-			if status == "failed" || status == "partial" {
+			if status == "failed" || status == "partial" || status == "no_route" {
 				want = 2
 			}
 			if len(f.gc.Inbound()) != want {
@@ -452,10 +449,11 @@ func TestDeliveryOutcomes(t *testing.T) {
 	}
 }
 
-func TestReceiptUncertaintyIsNeverReposted(t *testing.T) {
+func TestReceiptUncertaintySchedulesMarkedRetry(t *testing.T) {
 	for _, state := range []string{"evicted", "expired", "pending_conclusion"} {
 		t.Run(state, func(t *testing.T) {
 			f := setup(t)
+			f.p.opts.Now = func() time.Time { return retryStart }
 			f.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "pending" })
 			ev := event("p", "message.created", message())
 			handle(t, f, ev)
@@ -479,7 +477,7 @@ func TestReceiptUncertaintyIsNeverReposted(t *testing.T) {
 			handle(t, f, ev)
 			ev.PubSubID = "again"
 			handle(t, f, ev)
-			if f.l.Unresolved[messageName] == nil || f.l.Changes[messageName].Status != "unresolved" || len(f.gc.Inbound()) != 1 {
+			if c := f.l.Changes[messageName]; c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil || len(f.gc.Inbound()) != 1 {
 				t.Fatalf("uncertainty: %+v", f.l.Changes[messageName])
 			}
 		})
@@ -534,6 +532,7 @@ func TestLostResponseAndInterruptedIntent(t *testing.T) {
 	}))
 	defer s.Close()
 	f.opts.GC = gcclient.New(s.URL, "examplecity")
+	f.opts.Now = func() time.Time { return retryStart }
 	var err error
 	f.p, err = New(f.opts)
 	if err != nil {
@@ -542,8 +541,8 @@ func TestLostResponseAndInterruptedIntent(t *testing.T) {
 	ev := event("p", "message.created", message())
 	handle(t, f, ev)
 	handle(t, f, ev)
-	if calls.Load() != 1 || f.l.Unresolved[messageName] == nil {
-		t.Fatal("lost response was not held")
+	if c := f.l.Changes[messageName]; calls.Load() != 1 || c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil {
+		t.Fatal("lost response was not scheduled for a marked retry")
 	}
 
 	f = setup(t)
@@ -566,13 +565,14 @@ func TestLostResponseAndInterruptedIntent(t *testing.T) {
 	}
 	f.opts.Ledger = f.l
 	f.opts.Save = nil
+	f.opts.Now = func() time.Time { return retryStart }
 	f.p, err = New(f.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	handle(t, f, ev)
-	if len(f.gc.Inbound()) != 1 || f.l.Unresolved[messageName] == nil {
-		t.Fatal("interrupted POST must remain unresolved")
+	if c := f.l.Changes[messageName]; len(f.gc.Inbound()) != 1 || c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil {
+		t.Fatal("interrupted POST was not scheduled for a marked retry")
 	}
 }
 
@@ -642,13 +642,11 @@ func TestEditsThatFirstWakeRemainFollowed(t *testing.T) {
 	}
 }
 
-func TestRetriesExhaustedAndPendingFailureRetries(t *testing.T) {
-	// "partial" keeps the four-POST bound: each retry can add another fragment
-	// to the terminal. A "failed" answer is retried until it lands instead; see
-	// TestFailedDeliveryIsRetriedUntilItLands.
+func TestPartialAndPendingFailureRetries(t *testing.T) {
 	for _, status := range []string{"partial"} {
 		t.Run(status, func(t *testing.T) {
 			f := setup(t)
+			f.opts.Now = func() time.Time { return retryStart }
 			f.opts.Save = func(l *ledger.Ledger) error {
 				// Keep the real fake on the selected failure through every attempt.
 				f.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = status })
@@ -665,7 +663,7 @@ func TestRetriesExhaustedAndPendingFailureRetries(t *testing.T) {
 			if err := f.p.Poll(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if got := f.gc.Inbound(); len(got) != 4 || f.l.Unresolved[messageName] == nil || f.l.Counters["turns:"+space] != 0 {
+			if got := f.gc.Inbound(); len(got) != 4 || f.l.Unresolved[messageName] != nil || !f.l.Changes[messageName].MayRepeat || f.l.Counters["turns:"+space] != 0 {
 				t.Fatalf("bounded retries: posts=%d, %+v", len(got), f.l.Changes[messageName])
 			}
 			for _, m := range f.gc.Inbound() {
@@ -687,13 +685,7 @@ func TestRetriesExhaustedAndPendingFailureRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := 2
-			if status == "no_route" {
-				want = 1
-			}
 			wantTurns := int64(1)
-			if status == "no_route" {
-				wantTurns = 0
-			}
 			if len(f.gc.Inbound()) != want || f.l.Changes[messageName].Status != "committed" || f.l.Counters["turns:"+space] != wantTurns {
 				t.Fatal("concluded receipt not honored")
 			}
@@ -738,6 +730,7 @@ func TestTransportIDsBatchAndUnreachableRecovery(t *testing.T) {
 		t.Fatal("unreachable event consumed")
 	}
 	f.opts.GC = gcclient.New(f.gc.URL(), "examplecity")
+	f.opts.Now = func() time.Time { return f.l.Changes[messageName].Created.Add(time.Minute) }
 	f.p, err = New(f.opts)
 	if err != nil {
 		t.Fatal(err)
@@ -786,7 +779,7 @@ func TestCancellationDuringPOSTAndWaitingPoll(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Handle did not cancel promptly")
 	}
-	if f.l.Unresolved[messageName] == nil {
+	if c := f.l.Changes[messageName]; c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil {
 		t.Fatal("canceled in-flight POST not retained")
 	}
 }
@@ -858,7 +851,7 @@ func TestSupersededIntentNeverRepostsOldText(t *testing.T) {
 			if got := f.gc.Inbound(); len(got) != 1 || got[0].ProviderMessageID == messageName {
 				t.Fatalf("superseded text replayed: %+v", got)
 			}
-			if f.l.Unresolved[messageName] == nil {
+			if c := f.l.Unresolved[messageName]; c == nil || c.Reason != reasonWithdrawn {
 				t.Fatal("superseded undelivered intent not retained")
 			}
 		})
@@ -878,7 +871,7 @@ func TestMalformedDeliveryAndReceiptLookupFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			handle(t, f, event("malformed-response", "message.created", message()))
-			if f.l.Unresolved[messageName] == nil {
+			if c := f.l.Changes[messageName]; c.Status != "intent" || !c.MayRepeat || c.NextAttempt.IsZero() {
 				t.Fatal("malformed response did not retain uncertainty")
 			}
 		})
@@ -1028,9 +1021,10 @@ func TestRetryablePOSTResponseRecovers(t *testing.T) {
 				t.Fatalf("retryable response: %v %v", out, err)
 			}
 			c := f.l.Changes[messageName]
-			if c.Status != "intent" || c.Reason != "retry" || c.Attempts != 0 || f.l.Unresolved[messageName] != nil || f.l.Transport.Seen("pubsub:retryable") {
+			if c.Status != "intent" || c.Reason != "retry" || c.Attempts != 1 || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil || f.l.Transport.Seen("pubsub:retryable") {
 				t.Fatalf("retry state: %+v", c)
 			}
+			f.p.opts.Now = func() time.Time { return c.NextAttempt }
 			handle(t, f, ev)
 			handle(t, f, ev)
 			if calls.Load() != 2 || len(f.gc.Inbound()) != 1 || f.l.Counters["turns:"+space] != 1 || f.l.Changes[messageName].Status != "committed" {
@@ -1055,6 +1049,7 @@ func TestRejectedPOSTRetainsStatusWithoutPrivateLogs(t *testing.T) {
 	}))
 	defer s.Close()
 	f.opts.GC = gcclient.New(s.URL, "examplecity")
+	f.opts.Now = func() time.Time { return retryStart }
 	var err error
 	f.p, err = New(f.opts)
 	if err != nil {
@@ -1065,12 +1060,12 @@ func TestRejectedPOSTRetainsStatusWithoutPrivateLogs(t *testing.T) {
 	ev := event("rejected", "message.created", m)
 	handle(t, f, ev)
 	handle(t, f, ev)
-	c := f.l.Unresolved[messageName]
+	c := f.l.Changes[messageName]
 	want := "gc rejected the POST: HTTP 422 validation-failed"
-	if c == nil || c.Reason != want || calls.Load() != 1 {
+	if c == nil || c.Status != "intent" || c.MayRepeat || c.LastFailure != want || calls.Load() != 1 {
 		t.Fatalf("rejected POST: %+v, calls=%d", c, calls.Load())
 	}
-	if strings.Contains(logs.String(), "PRIVATE") || strings.Contains(c.Reason, "PRIVATE") {
+	if strings.Contains(logs.String(), "PRIVATE") || strings.Contains(c.LastFailure, "PRIVATE") {
 		t.Fatalf("private content leaked: %s", logs.String())
 	}
 	var entry struct{ Level, Cause string }
@@ -1112,6 +1107,7 @@ func TestPOSTStatusReasonsAreBounded(t *testing.T) {
 			defer s.Close()
 			f.opts.GC = gcclient.New(s.URL, "examplecity")
 			var err error
+			f.opts.Now = func() time.Time { return retryStart }
 			f.p, err = New(f.opts)
 			if err != nil {
 				t.Fatal(err)
@@ -1123,12 +1119,12 @@ func TestPOSTStatusReasonsAreBounded(t *testing.T) {
 			if err := f.p.Poll(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			c := f.l.Unresolved[messageName]
+			c := f.l.Changes[messageName]
 			if c == nil {
-				t.Fatal("POST was not retained as unresolved")
+				t.Fatal("POST was not retained for retry")
 			}
-			if c.Status != "unresolved" || c.Reason != tc.want || calls.Load() != 1 || f.l.Counters["turns:"+space] != 0 {
-				t.Fatalf("status=%s reason=%.120q (%d bytes) calls=%d", c.Status, c.Reason, len(c.Reason), calls.Load())
+			if c.Status != "intent" || c.MayRepeat != (tc.status < 400) || c.LastFailure != tc.want || calls.Load() != 1 || f.l.Counters["turns:"+space] != 0 {
+				t.Fatalf("status=%s reason=%.120q (%d bytes) calls=%d", c.Status, c.LastFailure, len(c.LastFailure), calls.Load())
 			}
 			var entry struct{ Level, Cause string }
 			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil || entry.Level != "WARN" || entry.Cause != tc.want || strings.Contains(logs.String(), "PRIVATE") {
@@ -1394,20 +1390,21 @@ func TestMentionRenderingIgnoresInvalidAndOverlappingSpans(t *testing.T) {
 	}
 }
 
-func TestPendingReceiptBeyondDefaultDeadlineIsUnresolved(t *testing.T) {
+func TestPendingReceiptBeyondDefaultDeadlineRetries(t *testing.T) {
 	f := setup(t)
+	f.p.opts.Now = func() time.Time { return retryStart }
 	f.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "pending" })
 	ev := event("pending-deadline", "message.created", message())
 	handle(t, f, ev)
 	// Model an old durable pending change recovered after a long outage. A
 	// record written before posted existed counts its deadline from Created.
-	f.l.Changes[messageName].Created = time.Now().Add(-time.Hour)
+	f.l.Changes[messageName].Created = retryStart.Add(-time.Hour)
 	f.l.Changes[messageName].Posted = time.Time{}
 	if err := f.p.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	c := f.l.Unresolved[messageName]
-	if c == nil || c.Reason != "receipt pending beyond deadline" {
+	c := f.l.Changes[messageName]
+	if c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil {
 		t.Fatalf("old pending receipt: %+v", f.l.Changes[messageName])
 	}
 	handle(t, f, ev)
@@ -1501,9 +1498,8 @@ func TestReceiptIsLookedUpAfterPendingDeadline(t *testing.T) {
 					wantPosts = 2
 				}
 			} else {
-				wantReason := map[string]string{"pending": "receipt pending beyond deadline", "unknown": "receipt unavailable or unknown", "lookup_error": "receipt lookup failed beyond deadline"}[status]
-				if c.Status != "unresolved" || c.Reason != wantReason || f.l.Unresolved[messageName] == nil || f.l.Counters["turns:"+space] != 0 {
-					t.Fatalf("unresolved receipt: %+v", c)
+				if c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil || f.l.Counters["turns:"+space] != 0 {
+					t.Fatalf("missing scheduled retry: %+v", c)
 				}
 			}
 			handle(t, f, ev)
@@ -1565,15 +1561,15 @@ func TestPendingDeadlineUsesCreatedTimeAndInjectedClock(t *testing.T) {
 			if err := f.p.Poll(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if c := f.l.Unresolved[messageName]; c == nil || c.Reason != "receipt pending beyond deadline" {
+			if c := f.l.Changes[messageName]; c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil {
 				t.Fatalf("deadline not enforced: %+v", c)
 			}
 			now = created.Add(3 * time.Hour)
 			if err := f.p.Poll(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if len(f.gc.Inbound()) != 1 {
-				t.Fatal("deadline caused repost")
+			if len(f.gc.Inbound()) != 2 || !strings.Contains(f.gc.Inbound()[1].Text, "may be a repeat") {
+				t.Fatal("missing marked retry after deadline")
 			}
 		})
 	}
@@ -2211,13 +2207,16 @@ func TestStoppedCityPOSTRetriesOnlyExactDiscriminator(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			now := retryStart
+			f.p.opts.Now = func() time.Time { return now }
 			ev := event("stopped-city", "message.created", message())
 			out, err := f.p.Handle(context.Background(), ev)
 			c := f.l.Changes[messageName]
 			if tc.retry {
-				if out != puller.Nack || err == nil || strings.Contains(err.Error(), "PRIVATE") || c.Status != "intent" || c.Reason != "retry" || c.Attempts != 0 || f.l.Transport.Seen("pubsub:stopped-city") {
+				if out != puller.Nack || err == nil || strings.Contains(err.Error(), "PRIVATE") || c.Status != "intent" || c.Reason != "retry" || c.Attempts != 1 || f.l.Transport.Seen("pubsub:stopped-city") {
 					t.Fatalf("stopped city not held: %v %v %+v", out, err, c)
 				}
+				now = c.NextAttempt
 				if err := f.p.Poll(context.Background()); err != nil {
 					t.Fatal(err)
 				}
@@ -2226,7 +2225,7 @@ func TestStoppedCityPOSTRetriesOnlyExactDiscriminator(t *testing.T) {
 					t.Fatal("stopped city did not recover once")
 				}
 			} else {
-				if out != puller.Ack || err != nil || c.Status != "unresolved" {
+				if out != puller.Ack || err != nil || c.Status != "intent" || c.NextAttempt.IsZero() {
 					t.Fatalf("definite rejection: %v %v %+v", out, err, c)
 				}
 				if err := f.p.Poll(context.Background()); err != nil {
@@ -2372,12 +2371,8 @@ func TestLateReceiptLookupFailureGetsDurableGrace(t *testing.T) {
 					t.Fatalf("concluded receipt not honored: %+v", c)
 				}
 			} else {
-				if c.Status != "unresolved" || c.Reason != "receipt lookup failed beyond deadline" || f.l.Unresolved[messageName] == nil || f.l.Counters["turns:"+space] != 0 {
-					t.Fatalf("repeated failure not surfaced: %+v", c)
-				}
-				var entry struct{ Level, Cause string }
-				if err := json.Unmarshal(logs.Bytes(), &entry); err != nil || entry.Level != "WARN" || entry.Cause != c.Reason {
-					t.Fatalf("warning: %s (%v)", logs.String(), err)
+				if c.Status != "intent" || c.Reason != reasonRetry || !c.MayRepeat || c.NextAttempt.IsZero() || f.l.Unresolved[messageName] != nil || f.l.Counters["turns:"+space] != 0 {
+					t.Fatalf("repeated failure not scheduled: %+v", c)
 				}
 			}
 			if err := f.p.Poll(context.Background()); err != nil {
@@ -2501,7 +2496,7 @@ func TestLateReceiptLookupFailuresMustBeConsecutive(t *testing.T) {
 			if err := f.p.Poll(context.Background()); err == nil || f.l.Changes[messageName].Status != "pending" {
 				t.Fatalf("nonconsecutive failure abandoned receipt: %v %+v", err, f.l.Changes[messageName])
 			}
-			if err := f.p.Poll(context.Background()); err == nil || f.l.Changes[messageName].Status != "unresolved" {
+			if err := f.p.Poll(context.Background()); err == nil || !f.l.Changes[messageName].MayRepeat || f.l.Changes[messageName].Status != "intent" {
 				t.Fatalf("consecutive failures not surfaced: %v", err)
 			}
 		})

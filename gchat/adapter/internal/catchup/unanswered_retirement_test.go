@@ -34,7 +34,7 @@ func TestUnansweredPostNoticeAcrossLiveFirstRead(t *testing.T) {
 				GC: gcclient.New(f.gc.URL(), "examplecity"), Chat: f.opts.Chat, IdentityUserID: "users/123",
 				Logger: f.opts.Logger, Now: func() time.Time { return now },
 				Raise: func(_ context.Context, r inbound.Raise) error {
-					if !r.Ended {
+					if !r.Ended && name != "control" {
 						t.Fatal("unexpected waiting notice")
 					}
 					notices++
@@ -73,8 +73,12 @@ func TestUnansweredPostNoticeAcrossLiveFirstRead(t *testing.T) {
 				}
 			}
 			c := l.Changes[m.Name]
-			if c == nil || c.Status != "unresolved" || c.Cause != "unknown" || c.Attempts != 1 || !(c.Raised.IsZero() && c.RaisedEnd.IsZero()) {
-				t.Fatalf("missing unannounced unknown end: %+v", c)
+			want := "intent"
+			if name == "first_read_during_post" {
+				want = "unresolved"
+			}
+			if c == nil || c.Status != want || c.Cause != "unknown" || c.Attempts != 1 || !(c.Raised.IsZero() && c.RaisedEnd.IsZero()) {
+				t.Fatalf("missing unannounced unknown attempt: %+v", c)
 			}
 			if name == "first_read_before_raise" {
 				now = joined
@@ -104,10 +108,20 @@ func TestUnansweredPostNoticeAcrossLiveFirstRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			now = now.Add(time.Hour)
+			if name == "control" {
+				p.RaiseDue(t.Context())
+				f.gc.Advance(2 * time.Hour)
+			}
 			if err := p.Poll(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			c = saved.Changes[m.Name]
+			if name == "control" {
+				if notices != 2 || c.RaisedEnd.IsZero() || c.Reason != "delivered" || len(f.gc.Inbound()) != 2 || !strings.Contains(f.gc.Inbound()[1].Text, "may be a repeat") {
+					t.Fatalf("unretired message did not retry: notices=%d change=%+v", notices, c)
+				}
+				return
+			}
 			if notices != 1 || c.RaisedEnd.IsZero() || len(f.gc.Inbound()) != 1 || f.gc.Fanouts(m.Name) != 1 {
 				t.Fatalf("notices=%d marked=%t posts=%d fan-outs=%d", notices, !c.RaisedEnd.IsZero(), len(f.gc.Inbound()), f.gc.Fanouts(m.Name))
 			}

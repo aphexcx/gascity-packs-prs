@@ -30,6 +30,12 @@ func ReplayResult(c *ledger.ChangeState) (status, reason string) {
 		if c.Fragment {
 			return "waiting", "gc reported a fragment in the agent's input box; the adapter is still retrying"
 		}
+		switch c.RetryNotice {
+		case "unreachable":
+			return "waiting", "gc temporarily unavailable. The adapter will retry"
+		case "no_route":
+			return "waiting", "gc reported no route. The adapter will retry"
+		}
 		if meaning := causeMeaning[c.Cause]; meaning != "" {
 			return "waiting", meaning + "; the adapter will retry"
 		}

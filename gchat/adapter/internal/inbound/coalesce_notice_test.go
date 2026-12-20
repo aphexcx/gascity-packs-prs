@@ -421,6 +421,15 @@ func TestNoticeFollowsEveryEnrolledMember(t *testing.T) {
 					capture("receipt")
 				}
 				if tc.action != "" {
+					// Legacy rejection records are still resolvable. Current
+					// writers keep those same errors in the retry queue.
+					owner := f.l.Delivery(f.l.Changes[noticeA])
+					if owner.Status != "intent" || owner.NextAttempt.IsZero() {
+						t.Fatalf("rejected delivery not queued: %+v", owner)
+					}
+					owner.Status, owner.Cause, owner.Reason = "unresolved", "unknown", owner.LastFailure
+					owner.NextAttempt = time.Time{}
+					f.l.Unresolved[owner.ID] = owner
 					if tc.withdrawal != "" {
 						f.mu.Lock()
 						f.mode = "refused"

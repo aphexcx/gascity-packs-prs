@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,10 +18,6 @@ import (
 	"gchat-adapter/internal/wire"
 )
 
-const lostAnswer = "POST response unavailable; delivery unknown"
-
-// UNPROVEN: the fake models /health on the same process as the claim and
-// treats an inbound receipt as a sign that the process claims by message ID.
 func healthAnswer(body string) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }
 }
@@ -38,32 +33,6 @@ func signedProcessor(t *testing.T) *retryFixture {
 
 func postSteps(rf *retryFixture, steps ...fakegc.PostStep) {
 	rf.gc.Configure(func(s *fakegc.Server) { s.Posts = steps })
-}
-
-func checkEnd(t *testing.T, rf *retryFixture, reason string, attempts int) {
-	t.Helper()
-	c := rf.change(t, messageName)
-	if c.Status != "unresolved" || c.Cause != "unknown" || c.Reason != reason || c.Attempts != attempts {
-		t.Fatalf("end = %s/%s/%q after %d posts, want unknown/%q after %d", c.Status, c.Cause, c.Reason, c.Attempts, reason, attempts)
-	}
-	rf.raises.setFail(errors.New("wake unavailable"))
-	rf.poll(t)
-	if c = rf.change(t, messageName); !c.RaisedEnd.IsZero() {
-		t.Fatal("marked before the wake was requested")
-	}
-	rf.raises.setFail(nil)
-	rf.clock.Add(time.Minute)
-	rf.poll(t)
-	rf.clock.Add(time.Hour)
-	rf.poll(t)
-	got := rf.raises.list()
-	c = rf.change(t, messageName)
-	if len(got) != 2 || !got[0].Ended || !got[1].Ended || c.RaisedEnd.IsZero() || c.Status != "unresolved" || c.Attempts != attempts {
-		t.Fatalf("after one failed try and one success: notices=%d, end marked=%t, state=%s, attempts=%d", len(got), !c.RaisedEnd.IsZero(), c.Status, c.Attempts)
-	}
-	if n := rf.gc.Fanouts(messageName); n > 1 {
-		t.Fatalf("fan-outs = %d", n)
-	}
 }
 
 func TestUnansweredPostDeletedAfterFanout(t *testing.T) {
@@ -90,9 +59,9 @@ func checkInterruptedPostNotice(t *testing.T, laterEvent string, step fakegc.Pos
 	// reads the same intent whether or not the fake actually took the turn.
 	interrupted := false
 	rf.p.opts.Save = func(l *ledger.Ledger) error {
-		if c := l.Changes[messageName]; c != nil && c.Status == "unresolved" {
+		if c := l.Changes[messageName]; c != nil && c.Reason == reasonRetry {
 			interrupted = true
-			return errors.New("stop before saving the end")
+			return errors.New("stop before saving the retry")
 		}
 		return l.Save(rf.opts.LedgerPath)
 	}
@@ -112,27 +81,30 @@ func checkInterruptedPostNotice(t *testing.T, laterEvent string, step fakegc.Pos
 	}
 	rf.poll(t)
 	rf.clock.Add(time.Hour)
+	rf.gc.Advance(2 * time.Hour)
 	rf.poll(t)
 	c = rf.change(t, messageName)
-	if c.Status != "unresolved" || c.Cause != causeUnknown || c.Reason != "interrupted POST; delivery unknown" || c.Attempts != 1 {
-		t.Fatalf("recovered %s/%s/%q, attempts=%d", c.Status, c.Cause, c.Reason, c.Attempts)
+	if laterEvent == "" {
+		if c.Status != "committed" || c.Attempts != 2 || !c.MayRepeat {
+			t.Fatalf("interrupted attempt did not recover: %+v", c)
+		}
+		return
+	}
+	if c.Status != "unresolved" || c.Cause != causeWithdrawn || !c.MayRepeat || c.Attempts != 1 {
+		t.Fatalf("bad withdrawal: %+v", c)
 	}
 	notices := rf.raises.list()
-	if len(notices) != 1 || notices[0].ID != messageName || !notices[0].Ended || c.RaisedEnd.IsZero() || rf.p.mailDue(rf.l, &c, rf.clock.Now()) {
-		t.Fatalf("end mark=%v notices=%d", c.RaisedEnd, len(notices))
+	if len(notices) != 1 || notices[0].ID != messageName || !notices[0].Ended || !strings.Contains(notices[0].Body, "may have landed") {
+		t.Fatalf("missing uncertainty warning: %+v", notices)
 	}
 	if got := rf.gc.Fanouts(messageName); got != wantFanouts {
 		t.Fatalf("fan-outs = %d, want %d", got, wantFanouts)
 	}
 }
 
-func TestUnansweredPostHealthRequiresReceiptSign(t *testing.T) {
+func TestUnansweredPostDoesNotDependOnGCProcessAge(t *testing.T) {
 	for _, signed := range []bool{false, true} {
-		name := "no_sign_one_post_and_one_notice"
-		if signed {
-			name = "sign_one_probe_and_one_repost"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(fmt.Sprintf("prior_receipt=%t", signed), func(t *testing.T) {
 			rf := retrySetup(t)
 			if signed {
 				handle(t, rf.fixture, otherEvent("sign"))
@@ -150,161 +122,48 @@ func TestUnansweredPostHealthRequiresReceiptSign(t *testing.T) {
 			rf.poll(t)
 			rf.clock.Add(time.Hour)
 			rf.poll(t)
-			c := rf.change(t, messageName)
-			posts, notices := len(rf.gc.Inbound())-before, len(rf.raises.list())
-			if signed {
-				if posts != 2 || probes.Load() != 1 || notices != 0 || c.Status != "committed" || c.Reason != "delivered" || rf.gc.Fanouts(messageName) != 1 {
-					t.Fatalf("posts=%d probes=%d notices=%d end=%s/%s fan-outs=%d", posts, probes.Load(), notices, c.Status, c.Reason, rf.gc.Fanouts(messageName))
-				}
-			} else if posts != 1 || probes.Load() != 0 || notices != 1 || c.Status != "unresolved" || c.Cause != "unknown" || c.Reason != lostAnswer || c.RaisedEnd.IsZero() {
-				t.Fatalf("posts=%d probes=%d notices=%d end=%s/%s/%s mark=%v", posts, probes.Load(), notices, c.Status, c.Cause, c.Reason, c.RaisedEnd)
+			if probes.Load() != 0 || len(rf.gc.Inbound()) != before+2 || rf.change(t, messageName).Reason != "delivered" {
+				t.Fatal("lost response must recover without a health probe")
 			}
 		})
 	}
 }
 
-func TestUnansweredPostOneTurn(t *testing.T) {
-	for _, status := range []string{"delivered", "failed"} {
-		t.Run("pending_then_"+status, func(t *testing.T) {
+func TestUnansweredPostRetriesUncertainAnswers(t *testing.T) {
+	for _, status := range []string{"no_route", "failed", "held", "partial", "http_500", "no_answer", "unknown"} {
+		t.Run(status, func(t *testing.T) {
 			rf := signedProcessor(t)
-			rf.script(wire.Delivery{Status: "pending"})
-			release, claimed := make(chan struct{}), make(chan struct{})
-			finishFirst := sync.OnceFunc(func() { close(release) })
-			defer finishFirst()
-			postSteps(rf, fakegc.PostStep{AfterClientLeft: release, After: func(*httptest.ResponseRecorder) { close(claimed) }})
-			rf.gc.Configure(func(s *fakegc.Server) {
-				s.Health = func(w http.ResponseWriter, r *http.Request) {
-					finishFirst()
-					select {
-					case <-claimed:
-						fmt.Fprint(w, `{"uptime_sec":3600}`)
-					case <-r.Context().Done():
-					}
-				}
-			})
-			handle(t, rf.fixture, event("lost", "message.created", message()))
-			c := rf.change(t, messageName)
-			if c.Status != "pending" || c.ReceiptID == "" || c.Attempts != 2 {
-				t.Fatalf("after re-post: state=%s attempts=%d receipt=%q", c.Status, c.Attempts, c.ReceiptID)
-			}
-			rf.gc.SetReceipt(c.ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: status}})
-			if err := rf.p.Pass(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if status == "failed" {
-				checkEnd(t, rf, "re-post not confirmed (failed); delivery unknown", 2)
-			} else {
-				rf.clock.Add(time.Hour)
-				rf.poll(t)
-				c = rf.change(t, messageName)
-				if c.Status != "committed" || c.Reason != "delivered" || len(rf.raises.list()) != 0 {
-					t.Fatalf("state=%s reason=%s notices=%d", c.Status, c.Reason, len(rf.raises.list()))
-				}
-			}
-			if n := rf.gc.Fanouts(messageName); n != 1 {
-				t.Fatalf("fan-outs=%d", n)
-			}
-		})
-	}
-	t.Run("unclaimed_after_disconnect", func(t *testing.T) {
-		rf := signedProcessor(t)
-		release := make(chan struct{})
-		finished := make(chan int, 1)
-		finishFirst := sync.OnceFunc(func() { close(release) })
-		defer finishFirst()
-		postSteps(rf, fakegc.PostStep{AfterClientLeft: release, HTTPStatus: 500, After: func(out *httptest.ResponseRecorder) {
-			finished <- out.Code
-		}})
-		handle(t, rf.fixture, event("lost", "message.created", message()))
-		finishFirst()
-		select {
-		case code := <-finished:
-			if code != 500 {
-				t.Fatalf("late first response = %d", code)
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatal("first handler did not finish after disconnect")
-		}
-		rf.clock.Add(time.Hour)
-		rf.poll(t)
-		c := rf.change(t, messageName)
-		if c.Status != "committed" || c.Reason != "delivered" || c.Attempts != 2 || rf.gc.Fanouts(messageName) != 1 || len(rf.raises.list()) != 0 {
-			t.Fatalf("state=%s reason=%s attempts=%d fan-outs=%d notices=%d", c.Status, c.Reason, c.Attempts, rf.gc.Fanouts(messageName), len(rf.raises.list()))
-		}
-	})
-	t.Run("gc_restarted_after_delivery", func(t *testing.T) {
-		rf := signedProcessor(t)
-		postSteps(rf, fakegc.PostStep{Drop: true, After: func(*httptest.ResponseRecorder) {
-			rf.gc.Restart(healthAnswer(`{"uptime_sec":1}`))
-		}})
-		handle(t, rf.fixture, event("lost", "message.created", message()))
-		checkEnd(t, rf, lostAnswer, 1)
-	})
-	for _, kind := range []string{"first", "old_answer_replaces_sign", "processor_rebuilt"} {
-		t.Run(kind, func(t *testing.T) {
-			rf := retrySetup(t)
-			rf.gc.Configure(func(s *fakegc.Server) { s.Health = healthAnswer(`{"uptime_sec":86400}`) })
-			if kind != "first" {
-				handle(t, rf.fixture, otherEvent("sign"))
-				if kind == "processor_rebuilt" {
-					rf.restart(t)
-				} else {
-					postSteps(rf, fakegc.PostStep{After: func(out *httptest.ResponseRecorder) {
-						out.Body.Reset()
-						out.Body.WriteString(`{"Message":{},"TargetSessionID":"example"}`)
-					}})
-					handle(t, rf.fixture, event("old", "message.created", secondMessage()))
-				}
-			}
-			postSteps(rf, fakegc.PostStep{Drop: true})
-			handle(t, rf.fixture, event("lost", "message.created", message()))
-			checkEnd(t, rf, lostAnswer, 1)
-		})
-	}
-	for name, body := range map[string]string{"absent": "", "missing_age": "{}", "zero": `{"uptime_sec":0}`, "fraction": `{"uptime_sec":3.5}`, "younger_than_sign": `{"uptime_sec":30}`, "within_post_margin": `{"uptime_sec":3}`} {
-		t.Run("health_"+name, func(t *testing.T) {
-			rf := signedProcessor(t)
-			rf.gc.Configure(func(s *fakegc.Server) {
-				if body == "" {
-					s.Health = nil
-				} else {
-					s.Health = healthAnswer(body)
-				}
-			})
-			postSteps(rf, fakegc.PostStep{Drop: true})
-			handle(t, rf.fixture, event("lost", "message.created", message()))
-			checkEnd(t, rf, lostAnswer, 1)
-		})
-	}
-}
-
-func TestUnansweredPostEnds(t *testing.T) {
-	for _, word := range []string{"no_route", "failed", "held", "partial", "http_500", "unreachable", "no_answer"} {
-		t.Run(word, func(t *testing.T) {
-			rf := signedProcessor(t)
-			second := fakegc.PostStep{}
-			switch word {
-			case "unreachable":
-				rf.gc.Configure(func(s *fakegc.Server) {
-					s.Health = func(w http.ResponseWriter, _ *http.Request) {
-						w.Header().Set("Connection", "close")
-						s.StopAccepting()
-						fmt.Fprint(w, `{"uptime_sec":3600}`)
-					}
-				})
-			case "no_answer":
-				second.Drop = true
+			again := fakegc.PostStep{}
+			switch status {
 			case "http_500":
-				second.HTTPStatus = 500
+				again.HTTPStatus = 500
+			case "no_answer":
+				again.Drop, again.HTTPStatus = true, 500
 			default:
-				rf.script(wire.Delivery{Status: word, Members: []wire.DeliveryMember{{Status: "partial"}}})
+				rf.script(wire.Delivery{Status: status})
 			}
-			postSteps(rf, fakegc.PostStep{HTTPStatus: 500, Drop: true}, second)
+			postSteps(rf, fakegc.PostStep{HTTPStatus: 500, Drop: true}, again)
 			handle(t, rf.fixture, event("lost", "message.created", message()))
-			checkEnd(t, rf, "re-post not confirmed ("+word+"); delivery unknown", 2)
-			handle(t, rf.fixture, event("again", "message.created", message()))
-			if c := rf.change(t, messageName); c.Attempts != 2 || c.Fragment != (word == "partial" || word == "held") || rf.l.Counters["no_route:"+space] != 0 {
-				t.Fatalf("attempts=%d fragment=%t no_route=%d", c.Attempts, c.Fragment, rf.l.Counters["no_route:"+space])
+			rf.restart(t)
+			rf.clock.Add(time.Minute)
+			err := rf.p.Poll(t.Context())
+			if (err != nil) != (status == "http_500") {
+				t.Fatalf("unexpected result: %v", err)
+			}
+			c := rf.change(t, messageName)
+			if c.Status != "intent" || !c.MayRepeat || c.Attempts != 2 {
+				t.Fatalf("lost retry state: %+v", c)
+			}
+			rf.clock.Add(time.Minute)
+			rf.poll(t)
+			posts := rf.gc.Inbound()
+			if rf.change(t, messageName).Reason != "delivered" || len(posts) != 4 {
+				t.Fatalf("unexpected posts: %d", len(posts))
+			}
+			for _, post := range posts[2:] {
+				if strings.Count(post.Text, "may be a repeat") != 1 || !strings.Contains(post.Text, message().CreateTime) {
+					t.Fatalf("bad warning: %q", post.Text)
+				}
 			}
 		})
 	}
@@ -313,15 +172,17 @@ func TestUnansweredPostEnds(t *testing.T) {
 func replaySnapshot(t *testing.T, attempted, legacy bool) *retryFixture {
 	t.Helper()
 	rf := signedProcessor(t)
-	postSteps(rf, fakegc.PostStep{Drop: true})
+	postSteps(rf, fakegc.PostStep{Drop: true, HTTPStatus: 500})
 	rf.gc.Configure(func(s *fakegc.Server) { s.Health = nil })
 	handle(t, rf.fixture, event("lost", "message.created", message()))
+	legacyStop(t, rf, "POST response unavailable; delivery unknown")
 	rf.poll(t)
 	rf.clock.Add(time.Hour)
 	err := rf.p.update(func(l *ledger.Ledger) {
 		c := l.Unresolved[messageName]
 		c.Status, c.Created, c.Reason, c.Cause = "intent", rf.clock.Now(), "operator replay", ""
 		c.Attempts, c.Posted, c.Fragment, c.ReceiptID = 0, time.Time{}, false, ""
+		c.NextAttempt, c.MayRepeat = time.Time{}, false
 		if !legacy {
 			c.Raised, c.RaisedEnd = time.Time{}, time.Time{}
 		}
@@ -335,7 +196,7 @@ func replaySnapshot(t *testing.T, attempted, legacy bool) *retryFixture {
 		t.Fatal(err)
 	}
 	rf.restart(t)
-	postSteps(rf, fakegc.PostStep{Drop: true})
+	postSteps(rf, fakegc.PostStep{Drop: true, HTTPStatus: 500})
 	return rf
 }
 
@@ -344,19 +205,18 @@ func checkReplaySnapshot(t *testing.T, attempted, legacy bool) {
 	rf := replaySnapshot(t, attempted, legacy)
 	before := len(rf.gc.Inbound())
 	rf.poll(t)
-	rf.clock.Add(time.Hour)
-	rf.poll(t)
-	posts, reason := 1, lostAnswer
-	if attempted {
-		posts, reason = 0, "interrupted POST; delivery unknown"
+	rf.clock.Add(3 * time.Minute)
+	rf.p.RaiseDue(t.Context())
+	if c := rf.change(t, messageName); c.Status != "intent" || !c.MayRepeat || !waitingMailed(&c) || !c.RaisedEnd.IsZero() {
+		t.Fatalf("replay failed to renew waiting state: %+v", c)
 	}
-	wantMails := 1
-	if legacy {
-		wantMails = 0
+	for range 2 {
+		rf.clock.Add(time.Minute)
+		rf.poll(t)
 	}
 	c := rf.change(t, messageName)
-	if n := len(rf.gc.Inbound()) - before; n != posts || c.Status != "unresolved" || c.Cause != "unknown" || c.Reason != reason || len(rf.raises.list()) != wantMails {
-		t.Fatalf("posts=%d end=%s/%s/%q notices=%d", n, c.Status, c.Cause, c.Reason, len(rf.raises.list()))
+	if n := len(rf.gc.Inbound()) - before; n != 2 || c.Reason != "delivered" || len(rf.raises.list()) != 2 {
+		t.Fatalf("posts=%d status=%s notices=%d", n, c.Status, len(rf.raises.list()))
 	}
 }
 
@@ -402,11 +262,11 @@ func TestUnansweredPostExistingLedger(t *testing.T) {
 	rf.clock.Add(time.Hour)
 	rf.poll(t)
 	notices := rf.raises.list()
-	if len(rf.gc.Inbound()) != 0 || len(notices) != 1 || notices[0].ID != "due" || !notices[0].Ended {
+	if len(rf.gc.Inbound()) != 0 || len(notices) != 2 || notices[0].ID != "due" || !notices[0].Ended {
 		t.Fatalf("posts=%d notices=%v", len(rf.gc.Inbound()), notices)
 	}
-	if c := rf.change(t, "interrupted"); c.Reason != "interrupted POST; delivery unknown" || c.Cause != "unknown" || c.Status != "unresolved" {
-		t.Fatal("lost the interrupted end")
+	if c := rf.change(t, "interrupted"); c.Reason != reasonRetry || !c.MayRepeat || c.Cause != "unknown" || c.Status != "intent" {
+		t.Fatal("lost the interrupted retry")
 	}
 }
 
@@ -420,6 +280,7 @@ func TestDeliveryWakeFailureLog(t *testing.T) {
 			postSteps(rf, fakegc.PostStep{Drop: true})
 			handle(t, rf.fixture, event("lost", "message.created", message()))
 			rf.raises.setFail(fmt.Errorf("private command output: %w", RaiseFailure(cause)))
+			rf.clock.Add(2 * time.Minute)
 			logs.Reset()
 			rf.p.RaiseDue(t.Context())
 			rf.p.RaiseDue(t.Context())
@@ -449,7 +310,9 @@ func checkPostOrder(t *testing.T, status string) {
 	defer close(release)
 	postSteps(rf, fakegc.PostStep{HTTPStatus: 500, Drop: true}, fakegc.PostStep{After: func(*httptest.ResponseRecorder) { close(open); <-release }})
 	done := make(chan error, 3)
-	go func() { _, err := rf.p.Handle(t.Context(), event("lost", "message.created", message())); done <- err }()
+	handle(t, rf.fixture, event("lost", "message.created", message()))
+	rf.clock.Add(time.Minute)
+	go func() { done <- rf.p.Pass(t.Context()) }()
 	select {
 	case <-open:
 	case <-done:
@@ -480,10 +343,15 @@ func checkPostOrder(t *testing.T, status string) {
 			t.Fatal("timed out")
 		}
 	}
-	if got := postedIDs(rf.fixture); !slices.Equal(got[1:], []string{messageName, messageName, secondMessage().Name, other.Changes[0].Message.Name}) {
-		t.Fatalf("post order: %v", got)
+	want := []string{messageName, messageName}
+	if status != "failed" {
+		want = append(want, secondMessage().Name)
 	}
-	wantStatus := map[string]string{"delivered": "committed", "failed": "unresolved", "pending": "pending"}
+	want = append(want, other.Changes[0].Message.Name)
+	if got := postedIDs(rf.fixture); !slices.Equal(got[1:], want) {
+		t.Fatalf("post order: %v, want %v", got, want)
+	}
+	wantStatus := map[string]string{"delivered": "committed", "failed": "intent", "pending": "pending"}
 	if c := rf.change(t, messageName); c.Status != wantStatus[status] {
 		t.Fatalf("first ended %s after %s", c.Status, status)
 	}
@@ -516,7 +384,7 @@ func checkDurableAttempts(t *testing.T, result string) {
 	second := fakegc.PostStep{}
 	switch result {
 	case "no_answer":
-		second.Drop = true
+		second.Drop, second.HTTPStatus = true, 500
 	case "gc_restarted":
 		first.HTTPStatus = 0
 		first.After = func(*httptest.ResponseRecorder) { rf.gc.Restart(healthAnswer(`{"uptime_sec":1}`)) }
@@ -526,29 +394,25 @@ func checkDurableAttempts(t *testing.T, result string) {
 	}
 	postSteps(rf, first, second)
 	handle(t, rf.fixture, event("lost", "message.created", message()))
-	want := []saved{{Status: "intent"}, {Status: "intent", Attempts: 1}}
-	if result != "gc_restarted" {
-		want = append(want, saved{Status: "intent", Attempts: 2})
+	if len(rows) < 3 || rows[0].Attempts != 0 || rows[1].Attempts != 1 || rows[2].Reason != reasonRetry {
+		t.Fatalf("missing durable pre-POST or retry state: %+v", rows)
 	}
-	receipt := rf.change(t, messageName).ReceiptID
+	rf.clock.Add(time.Minute)
+	rf.poll(t)
+	c := rf.change(t, messageName)
+	if len(rows) < 5 || rows[3].Attempts != 2 || rows[3].Reason != "" || c.Attempts != 2 || !c.MayRepeat {
+		t.Fatalf("missing second attempt checkpoint: %+v", rows)
+	}
 	if status, pending := strings.CutPrefix(result, "pending_"); pending {
-		if receipt == "" {
-			t.Fatal("missing pending receipt")
+		if c.Status != "pending" || c.ReceiptID == "" {
+			t.Fatalf("missing pending receipt: %+v", c)
 		}
-		want = append(want, saved{Status: "pending", Receipt: receipt, Attempts: 2})
-		rf.gc.SetReceipt(receipt, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: status}})
+		rf.gc.SetReceipt(c.ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: status}})
 		rf.poll(t)
 	}
-	switch result {
-	case "delivered", "pending_delivered":
-		want = append(want, saved{Status: "committed", Reason: "delivered", Receipt: receipt, Attempts: 2})
-	case "gc_restarted":
-		want = append(want, saved{Status: "unresolved", Reason: lostAnswer, Cause: "unknown", Attempts: 1})
-	case "no_answer", "pending_failed":
-		word := strings.TrimPrefix(result, "pending_")
-		want = append(want, saved{Status: "unresolved", Reason: "re-post not confirmed (" + word + "); delivery unknown", Cause: "unknown", Receipt: receipt, Attempts: 2})
-	}
-	if !slices.Equal(rows, want) {
-		t.Fatalf("saves=%+v want %+v", rows, want)
+	rf.clock.Add(time.Minute)
+	rf.poll(t)
+	if c := rf.change(t, messageName); c.Status != "committed" || c.Reason != "delivered" {
+		t.Fatalf("recovery after %s: %+v", result, c)
 	}
 }

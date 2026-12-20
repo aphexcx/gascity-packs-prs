@@ -80,7 +80,8 @@ func storedWithdrawal(t *testing.T, row withdrawalCase) (*windowFixture, string,
 		}
 		wantReason = "stored turn is malformed"
 	case "retry_bound":
-		f.now = f.now.Add(f.p.opts.RetryBound + time.Second)
+		f.now = f.now.Add(24*time.Hour + time.Second)
+		f.gc.NextDelivery = "failed"
 		_ = f.p.Poll(context.Background())
 		wantReason = reasonRetryBound
 	case "exhausted":
@@ -152,6 +153,20 @@ func storedWithdrawal(t *testing.T, row withdrawalCase) (*windowFixture, string,
 	}
 	ownerReload(t, f)
 	c = f.l.Changes[ownerID]
+	// Current writers retain these cases for retry. Exercise the separate
+	// migration promise too: old unresolved copies must remain unreplayable
+	// after an edit or withdrawal.
+	if row.Prior != "pending" && row.Prior != "malformed" {
+		if c.Status != "intent" || c.Reason != reasonRetry {
+			t.Fatalf("expected live retry for %s, got %s/%s", row.Prior, c.Status, c.Reason)
+		}
+		markUnresolved(f.l, ownerID, c, wantReason, f.now)
+		if err := f.l.Save(f.opts.LedgerPath); err != nil {
+			t.Fatal(err)
+		}
+		ownerReload(t, f)
+		c = f.l.Changes[ownerID]
+	}
 	wantStatus := "unresolved"
 	if row.Prior == "pending" {
 		wantStatus = "pending"

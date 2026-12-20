@@ -28,7 +28,7 @@ func refusedCheckpointTurn(t *testing.T) (*windowFixture, string, string) {
 	return f, member.Name, anchor.Name
 }
 
-func TestMergedCheckpointWithoutRecordedEditRaisesEndNotice(t *testing.T) {
+func TestMergedCheckpointWaitsForRecordedEdit(t *testing.T) {
 	f, member, anchor := refusedCheckpointTurn(t)
 	mediaState(f.l, member).Revision = f.l.Messages[member].Revision.Add(time.Second)
 	posted := len(f.gc.Inbound())
@@ -37,15 +37,21 @@ func TestMergedCheckpointWithoutRecordedEditRaisesEndNotice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ended := f.l.Unresolved[anchor]
-	if ended == nil || ended.Reason != "stored turn is malformed" {
-		t.Fatal("expected the stored turn to end unresolved")
+	f.advance(t, 3*time.Minute)
+	waiting := f.l.Changes[anchor]
+	if waiting.Status != "intent" || waiting.LastFailure != "stored turn is malformed" || f.l.Unresolved[anchor] != nil {
+		t.Fatal("expected a retry with the stale turn withheld")
 	}
-	if got := endNotices(f, anchor); got != 1 {
-		t.Fatalf("end notices for the turn = %d, want 1", got)
+	if len(f.mails) != 1 || f.mails[0].Ended {
+		t.Fatalf("expected one waiting mail: %+v", f.mails)
 	}
 	if len(f.gc.Inbound()) != posted {
 		t.Fatal("posted the turn after its checkpoint advanced")
+	}
+	recordCheckpointEdit(t, f, member, f.l.Media[member].Revision, "updated")
+	f.advance(t, time.Minute)
+	if posts := f.gc.Inbound(); len(posts) != posted+1 || !strings.Contains(posts[posted].Text, "updated") {
+		t.Fatal("repaired turn did not recover")
 	}
 }
 

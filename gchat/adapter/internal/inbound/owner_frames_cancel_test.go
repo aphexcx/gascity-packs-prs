@@ -59,12 +59,12 @@ func TestChatOwnerCancelledLookupKeepsTheTurn(t *testing.T) {
 		ready func(t *testing.T, rf *retryFixture) int
 	}{
 		{"an operator's replay", func(t *testing.T, rf *retryFixture) int {
-			// gc refuses the first POST before it claims the message, so
-			// the turn is unresolved and gc holds no delivery of it.
+			// Model a legacy operator replay after a rejection.
 			rf.gc.Configure(func(s *fakegc.Server) { s.Posts = []fakegc.PostStep{{HTTPStatus: 400}} })
 			m := message()
 			m.CreateTime = retryStart.Format(time.RFC3339Nano)
 			handle(t, rf.fixture, event("c1", "message.created", m))
+			legacyStop(t, rf, "gc rejected the POST: HTTP 400")
 			replay(t, rf, messageName)
 			return 1
 		}},

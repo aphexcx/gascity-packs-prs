@@ -511,12 +511,16 @@ func TestCrashPointsOfAMergedTurn(t *testing.T) {
 				}
 			}
 			f.turns(t, 1)
+			if len(f.l.Unresolved) != 0 {
+				t.Fatal("crash left an unresolved turn")
+			}
 			if point == "posted" {
-				if len(f.l.Unresolved) != 1 || len(f.mails) != 1 {
-					t.Fatalf("unresolved=%d mails=%d", len(f.l.Unresolved), len(f.mails))
+				f.gc.Advance(2 * time.Hour)
+				f.advance(t, time.Minute)
+				posts := f.turns(t, 2)
+				if !strings.Contains(posts[1].Text, "may be a repeat") || posts[0].ProviderMessageID != posts[1].ProviderMessageID {
+					t.Fatal("interrupted merged POST lost its warning or identity")
 				}
-			} else if len(f.l.Unresolved) != 0 {
-				t.Fatal("safe crash unresolved")
 			}
 		})
 	}
@@ -549,9 +553,17 @@ func TestMergedTurnIsOneDelivery(t *testing.T) {
 			if len(posts) != want {
 				t.Fatalf("POSTs=%d want=%d", len(posts), want)
 			}
-			for _, w := range posts {
-				if w.Text != posts[0].Text || w.ProviderMessageID != posts[0].ProviderMessageID {
-					t.Fatal("retry changed frozen bytes")
+			for i, w := range posts {
+				text := w.Text
+				if row == "partial" && i > 0 {
+					warning, rest, ok := strings.Cut(text, "\n")
+					if !ok || !strings.Contains(warning, "may be a repeat") {
+						t.Fatal("missing fragment warning")
+					}
+					text = rest
+				}
+				if text != posts[0].Text || w.ProviderMessageID != posts[0].ProviderMessageID {
+					t.Fatal("retry changed frozen payload")
 				}
 			}
 			if row == "pending" {
@@ -564,14 +576,14 @@ func TestMergedTurnIsOneDelivery(t *testing.T) {
 				f.turns(t, 1)
 			}
 			if row == "partial" {
-				if len(f.l.Unresolved) != 1 {
-					t.Fatal("not one unresolved")
+				if len(f.l.Unresolved) != 0 {
+					t.Fatal("partial turn stopped")
 				}
 				f.advance(t, time.Minute)
-				if len(f.mails) != 1 {
-					t.Fatal("not one mail")
+				f.turns(t, 5)
+				if len(f.mails) != 0 {
+					t.Fatal("early mail")
 				}
-				f.turns(t, 4)
 			}
 		})
 	}

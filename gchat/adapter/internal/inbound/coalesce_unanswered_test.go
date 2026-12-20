@@ -59,21 +59,17 @@ func turnTextPOSTs(f *windowFixture) int {
 	return n
 }
 
-// A deletion or an edit that reaches the adapter before its first recovery
-// pass must not turn a merged turn's unanswered POST into a silent, re-keyed
-// or re-rendered end.
-func TestUnansweredMergedTurnIsClassifiedBeforeAWithdrawal(t *testing.T) {
+// An interrupted merged turn can only resend the surviving text. Its
+// retries keep the original key and warn about the unanswered attempt.
+func TestUnansweredMergedTurnRefreshesBeforeRetry(t *testing.T) {
 	for _, row := range []string{"member_deleted", "member_edited", "owner_deleted", "all_deleted"} {
 		t.Run(row, func(t *testing.T) {
 			f, a, b := unansweredMergedTurn(t)
-			posted := f.l.Changes[b.Name].Event
+			key := f.l.Changes[b.Name].MessageKey
 			f.now = f.now.Add(time.Second)
 			if row == "member_edited" {
 				a.Text, a.LastUpdateTime = "current-text", f.now.Format(time.RFC3339Nano)
 				f.handle(t, event("edited-a", "message.updated", a))
-				if got := f.l.Changes[b.Name]; got == nil || got.Event != posted {
-					t.Errorf("the edit's own save re-rendered the attempted turn")
-				}
 			}
 			if row == "member_deleted" || row == "all_deleted" {
 				f.handle(t, event("deleted-a", "message.deleted", a))
@@ -84,22 +80,28 @@ func TestUnansweredMergedTurnIsClassifiedBeforeAWithdrawal(t *testing.T) {
 			_ = f.p.Poll(context.Background())
 			f.now = f.now.Add(time.Hour)
 			_ = f.p.Poll(context.Background())
-			owner := f.l.Changes[b.Name]
-			if owner == nil || owner.Status != "unresolved" || owner.Cause != causeUnknown || owner.Reason != "interrupted POST; delivery unknown" || owner.Attempts != 1 {
-				t.Errorf("owner ended %+v", owner)
+			if row == "all_deleted" {
+				if turnTextPOSTs(f) != 0 || endNotices(f, b.Name) != 1 {
+					t.Fatal("fully withdrawn turn was replayed or silently lost")
+				}
+				return
 			}
-			if got := endNotices(f, b.Name); got != 1 {
-				t.Errorf("end notices for the attempted turn = %d, want 1 (all mails: %d)", got, len(f.mails))
+			survivor, withdrawn := b.Name, "body-001"
+			if row == "owner_deleted" {
+				survivor, withdrawn = a.Name, "body-002"
 			}
-			if member := f.l.Changes[a.Name]; member == nil || member.Status == "intent" || member.Status == "pending" || f.l.Delivery(member) != owner {
-				t.Errorf("member left its attempted turn: %+v", member)
+			if c := f.l.Changes[survivor]; c.MessageKey != key || !c.MayRepeat {
+				t.Fatalf("survivor lost its identity or warning: %+v", c)
 			}
-			if got := turnTextPOSTs(f); got != 0 {
-				t.Errorf("the turn's text was posted %d more times", got)
+			if n := turnTextPOSTs(f); n != 1 {
+				t.Fatalf("survivor posted %d times", n)
 			}
-			for id, c := range f.l.Changes {
-				if c.Status == "unresolved" && c.Reason == reasonWithdrawn && c.Attempts > 0 {
-					t.Errorf("%s: an attempt with no answer ended withdrawn", id)
+			for _, post := range f.gc.Inbound() {
+				if strings.Contains(post.Text, withdrawn) {
+					t.Errorf("stale body: %q", post.Text)
+				}
+				if strings.Contains(post.Text, "body-00") && !strings.Contains(post.Text, "may be a repeat") {
+					t.Fatal("unmarked repeat")
 				}
 			}
 		})
@@ -234,9 +236,7 @@ func TestRetiredMergedDeletionPutsTheDeletedMarkBack(t *testing.T) {
 	}
 }
 
-// One constructor serves both designs: the proof memory of an unanswered POST
-// and the recovery of held acts are both ready before the first pass.
-func TestNewKeepsTheUnansweredMemoryAndRecoversHeldActs(t *testing.T) {
+func TestNewKeepsTheDeliveryKeyAndRecoversHeldActs(t *testing.T) {
 	f := windowSetup(t, "8s")
 	f.disk()
 	m := f.send(t, 1, "message.created", nil)
@@ -244,8 +244,8 @@ func TestNewKeepsTheUnansweredMemoryAndRecoversHeldActs(t *testing.T) {
 		t.Fatal("no held act")
 	}
 	ownerReload(t, f)
-	if f.p.unanswered == nil {
-		t.Fatal("the unanswered-POST memory is nil: recording a proof would panic")
+	if f.l.Changes[m.Name].MessageKey == "" {
+		t.Fatal("missing durable delivery key")
 	}
 	if !f.p.recoverHeld[m.Name] || f.p.windowChanged == nil || f.p.windowWait == nil {
 		t.Fatal("a held act was not marked for recovery, or the window worker has no wait")

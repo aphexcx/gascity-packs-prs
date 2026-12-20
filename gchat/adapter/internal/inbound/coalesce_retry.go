@@ -17,6 +17,7 @@ const (
 	mergedUnchanged mergedRefresh = iota
 	mergedChanged
 	mergedHeld
+	mergedMalformed
 )
 
 // refreshMerged runs inside the withdrawing act's save, and again before a
@@ -36,8 +37,7 @@ func (p *Processor) refreshMerged(l *ledger.Ledger, owner *ledger.ChangeState) m
 	for _, id := range owner.Members {
 		member := l.Changes[id]
 		if member == nil {
-			markUnresolved(l, owner.ID, owner, "stored turn is malformed", p.opts.Now())
-			return mergedChanged
+			return mergedMalformed
 		}
 		copy := *member
 		copy.Event, copy.Kind = member.OriginalEvent(), member.OriginalKind()
@@ -57,8 +57,7 @@ func (p *Processor) refreshMerged(l *ledger.Ledger, owner *ledger.ChangeState) m
 			}
 			var w wire.InboundMessage
 			if latest == nil || json.Unmarshal([]byte(latest.OriginalEvent()), &w) != nil {
-				markUnresolved(l, owner.ID, owner, "stored turn is malformed", p.opts.Now())
-				return mergedChanged
+				return mergedMalformed
 			}
 			w.ProviderMessageID = member.ID
 			w.Text = strings.TrimPrefix(w.Text, "[catch-up]\n")
@@ -107,8 +106,7 @@ func (p *Processor) refreshMerged(l *ledger.Ledger, owner *ledger.ChangeState) m
 	}
 	w, _, err := p.merged(survivors, anchor)
 	if err != nil {
-		markUnresolved(l, owner.ID, owner, "stored turn is malformed", p.opts.Now())
-		return mergedChanged
+		return mergedMalformed
 	}
 	raw, _ := json.Marshal(w)
 	// Retirement mutates the old owner. Capture the turn's delivery state
@@ -132,6 +130,12 @@ func (p *Processor) refreshMerged(l *ledger.Ledger, owner *ledger.ChangeState) m
 			c.Status, c.Created = "intent", delivery.Created
 			if anchor != owner.ID {
 				c.Attempts, c.Fragment = delivery.Attempts, delivery.Fragment
+				c.MessageKey, c.MayRepeat = delivery.MessageKey, delivery.MayRepeat
+				if c.MessageKey == "" {
+					c.MessageKey = sourceKey(delivery.Space, delivery.ID)
+				}
+				c.SourceTime = delivery.SourceTime
+				c.Raised, c.RaisedEnd = delivery.Raised, delivery.RaisedEnd
 				c.Reason, c.Cause = delivery.Reason, delivery.Cause
 				c.NextAttempt, c.Posted = delivery.NextAttempt, delivery.Posted
 			}

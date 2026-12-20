@@ -239,31 +239,9 @@ func TestOwnerChangeKeepsDeliveryState(t *testing.T) {
 						}
 					}
 				}
-				want := 1
-				reason := "interrupted POST; delivery unknown"
-				attempts := 1
-				if outcome == "partial" {
-					want = 0
-					reason = reasonExhausted
-					attempts = firstPOSTs
-				}
-				if accepted != want || count > firstPOSTs {
-					t.Errorf("survivor POSTs=%d accepted=%d want accepted=%d, at most %d POSTs", count, accepted, want, firstPOSTs)
-				}
 				a, b := f.l.Changes[space+"/messages/m001"], f.l.Changes[space+"/messages/m002"]
-				if outcome == "unsaved" {
-					// An attempt with no answer keeps its own id and ends unknown; the
-					// withdrawal only clears what could be replayed.
-					if a.Status != "committed" || a.Reason != "coalesced" || a.MemberOf != b.ID {
-						t.Errorf("member state: %+v", a)
-					}
-					if b.Status != "unresolved" || b.Reason != reason || b.Attempts != attempts || b.Fragment || b.Event != "" {
-						t.Errorf("unanswered owner state: %+v", b)
-					}
-					return
-				}
-				if a.Status != "unresolved" || a.Reason != reason || a.Attempts != attempts || a.Fragment != (outcome == "partial") || a.Event == "" {
-					t.Errorf("survivor state: %+v", a)
+				if count <= firstPOSTs || accepted == 0 && outcome == "unsaved" || !a.MayRepeat || a.MessageKey == "" || a.MessageKey != b.MessageKey || a.Fragment != (outcome == "partial") {
+					t.Errorf("survivor POSTs=%d accepted=%d identity=%q original=%q", count, accepted, a.MessageKey, b.MessageKey)
 				}
 				if b.Status != "unresolved" || b.Reason != reasonWithdrawn || b.Attempts != 1 || b.Fragment != (outcome == "partial") || b.Event != "" {
 					t.Errorf("retired owner state: %+v", b)
@@ -279,33 +257,20 @@ func TestOwnerChangeDeliveryClass(t *testing.T) {
 			for _, path := range []string{"record", "resume"} {
 				t.Run(outcome+"/"+withdrawal+"/"+path, func(t *testing.T) {
 					f, posts := ownerExercise(t, outcome, withdrawal, path, false, 3)
-					turnPosts := 0
-					for _, p := range posts {
-						if strings.Contains(p.Message.Text, "body-001") || strings.Contains(p.Message.Text, "body-002") {
-							turnPosts++
+					ambiguous := outcome == "unsaved" || outcome == "pre_post_crash" || outcome == "answer_lost" || outcome == "partial"
+					for i, post := range posts {
+						if i == 0 {
+							continue
 						}
-					}
-					if outcome == "partial" && turnPosts > firstPOSTs {
-						t.Errorf("turn used %d POSTs across all keys", turnPosts)
-					}
-					for _, body := range []string{"body-001", "body-002"} {
-						accepted, count := 0, 0
-						for _, p := range posts {
-							if strings.Contains(p.Message.Text, body) {
-								count++
-								if p.Accepted {
-									accepted++
-								}
-							}
+						text := post.Message.Text
+						if !strings.Contains(text, "body-001") && !strings.Contains(text, "body-002") {
+							continue
 						}
-						if accepted > 1 {
-							t.Errorf("%s accepted %d times", body, accepted)
+						if outcome == "delivered" {
+							t.Errorf("confirmed delivery repeated at POST %d", i+1)
 						}
-						if (outcome == "unsaved" || outcome == "pre_post_crash" || outcome == "answer_lost") && count != 1 {
-							t.Errorf("ambiguous %s was automatically POSTed again: %d attempts", body, count)
-						}
-						if outcome == "partial" && count > firstPOSTs {
-							t.Errorf("%s in %d POSTs after a fragment", body, count)
+						if ambiguous && !strings.Contains(text, "may be a repeat") {
+							t.Errorf("unmarked repeat at POST %d", i+1)
 						}
 					}
 					withdrawn := "body-002"

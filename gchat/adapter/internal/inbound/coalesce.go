@@ -186,13 +186,13 @@ func (p *Processor) flushSpace(ctx context.Context, space string, catchUp, force
 		if len(acts) == 0 {
 			return nil
 		}
-		// A damaged member is its own unresolved delivery. Remove it before
-		// rendering so it cannot poison its neighbors or every window pass.
+		// Release a damaged member from the window. Recheck its saved payload
+		// on the retry schedule without rendering a malformed group.
 		malformed := false
 		for _, c := range acts {
 			var w wire.InboundMessage
 			if json.Unmarshal([]byte(c.Event), &w) != nil || w.ProviderMessageID != c.ID {
-				if err := p.unresolved(c.ID, "stored turn is malformed"); err != nil {
+				if err := p.scheduleRetry(c.ID, causeUnknown, false, "stored turn is malformed", ""); err != nil {
 					return err
 				}
 				malformed = true

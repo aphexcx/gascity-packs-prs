@@ -115,6 +115,8 @@ func ReconcileNeverSilent(l *ledger.Ledger, notices *neversilent.Engine) error {
 			}
 		case c.NoticeDelivered:
 			err = notices.ResultAt(id, "delivered", nil, c.NoticeAt)
+		case c.Status == "intent" && c.Reason == reasonRetry && c.RetryNotice != "":
+			err = notices.ResultAt(id, c.RetryNotice, nil, c.NoticeAt)
 		case c.Status == "unresolved":
 			err = notices.StopAt(id, strings.HasPrefix(c.Reason, "gc rejected the POST:"), c.NoticeAt)
 		case c.Status == "committed" && c.Reason == "no_route":

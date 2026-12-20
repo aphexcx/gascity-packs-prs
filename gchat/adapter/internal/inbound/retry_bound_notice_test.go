@@ -31,46 +31,31 @@ func TestUnansweredPostSameLifeRetryBoundNotice(t *testing.T) {
 					t.Fatal("expected stopped-city error")
 				}
 				mails := rf.raises.list()
-				if len(mails) != 1 || mails[0].Ended || !strings.Contains(mails[0].Body, "Retrying until") {
-					t.Fatal("expected a current-life waiting notice naming its deadline")
+				if len(mails) != 1 || mails[0].Ended || !strings.Contains(mails[0].Body, "delivery or withdrawal") {
+					t.Fatal("expected a current-life waiting notice without a deadline")
 				}
 			}
 			rf.clock.Set(retryStart.Add(24 * time.Hour))
-			if err := rf.p.Pass(t.Context()); err != nil {
-				t.Fatal(err)
+			if err := rf.p.Poll(t.Context()); err == nil {
+				t.Fatal("stopped city did not retry")
 			}
-			end := rf.change(t, messageName)
-			dueAtEnd := rf.p.mailDue(rf.l, &end, rf.clock.Now())
-			if dueAtEnd == waiting {
-				t.Fatal("unexpected eligibility before any end-notice try")
+			if mails := rf.raises.list(); len(mails) != 1 || mails[0].Ended {
+				t.Fatalf("waiting: %+v", mails)
 			}
-			rf.poll(t)
-			endOffers := 0
-			for _, notice := range rf.raises.list() {
-				if notice.Ended {
-					endOffers++
-				}
-			}
-			// Reload the current build's saved end and advance another hour.
 			rf.restart(t)
 			rf.clock.Add(time.Hour)
-			rf.poll(t)
-
+			if err := rf.p.Poll(t.Context()); err == nil {
+				t.Fatal("stopped city did not retry after restart")
+			}
 			c := rf.change(t, messageName)
-			due := rf.p.mailDue(rf.l, &c, rf.clock.Now())
-			t.Logf("waiting_notice=%t status=%s cause=%s reason=%q due_at_end=%t end_offers=%d end_mark=%t due_at_25h=%t",
-				waiting, c.Status, c.Cause, c.Reason, dueAtEnd, endOffers, !c.RaisedEnd.IsZero(), due)
-			if c.Status != "unresolved" || c.Cause != "unknown" || c.Reason != reasonRetryBound || due {
-				t.Fatal("unexpected terminal state")
+			if c.Status != "intent" || c.NextAttempt.IsZero() || !c.RaisedEnd.IsZero() || len(rf.raises.list()) != 0 {
+				t.Fatalf("lost retry state at 25 hours: %+v", c)
 			}
-			if len(rf.raises.list()) != 0 {
-				t.Fatal("unexpected offer after restart")
-			}
-			if waiting && (!c.RaisedEnd.IsZero() || endOffers != 0) {
-				t.Fatal("waiting notice did not suppress the retry-bound end")
-			}
-			if !waiting && (c.RaisedEnd.IsZero() || endOffers != 1) {
-				t.Fatal("control did not get its end notice")
+			rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = false })
+			rf.clock.Add(time.Minute)
+			rf.poll(t)
+			if mails := rf.raises.list(); len(mails) != 1 || !mails[0].Ended || !strings.Contains(mails[0].Body, "landed") {
+				t.Fatalf("recovery: %+v", mails)
 			}
 		})
 	}

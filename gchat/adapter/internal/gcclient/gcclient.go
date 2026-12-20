@@ -300,6 +300,9 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 	}
 	req.Header.Set(wire.RequestHeader, "gc-gchat-adapter")
 	req.Header.Set("Content-Type", "application/json")
+	if env, ok := body.(wire.InboundEnvelope); ok && env.Message.MessageKey != "" {
+		req.Header.Set("X-GChat-Message-Key", env.Message.MessageKey)
+	}
 	if method == http.MethodPost && path == "adapters" {
 		// The same registration can be retried after a lost response or a
 		// coalesced reconnect. A changed registration must get a new key.

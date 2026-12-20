@@ -123,11 +123,8 @@ func crashWindowShape(c *ledger.ChangeState) bool {
 	return c.Status == "intent" && c.Reason == "retry" && c.Attempts >= firstPOSTs && c.Cause == ""
 }
 
-// F4 (ruling C): the read's ledger-file probe. A ledger written by 0.5.0's
-// own Save holds the crash-window record. At d4a95db the first poll POSTed it
-// a fifth time. Wanted: never POSTed, unresolved as 0.5.0 would have ended it,
-// one mail that says gc's last answer is not known.
-func TestLedger050CrashWindowRecordIsNeverPosted(t *testing.T) {
+// The 0.5.0 fixture has no answer for the fourth attempt. Retry as ambiguous.
+func TestLedger050CrashWindowRecordRecovers(t *testing.T) {
 	rf := retrySetup(t)
 	fixture, err := os.ReadFile("../ledger/testdata/ledger-0.5.0.json")
 	if err != nil {
@@ -147,24 +144,12 @@ func TestLedger050CrashWindowRecordIsNeverPosted(t *testing.T) {
 		rf.poll(t)
 		rf.clock.Add(time.Minute)
 	}
-	if got := postedIDs(rf.fixture); slices.Contains(got, crashWindow) {
-		t.Fatalf("the 0.5.0 crash-window record was POSTed: %v", got)
+	if got := postedIDs(rf.fixture); !slices.Contains(got, crashWindow) {
+		t.Fatalf("missing legacy retry: %v", got)
 	}
 	c := rf.change(t, crashWindow)
-	if c.Status != "unresolved" || c.Reason != "delivery retries exhausted" || c.Cause != "unknown" || rf.l.Unresolved[crashWindow] == nil {
+	if c.Status != "committed" || c.Reason != "delivered" || !c.MayRepeat || c.MessageKey == "" {
 		t.Fatalf("crash-window record: %+v", c)
-	}
-	var mails []Raise
-	for _, x := range rf.raises.list() {
-		if x.ID == crashWindow {
-			mails = append(mails, x)
-		}
-	}
-	if len(mails) != 1 {
-		t.Fatalf("mails for the crash-window record: %d", len(mails))
-	}
-	if body := mails[0].Body; !strings.Contains(body, "older version") || strings.Contains(body, "partial") {
-		t.Fatalf("the mail claims an answer that is not known:\n%s", body)
 	}
 }
 
@@ -198,6 +183,7 @@ func TestNoSaveWritesTheCrashWindowShape(t *testing.T) {
 	}
 	rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = false })
 	rf.script(wire.Delivery{Status: "pending"})
+	due()
 	rf.poll(t)
 	if c := rf.change(t, messageName); c.Status != "pending" {
 		t.Fatalf("walk: %+v", c)
@@ -220,11 +206,7 @@ func TestNoSaveWritesTheCrashWindowShape(t *testing.T) {
 	}
 }
 
-// F5 (ruling F): gc puts "held" above "partial" in its summary, so a fan-out
-// with one held member and one partial member answers "held". Each retry can
-// paste another fragment into the partial member. At d4a95db the read's
-// probe made 24 POSTs in 20 minutes. Wanted: the four-POST bound of "partial".
-func TestHeldWithAPartialMemberKeepsThePartialBound(t *testing.T) {
+func TestHeldWithAPartialMemberKeepsRetrying(t *testing.T) {
 	rf := retrySetup(t)
 	heldPartial := wire.Delivery{Status: "held", DeliveredBytes: 40, ExpectedBytes: 240, Members: []wire.DeliveryMember{
 		{Status: "held", ExpectedBytes: 120}, {Status: "partial", DeliveredBytes: 40, ExpectedBytes: 120}}}
@@ -235,7 +217,7 @@ func TestHeldWithAPartialMemberKeepsThePartialBound(t *testing.T) {
 		rf.poll(t)
 	}
 	c := rf.change(t, messageName)
-	if posts := len(rf.gc.Inbound()); posts != 4 || c.Status != "unresolved" || c.Reason != "delivery retries exhausted" {
+	if posts := len(rf.gc.Inbound()); posts <= 4 || c.Status != "intent" || !c.Fragment || !c.MayRepeat {
 		t.Fatalf("held with a partial member: %d POSTs in 20 minutes, %s %q after %d", posts, c.Status, c.Reason, c.Attempts)
 	}
 }
@@ -251,76 +233,36 @@ func mailsFor(rf *retryFixture, id string) []Raise {
 	return out
 }
 
-// F3 (ruling D): the read's probe, one stuck head and three messages behind
-// it, gave four mails in one pass at d4a95db. Wanted: one mail, for the head,
-// naming the three behind it at that time; not sent again when the count
-// changes. Then the head lands and the next one sticks: its own mail. At the
-// bound each held-back message is mailed on its own as unresolved, and the
-// head, mailed while waiting, gets no second mail for the bound its mail named.
-func TestStuckHeadIsMailedOnceNamingTheMessagesBehindIt(t *testing.T) {
+func TestWaitingAndRecoveryMailPerDeliveryInABurst(t *testing.T) {
 	rf := retrySetup(t)
 	rf.script(repeat(400, failedWith(draftDeferred))...)
 	names := handleBurst(t, rf, 4)
-	head, behind := names[0], names[1:]
 	// The head's in-gate waits took 7 s: the last is recorded at +10 s.
 	if c := rf.change(t, names[3]); !c.Created.Equal(retryStart.Add(10 * time.Second)) {
 		t.Fatalf("last recorded at %s", c.Created)
 	}
 	rf.clock.Set(retryStart.Add(2*time.Minute + 10*time.Second))
 	rf.poll(t)
-	got := rf.raises.list()
-	if len(got) != 1 || got[0].ID != head {
-		t.Fatalf("one stuck head and three behind gave %d mails, want one for %s", len(got), head)
-	}
-	if !strings.Contains(got[0].Body, "Waiting behind it: 3 later messages of this space") || !strings.Contains(got[0].Body, "gc gchat status") {
-		t.Fatalf("the head's mail does not name the three behind it:\n%s", got[0].Body)
-	}
-	m := message()
-	m.Name, m.CreateTime = burstMessage(5), "2026-10-22T10:00:05Z"
-	handle(t, rf.fixture, event("burst-5", "message.created", m))
-	for range 10 {
-		rf.clock.Add(time.Minute)
-		rf.poll(t)
-	}
-	if got := rf.raises.list(); len(got) != 1 {
-		t.Fatalf("mailed again while the head waits or the count changed: %+v", got)
-	}
-
-	// The head lands; the next one is refused in turn and is the stuck head.
-	rf.script(append([]wire.Delivery{{Status: "delivered"}}, repeat(400, failedWith(draftDeferred))...)...)
-	rf.clock.Set(rf.change(t, head).NextAttempt)
 	rf.poll(t)
-	if c := rf.change(t, head); c.Status != "committed" {
-		t.Fatalf("head: %s %q", c.Status, c.Reason)
+	for _, name := range names {
+		if got := mailsFor(rf, name); len(got) != 1 || got[0].Ended {
+			t.Fatalf("waiting mail for %s: %+v", name, got)
+		}
 	}
+	if !strings.Contains(mailsFor(rf, names[0])[0].Body, "3 later messages") {
+		t.Fatal("head mail missing queue depth")
+	}
+	rf.script()
+	rf.clock.Add(25 * time.Hour)
 	rf.poll(t)
-	got = mailsFor(rf, behind[0])
-	if len(got) != 1 || !strings.Contains(got[0].Body, "Waiting behind it: 3 later messages") || len(rf.raises.list()) != 2 {
-		t.Fatalf("the next stuck head was not mailed on its own once: %d mails in all, %+v", len(rf.raises.list()), got)
-	}
-
-	// At the bound: the head (behind[0]) ends at the bound its mail named and
-	// gets no second mail; each message behind it gets one unresolved mail.
-	rf.clock.Set(retryStart.Add(25 * time.Hour))
-	for range 3 {
-		rf.poll(t)
-	}
-	if got := mailsFor(rf, behind[0]); len(got) != 1 {
-		t.Fatalf("the head was mailed again at the bound its mail named: %d", len(got))
-	}
-	for _, name := range append(behind[1:], burstMessage(5)) {
-		got := mailsFor(rf, name)
-		if c := rf.change(t, name); c.Status != "unresolved" || c.Reason != "not delivered within the retry bound" || len(got) != 1 || !strings.Contains(got[0].Body, "stopped trying") {
-			t.Fatalf("%s at its bound: %s %q, %d mails", name, c.Status, c.Reason, len(got))
+	rf.poll(t)
+	for _, name := range names {
+		if got := mailsFor(rf, name); len(got) != 2 || !got[1].Ended || !strings.Contains(got[1].Body, "landed") {
+			t.Fatalf("recovery mail for %s: %+v", name, got)
 		}
 	}
 }
 
-// F6 (ruling E): the read's sequence. A message mailed at two minutes as
-// waiting went on retrying, got "pending", and its receipt concluded pending
-// without member rows: unresolved, and at d4a95db one mail in all, which said
-// the adapter keeps trying. Wanted: exactly one second mail that says it has
-// ended and will not arrive, once across a restart too.
 func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
 	for _, restart := range []string{"none", "before the second mail", "after the second mail"} {
 		t.Run(restart, func(t *testing.T) {
@@ -335,7 +277,7 @@ func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
 			rf.script(wire.Delivery{Status: "pending"})
 			rf.clock.Set(rf.change(t, messageName).NextAttempt)
 			rf.poll(t)
-			rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending"}})
+			rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "delivered"}})
 			if restart == "before the second mail" {
 				if err := rf.p.Pass(context.Background()); err != nil {
 					t.Fatal(err)
@@ -351,7 +293,7 @@ func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
 				rf.poll(t)
 			}
 			c := rf.change(t, messageName)
-			if c.Status != "unresolved" || c.Reason != "receipt concluded with pending delivery" {
+			if c.Status != "committed" || c.Reason != "delivered" {
 				t.Fatalf("ended: %s %q", c.Status, c.Reason)
 			}
 			// A restart starts a new mail log: count the mails after the first.
@@ -372,7 +314,7 @@ func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
 			if !got[0].Ended || strings.Contains(got[0].Body, "will not arrive") {
 				t.Fatalf("second mail: ended %v, claims the message will not arrive:\n%s", got[0].Ended, got[0].Body)
 			}
-			for _, want := range []string{"stopped trying", "receipt concluded with pending delivery", "earlier mail", "will not deliver it again on its own", "gc gchat resolve " + messageName} {
+			for _, want := range []string{"landed", messageName} {
 				if !strings.Contains(body, want) {
 					t.Fatalf("second mail lacks %q:\n%s", want, body)
 				}
@@ -412,10 +354,22 @@ func TestWaitingMailSaysTheMessageStillArrives(t *testing.T) {
 }
 
 // R3-1 counts mails per life: replay renews the end mail allowance too.
+// Simulate pre-upgrade records. Only those records and withdrawals
+// still need the operator's resolve/replay path.
+func legacyStop(t *testing.T, rf *retryFixture, reason string) {
+	t.Helper()
+	if err := rf.p.update(func(l *ledger.Ledger) {
+		markUnresolved(l, messageName, l.Changes[messageName], reason, rf.clock.Now())
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMessageFirstMailedAsEndedGetsANewEndMailAfterReplay(t *testing.T) {
 	rf := retrySetup(t)
 	rf.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "surprise" })
 	handle(t, rf.fixture, event("ended-first", "message.created", message()))
+	legacyStop(t, rf, "unrecognized delivery status")
 	rf.poll(t)
 	c := rf.change(t, messageName)
 	if got := mailsFor(rf, messageName); len(got) != 1 || !got[0].Ended || c.Raised.IsZero() || c.RaisedEnd.IsZero() || rf.l.Unresolved[messageName].RaisedEnd.IsZero() {
@@ -424,6 +378,8 @@ func TestMessageFirstMailedAsEndedGetsANewEndMailAfterReplay(t *testing.T) {
 	rf.clock.Add(time.Second)
 	replay(t, rf, messageName)
 	rf.gc.Configure(func(s *fakegc.Server) { s.NextDelivery = "surprise" })
+	rf.poll(t)
+	legacyStop(t, rf, "unrecognized delivery status")
 	for range 3 {
 		rf.poll(t)
 		rf.clock.Add(time.Hour)
@@ -480,10 +436,12 @@ func TestEndMailIsNotShadowedByALostWaitingMail(t *testing.T) {
 	rf.poll(t)
 	rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending"}})
 	rf.poll(t)
+	rf.gc.Advance(2 * time.Hour)
 	rf.clock.Add(2 * time.Minute)
 	rf.poll(t)
+	rf.poll(t)
 	c := rf.change(t, messageName)
-	if c.Status != "unresolved" || c.RaisedEnd.IsZero() {
+	if c.Status != "committed" || c.RaisedEnd.IsZero() {
 		t.Fatalf("ended: %s %q, raised_end %s", c.Status, c.Reason, c.RaisedEnd)
 	}
 	if len(g.delivered) != 2 || !g.delivered[1].Ended {
@@ -517,15 +475,14 @@ func TestWithdrawnAfterAWaitingMailGetsItsEndMail(t *testing.T) {
 	}
 }
 
-// R3-1: a replay's new waiting mail names the messages behind it and its
-// current retry bound, so those messages need no separate waiting mail.
-func TestReplayedHeadMailsItsNewWaitAndCoversTheMessagesBehindIt(t *testing.T) {
+func TestReplayedHeadAndFollowingMessageEachReportTheirWait(t *testing.T) {
 	rf := retrySetup(t)
 	rf.script(repeat(4000, failedWith(draftDeferred))...)
 	handle(t, rf.fixture, event("replayed", "message.created", message()))
 	rf.clock.Set(retryStart.Add(2 * time.Minute))
 	rf.poll(t)
 	rf.clock.Set(retryStart.Add(25 * time.Hour))
+	legacyStop(t, rf, reasonRetryBound)
 	rf.poll(t)
 	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != reasonRetryBound || len(mailsFor(rf, messageName)) != 1 {
 		t.Fatalf("first life: %s %q, %d mails", c.Status, c.Reason, len(mailsFor(rf, messageName)))
@@ -537,7 +494,7 @@ func TestReplayedHeadMailsItsNewWaitAndCoversTheMessagesBehindIt(t *testing.T) {
 	handle(t, rf.fixture, event("behind-replay", "message.created", second))
 	rf.clock.Add(2 * time.Minute)
 	rf.poll(t)
-	if c := rf.change(t, second.Name); c.Status != "intent" || c.Cause != "behind_earlier" || len(mailsFor(rf, second.Name)) != 0 {
+	if c := rf.change(t, second.Name); c.Status != "intent" || c.Cause != "behind_earlier" || len(mailsFor(rf, second.Name)) != 1 {
 		t.Fatalf("behind the replayed head: %s %s, %d mails", c.Status, c.Cause, len(mailsFor(rf, second.Name)))
 	}
 	if got := mailsFor(rf, messageName); len(got) != 2 || got[1].Ended || !strings.Contains(got[1].Body, "Waiting behind it: 1 later message") {
@@ -546,17 +503,12 @@ func TestReplayedHeadMailsItsNewWaitAndCoversTheMessagesBehindIt(t *testing.T) {
 	rf.clock.Set(rf.change(t, messageName).Created.Add(24*time.Hour + time.Second))
 	rf.poll(t)
 	got := mailsFor(rf, messageName)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != reasonRetryBound || len(got) != 2 || got[1].Ended {
+	if c := rf.change(t, messageName); c.Status != "intent" || c.Reason != reasonRetry || len(got) != 2 || got[1].Ended {
 		t.Fatalf("the replayed message at its new bound: %s %q, %d mails", c.Status, c.Reason, len(got))
 	}
 }
 
-// Self-review r1 MINOR-4 (probe P5), ruling D: the head is decided by the live
-// order test, never by the stored cause word. A is the mailed head and B
-// waits behind it; A is withdrawn while gc is down; B is released, its POST
-// meets gc down, and B keeps the stale word behind_earlier as the new head.
-// B is mailed, and its mail does not say it waits behind an earlier message.
-func TestHeadIsTheLiveOrderTestNotTheCauseWord(t *testing.T) {
+func TestReleasedHeadDoesNotSendAnotherWaitingMail(t *testing.T) {
 	rf := retrySetup(t)
 	rf.script(repeat(400, failedWith(draftDeferred))...)
 	handle(t, rf.fixture, event("a", "message.created", message()))
@@ -565,21 +517,17 @@ func TestHeadIsTheLiveOrderTestNotTheCauseWord(t *testing.T) {
 	handle(t, rf.fixture, event("b", "message.created", b))
 	rf.clock.Set(retryStart.Add(10 * time.Minute))
 	rf.poll(t)
-	if got := rf.raises.list(); len(got) != 1 || got[0].ID != messageName {
+	if got := rf.raises.list(); len(got) != 2 || got[0].ID != messageName {
 		t.Fatalf("head mail: %d", len(got))
 	}
 	rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = true })
 	_, _ = rf.p.Handle(context.Background(), event("delete-a", "message.deleted", &api.Message{Name: messageName}))
 	rf.clock.Add(time.Second)
 	_ = rf.p.Poll(context.Background())
-	if c := rf.change(t, b.Name); c.Status != "intent" || c.Cause != "behind_earlier" {
-		t.Fatalf("setup: B is not the head with a stale word: %s %s", c.Status, c.Cause)
+	if c := rf.change(t, b.Name); c.Status != "intent" || c.Cause == causeBehindEarlier {
+		t.Fatalf("head still held after withdrawal: %+v", c)
 	}
-	got := mailsFor(rf, b.Name)
-	if len(got) != 1 {
-		t.Fatalf("the new head with a stale behind_earlier word was not mailed: %d", len(got))
-	}
-	if strings.Contains(got[0].Body, "an earlier message of the same space has not landed yet") {
-		t.Fatalf("the head's mail says it waits behind an earlier message:\n%s", got[0].Body)
+	if got := mailsFor(rf, b.Name); len(got) != 1 || got[0].Ended {
+		t.Fatalf("unexpected notices for new head: %+v", got)
 	}
 }

@@ -33,7 +33,8 @@ func TestCatchUpReportsPartialSuccess(t *testing.T) {
 		proxy.ServeHTTP(w, r)
 	}))
 	defer s.Close()
-	f.p, err = inbound.New(inbound.Options{Config: f.opts.Config, Ledger: f.opts.Ledger, LedgerMu: f.opts.LedgerMu, LedgerPath: f.opts.LedgerPath, Chat: f.opts.Chat, GC: gcclient.New(s.URL, "examplecity"), IdentityUserID: "users/123", Now: func() time.Time { return frozen }, RetryDelay: time.Millisecond})
+	now := frozen
+	f.p, err = inbound.New(inbound.Options{Config: f.opts.Config, Ledger: f.opts.Ledger, LedgerMu: f.opts.LedgerMu, LedgerPath: f.opts.LedgerPath, Chat: f.opts.Chat, GC: gcclient.New(s.URL, "examplecity"), IdentityUserID: "users/123", Now: func() time.Time { return now }, RetryDelay: time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,6 +49,7 @@ func TestCatchUpReportsPartialSuccess(t *testing.T) {
 	if err == nil || delivered != 1 || len(f.gc.Inbound()) != 1 {
 		t.Errorf("partly refused pass: delivered=%d actual=%d error=%v", delivered, len(f.gc.Inbound()), err)
 	}
+	now = now.Add(time.Minute)
 	f.pass(t, 2, 0)
 	posts := f.gc.Inbound()
 	if len(posts) != 3 {

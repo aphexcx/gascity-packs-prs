@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -171,6 +170,7 @@ func TestChatOwnerRemovedOwnersLaterActs(t *testing.T) {
 		delete(rf.l.Changes, messageName)
 		rf.opts.LedgerMu.Unlock()
 		removeOwners(t, dir)
+		rf.gc.Advance(2 * time.Hour)
 		replay(t, rf, messageName)
 		rf.poll(t)
 		got := rf.gc.Inbound()
@@ -295,26 +295,20 @@ func TestChatOwnerFramesAskedAtDelivery(t *testing.T) {
 	})
 }
 
-// TestChatOwnerFrameAskedAgainAtARepost: a POST whose answer is lost is
-// posted again in the same pass after the city's uptime probe; when the
-// owner is removed between the two, the repost does not say owner.
+// Recheck ownership after the retry wait, even for a lost answer.
 func TestChatOwnerFrameAskedAgainAtARepost(t *testing.T) {
 	var dir string
 	rf := retrySetup(t, func(o *Options) { o.Principals, dir = rootPrincipals(t, framedOwner) })
 	rf.gc.Configure(func(s *fakegc.Server) { s.Health = healthAnswer(`{"uptime_sec":3600}`) })
 	handle(t, rf.fixture, otherEvent("sign"))
 	rf.clock.Add(time.Minute)
-	rf.gc.Configure(func(s *fakegc.Server) {
-		s.Health = func(w http.ResponseWriter, r *http.Request) {
-			removeOwners(t, dir)
-			healthAnswer(`{"uptime_sec":3600}`)(w, r)
-		}
-	})
 	before := len(rf.gc.Inbound())
 	postSteps(rf, fakegc.PostStep{HTTPStatus: 500, Drop: true})
 	m := message()
 	m.CreateTime = rf.clock.Now().Format(time.RFC3339Nano)
 	handle(t, rf.fixture, event("lost", "message.created", m))
+	removeOwners(t, dir)
+	rf.clock.Add(time.Minute)
 	rf.poll(t)
 	posts := rf.gc.Inbound()[before:]
 	if len(posts) != 2 {

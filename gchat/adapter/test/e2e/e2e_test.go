@@ -1157,10 +1157,6 @@ func dropResponse(t *testing.T, w http.ResponseWriter, r *http.Request, target s
 	}
 	_ = conn.Close()
 }
-func (f *fixture) unresolved(id string) {
-	f.t.Helper()
-	eventually(f.t, 12*time.Second, func() bool { return f.state().Unresolved[id] != nil })
-}
 func (f *fixture) transport(id string) {
 	f.t.Helper()
 	eventually(f.t, 10*time.Second, func() bool { return f.state().Transport.Seen("cloudevent:" + id) })
@@ -1199,7 +1195,7 @@ func scenariosDelivery(t *testing.T) {
 				}
 				f.committed(m.Name)
 				want := 1
-				if status == "partial" || status == "failed" {
+				if status == "partial" || status == "failed" || status == "no_route" {
 					want = 2
 				}
 				f.turns(want)
@@ -1207,27 +1203,34 @@ func scenariosDelivery(t *testing.T) {
 				if c.Attempts != want {
 					t.Fatalf("attempts=%d want %d", c.Attempts, want)
 				}
-				if status == "no_route" && (c.Reason != "no_route" || f.state().Counters["no_route:spaces/dm"] != 1) {
+				if status == "no_route" && (c.Reason != "delivered" || f.state().Counters["no_route:spaces/dm"] != 1) {
 					t.Fatal("no_route not recorded distinctly")
 				}
 			})
 		}
 	})
-	t.Run("a receipt that ages out, a concluded receipt still pending, and a lost POST response each become an unresolved delivery that is never reposted on its own and that `resolve --accept` and `--replay` settle", func(t *testing.T) {
-		for i, kind := range []string{"aged out", "concluded pending", "lost POST"} {
+	t.Run("lost answers and expired receipts recover with a repeat warning", func(t *testing.T) {
+		for _, kind := range []string{"aged out", "concluded pending", "lost POST"} {
 			t.Run(kind, func(t *testing.T) {
 				f := newFixture(t)
 				f.ready()
-				if kind == "lost POST" {
-					var dropped atomic.Bool
-					f.setHook(func(w http.ResponseWriter, r *http.Request) bool {
-						if strings.HasSuffix(r.URL.Path, "/inbound") && !dropped.Swap(true) {
-							dropResponse(t, w, r, f.gc.URL())
-							return true
-						}
+				var attempts atomic.Int32
+				f.setHook(func(w http.ResponseWriter, r *http.Request) bool {
+					if !strings.HasSuffix(r.URL.Path, "/inbound") {
 						return false
-					})
-				} else {
+					}
+					n := attempts.Add(1)
+					if n == 1 && kind == "lost POST" {
+						dropResponse(t, w, r, f.gc.URL())
+						return true
+					}
+					// Model gc losing its process-local proof before a retry.
+					if n == 2 {
+						f.gc.Restart(nil)
+					}
+					return false
+				})
+				if kind != "lost POST" {
 					f.gc.Configure(func(g *fakegc.Server) { g.NextDelivery = "pending" })
 				}
 				m := f.emitMessage("spaces/dm", "ambiguous "+kind, "users/222")
@@ -1248,29 +1251,20 @@ func scenariosDelivery(t *testing.T) {
 						f.ready()
 					}
 				}
-				f.unresolved(m.Name)
+				f.committed(m.Name)
+				f.turns(2)
+				posts := f.gc.Inbound()
+				if len(f.state().Unresolved) != 0 || posts[0].ProviderMessageID != posts[1].ProviderMessageID ||
+					!strings.Contains(posts[1].Text, "may be a repeat") {
+					t.Fatal("ambiguous delivery lost its identity or warning")
+				}
 				f.stop()
 				f.ready()
-				f.unresolved(m.Name)
-				f.turns(1)
-				action := "accept"
-				if i == 0 {
-					action = "replay"
-				}
-				f.request("/resolve", map[string]string{"id": m.Name, "action": action}, nil)
-				f.committed(m.Name)
-				if len(f.state().Unresolved) != 0 {
-					t.Fatal("resolution retained unresolved record")
-				}
-				want := 1
-				if action == "replay" {
-					want = 2
-				}
-				f.turns(want)
+				f.turns(2)
 			})
 		}
 	})
-	t.Run("a crash before gc's acceptance loses nothing and a crash after terminal delivery but before the local commit yields an unresolved delivery, not a silent duplicate", func(t *testing.T) {
+	t.Run("crash recovery on either side of gc acceptance", func(t *testing.T) {
 		for _, boundary := range []string{"before acceptance", "after terminal before commit"} {
 			t.Run(boundary, func(t *testing.T) {
 				f := newFixture(t)
@@ -1315,10 +1309,11 @@ func scenariosDelivery(t *testing.T) {
 					}
 					write(t, f.cfg.Endpoints.StateFile, string(saved))
 					f.setHook(nil)
+					f.gc.Restart(nil)
 					f.ready()
-					f.unresolved(m.Name)
-					f.turns(1)
-					if !strings.Contains(f.state().Unresolved[m.Name].Reason, "interrupted POST") {
+					f.committed(m.Name)
+					f.turns(2)
+					if !strings.Contains(f.gc.Inbound()[1].Text, "may be a repeat") {
 						t.Fatal("interrupted terminal delivery not identified")
 					}
 				}

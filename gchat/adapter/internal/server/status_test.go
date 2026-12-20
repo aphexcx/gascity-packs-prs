@@ -82,7 +82,8 @@ func TestStatusDeliveryRowsShowAgeCauseAndStuck(t *testing.T) {
 	if err := json.Unmarshal(raw, &status); err != nil {
 		t.Fatal(err)
 	}
-	if status.Stuck == nil || *status.Stuck != 2 {
+	// A later pending POST cannot reset the age of a recorded delivery.
+	if status.Stuck == nil || *status.Stuck != 3 {
 		t.Fatalf("stuck counts intent and pending rows of two minutes or more: %s", raw)
 	}
 	rows := map[string]map[string]any{}

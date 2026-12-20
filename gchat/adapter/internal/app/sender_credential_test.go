@@ -161,7 +161,10 @@ func (f *credentialFixture) change(t *testing.T, source, label, user string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		msg := &pubsub.Message{Data: data, Attributes: map[string]string{"ce-type": "google.workspace.chat.reaction.v1.created", "ce-id": id}}
+		// Give both processors the same reaction time. Pub/Sub otherwise
+		// supplies its own publish timestamp after the control is built.
+		c.EventTime = c.PublishTime.UTC()
+		msg := &pubsub.Message{Data: data, Attributes: map[string]string{"ce-type": "google.workspace.chat.reaction.v1.created", "ce-id": id, "ce-time": c.EventTime.Format(time.RFC3339Nano)}}
 		if _, err = f.pub.Publish(t.Context(), msg).Get(t.Context()); err != nil {
 			t.Fatal(err)
 		}

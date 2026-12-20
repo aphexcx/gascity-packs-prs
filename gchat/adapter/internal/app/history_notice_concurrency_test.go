@@ -72,7 +72,7 @@ func TestHistoryNoticeInterleavings(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				f.gc.Configure(func(g *fakegc.Server) { g.NextDelivery = "no_route" })
+				f.gc.Configure(func(g *fakegc.Server) { g.Posts = []fakegc.PostStep{{HTTPStatus: 422}} })
 				m := historyMessage("spaces/dm", "one", now)
 				m.Space = &api.Space{Name: "spaces/dm", SpaceType: "DIRECT_MESSAGE"}
 				admitted, reconciled := make(chan error, 1), make(chan error, 1)

@@ -96,7 +96,7 @@
 
 - Never-silent observations and operator resolution follow every enrolled member of merged turns; body headers are quoted across the full Unicode invisible and blank class without changing their bytes.
 
-- Owner changes preserve delivery uncertainty, fragment limits and retry state; withdrawals clear every pending or unresolved merged/folded payload, and merged body headers are quoted as they display through Unicode format characters and spaces.
+- Owner changes preserve delivery uncertainty, fragment warnings and retry state. Withdrawals clear every pending or unresolved merged/folded payload, and merged body headers are quoted as they display through Unicode format characters and spaces.
 
 - Coalesced retries refresh withdrawn members before posting, preserve literal edit prefixes in history, quote body from-line prefixes, isolate malformed held records, and count retried catch-up acts against the budget.
 - Withdrawn window-on deliveries retain their message history but cannot be replayed, including by a rolled-back 0.5.0 reader; replay leaves the withdrawal reason intact and operators can accept the record.
@@ -171,59 +171,35 @@
   with a space starts a new topic. Results and identifier-only delivery logs
   show where each send landed. The ledger retains the answered message.
 
-- Resolve reports whether a replay landed or is waiting and why. Each replay
-  clears its waiting and end mail marks, so a stuck replay is mailed once
-  after two minutes even if an earlier life was mailed. Clear a fragment
-  from the input box before replaying it. Pending waiting-mail age counts
-  from the later of recording and the latest POST; a burst released by a
-  stuck head or gc outage gets a fresh two minutes. No ledger field is added.
-- Text status includes the raise time, end mail time and fragment mark.
-
-- A Chat message gc answers `failed` or `held` (nothing reached the agent's
-  terminal) is retried until it lands, no longer given up after four POSTs:
-  the first four run as before, then the waits are 8, 16 and 32 seconds and
-  one minute, for up to 24 hours from when the adapter recorded it (then it
-  is unresolved as `not delivered within the retry bound`). `partial` keeps
-  its four-POST bound (a `partial` first met after the fourth POST stops
-  there), and so does `held` with a `partial` member, also when gc answers
-  the message's other POSTs `failed`: the record keeps the mark across a
-  restart, and a replay clears it. gc's `held` status, from gc's
-  composer-hold change, is understood.
+- Inbound delivery now retries across restarts with no attempt or age limit.
+  The delay doubles up to one minute. Failed, held, partial, unrouted and
+  unknown outcomes stay queued. A sender can still withdraw a message.
+- Each POST sends the same `X-GChat-Message-Key` for its source change.
+  Current gc versions ignore this header. After a lost answer or a partial
+  paste, the next copy warns of a possible repeat and includes the original
+  time when available. Delivery is at least once.
+- Resolve reports whether a replay landed or is waiting. Each replay starts
+  a new notice interval. Clear any fragment from the input box first.
 - The messages of one space reach gc in the order they were recorded: a later
   message waits while an earlier one is retrying or not yet posted. A message
   pending at gc holds nothing back, so a burst to a busy agent flows.
 - A retrying message, or one waiting behind it, no longer keeps catch-up
   open: health can read `ready` while messages wait or are stuck, and
   outbound recovery keeps running. `status` and the mail show them.
-- A message waiting two minutes or more, and one that becomes unresolved, is
-  mailed to the identity's agent (`gchat: delivery`): ids, cause, age and
-  commands, never the text, the sender or gc's error text. Of the messages
-  waiting in one space only the first is mailed, naming how many wait behind
-  it. The waiting mail says the message still arrives when the session
-  clears. A message mailed while waiting gets one more mail if it ends
-  unresolved for a reason other than the 24-hour bound, a withdrawal
-  included; no message is mailed more than twice in one life (a replay
-  starts a new one). A withdrawn message never mailed while waiting, and an
-  unresolved row from before this version, are not mailed. A mail still in
-  flight when a replay starts marks nothing, so the replay is mailed as if
-  that mail had not been sent; each life of a message has its own mail keys
-  at gc.
+- The identity's agent receives one `gchat: delivery` mail per message
+  after two minutes from recording, then one on delivery or withdrawal.
+  Both request a wake and use separate deduplication keys. An ambiguous
+  attempt withdrawn before recovery also triggers a notice. The mails
+  exclude message text, sender details and private gc error bodies.
 - `gc gchat status` shows each delivery's age, cause, POST count, next attempt
   and raise time, and counts `stuck` deliveries.
-- A receipt that concludes `pending` after every member took the whole paste
-  commits as `landed_unconfirmed` (counted under `turns:<space>` and
-  `unconfirmed:<space>`); a terminal hold is unresolved with the cause `held`.
-- A pending receipt's one-hour deadline counts from the latest POST, not from
-  when the message was recorded.
-- A record adapter 0.5.0 left between two saves after a fourth "not
-  delivered" (intent, four POSTs, no cause) is never posted again: it ends
-  unresolved as `delivery retries exhausted`, cause `unknown`, and is mailed.
-- The ledger's change record gains `next_attempt`, `posted`, `cause`,
-  `fragment`, `raised` and `raised_end`, each omitted when empty; the version
-  stays 1 and a 0.5.0 ledger loads and saves unchanged. Going back to 0.5.0
-  turns a waiting message with four or more POSTs unresolved without a mail
-  and posts a message that waited behind another at once: resolve waiting
-  rows first.
+- A concluded pending receipt with a whole paste for every member and
+  no hold commits as `landed_unconfirmed`. A held or incomplete receipt
+  prompts a marked retry. The one-hour receipt deadline counts from the POST.
+- The version 1 ledger gains optional retry, source identity and notice
+  fields. A 0.5.0 intent with four POSTs and no recorded cause resumes with a
+  repeat warning. Older writers can drop the new fields and stop retries.
+  Check waiting rows before rolling back.
 - Docs only: the README's sample owners line uses an invented given name. No
   code change.
 
@@ -238,15 +214,10 @@
 
 - Fill incomplete senders before classification and log each lookup failure cause once per source. The cost is one GET for each new sender, bounded at 3 seconds, inside the gate (no call for a message or a reaction of a sender the cache holds), and a sender is asked again after 1 hour, a failed one after 10 minutes. Whether the message and membership GETs return both fields is UNPROVEN, and the rule can classify a sender whose name is still missing.
 
-- An inbound post may hold the adapter's gate up to 120 seconds instead of 35,
-  and with a re-post up to 245. One GET of gc's `/health`, bounded at 5 seconds,
-  follows an unanswered post only if the latest answered post supplied a
-  receipt. At most one more post of a message is made on
-  the receipt and uptime proof. The notice's mail command may run up to
-  120 seconds and its wake command up to 60. Every `gchat: delivery` mail now
-  asks gc for a turn of the agent. A notice the dedup key suppressed costs one
-  line in the agent's session. Claim by message ID (P1), the sign (P2), uptime
-  (P3), mail notification and deduplication (P6), and wake (P7) are UNPROVEN.
+- Each inbound POST has a 120-second deadline. After an unanswered attempt
+  the adapter releases the gate and schedules a retry without a health
+  probe. Notice mail commands can run for 120 seconds and wake commands
+  for 60 seconds.
 
 ## 0.5.0 — 2026-11-09
 

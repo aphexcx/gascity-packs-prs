@@ -226,8 +226,8 @@ func TestNeverSilentTerminalWholePasteIsDeliveredAcrossRestart(t *testing.T) {
 			if err = rf.p.concludedPending(messageName, d); err != nil {
 				t.Fatal(err)
 			}
-			if rf.change(t, messageName).Status != "unresolved" {
-				t.Fatal("primary operator hold changed")
+			if c := rf.change(t, messageName); c.Status != "intent" || !c.MayRepeat || !c.NoticeDelivered {
+				t.Fatal("terminal paste needs both a retry and a durable notice checkpoint")
 			}
 			if err = ns.Poll(context.Background()); err != nil {
 				t.Fatal(err)

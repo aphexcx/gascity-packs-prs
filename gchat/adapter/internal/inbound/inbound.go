@@ -1,5 +1,4 @@
-// Package inbound maps Chat changes to durable gc turns. Ambiguous deliveries
-// are retained for operator resolution; they are never automatically replayed.
+// Package inbound maps Chat changes to durable, at-least-once gc turns.
 package inbound
 
 import (
@@ -72,12 +71,7 @@ type Options struct {
 	// RetryCap caps the wait between the POSTs that follow the fourth, when gc
 	// keeps answering "not delivered". The default is DefaultRetryCap.
 	RetryCap time.Duration
-	// RetryBound ends every change in intent at its recorded time plus this
-	// bound, whether it is retrying or held behind an earlier change of its
-	// space. The default is DefaultRetryBound.
-	RetryBound time.Duration
-	// StuckAfter counts from the recorded time, or the latest POST if later
-	// while pending, before a waiting mail. The default is DefaultStuckAfter.
+	// StuckAfter counts from the recorded time, across attempts and receipts.
 	StuckAfter time.Duration
 	// Raise tells the city's agent about one stuck or unresolved change. Poll
 	// calls it at the end of its pass, outside the gate and the ledger lock,
@@ -89,7 +83,6 @@ type Options struct {
 
 const (
 	DefaultRetryCap   = time.Minute
-	DefaultRetryBound = 24 * time.Hour
 	DefaultStuckAfter = 2 * time.Minute
 	// RaisesPerPass bounds the Raise calls of one poll pass.
 	RaisesPerPass = 4
@@ -110,7 +103,7 @@ type Raise struct {
 	Thread  string
 	Message string
 	Body    string
-	// Ended marks a mail that says the message ended unresolved. It has its
+	// Ended marks a recovery or an unresolved delivery. It has its
 	// own dedup key: a waiting mail of the same message may have reached gc
 	// with its result lost, and gc drops a mail whose key is still live.
 	Ended bool
@@ -137,9 +130,6 @@ func (r Raise) DedupKey() string {
 type Processor struct {
 	opts Options
 	gate chan struct{}
-	// Both are used only under gate. A new generation starts without proof.
-	receiptPost time.Time
-	unanswered  map[string]time.Time
 	// wait is the in-gate wait of the first POSTs; tests replace it.
 	wait func(context.Context, time.Duration) error
 	// raiseMu serializes the raise phase of concurrent polls. raiseTried
@@ -190,7 +180,7 @@ func New(opts Options) (*Processor, error) {
 		value    *time.Duration
 		fallback time.Duration
 		name     string
-	}{{&opts.RetryCap, DefaultRetryCap, "retry cap"}, {&opts.RetryBound, DefaultRetryBound, "retry bound"}, {&opts.StuckAfter, DefaultStuckAfter, "stuck threshold"}} {
+	}{{&opts.RetryCap, DefaultRetryCap, "retry cap"}, {&opts.StuckAfter, DefaultStuckAfter, "stuck threshold"}} {
 		if *d.value == 0 {
 			*d.value = d.fallback
 		}
@@ -204,7 +194,7 @@ func New(opts Options) (*Processor, error) {
 	if opts.Save == nil {
 		opts.Save = func(l *ledger.Ledger) error { return l.Save(opts.LedgerPath) }
 	}
-	p := &Processor{opts: opts, gate: make(chan struct{}, 1), wait: wait, raiseTried: map[string]time.Time{}, unanswered: make(map[string]time.Time),
+	p := &Processor{opts: opts, gate: make(chan struct{}, 1), wait: wait, raiseTried: map[string]time.Time{},
 		windowChanged: make(chan struct{}, 1), windowWait: windowWait, recoverHeld: map[string]bool{}, ownThreadScan: ownThreadReply}
 	opts.LedgerMu.Lock()
 	for id, c := range opts.Ledger.Changes {
@@ -457,7 +447,7 @@ func (p *Processor) Pass(ctx context.Context) error {
 				late := !p.opts.Now().Before(sentAt(c).Add(p.opts.PendingDeadline))
 				var saveErr error
 				if late && c.Reason == receiptLookupGrace {
-					saveErr = p.unresolved(id, "receipt lookup failed beyond deadline")
+					saveErr = p.retryLater(id, causeUnknown, true)
 				} else if late || c.Reason == receiptLookupGrace {
 					// Reason is durable while pending; Attempts counts POSTs only.
 					// A pre-deadline pass breaks the streak after a clock correction.
@@ -479,7 +469,7 @@ func (p *Processor) Pass(ctx context.Context) error {
 		switch r.State {
 		case "pending":
 			if !p.opts.Now().Before(sentAt(c).Add(p.opts.PendingDeadline)) {
-				err = p.unresolved(id, "receipt pending beyond deadline")
+				err = p.retryLater(id, causeUnknown, true)
 			} else if c.Reason == receiptLookupGrace {
 				err = p.update(func(l *ledger.Ledger) {
 					if current := l.Changes[id]; current != nil && current.Status == "pending" {
@@ -490,8 +480,6 @@ func (p *Processor) Pass(ctx context.Context) error {
 		case "concluded":
 			if r.Delivery.Status == "pending" {
 				err = p.concludedPending(id, r.Delivery)
-			} else if life, ok := p.unanswered[id]; ok && life.Equal(c.Created) && isRepostFailure(r.Delivery.Status) {
-				err = p.repostOutcome(id, r.Delivery)
 			} else {
 				err = p.outcome(id, r.Delivery)
 				if err == nil {
@@ -499,7 +487,7 @@ func (p *Processor) Pass(ctx context.Context) error {
 				}
 			}
 		default:
-			err = p.unresolved(id, "receipt unavailable or unknown")
+			err = p.retryLater(id, causeUnknown, true)
 		}
 		if err != nil {
 			failures = append(failures, err)
@@ -521,8 +509,7 @@ const (
 	reasonLanded      = "landed_unconfirmed"
 )
 
-// The closed set of ChangeState.Cause. A waiting change has one of the first
-// four; an unresolved change keeps its waiting word when a bound ended it.
+// The closed set of ChangeState.Cause, including legacy unresolved rows.
 const (
 	causeDraftDeferred      = "draft_deferred"
 	causePendingInteraction = "pending_interaction"
@@ -613,10 +600,8 @@ func unresolvedCause(reason, waiting string) string {
 	return causeUnknown
 }
 
-// concludedPending judges a receipt that concluded with the status pending.
-// A terminal hold is for an operator. A paste every member took whole, with
-// no terminal hold, landed: gc vouches the whole message is in the terminal,
-// not that the agent read it. Anything else stays unresolved.
+// A complete paste without a hold counts as landed, though it does not
+// prove the agent read it. Retry every other conclusion with a warning.
 func (p *Processor) concludedPending(id string, d wire.Delivery) error {
 	if err := p.noticeResult(id, "pending", deliverySessions(d), time.Time{}); err != nil {
 		return err
@@ -630,18 +615,19 @@ func (p *Processor) concludedPending(id string, d wire.Delivery) error {
 			at := p.opts.Now()
 			if err := p.update(func(l *ledger.Ledger) {
 				if c := l.Changes[id]; c != nil && c.Status == "pending" {
-					c.NoticeDelivered = true
-					markUnresolved(l, id, c, reasonHeld, at)
+					c.NoticeDelivered, c.NoticeAt = true, at
 				}
 			}); err != nil {
 				return err
 			}
-			return p.noticeResult(id, "delivered", deliverySessions(d), at)
+			if err := p.noticeResult(id, "delivered", deliverySessions(d), at); err != nil {
+				return err
+			}
 		}
-		return p.unresolved(id, reasonHeld)
+		return p.retryLater(id, causeHeld, true)
 	}
 	if !landedWhole(d) {
-		return p.unresolved(id, reasonUnconcluded)
+		return p.retryLater(id, causeUnknown, true)
 	}
 	if err := p.noticeResult(id, "delivered", deliverySessions(d), time.Time{}); err != nil {
 		return err
@@ -655,6 +641,7 @@ func (p *Processor) concludedPending(id string, d wire.Delivery) error {
 		l.Counters["turns:"+c.Space]++
 		l.Counters["unconfirmed:"+c.Space]++
 		c.Status, c.Reason, c.Cause = "committed", reasonLanded, ""
+		c.Delayed = waitingMailed(c) || p.opts.Now().Sub(c.Created) >= p.opts.StuckAfter
 		c.NoticeAt = p.opts.Now()
 		committed = true
 	})
@@ -1306,7 +1293,15 @@ func (p *Processor) recordWith(c puller.Change, id string, w wire.InboundMessage
 			status = "committed"
 		}
 		l.Changes[id] = &ledger.ChangeState{ID: id, Space: c.Space, Message: name, Kind: c.Kind, Status: status, Created: p.opts.Now().UTC(), Event: string(data), Reason: local, CatchUp: catchUp}
-		l.Changes[id].ProvenanceFramed = w.ProviderMessageID != ""
+		change := l.Changes[id]
+		change.MessageKey = sourceKey(c.Space, id)
+		if c.Message != nil {
+			change.SourceTime, _ = time.Parse(time.RFC3339Nano, c.Message.CreateTime)
+		}
+		if change.SourceTime.IsZero() {
+			change.SourceTime = c.ActTime()
+		}
+		change.ProvenanceFramed = w.ProviderMessageID != ""
 		p.hold(l, c, id, w)
 		extra(l)
 		if learnedDomain != "" {
@@ -1363,13 +1358,8 @@ func (p *Processor) recordWith(c puller.Change, id string, w wire.InboundMessage
 	return err
 }
 
-// resume POSTs a change in intent. The first four POSTs run here, inside the
-// gate, with waits of 1, 2 and 4 times RetryDelay. After the fourth, a change
-// gc keeps answering "not delivered" stays in intent with NextAttempt set, and
-// each call makes at most one POST, none before NextAttempt: Poll drives it,
-// and a Pub/Sub redelivery takes the same path. A change never overtakes an
-// earlier change of its space that is in intent (heldBack) and ends at
-// RetryBound.
+// resume keeps the short in-gate retries for explicit failures. Ambiguous
+// attempts and longer waits always release the gate and resume from disk.
 func (p *Processor) resume(ctx context.Context, id string) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1393,6 +1383,11 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 		switch p.refreshMerged(l, c) {
 		case mergedHeld:
 			return nil
+		case mergedMalformed:
+			if wait := c.NextAttempt.Sub(p.opts.Now()); wait > 0 && wait <= p.opts.RetryCap {
+				return nil
+			}
+			return p.scheduleRetry(id, causeUnknown, c.Attempts > 0, "stored turn is malformed", "")
 		case mergedChanged:
 			if err := p.opts.NeverSilent.WithHistory(func() error {
 				if err := p.update(func(current *ledger.Ledger) {
@@ -1412,24 +1407,19 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 			}
 			continue
 		}
-		// A later revision cannot tell us whether an unanswered POST landed.
-		if c.Attempts > 0 && c.Reason != reasonRetry {
-			return p.unresolved(id, "interrupted POST; delivery unknown")
+		if c.Attempts > 0 && (c.Reason != reasonRetry || (c.Attempts >= firstPOSTs && c.Cause == "")) {
+			// A crash between the attempt checkpoint and its answer is
+			// indistinguishable from a lost response. Make this sticky before
+			// refreshing a merged turn or considering a later edit.
+			if err := p.retryLater(id, causeUnknown, true); err != nil {
+				return err
+			}
+			continue
 		}
 		if superseded(l, c) {
 			return p.unresolved(id, reasonWithdrawn)
 		}
-		if c.Reason == reasonRetry && c.Attempts >= firstPOSTs && c.Cause == "" {
-			// Written by adapter 0.5.0 between the save that put a fourth "not
-			// delivered" back in intent and the save that ended it (gp-dl26,
-			// ruling C). This code never writes it: every retry carries a
-			// cause. End it as 0.5.0 would have, never POST it again.
-			return p.unresolved(id, reasonExhausted)
-		}
 		now := p.opts.Now()
-		if !now.Before(c.Created.Add(p.opts.RetryBound)) {
-			return p.unresolved(id, reasonRetryBound)
-		}
 		if heldBack(l, c) {
 			if c.Cause == causeBehindEarlier {
 				return nil
@@ -1440,121 +1430,96 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 				}
 			})
 		}
-		later := c.Attempts >= firstPOSTs
-		// No wait is longer than RetryCap: after a wall clock was set back, a
-		// next attempt further away than that is due (a retry after "not
-		// delivered" is clean).
-		if later && now.Before(c.NextAttempt) && c.NextAttempt.Sub(now) <= p.opts.RetryCap {
+		scheduled := !c.NextAttempt.IsZero()
+		if scheduled && now.Before(c.NextAttempt) && c.NextAttempt.Sub(now) <= p.opts.RetryCap {
 			return nil
 		}
-		if !later && c.Attempts > 0 {
-			if err := p.wait(ctx, p.opts.RetryDelay*time.Duration(1<<uint(c.Attempts-1))); err != nil {
+		if !scheduled && c.Attempts > 0 && c.Attempts < firstPOSTs {
+			if err := p.wait(ctx, p.retryWait(c.Attempts)); err != nil {
 				return err
 			}
 		}
 		var w wire.InboundMessage
 		if json.Unmarshal([]byte(c.Event), &w) != nil || w.ProviderMessageID != id {
-			return p.unresolved(id, "stored turn is malformed")
+			return p.scheduleRetry(id, causeUnknown, c.Attempts > 0, "stored turn is malformed", "")
 		}
-		// Who is an owner is asked as the turn leaves, not as it was stored:
-		// before each POST, a repost's included.
-		stored := w
-		for repost := false; ; repost = true {
-			w.Text = p.framesNow(ctx, l, c, stored)
-			if life, seen := p.unanswered[id]; seen && life.Equal(c.Created) && !repost {
-				return p.unresolved(id, "interrupted POST; delivery unknown")
+		w.Text = p.framesNow(ctx, l, c, w)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		w.MessageKey = c.MessageKey
+		if w.MessageKey == "" {
+			w.MessageKey = sourceKey(c.Space, c.ID)
+		}
+		if c.MayRepeat || c.Fragment {
+			at := c.SourceTime
+			if at.IsZero() {
+				at = c.ActAt
 			}
-			if err := ctx.Err(); err != nil {
-				if repost {
-					return p.unresolved(id, "POST response unavailable; delivery unknown")
+			if at.IsZero() {
+				if m := l.Messages[c.Message]; m != nil {
+					at = m.Revision
 				}
-				// framesNow can wait on the directory. A first POST cancelled
-				// in that wait has recorded and sent nothing, so the turn
-				// stays waiting as it was found, for the next pass.
-				return err
 			}
-			attempted, err := p.saveAttempt(id, c.Created)
-			if err != nil || !attempted {
-				return err
+			when := "source time unavailable"
+			if !at.IsZero() {
+				when = "sent " + at.UTC().Format(time.RFC3339Nano)
 			}
-			started := p.opts.Now()
-			r, err := p.opts.GC.Inbound(ctx, w)
-			if err == nil {
-				p.receiptPost = time.Time{}
-				if r.Delivery.ReceiptID != "" {
-					p.receiptPost = started
-				}
-				if repost {
-					return p.repostOutcome(id, r.Delivery)
-				}
-				if err := p.outcome(id, r.Delivery); err != nil {
-					return err
-				}
-				break
-			}
-			var responseErr *gcclient.HTTPError
-			answered := errors.As(err, &responseErr)
-			if answered {
-				p.receiptPost = time.Time{}
-			}
+			w.Text = "This may be a repeat of an earlier delivery (" + when + ").\n" + w.Text
+		}
+		attempted, err := p.saveAttempt(id, c.Created)
+		if err != nil || !attempted {
+			return err
+		}
+		r, err := p.opts.GC.Inbound(ctx, w)
+		if err != nil {
+			var response *gcclient.HTTPError
 			var op *net.OpError
-			if repost {
-				word, kind := "no_answer", "other"
-				switch {
-				case answered:
-					word = fmt.Sprintf("http_%d", responseErr.StatusCode)
-					if responseErr.StatusCode >= 500 || stoppedCity(responseErr) {
-						kind = "unreachable"
+			answered := errors.As(err, &response)
+			dial := errors.As(err, &op) && op.Op == "dial"
+			kind := "other"
+			if dial || (answered && (response.StatusCode >= 500 || stoppedCity(response))) {
+				kind = "unreachable"
+			}
+			// A dial failure or explicit 4xx rejection did not deliver this
+			// attempt. An intermediary may have lost a successful response.
+			rejected := answered && response.StatusCode >= 400 && response.StatusCode < 500 && response.StatusCode != 408
+			cause := causeUnknown
+			if dial || rejected {
+				cause = causeNotDelivered
+			}
+			detail := ""
+			transient := dial || (answered && (response.StatusCode >= 500 || response.StatusCode == 408 || response.StatusCode == 429 || stoppedCity(response)))
+			if answered && !transient {
+				detail = fmt.Sprintf("gc answered HTTP %d; delivery unknown", response.StatusCode)
+				if rejected {
+					kind = "failed"
+					detail = fmt.Sprintf("gc rejected the POST: HTTP %d", response.StatusCode)
+					if code := reasonCode(response.Code()); code != "" {
+						detail += " " + code
 					}
-				case errors.As(err, &op) && op.Op == "dial":
-					word, kind = "unreachable", "unreachable"
 				}
-				if err := p.opts.NeverSilent.Result(id, kind, nil); err != nil {
-					return err
-				}
-				return p.unconfirmed(id, word)
 			}
-			if (answered && (responseErr.StatusCode >= 500 || responseErr.StatusCode == 429 || responseErr.StatusCode == 408 || stoppedCity(responseErr))) || (errors.As(err, &op) && op.Op == "dial") {
-				kind := "other"
-				if (answered && (responseErr.StatusCode >= 500 || stoppedCity(responseErr))) || (op != nil && op.Op == "dial") {
-					kind = "unreachable"
-				}
-				if noticeErr := p.noticeResult(id, kind, nil, time.Time{}); noticeErr != nil {
-					return noticeErr
-				}
-				if err := p.update(func(l *ledger.Ledger) {
-					if c := l.Changes[id]; c != nil && c.Status == "intent" {
-						c.Attempts--
-						c.Reason = "retry"
-					}
-				}); err != nil {
-					return err
-				}
-				return errors.New("inbound: gc temporarily unavailable; retry POST")
-			}
-			if answered && responseErr.StatusCode >= 400 && responseErr.StatusCode < 500 {
-				// The status and machine-readable code describe a definite rejection.
-				// Every 404 except the stopped-city response above is definite.
-				// Never log HTTPError itself: it includes the response body.
-				reason := fmt.Sprintf("gc rejected the POST: HTTP %d", responseErr.StatusCode)
-				if code := reasonCode(responseErr.Code()); code != "" {
-					reason += " " + code
-				}
-				return p.unresolved(id, reason)
-			}
-			if answered && responseErr.StatusCode >= 300 && responseErr.StatusCode < 400 {
-				return p.unresolved(id, fmt.Sprintf("gc answered HTTP %d; delivery unknown", responseErr.StatusCode))
-			}
-			if ctx.Err() == nil && p.canRepost(ctx, started) {
-				p.unanswered[id] = c.Created
-				continue
-			}
-			if err := p.unresolved(id, "POST response unavailable; delivery unknown"); err != nil {
+			if err := p.noticeResult(id, kind, nil, time.Time{}); err != nil {
 				return err
+			}
+			if err := p.scheduleRetry(id, cause, cause == causeUnknown, detail, kind); err != nil {
+				return err
+			}
+			if transient && ctx.Err() == nil {
+				return errors.New("inbound: gc temporarily unavailable; retry POST")
 			}
 			return ctx.Err()
 		}
-		if later {
+		if err := p.outcome(id, r.Delivery); err != nil {
+			return err
+		}
+		switch r.Delivery.Status {
+		case "failed", "held", "partial", "no_route":
+		default:
+			return nil
+		}
+		if scheduled || c.Attempts >= firstPOSTs {
 			return nil
 		}
 	}
@@ -1565,14 +1530,22 @@ func stoppedCity(err *gcclient.HTTPError) bool {
 		(err.Problem != nil && strings.HasPrefix(err.Problem.Detail, "not_found: city not found or not running")))
 }
 
-// saveAttempt makes a crash after either POST ambiguous. Only the same
-// active call, holding fresh proof, may immediately cross that boundary again.
+// The change ID is the source resource name, qualified for edits and
+// reactions. Pub/Sub redeliveries and operator replays retain that identity.
+func sourceKey(space, id string) string {
+	return fmt.Sprintf("gchat-%x", sha256.Sum256([]byte(space+"\x00"+id)))
+}
+
+// Save the stable key and the in-flight attempt before any network write.
 func (p *Processor) saveAttempt(id string, life time.Time) (bool, error) {
 	attempted := false
 	err := p.update(func(l *ledger.Ledger) {
 		c := l.Changes[id]
 		if c == nil || c.Status != "intent" || !c.Created.Equal(life) {
 			return
+		}
+		if c.MessageKey == "" {
+			c.MessageKey = sourceKey(c.Space, c.ID)
 		}
 		c.Attempts++
 		c.Reason = ""
@@ -1583,53 +1556,34 @@ func (p *Processor) saveAttempt(id string, life time.Time) (bool, error) {
 	return attempted, err
 }
 
-func (p *Processor) canRepost(ctx context.Context, started time.Time) bool {
-	if p.receiptPost.IsZero() {
-		return false
-	}
-	uptime, ok := p.opts.GC.Uptime(ctx)
-	if !ok || ctx.Err() != nil {
-		return false
-	}
-	const processMargin = 5 * time.Second
-	earliest := p.opts.Now().Add(-uptime).Add(processMargin)
-	return !started.Before(earliest) && !p.receiptPost.Before(earliest)
+// retryLater checkpoints an uncertain or unavailable delivery and releases
+// the gate. Poll resumes it even after process restart or Pub/Sub ack.
+func (p *Processor) retryLater(id, cause string, ambiguous bool) error {
+	return p.scheduleRetry(id, cause, ambiguous, "", "")
 }
 
-func isRepostFailure(status string) bool {
-	return status == "failed" || status == "held" || status == "partial"
-}
-
-func (p *Processor) unconfirmed(id, word string) error {
-	return p.unresolved(id, "re-post not confirmed ("+word+"); delivery unknown")
-}
-
-func (p *Processor) repostOutcome(id string, d wire.Delivery) error {
-	if d.Status == "delivered" || (d.Status == "pending" && d.ReceiptID != "") {
-		return p.outcome(id, d)
-	}
-	kind := d.Status
-	if kind == "held" && !fragment(d) {
-		kind = "failed"
-	}
-	if err := p.opts.NeverSilent.Result(id, kind, deliverySessions(d)); err != nil {
-		return err
-	}
-	if err := p.update(func(l *ledger.Ledger) {
-		if c := l.Changes[id]; acceptingResult(c) {
-			if d.ReceiptID != "" {
-				c.ReceiptID = d.ReceiptID
-			}
-			c.Fragment = c.Fragment || fragment(d)
+func (p *Processor) scheduleRetry(id, cause string, ambiguous bool, detail, notice string) error {
+	recorded := false
+	err := p.update(func(l *ledger.Ledger) {
+		c := l.Changes[id]
+		if !acceptingResult(c) {
+			return
 		}
-	}); err != nil {
-		return err
+		c.Status, c.Reason, c.Cause = "intent", reasonRetry, cause
+		c.MayRepeat = c.MayRepeat || ambiguous
+		c.HeldUntil = time.Time{}
+		c.LastFailure = detail
+		c.RetryNotice = notice
+		if notice != "" {
+			c.NoticeAt = p.opts.Now()
+		}
+		c.NextAttempt = p.opts.Now().UTC().Add(p.retryWait(c.Attempts))
+		recorded = true
+	})
+	if err == nil && recorded && detail != "" {
+		p.opts.Logger.Warn("inbound delivery retry scheduled", "change", id, "cause", detail)
 	}
-	if isRepostFailure(d.Status) || d.Status == "no_route" {
-		return p.unconfirmed(id, d.Status)
-	}
-	// An incomplete or unrecognized success body supplied no usable answer.
-	return p.unconfirmed(id, "no_answer")
+	return err
 }
 
 // reasonCode admits only short ASCII tokens into durable reasons and logs.
@@ -1677,15 +1631,8 @@ func superseded(l *ledger.Ledger, c *ledger.ChangeState) bool {
 	return false
 }
 
-// outcome applies gc's answer. "failed" and "held" are a definite "not
-// delivered": nothing reached the terminal, so the change goes back to intent
-// and is retried until it lands or a bound ends it, never by count. "partial"
-// put a fragment in the terminal and each retry can add another, so it keeps
-// the four-POST bound: no POST after the fourth, nor after a fragment answer
-// that comes later. So does "held" with a "partial" member: gc ranks held
-// above partial when a fan-out has both (gp-dl26, ruling F). The change keeps
-// the mark (Fragment), so the bound holds when a later answer is "failed",
-// across a restart too (gp-t542).
+// outcome keeps gc failures and fragments retryable for the whole life of a
+// delivery. A pending receipt is polled before risking a second POST.
 func (p *Processor) outcome(id string, d wire.Delivery) error {
 	status := d.Status
 	noticeKind := status
@@ -1696,15 +1643,14 @@ func (p *Processor) outcome(id string, d wire.Delivery) error {
 		return err
 	}
 	if status == "pending" && d.ReceiptID == "" {
-		return p.unresolved(id, "pending delivery has no receipt")
+		return p.retryLater(id, causeUnknown, true)
 	}
 	switch status {
 	case "delivered", "no_route", "pending", "failed", "held", "partial":
 	default:
-		return p.unresolved(id, "unrecognized delivery status")
+		return p.retryLater(id, causeUnknown, true)
 	}
-	exhausted := false
-	err := p.update(func(l *ledger.Ledger) {
+	return p.update(func(l *ledger.Ledger) {
 		c := l.Changes[id]
 		if !acceptingResult(c) {
 			return
@@ -1713,45 +1659,29 @@ func (p *Processor) outcome(id string, d wire.Delivery) error {
 			c.ReceiptID = d.ReceiptID
 		}
 		c.NoticeAt = p.opts.Now()
+		c.LastFailure, c.RetryNotice = "", ""
 		switch status {
-		case "delivered", "no_route":
-			if c.Status != "committed" {
-				if status == "no_route" {
-					l.Counters["no_route:"+c.Space]++
-				} else {
-					l.Counters["turns:"+c.Space]++
-				}
-			}
+		case "delivered":
+			l.Counters["turns:"+c.Space]++
 			c.Status, c.Reason, c.Cause = "committed", status, ""
+			c.Delayed = waitingMailed(c) || p.opts.Now().Sub(c.Created) >= p.opts.StuckAfter
 		case "pending":
 			// gc has the message in hand; the cause of an earlier wait is past.
 			c.Status, c.Cause = "pending", ""
-		case "failed", "held", "partial":
+		case "failed", "held", "partial", "no_route":
+			c.RetryNotice = noticeKind
+			if status == "no_route" {
+				l.Counters["no_route:"+c.Space]++
+			}
 			c.Cause = waitCause(d)
 			c.Fragment = c.Fragment || fragment(d)
-			if c.Fragment && c.Attempts >= firstPOSTs {
-				// One save: an intent record with four POSTs would read as due.
-				markUnresolved(l, id, c, reasonExhausted, p.opts.Now())
-				exhausted = true
-				return
-			}
+			c.MayRepeat = c.MayRepeat || c.Fragment || d.DeliveredBytes > 0
 			c.Status, c.Reason = "intent", reasonRetry
 			if c.Attempts >= firstPOSTs {
 				c.NextAttempt = p.opts.Now().UTC().Add(p.retryWait(c.Attempts))
 			}
 		}
 	})
-	if err == nil && exhausted {
-		p.opts.Logger.Warn("inbound delivery unresolved", "change", id, "cause", reasonExhausted)
-		err = p.noticeStop(id, false)
-	}
-	if err == nil && status == "no_route" {
-		err = p.noticeStop(id, true)
-	}
-	if err == nil && (status == "delivered" || status == "no_route") {
-		delete(p.unanswered, id)
-	}
-	return err
 }
 
 // fragment reports an answer that says part of the message is in a terminal:
@@ -1805,7 +1735,6 @@ func (p *Processor) unresolved(id, reason string) error {
 		recorded = true
 	})
 	if err == nil && recorded {
-		delete(p.unanswered, id)
 		p.opts.Logger.Warn("inbound delivery unresolved", "change", id, "cause", reason)
 	}
 	return err
