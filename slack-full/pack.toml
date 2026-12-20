@@ -27,7 +27,7 @@ schema = 2
 # proxy_process service: gc supervises the slack adapter as part of
 # the city's service set. The adapter binds a Unix domain socket at
 # $GC_SERVICE_SOCKET for /publish + /healthz and gc reverse-proxies
-# /svc/slack/* to it. The adapter ALSO binds public TCP :8775 for
+# /svc/slack/* to it. The adapter ALSO binds public TCP :8765 for
 # /slack/events (Tailscale Funnel terminates there); proxy_process
 # accepts that — the controller only owns the UDS lifecycle.
 #

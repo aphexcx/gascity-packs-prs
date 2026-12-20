@@ -10,6 +10,16 @@ FRAGMENT = (
 )
 
 
+def test_group_message_offers_new_message_first() -> None:
+    prompt = " ".join(FRAGMENT.read_text(encoding="utf-8").lower().split())
+    first = "start a new group message in slack with the same people and me in the to line."
+    assert first in prompt
+    assert prompt.index(first) < prompt.index("gc slack open-group")
+    assert "move to private channel" not in prompt
+    assert "convert" not in prompt
+    assert "turn the group into a channel" not in prompt
+
+
 def test_thread_ambient_response_gate_and_native_identity_contract() -> None:
     prompt = FRAGMENT.read_text(encoding="utf-8")
     normalized = " ".join(prompt.lower().split())

@@ -132,6 +132,14 @@
 //     backfills the downtime gap. Set-but-empty
 //     disables persistence.
 //
+//   - SLACK_PEER_BOT_TAG_STATE_PATH Default "<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json"
+//     (or /tmp/gc-slack-adapter/...). Persists
+//     each bot's tag-alarm quiet hour, held
+//     tags and outstanding alarm key, so a
+//     restart neither re-alarms inside the hour
+//     nor sends one alarm twice (gp-00be).
+//     Set-but-empty disables persistence.
+//
 //   - SLACK_BACKFILL_MAX_WINDOW    Default "1h". How far back a reconnect/
 //     restart/watchdog backfill reads channel
 //     history when replaying missed messages
@@ -796,6 +804,18 @@ type config struct {
 	// legacy-path self-guard (a bot must never see its own posts). Nil
 	// disables peer delivery entirely (fail closed).
 	peerAuthors companyAuthorResolver
+	// unlistedBotTagsPerHour is SLACK_UNLISTED_BOT_TAGS_PER_HOUR: how many
+	// native tags of our bot user one bot outside peerBots may deliver an
+	// hour (gp-expz). 0 admits none; every such tag is then held.
+	unlistedBotTagsPerHour int
+	// peerBotTags enforces that cap and alarms every tag of our bot user
+	// that is not delivered at once. Nil admits no unlisted tag.
+	peerBotTags *peerBotTags
+	// peerBotTagStatePath is SLACK_PEER_BOT_TAG_STATE_PATH: where the tag
+	// alarms' quiet hours, held tags and outstanding alarm keys survive a
+	// restart (gp-00be). Default <city>/.gc/slack/peer_bot_tag_alarms.json;
+	// set but empty keeps them in memory only.
+	peerBotTagStatePath string
 
 	// --- token-efficiency pass (gp-729) ---
 	//
@@ -901,6 +921,16 @@ type config struct {
 	// disables spooling (residue is then LOST, logged per channel).
 	coalesceSpoolPath string
 	inboundSpool      *inboundSpool
+	// Legacy install check: verifies authorizations[0].team_id
+	// against SLACK_WORKSPACE_ID before any legacy dispatch. SLACK_INSTALL_CHECK
+	// defaults to "observe"; "enforce" arms only after auth.test proves the bot
+	// token belongs to SLACK_WORKSPACE_ID. SLACK_ENTERPRISE_ID optionally admits
+	// Grid org installs matching that enterprise id.
+	installCheckMode     string
+	slackEnterpriseID    string
+	installCheckDir      string
+	installCheckArmRetry time.Duration
+	installCheck         *installChecker
 }
 
 func loadConfig() (config, error) {
@@ -1179,6 +1209,26 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	// beside the spool, one JSONL file per channel.
 	cfg.inboundDeadLetterDir = envOrFn("SLACK_INBOUND_DEAD_LETTER_DIR", companyStateDirDefault(cfg.cityPath, "inbound_dead_letter"))
 
+	// Legacy install check: defaults to observe so
+	// existing deployments change no delivery until explicitly opted into
+	// enforce (and armed by auth.test).
+	cfg.installCheckMode = strings.ToLower(strings.TrimSpace(envOrFn(installCheckModeEnv, installCheckObserve)))
+	switch cfg.installCheckMode {
+	case installCheckObserve, installCheckEnforce:
+	default:
+		return cfg, fmt.Errorf("%s %q invalid (want observe|enforce)", installCheckModeEnv, getenv(installCheckModeEnv))
+	}
+	cfg.slackEnterpriseID = strings.TrimSpace(getenv(installCheckEnterpriseEnv))
+	cfg.installCheckDir = envOrFn(installCheckDirEnv, companyStateDirDefault(cfg.cityPath, "install-check"))
+	if rawRetry := strings.TrimSpace(getenv(installCheckArmRetryEnv)); rawRetry != "" {
+		d, err := time.ParseDuration(rawRetry)
+		if err != nil || d <= 0 {
+			return cfg, fmt.Errorf("%s %q invalid (want positive duration)", installCheckArmRetryEnv, rawRetry)
+		}
+		cfg.installCheckArmRetry = d
+	}
+	cfg.installCheck = newInstallChecker(cfg)
+
 	// Company-rooms (Phase 1) registry + ingress paths. The two JSON
 	// registries follow the same city-rooted-then-/tmp default with an
 	// env override as the six atomic registries; the ingress dir mirrors
@@ -1284,6 +1334,24 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 		return cfg, fmt.Errorf("SLACK_THREAD_CONTEXT_LIMIT must be > 0, got %d", limit)
 	}
 	cfg.slackThreadContextLimit = limit
+
+	// unlistedBotTagsPerHour (gp-expz): 0 is meaningful (hold every tag by
+	// an unlisted bot); negative or non-numeric fails startup, like the
+	// limits above, rather than silently widening or closing the door.
+	rawTags := envOrFn("SLACK_UNLISTED_BOT_TAGS_PER_HOUR", strconv.Itoa(defaultUnlistedBotTagsPerHour))
+	tagsPerHour, err := strconv.Atoi(rawTags)
+	if err != nil {
+		return cfg, fmt.Errorf("SLACK_UNLISTED_BOT_TAGS_PER_HOUR %q is not an integer: %w", rawTags, err)
+	}
+	if tagsPerHour < 0 {
+		return cfg, fmt.Errorf("SLACK_UNLISTED_BOT_TAGS_PER_HOUR must be >= 0, got %d", tagsPerHour)
+	}
+	cfg.unlistedBotTagsPerHour = tagsPerHour
+	if v, ok := lookup("SLACK_PEER_BOT_TAG_STATE_PATH"); ok {
+		cfg.peerBotTagStatePath = strings.TrimSpace(v)
+	} else {
+		cfg.peerBotTagStatePath = companyStateDirDefault(cfg.cityPath, "peer_bot_tag_alarms.json")
+	}
 
 	if cfg.serviceSocket != "" {
 		// proxy_process mode: gc reaches us via $GC_API_BASE_URL +
@@ -1424,6 +1492,7 @@ type externalInboundMessage struct {
 	ackedIncarnationKey  string
 	injectionPrepared    bool
 	injectionDirect      bool
+	injectionRoomRetry   bool
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
 	injectionLeanWindows []injectionWindow
@@ -1676,13 +1745,21 @@ type slackEventEnvelope struct {
 	// human tags the bot — which lets processSlackEvent recognize a
 	// message tagging the bot without an auth.test round trip (gp-4vq).
 	Authorizations []slackEventAuthorization `json:"authorizations,omitempty"`
+	// IsExtSharedChannel and ContextTeamID are read from verified envelopes
+	// strictly for fields-only install-check observability logs/records; they
+	// are never used for admission decisions.
+	IsExtSharedChannel bool   `json:"is_ext_shared_channel,omitempty"`
+	ContextTeamID      string `json:"context_team_id,omitempty"`
 }
 
 // slackEventAuthorization is one entry of an event envelope's
 // authorizations array.
 type slackEventAuthorization struct {
-	UserID string `json:"user_id,omitempty"`
-	IsBot  bool   `json:"is_bot,omitempty"`
+	EnterpriseID        string `json:"enterprise_id,omitempty"`
+	TeamID              string `json:"team_id,omitempty"`
+	UserID              string `json:"user_id,omitempty"`
+	IsBot               bool   `json:"is_bot,omitempty"`
+	IsEnterpriseInstall bool   `json:"is_enterprise_install,omitempty"`
 }
 
 // botUserID returns the adapter's own bot user id as carried in the
@@ -1920,6 +1997,10 @@ func main() {
 	cfg.peerBots = peerBots
 	cfg.peerContext = newPeerContextBuffer()
 	cfg.peerAuthors = newBotInfoResolver(cfg.slackBotToken)
+	cfg.peerBotTags = loadPeerBotTags(cfg.peerBotTagStatePath, cfg.unlistedBotTagsPerHour, botTagAlarmMail(cfg), nil)
+	cfg.peerBotTags.resume()
+	log.Printf("peer bots: a bot outside the registry that tags our bot user is delivered at most %d time(s) an hour per bot (SLACK_UNLISTED_BOT_TAGS_PER_HOUR); the rest are held and alarmed; alarm state=%q (SLACK_PEER_BOT_TAG_STATE_PATH; empty: memory only)",
+		cfg.unlistedBotTagsPerHour, cfg.peerBotTagStatePath)
 
 	channelMapReg, err := newChannelMappingRegistry(cfg.channelMappingPath)
 	if err != nil {
@@ -1981,6 +2062,13 @@ func main() {
 	// to stop retrying at shutdown, and a flag assigned after the copy
 	// left that branch dead (citadel Fable read r1, jg-vobf70 round 6).
 	cfg.draining = &atomic.Bool{}
+	// gp-3yg: a delivery the receipt gate HELD is followed up with gc
+	// afterwards. Built before the gateway copies cfg (its mention-only
+	// lane follows held injections too, gp-00be) and before deliverCfg
+	// snapshots it, so every leg (urgent, coalesced, alias, mention-only)
+	// shares one component. It needs only gc's address, the city, the
+	// gate switch and the drain flag, all set by now.
+	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
 	companyGW := newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	if rerr != nil {
 		companyGW.setStoreError(rerr)
@@ -2027,10 +2115,7 @@ func main() {
 	// the coalescer logs that residue as LOST instead. (cfg.draining is
 	// created above, before the company gateway copies cfg.)
 	cfg.inboundSpool = newInboundSpool(cfg.coalesceSpoolPath)
-	// gp-3yg: a delivery the receipt gate HELD is followed up with gc
-	// afterwards. Built here, before deliverCfg snapshots the config,
-	// so every leg (urgent, coalesced, alias) shares one component.
-	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
+	// (cfg.receiptFollowUps is built above, before the gateway's copy.)
 	stopIngestion := startIngestionObserver(cfg)
 	defer stopIngestion()
 	if cfg.inboundSpool != nil {
@@ -2076,6 +2161,14 @@ func main() {
 		log.Fatalf("publish receipts: %v", publishStoreErr)
 	}
 
+	// Wire legacy install check health & arming before listeners and handlers
+	// start serving traffic so auth.test verification completes before the
+	// first event arrives (and retries in the background on transient failure).
+	installCheckCtx, installCheckCancel := context.WithCancel(context.Background())
+	defer installCheckCancel()
+	installCheckHealth.Store(cfg.installCheck)
+	cfg.installCheck.startArming(installCheckCtx)
+
 	// Public mux: only /slack/events + /slack/interactions
 	// (HMAC-verified) and /healthz. Bound to 0.0.0.0 by default so
 	// Tailscale Funnel can reach it.
@@ -2114,6 +2207,7 @@ func main() {
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
 	internalMux.HandleFunc("/publish-file", handlePublishFile(cfg, identityReg))
 	internalMux.HandleFunc("/react", handleReact(cfg))
+	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
 	internalMux.HandleFunc("GET /never-silent/status", cfg.neverSilentStatus)
 	internalMux.HandleFunc("POST /identity", handleIdentity(identityReg))
 	internalMux.HandleFunc("DELETE /identity", handleIdentityDelete(identityReg))
@@ -2364,6 +2458,7 @@ func main() {
 	//    starting during the drain would race the loss-safety this
 	//    ordering exists for (the deferred cancel ran only after
 	//    flushAll).
+	installCheckCancel()
 	janitorCancel()
 	socketCancel()
 	select {
@@ -2402,6 +2497,7 @@ func main() {
 	//     hold the exit.
 	cfg.receiptFollowUps.drain(shutdownReceiptFollowUpTimeout)
 	cfg.deadLetterAlerts.wait()
+	cfg.installCheck.wait(shutdownReceiptFollowUpTimeout)
 	// 5. Seal the spool as the very last step (gp-9e7 round 3, 2c):
 	//    every spool write runs entirely under the spool mutex, so the
 	//    seal JOINS any write still in flight — e.g. a straggler event
@@ -3673,6 +3769,7 @@ func postMessageWithClient(client *http.Client, token string, req slackPostMessa
 }
 
 func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *threadSessionRegistry, roomLaunchReg *roomLaunchMappingRegistry, subteamMap *subteamAliasMap, threadHandleSticky *threadHandleStickiness) http.HandlerFunc {
+	cfg.installCheck.ensureHandlerArmOnce(cfg)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -3756,12 +3853,15 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 
 		// Inbound-liveness bookkeeping (gp-3og): every verified
-		// event_callback, on either transport, refreshes the "last
-		// inbound" clock and records the message origin so the
-		// watchdog and the reconnect backfill can tell a message the
-		// adapter already saw from one it missed. A message the
-		// backfill already synthesized and delivered is dropped here
-		// — the late live copy would otherwise double-deliver. Nil-safe.
+		// event_callback of the switchboard's own, on either transport,
+		// refreshes the "last inbound" clock and records the message
+		// origin so the watchdog and the reconnect backfill can tell a
+		// message the adapter already saw from one it missed. A message
+		// the backfill already synthesized and delivered is dropped here
+		// — the late live copy would otherwise double-deliver. An agent
+		// identity app's event records nothing, except that a seat app's
+		// admitted group-DM line is marked seen, and dropped here the same
+		// way when the backfill already delivered it (gp-va02). Nil-safe.
 		if env.Type == "event_callback" {
 			// Re-check the shutdown admission barrier at the ADMISSION
 			// POINT (gp-9e7 round 3, 2a): the entry check races the
@@ -3775,7 +3875,7 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				http.Error(w, "shutting down", http.StatusServiceUnavailable)
 				return
 			}
-			if cfg.inboundLiveness.noteInboundEnvelope(env, trustedTransportName(r)) == inboundOriginBackfilled {
+			if cfg.inboundLiveness.noteSwitchboardEnvelope(env, trustedTransportName(r), agentApps, cfg.companyGateway.mpimSeatApp) == inboundOriginBackfilled {
 				w.WriteHeader(http.StatusOK)
 				log.Printf("slack event: dropping live copy of a backfilled message event_id=%s team_id=%q",
 					env.EventID, clipTeamIDForLog(env.TeamID))
@@ -3792,6 +3892,15 @@ func handleSlackEvents(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// non-message type — falls through to the legacy path below
 		// byte-for-byte.
 		if cfg.companyGateway.tryHandleEvent(w, r, env, agentApps) {
+			return
+		}
+
+		// Legacy install check: sits after signature
+		// verification, url_verification, redaction, and the company gateway,
+		// and before the legacy 200, event-id claim, dispatch slot, and burst
+		// buffer. Refused events answer 200 with an empty body and return here.
+		if env.Type == "event_callback" && len(env.Event) > 0 && !cfg.installCheck.check(cfg, r, env, body) {
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 
@@ -4811,9 +4920,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				defer cfg.eventWG.Done()
 			}
 			defer dispatchInflightWG.Done()
-			_, failed := deliverMentionOnly(cfg, targets, inbound)
-			firstAttemptFailed <- len(failed) > 0
-			if len(failed) == 0 {
+			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
+			o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
+			firstAttemptFailed <- len(o.failed) > 0
+			if len(o.failed)+len(o.uncertain) == 0 {
 				return
 			}
 			// Slack got its 200 before the lane ran and owes no
@@ -4822,9 +4932,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// transient gc failure (codex r6 post-cap). Retry in place on
 			// the company lane's bounded backoff; a twin arriving meanwhile
 			// takes the released claim and the retry skips on it.
-			if _, lost := retryMentionOnlyFailed(cfg, "mention-only:", failed, inbound, mentionOnlyConfirmFor(cfg)); len(lost) > 0 {
+			if o = retryMentionOnlyFailed(cfg, lane, o, inbound); len(o.failed) > 0 {
 				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
-					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(lost), len(companyMentionOnlyRetryBackoff))
+					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
 			}
 		}(mentionOnlyInbound(inbound, msg.Files, filesBlock))
 		select {
@@ -6531,8 +6641,7 @@ func tightenPerm(path string, target os.FileMode) {
 	if mode.Perm()&^target == 0 {
 		return
 	}
-	preserved := mode & (os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
-	final := preserved | target
+	final := tightenedStoreMode(mode, target)
 	if err := os.Chmod(path, final); err != nil {
 		log.Printf("tighten store: chmod %s: %v", path, err)
 		return
@@ -6540,6 +6649,10 @@ func tightenPerm(path string, target os.FileMode) {
 	// Use %v to render special bits symbolically (e.g. "g+s" for setgid)
 	// so an operator reading the log can verify preservation.
 	log.Printf("tighten store: %s %v -> %v (legacy state)", path, mode, final)
+}
+
+func tightenedStoreMode(mode, target os.FileMode) os.FileMode {
+	return mode&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) | target
 }
 
 // parseHandlePrefix recognizes a leading address token of the form
@@ -7068,6 +7181,9 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		if cfg.inboundRecovery != nil && result.landedUnconfirmed() {
 			cfg.inboundJournal.recordDirect(cfg, msg, result, sessionID, body, "concluded")
 		}
+		if cfg.inboundRecovery != nil {
+			cfg.inboundRecovery.rememberHandoffCarry(cfg, msg, result, sessionID, body)
+		}
 		msg.Text, msg.injectionDirect = body, true
 		result.submission = captureRecoverySubmission(msg)
 		result.targetSessionID = sessionID
@@ -7295,6 +7411,9 @@ func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt del
 			cfg.inboundJournal.record(cfg, msg, receipt)
 			if cfg.inboundRecovery != nil && receipt.landedUnconfirmed() {
 				cfg.inboundJournal.record(cfg, msg, receipt, "concluded")
+			}
+			if cfg.inboundRecovery != nil {
+				cfg.inboundRecovery.rememberHandoffCarry(cfg, msg, receipt, "", "")
 			}
 			if cfg.receiptObserver != nil {
 				cfg.receiptObserver(receipt)

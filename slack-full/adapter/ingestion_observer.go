@@ -16,13 +16,30 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
 const ingestionWindow = 3 * time.Minute
+
+// A line gc queued for its session's next safe boundary (pending, nothing
+// landed; gp-ffcs) arrives when that session next takes a turn, often well
+// after 3 minutes: 31 such Slack lines of 12/12-12/18 arrived 10 s to 23 min
+// after their POST, 12 of them later than 3 minutes. Give them the inbound
+// hold's own 30-minute bound before the unseen alarm.
+const ingestionQueuedWindow = 30 * time.Minute
+
+// ingestionWindowFor is the observation window for one per-session row.
+func ingestionWindowFor(r inboundJournalRecord) time.Duration {
+	if len(r.TargetSessions) > 0 && slices.Contains(r.QueuedSessions, r.TargetSessions[0]) {
+		return ingestionQueuedWindow
+	}
+	return ingestionWindow
+}
 
 // The measured consolidator tool call lasts 60-90 minutes. Allow two hours
 // from handoff for rendered input to appear, while still alerting at 3 minutes.
@@ -139,6 +156,30 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 	return rows, err
 }
 
+type queuedProofIndex map[string]map[string]bool // receipt ID -> proven sessions
+
+// queuedProven reads, from the journal alone, which sessions the observer
+// proved for each receipt. The hold loop uses it when it cannot rely on the
+// observer's report: right after a hand-off, and at its backstop (gp-oq5a).
+func (j *inboundJournal) queuedProven() (queuedProofIndex, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	rows, _, _, err := j.ingestionStateLocked(time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	proven := queuedProofIndex{}
+	for _, r := range rows {
+		if r.ReceiptID != "" && r.Status == "ingested" && len(r.TargetSessions) > 0 {
+			if proven[r.ReceiptID] == nil {
+				proven[r.ReceiptID] = map[string]bool{}
+			}
+			proven[r.ReceiptID][r.TargetSessions[0]] = true
+		}
+	}
+	return proven, nil
+}
+
 func ingestionSettled(r inboundJournalRecord, now time.Time) bool {
 	// Batch completion proves mail acceptance, but retention must preserve
 	// the source until its individual completion row is durable as well.
@@ -190,6 +231,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 	started := make(map[string]time.Time)
 	held := make(map[string]bool)
 	concluded := make(map[string]bool)
+	retired := make(map[string]bool) // provisional queued rows a conclusion ended
 	skipped := 0
 	defer func() {
 		if skipped > 0 {
@@ -303,6 +345,25 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 			if r.Phase == "concluded" || r.Phase == receiptFollowUpEnded || receiptStatusPositive(r.Status) {
 				concluded[identity] = true
 			}
+			if r.Phase == "concluded" || r.Phase == receiptFollowUpEnded {
+				// A conclusion that shows a session neither handed off nor
+				// queued says the line did not land there, and the hold loop
+				// owns it again. Retire that session's provisional queued
+				// observation, so it raises no unseen alarm of its own
+				// (gp-ffcs gate r1 MINOR 4; gp-oq5a). A proof still counts.
+				for _, session := range r.TargetSessions {
+					key := ingestionKey(r, session)
+					if slices.Contains(r.HandoffSessions, session) {
+						delete(retired, key)
+						continue
+					}
+					if old, ok := rows[key]; ok && slices.Contains(old.QueuedSessions, session) && old.Status != "ingested" && old.Status != "delivered_unseen" {
+						delete(rows, key)
+						delete(days, key)
+						retired[key] = true
+					}
+				}
+			}
 			if r.Status != "delivered" && r.Status != "ingested" && r.Status != "delivered_unseen" && len(r.HandoffSessions) == 0 {
 				continue
 			}
@@ -319,11 +380,21 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 					continue
 				}
 				key := ingestionKey(r, session)
+				if retired[key] && r.Status != "ingested" {
+					continue // An observer row written before it read the conclusion.
+				}
 				recordDays := ingestionRecordDays{selected: day, latest: day}
 				copy := r
 				copy.TargetSessions = []string{session}
 				if len(r.HandoffSessions) > 0 {
 					copy.HandoffSessions = []string{session}
+				}
+				// Each row names only its own session as queued: a queued
+				// fan-out would otherwise repeat its whole list on every row
+				// appended for every session.
+				copy.QueuedSessions = nil
+				if slices.Contains(r.QueuedSessions, session) {
+					copy.QueuedSessions = []string{session}
 				}
 				if copy.DeliveredAt.IsZero() {
 					copy.DeliveredAt = copy.TS
@@ -413,6 +484,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 	}
 	// One bounded request per target per pass, not one per Slack message.
 	cache := make(map[string][]json.RawMessage)
+	fetchErr := make(map[string]error)
 	// Resolution results describe this pass only. Each delivery's durable
 	// CanonicalSessionID remains pinned, but a new delivery may use a name
 	// reassigned to a different session since the previous pass.
@@ -454,6 +526,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				log.Printf("ingestion observer: session=%s transcript unavailable: %v", sanitizeReceiptLogValue(session, 100), err)
 			}
 			cache[session] = messages
+			fetchErr[session] = err
 		}
 		if canonical := o.resolved[session]; canonical != "" && r.CanonicalSessionID == "" {
 			r.CanonicalSessionID, r.Phase = canonical, "ingestion_target"
@@ -461,17 +534,13 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 		}
-		var proof *ingestionEvidence
-		for _, raw := range messages {
-			if proof = ingestionProof(raw, r); proof != nil {
-				break
-			}
-		}
+		proof := ingestionTranscriptProof(messages, r)
 		if proof != nil && o.cfg.ackedDelivery != nil {
 			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
 		}
+		var missing []injectionWindow
 		if proof == nil {
-			proof, _, err = o.cfg.inboundJournal.sessionActProof(r)
+			proof, missing, err = o.cfg.inboundJournal.sessionActProof(r)
 			if err != nil {
 				return err
 			}
@@ -480,10 +549,43 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			if err := o.markIngested(r, proof); err != nil {
 				return err
 			}
+			// After the append: a report a crash loses is read back from
+			// the journal by the hold loop. The row's whole proof covers
+			// every message its envelope carried.
+			held, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
+			for message := range held {
+				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+			}
+			o.cfg.inboundRecovery.forgetHandoffCarry(r)
 			continue
 		}
-		if o.now().Before(r.DeliveredAt.Add(ingestionWindow)) {
+		if fetchErr[session] == nil {
+			o.maybeCarryAcrossHandoff(ctx, r, session, messages)
+		}
+		if o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
 			continue
+		}
+		if held, window := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
+			// One alarm per line. Wait for a queued sibling only when
+			// the receipt actually includes one.
+			if o.now().Before(r.DeliveredAt.Add(window)) {
+				continue
+			}
+			if r.Alerted && r.Status == "delivered_unseen" {
+				continue // Keep looking for late proof without another row.
+			}
+			// Delivered copies keep their usual unseen mail unless
+			// recovery already retired the line with a loss alarm.
+			covered, all := o.reportQueued(r, held, missing)
+			r.AlertVersion = ingestionAlertCoverageVersion
+			r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, covered)
+			if all {
+				r.Status, r.Phase, r.Alerted = "delivered_unseen", "ingestion_alert", true
+				if err := o.cfg.inboundJournal.append(r); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		if r.Alerted && r.Status == "delivered_unseen" {
 			continue // Keep looking for late proof without another alert or row.
@@ -580,14 +682,49 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 	}
+	o.settleRecoveryBySessionProof(ctx, cache, fetchErr)
+	o.cfg.inboundRecovery.pruneHandoffCarry(o.currentTime())
 	return errors.Join(failures...)
+}
+
+// reportQueued gives the hold loop its verdict, at the end of a queued row's
+// window, for each Slack message of the receipt it holds (gp-idat). A held
+// message that is one of the row's windows is proven by its own session act,
+// as the observer's own alarm reads it. A held message outside the row's
+// windows (a peer rider carried in the same envelope) has no proof but the
+// row's whole one, which this row lacks. It returns the coverage of the row's
+// unproven windows the hold loop's mail names, and whether every unproven
+// window is now covered.
+func (o *ingestionObserver) reportQueued(r inboundJournalRecord, held map[string]bool, missing []injectionWindow) ([]ingestionAlertCoverage, bool) {
+	session := r.TargetSessions[0]
+	unproven := map[string]bool{}
+	for _, w := range missing {
+		unproven[originKey(r.Channel, w.MessageTS)] = true
+	}
+	inRow := map[string]bool{}
+	for _, w := range ingestionMessageWindows(r) {
+		inRow[originKey(r.Channel, w.MessageTS)] = true
+	}
+	for message := range held {
+		o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, session, inRow[message] && !unproven[message])
+	}
+	var covered []ingestionAlertCoverage
+	all := true
+	for _, w := range missing {
+		if held[originKey(r.Channel, w.MessageTS)] {
+			covered = append(covered, ingestionAlertCoverage{Receipt: ingestionKey(r, ""), MessageTS: w.MessageTS, ThreadTS: w.ThreadTS, Session: session})
+		} else if !ingestionMessageAlerted(r, w) {
+			all = false
+		}
+	}
+	return covered, all
 }
 
 func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestionEvidence) error {
 	if r.CanonicalSessionID != "" {
 		proof.SessionID = r.CanonicalSessionID
 	}
-	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindow))
+	r.Late = !o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r)))
 	r.Status, r.Phase, r.Evidence = "ingested", "ingestion", proof
 	if proof.Kind == "reaction" || proof.Kind == "reply" {
 		r.ProofKind = proof.Kind
@@ -629,7 +766,7 @@ func ingestionAlertRows(rows []inboundJournalRecord) []inboundJournalRecord {
 func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string) ([]json.RawMessage, error) {
 	base := fmt.Sprintf("%s/v0/city/%s/session/", o.cfg.gcAPIBase, url.PathEscape(o.cfg.cityName))
 	canonical := session
-	var messages []json.RawMessage
+	var pages [][]json.RawMessage
 	remaining := int64(ingestionReadLimit)
 	cursor := ""
 	seen := map[string]bool{}
@@ -640,7 +777,7 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 		}
 		b, err := ingestionRead(ctx, base+url.PathEscape(canonical)+"/transcript?"+q.Encode(), remaining)
 		if err != nil {
-			return messages, err
+			return flattenTranscriptPages(pages), err
 		}
 		remaining -= int64(len(b))
 		var result struct {
@@ -653,14 +790,14 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 			} `json:"pagination"`
 		}
 		if err := json.Unmarshal(b, &result); err != nil {
-			return messages, err
+			return flattenTranscriptPages(pages), err
 		}
 		if result.ID != canonical && page == 0 {
 			// Name bindings are supported by gc; authenticate their resolution
 			// separately, then pin all transcript pages to the canonical ID.
 			body, err := ingestionRead(ctx, base+url.PathEscape(session), remaining)
 			if err != nil {
-				return messages, err
+				return flattenTranscriptPages(pages), err
 			}
 			remaining -= int64(len(body))
 			var info struct {
@@ -673,23 +810,23 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 			}
 		}
 		if result.ID == "" || result.ID != canonical || result.Format != "raw" {
-			return messages, fmt.Errorf("transcript identity/format mismatch")
+			return flattenTranscriptPages(pages), fmt.Errorf("transcript identity/format mismatch")
 		}
 		if o.resolved == nil {
 			o.resolved = map[string]string{}
 		}
 		o.resolved[session] = canonical
-		messages = append(messages, result.Messages...)
+		pages = append(pages, result.Messages)
 		if !result.Pagination.HasOlder {
-			return messages, nil
+			return flattenTranscriptPages(pages), nil
 		}
 		cursor = result.Pagination.Before
 		if cursor == "" || seen[cursor] {
-			return messages, fmt.Errorf("transcript older-page cursor missing or repeated")
+			return flattenTranscriptPages(pages), fmt.Errorf("transcript older-page cursor missing or repeated")
 		}
 		seen[cursor] = true
 	}
-	return messages, fmt.Errorf("transcript exceeds 64-page observation budget")
+	return flattenTranscriptPages(pages), fmt.Errorf("transcript exceeds 64-page observation budget")
 }
 
 func ingestionRead(ctx context.Context, u string, limit int64) ([]byte, error) {
@@ -936,7 +1073,7 @@ func ingestionAlertMessageWithBudget(rows []inboundJournalRecord, budget int) (s
 		count += len(windows[i])
 	}
 	subject := fmt.Sprintf("Slack delivered_unseen: %d lines in %s", count, rows[0].Channel)
-	footer := fmt.Sprintf("No rendered input, explicit session reaction, or session reply was found within %s of hand-off. Read these Slack threads now. Transport delivery is not ingestion; the dead-letter file is unchanged.", ingestionWindow)
+	footer := fmt.Sprintf("No rendered input, explicit session reaction, or session reply was found within %s of hand-off (%s for a line gc queued for its session). Read these Slack threads now. Transport delivery is not ingestion; the dead-letter file is unchanged.", ingestionWindow, ingestionQueuedWindow)
 	key := rows[0].AlertBatchID
 	if key == "" {
 		key = ingestionAlertID(ingestionAlertMembers(rows))
@@ -965,13 +1102,21 @@ writeLines:
 	return subject, body.String()
 }
 
-// Accept actual user input and rendered queued-command attachments only.
-// Queue enqueue/remove, API snapshots, assistant quotations and tool results
-// (including a manual Slack read) are not evidence that an injection surfaced.
+// Accept actual user input, rendered queued-command attachments, and
+// deferred-reminder hook_success attachments only. Queue enqueue/remove, API
+// snapshots, assistant quotations and tool results (including a manual Slack
+// read) are not evidence that an injection surfaced.
 func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvidence {
+	proof, _, _ := ingestionEntryProof(raw, r)
+	return proof
+}
+
+func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestionEvidence, string, string) {
 	var entry struct {
 		Type        string    `json:"type"`
 		UUID        string    `json:"uuid"`
+		SessionID   string    `json:"sessionId"`
+		SessionID2  string    `json:"session_id"`
 		Timestamp   time.Time `json:"timestamp"`
 		IsSidechain bool      `json:"isSidechain"`
 		Message     struct {
@@ -979,8 +1124,13 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
-			Type   string          `json:"type"`
-			Prompt json.RawMessage `json:"prompt"`
+			Type      string          `json:"type"`
+			HookName  string          `json:"hookName"`
+			HookEvent string          `json:"hookEvent"`
+			Prompt    json.RawMessage `json:"prompt"`
+			Content   json.RawMessage `json:"content"`
+			Stdout    json.RawMessage `json:"stdout"`
+			ExitCode  json.RawMessage `json:"exitCode"`
 		} `json:"attachment"`
 		Rendered []struct {
 			Content string `json:"content"`
@@ -995,7 +1145,11 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		} `json:"payload"`
 	}
 	if json.Unmarshal(raw, &entry) != nil || entry.IsSidechain || entry.Timestamp.IsZero() {
-		return nil
+		return nil, "", ""
+	}
+	convID := entry.SessionID
+	if convID == "" {
+		convID = entry.SessionID2
 	}
 	// The receipt may wait for gc's bounded fanout before returning. Claude's
 	// attachment timestamp is input creation time, a few seconds before it.
@@ -1004,16 +1158,19 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		start = r.DeliveredAt
 	}
 	if entry.Timestamp.Before(start.Add(-30*time.Second)) || entry.Timestamp.After(r.DeliveredAt.Add(ingestionLateWindow)) {
-		return nil
+		return nil, "", convID
 	}
-	var texts []string
+	// queued holds hook output, which proves ingestion only in gc's
+	// queued-reminder form; see ingestionMatchesHook.
+	var texts, queued []string
+	proofSubtype := entry.Type
 	if entry.Type == "response_item" && entry.Payload.Type == "message" && entry.Payload.Role == "user" {
 		// Native Codex records have no UUID or ordinal. Hash the complete
 		// record after removing insignificant JSON whitespace for a stable
 		// evidence identifier across raw transcript formatting changes.
 		var compact bytes.Buffer
 		if json.Compact(&compact, raw) != nil {
-			return nil
+			return nil, "", convID
 		}
 		entry.UUID = "codex-sha256:" + ingestionDigest(compact.String())
 		for _, b := range entry.Payload.Content {
@@ -1022,6 +1179,7 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 			}
 		}
 	} else if entry.Type == "attachment" && entry.Attachment.Type == "queued_command" {
+		proofSubtype = "queued_command"
 		if len(entry.Attachment.Prompt) > 0 {
 			var promptText string
 			if json.Unmarshal(entry.Attachment.Prompt, &promptText) == nil {
@@ -1045,6 +1203,20 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		for _, rendered := range entry.Rendered {
 			texts = append(texts, rendered.Content)
 		}
+	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" &&
+		ingestionQueueHook(entry.Attachment.HookEvent, entry.Attachment.HookName, entry.Attachment.ExitCode) {
+		// gc drains a session's queue through its prompt hook at the next
+		// safe boundary (gp-ffcs: a redrive queued for the replacement
+		// session landed this way). Only these two hook events put their
+		// output in front of the model. Hook output is model input, but
+		// other hook text (mail, clocks) can quote a line without
+		// delivering it, so it proves ingestion only in gc's queued form.
+		proofSubtype = "hook_success"
+		if content := ingestionJSONString(entry.Attachment.Content); content != "" {
+			queued = append(queued, content)
+		} else if stdout := ingestionJSONString(entry.Attachment.Stdout); stdout != "" {
+			queued = append(queued, stdout)
+		}
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string
 		if json.Unmarshal(entry.Message.Content, &text) == nil {
@@ -1055,7 +1227,7 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 				Text string `json:"text"`
 			}
 			if json.Unmarshal(entry.Message.Content, &blocks) != nil {
-				return nil
+				return nil, "", convID
 			}
 			for _, b := range blocks {
 				if b.Type == "text" {
@@ -1065,14 +1237,70 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 		}
 	}
 	if entry.UUID == "" {
-		return nil
+		return nil, "", convID
 	}
 	for _, text := range texts {
-		if ingestionMatches(text, r) {
-			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}
+		if ingestionMatches(text, r) || ingestionMatchesQueued(text, r) {
+			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}, proofSubtype, convID
 		}
 	}
-	return nil
+	for _, text := range queued {
+		if ingestionMatchesHook(text, r) {
+			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}, proofSubtype, convID
+		}
+	}
+	return nil, "", convID
+}
+
+// ingestionQueueHook reports whether a hook_success attachment is one gc's
+// queue drain shows the model: a UserPromptSubmit or SessionStart hook, named
+// by its event or, when the entry records no event, by its name (or a name's
+// "Event:" prefix), that exited 0 where the entry records an exit code. A
+// tool hook's output (PreToolUse, PostToolUse) is not put in front of the
+// model, so it proves nothing.
+func ingestionQueueHook(event, name string, exitCode json.RawMessage) bool {
+	if event == "" {
+		event, _, _ = strings.Cut(name, ":")
+	}
+	if event != "UserPromptSubmit" && event != "SessionStart" {
+		return false
+	}
+	if len(exitCode) == 0 || string(exitCode) == "null" {
+		return true
+	}
+	var code float64
+	return json.Unmarshal(exitCode, &code) == nil && code == 0
+}
+
+// ingestionJSONString decodes an attachment field that holds a JSON string;
+// any other value reads as no text.
+func ingestionJSONString(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// ingestionQueuedOneItemAlt is a one-item opening the pack's deferred-reminder
+// reader (PR 163, ingestionMatchesDeferred) also took in hook output. gc itself
+// writes "a deferred reminder" (formatNudgeInjectOutput).
+const ingestionQueuedOneItemAlt = "<system-reminder>\nYou have 1 deferred reminder that was queued until a safe boundary:\n\n"
+
+// ingestionMatchesHook finds r's line in a queue-drain hook's output. A
+// session-kind line (an alias or direct send) proves by its whole body as a
+// deferred item (ingestionMatchesDeferred). An extmsg line proves only by its
+// own item in gc's queued block, read as ingestionMatchesQueued reads it: a
+// hook's text can quote a line, its footer or a whole item without delivering
+// it. A sender's text never holds a reminder tag (ingestionSanitize), so the
+// one-item opening is read only where a block opens.
+func ingestionMatchesHook(text string, r inboundJournalRecord) bool {
+	if r.ProofKind == "session" {
+		return ingestionMatchesDeferred(text, r)
+	}
+	text = strings.ReplaceAll(text, ingestionQueuedOneItemAlt,
+		"<system-reminder>\nYou have a deferred reminder that was queued until a safe boundary:\n\n")
+	return ingestionMatchesQueued(text, r)
 }
 
 func ingestionMatches(text string, r inboundJournalRecord) bool {
@@ -1105,31 +1333,183 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 			continue
 		}
 		body := block[len(header):]
-		footer := "\n\nMessage id: " + r.MessageTS
-		if r.ThreadTS != "" {
-			footer += " (in thread " + r.ThreadTS + ")"
+		if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
+			return true
 		}
-		footer += "\n\n"
-		last := strings.LastIndex(body, footer)
-		if last < 0 {
-			continue
+	}
+	return false
+}
+
+// ingestionFooterLabel starts the footer gc writes after an extmsg line's
+// text (gascity formatExtmsgNotifyReminder).
+const ingestionFooterLabel = "\n\nMessage id: "
+
+// ingestionOwnFooter finds the footer that ends one extmsg item. body is the
+// item from just after its "- " to the item's end. gc writes the footer after
+// the sender's text, and only gc's reply line follows it (the adapter's reply
+// templates and gc's default carry no footer), so the item's own footer is the
+// last footer label in it. A footer quoted in the text, this line's or any
+// other, is never the last one. It reports where that footer starts when it
+// names r's line.
+func ingestionOwnFooter(body string, r inboundJournalRecord) (int, bool) {
+	footer := ingestionFooterLabel + r.MessageTS
+	if r.ThreadTS != "" {
+		footer += " (in thread " + r.ThreadTS + ")"
+	}
+	footer += "\n\n"
+	last := strings.LastIndex(body, ingestionFooterLabel)
+	if last < 0 || !strings.HasPrefix(body[last:], footer) {
+		return 0, false
+	}
+	return last, true
+}
+
+// ingestionPayloadBefore reports whether body, an extmsg reminder from just
+// after its "- " up to last (where its footer starts), carries r's payload.
+// Display names and message text may themselves contain actor-like
+// separators. The complete payload digest selects the real boundary.
+func ingestionPayloadBefore(body string, last int, r inboundJournalRecord) bool {
+	for _, kind := range []string{"human", "agent"} {
+		separator := " (" + kind + "): "
+		for from := 0; from < last; {
+			n := strings.Index(body[from:last], separator)
+			if n < 0 || strings.Contains(body[:from+n], "\n") {
+				break
+			}
+			actorEnd := from + n + len(separator)
+			if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+				return true
+			}
+			from = actorEnd
 		}
-		// Display names and message text may themselves contain actor-like
-		// separators. The complete payload digest selects the real boundary.
-		for _, kind := range []string{"human", "agent"} {
-			separator := " (" + kind + "): "
-			for from := 0; from < last; {
-				n := strings.Index(body[from:last], separator)
-				if n < 0 || strings.Contains(body[:from+n], "\n") {
-					break
-				}
-				actorEnd := from + n + len(separator)
-				if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
-					return true
-				}
-				from = actorEnd
+	}
+	return false
+}
+
+// ingestionMatchesQueued finds r's line in gc's queued-reminder block. gc
+// queues a reminder its session cannot take now (gp-ffcs: "queued for the
+// replacement session; do not resend") and drains the queue at the next safe
+// boundary as one block (gascity cmd/gc formatNudgeInjectOutput):
+//
+//	<system-reminder>
+//	You have N deferred reminders that were queued until a safe boundary:
+//
+//	- [source] <a reminder with its system-reminder tags stripped>
+//	...
+//
+//	Handle them after this turn.
+//	</system-reminder>
+//
+// An item keeps the extmsg reminder's header, body and footer, so the same
+// payload digest selects r's body, and the footer that ends r's own item must
+// name r's line (ingestionOwnFooter). A block proves only what
+// ingestionQueuedItems can delimit.
+func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
+	if r.ProofKind != "extmsg" {
+		return false
+	}
+	const open = "<system-reminder>\n"
+	const close = "</system-reminder>"
+	provider := r.Provider
+	if provider == "" {
+		provider = "slack" // compatibility with journal rows before provider recording
+	}
+	header := "\nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
+	for offset := 0; offset < len(text); {
+		i := strings.Index(text[offset:], open)
+		if i < 0 {
+			break
+		}
+		offset = i + offset + len(open)
+		end := strings.Index(text[offset:], close)
+		if end < 0 {
+			// Claude Code keeps only a preview of a long hook output. A block
+			// cut before its closing line cannot show its item count, so a
+			// cut block proves nothing (ingestionQueuedItems).
+			break
+		}
+		for _, item := range ingestionQueuedItems(text[offset : offset+end]) {
+			nl := strings.IndexByte(item, '\n')
+			if nl < 0 || !strings.HasSuffix(item[:nl], "] ") {
+				continue
+			}
+			body, ok := strings.CutPrefix(item[nl:], header)
+			if !ok {
+				continue
+			}
+			if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
+				return true
 			}
 		}
 	}
 	return false
+}
+
+// ingestionQueuedClosing ends gc's queued-reminder block, after its last item.
+const ingestionQueuedClosing = "\nHandle them after this turn.\n"
+
+// ingestionQueuedItems splits a reminder block in gc's queued form into its
+// items, each from its "- [source] " line to the next item's. A sender's text
+// can hold a line that starts "- [" too: a quoted item, or the line after
+// one, reads as one more item start, and there the boundaries are ambiguous.
+// gc's preamble counts the items it wrote, so the block is delimited only
+// when its item starts number exactly that. A block without gc's closing line
+// (cut by a preview) cannot be counted. Either way it yields no item: a line
+// it holds stays unproven and keeps its unseen alarm.
+func ingestionQueuedItems(block string) []string {
+	n, rest, ok := ingestionQueuedPreamble(block)
+	if !ok {
+		return nil
+	}
+	if rest, ok = strings.CutSuffix(rest, ingestionQueuedClosing); !ok || !strings.HasPrefix(rest, "- [") {
+		return nil
+	}
+	var starts []int
+	for at := 0; at < len(rest); {
+		if strings.HasPrefix(rest[at:], "- [") {
+			if len(starts) == n {
+				return nil
+			}
+			starts = append(starts, at)
+		}
+		nl := strings.IndexByte(rest[at:], '\n')
+		if nl < 0 {
+			break
+		}
+		at += nl + 1
+	}
+	if len(starts) != n {
+		return nil
+	}
+	items := make([]string, n)
+	for k, start := range starts {
+		end := len(rest)
+		if k+1 < n {
+			end = starts[k+1]
+		}
+		items[k] = rest[start:end]
+	}
+	return items
+}
+
+// ingestionQueuedPreamble reads the opening of gc's queue drain, for one item
+// or for N, and returns the item count it states and the block after it.
+func ingestionQueuedPreamble(block string) (int, string, bool) {
+	if rest, ok := strings.CutPrefix(block, "You have a deferred reminder that was queued until a safe boundary:\n\n"); ok {
+		return 1, rest, true
+	}
+	rest, ok := strings.CutPrefix(block, "You have ")
+	if !ok {
+		return 0, "", false
+	}
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	n, err := strconv.Atoi(rest[:digits])
+	if err != nil || n < 1 {
+		return 0, "", false
+	}
+	rest, ok = strings.CutPrefix(rest[digits:], " deferred reminders that were queued until a safe boundary:\n\n")
+	return n, rest, ok
 }

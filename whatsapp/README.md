@@ -174,9 +174,22 @@ is read that way (tolerated, never rewritten).
   after the grace (deadline + 10 s). The ladder (1, 5, 15, 60 s) re-posts only
   on an HTTP answer gc gives before any fan-out (5xx, 404, 408, 429). A
   deterministic 4xx dead-letters (`rejected`).
-- **The in-doubt rule**: first the ALL-WATERMARK READ; then the transcript
-  lookup from the first posted line's boundary and a second pass from zero;
-  then THE EVIDENCE RULE probe of the target session's transcript (only a user
+- **Ordered admission.** The adapter journals the whole batch in delivery
+  order. If a later message is waiting after a POST has taken two seconds,
+  a separate check looks for a queued or delivered receipt or a matching
+  session turn. Either lets the next POST start while the earlier response
+  or recovery is outstanding. Each request in this check has a two-second
+  deadline and the check can retry two seconds after it finishes. A failed
+  check leaves the order intact. Elapsed time alone never releases a message.
+- **The in-doubt rule.** When receipt members are missing, the adapter asks
+  `GET /extmsg/inbound/receipts` with the conversation and provider message
+  ID. A usable receipt follows the usual verdict and polling rules. A 404
+  or 405 means an older gc. For a paste probe the adapter uses the routed
+  session IDs when available, otherwise it resolves the configured agent
+  with `GET /session/{agent}`. Recovery never lists sessions.
+  Before considering another paste, the adapter reads every watermark,
+  checks the transcript from the first posted line's boundary and again
+  from zero on a miss, then probes the target session (only a user
   turn of the provider's own log holding the paste's header and its last
   `Message id:` line counts; a terminal snapshot, `format: text`, never does);
   then one MARKED copy (`[redelivery <wamid>: a first copy may have reached
@@ -192,7 +205,7 @@ is read that way (tolerated, never rewritten).
   highest accepted sequence and its provider message id), kept through every
   compaction. The adapter reads the gc store at EVERY watermark, never one
   conversation's alone: at start, every `WHATSAPP_WATERMARK_CHECK_MS`, after
-  every poll that brought a new delivery, as the in-doubt rule's first step,
+  every poll that brought a new delivery, before the in-doubt transcript scan,
   and again before any plain post. A watermark the store no longer holds is a
   RESTORE GAP (the `restore` doctor row), and while any gap stands every
   in-doubt message of every conversation takes the marked path.

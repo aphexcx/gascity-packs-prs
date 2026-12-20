@@ -1,0 +1,107 @@
+env -u GC_TEMPLATE $(if python3 -c 'import pytest, yaml, jsonschema' >/dev/null 2>&1; then echo 'python3 -m pytest'; else echo 'uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest'; fi) tests gascity/tests -q -p no:cacheprovider
+.................. [  1%]
+....................................... [  4%]
+........................................................................ [  9%]
+...............sssssssssssssssssssssssssssssssssssssssssssssssssssssss [ 14%]
+ssssssssssssssssssssssssssssssssssssssss................................ [ 19%]
+........................................................................ [ 24%]
+................sssssssssssssssssssssssss....ssssssss................... [ 30%]
+........................................................................ [ 35%]
+........................................................................ [ 40%]
+........................................................................ [ 45%]
+........................................................................ [ 50%]
+.................................................................. [ 55%]
+........................................................................ [ 60%]
+.... [ 61%]
+..........................................F.................................................................. [ 69%]
+......................................................................... [ 74%]
+................................................. [ 78%]
+.............................................................. [ 82%]
+......................s.s.ssss....s.s.s.s.s.s [ 85%]
+.s.s.sss...s.s.s.s...................................................... [ 91%]
+........................................................................ [ 96%]
+....................................................                                                       [100%]
+=================================== FAILURES ===================================
+_ FormulaAssetTests.test_city_claim_command_preserves_unreadable_claim_after_bounded_retries _
+
+self = <test_formula_assets.FormulaAssetTests testMethod=test_city_claim_command_preserves_unreadable_claim_after_bounded_retries>
+
+    def test_city_claim_command_preserves_unreadable_claim_after_bounded_retries(
+        self,
+    ) -> None:
+        root = pathlib.Path(__file__).resolve().parents[1]
+        command = root / "commands" / "claim" / "run.sh"
+    
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            calls = tmp_path / "calls"
+            fake_gc = bin_dir / "gc"
+            fake_gc.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >>\"$GC_TEST_CALLS\"\n"
+                "if [ \"$1\" = hook ]; then\n"
+                "  printf '%s\\n' '{\"action\":\"work\",\"bead_id\":\"bd-123\",\"assignee\":\"worker\",\"route\":\"gc.implementation-worker\"}'\n"
+                "  exit 0\n"
+                "elif [ \"$1\" = bd ] && [ \"$2\" = show ]; then\n"
+                "  printf '%s\\n' '{}'\n"
+                "  exit 0\n"
+                "elif [ \"$1\" = bd ] && [ \"$2\" = update ]; then\n"
+                "  exit 0\n"
+                "elif [ \"$1\" = runtime ] && [ \"$2\" = drain-ack ]; then\n"
+                "  exit 0\n"
+                "fi\n"
+                "exit 2\n",
+                encoding="utf-8",
+            )
+            fake_gc.chmod(0o755)
+            fake_sleep = bin_dir / "sleep"
+            fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_sleep.chmod(0o755)
+            env = {
+                **os.environ,
+                "BEADS_ACTOR": "worker",
+                "GC_AGENT": "gc.implementation-worker",
+                "GC_PACK_DIR": str(root),
+                "GC_PACK_NAME": "gc",
+                "GC_TEST_CALLS": str(calls),
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+            }
+>           result = subprocess.run(
+                [str(command)], capture_output=True, env=env, text=True, timeout=2
+            )
+
+gascity/tests/test_formula_assets.py:1322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+<home>/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/subprocess.py:550: in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<home>/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/subprocess.py:1209: in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+<home>/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/subprocess.py:2116: in _communicate
+    self._check_timeout(endtime, orig_timeout, stdout, stderr)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Popen: returncode: -9 args: ['<clone clean>/gascity/comma...>
+endtime = 2623405.362319333, orig_timeout = 2, stdout_seq = [], stderr_seq = []
+skip_check_and_raise = False
+
+    def _check_timeout(self, endtime, orig_timeout, stdout_seq, stderr_seq,
+                       skip_check_and_raise=False):
+        """Convenience for checking if a timeout has expired."""
+        if endtime is None:
+            return
+        if skip_check_and_raise or _time() > endtime:
+>           raise TimeoutExpired(
+                    self.args, orig_timeout,
+                    output=b''.join(stdout_seq) if stdout_seq else None,
+                    stderr=b''.join(stderr_seq) if stderr_seq else None)
+E           subprocess.TimeoutExpired: Command '['<clone clean>/gascity/commands/claim/run.sh']' timed out after 2 seconds
+
+<home>/.local/share/uv/python/cpython-3.12.13-macos-aarch64-none/lib/python3.12/subprocess.py:1253: TimeoutExpired
+=========================== short test summary info ============================
+FAILED gascity/tests/test_formula_assets.py::FormulaAssetTests::test_city_claim_command_preserves_unreadable_claim_after_bounded_retries
+1 failed, 1229 passed, 149 skipped, 10807 subtests passed in 845.70s (0:14:05)
+make: *** [test-gascity] Error 1

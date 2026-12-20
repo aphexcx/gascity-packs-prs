@@ -89,6 +89,7 @@ def test_manifest_declares_bot_scopes(manifest: dict) -> None:
         "groups:read",
         "im:history",
         "mpim:history",
+        "mpim:write",  # open-group uses conversations.open with multiple people
         # human-reaction visibility (gp-by3): required by the
         # reaction_added / reaction_removed event subscriptions
         "reactions:read",
@@ -102,8 +103,7 @@ def test_manifest_declares_bot_scopes(manifest: dict) -> None:
     # it (DMs flow through im:history events). Guard against re-adding
     # an over-broad scope without a justifying call site.
     assert "im:read" not in scopes, (
-        "im:read is over-broad — adapter has no im.list / conversations.open "
-        "call site. Remove it or open a bead documenting the planned use."
+        "im:read is over-broad — open-group needs only mpim:write to open a group."
     )
 
 

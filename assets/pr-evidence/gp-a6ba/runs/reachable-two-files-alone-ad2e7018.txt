@@ -1,0 +1,46 @@
+▶ empty active log: every published rotation shape finishes replay without a sentinel
+  ✔ warm (64.385917ms)
+  ✔ cold multiple archives (172.250084ms)
+  ✔ chunked archive (195.41225ms)
+  ✔ pending publication (52.867084ms)
+  ✔ legacy pending publication (55.860708ms)
+  ✔ legacy publication with an older same-second archive (99.294625ms)
+✔ empty active log: every published rotation shape finishes replay without a sentinel (643.359208ms)
+▶ empty active log: legacy publication identity survives checkpoints and timestamp collisions
+  ✔ warm, pending inbound (102.231583ms)
+  ✔ warm, pending outbound (88.005292ms)
+  ✔ warm ahead of last archive, pending inbound (94.338833ms)
+  ✔ warm ahead of last archive, pending outbound (90.360542ms)
+  ✔ multiple archives, pending inbound (149.111292ms)
+  ✔ multiple archives, pending outbound (134.623208ms)
+  ✔ chunked archive, pending inbound (205.494083ms)
+  ✔ chunked archive, pending outbound (214.801583ms)
+✔ empty active log: legacy publication identity survives checkpoints and timestamp collisions (1079.936166ms)
+✔ empty active log: Stop still marks the waiting message seen after replay (58.887167ms)
+✔ empty active log: pass succeeds after publication but still rejects pending publication (56.205334ms)
+▶ empty active log: missing archive sequences fail open without adopting the active file
+  ✔ missing middle (86.089625ms)
+  ✔ missing tail (81.75775ms)
+  ✔ missing archive (10.2755ms)
+✔ empty active log: missing archive sequences fail open without adopting the active file (178.531958ms)
+✔ empty active log: warm decisions do not reopen the published archive (54.52875ms)
+✔ review: an event stamped during snapshot acquisition is measured at snapshot completion (11.078458ms)
+✔ review: every malformed complete line advances, including empty lines and non-string timestamps (10.093292ms)
+✔ review: a replacement active file with an identical byte prefix keeps consumed skips behind the cursor (18.094209ms)
+✔ rotation: a reused inode and matching trailing bytes cannot conceal a new sequence (57.074625ms)
+✔ review: usable routing on damaged rows still excludes another agent (15.345333ms)
+✔ review: the shell decision uses logical quoted words for continuations and reply accounting (0.753708ms)
+✔ review: an outstanding wait remains actionable after the known map reaches its cap (194.303458ms)
+✔ review: the transaction sees a mode change after its initial identity and mode checks (6.171334ms)
+✔ review: doctor reports failed mirrors on allowed calls and backwards clocks (23.320834ms)
+✔ review: status also bounds log entries emitted by deferred call completion (12.490042ms)
+✔ review: the archive row budget excludes the bytes used to identify the old cursor (165.905125ms)
+✔ review: uninstall recreates a missing settings directory for the original empty file (16.144625ms)
+ℹ tests 35
+ℹ suites 0
+ℹ pass 35
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2136.737416

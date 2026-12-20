@@ -58,8 +58,9 @@ gc slack company-redact (--receipt <id> | --origin <team>:<channel>:<ts>)
 
 ## Connection
 
-The adapter's internal listener is reached over `GC_SERVICE_SOCKET`
-(a Unix domain socket, gc proxy_process mode) when set, else TCP to
-`LISTEN_INTERNAL` (default `127.0.0.1:8766`). `GC_SERVICE_SOCKET` wins.
+In a supervised city the command uses the private Slack service through
+`GC_API_SOCKET` or `GC_API_BASE_URL`. Explicit `GC_SERVICE_SOCKET` and
+`LISTEN_INTERNAL` overrides take precedence, in that order. Standalone
+adapters default to `127.0.0.1:8766`.
 
 Routes to: scripts/slack_company_admin.py company-redact

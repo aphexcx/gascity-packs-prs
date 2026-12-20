@@ -148,7 +148,7 @@ gc whatsapp publish --update --to <conversation_id> --text "today's update"
 
 The rule is Afik's, in his words: "only if there is an actual update". An
 actual update is a finished task, a report that is ready, or a failure they
-must know about. Never a nudge, never a reminder, never a check-in.
+must know about. A template is never a nudge, a reminder or a check-in.
 
 The template puts your text inside Meta's approved sentence ("Your city has
 an update: …"), so write one or two plain sentences on one line. The adapter
