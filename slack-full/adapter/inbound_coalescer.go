@@ -3525,6 +3525,7 @@ func replyHelpBlock(cfg config, channel string) string {
 			"To reply: write your reply to a file, then run:\n"+
 			"  gc slack reply-current --conversation-id %s --reply-to <ts> --body-file <file>\n"+
 			"--reply-to <ts> replies in that message's thread; a top-level message's own ts starts its thread. --no-thread forces a top-level post.\n"+
+			"If delivered is null (unknown), the reply may have landed, so read the thread and never resend.\n"+
 			"To react: gc slack react --emoji <name>",
 		display, neutralizeMarkupBoundaries(channel))
 }
