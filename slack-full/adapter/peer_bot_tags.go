@@ -157,7 +157,7 @@ type heldSessionTag struct {
 	botID string
 	// Empty on first hold. After a same-origin race only the skipped
 	// session still needs this context.
-	sessionID string
+	binding mentionOnlyBinding
 }
 
 func newPeerBotTags(perHour int, send botTagAlarmSend) *peerBotTags {
@@ -293,7 +293,7 @@ func (t *peerBotTags) holdSessionTag(tag heldSessionTag) {
 	defer t.mu.Unlock()
 	channel := tag.item.Channel
 	for _, h := range t.heldForSessions[channel] {
-		if h.item.TS == tag.item.TS && h.sessionID == tag.sessionID {
+		if h.item.TS == tag.item.TS && (h.binding.SessionID == "" || tag.binding.SessionID == "" || h.binding.sameSession(tag.binding)) {
 			return
 		}
 	}
@@ -563,7 +563,7 @@ func deliverBotTagToMentionOnly(cfg config, inbound externalInboundMessage, file
 	for _, target := range targets {
 		var owed []heldSessionTag
 		for _, h := range held {
-			if h.sessionID == "" || h.sessionID == target.binding.SessionID {
+			if h.binding.SessionID == "" || h.binding.sameSession(target.binding) {
 				owed = append(owed, h)
 			}
 		}
@@ -604,7 +604,7 @@ func deliverBotTagToSession(cfg config, target mentionOnlyTarget, in externalInb
 		if len(held) > 0 && len(o.settled) > 0 {
 			// The other copy reached this session without the held tags.
 			for _, h := range held {
-				h.sessionID = target.binding.SessionID
+				h.binding = target.binding
 				cfg.peerBotTags.holdSessionTag(h)
 			}
 		}
