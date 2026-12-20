@@ -35,7 +35,7 @@ def _offline_command(item, argv):
             program in {"import-app.sh", "map-channel.sh", "map-rig.sh", "sync-commands.sh",
                         "enable-room-launch.sh", "post-message.sh"} and argv[1:2] == ["--marker"])
     if source == "test_network_guard.py":
-        return argv == [sys.executable, "-I", "-m", "pytest", "-q", "--tb=short", "test_probes.py"]
+        return argv == [sys.executable, "-I", "-m", "pytest", "-q", "--tb=short", "pack", "test_neighbor.py"]
     return False
 
 
@@ -83,6 +83,9 @@ sys.addaudithook(_check_launch)
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_protocol(item):
     global _active
+    # Pytest dispatches the protocol hook globally in a multi-pack run.
+    if Path(__file__).parent not in item.path.parents:
+        return (yield)
     with contextlib.ExitStack() as stack, pytest.MonkeyPatch.context() as monkeypatch:
         _active = _Violations(stack)
         try:
@@ -96,7 +99,8 @@ def pytest_runtest_protocol(item):
 def pytest_runtest_teardown(item):
     yield
     # Clients may deliberately swallow errors. Fail even then.
-    _active.check()
+    if _active is not None:
+        _active.check()
 
 
 def _only_test_servers(item, monkeypatch, violations):
