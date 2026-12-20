@@ -1,5 +1,6 @@
-Mutant (overlay): the retry pass's tail never drops its timer entry. Expected: FAIL
+Mutant (overlay on def2deff): the retry pass's tail never drops its timer entry. Expected: FAIL
 (caught by the test's unchanged wait for 2.0's record).
+Command: GOMAXPROCS=4 go test -overlay=<m1> -count=2 -v -run '^TestOwedRecordRetiredDuringTheRetryPassIsNotStranded$' .
 
 === RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
 2026/12/20 01:34:50 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it

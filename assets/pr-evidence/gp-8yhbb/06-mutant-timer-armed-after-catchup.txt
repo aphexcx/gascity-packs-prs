@@ -1,5 +1,8 @@
-Mutant (overlay): the retry pass's caught-up branch leaves a timer armed.
-Only the retry test's new bounded wait can see it. Expected: FAIL.
+Mutant (overlay on def2deff): the retry pass's caught-up branch leaves a timer armed.
+The retry test's final check catches it: the new bounded wait here, and the base test's
+60 ms check as well (06-mutant-timer-armed-after-catchup-base-test.txt). The change keeps
+this coverage; what it adds is determinism (05-slow-tail-*). Expected: FAIL.
+Command: GOMAXPROCS=4 go test -overlay=<m1b> -count=2 -v -run '^TestOwedRecordRetiredDuringTheRetryPassIsNotStranded$' .
 
 === RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
 2026/12/20 01:36:11 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it

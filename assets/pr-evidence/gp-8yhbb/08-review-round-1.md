@@ -4,7 +4,7 @@ Reviewer: a fresh subagent on the builder's model (claude-opus-5-5), read-only, 
 Reviewed: c486716d..def2deff (tree 70f1929b). Review rules: REVIEW.md at origin/main.
 Verdict: CLEAN. No blocking finding, no minor finding, four style notes.
 
-What the reviewer ran (module directory, GOMAXPROCS=4):
+What the reviewer ran (module directory, GOMAXPROCS=4; as it reported them, its transcripts are not kept):
 
 - At def2deff: the new start-up test and Scenario 4 passed 6 of 6, the retry-pass test 200 of 200, gofmt and go vet clean.
 - The base `acked_delivery.go` swapped in by overlay: the start-up test fails at acked_delivery_test.go:1189 (both temp files remain) and Scenario 4 at :711 (the planted file keeps both markers).
