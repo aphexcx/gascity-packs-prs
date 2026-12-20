@@ -234,6 +234,16 @@ rationale.
   adapter and proxies its private Unix socket. See its README for the
   Google-side setup checklist.
 
+### Microsoft Teams pack
+
+- [teams](./teams) is the Microsoft Teams provider, first slice: one
+  Microsoft 365 user account, signed in through the box's key holder, which
+  keeps the sign-in and serves Microsoft Graph access tokens over a Unix
+  socket. This version keeps the token, reports the sign-in's state
+  (`gc teams status`, `gc teams auth --check`, a doctor row) and mails the
+  configured agent once when the sign-in stops working. It reads and sends no
+  Teams message yet; see its README for what is built and what is not.
+
 ### Contributor workflow packs
 
 Discipline for sending good work *to* another repo — planning, building,

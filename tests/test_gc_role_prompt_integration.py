@@ -214,6 +214,14 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "CLAIMED_CONTINUATION_GROUP" in prompt
     assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
     assert "An absent key is an empty value, never a failed claim." in prompt
+    # Keep the guard-tested commands intact when the worker role is rendered.
+    for block, after, before in (
+        (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        (RENDERED_CAPTURE, "On `action=work`, read", "While you hold the bead"),
+    ):
+        fenced_block = "```bash\n" + block + "```"
+        assert prompt.count(fenced_block) == 1, block
+        assert prompt.index(after) < prompt.index(fenced_block) < prompt.index(before), block
     assert prompt.count("BOUNDED WAIT") == 1
     # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
     # in one paragraph with the role's redaction sentence, just before the
@@ -771,16 +779,36 @@ GUARD_BLOCK_REDACT = (
     "write any secret or private message text in the blocked command (a token, "
     "a key, a password, a signed URL, the words of a message) as a placeholder."
 )
+RENDERED_BOUNDARY = r"""printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+pwd -P
+git -C /work/lane rev-parse --show-toplevel
+git -C /work/lane rev-parse --git-common-dir
+git -C /work/lane branch --show-current
+"""
+RENDERED_CAPTURE = """mkdir -p /abs/literal
+gc bd show ID --json | dcg create-new /abs/literal/claim.json
+jq -er '.[0] | select(.id == "ID") | .description' /abs/literal/claim.json
+"""
+
 # The postmortem note's lines at the end of the blocked or abandoned bullet
-# (gp-kdqx), byte for byte, with the two phrases the mayor's ruling changed;
+# (gp-kdqx), byte for byte, with the two phrases the mayor's ruling changed
+# and the RULE head that names a check first (gp-rhgs);
 # tests/test_gc_role_worker_fragment.py pins the fragment to them.
 POSTMORTEM_LINES = (
     "  Before a blocked or abandoned close, write one postmortem note\n"
     "  of at most 1,500 characters\n"
     "  under six heads: WHAT HAPPENED (UTC times and ids), WHAT IT COST, THE CAUSE\n"
     '  (or "not known" and the read that would tell), WHAT CHANGED (a fix, a\n'
-    '  ticket, a papercut, or "nothing yet"), RULE (`PROPOSED:` one sentence of\n'
-    "  manner for the mayor, or `none, because ...`), and SOURCES. Its first line\n"
+    '  ticket, a papercut, or "nothing yet"), RULE (first `CHECK: <path> <the\n'
+    "  lint, hook, guard refusal, spec-lint row or test in it that now fails\n"
+    "  on this mistake>`, the path first: a city file as\n"
+    "  `$GC_CITY_PATH/<its path under the city>`, never the expanded path, or\n"
+    "  a repository file as `<owner/repo>:<path>@<40-hex sha>`; with one line\n"
+    "  on how it was shown to fail on the mistake, or `not proven` and the\n"
+    "  read that would tell; else `PROPOSED:` one sentence of manner for the\n"
+    "  mayor, only when no check can catch the mistake, with\n"
+    "  `JUDGMENT: <why no check can>` on its own line; or `none, because ...`),\n"
+    "  and SOURCES. Its first line\n"
     "  is `POSTMORTEM <bead id>`. Write it to a file outside your lane worktree\n"
     "  (your evidence folder when you have one) and add it to the bead as one\n"
     '  comment: `gc bd comments add "$CLAIMED_BEAD_ID" -f <note file>`. When your\n'

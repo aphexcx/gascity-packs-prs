@@ -23,6 +23,7 @@ func TestDeadLetterOperatorMail(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("PATH", dir)
+			t.Setenv("GC_BIN", filepath.Join(dir, "gc"))
 			t.Setenv("MAIL_DIR", dir)
 			t.Setenv("MAIL_MODE", mode)
 			t.Setenv("GC_CITY", "example-ambient")
@@ -194,6 +195,7 @@ echo '{"id":"example-mail","notified":true}'
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GC_BIN", filepath.Join(dir, "gc"))
 	var logs bytes.Buffer
 	old := log.Writer()
 	log.SetOutput(&logs)

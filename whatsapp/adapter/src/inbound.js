@@ -36,6 +36,7 @@ export const READBACK_TAIL_MS = 5 * 60 * 1000;
 export const PENDING_DEADLINE_MS = 24 * 60 * 60 * 1000;
 export const REPOST_BOUND = 3;
 export const GRACE_MARGIN_MS = 10000;
+const ADMISSION_CHECK_MS = 2000;
 export const ACK_BATCH = 100;
 // A delivery the gateway took this long before the journal's genesis may have
 // been posted by a lost journal (the margin absorbs clock skew between the
@@ -147,7 +148,11 @@ export function createInbound({
   const graceMs = gcPostTimeoutMs + GRACE_MARGIN_MS;
   const ackOwedIds = new Map(); // gateway delivery id -> rid (null for a status delivery that is only acked)
   const ridBusy = new Set();
-  const senderBusy = new Set();
+  // A slow POST can still own its rid when gc has already taken the turn.
+  // Key these hints by the exact journal line. A retry or restart must
+  // establish its own evidence, and an old read cannot release a new POST.
+  const admitted = new WeakMap();
+  const admissionDue = new WeakMap();
   const nextAt = new Map();
   const attempts = new Map();
   const httpRefused = new Set();
@@ -656,7 +661,7 @@ export function createInbound({
       terminal: terminal || undefined,
       sequence: Number.isSafeInteger(sequence) ? sequence : undefined,
       provider_message_id: recordField(transcriptEntry, 'ProviderMessageID') ?? pmidOfRid(rid),
-      members: membersOf(delivery),
+      members: answer.sessions ?? membersOf(delivery),
       never_silent_definite_failure: definiteFailure(delivery),
       never_silent_kind: neverSilentDeliveryKind(delivery, terminal),
       via,
@@ -745,6 +750,7 @@ export function createInbound({
         return postEntry(rid, { marked: true, reposts: e.lastPosted?.reposts ?? 0 });
       case 'accepted:failed':
       case 'accepted:partial': {
+        if (e.markedPosted) return deadLetter(rid, 'in_doubt', { detail: 'gc could not deliver the marked copy' });
         const reposts = e.lastPosted?.reposts ?? 0;
         if (reposts >= REPOST_BOUND) return deadLetter(rid, 'repost_bound', { detail: `gc answered ${e.accepted.verdict} after ${reposts} reposts` });
         const due = (e.accepted?.at ?? 0) + ladderDelay(reposts);
@@ -761,8 +767,42 @@ export function createInbound({
 
   // --- THE IN-DOUBT RULE -------------------------------------------------------
 
+  // The message key survives a lost POST response. A pending claim is
+  // already queued: recover its id and follow the normal receipt schedule.
+  // A transport failure or malformed response never licenses a second send.
+  async function messageEvidence(e, timeoutMs) {
+    // A failed attempt may name an older session. Prefer the current
+    // receipt and keep those members only as fallback probe targets.
+    let answer;
+    try {
+      answer = await gc.messageReceipt(e.conversationId, pmidOfRid(e.rid), timeoutMs);
+    } catch (err) {
+      if (err.status === 404 || err.status === 405) return { sessions: e.members };
+      throw err;
+    }
+    const state = key(answer?.state);
+    if (state === 'unknown') return { sessions: e.members };
+    const id = answer?.receipt_id;
+    if (!['pending', 'concluded'].includes(state) || typeof id !== 'string' || !id
+      || (answer.delivery?.receipt_id && answer.delivery.receipt_id !== id)) {
+      throw new Error('gc returned an invalid message receipt');
+    }
+    const ids = Array.isArray(answer.session_ids) ? answer.session_ids.filter((s) => typeof s === 'string' && s) : [];
+    const delivery = state === 'pending' ? { status: 'pending' } : { ...answer.delivery };
+    delivery.receipt_id = id;
+    const members = membersOf(delivery);
+    const sessions = members.length ? members : ids;
+    return { delivery, sessions: sessions.length ? sessions : e.members };
+  }
+
   async function resolveInDoubt(rid) {
     const e = entries().get(rid);
+    const proof = entryState(e) === 'posted' && admitted.get(e.lastPosted);
+    if (proof?.found) return markDelivered(rid, 'probe');
+    const evidence = proof || await messageEvidence(e);
+    if (verdictOf(evidence.delivery).verdict !== 'unsupported') {
+      return onAnswer(rid, evidence, 'message-receipt');
+    }
     if (e.redelivered && e.markedPosted) {
       // In doubt again after its one marked copy: never posted a third time.
       return deadLetter(rid, 'in_doubt', { detail: 'in doubt again after the marked copy' });
@@ -770,6 +810,7 @@ export function createInbound({
     // Step 1, before the lookup, the probe and any post: EVERY watermark.
     await readAllWatermarks('in-doubt');
     const present = await lookup(e);
+    if (await probe(rid, evidence.sessions)) return markDelivered(rid, 'probe');
     // An entry first posted before the operator's last clear-gap went into a
     // store that has since been rebased: its absence proves nothing either.
     const postedBeforeClear = (journal.lastGapClearedAt ?? -Infinity) > (e.firstPosted?.at ?? Infinity);
@@ -777,11 +818,8 @@ export function createInbound({
       // PRESENT, or the journal's own acceptance outranks the store's silence
       // (the restore rule), or a gap stands anywhere (or stood when it was
       // posted): the probe, then the marked copy; never a plain post.
-      if (await probe(rid)) return markDelivered(rid, 'probe');
       return redeliver(rid);
     }
-    // Never accepted, ABSENT, no gap: the probe once.
-    if (await probe(rid)) return markDelivered(rid, 'probe');
     // The precondition of ANY plain post: a fresh read of every watermark
     // taken after the probe and immediately before the post.
     await readAllWatermarks('before-plain-post');
@@ -817,31 +855,34 @@ export function createInbound({
     return false;
   }
 
-  // The receipt's members, else the default route's agent's live sessions:
-  // GET /sessions?state=active, every page (next_cursor), newest first.
-  async function targetSessions(e) {
-    if (e.members.length) return e.members;
-    const ids = [];
-    let cursor;
-    for (let page = 0; page < 50; page++) {
-      const list = await gc.sessions({ state: 'active', cursor });
-      const items = Array.isArray(list?.items) ? list.items : [];
-      for (const s of items) {
-        const isAgent = s.template === routeAgent || String(s.template ?? '').endsWith(`/${routeAgent}`) || s.alias === routeAgent;
-        if (isAgent && (s.running === true || s.state === 'active') && s.id) ids.push(s.id);
-      }
-      cursor = list?.next_cursor;
-      if (!cursor) break;
+  // A receipt names the actual targets. Older gc can resolve the configured
+  // default route directly.
+  async function targetSessions(sessions, timeoutMs) {
+    if (sessions?.length) return sessions;
+    let session;
+    try {
+      session = await gc.session(routeAgent, timeoutMs);
+    } catch (err) {
+      // In recovery a missing or ambiguous session is an empty target
+      // list. A missing city still means gc is unavailable.
+      if (!timeoutMs && (err.status === 409 || (err.status === 404 && err.json?.code !== 'city-not-found'))) return [];
+      // The transcript endpoint accepts the same alias, without session
+      // enrichment. Only the short, positive-only admission check may use
+      // this shortcut.
+      if (!timeoutMs || !isTransient(err)) throw err;
+      log(`gc route lookup failed (${err.message}); checking the configured alias`);
+      return [routeAgent];
     }
-    return ids;
+    if (typeof session?.id !== 'string' || !session.id) throw new Error('gc route returned no session id');
+    return [session.id];
   }
 
   // The paste probe under THE EVIDENCE RULE. A 404 or 409 is an answer (not
   // found); a 5xx or no answer throws so the caller retries on the ladder.
-  async function probe(rid) {
+  async function probe(rid, targets, timeoutMs) {
     const e = entries().get(rid);
     const pmid = pmidOfRid(rid);
-    const sessions = await targetSessions(e);
+    const sessions = await targetSessions(targets, timeoutMs);
     if (!sessions.length) {
       journal.append({ t: 'probe', rid, session_id: '', shape: 'none', found: false });
       return false;
@@ -849,7 +890,7 @@ export function createInbound({
     for (const sessionId of sessions) {
       let answer;
       try {
-        answer = await gc.sessionTranscript(sessionId);
+        answer = await gc.sessionTranscript(sessionId, timeoutMs);
       } catch (err) {
         if (err.status === 404 || err.status === 409) {
           journal.append({ t: 'probe', rid, session_id: sessionId, shape: 'none', found: false });
@@ -883,7 +924,8 @@ export function createInbound({
   async function noRouteOnMarked(rid) {
     // ONE PATH (design line 114): the suppression answer and the empty
     // membership answer are the same bytes; one more probe, else the dead letter.
-    if (await probe(rid)) return markDelivered(rid, 'probe');
+    const evidence = await messageEvidence(entries().get(rid));
+    if (await probe(rid, evidence.sessions)) return markDelivered(rid, 'probe');
     return deadLetter(rid, 'redelivery_no_route', { detail: NO_ROUTE_ON_MARKED_NOTE });
   }
 
@@ -957,7 +999,35 @@ export function createInbound({
 
   // --- the tick --------------------------------------------------------------
 
-  function runRid(rid, task, onDone = () => {}) {
+  // A follower need not wait for an HTTP response, the grace or the retry
+  // ladder once we can prove that its predecessor reached the session. This
+  // read can race the POST. It never acks, reposts or changes its verdict.
+  // Only a positive answer releases the next message. On older gc a row in
+  // the conversation transcript precedes fan-out and cannot establish this.
+  async function checkAdmission(e) {
+    const posted = e.lastPosted;
+    admissionDue.set(posted, Infinity);
+    try {
+      const evidence = await messageEvidence(e, ADMISSION_CHECK_MS);
+      const { verdict } = verdictOf(evidence.delivery);
+      if (verdict === 'delivered' || verdict === 'pending') {
+        admitted.set(posted, evidence);
+      } else if (verdict === 'unsupported' && await probe(e.rid, evidence.sessions, ADMISSION_CHECK_MS)) {
+        admitted.set(posted, { found: true });
+      }
+      if (admitted.has(posted) && e.lastPosted === posted && entryState(e) === 'posted' && !httpRefused.has(e.rid)) {
+        // A prior lookup may be on the long retry ladder. Consume the proof
+        // at the grace boundary or immediately if that boundary has passed.
+        nextAt.set(e.rid, posted.at + graceMs);
+      }
+    } catch (err) {
+      log(`${ref(e.rid)}: admission check failed (${err.message})`);
+    } finally {
+      admissionDue.set(posted, clock() + ADMISSION_CHECK_MS);
+    }
+  }
+
+  function runRid(rid, task) {
     ridBusy.add(rid);
     task()
       .catch((err) => {
@@ -968,10 +1038,7 @@ export function createInbound({
         nextAt.set(rid, clock() + ladderDelay(attempt));
         log(`${ref(rid)}: step failed (${err.message}); retry in ${ladderDelay(attempt) / 1000}s`);
       })
-      .finally(() => {
-        ridBusy.delete(rid);
-        onDone();
-      });
+      .finally(() => ridBusy.delete(rid));
   }
 
   function chains() {
@@ -1020,13 +1087,23 @@ export function createInbound({
       void scheduledWatermarkRead();
     }
 
-    for (const [conversationId, list] of chains()) {
-      if (senderBusy.has(conversationId)) continue;
-      const head = list.find((e) => CHAIN_STATES.has(entryState(e)));
-      if (!head || ridBusy.has(head.rid)) continue;
-      if ((nextAt.get(head.rid) ?? 0) > now) continue;
-      senderBusy.add(conversationId);
-      runRid(head.rid, () => advance(head.rid), () => senderBusy.delete(conversationId));
+    for (const list of chains().values()) {
+      const chain = list.filter((e) => CHAIN_STATES.has(entryState(e)));
+      for (const e of chain) {
+        const posted = entryState(e) === 'posted' && !httpRefused.has(e.rid) && e.lastPosted;
+        const released = posted && admitted.has(posted);
+        // Never race a probe with a decision to re-send. A running admission
+        // read has a short deadline and gets to finish before recovery.
+        if (!ridBusy.has(e.rid) && admissionDue.get(posted) !== Infinity && (nextAt.get(e.rid) ?? 0) <= now) {
+          runRid(e.rid, () => advance(e.rid));
+        }
+        if (released) continue; // recovery still runs above, independently
+        if (posted && e !== chain.at(-1) && (!ridBusy.has(e.rid) || inFlightPost.has(e.rid))
+          && now >= (admissionDue.get(posted) ?? posted.at + ADMISSION_CHECK_MS)) {
+          void checkAdmission(e);
+        }
+        break; // keep ordered admission, including rendering and known failures
+      }
     }
 
     for (const e of entries().values()) {

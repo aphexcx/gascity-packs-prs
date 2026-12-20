@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (gp-a6ba)
+
+- The skill's rule on the update template now says it is the template
+  that is never a nudge, a reminder or a check-in. The line "Never a
+  nudge, never a reminder, never a check-in." now reads "A template is
+  never a nudge, a reminder or a check-in.", in the words a founder
+  picked. The keeper's nudges, sent free-form while the window is open,
+  are unchanged.
+
+No deployment is included in this change.
+
 ## Unreleased (gp-urx1)
 
 - A box whose safety read finds a delivery that no wake announced reads at
