@@ -1046,6 +1046,8 @@ func TestDeliveryReceipt_LandedUnconfirmedTable(t *testing.T) {
 			Delivered: delivered, DeliveredOK: true, DeliveredUnit: "bytes",
 			Expected: expected, ExpectedOK: true, ExpectedUnit: "bytes"}
 	}
+	sibling := landed("pending", 20, 20)
+	sibling.SessionID = "s2"
 	rows := []struct {
 		name    string
 		status  string
@@ -1069,8 +1071,10 @@ func TestDeliveryReceipt_LandedUnconfirmedTable(t *testing.T) {
 		{"delivered summary: no pending member, not this shape", "delivered", []deliveryReceiptMember{landed("delivered", 10, 10)}, false},
 		{"pending summary, delivered-only members: not this shape", "pending", []deliveryReceiptMember{landed("delivered", 10, 10)}, false},
 		{"pending-landed + unknown status member", "pending", []deliveryReceiptMember{landed("pending", 20, 20), {SessionID: "s2", Status: "mystery"}}, false},
-		{"pending-landed + failed member", "pending", []deliveryReceiptMember{landed("pending", 20, 20), landed("failed", 0, 10)}, false},
-		{"delivered but short + pending-landed", "partial", []deliveryReceiptMember{landed("delivered", 5, 10), landed("pending", 20, 20)}, false},
+		{"pending-landed + failed member", "pending", []deliveryReceiptMember{sibling, landed("failed", 0, 10)}, false},
+		{"delivered but short + pending-landed", "partial", []deliveryReceiptMember{landed("delivered", 5, 10), sibling}, false},
+		{"pending-landed + failed alias", "pending", []deliveryReceiptMember{landed("pending", 20, 20), landed("failed", 0, 10)}, true},
+		{"short alias + pending-landed", "partial", []deliveryReceiptMember{landed("delivered", 5, 10), landed("pending", 20, 20)}, true},
 	}
 	for _, row := range rows {
 		r := deliveryReceipt{present: true, id: "rcpt_t", status: row.status, members: row.members}

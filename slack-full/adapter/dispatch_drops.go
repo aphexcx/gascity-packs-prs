@@ -25,6 +25,9 @@ func healthDegradedReasons(now time.Time) []string {
 	if r := socketModeHealth.Load().degradedReason(now); r != "" {
 		reasons = append(reasons, r)
 	}
+	if r := installCheckHealth.Load().degradedReason(); r != "" {
+		reasons = append(reasons, r)
+	}
 	return reasons
 }
 
@@ -89,6 +92,9 @@ func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	}
 	if ad := ackedDeliveryHealth.Load(); ad != nil {
 		_, _ = io.WriteString(w, ad.healthzLine())
+	}
+	if ic := installCheckHealth.Load(); ic != nil {
+		_, _ = io.WriteString(w, ic.healthzDetail())
 	}
 }
 

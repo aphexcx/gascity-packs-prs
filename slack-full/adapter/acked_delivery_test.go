@@ -87,6 +87,7 @@ type mockAckedGC struct {
 	drainStartedCh     chan struct{}
 	deliveries         []ackedDeliveredItem
 	transcript         []json.RawMessage
+	transcriptPolls    int
 	sessionPolls       int
 	beadPolls          int
 	server             *httptest.Server
@@ -259,6 +260,7 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.Contains(path, "/session/") && strings.HasSuffix(path, "/transcript"):
 		m.mu.Lock()
+		m.transcriptPolls++
 		sid := m.sessionID
 		msgs := append([]json.RawMessage(nil), m.transcript...)
 		m.mu.Unlock()
@@ -655,7 +657,7 @@ func spawnRealSessionChild(t *testing.T, dir string) *exec.Cmd {
 			_, _ = cmd.Process.Wait()
 		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(max(5*time.Second, ackedWaitFloor))
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(ready); err == nil {
 			return cmd
@@ -683,8 +685,13 @@ func writeGuaranteedPolicy(t *testing.T, cityDir string, policy map[string]any) 
 	return path
 }
 
+// Race builds can take much longer to start the real child processes
+// under load. Keep polling the actual state and return as soon as it changes.
+var ackedWaitFloor time.Duration
+
 func waitAckedUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
+	timeout = max(timeout, ackedWaitFloor)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if cond() {
@@ -767,8 +774,10 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.busyQueueOnly = true
 	gcMock.activity = "in-turn"
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
@@ -782,15 +791,18 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 	ts4 := fmt.Sprintf("%d.000104", nowSec)
 	markers := []string{"SECRET_MARKER_S1_ONE", "SECRET_MARKER_S1_TWO", "SECRET_MARKER_S1_THREE", "SECRET_MARKER_S1_FOUR"}
 
-	adapter.sendSignedEvent(t, "EvS1-1", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts1, Text: markers[0]})
-	time.Sleep(100 * time.Millisecond)
-	adapter.sendSignedEvent(t, "EvS1-2", slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts2, Text: markers[1]})
-	time.Sleep(100 * time.Millisecond)
-	adapter.sendSignedEvent(t, "EvS1-3", slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts3, Text: markers[2]})
-
-	waitAckedUntil(t, 6*time.Second, "3 founder lines in_flight in ledger.json", func() bool {
-		return ledgerEntriesByState(readLedgerMap(t, cityDir))["in_flight"] == 3
-	})
+	// Slack event admission is asynchronous. Drain order follows the
+	// ledger sequence, so establish each admission before sending the next.
+	for i, event := range []slackMessageEvent{
+		{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts1, Text: markers[0]},
+		{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts2, Text: markers[1]},
+		{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts3, Text: markers[2]},
+	} {
+		adapter.sendSignedEvent(t, fmt.Sprintf("EvS1-%d", i+1), event)
+		waitAckedUntil(t, 30*time.Second, fmt.Sprintf("%d lines in flight", i+1), func() bool {
+			return ledgerEntriesByState(readLedgerMap(t, cityDir))["in_flight"] == i+1
+		})
+	}
 
 	// Literally kill session child process 1 with SIGKILL mid-delivery.
 	if err := session1.Process.Kill(); err != nil {
@@ -798,8 +810,15 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 	}
 	_, _ = session1.Process.Wait()
 
-	// Verify queue-operation enqueue never acked any of the 3 rows.
-	time.Sleep(600 * time.Millisecond)
+	// Wait through a full transcript check against the queue-only rows.
+	gcMock.mu.Lock()
+	before := gcMock.transcriptPolls
+	gcMock.mu.Unlock()
+	waitAckedUntil(t, 30*time.Second, "queue-only transcript checked", func() bool {
+		gcMock.mu.Lock()
+		defer gcMock.mu.Unlock()
+		return gcMock.transcriptPolls >= before+2
+	})
 	if got := ledgerEntriesByState(readLedgerMap(t, cityDir)); got["in_flight"] != 3 || got["acked"] != 0 {
 		t.Fatalf("after SIGKILL expected 3 in_flight, 0 acked; got %v", got)
 	}
@@ -838,7 +857,9 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 
 	// Post 4th live founder message while drain gate holds live traffic.
 	adapter.sendSignedEvent(t, "EvS1-4", slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts4, Text: markers[3]})
-	time.Sleep(250 * time.Millisecond)
+	waitAckedUntil(t, 30*time.Second, "fourth line admitted behind the drain", func() bool {
+		return ledgerEntriesByState(readLedgerMap(t, cityDir))["pending"] == 1
+	})
 
 	// Release drain hold so messages 1, 2, 3 complete ahead of message 4.
 	gcMock.mu.Lock()
@@ -860,8 +881,9 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 		counts := ledgerEntriesByState(readLedgerMap(t, cityDir))
 		return counts["acked"] == 4 && counts["in_flight"] == 0 && counts["pending"] == 0
 	})
+	// Keep counting through three more 200 ms poll intervals. A duplicate
+	// can arrive after the ledger already shows all four acknowledgements.
 	time.Sleep(600 * time.Millisecond)
-
 	got := gcMock.deliveriesFor("tok-incarnation-2")
 	wantOrder := []string{ts1, ts2, ts3, ts4}
 	if len(got) != len(wantOrder) {
@@ -891,8 +913,10 @@ func TestAckedDeliveryScenario2HandoffGap20s(t *testing.T) {
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.running = false
 	gcMock.state = "asleep"
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
@@ -954,7 +978,9 @@ func TestAckedDeliveryScenario3DirectDM25sTimeout(t *testing.T) {
 			"target_session": "session-example",
 		})
 		gcMock := newMockAckedGC(t)
+		gcMock.mu.Lock() // the mock serves from its own goroutines
 		gcMock.delayFirstDM = 25 * time.Second
+		gcMock.mu.Unlock()
 		slackMock := newMockAckedSlack(t)
 		adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
@@ -979,7 +1005,9 @@ func TestAckedDeliveryScenario3DirectDM25sTimeout(t *testing.T) {
 		t.Parallel()
 		cityDir := t.TempDir()
 		gcMock := newMockAckedGC(t)
+		gcMock.mu.Lock() // the mock serves from its own goroutines
 		gcMock.delayFirstDM = 25 * time.Second
+		gcMock.mu.Unlock()
 		slackMock := newMockAckedSlack(t)
 		adapter := startRealAdapter(t, cityDir, gcMock, slackMock, map[string]string{
 			"SLACK_ACKED_DELIVERY":       "off",
@@ -1016,7 +1044,9 @@ func TestAckedDeliveryScenario4AdapterSIGKILLRestart(t *testing.T) {
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.busyQueueOnly = true
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter1 := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
@@ -1085,15 +1115,17 @@ func TestAckedDeliveryScenario5OverdueAndClear(t *testing.T) {
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.running = false
 	gcMock.state = "asleep"
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, map[string]string{
-		"NEVER_SILENT":                  "on",
-		"NEVER_SILENT_OPERATOR_CONTEXT": "ops-example",
-		"NEVER_SILENT_OPERATOR_AGENT":   "mayor",
-		"GC_BIN":                        gcBin,
-		"SLACK_ACKED_DELIVERY_BOUND":    "2s",
+		"NEVER_SILENT":                       "on",
+		"NEVER_SILENT_OPERATOR_CONTEXT":      "ops-example",
+		"NEVER_SILENT_OPERATOR_AGENT":        "mayor",
+		"GC_BIN":                             gcBin,
+		"SLACK_ACKED_DELIVERY_BOUND":         "2s",
 		"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "250ms",
 	})
 
@@ -1188,8 +1220,10 @@ func TestAckedDeliveryN2HookTextOnceAndNotInTranscript(t *testing.T) {
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.renderAsQueuedCmd = true
 	gcMock.omitRepeatTagLater = true
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
@@ -1285,9 +1319,11 @@ func TestAckedDeliveryN3OverdueCountableBySessionState(t *testing.T) {
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.running = true
 	gcMock.activity = "in-turn"
 	gcMock.busyQueueOnly = true
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, map[string]string{
 		"SLACK_ACKED_DELIVERY_BOUND":         "2s",
@@ -1425,7 +1461,9 @@ func TestAckedDeliveryPolicyAdmissionAndSIGHUP(t *testing.T) {
 		"target_session":        "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.busyQueueOnly = true
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
@@ -1491,7 +1529,9 @@ func TestAckedDeliverySweepReactionRejectedSameIncarnationAccepted(t *testing.T)
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.busyQueueOnly = true
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
@@ -1572,8 +1612,10 @@ func TestAckedDeliveryN1HookFailOpenPollDrains(t *testing.T) {
 		"target_session": "session-example",
 	})
 	gcMock := newMockAckedGC(t)
+	gcMock.mu.Lock() // the mock serves from its own goroutines
 	gcMock.running = false
 	gcMock.state = "asleep"
+	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, nil)
 
