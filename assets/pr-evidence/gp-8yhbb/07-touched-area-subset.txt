@@ -1,0 +1,8 @@
+Every top-level test in the files that build the acked-delivery manager or hold the changed tests
+(acked_delivery_test.go, acked_queued_replay_test.go, handoff_delivery_acked_test.go,
+queued_line_round2_test.go, queued_recovery_test.go, shared_room_lines_round2_test.go,
+inbound_rejection_ladder_test.go, acked_wait_race_test.go), once, at def2deff.
+Command: GOMAXPROCS=4 go test -count=1 -json -timeout=20m -run '^(<those 167 names>)$' .
+Top-level results: {"pass": 166}
+(TestAckedWaitForSlowState is in acked_wait_race_test.go, built only with -race, so 166 of the 167 names run.)
+Package: pass in 324.525 s

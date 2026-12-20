@@ -1,0 +1,6 @@
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.42s)
+PASS
+ok  	github.com/sjarmak/gc-slack-adapter	3.776s

@@ -1,0 +1,202 @@
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.41s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.55s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.67s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.46s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.42s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.19s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.34s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.23s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.37s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (5.45s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.19s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.12s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.63s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.10s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (3.93s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.88s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.94s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.64s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.78s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.64s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.09s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (5.82s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.11s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.50s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.44s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.26s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.29s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.18s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.14s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.76s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.80s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (5.98s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.10s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.01s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.16s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.19s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.30s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.03s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.11s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.09s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.99s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.46s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (6.84s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.29s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.12s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.79s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.69s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.76s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.74s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (1.34s)
+PASS
+ok  	github.com/sjarmak/gc-slack-adapter	116.575s
