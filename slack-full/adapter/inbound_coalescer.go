@@ -3531,7 +3531,7 @@ func replyHelpBlock(cfg config, channel string) string {
 // slackReplyInstructionsTemplate is the one-line per-message reply
 // instruction registered with gc (extmsg ReplyInstructionsProvider).
 // gc substitutes {conversation_id} and {thread_ts} per reminder; the
-// full how-to arrives once per channel via replyHelpBlock. Keep the
+// slack-v0 fragment explains the flags. Keep the
 // command shape in sync with scripts/slack_chat_reply_current.py —
 // tests/test_reply_template_contract.py pins the flags.
 //

@@ -165,6 +165,8 @@ func TestPromptReplyCheck(t *testing.T) {
 	c := &promptReplyCheck{
 		results: make(map[string]promptReplyResult),
 		pending: make(map[string]bool),
+		marker:  promptCompanyReplyMarker,
+		path:    "company",
 		now:     time.Now,
 		render: func(_ context.Context, agent string) (string, error) {
 			switch agent {
@@ -308,5 +310,157 @@ func TestFreezeCompanyNamesResolvesMentions(t *testing.T) {
 	g.freezeCompanyNames(nil, CompanyMessage{UserID: "U0AAAAAH1", Text: "hi <@U0AAAAAH3|cy>"}, &h)
 	if h.Names["U0AAAAAH3"] != "Cy" || h.Names["U0AAAAAH4"] != "Di" {
 		t.Errorf("mentioned users not frozen: %v", h.Names)
+	}
+}
+
+// TestCompanyViewChecksOnlyOwnCitySeats — the prompt check renders this
+// city's agents (gc prime runs in the adapter's city), so a seat bound in
+// another city can never borrow a same-named local agent's result: it gets
+// the whole command. A seat of this city gets its own agent's result.
+func TestCompanyViewChecksOnlyOwnCitySeats(t *testing.T) {
+	c := &promptReplyCheck{
+		results: map[string]promptReplyResult{"mayor": {HasCommand: true}},
+		pending: make(map[string]bool),
+		now:     time.Now,
+		render:  func(context.Context, string) (string, error) { return "", errors.New("not rendered in this test") },
+	}
+	g := &companyGateway{cfg: config{cityName: "home"}, deliveredLines: newDeliveredIDs(), turnRules: newOncePerChannel(), promptCheck: c}
+	h := companyHydration{ContextStatus: companyContextAvailable}
+	for _, tc := range []struct {
+		city string
+		want bool
+	}{{"", false}, {"home", false}, {"team-b", true}} {
+		view := g.companyTargetView(nil, TargetDelivery{City: tc.city, Session: "mayor-main", Agent: "mayor"}, testChannel, "1700000000.000500", h)
+		if view.FullReply != tc.want {
+			t.Errorf("city %q: FullReply = %v, want %v", tc.city, view.FullReply, tc.want)
+		}
+	}
+	b := &CompanyBindings{byPair: map[string]*CompanyBinding{
+		"a": {Room: "r", Agent: "mayor"},
+		"b": {Room: "r", Agent: "scout", City: "team-b"},
+		"c": {Room: "r", Agent: "clerk", City: "home"},
+	}}
+	if got := fmt.Sprint(b.boundAgents("home")); got != "[clerk mayor]" {
+		t.Errorf("boundAgents(home) = %s, want this city's agents only", got)
+	}
+}
+
+// TestChannelReplyGuardFallsBackOnce — the main path's guard learns each
+// recipient from gc's receipt, checks its agent once, and when the compact
+// line is registered and an agent lacks the command registers the whole line
+// once, retrying a failed registration; GET /reply-check reports it all.
+func TestChannelReplyGuardFallsBackOnce(t *testing.T) {
+	var mu sync.Mutex
+	var registrations int
+	g := &channelReplyGuard{
+		check: &promptReplyCheck{
+			results: make(map[string]promptReplyResult), pending: make(map[string]bool),
+			marker: promptChannelReplyMarker, path: "channel", now: time.Now,
+			render: func(_ context.Context, agent string) (string, error) {
+				if agent == "mayor" {
+					return "Reply with: " + promptChannelReplyMarker, nil
+				}
+				return "a prompt without the Slack fragment", nil
+			},
+		},
+		sessions:   make(map[string]bool),
+		retryWaits: []time.Duration{0},
+		templateOf: func(sid string) (string, error) {
+			return map[string]string{"s1": "mayor", "s2": "bare", "s3": "bare"}[sid], nil
+		},
+		reregister: func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			registrations++
+			if registrations == 1 {
+				return errors.New("gc restarting")
+			}
+			return nil
+		},
+	}
+	g.check.onLacks = g.fallBack
+	g.registered(slackReplyInstructionsCompactTemplate)
+	calls := func() int { mu.Lock(); defer mu.Unlock(); return registrations }
+
+	g.observe(deliveryReceipt{targetSessionID: "s1"})
+	waitFor(t, "mayor checked", func() bool { _, ok := g.check.snapshot()["mayor"]; return ok })
+	if calls() != 0 {
+		t.Fatalf("an agent with the command re-registered the line")
+	}
+	g.observe(deliveryReceipt{members: []deliveryReceiptMember{{SessionID: "s2"}}})
+	waitFor(t, "fallback registered", func() bool { return calls() == 2 })
+	g.observe(deliveryReceipt{targetSessionID: "s3"})
+	time.Sleep(50 * time.Millisecond)
+	if calls() != 2 {
+		t.Errorf("registrations = %d, want one failed and one successful", calls())
+	}
+
+	srv := httptest.NewServer(handleReplyCheck(config{channelReplyGuard: g}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var st replyCheckStatus
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Registered != "full" || !st.FellBack || !st.Channel["mayor"].HasCommand || st.Channel["bare"].HasCommand {
+		t.Errorf("reply-check = %+v", st)
+	}
+
+	// With the whole line registered (the default), a lacking agent is only
+	// reported: nothing is registered again.
+	full := &channelReplyGuard{check: &promptReplyCheck{
+		results: make(map[string]promptReplyResult), pending: make(map[string]bool),
+		marker: promptChannelReplyMarker, path: "channel", now: time.Now,
+		render: func(context.Context, string) (string, error) { return "no fragment", nil },
+	}, sessions: make(map[string]bool), templateOf: func(string) (string, error) { return "bare", nil },
+		reregister: func() error { t.Error("the whole line re-registered while already registered"); return nil }}
+	full.check.onLacks = full.fallBack
+	full.registered(slackReplyInstructionsTemplate)
+	full.observe(deliveryReceipt{targetSessionID: "s9"})
+	waitFor(t, "bare checked", func() bool { _, ok := full.check.snapshot()["bare"]; return ok })
+	var unarmed *channelReplyGuard
+	unarmed.observe(deliveryReceipt{targetSessionID: "s1"})
+}
+
+// TestCompanyDeliveryFreezesFullReply — a seat whose prompt lacks the command
+// gets the whole command, and a redrive repeats the frozen bytes even after
+// its check result changes.
+func TestCompanyDeliveryFreezesFullReply(t *testing.T) {
+	h, gc := companyContextHarness(t, map[string][]companyExcerptLine{})
+	check := &promptReplyCheck{results: map[string]promptReplyResult{}, pending: make(map[string]bool), now: time.Now,
+		render: func(context.Context, string) (string, error) { return "", errors.New("not rendered in this test") }}
+	for _, agent := range []string{"ollie", "riley"} {
+		check.results[agent] = promptReplyResult{HasCommand: false}
+	}
+	h.gw.promptCheck = check
+	gc.respStatus = func(n int) int {
+		if n == 0 {
+			return http.StatusInternalServerError
+		}
+		return http.StatusOK
+	}
+	origin := ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: "1700000000.000700"}
+	admitAmbient(t, h, origin.TS, "hello")
+	check.mu.Lock()
+	for agent := range check.results {
+		check.results[agent] = promptReplyResult{HasCommand: true}
+	}
+	check.mu.Unlock()
+	h.gw.deliverReceipt(origin)
+	h.wait()
+
+	calls := gc.sessionCalls()
+	if len(calls) != 2 {
+		t.Fatalf("attempts = %d, want 2", len(calls))
+	}
+	if !strings.Contains(calls[0].body, "\nReply: gc slack reply-current --turn-ref ") || !strings.Contains(calls[0].body, " --body-file <file>\n</system-reminder>") {
+		t.Errorf("a seat without the command got the short Reply line:\n%s", calls[0].body)
+	}
+	if calls[0].body != calls[1].body {
+		t.Errorf("redrive diverged after the check result changed:\n%s\n---\n%s", calls[0].body, calls[1].body)
 	}
 }

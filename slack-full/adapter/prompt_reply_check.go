@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -82,6 +84,12 @@ func newPromptReplyCheck(gcBin, cityPath, marker, path string) *promptReplyCheck
 				cmd.Dir = cityPath
 			}
 			out, err := cmd.Output()
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
+				// gc's own reason (an unknown agent, a city that does not
+				// load) instead of a bare exit status.
+				err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(exitErr.Stderr))
+			}
 			return string(out), err
 		},
 		now: time.Now,
@@ -129,7 +137,11 @@ func (c *promptReplyCheck) check(agent string) {
 	case err != nil:
 		res.Error = headerSafe(err.Error(), 256)
 		log.Printf("%s: reply-command check for agent %s failed (%s); its reminders carry the whole Reply command", c.path, agent, res.Error)
-	case strings.Contains(prompt, c.marker):
+	case strings.TrimSpace(prompt) == "":
+		// A suspended city or agent renders nothing: not a prompt to judge.
+		res.Error = "gc prime printed no prompt"
+		log.Printf("%s: reply-command check for agent %s: gc prime printed no prompt; its reminders carry the whole Reply command", c.path, agent)
+	case c.marker != "" && strings.Contains(prompt, c.marker):
 		res.HasCommand = true
 	default:
 		log.Printf("%s: agent %s's prompt lacks the slack-v0 reply command (gc prime %s --strict); its reminders carry the whole Reply command", c.path, agent, agent)
@@ -158,15 +170,17 @@ func (c *promptReplyCheck) snapshot() map[string]promptReplyResult {
 	return out
 }
 
-// boundAgents lists the agents of every company binding, sorted and unique.
-func (b *CompanyBindings) boundAgents() []string {
+// boundAgents lists the agents of every company binding in city (the
+// adapter's own: a binding with no city or that city's name), sorted and
+// unique. gc prime renders this city's agents only.
+func (b *CompanyBindings) boundAgents(city string) []string {
 	if b == nil {
 		return nil
 	}
 	seen := make(map[string]bool)
 	var out []string
 	for _, bd := range b.byPair {
-		if bd == nil || bd.Agent == "" || seen[bd.Agent] {
+		if bd == nil || bd.Agent == "" || seen[bd.Agent] || (bd.City != "" && bd.City != city) {
 			continue
 		}
 		seen[bd.Agent] = true
@@ -187,8 +201,10 @@ type channelReplyGuard struct {
 	check *promptReplyCheck
 	// templateOf answers the agent (gc template) a session runs.
 	templateOf func(sessionID string) (string, error)
-	// reregister registers the whole per-message line.
+	// reregister registers the whole per-message line; retryWaits are the
+	// pauses before each further attempt when it fails.
 	reregister func() error
+	retryWaits []time.Duration
 
 	mu       sync.Mutex
 	sessions map[string]bool // session ids already resolved or resolving
@@ -196,11 +212,15 @@ type channelReplyGuard struct {
 	fellBack bool
 }
 
-func newChannelReplyGuard(cfg config, compact bool) *channelReplyGuard {
+// newChannelReplyGuard starts with no compact line registered: only the
+// startup registration (registered) arms the fallback, so an adapter that
+// does not register itself (REGISTER_ON_START=false) never registers from
+// here either.
+func newChannelReplyGuard(cfg config) *channelReplyGuard {
 	g := &channelReplyGuard{
-		check:    newPromptReplyCheck(localMailBinary(), cfg.cityPath, promptChannelReplyMarker, "channel"),
-		sessions: make(map[string]bool),
-		compact:  compact,
+		check:      newPromptReplyCheck(localMailBinary(), cfg.cityPath, promptChannelReplyMarker, "channel"),
+		sessions:   make(map[string]bool),
+		retryWaits: []time.Duration{5 * time.Second, 30 * time.Second},
 		templateOf: func(sessionID string) (string, error) {
 			return fetchSessionTemplate(cfg, sessionID)
 		},
@@ -263,7 +283,18 @@ func (g *channelReplyGuard) fallBack(agent string) {
 	}
 	g.fellBack = true
 	g.mu.Unlock()
-	if err := g.reregister(); err != nil {
+	// Called off the delivery path (the check's goroutine), so a failed
+	// registration is retried here: no later event re-fires it for an
+	// agent whose check is already cached.
+	err := g.reregister()
+	for _, wait := range g.retryWaits {
+		if err == nil {
+			break
+		}
+		time.Sleep(wait)
+		err = g.reregister()
+	}
+	if err != nil {
 		log.Printf("channel: agent %s lacks the reply command; registering the whole Reply line failed (%v); its reminders carry only reply-to <ts>", agent, err)
 		g.mu.Lock()
 		g.fellBack = false
