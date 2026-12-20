@@ -508,8 +508,30 @@ the final phase, after room parity.
   root's thread in the company room (`reply_broadcast` is never set, so
   they do not appear in the channel timeline outside the thread). DMs
   never substitute for room delivery of delegations or results.
-- The switchboard uses HTTP Events API delivery (the existing public
-  endpoint); Socket Mode is not built for this scope.
+- The switchboard takes its events over the HTTP Events API (the public
+  endpoint) or over Socket Mode. A Socket Mode envelope runs through the
+  same events handler and company admission as an HTTP POST; only the
+  signature check is skipped, because the app-level token's WebSocket is
+  itself the proof of origin. An imported room's message gets one receipt
+  and one delivery to the bound session, its `app_mention` twin gets none,
+  a redelivery (`retry_attempt`) is absorbed by the receipt, and a 503 at
+  the startup barrier leaves the envelope un-acked so Slack redelivers it
+  (`adapter/company_switchboard_test.go`, `TestSocketCompanyRoomAdmission`).
+  Agent identity apps still need the public endpoint: one socket carries
+  one app's events, so their DM and group-DM events arrive over HTTP.
+- Beside agent identity apps, the inbound-liveness watchdog and its
+  backfill record only the switchboard's own envelopes (the socket's app,
+  or `SLACK_APP_ID` over HTTP; never a registered agent app), and a replay
+  carries the switchboard's app id, so a recovered DM to the switchboard
+  never passes the agent DM gate.
+- A group DM is the gateway's when a registered agent app is in it: the
+  member apps' copies admit once and the switchboard's copy is absorbed. A
+  group with no agent app in it (a person's group DM with the switchboard's
+  bot) goes to the legacy room path as in a city without company rooms.
+  Membership comes from that agent app's own copies, else one
+  `conversations.history` read (one message, with the agent's token) per
+  group and app, remembered for an hour; a failed read answers 503 so Slack
+  redelivers.
 
 ## Compatibility and Rollout
 
@@ -583,7 +605,8 @@ Automated tests must prove:
 - Delegation chains longer than one hop.
 - Dynamic discovery of agents or Slack identities.
 - Cross-workspace rooms, Slack Connect, and shared channels.
-- Socket Mode transport.
+- Socket Mode for agent identity apps (one socket per app; their events
+  use the public endpoint).
 - Slack token rotation automation (documented posture; disabled in pilot).
 - Direct integration with the durable-request-ledger `/v0` API (tracked;
   blocked on those drafts landing in gascity).

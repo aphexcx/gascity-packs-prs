@@ -331,14 +331,12 @@ func TestMpimUnregisteredApp(t *testing.T) {
 		wantHandled bool
 		wantCode    int
 	}{
+		// No registered agent app that joins a directory agent can hold a copy
+		// of the group, so the switchboard's copy falls through to the legacy
+		// room path whether or not a directory is loaded (gp-va02).
 		{name: "NoCompanySetupFallsThrough"},
-		{name: "DirectoryOnly", dir: &CompanyDirectory{}, wantHandled: true, wantCode: http.StatusOK},
-		{
-			name:        "AgentAppOnly",
-			apps:        &AgentApps{byAppID: map[string]*AgentApp{"A0OTHERAPP": {}}},
-			wantHandled: true,
-			wantCode:    http.StatusOK,
-		},
+		{name: "DirectoryOnlyFallsThrough", dir: &CompanyDirectory{}},
+		{name: "UnjoinedAgentAppFallsThrough", apps: &AgentApps{byAppID: map[string]*AgentApp{"A0OTHERAPP": {}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newCompanyHarness(t, "", nil, nil, 1)
