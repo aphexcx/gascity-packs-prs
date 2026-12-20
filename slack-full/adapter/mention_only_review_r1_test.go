@@ -126,10 +126,18 @@ func TestPeerBot_HeldTagsSurviveAnInjectionSettledByAnotherCopy(t *testing.T) {
 // needs the held context on the next admitted tag.
 func TestPeerBot_HeldTagsFollowEachSession(t *testing.T) {
 	t.Run("unchanged", func(t *testing.T) { checkHeldSession(t, "mayor-session") })
-	t.Run("rebound", func(t *testing.T) { checkHeldSession(t, "resolved-session") })
+	t.Run("rebound", func(t *testing.T) {
+		checkHeldSession(t, "resolved-session",
+			mentionOnlyBinding{SessionID: "resolved-session", SessionName: "mayor-session", Handle: "mayor"})
+	})
+	t.Run("reassigned name", func(t *testing.T) {
+		checkHeldSession(t, "mayor-session",
+			mentionOnlyBinding{SessionID: "mayor-session", SessionName: "new-name", Handle: "new-name"},
+			mentionOnlyBinding{SessionID: "other-session", SessionName: "mayor", Handle: "mayor"})
+	})
 }
 
-func checkHeldSession(t *testing.T, nextID string) {
+func checkHeldSession(t *testing.T, nextID string, rebind ...mentionOnlyBinding) {
 	t.Helper()
 	slackStub, _ := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
@@ -148,9 +156,11 @@ func checkHeldSession(t *testing.T, nextID string) {
 	}
 	cfg.channelClaims.commit(key)
 	for i, ts := range []string{"300.002000", "300.003000"} {
-		if i == 1 && nextID != "mayor-session" {
-			if err := cfg.mentionOnly.Set("C1", mentionOnlyBinding{SessionID: nextID, SessionName: "mayor-session", Handle: "mayor"}); err != nil {
-				t.Fatal(err)
+		if i == 1 {
+			for _, binding := range rebind {
+				if err := cfg.mentionOnly.Set("C1", binding); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		in := externalInboundMessage{ProviderMessageID: ts, Conversation: conversationRef{ConversationID: "C1"},
