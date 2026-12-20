@@ -260,7 +260,8 @@ Implemented:
       or `$INBOUND_FILE_STORE/<channel>.adapter/<ts>-<file-index>-<file-id>-<filename>`
       for a redacted filename, scrubbed by an in-process retention janitor)
 - [x] `template-fragments/slack-v0.template.md` — composable prompt
-      fragment for any agent in a slack-bound session
+      fragment for any agent in a slack-bound session; every company seat
+      composes it (see Company seats compose slack-v0)
 - [x] Pack-owned intake service (`[[service]]` proxy_process). Phase A:
       adapter is the same Go binary, but gc supervises it via UDS for
       `/publish` while the public Slack webhook still terminates at
@@ -867,6 +868,34 @@ keeps flowing;
 older gc binaries ignore the headers. `state=ready` therefore now means
 the inbound stream is actually believed live, not merely that the
 process answers health checks.
+
+## Company seats compose slack-v0
+
+A company seat is an agent bound in `company_bindings.json` or
+`dm_bindings.json`. Its turns arrive in the compact company reminder
+(docs/company-rooms.md, Reminder Form). That reminder no longer carries the
+turn rules (when to answer an ambient line, answer only through the turn's
+Reply command, no name prefix) on every turn. It carries them once per
+session per adapter run, and the `slack-v0` fragment carries them for good.
+Before a city takes that reminder, it composes the fragment into every
+company seat's prompt, for every agent:
+
+```toml
+[agent_defaults]
+append_fragments = ["slack-v0"]
+```
+
+or for one seat with a patch:
+
+```toml
+[[patches.agent]]
+name = "<seat>"
+inject_fragments_append = ["slack-v0"]
+```
+
+Keep any existing entries in that list. A seat without the fragment has the
+rules only from the once-per-run copy and loses them at a context compaction
+until the next adapter start.
 
 ## Install
 

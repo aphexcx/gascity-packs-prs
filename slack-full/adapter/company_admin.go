@@ -523,6 +523,9 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				td.Session = pt.Session
 				td.City = pt.City
 				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
+				// A view frozen for the old session never describes the new one;
+				// the next POST freezes a view of its own.
+				td.View = nil
 				delete(cur.Targets, key)
 				key = companyBoundTargetKeyPrefix + pt.Session
 			} else if td.City != pt.City {

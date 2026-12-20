@@ -256,9 +256,8 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 
 	// Frozen hydration (owner token, im:history). Fetched once, only when a
 	// bound target is still pending. A missing owner token degrades to
-	// context_unavailable (counted) — never the switchboard token.
-	// The author names and the target's render view freeze in the same commit
-	//.
+	// context_unavailable (counted) — never the switchboard token. The author
+	// names freeze in the same commit.
 	hydration, herr := g.freezeCompanyRender(r, g.dirStore.Snapshot(), msg, "company dm", func() companyHydration {
 		if tokenMissing {
 			g.dmTokenMissing.Add(1)
@@ -319,6 +318,21 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			// message POST so the delivered message is actually processed rather
 			// than silently queued. Advisory — a wake failure still proceeds.
 			g.wakeSession(r, td)
+		}
+		// Freeze this target's render view (the context lines counted, the
+		// turn rules) right before its first POST, now that the guard found
+		// the session; redrives reuse it. A write failure is retryable.
+		var verr error
+		td, verr = g.freezeCompanyTargetView(r, key, td, g.dirStore.Snapshot(), hydration)
+		if verr != nil {
+			td.Attempts++
+			td.UpdatedAt = now
+			td.Status = companyTargetPending
+			td.Detail = "render view write: " + verr.Error()
+			results[key] = td
+			g.deliveryFailures.Add(1)
+			log.Printf("company dm: render view write receipt=%s session=%s: %v", id, td.Session, verr)
+			continue
 		}
 		// The immutable DM turn and compatibility pointer
 		// (company-current-turn/dm/<session>.json) are durable before the gc POST.

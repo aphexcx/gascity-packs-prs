@@ -28,7 +28,7 @@ mpim any registered agent secret can forge events for group channels
 - `dm_allowed_humans` (when present): a non-allowed ROOT author →
   terminal `dm_author_not_allowed` exactly as dm. Additionally,
   because group hydration can excerpt non-allowed members' text, the
-  reminder's provenance line downgrades to `human_root_unlisted`
+  frozen provenance verdict downgrades to `human_root_unlisted`
   (never "verified") whenever any unlisted HUMAN author appears in the
   frozen hydration — either the verified thread-root author or any
   excerpt line. Only humans participate: an excerpt line authored by a
@@ -39,7 +39,10 @@ mpim any registered agent secret can forge events for group channels
   the blob, so every retry renders byte-identical reminder bytes (the
   frozen-hydration discipline — never recomputed from the live
   directory). Agents are instructed to treat unlisted-author content
-  as untrusted context. Data-at-rest note: mpim admission makes
+  as untrusted context. Since the compact company reminder (docs/
+  company-rooms.md, Reminder Form) the verdict stays on the receipt and
+  is no longer printed: the reminder's trust line marks all Slack text,
+  listed authors' included, as data. Data-at-rest note: mpim admission makes
   human-to-human group text a durable receipt-store class for the
   7-day retention window; the Phase 5 body-store split is the
   redaction point and its admin verb applies.
@@ -197,8 +200,8 @@ None new.
    failed_mpim_not_member, no wake; probe network error → delivery
    proceeds.
 8. Allowlist: non-allowed root author → dm_author_not_allowed;
-   allowed author + unlisted excerpted member → reminder provenance
-   `human_root_unlisted`.
+   allowed author + unlisted excerpted member → frozen provenance
+   `human_root_unlisted` on the receipt.
 9. Replay/spoof: retry-num absorbed; cross-app signature 401 (rule
    12); hydration token fallback order; ack degradation counters.
 10. Wire fixture: captured real `message.mpim` event (envelope

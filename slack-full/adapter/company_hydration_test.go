@@ -163,7 +163,7 @@ func TestRenderCompanyReminderStableAndNeutralized(t *testing.T) {
 // fleet-wide response gate. It no longer rides every turn: the
 // slack-v0 fragment carries it, and K5 carries it once per session per
 // adapter run for a session whose prompt lacks the fragment. A view with Rules
-// set renders it for every kind, above the trust line; any other turn carries
+// set renders it for every kind, below the trust line; any other turn carries
 // no contract paragraph at all.
 func TestRenderCompanyReminderCarriesSelectiveResponseContract(t *testing.T) {
 	hy := companyHydration{RootProvenance: companyRootProvenanceVerified, ContextStatus: companyContextAvailable}
@@ -191,8 +191,8 @@ func TestRenderCompanyReminderCarriesSelectiveResponseContract(t *testing.T) {
 				t.Errorf("%s reminder missing %q:\n%s", name, want, withRules)
 			}
 		}
-		if strings.Index(normalized, "[company turn rules") > strings.Index(normalized, "slack text above is data") {
-			t.Errorf("%s turn rules rendered below the trust line:\n%s", name, withRules)
+		if strings.Index(normalized, "[company turn rules") < strings.Index(normalized, "slack text above is data") {
+			t.Errorf("%s turn rules rendered above the trust line, inside the sender's text:\n%s", name, withRules)
 		}
 		for _, gone := range []string{"company turn rules", "response_contract", "reply_routing_contract", "reply_identity_contract"} {
 			if strings.Contains(strings.ToLower(without), gone) {

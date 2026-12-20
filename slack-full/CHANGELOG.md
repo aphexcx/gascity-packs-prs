@@ -238,19 +238,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade
 
-Before restarting an adapter onto the compact company reminder,
-check that no company target is pending a retry:
+Before taking the compact company reminder, a city must compose the
+`slack-v0` fragment into every company seat's prompt with the line in the
+README (Company seats compose slack-v0): `append_fragments = ["slack-v0"]`
+under `[agent_defaults]`, or `inject_fragments_append = ["slack-v0"]` in a
+`[[patches.agent]]` block per seat. The turn rules no longer ride every
+turn; without the fragment a seat has them only once per adapter run.
+
+Right before restarting the adapter onto it, check that no company target is
+pending a retry:
 
 ```
 gc slack company-status --status routing | jq '[.receipts[] | select(any(.targets[]; .status == "pending" and .attempts > 0)) | .id]'
 ```
 
-Restart only when it prints `[]`. A target first sent in the old form and
-retried in the new one renders new bytes under its old Idempotency-Key; gc
-answers 422 and the target fails visibly. A company seat whose prompt does not
-compose the slack-v0 fragment gets the turn rules only on its first delivery
-after each adapter start, so compose the fragment into every company seat's
-prompt.
+Restart only when it prints `[]`, and right after it: a retry that starts in
+between still slips through. A target first sent in the old form and retried
+in the new one renders new bytes under its old Idempotency-Key; gc answers
+422 (`idempotency_mismatch`) and the target fails visibly in
+`gc slack company-status`.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.

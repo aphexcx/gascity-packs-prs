@@ -1058,6 +1058,21 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// than silently queued. Advisory — a wake failure still proceeds.
 			g.wakeSession(r, td)
 		}
+		// Freeze this target's render view (the context lines counted, the
+		// turn rules) right before its first POST, now that the guard found
+		// the session; redrives reuse it. A write failure is retryable.
+		var verr error
+		td, verr = g.freezeCompanyTargetView(r, key, td, dir, hydration)
+		if verr != nil {
+			td.Attempts++
+			td.UpdatedAt = now
+			td.Status = companyTargetPending
+			td.Detail = "render view write: " + verr.Error()
+			results[key] = td
+			g.deliveryFailures.Add(1)
+			log.Printf("company: render view write receipt=%s session=%s: %v", id, td.Session, verr)
+			continue
+		}
 		// The immutable turn record and compatibility pointer are durable BEFORE
 		// the gc POST on every wake, so Python verbs can select this exact route
 		// the instant the turn can act. A state-write failure is retryable: skip
@@ -1770,6 +1785,10 @@ type sessionMissingHealResult struct {
 // UpdatedAt; healSessionMissing owns only the Session/City/IdempotencyKey rewrite
 // and the recoverable Detail.
 func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom, key string, td TargetDelivery) sessionMissingHealResult {
+	// The frozen view described the session that is now missing; whatever
+	// answers next (a re-resolved or a materialized session) gets a view of
+	// its own before the next POST.
+	td = g.dropCompanyView(td)
 	session, city, bound := g.currentBindingSession(r, room, td.Agent)
 	switch {
 	case bound && session != "" && session != td.Session:
