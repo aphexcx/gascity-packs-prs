@@ -664,6 +664,9 @@ type mentionOnlyInput struct {
 type mentionOnlyTarget struct {
 	binding mentionOnlyBinding
 	reason  string
+	// request is set while gc's acceptance of this target's injection is
+	// unconfirmed: the retry ladder asks about it instead of posting again.
+	request *mentionOnlyAcceptance
 }
 
 // selectMentionOnlyTargets applies the delivery rules documented at the
@@ -816,22 +819,63 @@ func mentionOnlyInbound(inbound externalInboundMessage, files []slackFile, files
 	return inbound
 }
 
-// postMentionOnlyReminder injects body into sessionID via gc's session-
-// message endpoint. Returns gc's delivery receipt (zero when gc emits
-// none) and whether gc ACCEPTED the injection — mirrors
-// dispatchToAliasedSession's transport contract. A 202 is gc's ASYNCHRONOUS
-// acceptance (status accepted + request_id + event_cursor): the injection
-// has not reached the session yet. With a confirm hook the terminal result
-// is awaited and a failed one reads as not accepted (codex r6 P1). Both
-// lanes pass one (mentionOnlyConfirmFor); a nil hook lets acceptance stand.
-func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mentionOnlyAsyncConfirm, journalMessages ...externalInboundMessage) (result deliveryReceipt, delivered bool) {
+// mentionOnlyConfirmOutcome is what one wait for an accepted (HTTP 202)
+// session message learned on gc's event stream.
+type mentionOnlyConfirmOutcome int
+
+const (
+	// mentionOnlyConfirmFailed: gc concluded the request failed. Nothing
+	// of it can still land, so a new POST is safe.
+	mentionOnlyConfirmFailed mentionOnlyConfirmOutcome = iota
+	// mentionOnlyConfirmDelivered: gc concluded the request delivered.
+	mentionOnlyConfirmDelivered
+	// mentionOnlyConfirmUncertain: the wait ended without gc's result
+	// (stream error, disconnect, timeout, shutdown). The request may still
+	// deliver: asking again is safe, a second POST is not (gp-00be item 2).
+	mentionOnlyConfirmUncertain
+)
+
+// mentionOnlyAsyncConfirm awaits the terminal result of a 202-accepted
+// session.message request.
+type mentionOnlyAsyncConfirm func(requestID, eventCursor string) (detail string, outcome mentionOnlyConfirmOutcome)
+
+// mentionOnlyAcceptance names an accepted session.message request, so its
+// result can be asked for again.
+type mentionOnlyAcceptance struct {
+	id, cursor string
+}
+
+// mentionOnlyPost is what one injection attempt learned.
+type mentionOnlyPost struct {
+	// receipt is gc's synchronous delivery receipt (zero when gc emits none).
+	receipt deliveryReceipt
+	// accepted: gc took the injection — a synchronous answer whose receipt
+	// the caller judges, or a 202 whose request concluded delivered.
+	accepted bool
+	// uncertain: gc accepted the injection (202) and nobody learned whether
+	// it landed. request names it when it can be asked about again; nil
+	// means the acceptance named nothing to wait for.
+	uncertain bool
+	request   *mentionOnlyAcceptance
+}
+
+// postMentionOnlyInjection injects body into sessionID via gc's session-
+// message endpoint — mirrors dispatchToAliasedSession's transport contract.
+// A 202 is gc's ASYNCHRONOUS acceptance (status accepted + request_id +
+// event_cursor): the injection has not reached the session yet. With a
+// confirm hook the terminal result is awaited: delivered is accepted, a
+// failed one is not (codex r6 P1), and a wait that learned nothing is
+// uncertain — the request may still land, so it is never posted again
+// (gp-00be item 2). Every lane passes a hook (mentionOnlyConfirmFor); a nil
+// hook lets acceptance stand.
+func postMentionOnlyInjection(cfg config, sessionID, body string, confirm mentionOnlyAsyncConfirm, journalMessages ...externalInboundMessage) (p mentionOnlyPost) {
 	started := time.Now().UTC()
 	acceptedTransport, confirmed := false, false
 	defer func() {
 		if !acceptedTransport || len(journalMessages) == 0 {
 			return
 		}
-		r := result
+		r := p.receipt
 		if confirmed {
 			r.status = "delivered"
 		}
@@ -845,7 +889,7 @@ func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mention
 	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(payload))
 	if err != nil {
 		log.Printf("mention-only dispatch: build request: %v", err)
-		return deliveryReceipt{}, false
+		return mentionOnlyPost{}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GC-Request", "gc-slack-adapter-mention-only")
@@ -853,13 +897,13 @@ func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mention
 	resp, err := gcForwardClient.Do(req)
 	if err != nil {
 		log.Printf("mention-only dispatch: POST %s: %v", target, err)
-		return deliveryReceipt{}, false
+		return mentionOnlyPost{}
 	}
 	defer resp.Body.Close()
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, deliveryReceiptBodyLimit))
 	if resp.StatusCode >= 400 {
 		log.Printf("mention-only dispatch: %s -> %s: %s", target, resp.Status, string(respBody))
-		return deliveryReceipt{}, false
+		return mentionOnlyPost{}
 	}
 	if resp.StatusCode == http.StatusAccepted && confirm != nil {
 		acceptedTransport = true
@@ -869,27 +913,46 @@ func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mention
 		}
 		requestID, cursor, err := normalizeCompanyAsyncAcceptance(accepted)
 		if readErr != nil || err != nil {
-			log.Printf("mention-only dispatch: session=%s 202 without a usable acceptance (%v / %v) — treated as not delivered", sessionID, readErr, err)
-			return deliveryReceipt{}, false
+			// gc took the injection and named no request to ask about:
+			// it may still land, so it is not posted again (D2).
+			log.Printf("mention-only dispatch: session=%s 202 without a usable acceptance (%v / %v) — gc took it and nothing can say whether it landed; not re-posting", sessionID, readErr, err)
+			return mentionOnlyPost{uncertain: true}
 		}
-		if detail, ok := confirm(requestID, cursor); !ok {
-			log.Printf("mention-only dispatch: session=%s async request %s did not conclude delivered: %s", sessionID, requestID, detail)
-			return deliveryReceipt{}, false
-		}
-		confirmed = true
-		return deliveryReceipt{}, true
+		return awaitMentionOnlyRequest(sessionID, confirm, mentionOnlyAcceptance{id: requestID, cursor: cursor}, &confirmed)
 	}
 	acceptedTransport = true
 	if readErr != nil {
 		log.Printf("mention-only dispatch: session=%s accepted; receipt unreadable: %v", sessionID, readErr)
-		return deliveryReceipt{}, true
+		return mentionOnlyPost{accepted: true}
 	}
-	return parseDeliveryReceipt(respBody), true
+	return mentionOnlyPost{receipt: parseDeliveryReceipt(respBody), accepted: true}
 }
 
-// mentionOnlyAsyncConfirm awaits the terminal result of a 202-accepted
-// session.message request; ok only when gc reports it delivered.
-type mentionOnlyAsyncConfirm func(requestID, eventCursor string) (detail string, ok bool)
+// awaitMentionOnlyRequest asks gc for the result of an accepted request.
+// confirmed, when non-nil, is set on a delivered result.
+func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, request mentionOnlyAcceptance, confirmed *bool) mentionOnlyPost {
+	detail, outcome := confirm(request.id, request.cursor)
+	switch outcome {
+	case mentionOnlyConfirmDelivered:
+		if confirmed != nil {
+			*confirmed = true
+		}
+		return mentionOnlyPost{accepted: true}
+	case mentionOnlyConfirmUncertain:
+		log.Printf("mention-only dispatch: session=%s async request %s: result unknown (%s) — gc accepted it; asking again later, never posting a second copy", sessionID, request.id, detail)
+		return mentionOnlyPost{uncertain: true, request: &request}
+	default:
+		log.Printf("mention-only dispatch: session=%s async request %s did not conclude delivered: %s", sessionID, request.id, detail)
+		return mentionOnlyPost{}
+	}
+}
+
+// postMentionOnlyReminder is postMentionOnlyInjection reduced to gc's
+// receipt and whether the injection was accepted; an uncertain one is not.
+func postMentionOnlyReminder(cfg config, sessionID, body string, confirm mentionOnlyAsyncConfirm, journalMessages ...externalInboundMessage) (deliveryReceipt, bool) {
+	p := postMentionOnlyInjection(cfg, sessionID, body, confirm, journalMessages...)
+	return p.receipt, p.accepted
+}
 
 // mentionOnlyConfirmFor returns the confirmation hook for cfg: the company
 // gateway's event-stream await (confirmMentionOnlyAsync), which needs only
@@ -905,35 +968,104 @@ func mentionOnlyConfirmFor(cfg config) mentionOnlyAsyncConfirm {
 	return g.confirmMentionOnlyAsync
 }
 
+// mentionOnlyLane is one lane's hooks into the shared injection path.
+type mentionOnlyLane struct {
+	// name prefixes the lane's log lines.
+	name    string
+	confirm mentionOnlyAsyncConfirm
+	// onLost runs once for each target this path stopped working on
+	// without a delivery: gc had no route, a held receipt ended lost or
+	// stuck, an acceptance stayed unconfirmed, or the retry ladder ran out.
+	// nil: the log line and the ⚠️ are the record.
+	onLost func(t mentionOnlyTarget)
+}
+
+func (l mentionOnlyLane) lost(t mentionOnlyTarget) {
+	if l.onLost != nil {
+		l.onLost(t)
+	}
+}
+
+// mentionOnlyLaneFor is a lane with cfg's confirmation hook.
+func mentionOnlyLaneFor(cfg config, name string, onLost func(mentionOnlyTarget)) mentionOnlyLane {
+	return mentionOnlyLane{name: name, confirm: mentionOnlyConfirmFor(cfg), onLost: onLost}
+}
+
+// mentionOnlyOutcomes sorts the targets of one run by what happened to them.
+type mentionOnlyOutcomes struct {
+	// delivered: gc delivered the injection (or took it with no receipt to
+	// judge). The record is confirmed.
+	delivered []mentionOnlyTarget
+	// failed: definitely not delivered. Claim released, record removed,
+	// ⚠️ added; the retry ladder posts it again.
+	failed []mentionOnlyTarget
+	// settled: skipped on a COMMITTED claim — another copy of the origin
+	// in this process saw gc deliver it.
+	settled []mentionOnlyTarget
+	// held: gc answered "pending". The claim is committed (a twin must not
+	// post a second copy), the record stays provisional, and the receipt
+	// follow-up settles it (gp-00be item 1).
+	held []mentionOnlyTarget
+	// ended: not delivered and never posted again — gc had no route, or it
+	// took the injection and nothing could say whether it landed. Claim
+	// committed, ⚠️ added, lane.onLost has run.
+	ended []mentionOnlyTarget
+	// uncertain: gc accepted the injection (202) and the wait learned
+	// nothing. The claim stays held, so a twin waits instead of posting;
+	// the retry ladder asks again and never re-posts it.
+	uncertain []mentionOnlyTarget
+}
+
+func (o *mentionOnlyOutcomes) add(r mentionOnlyOutcomes) {
+	o.delivered = append(o.delivered, r.delivered...)
+	o.failed = append(o.failed, r.failed...)
+	o.settled = append(o.settled, r.settled...)
+	o.held = append(o.held, r.held...)
+	o.ended = append(o.ended, r.ended...)
+	o.uncertain = append(o.uncertain, r.uncertain...)
+}
+
 // mentionOnlyConfirmHold bounds how long a legacy-lane event waits for the
 // lane's first attempt before its channel copy proceeds (processSlackEvent).
 // Covers a healthy POST + confirmation; package-level so tests can shorten it.
 var mentionOnlyConfirmHold = 10 * time.Second
 
-// retryMentionOnlyFailed re-posts failed injections in place on
-// companyMentionOnlyRetryBackoff until none is left, the ladder is exhausted or
-// shutdown begins. A failed injection released its claim, so a twin or
-// duplicate delivery arriving meanwhile takes it itself; this loop then
-// skips that target on its committed claim and counts it reached. lane
-// prefixes the log lines.
-func retryMentionOnlyFailed(cfg config, lane string, failed []mentionOnlyTarget, inbound externalInboundMessage, confirm mentionOnlyAsyncConfirm) (reached, stillFailed []mentionOnlyTarget) {
+// retryMentionOnlyFailed works o's failed and uncertain targets on
+// companyMentionOnlyRetryBackoff until none is left, the ladder is exhausted
+// or shutdown begins. A failed injection released its claim and is posted
+// again: a twin or duplicate delivery arriving meanwhile takes the claim
+// itself, and this loop then skips that target on its committed claim and
+// counts it settled. An uncertain one is only asked about again (gp-00be
+// item 2); a definite failure there releases it for the next rung's POST.
+// At the end an uncertain target is concluded (claim committed, ⚠️, record
+// provisional) and lane.onLost runs for it and for every target still
+// failed. Returns o with every target in its final place.
+func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutcomes, inbound externalInboundMessage) mentionOnlyOutcomes {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
 	for attempt := range companyMentionOnlyRetryBackoff {
+		if len(o.failed)+len(o.uncertain) == 0 {
+			break
+		}
 		wait := retryLadderDelay(companyMentionOnlyRetryBackoff, attempt, 0)
-		if len(failed) == 0 {
-			break
-		}
 		if !sleepUnlessDraining(cfg, wait) {
-			log.Printf("%s chan=%s ts=%s %d injection(s) still failed at shutdown — retries stopped", lane, channel, ts, len(failed))
+			log.Printf("%s chan=%s ts=%s %d injection(s) still failed or unconfirmed at shutdown — retries stopped", lane.name, channel, ts, len(o.failed)+len(o.uncertain))
 			break
 		}
-		log.Printf("%s chan=%s ts=%s retrying %d failed injection(s) (attempt %d/%d)",
-			lane, channel, ts, len(failed), attempt+1, len(companyMentionOnlyRetryBackoff))
-		var d, st []mentionOnlyTarget
-		d, failed, st = deliverMentionOnlyOutcomes(cfg, failed, inbound, confirm)
-		reached = append(append(reached, d...), st...)
+		log.Printf("%s chan=%s ts=%s retrying %d failed and re-confirming %d accepted injection(s) (attempt %d/%d)",
+			lane.name, channel, ts, len(o.failed), len(o.uncertain), attempt+1, len(companyMentionOnlyRetryBackoff))
+		pending := append(append([]mentionOnlyTarget(nil), o.failed...), o.uncertain...)
+		o.failed, o.uncertain = nil, nil
+		o.add(deliverMentionOnlyOutcomes(cfg, pending, inbound, lane))
 	}
-	return reached, failed
+	for _, t := range o.uncertain {
+		concludeMentionOnlyUnknown(cfg, lane, t, inbound, "gc accepted the injection and the retry ladder never learned whether it landed")
+		o.ended = append(o.ended, t)
+	}
+	o.uncertain = nil
+	for _, t := range o.failed {
+		lane.lost(t)
+	}
+	return o
 }
 
 // ownThreadScanLimit is the page size of the ownership fallback. It follows
@@ -987,100 +1119,108 @@ func forgetAliasDeliveryForMentionOnly(cfg config, bindings []mentionOnlyBinding
 	}
 }
 
-// deliverMentionOnly injects one reminder per target, synchronously, with
-// a per-(session, channel, ts) claim collapsing Slack's twin deliveries.
+// deliverMentionOnlyOutcomes injects one reminder per target, with a
+// per-(session, channel, ts) claim collapsing Slack's twin deliveries.
 // A failed injection releases its claim (a parked twin or Slack redelivery
 // retries it), logs, and marks the message with ⚠️ so the human sees the
 // session was not reached; the marker is removed when a later attempt
 // reaches every session it stood for (mentionOnlyFailureMarks). gc's
 // asynchronous 202 is awaited to its terminal result before the claim
-// commits, exactly as in the company lane (citadel gate r5). Returns the
-// number of injections gc delivered and the targets that failed (skipped
-// twins count as neither); the caller owns their retry
-// (retryMentionOnlyFailed).
-func deliverMentionOnly(cfg config, targets []mentionOnlyTarget, inbound externalInboundMessage) (delivered int, failed []mentionOnlyTarget) {
-	d, f, _ := deliverMentionOnlyOutcomes(cfg, targets, inbound, mentionOnlyConfirmFor(cfg))
-	return len(d), f
-}
-
-// deliverMentionOnlyOutcomes is deliverMentionOnly with per-target results:
-// the targets whose injection THIS call saw gc accept (and vouch for), and
-// the ones it saw fail, and the ones skipped on a COMMITTED claim — another
-// copy of the origin in this process saw gc deliver them (a claim is
-// committed only then), so they are settled, not pending.
+// commits, exactly as in the company lane (citadel gate r5). The caller
+// owns the retry of failed and uncertain targets (retryMentionOnlyFailed).
 //
 // Targets are independent sessions and run concurrently (bounded by the
 // room's mention-only bindings): gc concludes an injection at the session's
 // next idle boundary, and one busy session must not hold the others' copies
 // behind its confirmation (codex r7 P2). Results keep the target order.
-func deliverMentionOnlyOutcomes(cfg config, targets []mentionOnlyTarget, inbound externalInboundMessage, confirm mentionOnlyAsyncConfirm) (delivered, failed, settled []mentionOnlyTarget) {
+func deliverMentionOnlyOutcomes(cfg config, targets []mentionOnlyTarget, inbound externalInboundMessage, lane mentionOnlyLane) mentionOnlyOutcomes {
 	if len(targets) <= 1 {
-		return deliverMentionOnlyEach(cfg, targets, inbound, confirm)
+		return deliverMentionOnlyEach(cfg, targets, inbound, lane)
 	}
-	type outcome struct{ delivered, failed, settled []mentionOnlyTarget }
-	results := make([]outcome, len(targets))
+	results := make([]mentionOnlyOutcomes, len(targets))
 	var wg sync.WaitGroup
 	for i := range targets {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			r := &results[i]
-			r.delivered, r.failed, r.settled = deliverMentionOnlyEach(cfg, targets[i:i+1], inbound, confirm)
+			results[i] = deliverMentionOnlyEach(cfg, targets[i:i+1], inbound, lane)
 		}(i)
 	}
 	wg.Wait()
+	var out mentionOnlyOutcomes
 	for _, r := range results {
-		delivered = append(delivered, r.delivered...)
-		failed = append(failed, r.failed...)
-		settled = append(settled, r.settled...)
+		out.add(r)
 	}
-	return delivered, failed, settled
+	return out
 }
 
 // deliverMentionOnlyEach runs the targets one after the other.
-func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound externalInboundMessage, confirm mentionOnlyAsyncConfirm) (delivered, failed, settled []mentionOnlyTarget) {
+func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound externalInboundMessage, lane mentionOnlyLane) (out mentionOnlyOutcomes) {
 	channel := inbound.Conversation.ConversationID
 	ts := inbound.ProviderMessageID
 	for _, t := range targets {
 		key := mentionOnlyDeliveryClaimKey(t.binding.SessionID, channel, ts)
-		proceed, wait := cfg.channelClaims.begin(key)
-		skipped := false
-		for !proceed {
-			if wait == nil {
-				log.Printf("mention-only: session=%s chan=%s ts=%s already delivered by same-ts twin — skipped",
-					t.binding.SessionID, channel, ts)
-				skipped = true
-				break
+		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
+		var p mentionOnlyPost
+		if t.request != nil {
+			// gc accepted this injection earlier and nobody learned the
+			// result. The claim and the provisional record are still
+			// this lane's: ask again, never post a second copy.
+			p = awaitMentionOnlyRequest(t.binding.SessionID, lane.confirm, *t.request, nil)
+			if p.accepted {
+				cfg.inboundJournal.recordDirect(cfg, inbound, deliveryReceipt{status: "delivered"}, t.binding.SessionID, body, "concluded")
 			}
-			<-wait
-			proceed, wait = cfg.channelClaims.begin(key)
+		} else {
+			proceed, wait := cfg.channelClaims.begin(key)
+			skipped := false
+			for !proceed {
+				if wait == nil {
+					log.Printf("mention-only: session=%s chan=%s ts=%s already delivered by same-ts twin — skipped",
+						t.binding.SessionID, channel, ts)
+					skipped = true
+					break
+				}
+				<-wait
+				proceed, wait = cfg.channelClaims.begin(key)
+			}
+			if skipped {
+				out.settled = append(out.settled, t)
+				continue
+			}
+			// The anchor is logged BEFORE the POST (codex r3 P2): gc can
+			// hand the reminder to the session — and the session can run
+			// the prescribed react/reply — before the HTTP response
+			// returns here. It stays provisional until gc establishes the
+			// delivery (gp-00be item 1); a rejected injection rolls it
+			// back below.
+			cfg.mentionOnlyDeliveries.record(t.binding, mentionOnlyDelivery{
+				SessionID:   t.binding.SessionID,
+				ChannelID:   channel,
+				TS:          ts,
+				ThreadTS:    inbound.ReplyToMessageID,
+				Reason:      t.reason,
+				ReceivedAt:  inbound.ReceivedAt,
+				Provisional: true,
+			})
+			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
 		}
-		if skipped {
-			settled = append(settled, t)
+		t.request = nil
+		if p.uncertain {
+			if p.request == nil {
+				concludeMentionOnlyUnknown(cfg, lane, t, inbound, "gc took the injection and named no request to ask about")
+				out.ended = append(out.ended, t)
+				continue
+			}
+			t.request = p.request
+			out.uncertain = append(out.uncertain, t)
 			continue
 		}
-		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
-		// The anchor is logged BEFORE the POST (codex r3 P2): gc can hand
-		// the reminder to the session — and the session can run the
-		// prescribed react/reply — before the HTTP response returns here.
-		// A rejected injection rolls it back below.
-		record := mentionOnlyDelivery{
-			SessionID:  t.binding.SessionID,
-			ChannelID:  channel,
-			TS:         ts,
-			ThreadTS:   inbound.ReplyToMessageID,
-			Reason:     t.reason,
-			ReceivedAt: inbound.ReceivedAt,
-			// Until gc concludes it delivered (confirm below).
-			Provisional: true,
-		}
-		cfg.mentionOnlyDeliveries.record(t.binding, record)
-		receipt, ok := postMentionOnlyReminder(cfg, t.binding.SessionID, body, confirm, inbound)
+		ok, receipt := p.accepted, p.receipt
 		verdict := receipt.verdict(cfg.deliveryReceiptGate)
 		for attempt := 0; ok && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
 			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
 				t.binding.SessionID, channel, ts, receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
-			receipt, ok = postMentionOnlyReminder(cfg, t.binding.SessionID, body, confirm, inbound)
+			receipt, ok = postMentionOnlyReminder(cfg, t.binding.SessionID, body, lane.confirm, inbound)
 			verdict = receipt.verdict(cfg.deliveryReceiptGate)
 		}
 		if ok && verdict == receiptUnconfirmed {
@@ -1095,13 +1235,35 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			// and its recovered() must find this miss (and its ⚠️ removal
 			// must follow the add), or the message keeps a false permanent
 			// warning (citadel gate r7 Minor).
-			if mentionOnlyFailures.failed(channel, ts, t.binding.SessionID) {
-				reactMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
-			}
+			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 			cfg.channelClaims.forget(key)
 			log.Printf("mention-only: FAILED session=%s chan=%s ts=%s reason=%s — claim released for a twin/redelivery retry",
 				t.binding.SessionID, channel, ts, t.reason)
-			failed = append(failed, t)
+			out.failed = append(out.failed, t)
+			continue
+		}
+		switch verdict {
+		case receiptNoRoute:
+			// gc had no session to deliver to (D1): no destination, and no
+			// re-post — a second POST resolves the same empty route. The
+			// claim commits so a twin does not try either.
+			cfg.channelClaims.commit(key)
+			cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
+			log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s gc had no route to the session — not re-posting — %s",
+				t.binding.SessionID, channel, ts, receipt.logField(verdict))
+			lane.lost(t)
+			out.ended = append(out.ended, t)
+			continue
+		case receiptHeld:
+			// pending=HOLD (gp-32q): gc has not finished trying, and a twin
+			// must not post a second copy, so the claim commits. The record
+			// stays provisional until the follow-up hears gc conclude.
+			cfg.channelClaims.commit(key)
+			log.Printf("mention-only: HELD session=%s chan=%s ts=%s thread=%s reason=%s gc accepted the injection and has not finished delivering it — the record stays provisional until gc concludes — %s",
+				t.binding.SessionID, channel, ts, inbound.ReplyToMessageID, t.reason, receipt.logField(verdict))
+			noteMentionOnlyHold(cfg, lane, t, inbound, body, receipt)
+			out.held = append(out.held, t)
 			continue
 		}
 		cfg.channelClaims.commit(key)
@@ -1111,9 +1273,83 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 		}
 		log.Printf("mention-only: delivered session=%s chan=%s ts=%s thread=%s reason=%s %s",
 			t.binding.SessionID, channel, ts, inbound.ReplyToMessageID, t.reason, receipt.logField(verdict))
-		delivered = append(delivered, t)
+		out.delivered = append(out.delivered, t)
 	}
-	return delivered, failed, settled
+	return out
+}
+
+// markMentionOnlyMiss records a session's miss on the message and posts
+// its ⚠️ once.
+func markMentionOnlyMiss(cfg config, channel, ts, sessionID string) {
+	if mentionOnlyFailures.failed(channel, ts, sessionID) {
+		reactMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
+	}
+}
+
+// concludeMentionOnlyUnknown ends an injection gc took without anyone
+// learning whether it landed. It is never posted again (a second copy is
+// the duplicate gp-00be item 2 removes); the claim commits so a twin does
+// not post one either; the record stays provisional, which no script picks
+// as the session's latest destination; the ⚠️ and lane.onLost say the
+// state is unknown.
+func concludeMentionOnlyUnknown(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, why string) {
+	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
+	cfg.channelClaims.commit(mentionOnlyDeliveryClaimKey(t.binding.SessionID, channel, ts))
+	markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
+	log.Printf("mention-only: UNVERIFIED session=%s chan=%s ts=%s %s — not re-posting; the record stays provisional and the message carries ⚠️",
+		t.binding.SessionID, channel, ts, why)
+	lane.lost(t)
+}
+
+// noteMentionOnlyHold hands a held injection to the receipt follow-up
+// (gp-3yg), whose end settles the provisional record (gp-00be item 1): a
+// delivery confirms it; a loss, a stuck hold or no route removes it, adds
+// the ⚠️ and runs lane.onLost; an unverifiable answer leaves it provisional.
+// A lost injection gets the follow-up's one recovery copy: the identical
+// reminder to the same session.
+func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, body string, receipt deliveryReceipt) {
+	session := t.binding.SessionID
+	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
+	cfg.receiptFollowUps.note(heldDelivery{
+		receiptID: receipt.id,
+		observeReceipt: func(r deliveryReceipt) {
+			cfg.inboundJournal.recordDirect(cfg, inbound, r, session, body, "concluded")
+		},
+		leg:     "mention-only",
+		channel: channel,
+		ts:      ts,
+		repost: func() (deliveryReceipt, error) {
+			p := postMentionOnlyInjection(cfg, session, body, lane.confirm, inbound)
+			switch {
+			case p.uncertain:
+				return deliveryReceipt{}, fmt.Errorf("mention-only recovery copy to %s was accepted and never confirmed", session)
+			case !p.accepted:
+				return deliveryReceipt{}, fmt.Errorf("mention-only recovery copy to %s failed", session)
+			case !p.receipt.present:
+				// gc confirmed the 202 on its event stream: that is its
+				// delivered answer.
+				return deliveryReceipt{present: true, status: "delivered"}, nil
+			}
+			return p.receipt, nil
+		},
+		settled: func(s heldSettlement) {
+			switch s {
+			case heldLanded:
+				cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
+				if mentionOnlyFailures.recovered(channel, ts, session) {
+					clearMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
+				}
+				log.Printf("mention-only: delivered session=%s chan=%s ts=%s after its hold — record confirmed", session, channel, ts)
+			case heldNoRoute, heldLost:
+				cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+				markMentionOnlyMiss(cfg, channel, ts, session)
+				log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s the held injection did not land (%s) — record removed, message marked ⚠️", session, channel, ts, s)
+				lane.lost(t)
+			default:
+				log.Printf("mention-only: session=%s chan=%s ts=%s gc could not say whether the held injection landed — the record stays provisional", session, channel, ts)
+			}
+		},
+	})
 }
 
 // reactMentionOnlyDispatchFailure posts ⚠️ on the message whose mention-only

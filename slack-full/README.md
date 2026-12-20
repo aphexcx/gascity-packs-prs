@@ -1080,7 +1080,15 @@ injection. `gc slack reply-current --thread-current`, `gc slack react`,
 and `gc slack upload --thread-current` resolve mention-only deliveries
 through the adapter's delivery log (`GET
 …/svc/slack/mention-only/deliveries?session_id=…`) and publish via the
-adapter, because the session holds no gc binding for the room; the
+adapter, because the session holds no gc binding for the room. A delivery
+stays *provisional* in that log until gc establishes it: a confirmed
+delivered result, or a `pending` receipt the adapter follows to gc's
+conclusion. A provisional delivery is never picked as the session's latest
+destination, so a `--thread-current` upload cannot land in a room whose
+injection gc has not delivered. A `no_route` receipt, or a held injection gc
+concludes lost, removes the delivery and marks the message ⚠️; an accepted
+injection whose result the adapter never learns is not posted again and
+stays provisional, with ⚠️ (gp-00be). The
 reminder itself prescribes the bindingless
 `gc slack publish-to-channel --conversation-id C… --thread-ts <root>`
 form, which no company-room pointer can divert. `reply-current` consults
@@ -1230,6 +1238,7 @@ package docstring at the top of that file. Summary:
 | `INBOUND_FILE_SWEEP_INTERVAL`  | `1h`                                             | Janitor scan period. `0` disables sweeping.                                     |
 | `SLACK_DISPATCH_CONCURRENCY`   | `50`                                             | Cap on in-flight inbound-dispatch goroutines (slash-command, slack-event, alias-resolved). On saturation the adapter drops the dispatch with a `dispatch queue full` log line; the inbound POST itself is not affected. Must be a positive integer; 0/negative/non-numeric values fail at startup. (sec-S-04) |
 | `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` | `6`                                          | How many native tags of the adapter's bot user one bot outside `peer_bots.json` may deliver an hour, marked as an outside party's words. Over it, tags are held for the channel's next delivery and alarmed to the mayor. `0` delivers none. Negative or non-numeric values fail at startup. See [Peer posts](adapter/SETUP.md#peer-posts). (gp-expz) |
+| `SLACK_PEER_BOT_TAG_STATE_PATH` | `<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json` | Where each bot's tag-alarm quiet hour, held tags and outstanding alarm key survive a restart, so a restart neither alarms again inside the hour nor sends one alarm twice. Set but empty keeps them in memory only. (gp-00be) |
 | `SLACK_APP_TOKEN`              | unset                                            | `xapp-…` app-level token (`connections:write`). Enables the **Socket Mode** inbound transport: the adapter dials out to Slack over a WebSocket and receives events/slash-commands/interactions with no public Request URL (gp-3og). Unset = HTTP Events API only. |
 | `SLACK_SOCKET_MODE`            | `auto`                                           | Socket Mode policy: `auto` (connect iff `SLACK_APP_TOKEN` is set), `on` (require the token; fail startup without it), `off` (never connect — rollback lever). |
 | `SLACK_LIVENESS_STALL_AFTER`   | `10m`                                            | Inbound-liveness watchdog: with zero inbound events for this long, probe watched channels' history (`conversations.history` via the bot token) for human messages the adapter never received, and **alarm** if any exist. `0` disables the watchdog. |

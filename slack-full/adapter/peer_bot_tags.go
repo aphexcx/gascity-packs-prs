@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -57,50 +60,241 @@ func unlistedBotLabel(msg slackMessageEvent, botID string, info companyBotInfo) 
 // botTagAlarm is one alarm mail's content: the bot, the latest tag that was
 // not delivered at once, and the counts.
 type botTagAlarm struct {
-	BotID, Label, Reason, Channel, TS string
+	BotID   string `json:"bot_id"`
+	Label   string `json:"label"`
+	Reason  string `json:"reason"`
+	Channel string `json:"channel"`
+	TS      string `json:"ts"`
 	// Held counts this bot's tags not delivered at once since its previous
-	// alarm, this one included.
-	Held int
+	// delivered alarm, this one included; one tag (bot, channel, ts) counts
+	// once however many ways it failed (gp-00be item 5).
+	Held int `json:"held"`
 	// Admitted counts this bot's unlisted tags admitted in the last hour,
 	// against Cap.
-	Admitted, Cap int
+	Admitted int `json:"admitted"`
+	Cap      int `json:"cap"`
+	// Key is the alarm's dedup key, fixed when the bot's outstanding alarm
+	// is first raised and kept through every send of it, across a failed
+	// send and a restart, until one is delivered (gp-00be item 3): gc's
+	// --dedup then collapses a send that landed but read as failed.
+	Key string `json:"key"`
 }
 
 // botTagAlarmSend sends one alarm and reports, through done, whether the
 // mail was delivered. Only a delivered alarm starts the bot's quiet hour.
 type botTagAlarmSend func(a botTagAlarm, done func(delivered bool))
 
+// botTagOutstandingMax bounds the tags remembered one by one per bot while
+// its alarms fail; past it the rest are only counted.
+const botTagOutstandingMax = 1000
+
+// botTagOutstanding is one tag not delivered at once, with every reason it
+// was reported under.
+type botTagOutstanding struct {
+	Channel string   `json:"channel"`
+	TS      string   `json:"ts"`
+	Reasons []string `json:"reasons"`
+}
+
+// botTagBotState is one bot's alarm state.
+type botTagBotState struct {
+	// Outstanding: the bot's tags not delivered at once since its last
+	// delivered alarm, oldest first; Overflow counts those past the bound.
+	Outstanding []botTagOutstanding `json:"outstanding,omitempty"`
+	Overflow    int                 `json:"overflow,omitempty"`
+	// LastAlarm is the bot's last DELIVERED alarm: its quiet hour.
+	LastAlarm time.Time `json:"last_alarm,omitempty"`
+	// Pending is the alarm raised and not yet delivered: its Key is the
+	// identity every send of it carries; InFlight says a send was running
+	// (at a restart, resume sends it again).
+	Pending  *botTagAlarm `json:"pending,omitempty"`
+	InFlight bool         `json:"in_flight,omitempty"`
+	// carried: the outstanding tags the alarm in flight counts, paid off
+	// when it is delivered.
+	carried []string
+}
+
+func botTagOriginKey(channel, ts string) string { return channel + "|" + ts }
+
+func (b *botTagBotState) held() int { return len(b.Outstanding) + b.Overflow }
+
+// botTagStateFile is the alarm state on disk (gp-00be item 3).
+type botTagStateFile struct {
+	Version int                        `json:"version"`
+	Bots    map[string]*botTagBotState `json:"bots"`
+}
+
 type peerBotTags struct {
-	mu          sync.Mutex
-	perHour     int
-	now         func() time.Time
-	admitted    map[string][]time.Time // bot id -> admissions inside the window
-	undelivered map[string]int         // bot id -> tags not delivered since its last delivered alarm
-	alarmed     map[string]time.Time   // bot id -> its last DELIVERED alarm
-	sending     map[string]bool        // bot id -> an alarm send is in flight
-	send        botTagAlarmSend        // nil: log only
+	mu       sync.Mutex
+	perHour  int
+	now      func() time.Time
+	admitted map[string][]time.Time // bot id -> admissions inside the window
+	// origins: bot|channel|ts of each admission inside the window, so a
+	// second copy of one tag (another app's) reuses its admission
+	// (gp-00be item 4).
+	origins map[string]time.Time
+	// heldForSessions: per channel, tags held over the cap in a room with
+	// mention-only sessions, for the room's next bot-tag injection
+	// (gp-00be item 8). In memory: a restart loses them, as it loses the
+	// channel's held lines.
+	heldForSessions map[string][]heldSessionTag
+	bots            map[string]*botTagBotState
+	send            botTagAlarmSend // nil: log only
+	// path keeps bots across a restart; "" keeps it in memory only.
+	path string
+}
+
+// heldSessionTag is a tag held over the cap, owed to the room's
+// mention-only sessions.
+type heldSessionTag struct {
+	item  peerContextItem
+	botID string
 }
 
 func newPeerBotTags(perHour int, send botTagAlarmSend) *peerBotTags {
 	return &peerBotTags{perHour: perHour, now: time.Now, send: send,
-		admitted: map[string][]time.Time{}, undelivered: map[string]int{}, alarmed: map[string]time.Time{},
-		sending: map[string]bool{}}
+		admitted: map[string][]time.Time{}, origins: map[string]time.Time{},
+		heldForSessions: map[string][]heldSessionTag{}, bots: map[string]*botTagBotState{}}
 }
 
-// admit records one more unlisted tag by botID when it fits the hourly cap.
+// loadPeerBotTags is newPeerBotTags whose alarm state lives at path: a
+// restart keeps each bot's quiet hour, its outstanding tags and its
+// outstanding alarm's identity. An unreadable file is logged and the guard
+// starts empty; it never stops the adapter. now nil is the wall clock.
+func loadPeerBotTags(path string, perHour int, send botTagAlarmSend, now func() time.Time) *peerBotTags {
+	t := newPeerBotTags(perHour, send)
+	if now != nil {
+		t.now = now
+	}
+	t.path = path
+	if path == "" {
+		return t
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return t
+	}
+	var state botTagStateFile
+	if err == nil {
+		err = json.Unmarshal(data, &state)
+	}
+	if err != nil {
+		log.Printf("peer-bot: tag alarm state %s unreadable (%v) — starting empty: quiet hours and held counts from before this start are lost", path, err)
+		return t
+	}
+	for botID, b := range state.Bots {
+		if b != nil && botID != "" {
+			t.bots[botID] = b
+		}
+	}
+	return t
+}
+
+// resume sends again every alarm that was in flight when the adapter
+// stopped, with its saved key. Called once at startup.
+func (t *peerBotTags) resume() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	if t.send == nil {
+		t.mu.Unlock()
+		return
+	}
+	var alarms []botTagAlarm
+	for botID, b := range t.bots {
+		if !b.InFlight || b.Pending == nil {
+			continue
+		}
+		b.carried = b.carried[:0]
+		for _, o := range b.Outstanding {
+			b.carried = append(b.carried, botTagOriginKey(o.Channel, o.TS))
+		}
+		a := *b.Pending
+		a.BotID = botID
+		alarms = append(alarms, a)
+	}
+	send := t.send
+	t.mu.Unlock()
+	for _, a := range alarms {
+		log.Printf("peer-bot: tag alarm for bot_id=%s was in flight at the last stop — sending it again with its key", a.BotID)
+		botID := a.BotID
+		send(a, func(delivered bool) { t.alarmDone(botID, delivered) })
+	}
+}
+
+// admit records one more unlisted tag by botID, the line (channel, ts),
+// when it fits the hourly cap. A line already admitted is admitted again
+// without a second charge: another app's copy of one tag is the same tag.
 // A nil guard admits nothing: the line is held, never delivered unbounded.
-func (t *peerBotTags) admit(botID string) bool {
+func (t *peerBotTags) admit(botID, channel, ts string) bool {
 	if t == nil {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.admittedLocked(botID, channel, ts) {
+		return true
+	}
 	recent := t.recentLocked(botID)
 	if len(recent) >= t.perHour {
 		return false
 	}
-	t.admitted[botID] = append(recent, t.now())
+	now := t.now()
+	t.admitted[botID] = append(recent, now)
+	t.origins[botID+"|"+botTagOriginKey(channel, ts)] = now
 	return true
+}
+
+// admittedOrigin reports whether this bot's line (channel, ts) was admitted
+// inside the window.
+func (t *peerBotTags) admittedOrigin(botID, channel, ts string) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.admittedLocked(botID, channel, ts)
+}
+
+func (t *peerBotTags) admittedLocked(botID, channel, ts string) bool {
+	now := t.now()
+	for k, at := range t.origins {
+		if now.Sub(at) >= unlistedBotTagWindow {
+			delete(t.origins, k)
+		}
+	}
+	_, ok := t.origins[botID+"|"+botTagOriginKey(channel, ts)]
+	return ok
+}
+
+// holdForSessions keeps a tag held over the cap for the room's next bot-tag
+// injection into its mention-only sessions (gp-00be item 8): they never see
+// the channel copy the held line rides.
+func (t *peerBotTags) holdForSessions(item peerContextItem, botID string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, h := range t.heldForSessions[item.Channel] {
+		if h.item.TS == item.TS {
+			return
+		}
+	}
+	t.heldForSessions[item.Channel] = append(t.heldForSessions[item.Channel], heldSessionTag{item: item, botID: botID})
+}
+
+// takeHeldForSessions hands over the channel's held tags, oldest first.
+func (t *peerBotTags) takeHeldForSessions(channel string) []heldSessionTag {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	held := t.heldForSessions[channel]
+	delete(t.heldForSessions, channel)
+	return held
 }
 
 func (t *peerBotTags) recentLocked(botID string) []time.Time {
@@ -121,7 +315,7 @@ func (t *peerBotTags) recentLocked(botID string) []time.Time {
 
 // notDelivered records a tag of our bot user that was not delivered at once:
 // one log line every time, and at most one delivered alarm per bot per hour.
-// The count is kept until an alarm carrying it is delivered: a failed send
+// The tag is kept until an alarm carrying it is delivered: a failed send
 // leaves the next tag free to alarm again with everything still owed.
 func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, label string) {
 	log.Printf("peer-bot: tag of our bot user %s chan=%q ts=%q bot_id=%q label=%q",
@@ -130,36 +324,125 @@ func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, 
 		return
 	}
 	t.mu.Lock()
-	t.undelivered[botID]++
-	if t.send == nil || t.sending[botID] {
+	b := t.bots[botID]
+	if b == nil {
+		b = &botTagBotState{}
+		t.bots[botID] = b
+	}
+	origin := b.outstandingFor(msg.Channel, msg.TS)
+	if origin == nil {
+		b.Overflow++
+	} else if !containsString(origin.Reasons, reason) {
+		origin.Reasons = append(origin.Reasons, reason)
+	}
+	if t.send == nil || b.InFlight {
+		t.saveLocked()
 		t.mu.Unlock()
 		return
 	}
-	if last, ok := t.alarmed[botID]; ok && t.now().Sub(last) < botTagAlarmInterval {
+	if !b.LastAlarm.IsZero() && t.now().Sub(b.LastAlarm) < botTagAlarmInterval {
+		t.saveLocked()
 		t.mu.Unlock()
 		return
 	}
-	alarm := botTagAlarm{BotID: botID, Label: label, Reason: reason, Channel: msg.Channel, TS: msg.TS,
-		Held: t.undelivered[botID], Admitted: len(t.recentLocked(botID)), Cap: t.perHour}
-	t.sending[botID] = true
+	reasons := []string{reason}
+	if origin != nil {
+		reasons = origin.Reasons
+	}
+	alarm := botTagAlarm{BotID: botID, Label: label, Reason: strings.Join(reasons, "; "), Channel: msg.Channel, TS: msg.TS,
+		Held: b.held(), Admitted: len(t.recentLocked(botID)), Cap: t.perHour}
+	if b.Pending != nil && b.Pending.Key != "" {
+		alarm.Key = b.Pending.Key
+	} else {
+		alarm.Key = "slack-bot-tag:" + botID + ":" + t.now().UTC().Format("2006-01-02T15:04:05Z")
+	}
+	b.Pending, b.InFlight = &alarm, true
+	b.carried = b.carried[:0]
+	for _, o := range b.Outstanding {
+		b.carried = append(b.carried, botTagOriginKey(o.Channel, o.TS))
+	}
+	t.saveLocked()
 	send := t.send
 	t.mu.Unlock()
-	send(alarm, func(delivered bool) { t.alarmDone(botID, alarm.Held, delivered) })
+	send(alarm, func(delivered bool) { t.alarmDone(botID, delivered) })
 }
 
-// alarmDone settles one send. A delivered alarm starts the bot's quiet hour
-// and pays off the tags it counted; a failed one changes nothing else.
-func (t *peerBotTags) alarmDone(botID string, counted int, delivered bool) {
+// outstandingFor is the bot's outstanding entry for (channel, ts), added
+// when new; nil when the bound is reached.
+func (b *botTagBotState) outstandingFor(channel, ts string) *botTagOutstanding {
+	for i := range b.Outstanding {
+		if o := &b.Outstanding[i]; o.Channel == channel && o.TS == ts {
+			return o
+		}
+	}
+	if len(b.Outstanding) >= botTagOutstandingMax {
+		return nil
+	}
+	b.Outstanding = append(b.Outstanding, botTagOutstanding{Channel: channel, TS: ts})
+	return &b.Outstanding[len(b.Outstanding)-1]
+}
+
+// alarmDone settles one send. A delivered alarm starts the bot's quiet hour,
+// pays off the tags it carried and retires its key; a failed one keeps the
+// key for the bot's next alarm.
+func (t *peerBotTags) alarmDone(botID string, delivered bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.sending, botID)
-	if !delivered {
+	b := t.bots[botID]
+	if b == nil {
 		return
 	}
-	t.alarmed[botID] = t.now()
-	if t.undelivered[botID] -= counted; t.undelivered[botID] <= 0 {
-		delete(t.undelivered, botID)
+	b.InFlight = false
+	if delivered {
+		b.LastAlarm = t.now()
+		b.Pending = nil
+		paid := map[string]bool{}
+		for _, k := range b.carried {
+			paid[k] = true
+		}
+		kept := b.Outstanding[:0]
+		for _, o := range b.Outstanding {
+			if !paid[botTagOriginKey(o.Channel, o.TS)] {
+				kept = append(kept, o)
+			}
+		}
+		b.Outstanding = kept
+		b.Overflow = 0
 	}
+	b.carried = nil
+	t.saveLocked()
+}
+
+// saveLocked writes the alarm state when it has a path. A bot with nothing
+// owed and its quiet hour over is dropped from the file. A failed write is
+// logged; the state in memory stands.
+func (t *peerBotTags) saveLocked() {
+	if t.path == "" {
+		return
+	}
+	state := botTagStateFile{Version: 1, Bots: map[string]*botTagBotState{}}
+	for botID, b := range t.bots {
+		if b.held() == 0 && b.Pending == nil && (b.LastAlarm.IsZero() || t.now().Sub(b.LastAlarm) >= botTagAlarmInterval) {
+			continue
+		}
+		state.Bots[botID] = b
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err == nil {
+		err = writeFile0600WithSync(t.path, data)
+	}
+	if err != nil {
+		log.Printf("peer-bot: tag alarm state write %s failed: %v — a restart now may lose quiet hours and held counts", t.path, err)
+	}
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 // botTagAlarmRetry is the send ladder of one alarm: every attempt carries the
@@ -177,10 +460,13 @@ func botTagAlarmMail(cfg config) botTagAlarmSend {
 }
 
 // botTagAlarmSender runs one alarm's ladder off the event path and reports
-// the outcome once. The dedup key is fixed when the alarm is raised.
+// the outcome once. Every attempt carries the alarm's key.
 func botTagAlarmSender(mail func(key, subject, body string) error, ladder []time.Duration) botTagAlarmSend {
 	return func(a botTagAlarm, done func(bool)) {
-		key := "slack-bot-tag:" + a.BotID + ":" + time.Now().UTC().Format("2006-01-02T15:04:05Z")
+		key := a.Key
+		if key == "" {
+			key = "slack-bot-tag:" + a.BotID + ":" + time.Now().UTC().Format("2006-01-02T15:04:05Z")
+		}
 		subject, body := botTagAlarmText(a)
 		go func() {
 			for i, wait := range ladder {
@@ -214,9 +500,17 @@ func botTagAlarmText(a botTagAlarm) (subject, body string) {
 // deliverBotTagToMentionOnly gives an admitted bot tag to the room's
 // mention-only sessions. They are not gc members, so the channel copy never
 // reaches them; a person's tag gets the same injection in processSlackEvent.
-// The lane runs detached with its own retry ladder, off the channel's
-// delivery lock; onLost runs when an injection is lost after the ladder.
-func deliverBotTagToMentionOnly(cfg config, inbound externalInboundMessage, files []slackFile, filesBlock string, onLost func()) {
+// Tags held over the cap in the room ride this injection, ahead of the new
+// tag, as they ride the channel's next delivery (gp-00be item 8): no wake of
+// their own. The lane runs detached with its own retry ladder, off the
+// channel's delivery lock; onLost runs for each session the lane stops
+// working on without a delivery — after the ladder, on no route, on an
+// acceptance gc never confirmed, or at the end of a held receipt's
+// follow-up (gp-00be) — and each held tag the injection carried is then
+// alarmed as lost too. carryHeld is false for a second copy of an origin
+// whose sessions may all be reached already: a skipped injection must not
+// take the held tags with it.
+func deliverBotTagToMentionOnly(cfg config, inbound externalInboundMessage, files []slackFile, filesBlock string, carryHeld bool, onLost func()) {
 	bindings := cfg.mentionOnly.ForChannel(inbound.Conversation.ConversationID)
 	if len(bindings) == 0 {
 		return
@@ -224,6 +518,21 @@ func deliverBotTagToMentionOnly(cfg config, inbound externalInboundMessage, file
 	targets := selectMentionOnlyTargets(mentionOnlyInput{bindings: bindings, botMentioned: true})
 	if len(targets) == 0 {
 		return
+	}
+	in := mentionOnlyInbound(inbound, files, filesBlock)
+	var held []heldSessionTag
+	if carryHeld {
+		held = cfg.peerBotTags.takeHeldForSessions(inbound.Conversation.ConversationID)
+	}
+	if len(held) > 0 {
+		items := make([]peerContextItem, 0, len(held))
+		for _, h := range held {
+			items = append(items, h.item)
+			attachRecoveredPeers(&in, []peerContextItem{h.item})
+		}
+		in.Text = formatPeerContextBlock(items, 0) + "\n\n" + in.Text
+		log.Printf("peer-bot: chan=%s ts=%s %d tag(s) held over the hourly cap ride this mention-only injection",
+			inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(held))
 	}
 	if cfg.eventWG != nil {
 		cfg.eventWG.Add(1)
@@ -234,12 +543,14 @@ func deliverBotTagToMentionOnly(cfg config, inbound externalInboundMessage, file
 			defer cfg.eventWG.Done()
 		}
 		defer dispatchInflightWG.Done()
-		_, failed := deliverMentionOnly(cfg, targets, in)
-		if len(failed) == 0 {
-			return
-		}
-		if _, lost := retryMentionOnlyFailed(cfg, "mention-only:", failed, in, mentionOnlyConfirmFor(cfg)); len(lost) > 0 {
+		lane := mentionOnlyLaneFor(cfg, "mention-only:", func(mentionOnlyTarget) {
 			onLost()
+			for _, h := range held {
+				cfg.peerBotTags.notDelivered("lost for a mention-only session", slackMessageEvent{Channel: h.item.Channel, TS: h.item.TS}, h.botID, h.item.Label)
+			}
+		})
+		if o := deliverMentionOnlyOutcomes(cfg, targets, in, lane); len(o.failed)+len(o.uncertain) > 0 {
+			retryMentionOnlyFailed(cfg, lane, o, in)
 		}
-	}(mentionOnlyInbound(inbound, files, filesBlock))
+	}(in)
 }

@@ -132,6 +132,14 @@
 //     backfills the downtime gap. Set-but-empty
 //     disables persistence.
 //
+//   - SLACK_PEER_BOT_TAG_STATE_PATH Default "<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json"
+//     (or /tmp/gc-slack-adapter/...). Persists
+//     each bot's tag-alarm quiet hour, held
+//     tags and outstanding alarm key, so a
+//     restart neither re-alarms inside the hour
+//     nor sends one alarm twice (gp-00be).
+//     Set-but-empty disables persistence.
+//
 //   - SLACK_BACKFILL_MAX_WINDOW    Default "1h". How far back a reconnect/
 //     restart/watchdog backfill reads channel
 //     history when replaying missed messages
@@ -803,6 +811,11 @@ type config struct {
 	// peerBotTags enforces that cap and alarms every tag of our bot user
 	// that is not delivered at once. Nil admits no unlisted tag.
 	peerBotTags *peerBotTags
+	// peerBotTagStatePath is SLACK_PEER_BOT_TAG_STATE_PATH: where the tag
+	// alarms' quiet hours, held tags and outstanding alarm keys survive a
+	// restart (gp-00be). Default <city>/.gc/slack/peer_bot_tag_alarms.json;
+	// set but empty keeps them in memory only.
+	peerBotTagStatePath string
 
 	// --- token-efficiency pass (gp-729) ---
 	//
@@ -1334,6 +1347,11 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 		return cfg, fmt.Errorf("SLACK_UNLISTED_BOT_TAGS_PER_HOUR must be >= 0, got %d", tagsPerHour)
 	}
 	cfg.unlistedBotTagsPerHour = tagsPerHour
+	if v, ok := lookup("SLACK_PEER_BOT_TAG_STATE_PATH"); ok {
+		cfg.peerBotTagStatePath = strings.TrimSpace(v)
+	} else {
+		cfg.peerBotTagStatePath = companyStateDirDefault(cfg.cityPath, "peer_bot_tag_alarms.json")
+	}
 
 	if cfg.serviceSocket != "" {
 		// proxy_process mode: gc reaches us via $GC_API_BASE_URL +
@@ -1979,9 +1997,10 @@ func main() {
 	cfg.peerBots = peerBots
 	cfg.peerContext = newPeerContextBuffer()
 	cfg.peerAuthors = newBotInfoResolver(cfg.slackBotToken)
-	cfg.peerBotTags = newPeerBotTags(cfg.unlistedBotTagsPerHour, botTagAlarmMail(cfg))
-	log.Printf("peer bots: a bot outside the registry that tags our bot user is delivered at most %d time(s) an hour per bot (SLACK_UNLISTED_BOT_TAGS_PER_HOUR); the rest are held and alarmed",
-		cfg.unlistedBotTagsPerHour)
+	cfg.peerBotTags = loadPeerBotTags(cfg.peerBotTagStatePath, cfg.unlistedBotTagsPerHour, botTagAlarmMail(cfg), nil)
+	cfg.peerBotTags.resume()
+	log.Printf("peer bots: a bot outside the registry that tags our bot user is delivered at most %d time(s) an hour per bot (SLACK_UNLISTED_BOT_TAGS_PER_HOUR); the rest are held and alarmed; alarm state=%q (SLACK_PEER_BOT_TAG_STATE_PATH; empty: memory only)",
+		cfg.unlistedBotTagsPerHour, cfg.peerBotTagStatePath)
 
 	channelMapReg, err := newChannelMappingRegistry(cfg.channelMappingPath)
 	if err != nil {
@@ -4894,9 +4913,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				defer cfg.eventWG.Done()
 			}
 			defer dispatchInflightWG.Done()
-			_, failed := deliverMentionOnly(cfg, targets, inbound)
-			firstAttemptFailed <- len(failed) > 0
-			if len(failed) == 0 {
+			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
+			o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
+			firstAttemptFailed <- len(o.failed) > 0
+			if len(o.failed)+len(o.uncertain) == 0 {
 				return
 			}
 			// Slack got its 200 before the lane ran and owes no
@@ -4905,9 +4925,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// transient gc failure (codex r6 post-cap). Retry in place on
 			// the company lane's bounded backoff; a twin arriving meanwhile
 			// takes the released claim and the retry skips on it.
-			if _, lost := retryMentionOnlyFailed(cfg, "mention-only:", failed, inbound, mentionOnlyConfirmFor(cfg)); len(lost) > 0 {
+			if o = retryMentionOnlyFailed(cfg, lane, o, inbound); len(o.failed) > 0 {
 				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
-					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(lost), len(companyMentionOnlyRetryBackoff))
+					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
 			}
 		}(mentionOnlyInbound(inbound, msg.Files, filesBlock))
 		select {
