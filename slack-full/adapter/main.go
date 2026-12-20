@@ -2075,7 +2075,7 @@ func main() {
 	// One prompt check per bound agent, started now so each result (and the
 	// log line for an agent whose prompt lacks the reply command) lands
 	// before its first reminder where it can.
-	companyGW.promptCheck.checkAll(companyBindStore.Snapshot().boundAgents())
+	companyGW.promptCheck.checkAll(companyBindStore.Snapshot().boundAgents(cfg.cityName))
 
 	// Token-efficiency pass (gp-729): the per-channel delivery-policy
 	// registry, the burst coalescer, and the supporting caches must all
@@ -2094,7 +2094,7 @@ func main() {
 	cfg.channelNames = newChannelNameCache()
 	cfg.injectionParents = &injectionParents{}
 	cfg.replyHelp = newOncePerChannel()
-	cfg.channelReplyGuard = newChannelReplyGuard(cfg, registrationReplyInstructions(cfg) == slackReplyInstructionsCompactTemplate)
+	cfg.channelReplyGuard = newChannelReplyGuard(cfg)
 	cfg.postFailures = newRepeatedFailureLog()
 	cfg.bindingCheck = newBindingCheckCache()
 	cfg.coalescer = newInboundCoalescer(cfg.coalesceWindow, deliveryPolicy)
@@ -5094,11 +5094,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// The alias copy can target a session outside this channel, so
 		// it does not carry these entries. Failed recovery restores FIFO.
 		peerItems, peerDropped := cfg.peerContext.flush(msg.Channel)
-		// Once-per-channel full reply how-to (gp-729 item 3): the
-		// per-message reminder carries only the registered one-line
-		// template, so the first delivery for a channel this adapter
-		// lifetime appends the long form (and the channel's name+id
-		// pairing, item 4).
+		// Once-per-channel reply command (gp-729 item 3): the first
+		// delivery for a channel this adapter lifetime appends the
+		// channel-bound command line, for a session whose prompt lacks
+		// the slack-v0 fragment and whose per-message line is compact.
 		firstHelp := injectionReplyHelp(cfg, msg.Channel)
 		helpBlock := ""
 		if firstHelp {

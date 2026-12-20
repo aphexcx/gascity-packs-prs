@@ -916,6 +916,16 @@ the line and composes nothing. A seat without the fragment has the rules only
 from the once-per-run copy and loses them at a context compaction until the
 next adapter start.
 
+Every agent a Slack channel reaches (a channel bound with `bind-room`, a DM,
+or the city's `[[extmsg.default_route]]` for Slack) composes the fragment the
+same way, with the `[agent_defaults]` line above. The once-per-channel reply
+line no longer explains `--reply-to <ts>` (it answers in that message's
+thread; a top-level message's own ts starts its thread) or `--no-thread`
+(it forces a top-level post): the fragment's "How to reply" section does.
+The compact per-message line (`SLACK_REPLY_INSTRUCTIONS=compact`) relies on
+the fragment's command; `gc slack status --reply-check` lists each agent the
+adapter checked.
+
 ## Install
 
 Import the pack into your city:

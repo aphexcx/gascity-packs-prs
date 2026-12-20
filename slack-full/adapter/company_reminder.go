@@ -10,11 +10,11 @@ import (
 
 // company_reminder.go — the compact company reminder. A company
 // turn (room, thread, tag, DM, group DM or peer turn) reaches its session in
-// the form gc prints for the channel-bound main session: gc's long envelope
-// (internal/api/handler_extmsg.go formatExtmsgNotifyReminder: the header
-// naming the conversation, "- <author> (<kind>): <text>", the Message id line
-// and the Reply line) around this pack's text slot (thread anchor, context
-// preamble, body, files). Every line kept beyond that form is marked K1-K5
+// the form gc prints for the channel-bound main session: gc's short envelope
+// (internal/api/handler_extmsg.go formatExtmsgNotifyReminder with
+// envelope_format "short": "Slack <C>:", "- <author> (<kind>): <text>", the
+// ts= line and the Reply line) around this pack's text slot (thread anchor,
+// context preamble, body, files). Every line kept beyond that form is marked K1-K5
 // with its reason beside it; nothing else is kept.
 //
 // Determinism: a redrive under the same Idempotency-Key must render the same
@@ -240,8 +240,8 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 // companyReminderKindSlot fills the "(<kind>)" of gc's sender line: "human" or
 // "agent" as gc prints it, then, K2, the wake kind for every kind but ambient
 // and thread_ambient. Kept: the answer rule differs by kind, and the text
-// cannot show it — a native mention arrives as an opaque user id, and a
-// delegation's record is not in the text.
+// cannot show it — a mention prints as a display name, which need not be the
+// seat's own identity, and a delegation's record is not in the text.
 func companyReminderKindSlot(kind string) string {
 	author := "human"
 	if isPeerKind(kind) {
@@ -417,7 +417,13 @@ func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDeliv
 		}
 	}
 	view.Rules = g.turnRules.first(audience)
-	view.FullReply = g.promptCheck.lacksCommand(td.Agent)
+	// gc prime renders this city's agents only: a seat bound in another city
+	// cannot be checked here (a same-named local agent says nothing about
+	// it), so it gets the whole command.
+	if g.promptCheck != nil {
+		otherCity := td.City != "" && td.City != g.cfg.cityName
+		view.FullReply = otherCity || g.promptCheck.lacksCommand(td.Agent)
+	}
 	return view
 }
 
