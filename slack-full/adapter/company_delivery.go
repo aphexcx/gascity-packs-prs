@@ -93,6 +93,9 @@ type companyGateway struct {
 	deliveredLines *deliveredIDs
 	// turnRules marks the sessions that got the K5 turn rules this run.
 	turnRules *oncePerChannel
+	// promptCheck answers whether a bound agent's prompt carries the slack-v0
+	// reply command; nil (bare test gateways) means every prompt does.
+	promptCheck *promptReplyCheck
 	// authors resolves bot_id -> registered directory agent (Phase 2c).
 	// Swappable in tests; the production value is an HTTP botInfoResolver.
 	authors companyAuthorResolver
@@ -461,6 +464,9 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 	if receipts != nil {
 		g.receipts.Store(receipts)
 		g.ingressDir = receipts.dir
+	}
+	if cfg.companyPromptCheckBin != "" {
+		g.promptCheck = newPromptReplyCheck(cfg.companyPromptCheckBin, cfg.cityPath, promptCompanyReplyMarker, "company")
 	}
 	return g
 }

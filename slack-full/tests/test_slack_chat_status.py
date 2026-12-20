@@ -50,7 +50,8 @@ def _make_router(routes: dict[str, Any]):
     /events endpoint returns.
     """
     captured: list[dict[str, Any]] = []
-    routes = {"/never-silent/status": {"enabled": False, "health": {"state": "unknown", "reason": "unavailable"}, "outages": [], "owner_lines_seven_days": 0}, **routes}
+    routes = {"/never-silent/status": {"enabled": False, "health": {"state": "unknown", "reason": "unavailable"}, "outages": [], "owner_lines_seven_days": 0},
+              "/reply-check": {"registered": "full", "fell_back": False, "channel": {}, "company": {}}, **routes}
 
     def fake_request(method: str, url: str, body=None, *, csrf: bool = True,
                      timeout: float = 30.0):
@@ -472,3 +473,41 @@ def test_invalid_limit_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     status_mod, _common = _import_modules()
     with pytest.raises(SystemExit):
         status_mod.main(["--limit", "0"])
+
+
+def test_reply_check_lists_agents_and_warns_on_one_without_the_command(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """``--reply-check`` prints each agent the adapter checked for the slack-v0
+    reply command and exits 1 (the doctor's warning) when one lacks it."""
+    status_mod, common = _import_modules()
+    report = {
+        "registered": "full", "fell_back": False,
+        "channel": {"mayor": {"has_command": True, "checked_at": "t"}},
+        "company": {"seat-a": {"has_command": False, "checked_at": "t"},
+                    "seat-b": {"has_command": False, "error": "agent not in city config", "checked_at": "t"}},
+    }
+    monkeypatch.setattr(common, "_adapter_json", lambda method, path, *a, **k: report if path == "/reply-check" else {})
+
+    rc = status_mod.main(["--reply-check"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "Reply command: registered full" in out
+    assert "channel mayor: has the slack-v0 reply command" in out
+    assert "company seat-a: LACKS the slack-v0 reply command" in out
+    assert "company seat-b: check failed (agent not in city config)" in out
+
+    report["company"] = {}
+    assert status_mod.main(["--reply-check"]) == 0
+    capsys.readouterr()
+
+
+def test_reply_check_unavailable_is_not_a_warning(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    status_mod, common = _import_modules()
+
+    def down(*_a, **_k):
+        raise common.AdapterError("adapter not running")
+
+    monkeypatch.setattr(common, "_adapter_json", down)
+    assert status_mod.main(["--reply-check"]) == 0
+    assert "Reply command: (adapter reply-check unavailable)" in capsys.readouterr().out

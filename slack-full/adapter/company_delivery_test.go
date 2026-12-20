@@ -127,13 +127,13 @@ func TestAcceptance3TrustedDelegationWakesResponderOnce(t *testing.T) {
 		t.Errorf("immutable turn record was not durable before delivery: %v", err)
 	}
 	for _, want := range []string{
-		// The same four facts, in the compact form: the channel in
-		// the header, the thread root on the Message id line, and the turn
-		// reference inside the bound Reply command.
-		"New message in shared conversation slack/" + testChannelID + ":",
-		"(in thread " + humanRootTS + ")",
-		"--turn-ref " + ptr.TurnRef + " ",
-		"gc slack reply-current --turn-ref " + ptr.TurnRef + " --body-file <file>",
+		// The same four facts, in the short form: the channel in the
+		// header, the thread root on the ts= line, and the turn reference
+		// on the bound Reply line.
+		"<system-reminder>\nSlack " + testChannelID + ":\n\n",
+		" (thread=" + humanRootTS + ")",
+		"--turn-ref " + ptr.TurnRef + "\n",
+		"\nReply: --turn-ref " + ptr.TurnRef + "\n",
 	} {
 		if !strings.Contains(calls[0].body, want) {
 			t.Errorf("delivered reminder missing %q: %s", want, calls[0].body)

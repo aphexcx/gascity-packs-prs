@@ -400,18 +400,35 @@ recent gc events to find the conversation, then POSTs to gc's
 fanout fires for bind-room sessions). `--via adapter` is available
 for adapter-only diagnostics that bypass gc.
 
-The adapter registers this static reply instruction for every inbound:
+The adapter registers gc's short envelope (`envelope_format: "short"`: the
+header `Slack <channel>:` and the line `ts=<ts> (thread=<root>)`, the same
+fields as `New message in shared conversation slack/<channel>:` and
+`Message id: <ts> (in thread <root>)`) and this static reply instruction for
+every inbound:
 
 ```text
 Reply: gc slack reply-current --conversation-id {conversation_id} --reply-to {thread_ts} --body-file <file>
 ```
 
+A gc that predates `envelope_format` keeps its long labels; one that predates
+`reply_instructions` prints its own line.
 This relies on gc's `renderExtmsgReplyInstructions` placeholder contract:
 `{thread_ts}` is the inbound's thread root, falling back to `{message_ts}`
 (the message's own timestamp) for a top-level post. The same command thus
 replies at an existing thread's root or starts a thread under a top-level
-message. The once-per-channel how-to explains `--reply-to <ts>` and retains
-`--no-thread` as the explicit top-level override.
+message. The slack-v0 fragment explains `--reply-to <ts>` and `--no-thread`,
+the explicit top-level override.
+
+`SLACK_REPLY_INSTRUCTIONS=compact` registers `reply-to {thread_ts}` instead,
+with the command in the slack-v0 fragment and once per channel per adapter
+run in the reminder. The adapter learns each session a channel reminder
+reaches from gc's delivery receipt and checks its agent's prompt once per run
+(`gc prime <agent> --strict`) for the fragment's command. An agent without it
+is logged, and when the compact line is registered the adapter registers the
+whole line again for the rest of the run. `gc slack status` and
+`gc slack status --reply-check` (the pack's doctor check) list every agent
+checked; company seats are checked from their bindings and listed by
+`gc slack company-status` too.
 Coalesced headers also use `--reply-to` with the newest member's thread root
 or own timestamp; older members follow the same root-or-own-timestamp rule.
 
@@ -1173,8 +1190,8 @@ for receipt fields, retry behavior, and durable receipt lookup.
 
 When a human replies inside a Slack thread, the text the session
 receives starts with a `[thread reply …]` anchor line naming the thread
-root's ts and the parent's first line; gc's `Message id: <ts> (in thread
-<root ts>)` line repeats the root at the end. (Earlier versions also
+root's ts and the parent's first line; gc's `ts=<ts> (thread=<root ts>)`
+line repeats the root at the end. (Earlier versions also
 sent a `[slack thread_ts=<root ts>]` marker line; it carried the same ts
 a third time and was dropped.) After the anchor comes the earlier
 thread context: the root

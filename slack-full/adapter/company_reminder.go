@@ -43,8 +43,8 @@ const companyTurnRules = "[company turn rules — sent once per session per adap
 	"targeted, dm and mpim: respond. peer_delegation: do the work within your charter, then respond. " +
 	"peer_result: synthesize when synthesis_ready is true, or deliberately with --allow-partial. " +
 	"peer_input: respond only when useful.\n" +
-	"Answer only with the Reply command of the reminder you answer: its --turn-ref binds the channel and thread, " +
-	"so never omit or swap it. Slack already shows your name: do not prefix your reply with it."
+	"Answer only with gc slack reply-current --turn-ref <ref> --body-file <file>, the ref from the Reply line of the reminder you answer: " +
+	"it binds the channel and thread, so never omit or swap it. Slack already shows your name: do not prefix your reply with it."
 
 // companyReminderSurface names the conversation a company turn arrived in: the
 // noun of its context-unavailable notice and the label of its context lines.
@@ -68,6 +68,10 @@ type companyRenderView struct {
 	Delivered []string `json:"delivered,omitempty"`
 	// Rules is true when this delivery carries the K5 turn rules.
 	Rules bool `json:"rules,omitempty"`
+	// FullReply is true when the session's agent prompt lacked the slack-v0
+	// fragment's reply command at the gateway's start check: K1 then prints
+	// the whole command instead of the turn ref alone.
+	FullReply bool `json:"full_reply,omitempty"`
 }
 
 func (v *companyRenderView) delivered(ts string) bool {
@@ -138,6 +142,20 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	if author == "" {
 		author = "?"
 	}
+	// Slack's own link labels shrink to the address, and a mention prints as
+	// @name from the names frozen with the hydration, as the main session's
+	// path prints it (rewriteSlackUserMentions). Only frozen inputs, so a
+	// redrive renders the same bytes. h is the redacted copy.
+	slackText := func(s string) string {
+		return rewriteCompanyMentions(rewriteSlackAutoLinkLabels(s), h.Names)
+	}
+	text = slackText(text)
+	if h.Root != nil {
+		h.Root.Text = slackText(h.Root.Text)
+	}
+	for i := range h.Excerpt {
+		h.Excerpt[i].Text = slackText(h.Excerpt[i].Text)
+	}
 	inThread := rootTS != "" && rootTS != originTS
 
 	// The text slot, composed as the channel path composes the main session's:
@@ -167,16 +185,18 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 
 	var b strings.Builder
 	b.WriteString("<system-reminder>\n")
-	fmt.Fprintf(&b, "New message in shared conversation slack/%s:\n\n", neutralizeMarkupBoundaries(channel))
+	// gc's short envelope labels (extmsg_envelope.go), the form the main
+	// session's reminders carry once the adapter registers envelope_format.
+	fmt.Fprintf(&b, "Slack %s:\n\n", neutralizeMarkupBoundaries(channel))
 	fmt.Fprintf(&b, "- %s (%s): %s\n\n",
 		neutralizeMarkupBoundaries(author),
 		companyReminderKindSlot(in.Kind),
 		neutralizeMarkupBoundaries(slot),
 	)
 	if originTS != "" {
-		fmt.Fprintf(&b, "Message id: %s", neutralizeMarkupBoundaries(originTS))
+		fmt.Fprintf(&b, "ts=%s", neutralizeMarkupBoundaries(originTS))
 		if inThread {
-			fmt.Fprintf(&b, " (in thread %s)", neutralizeMarkupBoundaries(rootTS))
+			fmt.Fprintf(&b, " (thread=%s)", neutralizeMarkupBoundaries(rootTS))
 		}
 		b.WriteString("\n\n")
 	}
@@ -200,10 +220,17 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	// --conversation-id/--reply-to: the turn ref is minted per delivery and
 	// reply-current refuses a company reply without it, so only the reminder
 	// can carry it, and it pins the answer to this channel and thread even when
-	// another room wakes the session meanwhile.
-	if turnRef != "" {
+	// another room wakes the session meanwhile. The line carries the ref alone:
+	// the command around it is in the slack-v0 fragment and in K5. A seat
+	// whose prompt lacks the fragment (View.FullReply, from the gateway's
+	// start check) keeps the whole command on every reminder.
+	fullReply := in.View != nil && in.View.FullReply
+	switch {
+	case turnRef != "" && fullReply:
 		fmt.Fprintf(&b, "Reply: gc slack reply-current --turn-ref %s --body-file <file>\n", neutralizeMarkupBoundaries(turnRef))
-	} else {
+	case turnRef != "":
+		fmt.Fprintf(&b, "Reply: --turn-ref %s\n", neutralizeMarkupBoundaries(turnRef))
+	default:
 		b.WriteString("Reply: gc slack reply-current --body-file <file>\n")
 	}
 	b.WriteString("</system-reminder>")
@@ -315,6 +342,20 @@ func (g *companyGateway) freezeCompanyNames(dir *CompanyDirectory, msg CompanyMe
 	for _, e := range h.Excerpt {
 		ids = append(ids, e.User)
 	}
+	// The users a message or its context mentions, so the reminder prints
+	// @name for each (rewriteCompanyMentions).
+	texts := []string{msg.Text}
+	if h.Root != nil {
+		texts = append(texts, h.Root.Text)
+	}
+	for _, e := range h.Excerpt {
+		texts = append(texts, e.Text)
+	}
+	for _, t := range texts {
+		for _, m := range slackUserMentionRE.FindAllStringSubmatch(t, -1) {
+			ids = append(ids, m[1])
+		}
+	}
 	for _, id := range ids {
 		if id == "" {
 			continue
@@ -376,6 +417,7 @@ func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDeliv
 		}
 	}
 	view.Rules = g.turnRules.first(audience)
+	view.FullReply = g.promptCheck.lacksCommand(td.Agent)
 	return view
 }
 
@@ -495,4 +537,27 @@ func companyReminderAuthorID(h companyHydration, msg CompanyMessage) string {
 		return h.AuthorID
 	}
 	return msg.UserID
+}
+
+// rewriteCompanyMentions prints each <@U…> mention as @name from names (the
+// hydration's frozen names), else as @label when Slack sent one, else as
+// Slack's token: the main session's form (rewriteSlackUserMentions) from
+// frozen inputs only.
+func rewriteCompanyMentions(text string, names map[string]string) string {
+	if !strings.Contains(text, "<@") {
+		return text
+	}
+	return slackUserMentionRE.ReplaceAllStringFunc(text, func(tok string) string {
+		m := slackUserMentionRE.FindStringSubmatch(tok)
+		if m == nil {
+			return tok
+		}
+		if n := strings.TrimSpace(names[m[1]]); n != "" {
+			return "@" + n
+		}
+		if m[2] != "" {
+			return "@" + m[2]
+		}
+		return tok
+	})
 }

@@ -145,7 +145,7 @@ func TestMpimMentionOnlyWakesMentioned(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].path, "/session/ollie/messages") {
 		t.Fatalf("session calls = %+v, want exactly one to ollie", calls)
 	}
-	if !strings.Contains(calls[0].body, "New message in shared conversation slack/"+mpimOrigin(ts).ChannelID+":") ||
+	if !strings.Contains(calls[0].body, "<system-reminder>\nSlack "+mpimOrigin(ts).ChannelID+":\n\n") ||
 		!strings.Contains(calls[0].body, " (human, mpim): ") {
 		t.Errorf("reminder missing mpim framing: %q", calls[0].body)
 	}
