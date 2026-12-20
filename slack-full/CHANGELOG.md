@@ -127,6 +127,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Shorter Slack reminders**. The adapter registers gc's short envelope
+  (`Slack <channel>:` and `ts=<ts> (thread=<root>)` in place of
+  `New message in shared conversation slack/<channel>:` and
+  `Message id: <ts> (in thread <root>)`), and the company reminder prints the
+  same labels. A company reminder's Reply line carries the turn ref alone
+  (`Reply: --turn-ref <ref>`), its mentions print as `@name`, and a link Slack
+  labelled with its own address prints as the address, on both paths. The
+  once-per-channel reply how-to is the one command line; its react line,
+  which left out the ids the fragment requires, is gone. The slack-v0 fragment
+  carries both reply commands. The per-message Reply line of the main session
+  stays whole by default; `SLACK_REPLY_INSTRUCTIONS=compact` stays the opt-in.
+  The adapter checks each Slack-bound agent's prompt once per run
+  (`gc prime <agent> --strict`): a company seat without the fragment's
+  command gets the whole command on every reminder, and a channel recipient
+  without it makes a compact registration fall back to the whole line for
+  the run. Each such agent is logged, listed by `gc slack status`,
+  `gc slack company-status` and the doctor check `reply-command`
+  (`gc slack status --reply-check`). Transcript proofs of acked delivery read
+  both envelopes. A gc that predates `envelope_format` keeps its long labels.
+
 - **Compact company reminders**. A company turn (room, thread, tag,
   DM, group DM or peer turn) now reaches its session in the same form as the
   main session's Slack reminders: a header naming the conversation,
@@ -260,6 +280,13 @@ in the new one renders new bytes under its old Idempotency-Key; gc answers
 422 (`idempotency_mismatch`) and the target fails visibly in
 `gc slack company-status`. A `company-redrive` to the same session keeps that
 key and cannot recover it; tell the people in the thread instead.
+
+The shorter Slack reminders change a company reminder's bytes again (the
+short labels, the turn ref alone, names for mentions): run the same check
+before restarting onto them. A city that wants the compact per-message line
+for its main session sets `SLACK_REPLY_INSTRUCTIONS=compact` after
+`gc slack status --reply-check` shows every channel recipient with the
+command; the adapter falls back to the whole line for the run if one lacks it.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.

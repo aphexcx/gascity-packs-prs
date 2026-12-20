@@ -133,8 +133,8 @@ func TestCoalescer_BurstDeliversAsOneInbound(t *testing.T) {
 	if got.ProviderMessageID != "100.000003" {
 		t.Fatalf("envelope ts = %q, want the newest 100.000003", got.ProviderMessageID)
 	}
-	// Item 3: the channel's first delivery carries the full how-to once.
-	if !strings.Contains(got.Text, "full reply how-to") {
+	// Item 3: the channel's first delivery carries the reply command once.
+	if !strings.Contains(got.Text, replyHelpMarker) {
 		t.Fatalf("first delivery missing help block:\n%s", got.Text)
 	}
 	assertReplyHelpThreadsMessages(t, got.Text)
@@ -193,15 +193,20 @@ func TestCoalescer_BotMentionFlushesBufferAheadThenDeliversOwn(t *testing.T) {
 		t.Fatalf("second delivery must be the urgent message:\n%s", got[1].Text)
 	}
 	// Help block rode with the first (flush-ahead) delivery only.
-	if !strings.Contains(got[0].Text, "full reply how-to") || strings.Contains(got[1].Text, "full reply how-to") {
+	if !strings.Contains(got[0].Text, replyHelpMarker) || strings.Contains(got[1].Text, replyHelpMarker) {
 		t.Fatalf("help block must appear exactly once, on the first delivery")
 	}
 	assertReplyHelpThreadsMessages(t, got[0].Text)
 }
 
+// replyHelpMarker identifies the once-per-channel reply command block
+// (replyHelpBlock) in an adapter-rendered text slot: its <ts> placeholder,
+// which no per-message line carries.
+const replyHelpMarker = "--reply-to <ts> --body-file <file>"
+
 func assertReplyHelpThreadsMessages(t *testing.T, text string) {
 	t.Helper()
-	start := strings.Index(text, "full reply how-to")
+	start := strings.Index(text, "Reply: gc slack reply-current --conversation-id ")
 	if start < 0 {
 		t.Fatalf("missing reply help block:\n%s", text)
 	}
@@ -214,14 +219,14 @@ func assertReplyHelpThreadsMessages(t *testing.T, text string) {
 		}
 	}
 	help := text[start:]
-	for _, want := range []string{
-		"gc slack reply-current --conversation-id C1 --reply-to <ts> --body-file <file>",
-		"--reply-to <ts> replies in that message's thread; a top-level message's own ts starts its thread.",
-		"--no-thread forces a top-level post.",
-	} {
-		if !strings.Contains(help, want) {
-			t.Errorf("reply help missing %q:\n%s", want, help)
-		}
+	// The block is the one command line: the explanation of --reply-to and
+	// --no-thread lives in the slack-v0 fragment, and the react line, which
+	// left out the ids the fragment requires, is gone.
+	if want := "Reply: gc slack reply-current --conversation-id C1 --reply-to <ts> --body-file <file>"; strings.TrimRight(help, "\n") != want {
+		t.Errorf("reply help is not the one command line:\n got %q\nwant %q", help, want)
+	}
+	if strings.Contains(text, "gc slack react") || strings.Contains(text, "full reply how-to") {
+		t.Errorf("reply help still carries the old how-to:\n%s", text)
 	}
 	if strings.Contains(help, "--turn-ts") {
 		t.Errorf("reply help must prescribe --reply-to, not --turn-ts:\n%s", help)

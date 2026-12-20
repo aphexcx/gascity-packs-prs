@@ -3462,6 +3462,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		tss = append(tss, p.inbound.ProviderMessageID)
 	}
 	cfg.deliveredIDs.record("", channel, tss...)
+	cfg.channelReplyGuard.observe(receipt)
 	recordRecoveredPeers(cfg, peerItems)
 	cfg.postFailures.clear(channel)
 	log.Printf("inbound (coalesced): chan=%s batch=%d newest_ts=%s text=%dch %s",
@@ -3514,19 +3515,17 @@ func (o *oncePerChannel) unmark(channel string) {
 	delete(o.seen, channel)
 }
 
-// replyHelpBlock is the full per-channel reply how-to, delivered once
-// per channel per adapter lifetime. Keep the command shapes in sync
-// with scripts/slack_chat_reply_current.py and slack_chat_react.py —
+// replyHelpBlock is the per-channel reply command, delivered once per
+// channel per adapter lifetime: the channel-bound command line alone, for a
+// session whose prompt lacks the slack-v0 fragment that carries it and
+// whose per-message line is the compact "reply-to <ts>". The react line it
+// once carried left out the ids the fragment requires, so it is gone. Keep
+// the command shape in sync with scripts/slack_chat_reply_current.py —
 // tests/test_reply_template_contract.py pins the flags.
 func replyHelpBlock(cfg config, channel string) string {
-	display := neutralizeMarkupBoundaries(channelDisplay(cfg, channel))
 	return fmt.Sprintf(
-		"[channel %s — full reply how-to, sent once per channel per adapter session]\n"+
-			"To reply: write your reply to a file, then run:\n"+
-			"  gc slack reply-current --conversation-id %s --reply-to <ts> --body-file <file>\n"+
-			"--reply-to <ts> replies in that message's thread; a top-level message's own ts starts its thread. --no-thread forces a top-level post.\n"+
-			"To react: gc slack react --emoji <name>",
-		display, neutralizeMarkupBoundaries(channel))
+		"Reply: gc slack reply-current --conversation-id %s --reply-to <ts> --body-file <file>",
+		neutralizeMarkupBoundaries(channel))
 }
 
 // slackReplyInstructionsTemplate is the one-line per-message reply

@@ -653,6 +653,13 @@ type config struct {
 	// error or a 404/409 never terminalizes; it just leaves the target
 	// pending for the sweep. Sourced from SLACK_COMPANY_VERIFY_SESSIONS.
 	companyVerifySessions bool
+	// companyPromptCheckBin is the gc binary the gateway runs `gc prime
+	// <agent> --strict` with, once per bound agent per run, to learn whether
+	// the agent's prompt carries the slack-v0 reply command the short
+	// company Reply line relies on (prompt_reply_check.go). Always set from
+	// GC_BIN (else "gc") by loadConfig; empty in bare test configs, which
+	// then run no check.
+	companyPromptCheckBin string
 	// Phase 2 shared-state directories (secrets/intents/delegations/turns/
 	// locks). Resolved exactly like the Python side: env override >
 	// <GC_CITY_PATH>/.gc/slack/<leaf> > /tmp/gc-slack-adapter/<leaf>. The Go
@@ -834,6 +841,11 @@ type config struct {
 	// how-to this adapter lifetime (item 3 — the per-message reminder
 	// carries only the registered one-line template). Nil-safe.
 	replyHelp *oncePerChannel
+	// channelReplyGuard checks the agent of each session a channel reminder
+	// reaches for the slack-v0 reply command, and falls back to the whole
+	// per-message Reply line when the compact one is registered and an agent
+	// lacks it (prompt_reply_check.go). Nil in bare test configs.
+	channelReplyGuard *channelReplyGuard
 	// postFailures remembers, per channel, the last coalesced-POST
 	// failure text logged, so an outage logs one line per distinct
 	// failure instead of one per attempt (gp-sgu7). Nil-safe: nil logs
@@ -1265,6 +1277,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	if v := strings.TrimSpace(getenv("SLACK_COMPANY_VERIFY_SESSIONS")); v != "" && v != "0" {
 		cfg.companyVerifySessions = true
 	}
+	cfg.companyPromptCheckBin = localMailBinary()
 
 	// Phase 2 shared-state directories. Same resolution precedence as the
 	// registries above, with the Python leaf names (secrets/,
@@ -1510,6 +1523,12 @@ type adapterRegisterRequest struct {
 	// ReplyInstructionsProvider, gp-729 item 3). {conversation_id} is
 	// substituted per reminder.
 	ReplyInstructions string `json:"reply_instructions,omitempty"`
+	// EnvelopeFormat "short" asks gc for its short reminder labels
+	// ("Slack <C>:" and "ts=<ts> (thread=<R>)") in place of "New message in
+	// shared conversation slack/<C>:" and "Message id: <ts> (in thread <R>)":
+	// the same fields in fewer characters on every reminder. Omitted for a gc
+	// that predates the field (registerAdapterOnStart).
+	EnvelopeFormat string `json:"envelope_format,omitempty"`
 }
 
 // Slack API types
@@ -2053,6 +2072,10 @@ func main() {
 		cfg.companyDirectoryPath, cfg.companyBindingsPath, cfg.companyDMBindingsPath, cfg.companyAgentAppsPath, cfg.companyIngressDir, cfg.companySelfBotUserID,
 		companyDirStore.Snapshot() != nil, companyBindStore.Snapshot() != nil,
 		companyGW.dmBindStore.Snapshot() != nil, companyGW.agentApps.Snapshot().Len(), cfg.companyVerifySessions, receipts != nil)
+	// One prompt check per bound agent, started now so each result (and the
+	// log line for an agent whose prompt lacks the reply command) lands
+	// before its first reminder where it can.
+	companyGW.promptCheck.checkAll(companyBindStore.Snapshot().boundAgents())
 
 	// Token-efficiency pass (gp-729): the per-channel delivery-policy
 	// registry, the burst coalescer, and the supporting caches must all
@@ -2071,6 +2094,7 @@ func main() {
 	cfg.channelNames = newChannelNameCache()
 	cfg.injectionParents = &injectionParents{}
 	cfg.replyHelp = newOncePerChannel()
+	cfg.channelReplyGuard = newChannelReplyGuard(cfg, registrationReplyInstructions(cfg) == slackReplyInstructionsCompactTemplate)
 	cfg.postFailures = newRepeatedFailureLog()
 	cfg.bindingCheck = newBindingCheckCache()
 	cfg.coalescer = newInboundCoalescer(cfg.coalesceWindow, deliveryPolicy)
@@ -2186,6 +2210,7 @@ func main() {
 	internalMux.HandleFunc("/react", handleReact(cfg))
 	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
 	internalMux.HandleFunc("GET /never-silent/status", cfg.neverSilentStatus)
+	internalMux.HandleFunc("GET /reply-check", handleReplyCheck(cfg))
 	internalMux.HandleFunc("POST /identity", handleIdentity(identityReg))
 	internalMux.HandleFunc("DELETE /identity", handleIdentityDelete(identityReg))
 	internalMux.HandleFunc("POST /handle-alias", handleHandleAlias(aliasReg))
@@ -2590,7 +2615,7 @@ func listenUDS(path string) (net.Listener, error) {
 }
 
 func registerAdapter(cfg config) error {
-	return registerAdapterRequest(cfg, registrationReplyInstructions(cfg))
+	return registerAdapterRequestContext(context.Background(), cfg, registrationReplyInstructions(cfg), extmsgEnvelopeFormatShort)
 }
 
 func registrationReplyInstructions(cfg config) string {
@@ -2605,16 +2630,13 @@ func registrationReplyInstructions(cfg config) string {
 }
 
 // registerAdapterWithoutReplyInstructions is the compatibility retry for
-// a gc predating the reply_instructions registration field (hq-fh9).
+// a gc predating the reply_instructions registration field (hq-fh9). Such a
+// gc predates envelope_format too, so neither is sent.
 func registerAdapterWithoutReplyInstructions(cfg config) error {
-	return registerAdapterRequest(cfg, "")
+	return registerAdapterRequestContext(context.Background(), cfg, "", "")
 }
 
-func registerAdapterRequest(cfg config, replyInstructions string) error {
-	return registerAdapterRequestContext(context.Background(), cfg, replyInstructions)
-}
-
-func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstructions string) error {
+func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstructions, envelopeFormat string) error {
 	body, _ := json.Marshal(adapterRegisterRequest{
 		Provider:    cfg.provider,
 		AccountID:   cfg.accountID,
@@ -2626,6 +2648,7 @@ func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstruc
 			MaxMessageLength:           slackMaxMessageLength,
 		},
 		ReplyInstructions: replyInstructions,
+		EnvelopeFormat:    envelopeFormat,
 	})
 	// PathEscape cityName so URL-significant characters cannot alter
 	// routing on the gc API side (sec-S-06). cityName is operator-supplied
@@ -4628,7 +4651,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					if m.User != "" {
 						parentAuthor = resolveName(m.User)
 					}
-					parentFirstLine = rewriteSlackUserMentions(cfg, m.Text)
+					parentFirstLine = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, m.Text))
 					break
 				}
 			}
@@ -4671,6 +4694,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// contract, while the alias copy and the gc envelope keep the
 	// legacy preamble+body concatenation byte-for-byte.
 	text = rewriteSlackUserMentions(cfg, text)
+	// Slack's own link labels repeat the address; print it once
+	// (rewriteSlackAutoLinkLabels). A label a person chose stays.
+	text = rewriteSlackAutoLinkLabels(text)
 	if cfg.minimalInjection() {
 		if isThreadReply {
 			parentAuthor, parentFirstLine = cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
@@ -4679,7 +4705,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 	}
 	if preamble != "" {
-		preamble = rewriteSlackUserMentions(cfg, preamble)
+		preamble = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, preamble))
 	}
 	textWithPreamble := preamble + text
 	// Thread replies lead with a protected anchor naming the thread ts
@@ -5383,6 +5409,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		cfg.channelClaims.commit(claimKey)
 		if !channelHeld {
 			cfg.deliveredIDs.record("", msg.Channel, msg.TS)
+			cfg.channelReplyGuard.observe(receipt)
 		}
 		if aliasSuppressed && !channelHeld {
 			cfg.deliveredIDs.record(target, msg.Channel, msg.TS)

@@ -188,6 +188,7 @@ def collect_status(*, session: str, since: str, limit: int) -> dict[str, Any]:
     return {
         "adapters": adapters,
         "never_silent": _never_silent_status(),
+        "reply_command": _reply_check_status(),
         "session": session,
         "bindings": bindings,
         "mention_only_bindings": mention_only,
@@ -224,10 +225,56 @@ def _fmt_event(direction: str, evt: dict[str, Any]) -> str:
     return f"out  {ts:>8}  {conv}  ← {target}"
 
 
+def _reply_check_status() -> dict[str, Any]:
+    """GET /reply-check: the per-message Reply line the adapter registered
+    and each agent it checked for the slack-v0 reply command (channel
+    recipients learned from gc's receipts, company seats from their
+    bindings)."""
+    try:
+        result = common._adapter_json("GET", "/reply-check")
+        if isinstance(result, dict) and "registered" in result:
+            return result
+    except (common.AdapterError, common.GCAPIError):
+        pass
+    return {"unavailable": "adapter reply-check unavailable"}
+
+
+def reply_check_lacking(rc: dict[str, Any]) -> list[str]:
+    """The "<path> <agent>" of every checked agent without the command."""
+    out = []
+    for path in ("channel", "company"):
+        for agent, res in sorted((rc.get(path) or {}).items()):
+            if not (isinstance(res, dict) and res.get("has_command")):
+                out.append(f"{path} {agent}")
+    return out
+
+
+def format_reply_check(rc: dict[str, Any]) -> list[str]:
+    if rc.get("unavailable"):
+        return [f"Reply command: ({rc['unavailable']})"]
+    head = f"Reply command: registered {rc.get('registered') or '?'}"
+    if rc.get("fell_back"):
+        head += " (fell back to the whole line this run: an agent lacks the command)"
+    lines = [head]
+    for path in ("channel", "company"):
+        for agent, res in sorted((rc.get(path) or {}).items()):
+            res = res if isinstance(res, dict) else {}
+            if res.get("has_command"):
+                state = "has the slack-v0 reply command"
+            elif res.get("error"):
+                state = f"check failed ({res['error']}): its reminders carry the whole Reply command"
+            else:
+                state = "LACKS the slack-v0 reply command: its reminders carry the whole Reply command"
+            lines.append(f"  {path} {agent}: {state}")
+    return lines
+
+
 def format_status(status: dict[str, Any]) -> str:
     lines: list[str] = []
     if "never_silent" in status:
         lines.append("Never silent: " + json.dumps(status["never_silent"], sort_keys=True))
+    if "reply_command" in status:
+        lines.extend(format_reply_check(status["reply_command"]))
     unreadable = status.get("unreadable") or {}
 
     adapters = status["adapters"]
@@ -450,9 +497,19 @@ def main(argv: list[str]) -> int:
                         help="Max events to scan per direction. Default: 50")
     parser.add_argument("--unacked", action="store_true",
                         help="Show unacknowledged guaranteed deliveries and overdue counts by session state")
+    parser.add_argument("--reply-check", action="store_true",
+                        help="Show which Slack-bound agents' prompts carry the slack-v0 reply command; exit 1 when one lacks it")
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="Emit machine-readable JSON")
     args = parser.parse_args(argv)
+
+    if args.reply_check:
+        rc = _reply_check_status()
+        if args.as_json:
+            print(json.dumps(rc, indent=2, sort_keys=True))
+        else:
+            print("\n".join(format_reply_check(rc)))
+        return 1 if reply_check_lacking(rc) else 0
 
     if args.unacked:
         unacked = _fetch_unacked_status(args.session.strip())
