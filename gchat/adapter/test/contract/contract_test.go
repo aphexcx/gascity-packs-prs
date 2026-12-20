@@ -87,6 +87,8 @@ func TestRealGCContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, stateMu := ledger.New(), new(sync.Mutex)
+	// The mock subscription already covered this space before the live act.
+	state.SpacesListedAt = time.Unix(0, 0).UTC()
 	client := gcclient.New(gc.base, "examplecity")
 	adapter, err := server.New(server.Options{
 		Config: cfg, Ledger: state, LedgerMu: stateMu,
@@ -134,20 +136,22 @@ func TestRealGCContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	now := time.Now().UTC()
 	processor, err := inbound.New(inbound.Options{Config: cfg, Ledger: state, LedgerMu: stateMu,
+		Now: func() time.Time { return now }, RetryDelay: time.Millisecond,
 		LedgerPath: cfg.Endpoints.StateFile, GC: client, Chat: chatClient, IdentityUserID: fakegoogle.UserID})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var fixture *api.Message
 	google.Configure(func(g *fakegoogle.Server) { copy := *g.Messages["spaces/room/messages/inbound"]; fixture = &copy })
-	outcome, err := processor.Handle(t.Context(), &puller.Event{PubSubID: "example-event", Changes: []puller.Change{{Kind: "message.created", Space: "spaces/room", Message: fixture}}})
+	outcome, err := processor.Handle(t.Context(), &puller.Event{PubSubID: "example-event", Changes: []puller.Change{{Kind: "message.created", Space: "spaces/room", Message: fixture, PublishTime: now}}})
 	if err != nil || outcome != puller.Ack {
 		t.Fatalf("production inbound mapping: %v %v", outcome, err)
 	}
 	change := state.Changes[fixture.Name]
-	if change == nil || change.Status != "committed" || change.Reason != "no_route" {
-		t.Fatalf("no_route not committed: %+v", change)
+	if change == nil || change.Status != "intent" || change.RetryNotice != "no_route" || change.NextAttempt.IsZero() || change.MessageKey == "" {
+		t.Fatalf("no_route not scheduled for retry: %+v", change)
 	}
 	mapped := decode[wire.InboundMessage](t, []byte(change.Event))
 	conversation := mapped.Conversation
@@ -162,15 +166,15 @@ func TestRealGCContract(t *testing.T) {
 		if err != nil || receipt.State != "concluded" || receipt.Delivery.Status != "no_route" {
 			t.Fatalf("inbound receipt: %+v %v", receipt, err)
 		}
-		// A real unknown receipt must remain an unresolved delivery obligation.
+		// A real unknown receipt must remain a durable retry obligation.
 		state.Changes["unknown"] = &ledger.ChangeState{ID: "unknown", Status: "pending", ReceiptID: "absent-receipt", Created: time.Now()}
 		if err := processor.Poll(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if state.Changes["unknown"].Status != "unresolved" {
+		if c := state.Changes["unknown"]; c.Status != "intent" || !c.MayRepeat || c.NextAttempt.IsZero() {
 			t.Fatalf("unknown receipt lost: %+v", state.Changes["unknown"])
 		}
-		t.Log("inbound: production mapper/client accepted; no_route concluded; unknown receipt retained unresolved")
+		t.Log("inbound mapper accepted. Both no_route and the unknown receipt remain queued")
 	}
 
 	// A real session under the isolated fake runtime survives reconciliation.

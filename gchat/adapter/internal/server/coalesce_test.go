@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,13 +110,14 @@ func TestMergedResolveAndHistoryReaders(t *testing.T) {
 			if err := p.Poll(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			if len(f.l.Unresolved) != 1 {
-				t.Fatalf("unresolved=%d", len(f.l.Unresolved))
+			owner := f.l.Delivery(f.l.Changes[messages[0].Name])
+			if owner.Status != "intent" || !owner.Fragment || owner.NextAttempt.IsZero() || len(f.l.Unresolved) != 0 {
+				t.Fatalf("partial delivery did not schedule a retry: %+v", owner)
 			}
-			id := ""
-			for key := range f.l.Unresolved {
-				id = key
-			}
+			// Exercise the operator API on the form older writers persisted.
+			id := owner.ID
+			owner.Status, owner.Reason, owner.NextAttempt = "unresolved", "delivery retries exhausted", time.Time{}
+			f.l.Unresolved[id] = owner
 			code, raw, _ := f.call(t, "/status", nil)
 			var status struct {
 				Deliveries []struct {
@@ -150,8 +152,8 @@ func TestMergedResolveAndHistoryReaders(t *testing.T) {
 			if len(posts) != want {
 				t.Fatalf("posts=%d", len(posts))
 			}
-			if action == "replay" && (posts[4].Text != posts[0].Text || posts[4].ProviderMessageID != posts[0].ProviderMessageID) {
-				t.Fatal("replay changed bytes")
+			if action == "replay" && (!strings.Contains(posts[4].Text, "may be a repeat") || !strings.HasSuffix(posts[4].Text, posts[0].Text) || posts[4].ProviderMessageID != posts[0].ProviderMessageID) {
+				t.Fatal("replay lost its original payload, warning or identity")
 			}
 			for _, c := range f.l.Changes {
 				if f.l.Delivery(c).Status != "committed" {
