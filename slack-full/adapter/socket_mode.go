@@ -710,6 +710,9 @@ func (r *socketModeRunner) handleClientEvent(ctx context.Context, acker socketAc
 		if evt.Request != nil {
 			log.Printf("socket mode: hello (num_connections=%d app_id=%s host=%s)",
 				evt.Request.NumConnections, evt.Request.ConnectionInfo.AppID, evt.Request.DebugInfo.Host)
+			// The socket's own app is the switchboard: the liveness tracker
+			// records no other app's envelopes (gp-va02).
+			r.liveness.noteSocketApp(evt.Request.ConnectionInfo.AppID)
 		}
 	case socketmode.EventTypeDisconnect:
 		// slack-go consumes Slack's `disconnect` envelope internally

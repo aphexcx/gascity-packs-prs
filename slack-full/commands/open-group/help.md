@@ -10,9 +10,9 @@ Slack limits groups to nine people counting the asker and the app.
 For a reply, also supply `--thread-root <parent-ts>`. The timestamp in
 `--asked-message` must still identify the reply itself.
 
-This command is for a workspace where the main app receives group messages.
-If a company directory or separate agent apps handle them, start the group
-yourself with the agent in **To**.
+The group holds the asker, the people named and the main app, so its
+messages reach the binding in company mode too. To talk to an agent's own
+app in a group, start the group yourself with that agent in **To**.
 
 Use a GC build with conversation-based binding lookup. Check that
 `gc extmsg bindings --help` lists `--conversation-id` and `--kind`. Older
