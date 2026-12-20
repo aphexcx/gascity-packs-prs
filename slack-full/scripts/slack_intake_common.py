@@ -83,7 +83,11 @@ class AdapterError(RuntimeError):
     """Raised when the local Slack adapter rejects a publish."""
 
 
-class AdapterTimeout(AdapterError):
+class AdapterResponseLost(AdapterError):
+    """The adapter may have published without returning a usable receipt."""
+
+
+class AdapterTimeout(AdapterResponseLost):
     """The adapter may have published before its response timed out."""
 
 
@@ -361,6 +365,8 @@ def publish_via_adapter(
         return _request("POST", adapter_publish_url(), body)
     except GCAPITimeout as exc:
         raise AdapterTimeout(str(exc)) from exc
+    except GCAPIResponseLost as exc:
+        raise AdapterResponseLost(str(exc)) from exc
     except GCAPIError as exc:
         raise AdapterError(str(exc)) from exc
 
