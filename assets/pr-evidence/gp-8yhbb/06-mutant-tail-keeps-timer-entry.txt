@@ -1,0 +1,24 @@
+Mutant (overlay): the retry pass's tail never drops its timer entry. Expected: FAIL
+(caught by the test's unchanged wait for 2.0's record).
+
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:34:50 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:34:50 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:34:50 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:34:50 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:34:50 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:34:50 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 0s
+    inbound_rejection_ladder_test.go:2605: timeout waiting for 2.0's record — the pass's tail must see the record owed by the message retired during it
+--- FAIL: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (3.08s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:34:53 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:34:53 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:34:53 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:34:53 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:34:53 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:34:53 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 0s
+    inbound_rejection_ladder_test.go:2605: timeout waiting for 2.0's record — the pass's tail must see the record owed by the message retired during it
+--- FAIL: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (3.08s)
+FAIL
+FAIL	github.com/sjarmak/gc-slack-adapter	6.425s
+FAIL

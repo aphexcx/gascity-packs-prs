@@ -1,0 +1,56 @@
+At def2deff (tests + fix).
+Command: GOMAXPROCS=4 go test -count=3 -v -run '^(TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft|TestAckedDeliveryScenario4AdapterSIGKILLRestart|TestOwedRecordRetiredDuringTheRetryPassIsNotStranded)$' .
+
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:31:31 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2747874344/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:31:31 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2747874344/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.34s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:31:31 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:31:31 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:31:31 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:31:31 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:31:31 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:31:31 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:31:31 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.12s)
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.97s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:31:35 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4220870294/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:31:35 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft4220870294/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.22s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:31:35 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:31:35 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:31:35 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:31:35 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:31:35 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:31:35 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:31:35 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.17s)
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.10s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:31:37 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2112813208/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:31:37 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft2112813208/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.15s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:31:37 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:31:37 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:31:37 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:31:37 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:31:37 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:31:37 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:31:37 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.14s)
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+--- PASS: TestAckedDeliveryScenario4AdapterSIGKILLRestart (4.94s)
+PASS
+ok  	github.com/sjarmak/gc-slack-adapter	11.532s

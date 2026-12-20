@@ -1,0 +1,6 @@
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+2026/12/20 01:35:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1559433714/001/.gc/slack/acked-delivery/.acked-1492655768, a temp file a killed save left
+2026/12/20 01:35:53 acked-delivery: removed <tmp>/TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft1559433714/001/.gc/slack/.acked-937266969, a temp file a killed save left
+--- PASS: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.06s)
+PASS
+ok  	github.com/sjarmak/gc-slack-adapter	1.485s

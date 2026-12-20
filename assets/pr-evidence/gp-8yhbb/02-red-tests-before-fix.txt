@@ -1,0 +1,36 @@
+Tests at 93520cae over the product code of c486716d (the fix commit not applied).
+Command: GOMAXPROCS=4 go test -count=3 -v -run '^(TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft|TestAckedDeliveryScenario4AdapterSIGKILLRestart)$' .
+
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+    acked_delivery_test.go:1189: start-up must remove .acked-1492655768, a killed save's temp file: stat err=<nil>
+    acked_delivery_test.go:1189: start-up must remove .acked-937266969, a killed save's temp file: stat err=<nil>
+--- FAIL: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.17s)
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart3294457826/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_INFLIGHT"
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart3294457826/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_PENDING"
+--- FAIL: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.55s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+    acked_delivery_test.go:1189: start-up must remove .acked-1492655768, a killed save's temp file: stat err=<nil>
+    acked_delivery_test.go:1189: start-up must remove .acked-937266969, a killed save's temp file: stat err=<nil>
+--- FAIL: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.20s)
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart2942744840/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_INFLIGHT"
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart2942744840/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_PENDING"
+--- FAIL: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.81s)
+=== RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
+=== RUN   TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft
+    acked_delivery_test.go:1189: start-up must remove .acked-1492655768, a killed save's temp file: stat err=<nil>
+    acked_delivery_test.go:1189: start-up must remove .acked-937266969, a killed save's temp file: stat err=<nil>
+--- FAIL: TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft (0.19s)
+=== CONT  TestAckedDeliveryScenario4AdapterSIGKILLRestart
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart1050103587/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_INFLIGHT"
+    acked_delivery_test.go:711: zero-text violation: <tmp>/TestAckedDeliveryScenario4AdapterSIGKILLRestart1050103587/001/.gc/slack/acked-delivery/.acked-1492655768 contains message text marker "SECRET_MARKER_S4_PENDING"
+--- FAIL: TestAckedDeliveryScenario4AdapterSIGKILLRestart (2.75s)
+FAIL
+FAIL	github.com/sjarmak/gc-slack-adapter	8.928s
+FAIL
