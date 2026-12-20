@@ -739,6 +739,10 @@ func mentionOnlyDeliveryClaimKey(sessionID, channel, ts string) string {
 // alias dispatcher). Standing instructions live in slack-v0.template.md;
 // reason and handle are routing metadata, not repeated message text.
 func formatMentionOnlyReminder(cfg config, msg externalInboundMessage, _, _ string) string {
+	return formatRoomReminder(cfg, msg, "mention-only room")
+}
+
+func formatRoomReminder(cfg config, msg externalInboundMessage, kind string) string {
 	msg = redactInboundMessage(msg)
 	attachmentsBlock := ""
 	if len(msg.Attachments) > 0 {
@@ -768,13 +772,13 @@ func formatMentionOnlyReminder(cfg config, msg externalInboundMessage, _, _ stri
 	}
 	return fmt.Sprintf(
 		"<system-reminder>\n"+
-			"Slack mention-only room delivery: %s in %s (ts=%s; thread=%s)\n\n"+
+			"Slack %s delivery: %s in %s (ts=%s; thread=%s)\n\n"+
 			"%s\n"+
 			"%s"+
 			"\n"+
 			"Reply: gc slack publish-to-channel --conversation-id %s --thread-ts %s --body-file <file>\n"+
 			"</system-reminder>",
-		neutralizeMarkupBoundaries(sender),
+		kind, neutralizeMarkupBoundaries(sender),
 		neutralizeMarkupBoundaries(channelDisplay(cfg, msg.Conversation.ConversationID)),
 		neutralizeMarkupBoundaries(msg.ProviderMessageID),
 		neutralizeMarkupBoundaries(replyThreadTS),
