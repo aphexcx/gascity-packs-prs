@@ -125,6 +125,12 @@ func TestPeerBot_HeldTagsSurviveAnInjectionSettledByAnotherCopy(t *testing.T) {
 // One app already settled the first session. Only that session still
 // needs the held context on the next admitted tag.
 func TestPeerBot_HeldTagsFollowEachSession(t *testing.T) {
+	t.Run("unchanged", func(t *testing.T) { checkHeldSession(t, "mayor-session") })
+	t.Run("rebound", func(t *testing.T) { checkHeldSession(t, "resolved-session") })
+}
+
+func checkHeldSession(t *testing.T, nextID string) {
+	t.Helper()
 	slackStub, _ := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
 	gc := &laneGCStub{}
@@ -141,7 +147,12 @@ func TestPeerBot_HeldTagsFollowEachSession(t *testing.T) {
 		t.Fatal("fresh claim must proceed")
 	}
 	cfg.channelClaims.commit(key)
-	for _, ts := range []string{"300.002000", "300.003000"} {
+	for i, ts := range []string{"300.002000", "300.003000"} {
+		if i == 1 && nextID != "mayor-session" {
+			if err := cfg.mentionOnly.Set("C1", mentionOnlyBinding{SessionID: nextID, SessionName: "mayor-session", Handle: "mayor"}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		in := externalInboundMessage{ProviderMessageID: ts, Conversation: conversationRef{ConversationID: "C1"},
 			Actor: externalActor{ID: "U0X", DisplayName: "x", IsBot: true}, Text: "new words"}
 		deliverBotTagToMentionOnly(cfg, in, nil, "", true, func() {})
@@ -154,7 +165,7 @@ func TestPeerBot_HeldTagsFollowEachSession(t *testing.T) {
 			counts[p.sessionID]++
 		}
 	}
-	if len(posts) != 3 || counts["mayor-session"] != 1 || counts["other-session"] != 1 {
+	if len(posts) != 3 || counts[nextID] != 1 || counts["other-session"] != 1 {
 		t.Fatalf("%d posts, held context per session = %v, want three posts and one copy each", len(posts), counts)
 	}
 }

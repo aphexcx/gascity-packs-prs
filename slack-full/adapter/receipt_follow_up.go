@@ -364,8 +364,10 @@ func (f *receiptFollowUps) note(h heldDelivery) {
 // and the alarm (codex r2 P1 #2).
 func (f *receiptFollowUps) recordNow(h heldDelivery, cause error) {
 	defer h.recordFollowUpEnded()
-	log.Printf("receipt follow-up: LOSS leg=%s chan=%s ts=%s receipt=%s recording an untrackable hold now — if no dead-letter line follows for this receipt, the process exited before the record landed: %s",
-		h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
+	if !h.unknownIsInconclusive {
+		log.Printf("receipt follow-up: LOSS leg=%s chan=%s ts=%s receipt=%s recording an untrackable hold now — if no dead-letter line follows for this receipt, the process exited before the record landed: %s",
+			h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
+	}
 	f.stuck(h, cause)
 }
 
@@ -740,14 +742,17 @@ func (f *receiptFollowUps) lost(h heldDelivery, repostsLeft int, cause error) {
 	}
 }
 
-// stuck handles "gc never concluded": durable record, no re-post.
+// stuck preserves an unresolved session destination or records an
+// unresolved fan-out for a hand check. Neither is safe to re-post.
 func (f *receiptFollowUps) stuck(h heldDelivery, cause error) {
-	log.Printf("receipt follow-up: STUCK leg=%s chan=%s ts=%s receipt=%s %s — not re-posting (a slow send is not a lost one); recording for a hand check",
-		h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
 	if h.unknownIsInconclusive {
+		log.Printf("receipt follow-up: UNVERIFIED leg=%s chan=%s ts=%s receipt=%s %s — keeping the provisional record without re-posting",
+			h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
 		h.settle(heldUnverified)
 		return
 	}
+	log.Printf("receipt follow-up: STUCK leg=%s chan=%s ts=%s receipt=%s %s — not re-posting (a slow send is not a lost one); recording for a hand check",
+		h.leg, h.channel, h.ts, receiptLogID(h.receiptID), describeReceiptErr(cause))
 	f.deadLetter(h, cause)
 }
 

@@ -303,9 +303,11 @@ func TestPeerBot_TagPendingReceiptLeavesNoConfirmedDestination(t *testing.T) {
 }
 
 func TestMentionOnly_UnknownHoldKeepsProvisionalRecord(t *testing.T) {
-	for i, mode := range []string{"deadline", "shutdown", "untracked", "accepted recovery", "pending recovery",
+	for i, mode := range []string{"deadline", "shutdown", "untracked", "anonymous", "accepted recovery", "pending recovery",
 		"unavailable recovery", "untracked recovery", "receiptless recovery", "anonymous recovery", "unreadable recovery"} {
 		t.Run(mode, func(t *testing.T) {
+			read, cleanup := captureLog(t)
+			defer cleanup()
 			slackStub, rr := newReactionRecordingSlackStub(t)
 			withSlackAPIStub(t, slackStub)
 			gc := &laneGCStub{
@@ -313,6 +315,9 @@ func TestMentionOnly_UnknownHoldKeepsProvisionalRecord(t *testing.T) {
 				receiptReplies: map[string][]gcReply{"r1": {polledReceipt("r1", "pending", "")}},
 			}
 			wantPosts := 1
+			if mode == "anonymous" {
+				gc.postReplies = []gcReply{syncReceipt("", "pending")}
+			}
 			if mode == "untracked" {
 				gc.receiptReplies["r1"] = []gcReply{polledReceipt("r1", "unknown", "")}
 			}
@@ -362,6 +367,9 @@ func TestMentionOnly_UnknownHoldKeepsProvisionalRecord(t *testing.T) {
 			}
 			if n := warningsAdded(rr, "C1", ts); n != 0 || len(alarms.snapshot()) != 0 {
 				t.Errorf("unknown hold reported as lost: warnings=%d alarms=%d", n, len(alarms.snapshot()))
+			}
+			if strings.Contains(read(), "receipt follow-up: LOSS") {
+				t.Error("unknown hold logged as a loss")
 			}
 		})
 	}
