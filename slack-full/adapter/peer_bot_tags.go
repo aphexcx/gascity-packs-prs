@@ -25,8 +25,8 @@ import (
 //
 // No tag is dropped or held silently: whatever the admission rule, every
 // tag that is not delivered at once writes its own log line (the hourly
-// limit of peerBotDropLogs stays for untagged lines), and its bot raises at
-// most one alarm mail an hour.
+// limit of peerBotDropLogs stays for untagged lines). A confirmed alarm
+// starts the bot's quiet hour.
 
 const (
 	// defaultUnlistedBotTagsPerHour is SLACK_UNLISTED_BOT_TAGS_PER_HOUR's
@@ -329,7 +329,7 @@ func (t *peerBotTags) recentLocked(botID string) []time.Time {
 }
 
 // notDelivered records a tag of our bot user that was not delivered at once:
-// one log line every time, and at most one delivered alarm per bot per hour.
+// one log line every time, and a quiet hour after each confirmed alarm.
 // The tag is kept until an alarm carrying it is delivered: a failed send
 // leaves the next tag free to alarm again with everything still owed.
 func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, label string) {
@@ -560,14 +560,32 @@ func deliverBotTagToMentionOnly(cfg config, inbound externalInboundMessage, file
 	if carryHeld {
 		held = cfg.peerBotTags.takeHeldForSessions(inbound.Conversation.ConversationID)
 	}
-	for _, target := range targets {
-		var owed []heldSessionTag
-		for _, h := range held {
-			if h.binding.SessionID == "" || h.binding.sameSession(target.binding) {
-				owed = append(owed, h)
+	owed := make([][]heldSessionTag, len(targets))
+	for _, h := range held {
+		if h.binding.SessionID == "" {
+			for i := range targets {
+				owed[i] = append(owed[i], h)
+			}
+			continue
+		}
+		// A rebind can move a name to a second session. Prefer the
+		// original ID and use an alternate identifier only as a fallback.
+		match := -1
+		for i, target := range targets {
+			if h.binding.SessionID == target.binding.SessionID {
+				match = i
+				break
+			}
+			if match < 0 && h.binding.sameSession(target.binding) {
+				match = i
 			}
 		}
-		deliverBotTagToSession(cfg, target, in, owed, onLost)
+		if match >= 0 {
+			owed[match] = append(owed[match], h)
+		}
+	}
+	for i, target := range targets {
+		deliverBotTagToSession(cfg, target, in, owed[i], onLost)
 	}
 }
 
