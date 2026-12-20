@@ -301,9 +301,11 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   dropped as already delivered: the line goes once, by the legacy path, and
   the seat it tags is not woken.
 
-- After a gc send timeout, `reply-current` checks the original receipt by
-  idempotency key. If delivery is still unknown, it reports `delivered: null`
-  with the key and directs the sender to read the thread without resending.
+- When a gc send times out, loses its response or returns a server error,
+  `reply-current` checks the original receipt once by idempotency key. If
+  delivery is still unknown or a direct adapter publish times out, it reports
+  `delivered: null` with the key and directs the sender to read the thread
+  without resending.
 - Shared rooms retry only missing copies when another member's copy was
   queued or delivered. Pending pastes wait for the conclusion. Queued
   member retries get the same observation window as queued room messages.

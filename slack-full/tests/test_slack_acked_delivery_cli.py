@@ -14,7 +14,6 @@ import http.server
 import json
 import os
 import pathlib
-import socket
 import subprocess
 import sys
 import threading
@@ -27,12 +26,6 @@ PACK_DIR = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = PACK_DIR / "scripts"
 COMMANDS_DIR = PACK_DIR / "commands"
 TEMPLATE_PATH = PACK_DIR / "template-fragments" / "slack-v0.template.md"
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 def _run_cmd(script_name: str, args: list[str], env: dict[str, str], timeout: float = 10.0) -> subprocess.CompletedProcess[str]:
@@ -60,8 +53,24 @@ def _start_http_server(handler_cls: type[http.server.BaseHTTPRequestHandler]):
     return srv
 
 
-def test_n1_drain_unacked_fail_open_adapter_down(tmp_path: pathlib.Path) -> None:
-    port = _free_port()
+@pytest.fixture
+def disconnected_adapter():
+    # Drop the connection without an answer. Never dial a released port
+    # which another process could already have taken.
+    class Disconnect(http.server.BaseHTTPRequestHandler):
+        def handle(self):
+            return
+
+    srv = _start_http_server(Disconnect)
+    try:
+        yield srv.server_port
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_n1_drain_unacked_fail_open_adapter_down(tmp_path: pathlib.Path, disconnected_adapter) -> None:
+    port = disconnected_adapter
     start = time.monotonic()
     res = _run_cmd(
         "slack_chat_ack.py",
