@@ -1320,6 +1320,16 @@ callback re-stages instead of rolling the in-memory view back to the
 pre-callback state; if the log shows `apps registry commit skipped`,
 re-send the SIGHUP.
 
+**Reserved state filenames**
+
+Acknowledged delivery reserves names beginning with `.acked-` in both
+`<city>/.gc/slack/acked-delivery/` and `<city>/.gc/slack/`. At startup
+the adapter treats every regular file named `.acked-<suffix>` as an
+interrupted save and removes it, even if another tool created it. It skips
+both directories if it cannot lock the ledger directory exclusively.
+Choose a different prefix for other files in these directories, including
+any custom `SLACK_PEER_BOT_TAG_STATE_PATH`.
+
 **Consumer-specific** (referenced by deployment scripts and prompts in
 sibling tooling, not by the adapter binary): variables consumed by
 `deliver-rollup.sh`, `resolve_rig_channel.py`, etc., live with the
