@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
+  tag now gets a fresh alarm key when the previous send timed out. Retries
+  of the same alarm keep their key across restarts. After the first 1,000
+  outstanding tags, repeat reports of the most recent 1,000 overflow tags
+  count once. A session that already received held context skips it on the
+  next bot tag. A session-message timeout no longer triggers another post,
+  and a pending receipt or unconfirmed recovery leaves the destination
+  provisional until delivery is known.
+
 - **Mention-only deliveries and bot tags** (gp-00be, the follow-up of
   gp-expz). A mention-only delivery stays provisional until gc establishes
   it: a `pending` receipt is followed to gc's conclusion before the room can

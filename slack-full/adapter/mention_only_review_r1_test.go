@@ -122,6 +122,43 @@ func TestPeerBot_HeldTagsSurviveAnInjectionSettledByAnotherCopy(t *testing.T) {
 	}
 }
 
+// One app already settled the first session. Only that session still
+// needs the held context on the next admitted tag.
+func TestPeerBot_HeldTagsFollowEachSession(t *testing.T) {
+	slackStub, _ := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	gc := &laneGCStub{}
+	gcSrv := httptest.NewServer(gc.handler())
+	t.Cleanup(gcSrv.Close)
+	cfg := laneTestConfig(t, gcSrv.URL, &botTagAlarmCapture{})
+	if err := cfg.mentionOnly.Set("C1", mentionOnlyBinding{SessionID: "other-session", SessionName: "other", Handle: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	held := peerContextItem{Label: "bot", Channel: "C1", TS: "300.001000", Text: "held words"}
+	cfg.peerBotTags.holdForSessions(held, tagTestBotID)
+	key := mentionOnlyDeliveryClaimKey("mayor-session", "C1", "300.002000")
+	if proceed, _ := cfg.channelClaims.begin(key); !proceed {
+		t.Fatal("fresh claim must proceed")
+	}
+	cfg.channelClaims.commit(key)
+	for _, ts := range []string{"300.002000", "300.003000"} {
+		in := externalInboundMessage{ProviderMessageID: ts, Conversation: conversationRef{ConversationID: "C1"},
+			Actor: externalActor{ID: "U0X", DisplayName: "x", IsBot: true}, Text: "new words"}
+		deliverBotTagToMentionOnly(cfg, in, nil, "", true, func() {})
+		awaitLane(t, cfg)
+	}
+	posts, _ := gc.snapshot()
+	counts := map[string]int{}
+	for _, p := range posts {
+		if strings.Contains(p.body, held.Text) {
+			counts[p.sessionID]++
+		}
+	}
+	if len(posts) != 3 || counts["mayor-session"] != 1 || counts["other-session"] != 1 {
+		t.Fatalf("%d posts, held context per session = %v, want three posts and one copy each", len(posts), counts)
+	}
+}
+
 // M3: a tag that arrives while an alarm is in flight is not in that alarm.
 // After a restart the resent alarm must pay off only what it counted.
 func TestPeerBotTags_ResumedAlarmPaysOffOnlyWhatItCounted(t *testing.T) {

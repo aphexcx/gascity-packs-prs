@@ -49,6 +49,30 @@ func TestMentionOnly_InterruptedConfirmationReconfirmsNotReposts(t *testing.T) {
 	}
 }
 
+// A four-minute timeout ends gc's wait, but a late delivery is possible.
+func TestMentionOnly_SessionTimeoutDoesNotRepost(t *testing.T) {
+	slackStub, _ := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	event := strings.Replace(streamFailed(1), `"message_failed"`, `"timeout"`, 1)
+	event = strings.Replace(event, "queued=false", "session.message timed out after 4m0s", 1)
+	gc := &laneGCStub{streamReplies: []gcReply{{http.StatusOK, event}}}
+	gcSrv := httptest.NewServer(gc.handler())
+	t.Cleanup(gcSrv.Close)
+	cfg := laneTestConfig(t, gcSrv.URL, &botTagAlarmCapture{})
+	shortRetryLadder(t)
+	ts := "300.009100"
+	env := botMentionEnvelope(t, "message", "Ev1", "C1", ts, "", "<@"+testBotUserID+"> please check", true)
+	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
+	awaitLane(t, cfg)
+
+	if posts, _ := gc.snapshot(); len(posts) != 1 {
+		t.Errorf("POSTs = %d, want only the accepted request", len(posts))
+	}
+	if d, ok := deliveryFor(servedDeliveries(t, cfg, "mayor-session"), "C1", ts); !ok || !d.Provisional {
+		t.Fatalf("timed-out request should remain provisional, found=%v record=%+v", ok, d)
+	}
+}
+
 // gc concludes the accepted request failed: that is definite, and the next
 // rung posts once.
 func TestMentionOnly_DefiniteFailureAfterAcceptanceRepostsOnce(t *testing.T) {
