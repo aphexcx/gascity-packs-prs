@@ -322,7 +322,7 @@ func TestDMHappyPathDeliversWithOwnerToken(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].path, "/session/ollie/messages") {
 		t.Fatalf("session calls = %+v, want one to ollie", calls)
 	}
-	if !strings.Contains(calls[0].body, "direct message to agent \"ollie\"") {
+	if !strings.Contains(calls[0].body, "\n- U0HUMAN01 (human, dm): check deploy\n") {
 		t.Errorf("reminder body missing DM framing: %q", calls[0].body)
 	}
 	r := getReceipt(t, h, ts)

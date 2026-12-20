@@ -9,8 +9,13 @@ addressing you.
 ## How inbound arrives
 
 Gas City injects a system reminder into your prompt when a message is
-delivered to you. In a company room the reminder names the room, the
-author class, and your wake kind:
+delivered to you. A company turn (a room, a DM or a group DM) arrives in the
+same form as any other Slack reminder: a header naming the conversation
+(`slack/<channel id>`), one line with the sender and the text, the
+`Message id`, and a `Reply:` command. After the sender's name comes `(human)`
+or `(agent)` and, for every wake kind except the two ambient ones, your wake
+kind, as in `(human, targeted)`. A sender shown with `(human)` alone is an
+`ambient` or `thread_ambient` turn:
 
 - `ambient` — an ordinary human message in a room where you are an
   ambient reader. Nobody was mentioned; you received it because the room
@@ -142,7 +147,7 @@ gc slack react --conversation-id Cxxx --message-id 1234.5678 --emoji NAME
 ```
 
 Take both values from the reminder of the message you are answering: the
-channel id, and that message's own timestamp (`origin_ts`, `Slack ts`,
+channel id, and that message's own timestamp (`Slack ts`,
 `Message id` or `ts=`), never its thread root. In a batch of several
 messages, a message's own timestamp is the one in brackets at the start of
 its line; `Message id` names only the newest. Never react without both
@@ -159,9 +164,9 @@ reaction was not placed, so say the same thing in words.
 ## How to reply
 
 Plain assistant output stays private to the session and does NOT go to
-Slack. Company-room and company-DM reminders include a `turn_ref`, channel id,
-thread root, and an exact `reply_command`. To send a human-visible reply,
-write the body to a file and copy that reminder's command exactly:
+Slack. A company reminder ends with a `Reply:` line that carries the turn's
+`--turn-ref`. To send a human-visible reply, write the body to a file and copy
+that line's command exactly:
 
 ```
 gc slack reply-current --turn-ref <turn_ref> --body-file <path>
@@ -206,9 +211,8 @@ Rules that are enforced, not advisory:
 
 - Delegate only from a human-rooted turn (`ambient`, `thread_ambient`, or
   `targeted`). A
-  delegated turn may not redelegate (`peer_redelegation: forbidden` in
-  your reminder is literal); `peer_input` and `peer_result` turns
-  cannot delegate either.
+  delegated turn (`peer_delegation`) may not redelegate; `peer_input` and
+  `peer_result` turns cannot delegate either.
 - One pending delegation per peer per thread: cancel a dead one with
   `gc slack delegate --turn-ref <turn_ref> --cancel --to <agent>` before
   re-delegating.

@@ -85,6 +85,14 @@ type companyGateway struct {
 	// slackClient is the HTTP client for Slack API calls (author resolution,
 	// hydration). Separate from deliverClient (which targets gc).
 	slackClient *http.Client
+	// deliveredLines records, per company session and conversation, which
+	// messages reached the session as a turn or as quoted context, so its
+	// next reminder counts them instead of quoting them again.
+	// In memory, like the channel path's record: a restart forgets it and
+	// the next reminder quotes in full once.
+	deliveredLines *deliveredIDs
+	// turnRules marks the sessions that got the K5 turn rules this run.
+	turnRules *oncePerChannel
 	// authors resolves bot_id -> registered directory agent (Phase 2c).
 	// Swappable in tests; the production value is an HTTP botInfoResolver.
 	authors companyAuthorResolver
@@ -379,6 +387,8 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		}},
 		slackToken:          cfg.slackBotToken,
 		slackClient:         slackClient,
+		deliveredLines:      newDeliveredIDs(),
+		turnRules:           newOncePerChannel(),
 		authors:             newBotInfoResolver(cfg.slackBotToken),
 		intentsDir:          cfg.companyIntentsDir,
 		delegationsDir:      cfg.companyDelegationsDir,
@@ -960,7 +970,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// Frozen hydration (Phase 2c): fetch the verified root + bounded excerpt
 	// exactly once, at first delivery, and persist it so redrives re-render
 	// byte-identical reminders. Only fetched when at least one bound target is
-	// still pending (nobody to hydrate otherwise).
+	// still pending (nobody to hydrate otherwise). The author names and each
+	// pending target's render view freeze in the same commit.
 	//
 	// A persist failure must NOT deliver with unpersisted hydration: commitReceipt
 	// sets r.Hydration in memory before the Update, so proceeding would POST bytes
@@ -968,23 +979,11 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// bundle and re-render a divergent body under the same Idempotency-Key. Leave
 	// the target pending (frozen-byte identity preserved) so the sweep refetches
 	// and re-persists before any POST.
-	if len(r.Hydration) == 0 && hasPendingBoundTarget(r) {
-		hy := g.hydrate(msg)
-		data, merr := json.Marshal(hy)
-		if merr != nil {
-			log.Printf("company: marshal hydration %s: %v", id, merr)
-			return deliverError
-		}
-		if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-			cur.Hydration = data
-		}); err != nil {
-			log.Printf("company: freeze hydration %s (leaving pending, no delivery): %v", id, err)
-			return deliverError
-		}
-	}
-	var hydration companyHydration
-	if len(r.Hydration) > 0 {
-		_ = json.Unmarshal(r.Hydration, &hydration)
+	hydration, herr := g.freezeCompanyRender(r, dir, msg, "company", func() companyHydration {
+		return g.hydrate(msg)
+	})
+	if herr != nil {
+		return deliverError
 	}
 	threadRootTS := receiptRootTS(r, msg)
 
@@ -1068,7 +1067,10 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
 			continue
 		}
-		body := renderCompanyReminder(room, companyReminderAuthorClass(td.Kind), td.Kind, msg.Text, origin.TS, threadRootTS, hydration, r.Synthesis, &ptr)
+		body := renderCompanyReminder(companyReminderInput{
+			Kind: td.Kind, AuthorID: companyReminderAuthorID(hydration, msg), Text: msg.Text,
+			Hydration: hydration, View: td.View, Synthesis: r.Synthesis, Turn: &ptr,
+		})
 		result := g.postCompanyMessage(td, body)
 		td.NoticeKind = result.noticeKind
 		td.Attempts++
@@ -1165,6 +1167,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		log.Printf("company: finalize %s: %v", id, err)
 		return deliverError
 	}
+	g.settleCompanyRenderRecords(r, results, hydration)
 	if isTerminalStatus(r.Status) {
 		// delivered / failed / no_delivery: run the terminal visible-ack hook
 		// (👀→✅ / 👀→⚠️+threaded reply / removes-only), then advance the chain.
@@ -1511,15 +1514,6 @@ func hasPendingBoundTarget(r *IngressReceipt) bool {
 	return false
 }
 
-// companyReminderAuthorClass derives the reminder's author label from the
-// frozen wake kind, so redrives never depend on re-resolving the author.
-func companyReminderAuthorClass(kind string) string {
-	if isPeerKind(kind) {
-		return "company_bot"
-	}
-	return "human"
-}
-
 // companyIdempotencyKey builds the per-target key carried as the
 // Idempotency-Key header on the session submission.
 func companyIdempotencyKey(receiptID, session string) string {
@@ -1836,6 +1830,9 @@ func (g *companyGateway) tryMaterialize(r *IngressReceipt, td TargetDelivery) bo
 	}
 	g.materializeAttempts[throttleKey] = g.now()
 	g.materializeMu.Unlock()
+	// A materialized runtime has had nothing delivered: its next reminder
+	// quotes its context in full and carries the turn rules.
+	g.forgetCompanySession(td)
 
 	if !looksLikeTemplateName(td.Session) {
 		return g.postSessionWake(r, td, apiBase, targetCity, "materialize", &g.materializeRequests)
@@ -1882,6 +1879,8 @@ func (g *companyGateway) tryBoot(r *IngressReceipt, td TargetDelivery) bool {
 	}
 	g.materializeAttempts[throttleKey] = g.now()
 	g.materializeMu.Unlock()
+	// A booted runtime has had nothing delivered.
+	g.forgetCompanySession(td)
 
 	if !looksLikeTemplateName(td.Session) {
 		return g.postSessionWake(r, td, apiBase, targetCity, "boot", &g.bootRequests)
