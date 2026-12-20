@@ -175,6 +175,46 @@ type heldDelivery struct {
 	// disk. Loss with no durable record is the bug this file fixes, so a
 	// false return is logged at LOSS grade.
 	deadLetter func(cause error) bool
+	// settled, when set, hears once how the follow-up ended, for a leg
+	// whose own record waits on gc's conclusion (gp-00be item 1: a
+	// mention-only reply destination stays provisional until then).
+	settled func(heldSettlement)
+}
+
+// heldSettlement is how a followed hold ended.
+type heldSettlement int
+
+const (
+	// heldUnverified: gc could not say; the hold stands as it was.
+	heldUnverified heldSettlement = iota
+	// heldLanded: gc vouched for the delivery or its recovery copy, or
+	// the payload landed whole with only the submit unconfirmed.
+	heldLanded
+	// heldNoRoute: gc concluded the held delivery had nobody to reach.
+	heldNoRoute
+	// heldLost: the follow-up recorded a loss — LOST with no vouched
+	// recovery copy, or STUCK (gc never concluded).
+	heldLost
+)
+
+func (s heldSettlement) String() string {
+	switch s {
+	case heldLanded:
+		return "landed"
+	case heldNoRoute:
+		return "no_route"
+	case heldLost:
+		return "lost"
+	default:
+		return "unverified"
+	}
+}
+
+// settle reports the follow-up's end to the leg, when it listens.
+func (h heldDelivery) settle(s heldSettlement) {
+	if h.settled != nil {
+		h.settled(s)
+	}
 }
 
 // receiptPollFunc is the gc round-trip. ctx is cancelled by the drain so
@@ -255,6 +295,12 @@ func (f *receiptFollowUps) release() {
 func (f *receiptFollowUps) note(h heldDelivery) {
 	if f == nil {
 		return
+	}
+	if settled := h.settled; settled != nil {
+		// Heard once: a recovery copy that is itself held is followed
+		// under the same hook.
+		var once sync.Once
+		h.settled = func(s heldSettlement) { once.Do(func() { settled(s) }) }
 	}
 	h.receiptID = strings.TrimSpace(h.receiptID)
 	if h.receiptID == "" {
@@ -516,10 +562,12 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 				if recovery {
 					log.Printf("receipt follow-up: RECOVERED %s the recovery copy landed whole; only the submit went unconfirmed — holding, never re-posting (gp-2io) — %s",
 						where, receipt.logField(receipt.verdict(f.gated)))
+					h.settle(heldLanded)
 					return
 				}
 				log.Printf("receipt follow-up: RESOLVED %s the held delivery landed whole after %s; only the submit went unconfirmed — not re-posting, no dead letter (gp-2io) — %s",
 					where, time.Since(started).Round(time.Millisecond), receipt.logField(receipt.verdict(f.gated)))
+				h.settle(heldLanded)
 				return
 			}
 			verdict := receipt.verdict(f.gated)
@@ -528,10 +576,12 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 				if recovery {
 					log.Printf("receipt follow-up: RECOVERED %s the held recovery copy landed after %s — %s",
 						where, time.Since(started).Round(time.Millisecond), receipt.logField(verdict))
+					h.settle(heldLanded)
 					return
 				}
 				log.Printf("receipt follow-up: RESOLVED %s the held delivery landed after %s — %s",
 					where, time.Since(started).Round(time.Millisecond), receipt.logField(verdict))
+				h.settle(heldLanded)
 				return
 			case receiptNoRoute:
 				if recovery {
@@ -540,6 +590,7 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 				}
 				log.Printf("receipt follow-up: RESOLVED %s the held delivery had nobody to reach after %s — %s",
 					where, time.Since(started).Round(time.Millisecond), receipt.logField(verdict))
+				h.settle(heldNoRoute)
 				return
 			case receiptHeld:
 				// Concluded, still pending, and landedUnconfirmed said the
@@ -560,6 +611,7 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 				}
 				log.Printf("receipt follow-up: UNVERIFIED %s receipt=%s gc concluded with a receipt this adapter cannot interpret — not re-posting — %s",
 					where, logID, receipt.logField(verdict))
+				h.settle(heldUnverified)
 				return
 			}
 		}
@@ -590,6 +642,7 @@ func (f *receiptFollowUps) runFrom(h heldDelivery, repostsLeft int, recovery boo
 				// the silence may be a restart that lost the fan-out.
 				log.Printf("receipt follow-up: UNVERIFIED %s receipt=%s gc offered no usable receipt status %s (pre-gp-3yg gc, or not the agreed shape) — the hold stands unverified, exactly as before this follow-up existed",
 					where, logID, giveUp)
+				h.settle(heldUnverified)
 			default:
 				f.stuck(h, fmt.Errorf("%w: receipt=%s still pending %s", errReceiptFollowUpStuck, logID, giveUp))
 			}
@@ -641,6 +694,7 @@ func (f *receiptFollowUps) lost(h heldDelivery, repostsLeft int, cause error) {
 		}
 		log.Printf("receipt follow-up: RECOVERED %s the recovery copy landed whole; only the submit went unconfirmed — holding, never re-posting (gp-2io) — %s",
 			where, receipt.logField(receipt.verdict(f.gated)))
+		h.settle(heldLanded)
 		return
 	}
 	verdict := receipt.verdict(f.gated)
@@ -649,6 +703,7 @@ func (f *receiptFollowUps) lost(h heldDelivery, repostsLeft int, cause error) {
 	switch verdict {
 	case receiptVouched:
 		log.Printf("receipt follow-up: RECOVERED %s the recovery copy landed — %s", where, receipt.logField(verdict))
+		h.settle(heldLanded)
 	case receiptHeld:
 		// The session is still busy; the recovery copy is in the same
 		// position the original was. Follow IT, with one fewer copy left.
@@ -679,6 +734,7 @@ func (f *receiptFollowUps) stuck(h heldDelivery, cause error) {
 // deadLetter makes the state durable and says so at LOSS grade either way,
 // so a grep for LOSS finds every message an agent may not have.
 func (f *receiptFollowUps) deadLetter(h heldDelivery, cause error) {
+	defer h.settle(heldLost)
 	where := fmt.Sprintf("leg=%s chan=%s ts=%s receipt=%s", h.leg, h.channel, h.ts, receiptLogID(h.receiptID))
 	cause = &receiptFollowUpLoss{cause: cause, receiptID: h.receiptID, resolved: h.receiptResolved}
 	if h.deadLetter != nil && h.deadLetter(cause) {
