@@ -763,12 +763,16 @@ def main(argv: list[str]) -> int:
             refusal = ""
             try:
                 result = common.publish_via_gc_outbound(**publish_kwargs)
+            except common.GCAPITimeout:
+                # The original POST may still land. Only read its receipt,
+                # never try another send through the mention-only fallback.
+                result = {"Receipt": common.lookup_outbound_receipt(session_id, idempotency_key)}
             except common.GCAPIError as gc_exc:
                 refusal = str(gc_exc)
                 result = None
             else:
                 delivered, kind = common.interpret_publish_receipt(result)
-                if not delivered and kind == "auth":
+                if delivered is False and kind == "auth":
                     refusal = "receipt: not delivered, failure_kind=auth"
             if refusal:
                 if not common.session_is_mention_only_in(session_id, conv["conversation_id"]):
