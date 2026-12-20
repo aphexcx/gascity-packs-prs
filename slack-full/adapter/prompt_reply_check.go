@@ -377,7 +377,9 @@ func handleReplyCheck(cfg config) http.HandlerFunc {
 			if g.compact {
 				st.Registered = "compact"
 			}
-			st.FellBack = g.fellBack
+			// Reported once the whole line is registered, not while a
+			// registration is still being tried.
+			st.FellBack = g.fellBack && !g.compact
 			g.mu.Unlock()
 			st.Channel = g.check.snapshot()
 		}

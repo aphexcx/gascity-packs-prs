@@ -531,6 +531,10 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			} else if td.City != pt.City {
 				// Same session, city qualifier moved: update the city but keep the
 				// key and IdempotencyKey (gc dedups a re-post to the same session).
+				// The view was frozen for the old city (its whole-command decision
+				// and its turn-rules claim): drop it, re-arming that claim, so the
+				// next POST freezes one for the new city.
+				td = g.dropCompanyView(td)
 				td.City = pt.City
 			}
 			// A same-session re-resolution leaves the IdempotencyKey untouched.

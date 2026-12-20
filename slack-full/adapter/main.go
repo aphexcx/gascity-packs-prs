@@ -5096,8 +5096,8 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		peerItems, peerDropped := cfg.peerContext.flush(msg.Channel)
 		// Once-per-channel reply command (gp-729 item 3): the first
 		// delivery for a channel this adapter lifetime appends the
-		// channel-bound command line, for a session whose prompt lacks
-		// the slack-v0 fragment and whose per-message line is compact.
+		// channel-bound command line (never in minimal injection), so a
+		// session whose prompt lacks the slack-v0 fragment has it once.
 		firstHelp := injectionReplyHelp(cfg, msg.Channel)
 		helpBlock := ""
 		if firstHelp {
