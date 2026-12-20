@@ -109,9 +109,12 @@ type botTagBotState struct {
 	// (at a restart, resume sends it again).
 	Pending  *botTagAlarm `json:"pending,omitempty"`
 	InFlight bool         `json:"in_flight,omitempty"`
-	// carried: the outstanding tags the alarm in flight counts, paid off
-	// when it is delivered.
-	carried []string
+	// Carried and CarriedOverflow: what the alarm in flight counts, paid
+	// off when it is delivered. Kept on disk, so an alarm resent after a
+	// restart pays off only what it counted, not a tag that arrived while
+	// it was in flight.
+	Carried         []string `json:"carried,omitempty"`
+	CarriedOverflow int      `json:"carried_overflow,omitempty"`
 }
 
 func botTagOriginKey(channel, ts string) string { return channel + "|" + ts }
@@ -206,9 +209,10 @@ func (t *peerBotTags) resume() {
 		if !b.InFlight || b.Pending == nil {
 			continue
 		}
-		b.carried = b.carried[:0]
-		for _, o := range b.Outstanding {
-			b.carried = append(b.carried, botTagOriginKey(o.Channel, o.TS))
+		if len(b.Carried) == 0 && b.CarriedOverflow == 0 {
+			// A state file without the carried set: the alarm counted at
+			// most what is outstanding now.
+			b.carry()
 		}
 		a := *b.Pending
 		a.BotID = botID
@@ -357,14 +361,20 @@ func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, 
 		alarm.Key = "slack-bot-tag:" + botID + ":" + t.now().UTC().Format("2006-01-02T15:04:05Z")
 	}
 	b.Pending, b.InFlight = &alarm, true
-	b.carried = b.carried[:0]
-	for _, o := range b.Outstanding {
-		b.carried = append(b.carried, botTagOriginKey(o.Channel, o.TS))
-	}
+	b.carry()
 	t.saveLocked()
 	send := t.send
 	t.mu.Unlock()
 	send(alarm, func(delivered bool) { t.alarmDone(botID, delivered) })
+}
+
+// carry records what an alarm raised now counts: every outstanding tag.
+func (b *botTagBotState) carry() {
+	b.Carried = b.Carried[:0]
+	for _, o := range b.Outstanding {
+		b.Carried = append(b.Carried, botTagOriginKey(o.Channel, o.TS))
+	}
+	b.CarriedOverflow = b.Overflow
 }
 
 // outstandingFor is the bot's outstanding entry for (channel, ts), added
@@ -397,7 +407,7 @@ func (t *peerBotTags) alarmDone(botID string, delivered bool) {
 		b.LastAlarm = t.now()
 		b.Pending = nil
 		paid := map[string]bool{}
-		for _, k := range b.carried {
+		for _, k := range b.Carried {
 			paid[k] = true
 		}
 		kept := b.Outstanding[:0]
@@ -407,9 +417,11 @@ func (t *peerBotTags) alarmDone(botID string, delivered bool) {
 			}
 		}
 		b.Outstanding = kept
-		b.Overflow = 0
+		if b.Overflow -= b.CarriedOverflow; b.Overflow < 0 {
+			b.Overflow = 0
+		}
 	}
-	b.carried = nil
+	b.Carried, b.CarriedOverflow = nil, 0
 	t.saveLocked()
 }
 
@@ -549,8 +561,18 @@ func deliverBotTagToMentionOnly(cfg config, inbound externalInboundMessage, file
 				cfg.peerBotTags.notDelivered("lost for a mention-only session", slackMessageEvent{Channel: h.item.Channel, TS: h.item.TS}, h.botID, h.item.Label)
 			}
 		})
-		if o := deliverMentionOnlyOutcomes(cfg, targets, in, lane); len(o.failed)+len(o.uncertain) > 0 {
-			retryMentionOnlyFailed(cfg, lane, o, in)
+		o := deliverMentionOnlyOutcomes(cfg, targets, in, lane)
+		if len(o.failed)+len(o.uncertain) > 0 {
+			o = retryMentionOnlyFailed(cfg, lane, o, in)
+		}
+		if len(held) > 0 && len(o.settled) > 0 {
+			// Another copy of this origin reached a session first, without
+			// the held tags this copy carried: hold them again for the
+			// room's next injection. A session that did get them may see
+			// them twice; none loses them.
+			for _, h := range held {
+				cfg.peerBotTags.holdForSessions(h.item, h.botID)
+			}
 		}
 	}(in)
 }

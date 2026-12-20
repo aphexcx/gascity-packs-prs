@@ -2062,6 +2062,13 @@ func main() {
 	// to stop retrying at shutdown, and a flag assigned after the copy
 	// left that branch dead (citadel Fable read r1, jg-vobf70 round 6).
 	cfg.draining = &atomic.Bool{}
+	// gp-3yg: a delivery the receipt gate HELD is followed up with gc
+	// afterwards. Built before the gateway copies cfg (its mention-only
+	// lane follows held injections too, gp-00be) and before deliverCfg
+	// snapshots it, so every leg (urgent, coalesced, alias, mention-only)
+	// shares one component. It needs only gc's address, the city, the
+	// gate switch and the drain flag, all set by now.
+	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
 	companyGW := newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	if rerr != nil {
 		companyGW.setStoreError(rerr)
@@ -2108,10 +2115,7 @@ func main() {
 	// the coalescer logs that residue as LOST instead. (cfg.draining is
 	// created above, before the company gateway copies cfg.)
 	cfg.inboundSpool = newInboundSpool(cfg.coalesceSpoolPath)
-	// gp-3yg: a delivery the receipt gate HELD is followed up with gc
-	// afterwards. Built here, before deliverCfg snapshots the config,
-	// so every leg (urgent, coalesced, alias) shares one component.
-	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
+	// (cfg.receiptFollowUps is built above, before the gateway's copy.)
 	stopIngestion := startIngestionObserver(cfg)
 	defer stopIngestion()
 	if cfg.inboundSpool != nil {

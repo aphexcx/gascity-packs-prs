@@ -1083,9 +1083,10 @@ through the adapter's delivery log (`GET
 adapter, because the session holds no gc binding for the room. A delivery
 stays *provisional* in that log until gc establishes it: a confirmed
 delivered result, or a `pending` receipt the adapter follows to gc's
-conclusion. A provisional delivery is never picked as the session's latest
-destination, so a `--thread-current` upload cannot land in a room whose
-injection gc has not delivered. A `no_route` receipt, or a held injection gc
+conclusion. A provisional delivery never outranks a confirmed one, a gc
+inbound or a company pointer (it is used only when the session has no other
+delivery), so a session answering another conversation cannot send a
+`--thread-current` upload into a room whose injection gc has not delivered. A `no_route` receipt, or a held injection gc
 concludes lost, removes the delivery and marks the message ⚠️; an accepted
 injection whose result the adapter never learns is not posted again and
 stays provisional, with ⚠️ (gp-00be). The
