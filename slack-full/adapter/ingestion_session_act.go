@@ -63,6 +63,9 @@ func (j *inboundJournal) recordSessionAct(act ingestionSessionAct) {
 	if err := j.append(inboundJournalRecord{Phase: act.Kind, Channel: act.Channel, MessageTS: act.MessageTS, ThreadTS: act.ThreadTS, SessionAct: &act}); err != nil {
 		log.Printf("ingestion observer: persist %s act: %v", act.Kind, err)
 	}
+	if j.onSessionAct != nil {
+		j.onSessionAct(act)
+	}
 }
 
 func validIngestionAct(act ingestionSessionAct) bool {

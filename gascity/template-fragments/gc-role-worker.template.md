@@ -41,6 +41,32 @@ Use no bead id except one from immediately preceding claim. If terminal calls
 do not retain shell variables, substitute the exact saved values; never update
 or close with an empty id. Never choose or assign continuation work.
 
+Read named gc or gh JSON fields with `jq -r` (claim with the claimed ID in place
+of `ID` via
+`gc bd show ID --json | jq -r '.[0] | [.id, .status, .assignee, .metadata["gc.session_id"]] | @tsv'`,
+lane sessions via
+`gc session list --json | jq -r --arg dir "$GC_DIR" '.sessions[] | select(.work_dir == $dir) | [.id, .state] | @tsv'`,
+inbox via
+`gc mail inbox --json | jq -r 'limit(20; .messages[]) | [.id, .subject[:120]] | @tsv'`)
+or use `python3 -I` to read a saved file by path, never piping into an
+interpreter.
+
+For claim evidence, first prove and pin your lane as described in Workspace.
+Replace `ID` with the claimed bead ID and `/abs/literal` with the absolute
+evidence directory. Write out the path in every command. Run each line in a
+separate call, stopping on failure.
+
+```bash
+mkdir -p /abs/literal
+gc bd show ID --json | dcg create-new /abs/literal/claim.json
+jq -er '.[0] | select(.id == "ID") | .description' /abs/literal/claim.json
+```
+
+Never redirect through a variable. Keep any existing capture and
+choose a fresh literal filename for both the save and the read. Use the
+capture only if the save succeeded and the ID matched. Read live status
+and comments from gc.
+
 While you hold the bead, keep its 5-minute claim lease alive with
 `gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes. The bead's comments are
 part of its spec (amendments and rulings arrive as comments), and `--json`
@@ -155,7 +181,11 @@ adversarial review when the bead requests the cross-model gate.
 
 Work in the directory your session started in (`$GC_DIR`). gc chose it from
 the agent's `work_dir`, created it, ran the agent's `pre_start` in it, and
-materialized your skills and hooks there. You never pick, create, or hunt for
+materialized your skills and hooks there.
+Follow skill symlinks and include ignored files in your provider's skills
+folder with `rg --files -L --no-ignore .agents/skills -g SKILL.md` for Codex
+or `rg --files -L --no-ignore .claude/skills -g SKILL.md` for Claude.
+You never pick, create, or hunt for
 a workspace, and you never work in the rig root: the rig root is a human
 checkout. When the `pre_start` was this pack's `worker-worktree.sh`, the
 directory is a git worktree of the rig on a branch named for the claimed
@@ -206,11 +236,26 @@ position, and in one lane the other caller is you, so change dependencies
 there.
 
 A session outside a gc-made lane has no lane: this role has no `work_dir` in
-your city. Prove the lane before you write, with the three-part boundary test
-(every path resolved through symlinks, `pwd -P`): `git -C "$GC_DIR" rev-parse
---show-toplevel` is `$GC_DIR` itself; that top-level is neither the rig root
-(`$GC_RIG_ROOT`) nor inside it; `git -C "$GC_DIR" rev-parse --git-common-dir`
-is the rig root's `.git`. When any part fails (`$GC_DIR` is the rig root, a
+your city. Prove the lane before you write, with the three-part boundary test.
+Run these lines separately from `$GC_DIR`. The first line prints the lane
+and rig root. Both must be nonempty. Replace `/work/lane` with the printed
+lane path, quoted as needed. Run Git directly, without an interpreter.
+
+```bash
+printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+pwd -P
+git -C /work/lane rev-parse --show-toplevel
+git -C /work/lane rev-parse --git-common-dir
+git -C /work/lane branch --show-current
+```
+
+Compare the output of `pwd -P` and both `rev-parse` commands by inspection.
+For all paths, including `$GC_DIR` and `$GC_RIG_ROOT`,
+resolve relative paths from the lane and all symlinks before checking
+that the first two paths both equal `$GC_DIR`, which must be neither
+`$GC_RIG_ROOT` nor inside it, and the third equals `$GC_RIG_ROOT/.git`.
+Use the final command's output for the branch check below.
+When any part fails (`$GC_DIR` is the rig root, a
 directory inside it, or a checkout of another repository), create no
 worktree and write nothing into the rig checkout: no `switch`, no detach, no
 branch, no commit there. Read the item by `git -C "$GC_DIR" show
@@ -270,7 +315,8 @@ work beads, one of the five words `gc bd close` accepts:
   `gc.work_commit` to that path instead (no `gc.work_branch` is needed); say so
   in the close reason.
 - `ran`: a completed run with no deliverable; its result goes in the close
-  reason. Omit commit and branch metadata.
+  reason. You can record a run report as evidence with the artifact flags
+  below. Omit the branch and let the recorder set or clear `gc.work_commit`.
 - `no-op`: no change was needed (already satisfied or duplicate); say why in
   the close reason. Omit commit and branch metadata.
 - `blocked` or `abandoned`: work could not be completed; name the blocker
@@ -333,8 +379,10 @@ fits instead, after recording it with its facts, and say so in the close
 reason. In this order: after the same non-empty binding guard that opens the
 shipped recipe below, record it with
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`
-(add every known commit, PR, review and evidence flag; `--artifact` is for
-`shipped` only, so keep a delivered file at a durable absolute path outside
+(add every known commit, PR, review and evidence flag. When the recorder's
+`provenance --help` lists `shipped|staged|ran` for files, use `--artifact`
+and `--sha256` for a staged file and omit `--commit`. In all cases, keep a
+delivered file at a durable absolute path outside
 your lane worktree, never a temporary directory, and name its directory with
 `--evidence-dir` and its path in the hand-back message); set `gc.outcome` as
 the bead's result contract asks and `gc.work_outcome=staged` (with a commit,
@@ -452,8 +500,8 @@ done
 printf 'Provenance binding: %s\n' "$PROVENANCE_PACK_ALIAS"
 ```
 
-The command writes one typed record per commit, PR, review, evidence directory,
-and work outcome.
+The command writes one typed record per commit, artifact, PR, review,
+evidence directory, and work outcome.
 It also writes compatibility metadata and never closes the bead. A recording
 failure stops the close; retry safely after resolving it, or record the
 bead's failure contract. Do not silently close with metadata alone.
@@ -469,10 +517,12 @@ holds its file path. Each known Codex round, gate, or read is an object:
  "sha":"<full reviewed SHA>", "ref":"<review record path or URL>"}
 ```
 
-Stages are `codex`, `gate`, and `read`. Include earlier rounds with their own
-SHAs and verdicts; never invent a pending gate's verdict. Use a distinct round
-number and immutable record per review. The summary only uses gate/read
-verdicts for the final commit. See README, Worker close provenance.
+Stages are `codex`, `gate`, and `read`. For `sha`, use the reviewed Git commit
+(40 lowercase hex digits) or the SHA-256 of the reviewed file or stage's
+`SHA256SUMS` manifest (64 lowercase hex digits). Include earlier rounds with
+their own SHAs and verdicts. Never invent a pending gate's verdict. Use a
+distinct round number and immutable record per review. The summary matches
+sealed reviews to the recorded artifact digest. See README, Worker close provenance.
 
 <!-- Compatibility: retain gc.work_commit, gc.work_outcome and gc.pr in
      gascity pack 0.1.x. Drop in 0.2.0 after city readers AND the core close
@@ -528,9 +578,13 @@ first run the same non-empty binding guard, then run one of these forms (add
 known PR/review/evidence flags). Use `ran` for a completed run with no
 deliverable:
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.
-A shipped artifact requires an absolute path to a regular file and the SHA-256
-of its contents in 64 lowercase hex digits. For a staged directory, supply its
-manifest file. Files inside a Git work tree must be ignored to use this form:
+For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit
+`--commit`. Supply the absolute path to a regular file and the SHA-256 of its
+contents in 64 lowercase hex digits. For a staged directory, pass the path to
+`SHA256SUMS` and hash that file. When recording `SHA256SUMS`, the recorder
+verifies each listed file in the folder against its digest, and the summary
+reads only the stored records. Git must ignore files inside a work tree.
+For a shipped file, run
 `gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`
 (`ARTIFACT_PATH` holds the file's absolute path, starting with `/`, and
 `ARTIFACT_SHA256` the SHA-256 of its contents). The recorder stores the

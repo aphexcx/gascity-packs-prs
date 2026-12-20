@@ -36,6 +36,14 @@ def test_claim_section_tolerates_omitted_lifecycle_keys() -> None:
     assert "An absent key is an empty value, never a failed claim." in claim
 
 
+def test_claim_evidence_uses_a_fresh_literal_path_after_lane_checks() -> None:
+    claim = fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0]
+    capture = "gc bd show ID --json | dcg create-new /abs/literal/claim.json"
+    assert claim.index("prove and pin your lane") < claim.index("mkdir -p /abs/literal") < claim.index(capture)
+    assert "choose a fresh literal filename" in claim
+    assert not re.search(r'gc bd show [^\n]*>\s*"?\$', fragment())
+
+
 def blocked_wait_paragraph() -> str:
     text = fragment()
     assert text.count("BOUNDED WAIT") == 1
@@ -165,6 +173,8 @@ STAGED_HAND_BACK = (
     # (b) the order: record, keys, hand-back message, give the bead back
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome staged`',
     "add every known commit, PR, review and evidence flag",
+    "When the recorder's `provenance --help` lists `shipped|staged|ran` for files, use "
+    "`--artifact` and `--sha256` for a staged file and omit `--commit`.",
     # a delivered file outlives the lane, as a shipped artifact does
     "keep a delivered file at a durable absolute path outside your lane worktree, never a "
     "temporary directory, and name its directory with `--evidence-dir` and its path in the "
@@ -389,10 +399,13 @@ RAN_AND_ARTIFACT_CLOSE = (
     # The ran form, in the words of the recorder's help.
     "Use `ran` for a completed run with no deliverable: "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome ran`.',
-    # The artifact form and its conditions, in the words of the recorder's help.
-    "A shipped artifact requires an absolute path to a regular file and the SHA-256 of its "
-    "contents in 64 lowercase hex digits. For a staged directory, supply its manifest file. "
-    "Files inside a Git work tree must be ignored to use this form: "
+    # Shipped files, staged manifests and run reports use the same verifier.
+    "For `shipped`, `staged` or `ran`, pair `--artifact` with `--sha256` and omit `--commit`. "
+    "Supply the absolute path to a regular file and the SHA-256 of its contents in 64 lowercase "
+    "hex digits. For a staged directory, pass the path to `SHA256SUMS` and hash that file. "
+    "When recording `SHA256SUMS`, the recorder verifies each listed file in the folder "
+    "against its digest, and the summary reads only the stored records. "
+    "Git must ignore files inside a work tree. For a shipped file, run "
     '`gc "$PROVENANCE_PACK_ALIAS" provenance record "$CLAIMED_BEAD_ID" --outcome shipped '
     '--artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"`',
     "The recorder stores the verified path in `gc.work_commit`.",
@@ -700,24 +713,31 @@ def test_session_outside_a_lane_creates_no_worktree_and_fails_closed_no_lane() -
         "no conditional workspace paragraph: there is no fallback to condition"
     )
 
-    # ONE paragraph for a session outside a lane, after the primary text.
+    # Check the commands, the comparison and the no-lane rule in order.
     workspace = workspace_section()
     opener = "A session outside a gc-made lane has no lane"
-    no_lane = [para for para in paragraphs(workspace) if para.startswith(opener)]
-    assert len(no_lane) == 1, "exactly one no-lane paragraph"
-    para = " ".join(no_lane[0].split())
+    assert workspace.count(opener) == 1
     assert workspace.index("You never pick, create, or hunt for") < workspace.index(opener)
-    # The three-part boundary test, in order, then the rule that depends on it.
+    para = " ".join(workspace[workspace.index(opener):workspace.index("After the claim, compare")].split())
     probes = (
-        '`git -C "$GC_DIR" rev-parse --show-toplevel` is `$GC_DIR` itself',
-        "that top-level is neither the rig root (`$GC_RIG_ROOT`) nor inside it",
-        '`git -C "$GC_DIR" rev-parse --git-common-dir` is the rig root\'s `.git`',
+        "Prove the lane before you write, with the three-part boundary test.",
+        "git -C /work/lane rev-parse --show-toplevel",
+        "git -C /work/lane rev-parse --git-common-dir",
+        "git -C /work/lane branch --show-current",
+        "resolve relative paths from the lane and all symlinks before checking",
+        "that the first two paths both equal `$GC_DIR`",
+        "which must be neither `$GC_RIG_ROOT` nor inside it",
+        "and the third equals `$GC_RIG_ROOT/.git`",
+        "When any part fails",
+        "`gc.failure_class=no-lane`",
     )
-    positions = [para.index(probe) for probe in probes]
-    assert positions == sorted(positions), para
+    previous = -1
+    for probe in probes:
+        position = para.find(probe)
+        assert position > previous, f"missing or out of order: {probe!r}"
+        previous = position
     for clause in (
         "this role has no `work_dir` in your city",
-        "Prove the lane before you write, with the three-part boundary test",
         "When any part fails (`$GC_DIR` is the rig root, a directory inside it, or a checkout of another repository)",
         "create no worktree and write nothing into the rig checkout: no `switch`, no detach, no branch, no commit there",
         'Read the item by `git -C "$GC_DIR" show <commit>:<path>` and `git -C "$GC_DIR" log -1 <commit>` only',
@@ -728,7 +748,6 @@ def test_session_outside_a_lane_creates_no_worktree_and_fails_closed_no_lane() -
         "A formula step whose own text creates the item's worktree (`do-work/prepare-worktree` in the rig root) runs unchanged",
     ):
         assert clause in para, f"the no-lane paragraph lacks: {clause!r}"
-    assert positions[-1] < para.index("When any part fails") < para.index("`gc.failure_class=no-lane`")
 
     # README, Worker workspaces: the same rule, and no fallback left half-removed.
     readme = " ".join(README.read_text(encoding="utf-8").split())
@@ -1065,10 +1084,10 @@ def test_close_says_the_recorder_also_records_waits() -> None:
         "It records `waits`, the wait above, too")
 
 
-# The staged hand-back and the bounded wait read as they did at a67bc498, byte for byte.
+# Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("0ff433ecccfb6b68b4ff417f1b5eb9d6beb5617522ab37e865f82deee16a3bfd", "\n\n"),
+        ("9bf58e2f7ad657d554ed365107fea1239c9b79ac383cf4ef79805a1713ce980e", "\n\n"),
     "BOUNDED WAIT:":
         ("d4a017acd025deef98ac950b94dd052db7b71a92256847269f25fc39ec982d3d", "\n\n"),
     "The staged hand-back is the second exception":
