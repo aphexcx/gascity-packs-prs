@@ -787,7 +787,9 @@ def main(argv: list[str]) -> int:
                     )
                     via = "adapter"
                     result = common.publish_via_adapter(**publish_kwargs)
-    except common.AdapterTimeout:
+        if via == "adapter" and not common.has_publish_receipt(result):
+            raise common.AdapterResponseLost("missing adapter receipt")
+    except common.AdapterResponseLost:
         # Direct publishes have no receipt lookup. Never make a second send.
         result = {"delivered": None, "failure_kind": "unknown", "idempotency_key": idempotency_key}
     except (common.AdapterError, common.GCAPIError) as exc:

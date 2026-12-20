@@ -50,7 +50,9 @@ a code span, or pass --raw to send the body byte-for-byte verbatim.
 
 Receipt: on success the command prints a terse JSON receipt — delivered
 flag, message_id, conversation_id, and thread_ts when threaded (gp-9e7).
-After a gc send timeout, reply-current checks the receipt by idempotency_key.
+After a lost gc response, reply-current checks the receipt once by idempotency_key.
+Direct adapter sends have no receipt lookup. If the response is lost or
+unreadable, the command reports unknown delivery with the original key.
 If delivered is null (failure_kind "unknown"), the reply may have landed,
 so read the thread and never resend, even though the command exits nonzero.
 A delivered=false receipt adds failure_kind, plus an error message when
