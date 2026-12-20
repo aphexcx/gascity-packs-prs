@@ -337,19 +337,45 @@ def test_outbound_timeout_checks_receipt_without_reposting(monkeypatch, capsys, 
         assert "read the thread" in output.err and "do not resend" in output.err
 
 
-@pytest.mark.parametrize("ending", [
+LOST_ENDINGS = [
     500, 502, 503, 504, "reset_read", "reset_headers", "closed", "cut_body",
     "wrapped_reset", "bad_json", "empty", "no_receipt", "invalid_delivery",
-])
-def test_outbound_lost_response_checks_receipt_once(monkeypatch, capsys, ending):
-    rc, common = _import_modules()
-    calls = []
+]
 
+
+def _lost_response(req, ending):
     class BrokenResponse(io.BytesIO):
         def read(self):
             if ending == "reset_read":
                 raise ConnectionResetError("reset while reading")
             raise http.client.IncompleteRead(b'{"Receipt":', 40)
+
+    if isinstance(ending, int):
+        raise urllib.error.HTTPError(req.full_url, ending, "unavailable", {}, io.BytesIO())
+    if ending == "timeout":
+        raise TimeoutError("reply stalled")
+    if ending == "reset_headers":
+        raise ConnectionResetError("reset before headers")
+    if ending == "wrapped_reset":
+        raise urllib.error.URLError(ConnectionResetError("reset during write"))
+    if ending == "closed":
+        raise http.client.RemoteDisconnected("closed without response")
+    if ending in ("reset_read", "cut_body"):
+        return BrokenResponse()
+    adapter = req.full_url.endswith("/publish")
+    return io.BytesIO({
+        "bad_json": b'{"Receipt":',
+        "empty": b"",
+        "no_receipt": b'{}' if adapter else b'{"Receipt":{}}',
+        "invalid_delivery": (b'{"delivered":"false"}' if adapter
+                             else b'{"Receipt":{"Delivered":"false"}}'),
+    }[ending])
+
+
+@pytest.mark.parametrize("ending", LOST_ENDINGS)
+def test_outbound_lost_response_checks_receipt_once(monkeypatch, capsys, ending):
+    rc, common = _import_modules()
+    calls = []
 
     def urlopen(req, *, timeout):
         url = urllib.parse.urlsplit(req.full_url)
@@ -360,22 +386,7 @@ def test_outbound_lost_response_checks_receipt_once(monkeypatch, capsys, ending)
             return io.BytesIO(b'{"Delivered":null}')
         assert url.path.endswith("/extmsg/outbound")
         assert json.loads(req.data)["idempotency_key"] == "sent-key"
-        if isinstance(ending, int):
-            raise urllib.error.HTTPError(req.full_url, ending, "unavailable", {}, io.BytesIO())
-        if ending == "reset_headers":
-            raise ConnectionResetError("reset before headers")
-        if ending == "wrapped_reset":
-            raise urllib.error.URLError(ConnectionResetError("reset during write"))
-        if ending == "closed":
-            raise http.client.RemoteDisconnected("closed without response")
-        if ending in ("reset_read", "cut_body"):
-            return BrokenResponse()
-        return io.BytesIO({
-            "bad_json": b'{"Receipt":',
-            "empty": b"",
-            "no_receipt": b'{"Receipt":{}}',
-            "invalid_delivery": b'{"Receipt":{"Delivered":"false"}}',
-        }[ending])
+        return _lost_response(req, ending)
 
     monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
@@ -445,8 +456,9 @@ def test_mention_only_listing_cannot_rule_out_group_publish(monkeypatch, capsys)
     assert sends == ["outbound"]
 
 
+@pytest.mark.parametrize("ending", ["timeout", *LOST_ENDINGS])
 @pytest.mark.parametrize("route", ["explicit", "mention_only", "fallback"])
-def test_adapter_timeout_reports_unknown_without_lookup(monkeypatch, capsys, route):
+def test_adapter_lost_response_reports_unknown_without_lookup(monkeypatch, capsys, route, ending):
     rc, common = _import_modules()
     calls = []
 
@@ -456,7 +468,7 @@ def test_adapter_timeout_reports_unknown_without_lookup(monkeypatch, capsys, rou
         calls.append(urllib.parse.urlsplit(req.full_url).path.rsplit("/", 1)[-1])
         if calls[-1] == "outbound":
             return io.BytesIO(b'{"Receipt":{"Delivered":false,"FailureKind":"auth"}}')
-        raise TimeoutError("adapter reply stalled")
+        return _lost_response(req, ending)
 
     monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: True)
@@ -476,6 +488,34 @@ def test_adapter_timeout_reports_unknown_without_lookup(monkeypatch, capsys, rou
     assert receipt["delivered"] is None and receipt["failure_kind"] == "unknown"
     assert receipt["idempotency_key"] == "sent-key"
     assert "read the thread, do not resend" in output.err
+
+
+@pytest.mark.parametrize("failure", [400, 422, "refused", "receipt"])
+def test_definite_adapter_failure_is_not_unknown(monkeypatch, capsys, failure):
+    rc, common = _import_modules()
+    calls = []
+
+    def urlopen(req, *, timeout):
+        calls.append(req.get_method())
+        if failure == "refused":
+            raise urllib.error.URLError(ConnectionRefusedError())
+        if failure == "receipt":
+            return io.BytesIO(b'{"delivered":false,"failure_kind":"auth"}')
+        raise urllib.error.HTTPError(req.full_url, failure, "rejected", {}, io.BytesIO())
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", urlopen)
+    assert rc.main(["--conversation-id", "C0123ROOM", "--reply-to", "1690.5",
+                    "--body", "hi", "--via", "adapter"]) == 1
+    assert json.loads(capsys.readouterr().out)["delivered"] is False
+    assert calls == ["POST"]
+
+
+def test_help_distinguishes_lost_gc_and_adapter_responses():
+    help_text = (PACK_DIR / "commands/reply-current/help.md").read_text()
+    assert "lost gc response" in help_text
+    assert "checks the receipt once by idempotency_key" in help_text
+    assert "no receipt lookup" in help_text
+    assert "read the thread and never resend" in help_text
 
 
 def test_late_post_replays_same_key_without_second_slack_send(monkeypatch, capsys):

@@ -1,5 +1,6 @@
 """Keep the pack's HTTP clients away from Slack and any running local gc."""
 
+import contextlib
 import io
 import ipaddress
 import json
@@ -7,21 +8,101 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
+import tempfile
 import urllib.request
 import weakref
 
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def only_test_servers(monkeypatch, tmp_path_factory):
-    # A loopback address alone is not enough. Only allow a socket while a
-    # server started by this test is actually listening at that address.
+def _offline_command(item, argv):
+    """Only the pack's offline build, doctor and guard harnesses need exceptions."""
+    source = item.path.name
+    program = Path(argv[0]).name
+    if source == "test_adapter_run_sh.py":
+        return program == "run.sh" or argv[:2] in (["git", "check-ignore"], ["git", "ls-files"])
+    if source == "test_prebuilt_adapter.py":
+        return program == "run.sh" or (
+            program == "sh" and len(argv) > 1
+            and Path(argv[1]).name in {"_cli.sh", "import-app.sh", "check-binaries.sh"})
+    if source == "test_doctor_env.py":
+        return program in {"check-env.sh", "check-funnel.sh"}
+    if source == "test_cli_sh.py":
+        if argv[:2] == ["/bin/sh", "-c"]:
+            return item.name == "test_cli_manual_build_replaces_legacy_wrapper"
+        return program in {"cc", "gcc", "check-binaries.sh"} or (
+            program in {"import-app.sh", "map-channel.sh", "map-rig.sh", "sync-commands.sh",
+                        "enable-room-launch.sh", "post-message.sh"} and argv[1:2] == ["--marker"])
+    if source == "test_network_guard.py":
+        return argv == [sys.executable, "-I", "-m", "pytest", "-q", "--tb=short", "test_probes.py"]
+    return False
+
+
+class _Violations:
+    """Share one log across CLI interpreters and forked test workers."""
+
+    def __init__(self, stack):
+        self.stack = stack
+        self.path = None
+
+    def shared_path(self):
+        if self.path is None:
+            self.path = Path(self.stack.enter_context(tempfile.TemporaryDirectory())) / "refused"
+        return self.path
+
+    def record(self, operation):
+        with self.shared_path().open("a", encoding="utf-8") as log:
+            print(operation, file=log)
+
+    def check(self):
+        if self.path is not None and self.path.exists():
+            refused = self.path.read_text().splitlines()
+            pytest.fail(f"blocked {len(refused)} unexpected operation(s): {refused}")
+
+
+# Python audit hooks cannot be removed. Activate this one only during a pack
+# test, including setup and finalizers for fixtures wider than function scope.
+_active = None
+
+
+def _check_launch(event, args):
+    if _active is None:
+        return
+    if event == "os.fork":
+        # The child inherits our socket patches, but not a shared Python list.
+        _active.shared_path()
+    elif event in {"os.system", "os.exec", "os.spawn", "os.posix_spawn"}:
+        _active.record(event)
+        raise PermissionError(f"unguarded child: {event}")
+
+
+sys.addaudithook(_check_launch)
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_protocol(item):
+    global _active
+    with contextlib.ExitStack() as stack, pytest.MonkeyPatch.context() as monkeypatch:
+        _active = _Violations(stack)
+        try:
+            _only_test_servers(item, monkeypatch, _active)
+            return (yield)
+        finally:
+            _active = None
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    yield
+    # Clients may deliberately swallow errors. Fail even then.
+    _active.check()
+
+
+def _only_test_servers(item, monkeypatch, violations):
     listeners = weakref.WeakSet()
-    refused = []
     listen = socket.socket.listen
     popen = subprocess.Popen.__init__
-    child_log = None
 
     def record_listener(sock, *args, **kwargs):
         listen(sock, *args, **kwargs)
@@ -36,7 +117,7 @@ def only_test_servers(monkeypatch, tmp_path_factory):
         def checked(sock, address):
             if sock.family in (socket.AF_INET, socket.AF_INET6):
                 if address[:2] not in allowed():
-                    refused.append(address[:2])
+                    violations.record(address[:2])
                     raise ConnectionRefusedError(f"no test server at {address}")
             return connect(sock, address)
 
@@ -46,28 +127,26 @@ def only_test_servers(monkeypatch, tmp_path_factory):
         # CLI tests start fresh interpreters, some with a clean environment.
         # Give them the listening addresses at launch and collect violations
         # even if the command catches the exception and exits successfully.
-        nonlocal child_log
-        if isinstance(args, (tuple, list)) and Path(args[0]).name.startswith("python"):
-            if child_log is None:
-                child_log = tmp_path_factory.mktemp("cli-network") / "refused"
+        argv = [os.fsdecode(arg) for arg in args] if isinstance(args, (tuple, list)) else []
+        if pos or kwargs.get("shell") or kwargs.get("executable") is not None:
+            argv = []
+        if (len(argv) > 1 and argv[0] == sys.executable
+                and (argv[1] in ("-c", "-m") or not argv[1].startswith("-"))):
             env = dict(os.environ if kwargs.get("env") is None else kwargs["env"])
             guard_dir = str(Path(__file__).with_name("cli_guard"))
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (guard_dir, env.get("PYTHONPATH"))))
             env["TEST_LISTENERS"] = json.dumps(sorted(allowed()))
-            env["TEST_REFUSED_LOG"] = str(child_log)
+            env["TEST_REFUSED_LOG"] = str(violations.shared_path())
             kwargs["env"] = env
+        elif not argv or not _offline_command(item, argv):
+            violations.record("unguarded child")
+            raise PermissionError("unguarded child")
         popen(self, args, *pos, **kwargs)
 
     monkeypatch.setattr(socket.socket, "listen", record_listener)
     monkeypatch.setattr(socket.socket, "connect", guard(socket.socket.connect))
     monkeypatch.setattr(socket.socket, "connect_ex", guard(socket.socket.connect_ex))
     monkeypatch.setattr(subprocess.Popen, "__init__", start_child)
-    yield
-    # Clients may deliberately swallow connection errors. Fail even then.
-    if child_log is not None and child_log.exists():
-        refused.extend(child_log.read_text().splitlines())
-    if refused:
-        pytest.fail(f"blocked {len(refused)} unexpected connection(s): {refused}")
 
 
 @pytest.fixture

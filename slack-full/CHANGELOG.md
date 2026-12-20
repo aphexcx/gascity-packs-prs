@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a direct adapter publish loses its response, `reply-current` reports
+  `delivered: null` with the original key. This includes dropped connections,
+  server errors and unreadable receipts on all adapter routes. The command
+  never repeats the send.
+
 - **Mention-only deliveries and bot tags** (gp-00be, the follow-up of
   gp-expz). A mention-only delivery stays provisional until gc establishes
   it: a `pending` receipt is followed to gc's conclusion before the room can

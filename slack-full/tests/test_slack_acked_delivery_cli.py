@@ -14,8 +14,10 @@ import http.server
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -84,9 +86,28 @@ def test_n1_drain_unacked_fail_open_adapter_down(tmp_path: pathlib.Path, disconn
     )
     elapsed = time.monotonic() - start
     assert res.returncode == 0, f"drain-unacked must fail open with exit 0; stderr={res.stderr!r}"
+    assert "fail-open" in res.stdout
     lines = [ln for ln in res.stdout.strip().splitlines() if ln.strip()]
     assert len(lines) == 1, f"expected exactly 1 output line, got {lines!r}"
     assert elapsed < 2.5, f"exceeded hard bound: {elapsed:.2f}s"
+
+
+def test_n1_drain_unacked_fail_open_connection_refused() -> None:
+    # A private, bound socket with no listener produces a real ECONNREFUSED
+    # without releasing a TCP port. Keep the Unix socket path short on macOS.
+    with tempfile.TemporaryDirectory(dir="/tmp") as root, socket.socket(socket.AF_UNIX) as reserved:
+        path = os.path.join(root, "adapter.sock")
+        reserved.bind(path)
+        start = time.monotonic()
+        res = _run_cmd(
+            "slack_chat_ack.py",
+            ["drain-unacked", "--session", "session-example", "--incarnation", "tok-1"],
+            env={"GC_SERVICE_SOCKET": path, "GC_CITY_PATH": root, "GC_CITY_NAME": "test-city"},
+        )
+        assert time.monotonic() - start < 2.5
+    assert res.returncode == 0, res.stderr
+    assert len(res.stdout.splitlines()) == 1
+    assert "fail-open" in res.stdout and "Connection refused" in res.stdout
 
 
 def test_n1_drain_unacked_fail_open_missing_socket(tmp_path: pathlib.Path) -> None:
