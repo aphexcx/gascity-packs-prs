@@ -893,9 +893,11 @@ name = "<seat>"
 inject_fragments_append = ["slack-v0"]
 ```
 
-Keep any existing entries in that list. A seat without the fragment has the
-rules only from the once-per-run copy and loses them at a context compaction
-until the next adapter start.
+Keep any existing entries in that list. The seat's prompt must be a
+`.template.md` template so gc renders fragments: a plain `.md` prompt takes
+the line and composes nothing. A seat without the fragment has the rules only
+from the once-per-run copy and loses them at a context compaction until the
+next adapter start.
 
 ## Install
 

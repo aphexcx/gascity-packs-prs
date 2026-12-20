@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // company_reminder_test.go — the compact company reminder: the
@@ -471,27 +472,40 @@ func TestCompanySettleRecordsOnlyQuotedLines(t *testing.T) {
 
 // TestCompanyRekeyedTargetRefreezesView — a target re-resolved to a new
 // session by a binding heal renders against the new session's record, not a
-// view frozen for the old session.
+// view frozen for the old session. The re-key here comes from the session
+// guard (no 404 POST released the key), so only the re-key itself can drop the
+// old view.
 func TestCompanyRekeyedTargetRefreezesView(t *testing.T) {
 	var mu sync.Mutex
 	posts := map[string][]string{}
+	mainAlive := true
+	mainPosts := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages") {
-			var m gcSessionMessageRequest
-			_ = json.NewDecoder(r.Body).Decode(&m)
-			mu.Lock()
-			posts[r.URL.Path] = append(posts[r.URL.Path], m.Message)
-			n := len(posts[r.URL.Path])
-			mu.Unlock()
-			if strings.Contains(r.URL.Path, "/session/ollie-main/") && n > 1 {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case isGuardGET(r):
+			if strings.Contains(r.URL.Path, "/session/ollie-main") && !mainAlive {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			var m gcSessionMessageRequest
+			_ = json.NewDecoder(r.Body).Decode(&m)
+			posts[r.URL.Path] = append(posts[r.URL.Path], m.Message)
+			if strings.Contains(r.URL.Path, "/session/ollie-main/") {
+				mainPosts++
+				if mainPosts == 2 {
+					w.WriteHeader(http.StatusInternalServerError) // retryable: the view stays frozen
+					return
+				}
+			}
+			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"status":"delivered"}`))
-			return
+		default:
+			w.WriteHeader(http.StatusOK)
 		}
-		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(srv.Close)
 	l1 := companyExcerptLine{TS: "1700000000.000101", User: "U0OTHER1", Text: "first line"}
@@ -499,16 +513,27 @@ func TestCompanyRekeyedTargetRefreezesView(t *testing.T) {
 	bf := roomBinding("ollie-main")
 	h := newCompanyHarness(t, srv.URL, &df, &bf, 4)
 	setFixedClock(h)
+	h.gw.verifySessions = true
 	h.gw.hydrate = func(CompanyMessage) companyHydration {
 		return companyHydration{RootProvenance: companyRootProvenanceUnverified, ContextStatus: companyContextAvailable, Excerpt: []companyExcerptLine{l1}}
 	}
 	h.openBarrier()
+	clearGuardCache := func() {
+		h.gw.sessionCacheMu.Lock()
+		h.gw.sessionCache = map[string]time.Time{}
+		h.gw.sessionCacheMu.Unlock()
+	}
 
 	admitAmbient(t, h, "1700000000.000700", "one") // ollie-main has l1 and the rules
-	admitAmbient(t, h, "1700000000.000710", "two") // 404: ollie-main is gone
+	admitAmbient(t, h, "1700000000.000710", "two") // 500: pending, view frozen (l1 counted)
 	reloadRoomBindings(t, h, roomBinding("ollie-new"))
-	h.gw.deliverReceipt(roomOrigin("1700000000.000710")) // 404 again -> re-keyed to ollie-new
+	mu.Lock()
+	mainAlive = false
+	mu.Unlock()
+	clearGuardCache()
+	h.gw.deliverReceipt(roomOrigin("1700000000.000710")) // guard 404 -> re-keyed to ollie-new
 	h.wait()
+	clearGuardCache()
 	h.gw.deliverReceipt(roomOrigin("1700000000.000710"))
 	h.wait()
 	mu.Lock()

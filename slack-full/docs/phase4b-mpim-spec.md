@@ -123,8 +123,9 @@ per-receipt `TargetDelivery` map:
 4. Per-target delivery loop, idempotency keys, sweep, generation
    counters, `computeReceiptStatus` — reused verbatim from the DM
    worker.
-5. Reminder: a dedicated mpim renderer (group framing, member
-   context, provenance line per the allowlist rule).
+5. Reminder: the compact company reminder with the `mpim` wake kind
+   and group DM context (docs/company-rooms.md, Reminder Form); the
+   allowlist provenance verdict stays on the receipt, unprinted.
 
 ## Hydration (pinned — review C5/C14)
 
