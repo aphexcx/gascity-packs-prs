@@ -1,4 +1,5 @@
-At def2deff (tests + fix).
+The tests and the fix as committed in def2deff: the run used the working tree, and the commit
+followed about 25 s later with no edit between (go vet and the verify skill ran in that gap).
 Command: GOMAXPROCS=4 go test -count=3 -v -run '^(TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft|TestAckedDeliveryScenario4AdapterSIGKILLRestart|TestOwedRecordRetiredDuringTheRetryPassIsNotStranded)$' .
 
 === RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart

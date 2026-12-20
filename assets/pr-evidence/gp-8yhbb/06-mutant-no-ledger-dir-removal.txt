@@ -1,5 +1,6 @@
 Mutant (overlay): start-up skips removeAckedSaveTemps for the ledger directory.
 Expected: the start-up test and Scenario 4 FAIL.
+Command: GOMAXPROCS=4 go test -overlay=<m2> -count=2 -v -run '^(TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft|TestAckedDeliveryScenario4AdapterSIGKILLRestart)$' .
 
 === RUN   TestAckedDeliveryScenario4AdapterSIGKILLRestart
 === PAUSE TestAckedDeliveryScenario4AdapterSIGKILLRestart
