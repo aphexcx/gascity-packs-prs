@@ -443,8 +443,8 @@ func renderSynthesisBlock(b *strings.Builder, synthesis json.RawMessage) {
 }
 
 // isPeerKind reports whether a wake kind is a company-bot leg — peer_delegation,
-// peer_result, or the uncorrelated peer_input — so the reminder is framed with
-// the company_bot author class and peer_only authority.
+// peer_result, or the uncorrelated peer_input — so the reminder names the
+// author class "agent" and prints the wake kind beside it.
 func isPeerKind(kind string) bool {
 	return kind == wakeKindPeerDelegation || kind == wakeKindPeerResult || kind == wakeKindPeerInput
 }

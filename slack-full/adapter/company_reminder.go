@@ -164,11 +164,6 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 		body:     text,
 		files:    strings.TrimRight(files.String(), "\n"),
 	}.assemble(text)
-	if in.View != nil && in.View.Rules {
-		// K5, once per session per adapter run: a session whose prompt lacks
-		// the slack-v0 fragment has no other source for these rules.
-		slot = strings.TrimRight(slot, "\n") + "\n\n" + companyTurnRules
-	}
 
 	var b strings.Builder
 	b.WriteString("<system-reminder>\n")
@@ -193,6 +188,14 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	// K4: company rooms carry text from outside the operator's team and from
 	// other agents, read by seats that can hold customer credentials.
 	b.WriteString(companyReminderTrustLine)
+	if in.View != nil && in.View.Rules {
+		// K5, once per session per adapter run: a session whose prompt lacks
+		// the slack-v0 fragment has no other source for these rules. Written
+		// below the trust line, outside the sender's text, so Slack text that
+		// imitates this block stays above the line and reads as data.
+		b.WriteString(companyTurnRules)
+		b.WriteString("\n")
+	}
 	// K1: the main session's Reply line, bound to the turn. Kept in place of
 	// --conversation-id/--reply-to: the turn ref is minted per delivery and
 	// reply-current refuses a company reply without it, so only the reminder
@@ -350,7 +353,7 @@ func needsCompanyView(td TargetDelivery) bool {
 // companyTargetView computes one target's view from the session's record: a
 // context line counts as delivered when the session got it as its own wake,
 // it was quoted to the session in a delivered reminder, or the session's own
-// agent wrote it. K5 is claimed here; releaseCompanyViews re-arms a claim that
+// agent wrote it. K5 is claimed here; freezeCompanyTargetView re-arms a claim that
 // was never persisted.
 func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDelivery, channel, originTS string, h companyHydration) *companyRenderView {
 	audience := companySessionAudience(td)
@@ -370,103 +373,82 @@ func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDeliv
 	return view
 }
 
-// companyViewsFor computes the view of every target of r that still needs one.
-func (g *companyGateway) companyViewsFor(r *IngressReceipt, dir *CompanyDirectory, channel, originTS string, h companyHydration) map[string]*companyRenderView {
-	views := make(map[string]*companyRenderView)
-	keys := make([]string, 0, len(r.Targets))
-	for key, td := range r.Targets {
-		if needsCompanyView(td) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		views[key] = g.companyTargetView(dir, r.Targets[key], channel, originTS, h)
-	}
-	return views
-}
-
-// applyCompanyViews sets each computed view on a target that still needs one
-// (inside a commitReceipt apply) and reports which keys took one.
-func applyCompanyViews(cur *IngressReceipt, views map[string]*companyRenderView) map[string]bool {
-	applied := make(map[string]bool, len(views))
-	for key, view := range views {
-		td, ok := cur.Targets[key]
-		if !ok || !needsCompanyView(td) {
-			continue
-		}
-		td.View = view
-		cur.Targets[key] = td
-		applied[key] = true
-	}
-	return applied
-}
-
-// releaseCompanyViews re-arms the K5 claim of every computed view that did not
-// reach the receipt, so the session's next delivery carries the rules.
-func (g *companyGateway) releaseCompanyViews(r *IngressReceipt, views map[string]*companyRenderView, applied map[string]bool) {
-	for key, view := range views {
-		if applied[key] || !view.Rules {
-			continue
-		}
-		if td, ok := r.Targets[key]; ok {
-			g.turnRules.unmark(companySessionAudience(td))
-		}
-	}
-}
-
-// freezeCompanyRender persists, before any POST, everything a redrive must
-// render byte-identically. When the receipt has no hydration and a bound
-// target is pending, fetch supplies the bundle; the names are resolved into
-// it and it is committed together with every pending target's view. A target
-// that still lacks a view afterwards (one a binding heal added, or one
-// recorded before this form) gets it in a second commit. Returns the frozen
-// hydration.
+// freezeCompanyRender freezes the hydration once, before any POST: when the
+// receipt has none and a bound target is pending, fetch supplies the bundle
+// and the author names are resolved into it in the same commit, so a redrive
+// renders the same names. Returns the frozen hydration. Each target's view
+// freezes later, right before its own first POST (freezeCompanyTargetView).
 func (g *companyGateway) freezeCompanyRender(r *IngressReceipt, dir *CompanyDirectory, msg CompanyMessage, logPrefix string, fetch func() companyHydration) (companyHydration, error) {
-	id := r.ID
-	channel, originTS := r.Origin.ChannelID, r.Origin.TS
 	if len(r.Hydration) == 0 && hasPendingBoundTarget(r) {
 		hy := fetch()
 		g.freezeCompanyNames(dir, msg, &hy)
 		data, merr := json.Marshal(hy)
 		if merr != nil {
-			log.Printf("%s: marshal hydration %s: %v", logPrefix, id, merr)
+			log.Printf("%s: marshal hydration %s: %v", logPrefix, r.ID, merr)
 			return companyHydration{}, merr
 		}
-		views := g.companyViewsFor(r, dir, channel, originTS, hy)
-		var applied map[string]bool
 		if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 			cur.Hydration = data
-			applied = applyCompanyViews(cur, views)
 		}); err != nil {
-			g.releaseCompanyViews(r, views, nil)
-			log.Printf("%s: freeze hydration %s (leaving pending, no delivery): %v", logPrefix, id, err)
+			log.Printf("%s: freeze hydration %s (leaving pending, no delivery): %v", logPrefix, r.ID, err)
 			return companyHydration{}, err
 		}
-		g.releaseCompanyViews(r, views, applied)
 	}
 	var hydration companyHydration
 	if len(r.Hydration) > 0 {
 		_ = json.Unmarshal(r.Hydration, &hydration)
 	}
-	views := g.companyViewsFor(r, dir, channel, originTS, hydration)
-	if len(views) == 0 {
-		return hydration, nil
-	}
-	var applied map[string]bool
-	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-		applied = applyCompanyViews(cur, views)
-	}); err != nil {
-		g.releaseCompanyViews(r, views, nil)
-		log.Printf("%s: freeze render view %s (leaving pending, no delivery): %v", logPrefix, id, err)
-		return companyHydration{}, err
-	}
-	g.releaseCompanyViews(r, views, applied)
 	return hydration, nil
 }
 
+// freezeCompanyTargetView persists one target's view right before its first
+// POST, after the session guard let it through: a view frozen earlier could
+// describe a runtime the gateway then materializes or boots afresh. Every
+// redrive of the target reuses it, so its bytes stay the same under the same
+// Idempotency-Key. Returns the target carrying its frozen view.
+func (g *companyGateway) freezeCompanyTargetView(r *IngressReceipt, key string, td TargetDelivery, dir *CompanyDirectory, h companyHydration) (TargetDelivery, error) {
+	if !needsCompanyView(td) {
+		return td, nil
+	}
+	view := g.companyTargetView(dir, td, r.Origin.ChannelID, r.Origin.TS, h)
+	applied := false
+	err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		applied = false
+		stored, ok := cur.Targets[key]
+		if !ok || !needsCompanyView(stored) {
+			return
+		}
+		stored.View = view
+		cur.Targets[key] = stored
+		applied = true
+	})
+	if (err != nil || !applied) && view.Rules {
+		g.turnRules.unmark(companySessionAudience(td))
+	}
+	if err != nil {
+		return td, err
+	}
+	if stored, ok := r.Targets[key]; ok && stored.View != nil {
+		td.View = stored.View
+	}
+	return td, nil
+}
+
+// dropCompanyView clears a target's frozen view when the session it described
+// is gone (the guard or the POST found it missing, and a heal re-resolves or
+// materializes it), re-arming the K5 claim it held. gc releases the
+// Idempotency-Key when the session is missing, so the next POST may freeze new
+// bytes under the same key.
+func (g *companyGateway) dropCompanyView(td TargetDelivery) TargetDelivery {
+	if td.View != nil && td.View.Rules {
+		g.turnRules.unmark(companySessionAudience(td))
+	}
+	td.View = nil
+	return td
+}
+
 // settleCompanyRenderRecords runs after a finalize commit: a target that
-// reached delivered records the turn and every context line it showed as
+// reached delivered records the turn and the context lines it quoted as
 // delivered to its session; one that failed re-arms the K5 claim its view held.
 func (g *companyGateway) settleCompanyRenderRecords(r *IngressReceipt, results map[string]TargetDelivery, hydration companyHydration) {
 	channel, originTS := r.Origin.ChannelID, r.Origin.TS
@@ -474,9 +456,14 @@ func (g *companyGateway) settleCompanyRenderRecords(r *IngressReceipt, results m
 		audience := companySessionAudience(td)
 		switch td.Status {
 		case companyTargetDelivered:
+			// The turn and the lines it quoted; a line it only counted was
+			// already in the record, and after a boot emptied the record the
+			// new runtime never saw it.
 			tss := []string{originTS}
 			for _, l := range companyContextLines(hydration, originTS) {
-				tss = append(tss, l.TS)
+				if !td.View.delivered(l.TS) {
+					tss = append(tss, l.TS)
+				}
 			}
 			g.deliveredLines.record(audience, channel, tss...)
 		case companyTargetFailed:

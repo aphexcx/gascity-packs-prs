@@ -394,6 +394,21 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 			log.Printf("company mpim: woken agent left directory receipt=%s session=%s agent=%s", id, td.Session, td.Agent)
 			continue
 		}
+		// Freeze this target's render view (the context lines counted, the
+		// turn rules) right before its first POST, now that the guard found
+		// the session; redrives reuse it. A write failure is retryable.
+		var verr error
+		td, verr = g.freezeCompanyTargetView(r, key, td, dir, hydration)
+		if verr != nil {
+			td.Attempts++
+			td.UpdatedAt = now
+			td.Status = companyTargetPending
+			td.Detail = "render view write: " + verr.Error()
+			results[key] = td
+			g.deliveryFailures.Add(1)
+			log.Printf("company mpim: render view write receipt=%s session=%s: %v", id, td.Session, verr)
+			continue
+		}
 		ptr := companyPointerFromTarget(r, nil, td, threadRootTS, now)
 		ptr.OwnerAppID = appID
 		ptr, perr := persistCurrentTurn(g.turnsDir, ptr)

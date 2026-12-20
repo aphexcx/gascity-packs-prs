@@ -23,6 +23,11 @@ import (
 // never suppress context for it. The conservative failure direction is
 // always the full quote.
 //
+// The company gateway keeps its own instance, keyed (session, channel):
+// its reminders count a context line the session already had instead of
+// quoting it again, and a gateway materialize or boot forgets that
+// session's audiences (forgetTarget).
+//
 // In-memory like peerContextBuffer and threadContextCache: a restart
 // forgets delivery history and the next preamble re-quotes in full — a
 // one-time duplicate, not context loss.

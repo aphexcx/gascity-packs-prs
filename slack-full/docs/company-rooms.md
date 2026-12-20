@@ -361,9 +361,13 @@ conversation. An adapter restart forgets it, and so does a gateway
 materialize or boot of the session. The first reminder afterwards quotes in
 full and carries K5. A session that gc recreates without the gateway keeps
 its old record, the same limitation as the channel path; `gc slack read`
-recovers. Each target's view (the lines counted, whether K5 rides) and the
-author names are frozen on the receipt before the target's first POST, so a
-redrive renders the same bytes under the same Idempotency-Key.
+recovers. The author names freeze with the hydration. Each target's view
+(the lines counted, whether K5 rides) freezes on the receipt right before the
+target's first POST, after the session guard, so a redrive renders the same
+bytes under the same Idempotency-Key. A target whose session goes missing
+drops its view (gc releases the key for a missing session): the session that
+answers next, re-resolved or materialized, gets a view of its own. K5 is
+printed below the trust line, outside the sender's text.
 
 A seat whose prompt does not compose the slack-v0 fragment has the turn rules
 (when to answer an ambient line, answer only through the turn's Reply command,
