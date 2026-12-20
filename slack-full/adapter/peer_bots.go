@@ -471,7 +471,11 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	botID, authorAppID := peerAuthorIdentifiers(msg)
 	// A native tag of our own bot user is never dropped or held silently
 	// (gp-expz): each such exit below logs every time and alarms hourly.
-	tagged := slackTextMentionsUser(msg.Text, env.botUserID())
+	// Our bot user is the receiving app's own, and also the configured
+	// switchboard identity: a persona app's copy of a tag of the
+	// switchboard must see it too (gp-00be item 4).
+	tagged := slackTextMentionsUser(msg.Text, env.botUserID()) ||
+		(cfg.companySelfBotUserID != "" && slackTextMentionsUser(msg.Text, cfg.companySelfBotUserID))
 	tagNotDelivered := func(reason string, info companyBotInfo) {
 		if tagged {
 			cfg.peerBotTags.notDelivered(reason, msg, botID, unknownBotLabel(msg, botID, info))
@@ -684,36 +688,75 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	}
 	item := peerContextItem{Label: entry.Label, ActorID: actorID, Channel: msg.Channel,
 		TS: msg.TS, ThreadTS: msg.ThreadTS, Text: body, Files: files, inbound: inbound}
+	lostForSession := func() { tagNotDelivered("lost for a mention-only session", info) }
 	// Like an urgent human arrival, deliver older buffered messages first.
 	// No twin is withheld: a queued same-ts copy can settle normally, and
 	// the delivered-ID check below then suppresses this duplicate.
 	cfg.coalescer.flushAheadOf(msg.Channel, "")
 	release := cfg.coalescer.holdDelivery(msg.Channel)
 	defer release()
-	if cfg.deliveredIDs.seen("", msg.Channel, msg.TS) {
-		return
-	}
-	// A queued copy owns recovery. A duplicate Slack event must not send it
-	// both as the new message and as a rider in the same reminder.
-	if cfg.peerContext.contains(msg.Channel, msg.TS) {
+	// The channel copy is delivered, or queued (a queued copy owns
+	// recovery), already: another app's copy of this event, or a duplicate
+	// Slack event, got here first. A duplicate must not send the line again,
+	// as the new message or as a rider. But that first copy may not have
+	// seen the tag (a persona app's copy of a tag of the switchboard), so a
+	// tag still owes the room's mention-only sessions their copy. It
+	// settles on its own per-session claims and records, not on the
+	// channel's (gp-00be item 4): a session already reached is skipped. An
+	// unlisted bot's line only when its tag was admitted.
+	if cfg.deliveredIDs.seen("", msg.Channel, msg.TS) || cfg.peerContext.contains(msg.Channel, msg.TS) {
+		if tagged && (!unlisted || cfg.peerBotTags.admittedOrigin(botID, msg.Channel, msg.TS)) {
+			pending, _ := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
+			deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, false, lostForSession)
+		}
 		return
 	}
 	// Over the hourly cap an unlisted bot's tag is held, never a wake: it
-	// rides the channel's next delivery, like a failed forward.
-	if unlisted && !cfg.peerBotTags.admit(botID) {
+	// rides the channel's next delivery, like a failed forward, and the
+	// room's next bot-tag injection into its mention-only sessions
+	// (gp-00be item 8).
+	if unlisted && !cfg.peerBotTags.admit(botID, msg.Channel, msg.TS) {
 		cfg.peerContext.add(item)
+		if len(cfg.mentionOnly.ForChannel(msg.Channel)) > 0 {
+			cfg.peerBotTags.holdForSessions(item, botID)
+		}
 		tagNotDelivered("held over the hourly cap", info)
 		return
 	}
+	pending, complete := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
 	// A delivered tag also reaches the room's mention-only sessions, which
-	// never see the channel copy, as a person's tag does (gp-expz).
+	// never see the channel copy, as a person's tag does (gp-expz) — with
+	// the thread's context, built first (gp-00be item 6).
 	if tagged {
-		deliverBotTagToMentionOnly(cfg, inbound, msg.Files, files, func() {
-			tagNotDelivered("lost for a mention-only session", info)
-		})
+		deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, true, lostForSession)
 	}
-	pending := pendingChannelInbound{inbound: inbound, body: body, files: files}
-	complete := false
+	if err := deliverCoalescedBatch(cfg, msg.Channel, []pendingChannelInbound{pending}); err != nil {
+		var unvouched *unvouchedDeliveryError
+		if cfg.inboundRecovery != nil && errors.As(err, &unvouched) {
+			if holdErr := cfg.inboundRecovery.hold(pending, unvouched.receipt, false); holdErr != nil {
+				log.Printf("peer-bot: HOLD retained with receipt in memory; persistence retry needed: %v", holdErr)
+			}
+			tagNotDelivered("held for delivery proof", info)
+			return
+		}
+		cfg.peerContext.add(item.withholdRejectedAttachments(err))
+		log.Printf("peer-bot: immediate forward failed chan=%s ts=%s — queued for recovery", msg.Channel, msg.TS)
+		tagNotDelivered("queued after a failed forward", info)
+		return
+	}
+	if complete {
+		cfg.threadContextCache.markDelivered("", msg.Channel, msg.ThreadTS, msg.TS)
+	}
+	log.Printf("peer-bot: delivered immediate post chan=%s ts=%s label=%q", msg.Channel, msg.TS, entry.Label)
+
+}
+
+// peerBotPending is a peer line's channel copy with its thread context: in
+// full mode a thread reply's preamble (the parent and the replies since the
+// channel audience's last delivery, with the incomplete-context notice when
+// the fetch failed) and its anchor. complete says the fetch succeeded.
+func peerBotPending(cfg config, env slackEventEnvelope, msg slackMessageEvent, inbound externalInboundMessage, body, files, label string) (pending pendingChannelInbound, complete bool) {
+	pending = pendingChannelInbound{inbound: inbound, body: body, files: files}
 	if msg.ThreadTS != "" && msg.ThreadTS != msg.TS {
 		author, line := cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
 		if !cfg.minimalInjection() && cfg.threadContextCache != nil {
@@ -750,27 +793,21 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		}
 		pending.threadAnchor = formatThreadReplyAnchor(msg.ThreadTS, author, line)
 	} else if cfg.minimalInjection() {
-		cfg.injectionParents.remember(msg.Channel, msg.TS, entry.Label, body)
+		cfg.injectionParents.remember(msg.Channel, msg.TS, label, body)
 	}
-	if err := deliverCoalescedBatch(cfg, msg.Channel, []pendingChannelInbound{pending}); err != nil {
-		var unvouched *unvouchedDeliveryError
-		if cfg.inboundRecovery != nil && errors.As(err, &unvouched) {
-			if holdErr := cfg.inboundRecovery.hold(pending, unvouched.receipt, false); holdErr != nil {
-				log.Printf("peer-bot: HOLD retained with receipt in memory; persistence retry needed: %v", holdErr)
-			}
-			tagNotDelivered("held for delivery proof", info)
-			return
-		}
-		cfg.peerContext.add(item.withholdRejectedAttachments(err))
-		log.Printf("peer-bot: immediate forward failed chan=%s ts=%s — queued for recovery", msg.Channel, msg.TS)
-		tagNotDelivered("queued after a failed forward", info)
-		return
-	}
-	if complete {
-		cfg.threadContextCache.markDelivered("", msg.Channel, msg.ThreadTS, msg.TS)
-	}
-	log.Printf("peer-bot: delivered immediate post chan=%s ts=%s label=%q", msg.Channel, msg.TS, entry.Label)
+	return pending, complete
+}
 
+// peerBotSessionCopy is the mention-only sessions' copy of a peer line: in
+// full mode the thread preamble ahead of the line, as a person's tag carries
+// it (slack-v0.template.md); minimal mode keeps its own short form, whose
+// anchor names the parent.
+func peerBotSessionCopy(cfg config, pending pendingChannelInbound) externalInboundMessage {
+	in := pending.inbound
+	if !cfg.minimalInjection() && pending.preamble != "" {
+		in.Text = pending.preamble + in.Text
+	}
+	return in
 }
 
 // sortedPeerLabels returns the loaded allowlist labels, sorted, for tests
