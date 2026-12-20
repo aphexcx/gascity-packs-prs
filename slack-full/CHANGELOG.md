@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Acknowledged delivery** (gp-wok99). Startup now locks the ledger
+  directory before removing temporary files. If another adapter is saving
+  the ledger or health file, startup skips cleanup in both directories so
+  the active save can finish.
+
 - **Mention-only deliveries and bot tags** (gp-00be, the follow-up of
   gp-expz). A mention-only delivery stays provisional until gc establishes
   it: a `pending` receipt is followed to gc's conclusion before the room can
