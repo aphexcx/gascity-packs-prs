@@ -752,6 +752,9 @@ func (r deliveryReceipt) landedUnconfirmed() bool {
 			// took the complete payload
 		case receiptStatusPending(m.Status) && m.landedWhole():
 			pending++
+		case r.coveredByAnotherSelector(m):
+			// The other row must itself pass this loop's whole-paste test.
+			continue
 		default:
 			return false
 		}
@@ -794,47 +797,125 @@ func (m deliveryReceiptMember) queued() bool {
 	return receiptStatusPending(m.Status) && m.nothingLanded()
 }
 
-// memberRefused reports whether gc named a member that did not take the line:
-// refused or failed (a negative status), or delivered short of its bytes.
-// Main replays such a receipt, and that replay is the member's copy, so
-// another member's queue must not hold it back (gp-idat).
+type roomMemberState uint8
+
+// Two selectors can resolve to one session. A complete or queued copy
+// wins over a paste in progress, which wins over a failure.
+const (
+	memberUnknown roomMemberState = iota
+	memberMissed
+	memberPasting
+	memberCovered
+)
+
+func (m deliveryReceiptMember) roomState() roomMemberState {
+	switch {
+	case m.queued(), receiptStatusPositive(m.Status) && !m.shortfall(), receiptStatusPending(m.Status) && m.landedWhole():
+		return memberCovered
+	case receiptStatusPending(m.Status) && m.shortfall() && m.DeliveredUnit == "bytes" && m.Delivered > 0:
+		return memberPasting
+	case receiptStatusNegative(m.Status), receiptStatusPositive(m.Status) && m.shortfall():
+		return memberMissed
+	default:
+		return memberUnknown
+	}
+}
+
+func (r deliveryReceipt) roomStateFor(session string) roomMemberState {
+	var state roomMemberState
+	for _, m := range r.members {
+		if m.SessionID == session {
+			state = max(state, m.roomState())
+		}
+	}
+	return state
+}
+
+// A second selector for the same session can fail independently. It
+// cannot undo a complete or queued copy. Never group unnamed rows.
+func (r deliveryReceipt) coveredByAnotherSelector(m deliveryReceiptMember) bool {
+	switch m.roomState() {
+	case memberMissed, memberPasting:
+		return m.SessionID != "" && r.roomStateFor(m.SessionID) == memberCovered
+	}
+	return false
+}
+
+// Even if the summary or another member prevents a split, never hold
+// the room replay while a missing copy has no other recovery path.
 func (r deliveryReceipt) memberRefused() bool {
 	for _, m := range r.members {
-		if receiptStatusNegative(m.Status) || (receiptStatusPositive(m.Status) && m.shortfall()) {
+		switch m.roomState() {
+		case memberMissed, memberPasting:
+			if r.coveredByAnotherSelector(m) {
+				continue
+			}
 			return true
 		}
 	}
 	return false
 }
 
-// queuedAnswer reports whether a whole receipt is gc's queue answer:
-// at least one member queued, and every other member delivered whole. Any
-// other answer stays on the hold loop's own path. That includes a member
-// with part of its payload landed, a member with no session, and a summary
-// with no members.
+// queuedAnswer is the all-safe case. A split room still has an unconfirmed
+// verdict: its missing members need their own deliveries.
 func (r deliveryReceipt) queuedAnswer(gated bool) bool {
+	observed, missed, _ := r.queuedMembers(gated)
+	return len(observed) != 0 && len(missed) == 0
+}
+
+// A pending partial paste can still finish. Keep it separate until the
+// concluding poll. Never infer a destination from position.
+func (r deliveryReceipt) queuedMembers(gated bool) (observed, missed, pasting []string) {
 	if !gated || !r.present || r.id == "" {
-		return false
+		return nil, nil, nil
 	}
 	switch normalizeReceiptStatus(r.status) {
 	case "pending", "partial", "delivered":
 	default:
-		return false
+		return nil, nil, nil
 	}
 	queued := false
+	state := make(map[string]roomMemberState)
 	for _, m := range r.members {
-		switch {
-		case m.SessionID == "":
-			return false
-		case m.queued():
-			queued = true
-		case receiptStatusPositive(m.Status) && !m.shortfall():
-		case receiptStatusPending(m.Status) && m.landedWhole():
-		default:
-			return false
+		outcome := m.roomState()
+		if m.SessionID == "" || outcome == memberUnknown {
+			return nil, nil, nil
+		}
+		queued = queued || m.queued()
+		state[m.SessionID] = max(state[m.SessionID], outcome)
+	}
+	for id, outcome := range state {
+		switch outcome {
+		case memberCovered:
+			observed = append(observed, id)
+		case memberPasting:
+			pasting = append(pasting, id)
+		case memberMissed:
+			missed = append(missed, id)
 		}
 	}
-	return queued
+	// A conclusion can replace the last queued row with a complete
+	// delivery. Keep that member out of the retry just as for a queue.
+	// Uniform success and uniform failure still take their usual paths.
+	if !queued && (len(observed) == 0 || len(missed)+len(pasting) == 0) {
+		return nil, nil, nil
+	}
+	sort.Strings(observed)
+	sort.Strings(missed)
+	sort.Strings(pasting)
+	return observed, missed, pasting
+}
+
+func (r deliveryReceipt) handoffMembers(gated, open bool) (observed, missed []string) {
+	observed, missed, pasting := r.queuedMembers(gated)
+	if open {
+		// Include these sessions in the guard so an earlier proof for
+		// another member cannot stop their poll.
+		observed = append(observed, pasting...)
+	} else {
+		missed = append(missed, pasting...)
+	}
+	return observed, missed
 }
 
 // --- wire ---------------------------------------------------------------------

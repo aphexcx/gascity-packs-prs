@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- In split rooms where nobody was queued, a delivered copy without proof
+  now gets the usual unseen alert after three minutes instead of a loss
+  alert and a dead letter. Queued copies retain the 30-minute window.
+  Alerts distinguish missing ingestion proof, a missing observer verdict
+  and a stalled partial paste. Transcript proof of a finished paste prevents
+  a needless retry or stalled-paste alert.
+
+- **Session handoff delivery continuity and false dead-letter prevention** (gp-9nvo):
+  during a session handoff (while the bound session bead stays the same but its
+  underlying conversation changes), a `queued_command` entry in an ending or
+  restarting conversation no longer counts as ingestion proof unless that
+  conversation completes a turn (`end_turn`/`stop_sequence`) after it or records
+  a session act. The adapter retains a private carry copy of delivered messages
+  until ingestion is proven and re-delivers uningested lines exactly once to the
+  successor conversation once it reaches its first prompt (living conversations
+  that ingest a line are never duplicated). Deferred-reminder `hook_success`
+  injections now count as transcript ingestion proof. Pending receipts that
+  conclude still pending without byte proof wait through the 3-minute ingestion
+  window checking session transcript and session-act proof before dead-lettering,
+  and an already dead-lettered entry is cleared and marked arrived (with
+  persisted completion history) whenever proof arrives later.
+  With `SLACK_ACKED_DELIVERY=on`, a line its ledger still owes is left to its drain.
+  So is a line the ledger records as posted to another incarnation, acked or not.
+
 ### Added
 
 - **Slack group messages** (gp-3721). The mayor explains how to start a
@@ -194,6 +220,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade
 
+Rolling back to PR #192 with a split delivery in progress can send both
+the whole room message again and the saved direct member retry.
+
+Before rolling back past PR #192, let queued lines settle if possible.
+Older adapters skip replay but count each live queue guard as a hand check
+and can mail a delivery failure while gc still has the line queued. The
+PR #188 adapter also skips retry if gc later confirms failure. Verify the
+receipt and session transcript before acknowledging or resending.
+
 From the peer-parity change (PR 63, gp-j5p4), a city with no `peer_bots.json`,
 or entries naming stale bot ids, receives no peer posts in any reminder.
 They remain readable with `gc slack read` and quoted as thread context.
@@ -242,9 +277,18 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   dropped as already delivered: the line goes once, by the legacy path, and
   the seat it tags is not woken.
 
+- Shared rooms retry only missing copies when another member's copy was
+  queued or delivered. Pending pastes wait for the conclusion. Queued
+  member retries get the same observation window as queued room messages.
+- A member first reported missing at the hold bound gets a specific loss
+  alert. Saved journal writes continue to retry after settlement.
+- Queued receipt polls stop at the hold bound while observation continues.
+  Failed journal writes retry across restarts. A later queued line no
+  longer delays the outcome of an earlier hold notice.
 - If Slack's reply is lost or it reports `fatal_error` or `internal_error`,
   retries of `open-group` check the group's history without posting a second
-  introduction for one minute from the original attempt.
+  introduction for one minute from the original attempt. If the app still
+  can't confirm the introduction, it tells you to ask again in a minute.
 - When Slack denies permission to read the link, `open-group` confirms that
   the introduction was posted before explaining how to grant permission.
   A retry can reuse the timestamp even if the introduction was found in

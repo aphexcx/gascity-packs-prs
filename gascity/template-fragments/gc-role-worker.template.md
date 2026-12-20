@@ -41,6 +41,32 @@ Use no bead id except one from immediately preceding claim. If terminal calls
 do not retain shell variables, substitute the exact saved values; never update
 or close with an empty id. Never choose or assign continuation work.
 
+Read named gc or gh JSON fields with `jq -r` (claim with the claimed ID in place
+of `ID` via
+`gc bd show ID --json | jq -r '.[0] | [.id, .status, .assignee, .metadata["gc.session_id"]] | @tsv'`,
+lane sessions via
+`gc session list --json | jq -r --arg dir "$GC_DIR" '.sessions[] | select(.work_dir == $dir) | [.id, .state] | @tsv'`,
+inbox via
+`gc mail inbox --json | jq -r 'limit(20; .messages[]) | [.id, .subject[:120]] | @tsv'`)
+or use `python3 -I` to read a saved file by path, never piping into an
+interpreter.
+
+For claim evidence, first prove and pin your lane as described in Workspace.
+Replace `ID` with the claimed bead ID and `/abs/literal` with the absolute
+evidence directory. Write out the path in every command. Run each line in a
+separate call, stopping on failure.
+
+```bash
+mkdir -p /abs/literal
+gc bd show ID --json | dcg create-new /abs/literal/claim.json
+jq -er '.[0] | select(.id == "ID") | .description' /abs/literal/claim.json
+```
+
+Never redirect through a variable. Keep any existing capture and
+choose a fresh literal filename for both the save and the read. Use the
+capture only if the save succeeded and the ID matched. Read live status
+and comments from gc.
+
 While you hold the bead, keep its 5-minute claim lease alive with
 `gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes. The bead's comments are
 part of its spec (amendments and rulings arrive as comments), and `--json`
@@ -155,7 +181,11 @@ adversarial review when the bead requests the cross-model gate.
 
 Work in the directory your session started in (`$GC_DIR`). gc chose it from
 the agent's `work_dir`, created it, ran the agent's `pre_start` in it, and
-materialized your skills and hooks there. You never pick, create, or hunt for
+materialized your skills and hooks there.
+Follow skill symlinks and include ignored files in your provider's skills
+folder with `rg --files -L --no-ignore .agents/skills -g SKILL.md` for Codex
+or `rg --files -L --no-ignore .claude/skills -g SKILL.md` for Claude.
+You never pick, create, or hunt for
 a workspace, and you never work in the rig root: the rig root is a human
 checkout. When the `pre_start` was this pack's `worker-worktree.sh`, the
 directory is a git worktree of the rig on a branch named for the claimed
@@ -206,11 +236,26 @@ position, and in one lane the other caller is you, so change dependencies
 there.
 
 A session outside a gc-made lane has no lane: this role has no `work_dir` in
-your city. Prove the lane before you write, with the three-part boundary test
-(every path resolved through symlinks, `pwd -P`): `git -C "$GC_DIR" rev-parse
---show-toplevel` is `$GC_DIR` itself; that top-level is neither the rig root
-(`$GC_RIG_ROOT`) nor inside it; `git -C "$GC_DIR" rev-parse --git-common-dir`
-is the rig root's `.git`. When any part fails (`$GC_DIR` is the rig root, a
+your city. Prove the lane before you write, with the three-part boundary test.
+Run these lines separately from `$GC_DIR`. The first line prints the lane
+and rig root. Both must be nonempty. Replace `/work/lane` with the printed
+lane path, quoted as needed. Run Git directly, without an interpreter.
+
+```bash
+printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+pwd -P
+git -C /work/lane rev-parse --show-toplevel
+git -C /work/lane rev-parse --git-common-dir
+git -C /work/lane branch --show-current
+```
+
+Compare the output of `pwd -P` and both `rev-parse` commands by inspection.
+For all paths, including `$GC_DIR` and `$GC_RIG_ROOT`,
+resolve relative paths from the lane and all symlinks before checking
+that the first two paths both equal `$GC_DIR`, which must be neither
+`$GC_RIG_ROOT` nor inside it, and the third equals `$GC_RIG_ROOT/.git`.
+Use the final command's output for the branch check below.
+When any part fails (`$GC_DIR` is the rig root, a
 directory inside it, or a checkout of another repository), create no
 worktree and write nothing into the rig checkout: no `switch`, no detach, no
 branch, no commit there. Read the item by `git -C "$GC_DIR" show
