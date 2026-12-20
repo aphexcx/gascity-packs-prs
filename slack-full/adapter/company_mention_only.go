@@ -44,22 +44,9 @@ import (
 //     MentionOnlyLane whenever the room has outsider bindings, and a
 //     process that exits before the lane has recorded its selection has
 //     the whole lane re-run at the next startup (citadel gate r7);
-//   - KNOWN LIMIT — gc's four-minute cap on session.message: gc concludes
-//     an injection at the session's next idle boundary and, when the
-//     session stays busy past four minutes, emits request.failed with
-//     code "timeout" (gascity huma_handlers_sessions_command.go /
-//     client.go). The adapter reads that event as definitive (a failed
-//     injection), so a session busy longer than that looks undelivered:
-//     the ladder re-POSTs up to three more times over ~17 minutes and the
-//     message is marked ⚠️, while gc may still hold — and later process —
-//     one or more of the cancelled copies (duplicates), or may have
-//     dropped the line. Whether it queues or abandons them is not
-//     verified; the owner runs one busy-session test before a city whose
-//     sessions run long turns adopts this pack. The closing shape is to
-//     treat gc's timeout code as PENDING (re-confirm the same request
-//     rather than re-post it), or a gc-side terminal event that tells
-//     queued from failed — partly gc's home, so not changed here (citadel
-//     read r3 MINOR 1);
+//   - gc's four-minute session.message timeout ends the wait. A late
+//     delivery is still possible, so the lane keeps the original request
+//     and never posts a second copy on that event;
 //   - only for human-authored, admissible messages (bot posts are never
 //     an ask — the session's own replies through /publish must not wake
 //     it in its own thread);
@@ -346,8 +333,8 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 // confirmMentionOnlyAsync awaits the terminal result of a session.message
 // request gc accepted asynchronously (HTTP 202), on the same durable event
 // stream the company delivery uses. Only a delivered result counts as
-// delivered, and only gc's failed result as failed (the claim is released
-// and the ladder posts again).
+// delivered. A failure other than gc's timeout releases the claim and
+// lets the ladder post again.
 //
 // An interrupted wait (stream error, disconnect, timeout) is NOT a failed
 // request — the original may still deliver — so the same request is
@@ -371,6 +358,9 @@ func (g *companyGateway) confirmMentionOnlyAsync(requestID, eventCursor string) 
 	case postRetryable:
 		return res.detail, mentionOnlyConfirmUncertain
 	default:
+		if res.errorCode == "timeout" {
+			return res.detail, mentionOnlyConfirmUncertain
+		}
 		return res.detail, mentionOnlyConfirmFailed
 	}
 }

@@ -852,6 +852,9 @@ type mentionOnlyPost struct {
 	// accepted: gc took the injection — a synchronous answer whose receipt
 	// the caller judges, or a 202 whose request concluded delivered.
 	accepted bool
+	// asyncConfirmed distinguishes a delivered event from a synchronous
+	// acceptance with an absent or unreadable receipt.
+	asyncConfirmed bool
 	// uncertain: gc accepted the injection (202) and nobody learned whether
 	// it landed. request names it when it can be asked about again; nil
 	// means the acceptance named nothing to wait for.
@@ -937,7 +940,7 @@ func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, 
 		if confirmed != nil {
 			*confirmed = true
 		}
-		return mentionOnlyPost{accepted: true}
+		return mentionOnlyPost{accepted: true, asyncConfirmed: true}
 	case mentionOnlyConfirmUncertain:
 		log.Printf("mention-only dispatch: session=%s async request %s: result unknown (%s) — gc accepted it; asking again later, never posting a second copy", sessionID, request.id, detail)
 		return mentionOnlyPost{uncertain: true, request: &request}
@@ -967,8 +970,8 @@ type mentionOnlyLane struct {
 	name    string
 	confirm mentionOnlyAsyncConfirm
 	// onLost runs once for each target this path stopped working on
-	// without a delivery: gc had no route, a held receipt ended lost or
-	// stuck, an acceptance stayed unconfirmed, or the retry ladder ran out.
+	// without a delivery: gc had no route, a held receipt ended lost,
+	// an acceptance stayed unconfirmed, or the retry ladder ran out.
 	// nil: the log line and the ⚠️ are the record.
 	onLost func(t mentionOnlyTarget)
 }
@@ -1299,15 +1302,16 @@ func concludeMentionOnlyUnknown(cfg config, lane mentionOnlyLane, t mentionOnlyT
 
 // noteMentionOnlyHold hands a held injection to the receipt follow-up
 // (gp-3yg), whose end settles the provisional record (gp-00be item 1): a
-// delivery confirms it; a loss, a stuck hold or no route removes it, adds
-// the ⚠️ and runs lane.onLost; an unverifiable answer leaves it provisional.
+// delivery confirms it; a loss or no route removes it, adds the ⚠️ and
+// runs lane.onLost. A stuck hold or uncertain recovery stays provisional.
 // A lost injection gets the follow-up's one recovery copy: the identical
 // reminder to the same session.
 func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, body string, receipt deliveryReceipt) {
 	session := t.binding.SessionID
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
 	cfg.receiptFollowUps.note(heldDelivery{
-		receiptID: receipt.id,
+		unknownIsInconclusive: true,
+		receiptID:             receipt.id,
 		observeReceipt: func(r deliveryReceipt) {
 			cfg.inboundJournal.recordDirect(cfg, inbound, r, session, body, "concluded")
 		},
@@ -1318,13 +1322,15 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 			p := postMentionOnlyInjection(cfg, session, body, lane.confirm, inbound)
 			switch {
 			case p.uncertain:
-				return deliveryReceipt{}, fmt.Errorf("mention-only recovery copy to %s was accepted and never confirmed", session)
+				return deliveryReceipt{}, fmt.Errorf("%w: mention-only recovery copy to %s was accepted and never confirmed", errReceiptFollowUpStuck, session)
 			case !p.accepted:
 				return deliveryReceipt{}, fmt.Errorf("mention-only recovery copy to %s failed", session)
-			case !p.receipt.present:
+			case p.asyncConfirmed:
 				// gc confirmed the 202 on its event stream: that is its
 				// delivered answer.
 				return deliveryReceipt{present: true, status: "delivered"}, nil
+			case p.receipt.verdict(cfg.deliveryReceiptGate) == receiptUnsupported:
+				return deliveryReceipt{}, fmt.Errorf("%w: mention-only recovery copy to %s has no usable receipt", errReceiptFollowUpStuck, session)
 			}
 			return p.receipt, nil
 		},

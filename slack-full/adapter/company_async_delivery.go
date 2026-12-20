@@ -28,6 +28,7 @@ const (
 type companyPostResult struct {
 	disposition postDisposition
 	detail      string
+	errorCode   string
 	requestID   string
 	eventCursor string
 	noticeKind  string
@@ -287,7 +288,7 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 		if detail == "" {
 			detail = "session.message failed"
 		}
-		return companyPostResult{disposition: postDefinitive, detail: boundCompanyAsyncDetail(detail)}, true
+		return companyPostResult{disposition: postDefinitive, detail: boundCompanyAsyncDetail(detail), errorCode: strings.TrimSpace(payload.ErrorCode)}, true
 	default:
 		return companyPostResult{}, false
 	}
