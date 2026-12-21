@@ -5144,8 +5144,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			parts := captureRecoveryParts(pendingChannelInbound{
 				inbound: inboundForChannel, threadAnchor: anchor, preamble: preamble, body: text, files: filesBlock,
 			})
+			// The sessions the alias leg and the mention-only lane hand this
+			// line to by their own route: a no_route answer on the room's
+			// route sends no ledger copy to them (gp-dqk1w).
 			id, taggedInbound, alreadyAcked, admitErr := cfg.ackedDelivery.Admit(
 				inboundForChannel, parts, msg.User, ackedClass, aliasedSessionID, "",
+				ackedLaneSessions(aliasedSessionID, aliasSuppressed, mentionOnlyTargets)...,
 			)
 			if admitErr != nil {
 				log.Printf("acked-delivery: write-ahead failed chan=%s ts=%s: %v", msg.Channel, msg.TS, admitErr)
@@ -7235,6 +7239,16 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 	}
 	receipt := parseDeliveryReceipt(respBody)
 	receipt.postStatus = resp.StatusCode
+	if resp.StatusCode == http.StatusAccepted {
+		// gc accepted the injection for later: name the request it reports
+		// on, for a caller that awaits that report (gp-dqk1w).
+		var acceptance companyAsyncAccepted
+		if json.Unmarshal(respBody, &acceptance) == nil {
+			if id, cursor, err := normalizeCompanyAsyncAcceptance(acceptance); err == nil {
+				receipt.asyncRequestID, receipt.asyncEventCursor = id, cursor
+			}
+		}
+	}
 	log.Printf("alias dispatch: handle=%s -> session=%s OK %s",
 		handle, sessionID, receipt.logField(receipt.verdict(cfg.deliveryReceiptGate)))
 	return receipt, true

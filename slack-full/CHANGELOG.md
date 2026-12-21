@@ -10,6 +10,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Acknowledged delivery: no route, posts gc accepts for later, and
+  order** (gp-dqk1w; the three parts of the closed pull request 160, built
+  on main's own drain). Only with `SLACK_ACKED_DELIVERY=on`; nothing changes
+  with it off. gc's `no_route` answer on the room's route is never recorded
+  as a hand-off: the line goes to its target by the target's own message
+  route at once, in its place, unless the alias leg or the mention-only lane
+  already carries it there, in which case the ledger sends no copy of its
+  own and the line stays owed for that copy's transcript proof. A post gc
+  answers 202 with a request id is handed over only when gc's event stream
+  reports the request delivered; the request is written on the line first,
+  so a restarted adapter confirms it before posting again, and a read of the
+  stream that ends without a complete report is never taken as a loss. A
+  line goes to a session only after every earlier line to it is handed over,
+  and a line that waited goes only when gc says the session still runs the
+  same process; otherwise the drain hands it over in its place.
+
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries
   of the same alarm keep their key across restarts. After the first 1,000

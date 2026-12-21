@@ -198,6 +198,11 @@ type deliveryReceipt struct {
 	expectedUnit  string
 	digest        string
 	members       []deliveryReceiptMember
+	// asyncRequestID/asyncEventCursor name the request gc accepted for
+	// later (HTTP 202) on a session-message post, for a caller that awaits
+	// gc's report on it (gp-dqk1w). Empty for every other answer.
+	asyncRequestID   string
+	asyncEventCursor string
 }
 
 // receiptVerdict is what the claim owner is allowed to conclude.
