@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -357,5 +358,66 @@ func TestContextResetVerbDropsChannelContext(t *testing.T) {
 	var resp contextResetResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || !resp.OK || resp.Channel != 1 {
 		t.Fatalf("context-reset response %q: %v", rec.Body.String(), err)
+	}
+}
+
+// TestChannelContextOwnPostOnlyForTheWholeAudience — a session's own post
+// counts as delivered only where that session is the channel's whole
+// audience: not when gc names two sessions for the channel, and not when a
+// mention-only session in the room gets the channel's preamble.
+func TestChannelContextOwnPostOnlyForTheWholeAudience(t *testing.T) {
+	marks := &fakeMarks{}
+	marks.set("s1", companySessionContextRead{SessionKey: "k1", Epoch: "1"})
+	marks.set("s2", companySessionContextRead{SessionKey: "k2", Epoch: "1"})
+	tr, threads, _ := newTestChannelContext(marks)
+	cfg := config{threadContextCache: threads, channelContext: tr}
+	tr.settle(channelContextView{channel: "C1"}, []string{"s1", "s2"}, "")
+	view := tr.observe("", "C1", "")
+	recordDeliveredPublish(cfg, "C1", "100.000001", "100.000009", "s1")
+	if tr.delivered(cfg, view, "100.000009") {
+		t.Error("a post of one of two sessions was counted for both")
+	}
+
+	reg, err := newMentionOnlyRegistry(filepath.Join(t.TempDir(), "mention_only.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Set("C2", mentionOnlyBinding{SessionID: "s-quiet"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.mentionOnly = reg
+	tr.settle(channelContextView{channel: "C2"}, []string{"s1"}, "")
+	view = tr.observe("", "C2", "")
+	recordDeliveredPublish(cfg, "C2", "100.000001", "100.000010", "s1")
+	if tr.delivered(cfg, view, "100.000010") {
+		t.Error("a post was counted for a room whose mention-only session never saw it")
+	}
+}
+
+// TestChannelContextBudgetKeepsTheParentVisible — when the reminder budget
+// drops the quoted parent of a long thread (the whole-thread quote after a
+// handoff is the largest), the anchor carries the parent line, and the
+// parent is not recorded as shown, so the next reply shows it again.
+func TestChannelContextBudgetKeepsTheParentVisible(t *testing.T) {
+	e := newChannelContextE2E(t)
+	e.cfg.reminderTextBudget = 1500
+	root := "300.000001"
+	e.post("299.000001", "", "U_BOB", "morning")
+	e.mu.Lock()
+	e.replies = []slackThreadMessage{{User: "U_ALICE", Text: "the plan", TS: root}}
+	e.mu.Unlock()
+	e.post(root, "", "U_ALICE", "the plan")
+	long := strings.Repeat("a long reply line ", 12)
+	for i := 0; i < 10; i++ {
+		e.post("300.0000"+string(rune('1'+i/10))+string(rune('0'+i%10)), root, "U_BOB", long)
+	}
+	e.marks.set("s-main", companySessionContextRead{SessionKey: "k2", Epoch: "2"})
+	after := e.post("300.000050", root, "U_BOB", "after the handoff")
+	if !strings.Contains(after, "the plan") {
+		t.Errorf("after the handoff the parent is in neither the anchor nor the quote:\n%s", after)
+	}
+	next := e.post("300.000051", root, "U_BOB", "the reply after")
+	if !strings.Contains(next, "the plan") {
+		t.Errorf("a parent the budget dropped was recorded as shown:\n%s", next)
 	}
 }

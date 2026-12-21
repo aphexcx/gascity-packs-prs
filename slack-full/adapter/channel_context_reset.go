@@ -267,9 +267,10 @@ func (t *channelContextTracker) settle(view channelContextView, receiptSessions 
 }
 
 // recordOwnPost counts a post a session wrote into a channel as delivered to
-// the channel audience when that session receives the audience's deliveries
-// and the audience's record is live: the session wrote it in its current
-// context. A post whose session is unknown stays quoted.
+// the channel audience when that session is the audience's one session and
+// the audience's record is live: the session wrote it in its current
+// context. A post whose session is unknown, or a channel several sessions
+// share, stays quoted.
 func (t *channelContextTracker) recordOwnPost(session, channel, ts string) {
 	if t == nil || session == "" || channel == "" || ts == "" {
 		return
@@ -278,15 +279,14 @@ func (t *channelContextTracker) recordOwnPost(session, channel, ts string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	aud := t.audiences[key]
-	if aud == nil || aud.fp == "" {
+	// Only where the session is the audience's one session: another session
+	// bound to the channel never got the post.
+	if aud == nil || aud.fp == "" || len(aud.sessions) != 1 {
 		return
 	}
-	for _, sid := range aud.sessions {
-		st := t.sessions[sid]
-		if sid == session || (st != nil && st.canonical == session) {
-			t.lines.record("", channel, ts)
-			return
-		}
+	sid := aud.sessions[0]
+	if st := t.sessions[sid]; sid == session || (st != nil && st.canonical == session) {
+		t.lines.record("", channel, ts)
 	}
 }
 
@@ -350,4 +350,22 @@ func shownTSs(ts, quotedRoot string) []string {
 		return []string{ts}
 	}
 	return []string{ts, quotedRoot}
+}
+
+// rootQuoteKept reports whether composed still carries the first quoted line
+// of preamble, which is the thread's root when the preamble quotes it: the
+// reminder budget's fit keeps a newest suffix, so the root is the first line
+// it drops.
+func rootQuoteKept(composed, preamble string) bool {
+	i := strings.Index(preamble, " earlier message")
+	if i < 0 {
+		return false
+	}
+	rest := preamble[i:]
+	j := strings.Index(rest, "):\n")
+	if j < 0 {
+		return false
+	}
+	line, _, _ := strings.Cut(rest[j+3:], "\n")
+	return line != "" && strings.Contains(composed, line)
 }

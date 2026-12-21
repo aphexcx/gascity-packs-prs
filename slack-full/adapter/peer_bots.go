@@ -798,6 +798,9 @@ func peerBotPending(cfg config, env slackEventEnvelope, msg slackMessageEvent, i
 		}
 		if cfg.channelContext != nil && !cfg.minimalInjection() &&
 			(parentQuoted || cfg.channelContext.parentShown(ctxView, msg.ThreadTS)) {
+			if parentQuoted {
+				pending.anchorWithParent = formatThreadReplyAnchor(msg.ThreadTS, author, line)
+			}
 			author, line = "", ""
 		}
 		pending.threadAnchor = formatThreadReplyAnchor(msg.ThreadTS, author, line)
