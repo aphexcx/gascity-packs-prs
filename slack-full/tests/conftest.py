@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import urllib.parse
 import urllib.request
 import weakref
 
@@ -68,6 +69,40 @@ def only_test_servers(monkeypatch, tmp_path_factory):
         refused.extend(child_log.read_text().splitlines())
     if refused:
         pytest.fail(f"blocked {len(refused)} unexpected connection(s): {refused}")
+
+
+@pytest.fixture
+def reply_users(monkeypatch, tmp_path, empty_gc_reads):
+    """Fake the switchboard's users.info separately from the seat's post."""
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-adapter-env"))
+    monkeypatch.setenv("LISTEN_INTERNAL", "127.0.0.1:9")
+    monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0AAAAAAA")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "test-switchboard")
+    monkeypatch.setenv("SLACK_API_BASE_URL", "https://slack.invalid/api")
+    gc_read = urllib.request.urlopen
+
+    calls = []
+    replies = {
+        uid: {"ok": True, "user": {"id": uid, "is_bot": False, "is_app_user": False}}
+        for uid in ("U12345678", "W12345678")
+    }
+
+    def lookup(req, *, timeout):
+        url, _, query = req.full_url.partition("?")
+        if url != "https://slack.invalid/api/users.info":
+            return gc_read(req, timeout=timeout)
+        assert req.get_method() == "GET"
+        assert req.get_header("Authorization") == "Bearer test-switchboard"
+        assert 0 < timeout <= 3
+        [uid] = urllib.parse.parse_qs(query)["user"]
+        calls.append(uid)
+        reply = replies.get(uid, {"ok": False, "error": "user_not_found"})
+        if isinstance(reply, Exception):
+            raise reply
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", lookup)
+    return replies, calls
 
 
 @pytest.fixture

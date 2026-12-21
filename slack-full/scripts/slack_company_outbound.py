@@ -1118,8 +1118,10 @@ def _serving_bot_ids() -> set[str] | None:
     return {uid.upper() for uid in ids}
 
 
-def compose_synthesis_text(body: str, agents: dict[str, dict[str, Any]]) -> str:
-    """Preserve reply mrkdwn without broadcasting or waking a directory bot."""
+def compose_synthesis_text(body: str, agents: dict[str, dict[str, Any]], *, team_id: str) -> str:
+    """Keep only proven human mentions live in reply mrkdwn."""
+    import slack_company_directory as directory
+
     bot_ids = {agent["bot_user_id"].strip().upper() for agent in agents.values()}
     serving = _serving_bot_ids() if "<@" in body else set()
     if serving is None:
@@ -1127,11 +1129,21 @@ def compose_synthesis_text(body: str, agents: dict[str, dict[str, Any]]) -> str:
     else:
         bot_ids.update(serving)
 
+    # Cache positive and negative results for this reply only. A long list of
+    # unknown tags shares one lookup budget so failures don't stall the post.
+    humans: dict[str, bool] = {}
+    deadline = time.monotonic() + 3
+
     def guard(match: re.Match[str]) -> str:
         member = match["member"]
-        if member is not None and serving is not None and member.strip().upper() not in bot_ids:
-            return match[0]
-        return escape_body(match[0])
+        if (serving is None or member is None or not match[0].endswith(">")
+                or not _BOT_USER_ID_RE.fullmatch(member) or member in bot_ids):
+            return escape_body(match[0])
+        if member not in humans:
+            remaining = deadline - time.monotonic()
+            humans[member] = remaining > 0 and directory.is_human_member(
+                team_id, member, timeout=remaining)
+        return match[0] if humans[member] else escape_body(match[0])
 
     return _REPLY_NOTIFICATION.sub(guard, body)
 
@@ -2394,7 +2406,7 @@ def post_peer_synthesis(
     if src is None:
         raise OutboundError(f"acting agent {acting!r} is not in the directory")
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body, agents)
+    text = compose_synthesis_text(body, agents, team_id=turn["team_id"])
     intent, outcome = _durable_company_post(
         op="synthesis",
         source_agent=acting, source_app_id=src["app_id"],
@@ -2465,7 +2477,7 @@ def post_company_root_reply(
     if acting not in agents:
         raise OutboundError(f"acting agent {acting!r} is not in the directory")
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body, agents)
+    text = compose_synthesis_text(body, agents, team_id=turn["team_id"])
     posted_ts = post_message(
         token, channel=turn["channel_id"], text=text,
         thread_ts=turn["thread_root_ts"])
@@ -2506,7 +2518,7 @@ def _post_dm_family_reply(
             f"{acting!r} directory app_id {src.get('app_id')!r}")
 
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body, agents)
+    text = compose_synthesis_text(body, agents, team_id=turn["team_id"])
     # Direct messages are flat conversations: a reply to a top-level message
     # posts in-channel. Threading applies only when the human themselves replied
     # inside a thread (the turn's root differs from its own ts). The intent tuple
