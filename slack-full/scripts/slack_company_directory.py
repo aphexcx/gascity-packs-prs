@@ -26,7 +26,6 @@ produces warnings, never an import failure.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -403,19 +402,6 @@ def load_directory() -> dict[str, Any]:
     return data
 
 
-def reply_bot_ids(directory: dict[str, Any]) -> set[str]:
-    """Include former bot identities for reply filtering only, never routing."""
-    retired = directory.get("retired_bot_user_ids", [])
-    try:
-        active = [agent["bot_user_id"] for agent in directory["agents"]]
-    except (KeyError, TypeError) as exc:
-        raise DirectoryError("malformed company directory bot identities") from exc
-    if not isinstance(retired, list) or not all(
-            isinstance(uid, str) and uid.strip() for uid in active + retired):
-        raise DirectoryError("malformed company directory bot identities")
-    return set(active + retired)
-
-
 def load_bindings() -> dict[str, Any]:
     path = company_bindings_path()
     if not path.exists():
@@ -601,19 +587,7 @@ def cmd_import(args: argparse.Namespace) -> int:
     body["imported_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     dest = company_directory_path()
-    # The adapter may still route against any earlier import until it reloads.
-    # Serialize read/replace so concurrent imports cannot drop a bot identity.
-    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if dest.exists():
-            retired = reply_bot_ids(load_directory()) - reply_bot_ids(body)
-            if retired:
-                body["retired_bot_user_ids"] = sorted(retired)
-        _atomic_write_json(dest, body)
-    finally:
-        os.close(lock)
+    _atomic_write_json(dest, body)
 
     # Membership verification is best-effort and never affects the import.
     warnings = verify_memberships(body)

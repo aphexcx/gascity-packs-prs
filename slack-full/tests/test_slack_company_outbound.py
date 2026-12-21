@@ -266,6 +266,13 @@ def _mock_ok(captured: list, ts_values=None):
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
     mod = _mod()
+    import slack_company_admin as admin
+
+    def snapshot(method, path):
+        assert (method, path) == ("GET", "/internal/company/reply-bots")
+        return 200, {"bot_user_ids": [a["bot_user_id"] for a in DIRECTORY["agents"]]}
+
+    monkeypatch.setattr(admin, "_internal_request", snapshot)
     _write_registries(tmp_path)
     _write_secret(mod, "ollie")
     _write_secret(mod, "riley")
@@ -1119,6 +1126,8 @@ def test_company_reply_neutralizes_notifications(env, tmp_path, entity, route):
 
 def test_company_reply_after_directory_reimport(env, tmp_path, monkeypatch):
     """The running adapter may still route mentions using the original bots."""
+    import tomllib
+
     import slack_company_directory as directory
 
     monkeypatch.setattr(directory, "verify_memberships", lambda _: [])
@@ -1136,7 +1145,10 @@ channel_id = "C0AAAAAAA"
 members = ["*"]
 mention_wake = ["*"]
 """)
-    # Two imports can precede a single adapter reload.
+    # The peer was already removed on disk before upgrade. An import cannot
+    # reconstruct the adapter's still-active bot IDs from this file.
+    path = directory.company_directory_path()
+    path.write_text(json.dumps(directory.normalize_directory(tomllib.loads(source.read_text()))))
     for _ in range(2):
         assert directory.cmd_import(argparse.Namespace(file=source)) == 0
     assert len(directory.load_directory()["agents"]) == 1
@@ -1144,12 +1156,29 @@ mention_wake = ["*"]
     assert text == "<@U12345678> &lt;@U0AAAAAA2&gt;"
 
 
-def test_company_reply_rejects_malformed_retired_ids(env, tmp_path):
-    # A scalar string must not be interpreted as a set of single characters.
-    path = tmp_path / ".gc" / "slack" / "company_directory.json"
-    path.write_text(json.dumps(dict(DIRECTORY, retired_bot_user_ids="U12345678")))
-    with pytest.raises(env.OutboundError, match="bot identities"):
-        _posted_reply(env, tmp_path, "room", "<@U12345678>")
+@pytest.mark.parametrize("response", [
+    (404, None), (200, {}), (200, {"bot_user_ids": "U12345678"}),
+    (200, {"bot_user_ids": [" U12345678 "]}), None,
+])
+def test_company_reply_unknown_snapshot_keeps_tags_inert(env, tmp_path, monkeypatch, response):
+    import slack_company_admin as admin
+
+    def snapshot(method, path):
+        if response is None:
+            raise admin.AdminConnectionError("offline")
+        return response
+
+    monkeypatch.setattr(admin, "_internal_request", snapshot)
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678>\n> quoted")
+    assert text == "&lt;@U12345678&gt;\n> quoted"
+
+
+def test_company_reply_checks_disk_even_before_reload(env, tmp_path, monkeypatch):
+    import slack_company_admin as admin
+
+    monkeypatch.setattr(admin, "_internal_request", lambda *_: (200, {"bot_user_ids": ["U0AAAAAA1"]}))
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@U0AAAAAA2>")
+    assert text == "<@U12345678> &lt;@U0AAAAAA2&gt;"
 
 
 def test_company_reply_nested_notification(env, tmp_path):
