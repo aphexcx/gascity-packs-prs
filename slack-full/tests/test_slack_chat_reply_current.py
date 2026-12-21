@@ -1008,7 +1008,7 @@ def test_company_peer_delegation_posts_result(
     assert p["metadata"]["event_payload"]["delegation_ts"] == "1700000000.000500"
 
 
-def test_company_peer_result_posts_synthesis_no_mentions(
+def test_company_peer_result_posts_synthesis_no_agent_mentions(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     rc, _common = _import_modules()
     outbound = _import_outbound()
@@ -1025,13 +1025,12 @@ def test_company_peer_result_posts_synthesis_no_mentions(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", "riley says <b>42</b> & @here"])
+    rc_code = rc.main(["--body", "<@U12345678> says <b>42</b> & <!here> <@U0AAAAAA2>"])
     assert rc_code == 0
     p = captured[0]["payload"]
     assert captured[0]["token"] == "xoxb-ollie"
     assert p["thread_ts"] == "1700000000.000100"
-    assert "<@" not in p["text"]  # no live agent mentions
-    assert "&amp;" in p["text"] and "&lt;b&gt;" in p["text"]
+    assert p["text"] == "<@U12345678> says <b>42</b> & &lt;!here&gt; &lt;@U0AAAAAA2&gt;"
     # Synthesis is now durable-intent-backed: it carries a reconcile-only
     # metadata nonce (inert to the router — no live mention wakes anyone).
     assert p["metadata"]["event_type"] == "gc_delegation_synthesis"
@@ -1053,6 +1052,37 @@ def test_company_origin_ts_mismatch_is_hard_error(
     with pytest.raises(SystemExit) as exc:
         rc.main(["--body", "x", "--origin-ts", "1700000000.999999"])
     assert "origin-ts" in str(exc.value)
+
+
+@pytest.mark.parametrize("channel", ["C0AAAAAAA", "C12345678"], ids=["bound", "unbound"])
+def test_company_room_without_turn_missing_extmsg_group(monkeypatch, tmp_path, capsys, channel):
+    rc, common = _import_modules()
+    outbound = _import_outbound()
+    _setup_company(outbound, tmp_path)
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-main")
+    monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0AAAAAAA")
+    monkeypatch.setattr(common, "session_is_mention_only_in", lambda *_: False)
+    monkeypatch.setattr(common, "publish_via_adapter", lambda **kw: pytest.fail("adapter retry"))
+    monkeypatch.setattr(outbound, "_slack_web_post", lambda *a, **kw: pytest.fail("no turn"))
+    monkeypatch.setattr(common, "find_latest_inbound_for_session", lambda _sid: None)
+    posts = []
+
+    def missing_group(req, *, timeout):
+        assert req.get_method() == "POST" and req.full_url.endswith("/extmsg/outbound")
+        posts.append(json.loads(req.data)["conversation"]["conversation_id"])
+        detail = io.BytesIO(b'{"code":"extmsg-group-not-found"}')
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, detail)
+
+    monkeypatch.setattr(common.urllib.request, "urlopen", missing_group)
+    assert rc.main(["--conversation-id", channel, "--body", "reply"]) == 1
+    assert posts == [channel]
+    captured = capsys.readouterr()
+    failure = json.loads(captured.out)
+    assert failure["delivered"] is False
+    assert "404" in failure["error"] and "extmsg-group-not-found" in failure["error"]
+    if channel == "C0AAAAAAA":
+        assert "reply-current --turn-ref <ref>" in failure["error"]
+        assert "reply-current --turn-ref <ref>" in captured.err
 
 
 def test_no_company_pointer_falls_through_to_legacy(
@@ -1101,7 +1131,7 @@ def test_company_peer_input_posts_root_reply_no_mentions(
     assert captured[0]["token"] == "xoxb-riley"
     assert p["thread_ts"] == "1700000000.000100"
     assert "<@" not in p["text"]  # no live agent mentions
-    assert "&lt;b&gt;" in p["text"] and "&amp;" in p["text"]
+    assert "<b>" in p["text"] and "&" in p["text"]
     assert "metadata" not in p  # ordinary reply carries no gc metadata
 
 

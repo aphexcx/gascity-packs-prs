@@ -1070,7 +1070,7 @@ def escape_body(body: str) -> str:
     return body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-# Slack member ids are ``U``/``W`` + uppercase alphanumerics. The body is
+# Slack member ids are ``U``/``W`` + uppercase alphanumerics. A delegation or result body is
 # entity-escaped so agent text can never be a live entity, but the service
 # constructs ``<@id>`` around a directory/record-sourced id verbatim; a hostile
 # id like ``U0> <!channel`` would break out into a live broadcast entity. Ids
@@ -1097,8 +1097,24 @@ def compose_result_text(requester_bot_user_id: str, body: str) -> str:
     return f"<@{requester_bot_user_id}> {escape_body(body)}"
 
 
-def compose_synthesis_text(body: str) -> str:
-    return escape_body(body)
+# Stop at the next '<' even in a label so nested mentions are checked too.
+_REPLY_NOTIFICATION = re.compile(
+    r"<(?:@(?P<member>[^<>|]*)(?:\|[^<>]*)?|!(?:channel|here|everyone|subteam)\b[^<>]*)>?",
+    re.IGNORECASE,
+)
+
+
+def compose_synthesis_text(body: str, agents: dict[str, dict[str, Any]]) -> str:
+    """Preserve reply mrkdwn without broadcasting or waking a directory bot."""
+    bot_ids = {agent["bot_user_id"].upper() for agent in agents.values()}
+
+    def guard(match: re.Match[str]) -> str:
+        member = match["member"]
+        if member is not None and member.strip().upper() not in bot_ids:
+            return match[0]
+        return escape_body(match[0])
+
+    return _REPLY_NOTIFICATION.sub(guard, body)
 
 
 def delegation_metadata(nonce: str, root_ts: str, requester: str, target: str) -> dict[str, Any]:
@@ -1119,7 +1135,7 @@ def result_metadata(nonce: str, delegation_ts: str) -> dict[str, Any]:
 def synthesis_metadata(nonce: str) -> dict[str, Any]:
     """Metadata for a synthesis post: carries only the reconcile nonce.
 
-    A synthesis has no live mention (Go wakes nobody on it), so this event_type
+    A synthesis has no live agent mention, so this event_type
     is inert to the router; it exists solely so a timed-out synthesis post can
     be reconciled against its own switchboard echo instead of reposted.
     """
@@ -1132,7 +1148,7 @@ def synthesis_metadata(nonce: str) -> dict[str, Any]:
 def dm_metadata(nonce: str) -> dict[str, Any]:
     """Metadata for a per-agent DM reply: carries only the reconcile nonce.
 
-    A DM reply has no live mention (it answers a human in a 1:1 im). The owner
+    A DM reply has no live agent mention. The owner
     app's self-echo of this post is admitted as a receipt whose stored metadata
     embeds this nonce, so a timed-out DM post reconciles against that echo via
     :func:`_scan_receipt_for_nonce` instead of reposting (chat.postMessage is
@@ -2359,7 +2375,7 @@ def post_peer_synthesis(
     if src is None:
         raise OutboundError(f"acting agent {acting!r} is not in the directory")
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body)
+    text = compose_synthesis_text(body, agents)
     intent, outcome = _durable_company_post(
         op="synthesis",
         source_agent=acting, source_app_id=src["app_id"],
@@ -2410,7 +2426,7 @@ def post_company_root_reply(
 
     For ambient/thread_ambient/targeted/peer_input turns (a human message or an
     uncorrelated peer wake): the acting agent answers into ``thread_root_ts``
-    with its own token and no live mentions (escaped body, no gc metadata). No
+    with its own token and no live agent mentions or gc metadata. No
     delegation record is involved. This replaces the legacy resolution, which
     the company delivery path never feeds.
     """
@@ -2430,7 +2446,7 @@ def post_company_root_reply(
     if acting not in agents:
         raise OutboundError(f"acting agent {acting!r} is not in the directory")
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body)  # escaped, no live mention
+    text = compose_synthesis_text(body, agents)
     posted_ts = post_message(
         token, channel=turn["channel_id"], text=text,
         thread_ts=turn["thread_root_ts"])
@@ -2445,7 +2461,7 @@ def _post_dm_family_reply(
     """Shared dm-family (dm/mpim) reply core over an already-verified pointer.
 
     The acting agent is the pointer's ``agent``; the reply posts with that
-    agent's OWN bot token (``load_bot_token``), escaped with no live mentions,
+    agent's OWN bot token (``load_bot_token``), with no live agent mentions,
     through the SAME durable-intent machinery as room replies (op=``dm`` for both
     kinds — reconciliation matches the admitted echo receipts by nonce exactly as
     a DM; a distinct op would break ``_scan_receipt_for_nonce``'s gates). Created
@@ -2471,7 +2487,7 @@ def _post_dm_family_reply(
             f"{acting!r} directory app_id {src.get('app_id')!r}")
 
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body)  # escaped, no live mention
+    text = compose_synthesis_text(body, agents)
     # Direct messages are flat conversations: a reply to a top-level message
     # posts in-channel. Threading applies only when the human themselves replied
     # inside a thread (the turn's root differs from its own ts). The intent tuple

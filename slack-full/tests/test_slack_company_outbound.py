@@ -12,6 +12,7 @@ policy, the ``delegate``/``--cancel`` verbs, and pruning.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import multiprocessing
@@ -1060,10 +1061,72 @@ def test_dm_reply_posts_with_owner_token(env, tmp_path) -> None:
     assert p["channel"] == "D0HUMANOLLIE"
     # Top-level DM message (root == ts): the reply posts flat, in-channel.
     assert "thread_ts" not in p
-    assert p["text"] == "hi human"  # escaped, no live mention
+    assert p["text"] == "hi human"
     assert "<@" not in p["text"]
     assert p["metadata"]["event_type"] == "gc_dm_reply"
     assert p["metadata"]["event_payload"]["nonce"] == result["nonce"]
+
+
+def _posted_reply(env, tmp_path, route, body):
+    captured = []
+    env._slack_web_post = _mock_ok(captured)
+    if route == "room":
+        _write_turn(env, "ollie-main")
+        env.post_company_root_reply(body=body, origin_ts="", session_name="ollie-main")
+    else:
+        _write_dm_bindings(tmp_path)
+        writer = _write_dm_turn if route == "dm" else _write_mpim_turn
+        writer(env, "ollie-dm")
+        post = env.post_company_dm_reply if route == "dm" else env.post_company_mpim_reply
+        post(body=body, origin_ts="", session_name="ollie-dm")
+    [request] = captured
+    return request["payload"]["text"]
+
+
+REPLY_BODY = "<@U12345678> <https://example.com/a|this thread>\n> quoted line\nnext line"
+
+
+@pytest.mark.parametrize("route", ["room", "dm", "mpim"])
+def test_company_reply_mrkdwn(env, tmp_path, route):
+    assert _posted_reply(env, tmp_path, route, REPLY_BODY) == REPLY_BODY
+
+
+def test_company_reply_matches_publish_to_channel(env, tmp_path):
+    import slack_chat_publish_to_channel as publish
+
+    body = REPLY_BODY + "\n<https://example.com/?a=1&b=2|details> & more"
+    body += "\n<@W12345678|user> <!date^1700000000^{date}|today>"
+    args = argparse.Namespace(body=body, body_file="", raw=False)
+    assert _posted_reply(env, tmp_path, "room", body) == publish._load_body(args)
+
+
+@pytest.mark.parametrize("body", [r"first\nsecond", "first\nsecond"])
+def test_company_reply_preserves_line_break_input(env, tmp_path, body):
+    assert _posted_reply(env, tmp_path, "room", body) == body
+
+
+@pytest.mark.parametrize("entity", [
+    "<!channel>", "<!here>", "<!everyone>", "<!subteam^S123|@team>",
+    "<!here|here>", "<@U0AAAAAA2>", "<@U0AAAAAA2|peer>",
+])
+@pytest.mark.parametrize("route", ["room", "dm", "mpim"])
+def test_company_reply_neutralizes_notifications(env, tmp_path, entity, route):
+    body = f"<@U12345678> {entity} > {entity}"
+    inert = f"&lt;{entity[1:-1]}&gt;"
+    assert _posted_reply(env, tmp_path, route, body) == f"<@U12345678> {inert} > {inert}"
+
+
+def test_company_reply_nested_notification(env, tmp_path):
+    body = "<https://example.com|<!here>> <@U12345678|<@U0AAAAAA2>> <@U0AAAAAA2|<b>>"
+    text = _posted_reply(env, tmp_path, "room", body)
+    assert "<!here>" not in text and "<@U0AAAAAA2" not in text
+
+
+@pytest.mark.parametrize("composer", ["compose_delegation_text", "compose_result_text"])
+def test_service_mention_is_the_only_live_tag(env, composer):
+    text = getattr(env, composer)("U0AAAAAA2", "<@U12345678> <@U0AAAAAA1> <!here>")
+    assert text.startswith("<@U0AAAAAA2> ") and text.count("<@") == 1
+    assert "<!here>" not in text
 
 
 @pytest.mark.parametrize("route", ["room", "dm", "mpim"])
@@ -1106,14 +1169,14 @@ def test_dm_reply_threads_only_when_human_threaded(env, tmp_path) -> None:
     assert captured[0]["payload"]["thread_ts"] == "1700000000.000900"
 
 
-def test_dm_reply_escapes_body(env, tmp_path) -> None:
+def test_dm_reply_escapes_only_peer_tag(env, tmp_path) -> None:
     _write_dm_bindings(tmp_path)
     _write_dm_turn(env, "ollie-dm")
     captured: list = []
     env._slack_web_post = _mock_ok(captured, ["1700000000.001000"])
     env.post_company_dm_reply(body="<@U0AAAAAA2> & <b>", origin_ts="", session_name="ollie-dm")
     text = captured[0]["payload"]["text"]
-    assert "<@" not in text and "&amp;" in text and "&lt;b&gt;" in text
+    assert text == "&lt;@U0AAAAAA2&gt; & <b>"
 
 
 def test_dm_reply_spoof_guard_unbound_session(env, tmp_path) -> None:
