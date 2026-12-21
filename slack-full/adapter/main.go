@@ -4920,6 +4920,14 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				defer cfg.eventWG.Done()
 			}
 			defer dispatchInflightWG.Done()
+			if ackedGuaranteed && cfg.ackedDelivery != nil {
+				// A guaranteed line's lane copy goes after every earlier
+				// line to its session (gp-dqk1w).
+				id := ackedDeliveryID(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget)
+				for _, t := range targets {
+					cfg.ackedDelivery.OrderLaneCopy(context.Background(), t.binding.SessionID, id)
+				}
+			}
 			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
 			o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
 			firstAttemptFailed <- len(o.failed) > 0
@@ -5140,6 +5148,18 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		ackedRunning := true
 		ackedCanonical := ""
 		ackedClaimed := false
+		// settleDeferredBusy: this live path does not post the line (it is
+		// left to the drain, the drain already handed it over, or another
+		// sender holds it) and adds no busy reaction. As the failure branch
+		// below does, it drops this line's mark and gives back the marks the
+		// line displaced, so the thread's answer still clears them (gp-dqk1w).
+		settleDeferredBusy := func() {
+			if busyEligible {
+				for _, tk := range cfg.busyMarks.cancelBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAddDone, busyDisplacedMarks) {
+					go removeBusyReaction(cfg, msg.Channel, tk)
+				}
+			}
+		}
 		if ackedGuaranteed && cfg.ackedDelivery != nil {
 			parts := captureRecoveryParts(pendingChannelInbound{
 				inbound: inboundForChannel, threadAnchor: anchor, preamble: preamble, body: text, files: filesBlock,
@@ -5174,6 +5194,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					releaseChannel()
 					cfg.channelClaims.commit(claimKey)
 					if !(aliasedSessionID != "" && !aliasSuppressed) {
+						settleDeferredBusy()
 						return
 					}
 					skipChannelPost = true
@@ -5182,6 +5203,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					releaseChannel()
 					cfg.channelClaims.commit(claimKey)
 					if !(aliasedSessionID != "" && !aliasSuppressed) {
+						settleDeferredBusy()
 						return
 					}
 					skipChannelPost = true
@@ -5189,6 +5211,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
 					releaseChannel()
 					cfg.channelClaims.commit(claimKey)
+					settleDeferredBusy()
 					return
 				} else {
 					ackedClaimed = true
@@ -5608,6 +5631,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					cfg.channelClaims.commit(aliasKey)
 					concludeEvent()
 					return
+				}
+				if ackedGuaranteed && cfg.ackedDelivery != nil {
+					// A guaranteed line's alias copy goes after every earlier
+					// line to its session (gp-dqk1w).
+					cfg.ackedDelivery.OrderLaneCopy(context.Background(), aliasedSessionID,
+						ackedDeliveryID(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget))
 				}
 				recordAliasDeliveryForMentionOnly(cfg, mentionOnlyBindings, aliasedSessionID, inbound, true)
 				// Rendered ONCE: the in-place re-dispatch and the
