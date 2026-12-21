@@ -302,8 +302,11 @@ def author_label(msg: dict[str, Any], names: dict[str, str]) -> str:
     if user:
         name = names.get(user, "")
         return f"{name} ({user})" if name else user
-    # Bot-authored messages carry bot_profile/username instead of user.
-    bot_name = ((msg.get("bot_profile") or {}).get("name") or msg.get("username") or "").strip()
+    # A customized post can also carry the shared app's bot profile.
+    # Its per-message username is the sender's display name.
+    bot_name = (msg.get("username") or "").strip()
+    if not bot_name:
+        bot_name = ((msg.get("bot_profile") or {}).get("name") or "").strip()
     bot_id = (msg.get("bot_id") or "").strip()
     if bot_name and bot_id:
         return f"{bot_name} (bot {bot_id})"

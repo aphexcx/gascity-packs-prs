@@ -262,7 +262,7 @@ func TestStopwatchPublishToCanonicalThreadReport(t *testing.T) {
 				}
 				body := fmt.Sprintf(`{"idempotency_key":"request-example","session_id":"session-example","conversation":{"conversation_id":"CEXAMPLE"},"reply_to_message_id":%q,"text":"synthetic reply"}`, replyTo)
 				w := httptest.NewRecorder()
-				handlePublish(cfg, nil, nil, dedup)(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
+				handlePublish(cfg, testPublishIdentities(t, "session-example"), nil, dedup)(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
 			}
 			cfg.inboundJournal.watch.Flush()
 			files, _ := filepath.Glob(filepath.Join(dir, "stopwatch-*.jsonl"))
@@ -309,7 +309,7 @@ func TestStopwatchAcceptedPublishWithoutReadback(t *testing.T) {
 	withSlackAPIStub(t, server)
 	dir := t.TempDir()
 	cfg := config{slackBotToken: "test-credential", inboundJournal: &inboundJournal{watch: stopwatch.New(dir, "slack", "release-example", nil)}}
-	handler := handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))
+	handler := handlePublish(cfg, testPublishIdentities(t, "session-example"), nil, newPublishDedupCache(publishDedupTTL))
 	for i := 0; i < 2; i++ {
 		w := httptest.NewRecorder()
 		handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(`{"idempotency_key":"request-example","session_id":"session-example","conversation":{"conversation_id":"CEXAMPLE"},"reply_to_message_id":"1700000000.000001","text":"synthetic reply"}`)))

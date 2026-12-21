@@ -528,7 +528,7 @@ func TestHandlePublishKeyedAutoLinksReadBackWithoutDuplicate(t *testing.T) {
 			defer server.Close()
 			slackAPIBase = server.URL
 			body := mustJSON(t, publishRequest{SessionID: "s1", Conversation: conversationRef{ConversationID: "C1"}, Text: tc.posted, IdempotencyKey: "link-key"})
-			handler := handlePublish(config{slackBotToken: "xoxb-test"}, nil, nil, newPublishDedupCache(publishDedupTTL))
+			handler := handlePublish(config{slackBotToken: "xoxb-test"}, testPublishIdentities(t, "s1"), nil, newPublishDedupCache(publishDedupTTL))
 			for range 2 {
 				w := httptest.NewRecorder()
 				handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
@@ -754,7 +754,7 @@ func TestHandlePublishReportsAcceptanceAndExactSlackReadback(t *testing.T) {
 				`{"session_id":"gc-1","conversation":{"conversation_id":"C123","kind":"room"},"text":"hello"}`,
 			))
 			recorder := httptest.NewRecorder()
-			handlePublish(config{slackBotToken: "xoxb-test"}, nil, nil, newPublishDedupCache(publishDedupTTL))(recorder, req)
+			handlePublish(config{slackBotToken: "xoxb-test"}, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(recorder, req)
 
 			var receipt publishReceipt
 			if err := json.Unmarshal(recorder.Body.Bytes(), &receipt); err != nil {
@@ -801,7 +801,7 @@ func TestHandlePublishReplaysPostedButUnconfirmedReceipt(t *testing.T) {
 	slackAPIBase = server.URL
 	t.Cleanup(func() { slackAPIBase = originalBase })
 
-	handler := handlePublish(config{slackBotToken: "xoxb-test"}, nil, nil, newPublishDedupCache(publishDedupTTL))
+	handler := handlePublish(config{slackBotToken: "xoxb-test"}, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))
 	publish := func() publishReceipt {
 		t.Helper()
 		body := `{"session_id":"gc-1","conversation":{"conversation_id":"C123","kind":"room"},"text":"hello","idempotency_key":"k-1"}`
@@ -856,7 +856,7 @@ func TestHandlePublishKeepsTheKeyWhenSlackReadbackDoesNotFindTheMessage(t *testi
 	slackAPIBase = server.URL
 	t.Cleanup(func() { slackAPIBase = originalBase })
 
-	handler := handlePublish(config{slackBotToken: "xoxb-test"}, nil, nil, newPublishDedupCache(publishDedupTTL))
+	handler := handlePublish(config{slackBotToken: "xoxb-test"}, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))
 	publish := func() {
 		t.Helper()
 		body := `{"session_id":"gc-1","conversation":{"conversation_id":"C123","kind":"room"},"text":"hello","idempotency_key":"k-1"}`
@@ -903,7 +903,7 @@ func TestHandlePublishReadsBackTheRewrittenSlackContent(t *testing.T) {
 		`{"session_id":"gc-1","conversation":{"conversation_id":"C123","kind":"room"},"text":"hello @mayor"}`,
 	))
 	recorder := httptest.NewRecorder()
-	handlePublish(config{slackBotToken: "xoxb-test"}, nil, aliases, newPublishDedupCache(publishDedupTTL))(recorder, req)
+	handlePublish(config{slackBotToken: "xoxb-test"}, testPublishIdentities(t, "gc-1"), aliases, newPublishDedupCache(publishDedupTTL))(recorder, req)
 
 	var receipt publishReceipt
 	if err := json.Unmarshal(recorder.Body.Bytes(), &receipt); err != nil {
@@ -944,7 +944,7 @@ func TestHandlePublishDeliversTextSlackCanonicalizes(t *testing.T) {
 		"text":         text,
 	})
 	recorder := httptest.NewRecorder()
-	handlePublish(config{slackBotToken: "xoxb-test"}, nil, nil, newPublishDedupCache(publishDedupTTL))(
+	handlePublish(config{slackBotToken: "xoxb-test"}, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(
 		recorder, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
 
 	var receipt publishReceipt

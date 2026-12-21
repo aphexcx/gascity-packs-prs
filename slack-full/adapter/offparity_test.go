@@ -421,7 +421,7 @@ func offParityScript(t *testing.T, neverSilent bool) {
 		t.Helper()
 		body, _ := json.Marshal(publishRequest{SessionID: "gc-offparity", Conversation: conversationRef{ConversationID: "CEXAMPLE"}, Text: "the mayor answers " + key, ReplyToMessageID: replyTo, IdempotencyKey: key})
 		rec := httptest.NewRecorder()
-		handlePublish(cfg, nil, nil, newPublishDedupCache(time.Hour))(rec, httptest.NewRequest(http.MethodPost, "/publish", bytes.NewReader(body)))
+		handlePublish(cfg, testPublishIdentities(t, "gc-offparity"), nil, newPublishDedupCache(time.Hour))(rec, httptest.NewRequest(http.MethodPost, "/publish", bytes.NewReader(body)))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("publish %s: %d %s", key, rec.Code, rec.Body.String())
 		}

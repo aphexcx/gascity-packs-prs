@@ -277,7 +277,7 @@ func TestBusyReaction_PublishToSameThreadRemovesBusy(t *testing.T) {
 
 			req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", tc.replyTo)))
 			rec := httptest.NewRecorder()
-			handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+			handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 			}
@@ -327,7 +327,7 @@ func TestBusyReaction_UnrelatedPublishDoesNotRemove(t *testing.T) {
 
 			req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody(tc.conversation, tc.replyTo)))
 			rec := httptest.NewRecorder()
-			handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+			handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 			}
@@ -358,7 +358,7 @@ func TestBusyReaction_RootPublishClearsConversationMarks(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", "")))
 	rec := httptest.NewRecorder()
-	handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+	handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -515,7 +515,7 @@ func TestBusyReaction_CustomEmojiHonored(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", "100.000010")))
 	rec := httptest.NewRecorder()
-	handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+	handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -574,7 +574,7 @@ func TestBusyReaction_FastReplyWaitsForAddBeforeRemove(t *testing.T) {
 	// Reply immediately — well before the 400ms add completes.
 	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", "100.000010")))
 	rec := httptest.NewRecorder()
-	handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+	handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -713,7 +713,7 @@ func TestBusyReaction_ReplyDuringForwardFindsMark(t *testing.T) {
 	// Reply while the forward is still in flight: the mark must exist.
 	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", "100.000010")))
 	rec := httptest.NewRecorder()
-	handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+	handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
@@ -972,7 +972,7 @@ func TestBusyReaction_ExpiredMarkDoesNotRemove(t *testing.T) {
 	cfg := config{slackBotToken: "xoxb-fake", busyReaction: "hourglass", busyMarks: marks}
 	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", "100.000010")))
 	rec := httptest.NewRecorder()
-	handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+	handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}

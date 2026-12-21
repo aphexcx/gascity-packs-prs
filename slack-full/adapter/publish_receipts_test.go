@@ -319,7 +319,7 @@ func TestHandlePublishPersistsAcceptanceBeforeReadbackAndRetry(t *testing.T) {
 	slackAPIBase = server.URL
 	cfg := config{slackBotToken: "xoxb-test", publishReceipts: store}
 	aliases := &userAliasMap{byHandle: map[string]string{"bob": "<@U123>"}}
-	handler := handlePublish(cfg, nil, aliases, newPublishDedupCache(publishDedupTTL))
+	handler := handlePublish(cfg, testPublishIdentities(t, "s1"), aliases, newPublishDedupCache(publishDedupTTL))
 	body := `{"session_id":"s1","conversation":{"conversation_id":"C1"},"reply_to_message_id":"1700.001","text":"hello @bob & welcome","idempotency_key":"integration-key"}`
 	for _, confirmed := range []bool{false, true} {
 		readable = confirmed
@@ -363,7 +363,7 @@ func TestHandlePublishPersistenceFailureDoesNotRepost(t *testing.T) {
 	server := httptest.NewServer(newFakeSlackPublishHandler(t, &captured, "1.2", func() { posts++ }))
 	defer server.Close()
 	slackAPIBase = server.URL
-	handler := handlePublish(config{slackBotToken: "xoxb-test", publishReceipts: store}, nil, nil, newPublishDedupCache(publishDedupTTL))
+	handler := handlePublish(config{slackBotToken: "xoxb-test", publishReceipts: store}, testPublishIdentities(t, "s1"), nil, newPublishDedupCache(publishDedupTTL))
 	for range 2 {
 		w := httptest.NewRecorder()
 		handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(`{"session_id":"s1","conversation":{"conversation_id":"C1"},"text":"hello","idempotency_key":"disk-failure"}`)))
@@ -402,7 +402,7 @@ func TestHandlePublishPersistenceFailureConcurrentReplays(t *testing.T) {
 			}))
 			defer server.Close()
 			slackAPIBase = server.URL
-			handler := handlePublish(config{slackBotToken: "xoxb-test", publishReceipts: store}, nil, nil, newPublishDedupCache(publishDedupTTL))
+			handler := handlePublish(config{slackBotToken: "xoxb-test", publishReceipts: store}, testPublishIdentities(t, "s1"), nil, newPublishDedupCache(publishDedupTTL))
 			publish := func() {
 				w := httptest.NewRecorder()
 				handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(`{"session_id":"s1","conversation":{"conversation_id":"C1"},"text":"hello","idempotency_key":"concurrent-disk-failure"}`)))

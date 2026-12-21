@@ -938,10 +938,7 @@ func TestOwnThreadRegistry_FedByPublish(t *testing.T) {
 		t.Fatalf("new: %v", err)
 	}
 	cfg.ownThreads = own
-	identityReg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "identities.json"))
-	if err != nil {
-		t.Fatalf("identity registry: %v", err)
-	}
+	identityReg := testPublishIdentities(t, "mayor-session")
 	userAliases, err := newUserAliasMap(filepath.Join(t.TempDir(), "user-aliases.json"))
 	if err != nil {
 		t.Fatalf("user alias map: %v", err)

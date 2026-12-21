@@ -45,7 +45,8 @@ def test_publish_to_channel_success_returns_zero(
 
     def fake_publish(**kwargs):
         captured.update(kwargs)
-        return {"delivered": True, "message_id": "1700.001"}
+        return {"delivered": True, "message_id": "1700.001",
+                "metadata": {"display_name": "First seat"}}
 
     monkeypatch.setattr(common, "publish_to_channel_via_adapter", fake_publish)
 
@@ -56,6 +57,7 @@ def test_publish_to_channel_success_returns_zero(
     ])
     assert rc == 0
     assert captured["conversation_id"] == "C0CHAN01"
+    assert captured["session_id"] == "gc-1"
     assert captured["text"] == "ok"
     # Terse receipt by default (gp-9e7 item 4): no result envelope echo.
     out = json.loads(capsys.readouterr().out)
@@ -63,6 +65,7 @@ def test_publish_to_channel_success_returns_zero(
         "delivered": True,
         "message_id": "1700.001",
         "conversation_id": "C0CHAN01",
+        "metadata": {"display_name": "First seat"},
     }
 
 

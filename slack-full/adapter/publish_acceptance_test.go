@@ -19,7 +19,7 @@ func TestPublishWithoutTimestampRemainsFailure(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	withSlackAPIStub(t, server)
-	handler := handlePublish(config{slackBotToken: "xoxb-test"}, nil, nil, newPublishDedupCache(publishDedupTTL))
+	handler := handlePublish(config{slackBotToken: "xoxb-test"}, testPublishIdentities(t, "gc-test"), nil, newPublishDedupCache(publishDedupTTL))
 	w := httptest.NewRecorder()
 	handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(
 		`{"session_id":"gc-test","conversation":{"conversation_id":"C123"},"text":"hello"}`)))
