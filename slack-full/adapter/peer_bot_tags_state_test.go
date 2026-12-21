@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,18 +104,100 @@ func TestPeerBotTags_RestartResendsInFlightAlarmWithItsKey(t *testing.T) {
 	}
 }
 
-// A send that fails keeps its identity: the next alarm for the bot reuses
-// the key, so a failed attempt that in fact landed is not doubled.
+// The first ladder stores mail but never reads a successful response. A
+// live key then returns success without changing the mailbox, as gc does.
+func TestPeerBotTags_FailedLadderDedup(t *testing.T) {
+	for _, mode := range []string{"live", "restart"} {
+		for _, next := range []string{"same", "later"} {
+			t.Run(mode+"/"+next, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "state.json")
+				now := time.Unix(1, 0) // two alarms can share a clock tick
+				mailbox := map[string]string{}
+				fail := true
+				send := botTagAlarmSender(func(key, _, body string) error {
+					if _, exists := mailbox[key]; !exists {
+						mailbox[key] = body
+					}
+					if fail {
+						return errors.New("mail response timed out")
+					}
+					return nil
+				}, []time.Duration{0, 0, 0})
+				syncSend := func(a botTagAlarm, done func(bool)) {
+					result := make(chan bool, 1)
+					send(a, func(ok bool) { result <- ok })
+					done(<-result)
+				}
+				tags := tagsWithClock(path, syncSend, &now)
+				msg := slackMessageEvent{Channel: "C1", TS: "100.2"}
+				tags.notDelivered("held", msg, tagTestBotID, tagTestLabel)
+				if len(mailbox) != 1 || tags.bots[tagTestBotID].Pending == nil {
+					t.Fatal("first ladder should store one mail and report failure")
+				}
+				fail = false
+				if mode == "restart" {
+					tags = tagsWithClock(path, syncSend, &now)
+					tags.resume()
+				}
+				if next == "later" {
+					msg = slackMessageEvent{Channel: "C2", TS: "100.3"}
+				}
+				tags.notDelivered("held", msg, tagTestBotID, tagTestLabel)
+				if next == "same" {
+					if len(mailbox) != 1 || tags.bots[tagTestBotID].held() != 0 {
+						t.Fatal("retry must settle the original alarm without another mail")
+					}
+					return
+				}
+				for _, body := range mailbox {
+					if strings.Contains(body, "chan=C2 ts=100.3") && strings.Contains(body, "since its last alarm: 2\n") {
+						return
+					}
+				}
+				t.Fatalf("later tag missing from %d mail(s), outstanding=%d", len(mailbox), tags.bots[tagTestBotID].held())
+			})
+		}
+	}
+}
+
+// Retrying the same payload preserves its key even when the clock advances.
 func TestPeerBotTags_FailedSendKeepsItsKey(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
 	rec := &alarmRecorder{deliver: no()}
 	tags := tagsWithClock(filepath.Join(t.TempDir(), "state.json"), rec.send, &now)
 	tags.notDelivered("held over the hourly cap", slackMessageEvent{Channel: "C1", TS: "100.2"}, tagTestBotID, tagTestLabel)
 	now = now.Add(time.Minute)
-	tags.notDelivered("held over the hourly cap", slackMessageEvent{Channel: "C1", TS: "100.3"}, tagTestBotID, tagTestLabel)
+	tags.notDelivered("held over the hourly cap", slackMessageEvent{Channel: "C1", TS: "100.2"}, tagTestBotID, tagTestLabel)
 	got := rec.snapshot()
-	if len(got) != 2 || got[0].Key == "" || got[1].Key != got[0].Key || got[1].Held != 2 {
-		t.Fatalf("alarms = %+v, want the retry to reuse the first key and count both tags", got)
+	if len(got) != 2 || got[0].Key == "" || got[1] != got[0] {
+		t.Fatalf("alarms = %+v, want the same alarm with the original key", got)
+	}
+}
+
+func TestPeerBotTags_OverflowCountsRepeatedOriginsOnce(t *testing.T) {
+	now := time.Unix(1, 0)
+	path := filepath.Join(t.TempDir(), "state.json")
+	tags := tagsWithClock(path, (&alarmRecorder{}).send, &now)
+	state := &botTagBotState{}
+	tags.bots[tagTestBotID] = state
+	for i := 0; i < botTagOutstandingMax; i++ {
+		state.outstandingFor("C1", fmt.Sprint(i))
+	}
+	first := slackMessageEvent{Channel: "C2", TS: "100.1"}
+	second := slackMessageEvent{Channel: "C3", TS: first.TS}
+	tags.notDelivered("held", first, tagTestBotID, tagTestLabel)
+	tags.notDelivered("also lost", first, tagTestBotID, tagTestLabel)
+	tags.notDelivered("held", second, tagTestBotID, tagTestLabel)
+	if state.Overflow != 2 {
+		t.Errorf("overflow = %d, want 2 distinct origins", state.Overflow)
+	}
+	// The resumed alarm pays for the first overflow origin only. Even
+	// with space in Outstanding now, the second is already counted.
+	tags = tagsWithClock(path, (&alarmRecorder{deliver: yes()}).send, &now)
+	tags.resume()
+	tags.notDelivered("also lost", second, tagTestBotID, tagTestLabel)
+	if got := tags.bots[tagTestBotID].held(); got != 1 {
+		t.Fatalf("outstanding after restart and repeat = %d, want 1", got)
 	}
 }
 
