@@ -1,7 +1,7 @@
 """Tests for the slack-pack company-rooms outbound surface (company rooms 2b).
 
-Hermetic: no network, no real Slack. The single provider seam
-(``_slack_web_post``) is monkeypatched, receipt/intent/delegation state lives
+Hermetic: no network, no real Slack. Slack reads and posts are
+monkeypatched, receipt/intent/delegation state lives
 under ``tmp_path``, and the retry sleep is stubbed. Covers the sanitizer
 fixture parity, the record parsers against the golden fixtures, the token
 loader's permission/symlink refusal, the intent lifecycle + receipt-based
@@ -264,7 +264,7 @@ def _mock_ok(captured: list, ts_values=None):
 
 
 @pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+def env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, reply_users):
     mod = _mod()
     import slack_company_admin as admin
 
@@ -1091,6 +1091,67 @@ def _posted_reply(env, tmp_path, route, body):
 
 
 REPLY_BODY = "<@U12345678> <https://example.com/a|this thread>\n> quoted line\nnext line"
+
+
+def test_company_reply_proof_external_bot(env, tmp_path, reply_users):
+    replies, calls = reply_users
+    replies["UEXTERNAL"] = {"ok": True, "user": {"id": "UEXTERNAL", "is_bot": True}}
+    text = _posted_reply(env, tmp_path, "mpim", "<@UEXTERNAL|peer> <@UEXTERNAL>")
+    assert text == "&lt;@UEXTERNAL|peer&gt; &lt;@UEXTERNAL&gt;"
+    assert calls == ["UEXTERNAL"]
+
+
+def test_company_reply_proof_human(env, tmp_path, reply_users):
+    _, calls = reply_users
+    body = "<@U12345678> <@U12345678|reader>"
+    assert _posted_reply(env, tmp_path, "room", body) == body
+    # A live tag must have positive proof, even when both directories omit it.
+    assert calls == ["U12345678"]
+
+
+def test_company_reply_proof_timeout(env, tmp_path, reply_users):
+    replies, calls = reply_users
+    replies["UTIMEOUT"] = TimeoutError()
+    text = _posted_reply(env, tmp_path, "dm", "still posted <@UTIMEOUT>")
+    assert text == "still posted &lt;@UTIMEOUT&gt;"
+    assert calls == ["UTIMEOUT"]
+
+
+def test_company_reply_proof_mixed(env, tmp_path, reply_users):
+    _, calls = reply_users
+    text = _posted_reply(env, tmp_path, "room", "<@W12345678> <@UUNKNOWN>")
+    assert text == "<@W12345678> &lt;@UUNKNOWN&gt;"
+    assert calls == ["W12345678", "UUNKNOWN"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "error": "missing_scope"},
+    {"ok": True, "user": None},
+    {"ok": True, "user": {"id": "UOTHER", "is_bot": False}},
+    {"ok": True, "user": {"id": "U12345678"}},
+    {"ok": True, "user": {"id": "U12345678", "is_bot": 0}},
+    {"ok": True, "user": {"id": "U12345678", "is_bot": False, "is_app_user": True}},
+    {"ok": True, "user": {"id": "U12345678", "is_bot": False, "profile": {"bot_id": "BOTHER"}}},
+])
+def test_company_reply_rejects_unverified_user(env, tmp_path, reply_users, reply):
+    replies, _ = reply_users
+    replies["U12345678"] = reply
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "&lt;@U12345678&gt;"
+
+
+@pytest.mark.parametrize("key,value", [("SLACK_WORKSPACE_ID", "TOTHER"), ("SLACK_BOT_TOKEN", "")])
+def test_company_reply_no_matching_switchboard(env, tmp_path, reply_users, monkeypatch, key, value):
+    _, calls = reply_users
+    monkeypatch.setenv(key, value)
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "&lt;@U12345678&gt;"
+    assert calls == []
+
+
+def test_company_reply_skips_known_bots_and_malformed_tags(env, tmp_path, reply_users):
+    _, calls = reply_users
+    body = "<@USLACKBOT> <@U0AAAAAA2> <@u12345678> <@U12345678"
+    assert _posted_reply(env, tmp_path, "room", body) == env.escape_body(body)
+    assert calls == []
 
 
 @pytest.mark.parametrize("route", ["room", "dm", "mpim"])

@@ -1009,7 +1009,7 @@ def test_company_peer_delegation_posts_result(
 
 
 def test_company_peer_result_posts_synthesis_no_agent_mentions(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, reply_users) -> None:
     import slack_company_admin as admin
 
     monkeypatch.setattr(admin, "_internal_request", lambda *_: (200, {"bot_user_ids": ["U0AAAAAA2"]}))
@@ -1028,12 +1028,13 @@ def test_company_peer_result_posts_synthesis_no_agent_mentions(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", "<@U12345678> says <b>42</b> & <!here> <@U0AAAAAA2>"])
+    rc_code = rc.main(["--body", "<@U12345678> says <b>42</b> & <!here> <@U0AAAAAA2> <@UUNKNOWN>"])
     assert rc_code == 0
     p = captured[0]["payload"]
     assert captured[0]["token"] == "xoxb-ollie"
     assert p["thread_ts"] == "1700000000.000100"
-    assert p["text"] == "<@U12345678> says <b>42</b> & &lt;!here&gt; &lt;@U0AAAAAA2&gt;"
+    assert p["text"] == ("<@U12345678> says <b>42</b> & &lt;!here&gt; "
+                         "&lt;@U0AAAAAA2&gt; &lt;@UUNKNOWN&gt;")
     # Synthesis is now durable-intent-backed: it carries a reconcile-only
     # metadata nonce (inert to the router — no live mention wakes anyone).
     assert p["metadata"]["event_type"] == "gc_delegation_synthesis"
