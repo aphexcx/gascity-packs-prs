@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -68,6 +69,14 @@ type companyRenderView struct {
 	Delivered []string `json:"delivered,omitempty"`
 	// Rules is true when this delivery carries the K5 turn rules.
 	Rules bool `json:"rules,omitempty"`
+	// Mark names the session context the view froze for (gc's session_key,
+	// continuation_epoch and reset flag, as a digest); empty when the read
+	// failed and the view quotes everything. A retry after the mark moved
+	// is re-keyed and re-rendered.
+	Mark string `json:"mark,omitempty"`
+	// Record is the record generation the view counted against; the
+	// delivery settles into the record only while it still has it.
+	Record string `json:"record,omitempty"`
 }
 
 func (v *companyRenderView) delivered(ts string) bool {
@@ -353,15 +362,23 @@ func companySessionAudience(td TargetDelivery) string {
 // needsCompanyView reports whether a target must still freeze its view: it is
 // pending, bound, and has never crossed gc's acceptance boundary.
 func needsCompanyView(td TargetDelivery) bool {
-	return td.Status == companyTargetPending && td.Session != "" && td.RequestID == "" && td.View == nil
+	return canFreezeCompanyView(td) && td.View == nil
 }
 
-// companyTargetView computes one target's view from the session's record: a
-// context line counts as delivered when the session got it as its own wake,
-// it was quoted to the session in a delivered reminder, or the session's own
-// agent wrote it. K5 is claimed here; freezeCompanyTargetView re-arms a claim that
-// was never persisted.
-func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDelivery, channel, originTS string, h companyHydration) *companyRenderView {
+// canFreezeCompanyView reports whether a target's view may still be (re)frozen:
+// pending, bound, and never past gc's acceptance boundary.
+func canFreezeCompanyView(td TargetDelivery) bool {
+	return td.Status == companyTargetPending && td.Session != "" && td.RequestID == ""
+}
+
+// companyTargetView computes one target's view from the session's record, for
+// the context obs read: a context line counts as delivered when the session
+// got it as its own wake or it was quoted to the session in a delivered
+// reminder, both under this context, or the session's own agent wrote it
+// after this context began. A failed read (obs.ok false) counts nothing. K5 is
+// claimed here; freezeCompanyTargetView re-arms a claim that was never
+// persisted.
+func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDelivery, channel, originTS string, h companyHydration, obs companyContextObservation) *companyRenderView {
 	audience := companySessionAudience(td)
 	ownBot := ""
 	if dir != nil && td.Agent != "" {
@@ -369,10 +386,13 @@ func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDeliv
 			ownBot = agent.BotUserID
 		}
 	}
-	view := &companyRenderView{}
-	for _, l := range companyContextLines(h, originTS) {
-		if (ownBot != "" && l.User == ownBot) || g.deliveredLines.seen(audience, channel, l.TS) {
-			view.Delivered = append(view.Delivered, l.TS)
+	view := &companyRenderView{Mark: obs.mark, Record: obs.token}
+	if obs.ok {
+		for _, l := range companyContextLines(h, originTS) {
+			own := ownBot != "" && l.User == ownBot && ownPostInContext(l.TS, obs.since)
+			if own || g.deliveredLines.seen(audience, channel, l.TS) {
+				view.Delivered = append(view.Delivered, l.TS)
+			}
 		}
 	}
 	view.Rules = g.turnRules.first(audience)
@@ -409,22 +429,43 @@ func (g *companyGateway) freezeCompanyRender(r *IngressReceipt, dir *CompanyDire
 
 // freezeCompanyTargetView persists one target's view right before its first
 // POST, after the session guard let it through: a view frozen earlier could
-// describe a runtime the gateway then materializes or boots afresh. Every
-// redrive of the target reuses it, so its bytes stay the same under the same
-// Idempotency-Key. Returns the target carrying its frozen view.
+// describe a runtime the gateway then materializes or boots afresh. It first
+// reads the session's context marks (observeCompanyContext), which drops the
+// record when the context was replaced. Every redrive of the target reuses
+// the view, so its bytes stay the same under the same Idempotency-Key, unless
+// the context the view froze for has since been replaced: then the target is
+// re-keyed and its view frozen again for the new context, as a POST 404 does.
+// Returns the target carrying its frozen view.
 func (g *companyGateway) freezeCompanyTargetView(r *IngressReceipt, key string, td TargetDelivery, dir *CompanyDirectory, h companyHydration) (TargetDelivery, error) {
-	if !needsCompanyView(td) {
+	if !canFreezeCompanyView(td) {
 		return td, nil
 	}
-	view := g.companyTargetView(dir, td, r.Origin.ChannelID, r.Origin.TS, h)
+	obs := g.observeCompanyContext(td)
+	oldKey := td.IdempotencyKey
+	rekey := false
+	if td.View != nil {
+		if !obs.ok || td.View.Mark == "" || td.View.Mark == obs.mark {
+			return td, nil
+		}
+		// The frozen body counted lines for a context that is gone.
+		td = g.dropCompanyView(td)
+		td.IdempotencyKey = companyContextIdempotencyKey(r.ID, td.Session, obs.mark)
+		rekey = true
+		log.Printf("company: frozen view outlived its context receipt=%s session=%s: re-keyed", r.ID, td.Session)
+	}
+	view := g.companyTargetView(dir, td, r.Origin.ChannelID, r.Origin.TS, h, obs)
 	applied := false
 	err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		applied = false
 		stored, ok := cur.Targets[key]
-		if !ok || !needsCompanyView(stored) {
+		if !ok || !canFreezeCompanyView(stored) || stored.Session != td.Session || stored.IdempotencyKey != oldKey {
+			return
+		}
+		if !rekey && stored.View != nil {
 			return
 		}
 		stored.View = view
+		stored.IdempotencyKey = td.IdempotencyKey
 		cur.Targets[key] = stored
 		applied = true
 	})
@@ -434,8 +475,13 @@ func (g *companyGateway) freezeCompanyTargetView(r *IngressReceipt, key string, 
 	if err != nil {
 		return td, err
 	}
+	if rekey && !applied {
+		// Never POST a re-keyed body the receipt does not hold.
+		return td, errors.New("context re-key lost to a concurrent receipt change")
+	}
 	if stored, ok := r.Targets[key]; ok && stored.View != nil {
 		td.View = stored.View
+		td.IdempotencyKey = stored.IdempotencyKey
 	}
 	return td, nil
 }
@@ -464,7 +510,12 @@ func (g *companyGateway) settleCompanyRenderRecords(r *IngressReceipt, results m
 		case companyTargetDelivered:
 			// The turn and the lines it quoted; a line it only counted was
 			// already in the record, and after a boot emptied the record the
-			// new runtime never saw it.
+			// new runtime never saw it. Only into the record generation the
+			// view counted against: a reset since then (or a view frozen
+			// with no context known) records nothing.
+			if td.View == nil || !g.companyRecordCurrent(audience, td.View.Record) {
+				continue
+			}
 			tss := []string{originTS}
 			for _, l := range companyContextLines(hydration, originTS) {
 				if !td.View.delivered(l.TS) {
@@ -483,9 +534,7 @@ func (g *companyGateway) settleCompanyRenderRecords(r *IngressReceipt, results m
 // forgetCompanySession empties a session's record and re-arms K5 when the
 // gateway materializes or boots it: a new runtime has had nothing delivered.
 func (g *companyGateway) forgetCompanySession(td TargetDelivery) {
-	audience := companySessionAudience(td)
-	g.deliveredLines.forgetTarget(audience)
-	g.turnRules.unmark(audience)
+	g.forgetCompanyContext(companySessionAudience(td))
 }
 
 // companyReminderAuthorID is the frozen author id, or, for a receipt frozen
