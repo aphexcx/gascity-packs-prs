@@ -370,12 +370,18 @@ for `session_key`, `continuation_epoch` and `continuation_reset_pending`). It
 drops the session's record (inbound lines, quoted lines and the session's own
 posts) and re-arms K5 when the session_key or the epoch moved (a handoff or a
 reset), a reset is pending, or `context_pct` fell since the last reminder (a
-compaction or `/clear`). The next reminder in each conversation then quotes
-in full once. A kill-and-resume keeps both marks and the context, so it keeps
-the record. A failed read quotes: that reminder counts nothing as delivered
-and records nothing. `gc slack context-reset` (a `SessionStart` hook with the
-matcher `compact|clear` calls it with no arguments) drops the calling
-session's record directly; it is bounded and always exits 0.
+compaction). The next reminder in each conversation then quotes in full once.
+A kill-and-resume keeps both marks and the context, so it keeps the record. A
+failed read quotes: that reminder counts nothing as delivered and records
+nothing. `gc slack context-reset`, called with no arguments, drops the calling
+session's record directly; it is bounded and always exits 0. It is meant for a
+`SessionStart` hook with the matcher `compact|clear` in gc's managed settings,
+which this pack does not ship; until a city has that hook, a `/clear` (which
+starts a new transcript, so `context_pct` likely does not fall) is not seen.
+A seat in another city runs the hook against its own city's adapter, so for
+it only the gc marks and `context_pct` apply. A reminder gc accepted and
+queued before a handoff still reaches the new context with the counts it was
+rendered with.
 
 The author names freeze with the hydration. Each target's view (the lines
 counted, whether K5 rides, and the context it counted for) freezes on the

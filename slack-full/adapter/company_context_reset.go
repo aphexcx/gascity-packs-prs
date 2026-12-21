@@ -30,9 +30,13 @@ import (
 //     kill-and-resume keeps both, and keeps the context, so it is no reset;
 //   - continuation_reset_pending: the next wake starts a fresh conversation;
 //   - a fall in context_pct (the session record) between two reminders: the
-//     context shrank, which a compaction or /clear does. It can only add
-//     quotes, and it covers them until a SessionStart hook calls
-//     `gc slack context-reset` (POST /internal/session/context-reset).
+//     context shrank, which a compaction does. It can only add quotes. gc
+//     reads context_pct from the transcript kept under the session_key, so a
+//     /clear, which starts a new transcript, likely does not show here; it
+//     and the compaction are covered once a SessionStart hook (matcher
+//     compact|clear) calls `gc slack context-reset`
+//     (POST /internal/session/context-reset). That hook line lives in gc's
+//     managed settings, not in this pack.
 //
 // A failed read quotes: the reminder counts nothing as delivered and records
 // nothing, because no context is known to have had it.
@@ -47,6 +51,10 @@ const (
 	// delivered: Slack's clock and the adapter's may differ by a little, and
 	// a post the margin swallows is quoted, the safe side.
 	companyOwnPostSkew = 2 * time.Second
+	// companyContextsMaxKeys bounds the audiences whose context is held; an
+	// evicted one starts a new record on its next reminder (quotes, the safe
+	// side), like deliveredIDs' own audience bound.
+	companyContextsMaxKeys = deliveredIDsMaxKeys
 )
 
 // companySessionContextRead is what gc says about a session's context.
@@ -130,7 +138,7 @@ func (g *companyGateway) readCompanySessionContext(td TargetDelivery) (companySe
 		ID:           id,
 		SessionKey:   strings.TrimSpace(bead.Metadata["session_key"]),
 		Epoch:        strings.TrimSpace(bead.Metadata["continuation_epoch"]),
-		ResetPending: strings.TrimSpace(bead.Metadata["continuation_reset_pending"]) == "true",
+		ResetPending: companyResetPending(bead.Metadata["continuation_reset_pending"]),
 		ContextPct:   sess.ContextPct,
 	}
 	if read.SessionKey == "" && read.Epoch == "" {
@@ -138,6 +146,13 @@ func (g *companyGateway) readCompanySessionContext(td TargetDelivery) (companySe
 		return companySessionContextRead{}, errors.New("session bead carries no context marks")
 	}
 	return read, nil
+}
+
+// companyResetPending reads continuation_reset_pending: gc writes "true" and
+// clears it to ""; any other set value counts as pending, the side that quotes.
+func companyResetPending(v string) bool {
+	v = strings.TrimSpace(v)
+	return v != "" && !strings.EqualFold(v, "false")
 }
 
 func (g *companyGateway) getCompanyContextJSON(ctx context.Context, target string, into any) error {
@@ -192,6 +207,14 @@ func (g *companyGateway) observeCompanyContext(td TargetDelivery) companyContext
 		cause = "context shrank"
 	}
 	if cause != "" {
+		if st == nil && len(g.contexts) >= companyContextsMaxKeys {
+			for evict := range g.contexts {
+				delete(g.contexts, evict)
+				g.deliveredLines.forgetTarget(evict)
+				g.turnRules.unmark(evict)
+				break
+			}
+		}
 		g.deliveredLines.forgetTarget(audience)
 		g.turnRules.unmark(audience)
 		st = &companySessionContext{since: g.now(), token: g.nextContextToken()}
@@ -212,16 +235,22 @@ func (g *companyGateway) nextContextToken() string {
 	return strconv.FormatInt(g.contextNonce, 36) + "." + strconv.FormatUint(g.contextSeq.Add(1), 36)
 }
 
-// companyRecordCurrent reports whether the audience's record still has the
-// generation a view froze against.
-func (g *companyGateway) companyRecordCurrent(audience, token string) bool {
+// recordCompanyContextLines records tss as delivered to the audience in
+// channel only while its record still has the generation (token) the view
+// froze against, checked and written under one lock so a reset between the
+// two cannot leave an old context's lines in a new record.
+func (g *companyGateway) recordCompanyContextLines(audience, token, channel string, tss ...string) bool {
 	if token == "" {
 		return false
 	}
 	g.contextsMu.Lock()
 	defer g.contextsMu.Unlock()
 	st := g.contexts[audience]
-	return st != nil && st.token == token
+	if st == nil || st.token != token {
+		return false
+	}
+	g.deliveredLines.record(audience, channel, tss...)
+	return true
 }
 
 // forgetCompanyContext empties an audience's record, re-arms K5 and forgets
@@ -271,7 +300,9 @@ func ownPostInContext(ts string, since time.Time) bool {
 
 // companyContextIdempotencyKey re-keys a target whose frozen body describes
 // a context that has since been replaced: the new body is rendered for the
-// new context, and gc answers 422 to new bytes under an old key.
-func companyContextIdempotencyKey(receiptID, session, mark string) string {
-	return companyIdempotencyKey(receiptID, session) + ":context:" + mark
+// new context, and gc answers 422 to new bytes under an old key. The new key
+// extends the old one, so a mark that comes back (a reset flag set and then
+// cleared) never reuses a key gc may hold a body for.
+func companyContextIdempotencyKey(oldKey, mark string) string {
+	return oldKey + ":context:" + mark
 }

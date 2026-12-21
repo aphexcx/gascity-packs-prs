@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,5 +243,80 @@ func TestCompanyFrozenViewRekeyedAcrossContextChange(t *testing.T) {
 	r, _ = h.receipts.Get(origin)
 	if got := r.Targets[companyBoundTargetKeyPrefix+"ollie-main"]; got.IdempotencyKey != retry.idemKey || got.Status != companyTargetDelivered {
 		t.Errorf("receipt does not hold the re-keyed delivery: %+v", got)
+	}
+}
+
+// TestCompanyContextRekeyNeverReusesAKey — a mark that comes back (a reset
+// flag set, then cleared without a new epoch) re-keys again with a key never
+// used before: gc may hold a body under an earlier key and answer 422 to new
+// bytes under it.
+func TestCompanyContextRekeyNeverReusesAKey(t *testing.T) {
+	h, gc := companyContextHarness(t, map[string][]companyExcerptLine{"1700000000.000700": {resetLine}})
+	gc.mu.Lock()
+	gc.respStatus = func(n int) int {
+		if n < 4 {
+			return http.StatusInternalServerError
+		}
+		return http.StatusOK
+	}
+	gc.mu.Unlock()
+	origin := roomOrigin("1700000000.000700")
+	admitAmbient(t, h, origin.TS, "one")
+	plain := fakeGCContext{key: "key-1", epoch: "1"}
+	pending := fakeGCContext{key: "key-1", epoch: "1", pending: true}
+	for _, c := range []fakeGCContext{pending, plain, pending, plain} {
+		gc.setContext("ollie-main", c)
+		h.gw.deliverReceipt(origin)
+		h.wait()
+	}
+	calls := gc.sessionCalls()
+	if len(calls) != 5 {
+		t.Fatalf("session POSTs = %d, want 5", len(calls))
+	}
+	seen := map[string]int{}
+	for i, c := range calls {
+		if j, dup := seen[c.idemKey]; dup {
+			t.Errorf("attempt %d reused the key of attempt %d after its context changed: %q", i, j, c.idemKey)
+		}
+		seen[c.idemKey] = i
+	}
+}
+
+// TestCompanyResetPendingReadsAnySetValue — gc writes "true" and clears the
+// flag to ""; any other set value counts as pending, the side that quotes.
+func TestCompanyResetPendingReadsAnySetValue(t *testing.T) {
+	for v, want := range map[string]bool{"": false, " ": false, "false": false, "true": true, "1": true, "yes": true} {
+		if got := companyResetPending(v); got != want {
+			t.Errorf("companyResetPending(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// TestCompanyContextsBounded — the held contexts stay within their bound; an
+// evicted audience loses its record and starts a new one on its next read.
+func TestCompanyContextsBounded(t *testing.T) {
+	h, _ := companyContextHarness(t, nil)
+	h.gw.contextRead = func(td TargetDelivery) (companySessionContextRead, error) {
+		return companySessionContextRead{ID: "id-" + td.Session, SessionKey: "k", Epoch: "1"}, nil
+	}
+	for i := 0; i <= companyContextsMaxKeys; i++ {
+		td := TargetDelivery{Session: "s" + strconv.Itoa(i)}
+		obs := h.gw.observeCompanyContext(td)
+		h.gw.recordCompanyContextLines(companySessionAudience(td), obs.token, testChannelID, "1700000000.000100")
+	}
+	h.gw.contextsMu.Lock()
+	n := len(h.gw.contexts)
+	h.gw.contextsMu.Unlock()
+	if n > companyContextsMaxKeys {
+		t.Fatalf("contexts held = %d, bound %d", n, companyContextsMaxKeys)
+	}
+	kept := 0
+	for i := 0; i <= companyContextsMaxKeys; i++ {
+		if h.gw.deliveredLines.seen("s"+strconv.Itoa(i), testChannelID, "1700000000.000100") {
+			kept++
+		}
+	}
+	if kept != n {
+		t.Errorf("records kept = %d, contexts held = %d: an evicted context kept its record", kept, n)
 	}
 }
