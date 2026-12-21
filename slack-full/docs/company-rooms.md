@@ -390,14 +390,17 @@ redrive renders the same bytes under the same Idempotency-Key. A target whose
 session goes missing drops its view (gc releases the key for a missing
 session): the session that answers next, re-resolved or materialized, gets a
 view of its own. A redrive that finds the session in a new context (a new
-session_key or epoch) gets a new Idempotency-Key and a view frozen for that
-context. K5 is printed below the trust line, outside the sender's text.
+session_key or epoch, or the reset flag set or cleared) gets a new
+Idempotency-Key and a view frozen for that context. K5 is printed below the
+trust line, outside the sender's text.
 
 A seat whose prompt does not compose the slack-v0 fragment has the turn rules
 (when to answer an ambient line, answer only through the turn's Reply command,
-no name prefix) only from K5. A context compaction drops them from its context
-until the next adapter start sends K5 again. Compose the fragment into every
-company seat's prompt to make the rules permanent.
+no name prefix) only from K5. A context reset the adapter sees (the gc marks,
+a fall in `context_pct`, or `gc slack context-reset`) sends K5 again with the
+next reminder; one it does not see (a `/clear` with no hook) drops them until
+the next adapter start. Compose the fragment into every company seat's prompt
+to make the rules permanent.
 
 ## Trust and Authority
 

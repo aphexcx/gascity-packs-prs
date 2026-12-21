@@ -10,12 +10,13 @@ import (
 // context_reset.go — POST /internal/session/context-reset, the adapter side of
 // `gc slack context-reset`. A session's provider replaces its context under
 // the same gc session at a compaction or /clear, and gc records nothing of it,
-// so the provider's own hook says so: a SessionStart entry with the matcher
-// compact|clear runs the verb with no arguments, and the verb names the
-// session by $GC_SESSION_ID. The adapter drops that session's delivered
-// record, so its next reminder in each thread quotes the thread whole once.
+// so the provider's own hook is to say so: a SessionStart entry with the
+// matcher compact|clear in gc's managed settings (not shipped by this pack) is
+// to run the verb with no arguments, and the verb names the session by
+// $GC_SESSION_ID. The adapter drops that session's delivered record, so its
+// next reminder in each thread quotes the thread whole once.
 //
-// The contract with the hook line: the verb's name, that it takes no
+// The contract with the hook line: the verb's name, that it needs no
 // arguments, and that it exits 0 whatever happens (bounded and fail-open,
 // like `gc slack drain-unacked`).
 

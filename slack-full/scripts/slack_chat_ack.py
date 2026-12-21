@@ -277,7 +277,7 @@ def _cmd_context_reset(argv: list[str]) -> int:
 
     try:
         dropped = int(data.get("company") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         dropped = 0
     if args.as_json:
         print(json.dumps({"ok": True, "session_id": session_id, "company": dropped}))

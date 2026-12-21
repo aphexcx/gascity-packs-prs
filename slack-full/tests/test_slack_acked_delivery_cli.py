@@ -354,7 +354,7 @@ def test_context_reset_no_arguments_posts_the_calling_session(tmp_path: pathlib.
 
 
 @pytest.mark.parametrize("case", ["adapter-down", "refused", "no-session", "bad-flag", "odd-answer"])
-def test_context_reset_fails_open_with_one_line(tmp_path: pathlib.Path, disconnected_adapter, case: str) -> None:
+def test_context_reset_prints_one_line_and_exits_zero(tmp_path: pathlib.Path, disconnected_adapter, case: str) -> None:
     class RefuseHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             if case == "odd-answer":

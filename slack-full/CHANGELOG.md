@@ -179,7 +179,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   turn rules again. A failed read quotes. A retry of a reminder frozen for a
   context that has since been replaced is re-keyed and rendered again. New
   verb `gc slack context-reset` (`POST /internal/session/context-reset`)
-  drops the calling session's record. It takes no arguments and always exits
+  drops the calling session's record. It needs no arguments and always exits
   0, for a `SessionStart` hook with the matcher `compact|clear` in gc's
   managed settings; this pack ships no hook line.
 
