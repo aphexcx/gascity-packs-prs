@@ -136,6 +136,9 @@ type pendingChannelInbound struct {
 	// preamble quotes / the anchor carries ("" when it shows none).
 	parentQuoted   string
 	parentAnchored string
+	// anchorWithParent is the anchor carrying the parent line, for when the
+	// reminder budget drops the quoted parent ("" when not stripped).
+	anchorWithParent string
 	// reaction marks a no-wake reaction notification (gp-9e7 item 1):
 	// admitted via admitReaction, merged into the channel's batch at
 	// take time, and returned to the reaction side-buffer — never
@@ -3339,6 +3342,13 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 			}
 		}
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+		if batch[0].parentQuoted != "" && batch[0].anchorWithParent != "" && !rootQuoteKept(composed, p.preamble) {
+			// The budget dropped the quoted parent: the protected anchor
+			// carries its line instead, and the root is not recorded as shown.
+			p.anchor = batch[0].anchorWithParent
+			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+			batch[0].parentAnchored, batch[0].parentQuoted = batch[0].parentQuoted, ""
+		}
 		text = composed
 		env.injectionWindows = selectedInjectionWindows(batch[0].inbound, p.preamble, p.preambleLean, composed)
 		if firstHelp && !usedHelp {

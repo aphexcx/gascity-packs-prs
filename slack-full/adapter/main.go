@@ -3636,9 +3636,12 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	// outage, whatever its parent's age (gp-y1sa).
 	cfg.inboundLiveness.rememberPublished(conversationID, root, messageTS)
 	// The session wrote this post in its current context: a later preamble
-	// counts it as delivered instead of quoting it back to the channel's
-	// sessions; a reset of the session's context quotes it again.
-	cfg.channelContext.recordOwnPost(sessionID, conversationID, messageTS)
+	// counts it as delivered instead of quoting it back, but only where the
+	// session is the channel's whole audience. A mention-only session in the
+	// room gets the channel's preamble without having seen the post.
+	if len(cfg.mentionOnly.ForChannel(conversationID)) == 0 {
+		cfg.channelContext.recordOwnPost(sessionID, conversationID, messageTS)
+	}
 }
 
 // clearBusyReaction consumes pending busy mark(s) for a delivered
@@ -4768,13 +4771,19 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// it carried went unread for ~50 minutes. Computed once here so the
 	// buffered copy carries the same anchor the immediate path renders.
 	anchor := ""
-	// parentAnchored is set when the anchor carries the parent line.
+	// parentAnchored is set when the anchor carries the parent line;
+	// anchorWithParent is the anchor to fall back to when the reminder
+	// budget drops the quoted parent.
 	parentAnchored := false
+	anchorWithParent := ""
 	if isThreadReply {
 		// The parent line rides the anchor once per thread per run of the
 		// audience's context, and never beside a quote of the parent.
 		if cfg.channelContext != nil && !cfg.minimalInjection() &&
 			(parentQuoted || cfg.channelContext.parentShown(ctxView, msg.ThreadTS)) {
+			if parentQuoted {
+				anchorWithParent = formatThreadReplyAnchor(msg.ThreadTS, parentAuthor, parentFirstLine)
+			}
 			parentAuthor, parentFirstLine = "", ""
 		}
 		anchor = formatThreadReplyAnchor(msg.ThreadTS, parentAuthor, parentFirstLine)
@@ -5053,8 +5062,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			body:           text,
 			files:          filesBlock,
 			ctxView:        ctxView,
-			parentQuoted:   parentQuotedThread(msg.ThreadTS, parentQuoted),
-			parentAnchored: parentQuotedThread(msg.ThreadTS, parentAnchored),
+			parentQuoted:     parentQuotedThread(msg.ThreadTS, parentQuoted),
+			parentAnchored:   parentQuotedThread(msg.ThreadTS, parentAnchored),
+			anchorWithParent: anchorWithParent,
 		})
 		return
 	}
@@ -5184,6 +5194,17 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			ts:        msg.TS,
 			channelID: msg.Channel,
 		}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+		if parentQuoted && anchorWithParent != "" && !rootQuoteKept(composed, preamble) {
+			// The budget dropped the quoted parent: the protected anchor
+			// carries its line instead, and the root is not recorded as
+			// shown.
+			anchor = anchorWithParent
+			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(channelReminderParts{
+				anchor: anchor, preamble: preamble, body: text, files: filesBlock, ts: msg.TS, channelID: msg.Channel,
+			}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+			parentQuoted, parentAnchored = false, true
+			ctxParent = ctxParentThread(msg.ThreadTS, false, true)
+		}
 		textForChannel = composed
 		if cfg.minimalInjection() {
 			textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)

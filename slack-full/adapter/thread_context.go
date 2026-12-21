@@ -261,10 +261,6 @@ func (c *threadContextCache) evictLocked(now time.Time) {
 	}
 }
 
-// threadCacheKey is the cache-map key shape for (target, channel,
-// thread). Exposed for direct manipulation in tests; "|" is
-// disallowed in Slack ids (channel, ts) and absent from typical
-// handles, so the joined form is unambiguous in practice.
 // forgetAudience drops every thread cursor of the (target, channel)
 // audience, so its next preamble in each thread quotes the thread whole.
 func (c *threadContextCache) forgetAudience(target, channel string) {
@@ -281,6 +277,10 @@ func (c *threadContextCache) forgetAudience(target, channel string) {
 	}
 }
 
+// threadCacheKey is the cache-map key shape for (target, channel,
+// thread). Exposed for direct manipulation in tests; "|" is
+// disallowed in Slack ids (channel, ts) and absent from typical
+// handles, so the joined form is unambiguous in practice.
 func threadCacheKey(target, channel, threadTS string) string {
 	return target + "|" + channel + "|" + threadTS
 }

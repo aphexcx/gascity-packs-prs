@@ -35,7 +35,7 @@ func TestPreambleCollapsesDeliveredParent(t *testing.T) {
 	}
 }
 
-func TestPreambleAllDeliveredCollapsesToOneLine(t *testing.T) {
+func TestPreambleAllDeliveredCarriesNoContextLine(t *testing.T) {
 	// A thread whose every prior was delivered gets no preamble at all: the
 	// count-only line and its separator told the session nothing it could
 	// act on. The record it counts against follows the receiving sessions'
