@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
+  tag now gets a fresh alarm key when the previous send timed out. Retries
+  of the same alarm keep their key across restarts. After the first 1,000
+  outstanding tags, repeat reports of the most recent 1,000 overflow tags
+  count once. A session that already received held context skips it on the
+  next bot tag. A session-message timeout no longer triggers another post,
+  and a pending receipt or unconfirmed recovery leaves the destination
+  provisional until delivery is known.
+
 - **Acknowledged delivery** (gp-wok99). Startup now locks the ledger
   directory before removing temporary files. If another adapter is saving
   the ledger or health file, startup skips cleanup in both directories so
@@ -297,9 +306,11 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   dropped as already delivered: the line goes once, by the legacy path, and
   the seat it tags is not woken.
 
-- After a gc send timeout, `reply-current` checks the original receipt by
-  idempotency key. If delivery is still unknown, it reports `delivered: null`
-  with the key and directs the sender to read the thread without resending.
+- When a gc send times out, loses its response or returns a server error,
+  `reply-current` checks the original receipt once by idempotency key. If
+  delivery is still unknown or a direct adapter publish times out, it reports
+  `delivered: null` with the key and directs the sender to read the thread
+  without resending.
 - Shared rooms retry only missing copies when another member's copy was
   queued or delivered. Pending pastes wait for the conclusion. Queued
   member retries get the same observation window as queued room messages.

@@ -302,6 +302,79 @@ func TestPeerBot_TagPendingReceiptLeavesNoConfirmedDestination(t *testing.T) {
 	}
 }
 
+func TestMentionOnly_UnknownHoldKeepsProvisionalRecord(t *testing.T) {
+	for i, mode := range []string{"deadline", "shutdown", "untracked", "anonymous", "accepted recovery", "pending recovery",
+		"unavailable recovery", "untracked recovery", "receiptless recovery", "anonymous recovery", "unreadable recovery"} {
+		t.Run(mode, func(t *testing.T) {
+			read, cleanup := captureLog(t)
+			defer cleanup()
+			slackStub, rr := newReactionRecordingSlackStub(t)
+			withSlackAPIStub(t, slackStub)
+			gc := &laneGCStub{
+				postReplies:    []gcReply{syncReceipt("r1", "pending")},
+				receiptReplies: map[string][]gcReply{"r1": {polledReceipt("r1", "pending", "")}},
+			}
+			wantPosts := 1
+			if mode == "anonymous" {
+				gc.postReplies = []gcReply{syncReceipt("", "pending")}
+			}
+			if mode == "untracked" {
+				gc.receiptReplies["r1"] = []gcReply{polledReceipt("r1", "unknown", "")}
+			}
+			if strings.HasSuffix(mode, "recovery") {
+				wantPosts = 2
+				gc.receiptReplies["r1"] = []gcReply{polledReceipt("r1", "concluded", "failed")}
+				switch mode {
+				case "accepted recovery":
+					gc.postReplies = append(gc.postReplies, gcReply{http.StatusAccepted, `{"status":"accepted","request_id":"req-2","event_cursor":"2"}`})
+					gc.streamDownAlways = true
+				case "receiptless recovery":
+					gc.postReplies = append(gc.postReplies, gcReply{http.StatusOK, "{}"})
+				case "anonymous recovery":
+					gc.postReplies = append(gc.postReplies, syncReceipt("", "pending"))
+				default:
+					gc.postReplies = append(gc.postReplies, syncReceipt("r2", "pending"))
+					switch mode {
+					case "pending recovery":
+						gc.receiptReplies["r2"] = []gcReply{polledReceipt("r2", "pending", "")}
+					case "untracked recovery":
+						gc.receiptReplies["r2"] = []gcReply{polledReceipt("r2", "unknown", "")}
+					case "unreadable recovery":
+						gc.receiptReplies["r2"] = []gcReply{polledReceipt("r2", "concluded", "unexpected")}
+					}
+				}
+			}
+			gcSrv := httptest.NewServer(gc.handler())
+			t.Cleanup(gcSrv.Close)
+			alarms := &botTagAlarmCapture{}
+			cfg := laneTestConfig(t, gcSrv.URL, alarms)
+			if mode != "shutdown" {
+				cfg.receiptFollowUps.deadline = 0
+			}
+			ts := fmt.Sprintf("300.0081%02d", i)
+			env := peerBotEnvelope(t, "message", "Ev1", "C1", ts, "", tagOfOurBot("please check"), tagTestBotID, "")
+			processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
+			if mode == "shutdown" {
+				awaitPolls(t, gc, "r1", 1)
+				cfg.receiptFollowUps.drain(5 * time.Second)
+			}
+			awaitLane(t, cfg)
+			if posts, _ := gc.snapshot(); len(posts) != wantPosts {
+				t.Errorf("POSTs = %d, want %d", len(posts), wantPosts)
+			}
+			if d, ok := deliveryFor(servedDeliveries(t, cfg, "mayor-session"), "C1", ts); !ok || !d.Provisional {
+				t.Errorf("unknown hold must stay provisional, found=%v record=%+v", ok, d)
+			}
+			if n := warningsAdded(rr, "C1", ts); n != 0 || len(alarms.snapshot()) != 0 {
+				t.Errorf("unknown hold reported as lost: warnings=%d alarms=%d", n, len(alarms.snapshot()))
+			}
+			if strings.Contains(read(), "receipt follow-up: LOSS") {
+				t.Error("unknown hold logged as a loss")
+			}
+		})
+	}
+}
+
 // The same sequence through a person's tag of the bot user.
 func TestMentionOnly_PendingReceiptKeepsDestinationProvisional(t *testing.T) {
 	slackStub, _ := newReactionRecordingSlackStub(t)

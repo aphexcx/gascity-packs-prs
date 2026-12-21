@@ -375,13 +375,15 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
 - No tag of the bot user is dropped or held silently. Each one not delivered
   at once (held over the cap, dropped by an identity check, queued after a
   failed forward, or lost for a mention-only session) logs
-  `peer-bot: tag of our bot user …` every time, and its bot raises at most
-  one delivered `SLACK BOT TAG NOT DELIVERED` mail to the mayor an hour,
-  naming the bot and the counts. One tag counts once, however many ways it
-  failed, and the alarm names each reason. A failed mail is retried with the
-  same dedup key; until one is delivered, the count and the key are kept and
-  the next tag alarms again with that key. The quiet hour, the held tags and
-  the outstanding alarm survive a restart in
+  `peer-bot: tag of our bot user …` every time. A `SLACK BOT TAG NOT DELIVERED`
+  mail names the bot and the counts. The bot's quiet hour starts when the
+  adapter receives confirmation. The adapter keeps each reason for the
+  first 1,000 outstanding tags and remembers the most recent 1,000 overflow
+  origins to count repeated reports once. A repeat beyond that window can
+  count again. Retries of an unchanged alarm use its original dedup key.
+  A later tag after a failed send raises an updated alarm with a fresh key
+  so that the mailbox can receive it even if the first send landed.
+  The quiet hour, outstanding counts and pending alarm survive a restart in
   `SLACK_PEER_BOT_TAG_STATE_PATH` (default
   `<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json`); an alarm in flight
   at the stop is sent again with its key. The `app_mention` twin of a bot's tag
@@ -589,8 +591,12 @@ Knobs:
   being accepted without a receipt counts as not vouched) or never
   concluded
   (`STUCK` — not re-posted, because a slow send is not a lost one).
-  Both write the envelope to the dead-letter file with a reason that
-  says which. The `LOSS` log line itself is the durable-record alarm —
+  A mention-only injection with an inconclusive receipt or recovery
+  instead logs `UNVERIFIED` and keeps its reply destination provisional.
+  Check the session transcript before intervening. The inbound receipt
+  store does not track session-message requests.
+  For channel deliveries both outcomes write the envelope and the reason
+  to the dead-letter file. The `LOSS` log line itself is the durable-record alarm —
   one per record written (or per failed write) — not a loss verdict:
   read the record's reason. A "lost" reason means gc said the delivery
   never landed and no recovery copy was vouched for or positively
