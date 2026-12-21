@@ -90,6 +90,9 @@ type companySessionContext struct {
 	// token changes at every drop; a view frozen against one token settles
 	// into the record only while the record still has that token.
 	token string
+	// seq orders the contexts by when each began; the oldest is evicted
+	// first at the bound.
+	seq uint64
 }
 
 // companyContextObservation is what one view freezes against.
@@ -208,16 +211,21 @@ func (g *companyGateway) observeCompanyContext(td TargetDelivery) companyContext
 	}
 	if cause != "" {
 		if st == nil && len(g.contexts) >= companyContextsMaxKeys {
-			for evict := range g.contexts {
-				delete(g.contexts, evict)
-				g.deliveredLines.forgetTarget(evict)
-				g.turnRules.unmark(evict)
-				break
+			evict, oldest := "", uint64(0)
+			for a, c := range g.contexts {
+				if evict == "" || c.seq < oldest {
+					evict, oldest = a, c.seq
+				}
 			}
+			delete(g.contexts, evict)
+			g.deliveredLines.forgetTarget(evict)
+			g.turnRules.unmark(evict)
 		}
 		g.deliveredLines.forgetTarget(audience)
 		g.turnRules.unmark(audience)
-		st = &companySessionContext{since: g.now(), token: g.nextContextToken()}
+		seq := g.contextSeq.Add(1)
+		st = &companySessionContext{since: g.now(), seq: seq,
+			token: strconv.FormatInt(g.contextNonce, 36) + "." + strconv.FormatUint(seq, 36)}
 		g.contexts[audience] = st
 		if cause != "first sight" {
 			log.Printf("company: context reset session=%s cause=%s: record dropped", td.Session, cause)
@@ -229,10 +237,6 @@ func (g *companyGateway) observeCompanyContext(td TargetDelivery) companyContext
 		st.pct, st.hasPct = *read.ContextPct, true
 	}
 	return companyContextObservation{ok: true, mark: mark, token: st.token, since: st.since}
-}
-
-func (g *companyGateway) nextContextToken() string {
-	return strconv.FormatInt(g.contextNonce, 36) + "." + strconv.FormatUint(g.contextSeq.Add(1), 36)
 }
 
 // recordCompanyContextLines records tss as delivered to the audience in

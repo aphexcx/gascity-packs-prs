@@ -292,31 +292,38 @@ func TestCompanyResetPendingReadsAnySetValue(t *testing.T) {
 	}
 }
 
-// TestCompanyContextsBounded — the held contexts stay within their bound; an
-// evicted audience loses its record and starts a new one on its next read.
+// TestCompanyContextsBounded — the held contexts stay within their bound, the
+// oldest evicted first, and an evicted audience loses its record (only the
+// first few sessions record a line, so the record's own audience bound never
+// evicts one) and starts a new one on its next read.
 func TestCompanyContextsBounded(t *testing.T) {
 	h, _ := companyContextHarness(t, nil)
 	h.gw.contextRead = func(td TargetDelivery) (companySessionContextRead, error) {
 		return companySessionContextRead{ID: "id-" + td.Session, SessionKey: "k", Epoch: "1"}, nil
 	}
+	const line = "1700000000.000100"
+	session := func(i int) TargetDelivery { return TargetDelivery{Session: "s" + strconv.Itoa(i)} }
 	for i := 0; i <= companyContextsMaxKeys; i++ {
-		td := TargetDelivery{Session: "s" + strconv.Itoa(i)}
-		obs := h.gw.observeCompanyContext(td)
-		h.gw.recordCompanyContextLines(companySessionAudience(td), obs.token, testChannelID, "1700000000.000100")
+		obs := h.gw.observeCompanyContext(session(i))
+		if i < 4 {
+			h.gw.recordCompanyContextLines(companySessionAudience(session(i)), obs.token, testChannelID, line)
+		}
 	}
 	h.gw.contextsMu.Lock()
 	n := len(h.gw.contexts)
+	_, firstHeld := h.gw.contexts["s0"]
 	h.gw.contextsMu.Unlock()
-	if n > companyContextsMaxKeys {
-		t.Fatalf("contexts held = %d, bound %d", n, companyContextsMaxKeys)
+	if n > companyContextsMaxKeys || firstHeld {
+		t.Fatalf("contexts held = %d (bound %d), oldest still held = %v", n, companyContextsMaxKeys, firstHeld)
 	}
-	kept := 0
-	for i := 0; i <= companyContextsMaxKeys; i++ {
-		if h.gw.deliveredLines.seen("s"+strconv.Itoa(i), testChannelID, "1700000000.000100") {
-			kept++
-		}
+	if h.gw.deliveredLines.seen("s0", testChannelID, line) {
+		t.Error("the evicted context kept its record")
 	}
-	if kept != n {
-		t.Errorf("records kept = %d, contexts held = %d: an evicted context kept its record", kept, n)
+	if !h.gw.deliveredLines.seen("s1", testChannelID, line) {
+		t.Error("a held context lost its record")
+	}
+	obs := h.gw.observeCompanyContext(session(0))
+	if !obs.ok || !h.gw.recordCompanyContextLines("s0", obs.token, testChannelID, line) {
+		t.Error("the evicted audience did not start a new record on its next read")
 	}
 }
