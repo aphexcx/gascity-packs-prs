@@ -71,12 +71,20 @@ class GCAPIError(RuntimeError):
     """Raised when a gc API call fails."""
 
 
-class GCAPITimeout(GCAPIError):
+class GCAPIResponseLost(GCAPIError):
+    """The request may have taken effect without a usable response."""
+
+
+class GCAPITimeout(GCAPIResponseLost):
     """The deadline expired without a response confirming the outcome."""
 
 
 class AdapterError(RuntimeError):
     """Raised when the local Slack adapter rejects a publish."""
+
+
+class AdapterTimeout(AdapterError):
+    """The adapter may have published before its response timed out."""
 
 
 # --- environment / config -------------------------------------------------
@@ -191,10 +199,16 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
             detail = exc.read().decode("utf-8", errors="replace")
         except (OSError, http.client.HTTPException) as body_exc:
             detail = f"<{exc.reason}; error body unreadable: {body_exc}>"
-        raise GCAPIError(f"{method} {url} -> {exc.code}: {detail}") from exc
+        error = GCAPIResponseLost if 500 <= exc.code < 600 else GCAPIError
+        raise error(f"{method} {url} -> {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, TimeoutError):
             raise GCAPITimeout(f"{method} {url} timed out after {timeout}s") from exc
+        # urllib wraps failures while writing the request. A reset or a
+        # broken pipe can follow a partial send. A refused connection cannot.
+        if (isinstance(exc.reason, (ConnectionError, http.client.HTTPException))
+                and not isinstance(exc.reason, ConnectionRefusedError)):
+            raise GCAPIResponseLost(f"{method} {url} failed: {exc}") from exc
         raise GCAPIError(f"{method} {url} failed: {exc}") from exc
     except TimeoutError as exc:
         # A *wedged* gc — headers sent, body stalled — surfaces here as a
@@ -211,7 +225,7 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # NOT from OSError, so the clause below does not reach it, and urllib
         # only converts failures raised while SENDING the request. Without this
         # clause both escape exactly as the bare TimeoutError above did.
-        raise GCAPIError(
+        raise GCAPIResponseLost(
             f"{method} {url} failed: {type(exc).__name__}: {exc}") from exc
     except OSError as exc:
         # The stall's siblings: a gc that dies mid-response sends an RST and
@@ -221,13 +235,14 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # degrade on. This arm must stay last: URLError and TimeoutError are
         # both OSError subclasses and would otherwise be swallowed here,
         # losing their more specific messages.
-        raise GCAPIError(f"{method} {url} failed: {exc}") from exc
+        error = GCAPIError if isinstance(exc, ConnectionRefusedError) else GCAPIResponseLost
+        raise error(f"{method} {url} failed: {exc}") from exc
     if not raw:
         return {}
     try:
         return json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise GCAPIError(f"{method} {url}: response is not JSON: {raw!r}") from exc
+        raise GCAPIResponseLost(f"{method} {url}: response is not JSON: {raw!r}") from exc
 
 
 def gc_post(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -295,7 +310,7 @@ def publish_via_gc_outbound(
 
 
 def lookup_outbound_receipt(session_id: str, idempotency_key: str) -> dict[str, Any]:
-    """Check a timed-out POST once. A missing or unreadable receipt proves nothing."""
+    """Check an uncertain POST once. A missing or unreadable receipt proves nothing."""
     query = urllib.parse.urlencode({"session_id": session_id, "idempotency_key": idempotency_key})
     try:
         # The GET returns the receipt directly, unlike the POST envelope.
@@ -344,6 +359,8 @@ def publish_via_adapter(
         body["idempotency_key"] = idempotency_key
     try:
         return _request("POST", adapter_publish_url(), body)
+    except GCAPITimeout as exc:
+        raise AdapterTimeout(str(exc)) from exc
     except GCAPIError as exc:
         raise AdapterError(str(exc)) from exc
 
@@ -358,6 +375,18 @@ def _publish_receipt(result: Any) -> dict[str, Any]:
         if isinstance(result.get(key), dict):
             return result[key]
     return {}
+
+
+def has_publish_receipt(result: Any) -> bool:
+    """Distinguish an explicit pending receipt from a missing or corrupt one."""
+    receipt = _publish_receipt(result)
+    message_id = receipt.get("MessageID") or receipt.get("message_id")
+    if isinstance(message_id, str) and message_id.strip():
+        return True
+    for key in ("Delivered", "delivered"):
+        if key in receipt:
+            return receipt[key] is None or isinstance(receipt[key], bool)
+    return False
 
 
 def interpret_publish_receipt(result: Any) -> tuple[bool | None, str]:
@@ -409,6 +438,7 @@ def summarize_publish_receipt(
     *,
     conversation_id: str = "",
     thread_ts: str = "",
+    idempotency_key: str = "",
 ) -> dict[str, Any]:
     """Terse send receipt (gp-9e7 item 4): the caller-facing summary.
 
@@ -453,7 +483,9 @@ def summarize_publish_receipt(
     if isinstance(metadata, dict) and metadata:
         summary["metadata"] = metadata
     if delivered is None:
-        summary["idempotency_key"] = receipt.get("IdempotencyKey") or receipt.get("idempotency_key", "")
+        summary["idempotency_key"] = (
+            receipt.get("IdempotencyKey") or receipt.get("idempotency_key") or idempotency_key
+        )
     if not delivered:
         if failure_kind:
             summary["failure_kind"] = failure_kind
