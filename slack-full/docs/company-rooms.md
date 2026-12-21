@@ -359,8 +359,10 @@ human_root_verified`; consumers must not collapse the two.
 
 Room replies, synthesis, DMs and group DMs preserve Slack mrkdwn, including
 links, quote lines and real newlines. An explicit user tag such as `<@U12345678>`
-can notify a person. Replies escape tags for every bot in the company directory
-and all broadcasts, including user groups. Posts use top-level `text` with
+can notify a person. Replies escape all broadcasts, including user groups,
+and tags for current and former directory bots. Imports retain former bot IDs
+only for this filter because the adapter can still be using an older directory
+until it reloads. Posts use top-level `text` with
 automatic mention parsing off, so bare `@here` stays inert. Delegations and
 results still escape the entire supplied body. Only the service can add the
 single live mention of the target or recorded requester.

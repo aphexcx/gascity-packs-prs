@@ -1099,14 +1099,14 @@ def compose_result_text(requester_bot_user_id: str, body: str) -> str:
 
 # Stop at the next '<' even in a label so nested mentions are checked too.
 _REPLY_NOTIFICATION = re.compile(
-    r"<(?:@(?P<member>[^<>|]*)(?:\|[^<>]*)?|!(?:channel|here|everyone|subteam)\b[^<>]*)>?",
+    r"<(?:@(?P<member>[^<>|]*)(?:\|[^<>]*)?|!(?:channel|group|here|everyone|subteam)\b[^<>]*)>?",
     re.IGNORECASE,
 )
 
 
-def compose_synthesis_text(body: str, agents: dict[str, dict[str, Any]]) -> str:
+def compose_synthesis_text(body: str, bot_ids: set[str]) -> str:
     """Preserve reply mrkdwn without broadcasting or waking a directory bot."""
-    bot_ids = {agent["bot_user_id"].upper() for agent in agents.values()}
+    bot_ids = {member.upper() for member in bot_ids}
 
     def guard(match: re.Match[str]) -> str:
         member = match["member"]
@@ -1724,12 +1724,13 @@ def _load_context():
     try:
         dir_data = directory.load_directory()
         bind_data = directory.load_bindings()
+        bot_ids = directory.reply_bot_ids(dir_data)
     except directory.DirectoryError as exc:
         raise OutboundError(str(exc)) from exc
     agents = {a["name"]: a for a in dir_data.get("agents", [])}
     rooms = {r["name"]: r for r in dir_data.get("rooms", [])}
     bindings = bind_data.get("bindings", [])
-    return agents, rooms, bindings
+    return agents, rooms, bindings, bot_ids
 
 
 def _session_for_binding(bindings: list[dict[str, Any]], room: str, agent: str) -> str | None:
@@ -1878,11 +1879,12 @@ def _load_dm_context():
     try:
         dir_data = directory.load_directory()
         dm_data = directory.load_dm_bindings()
+        bot_ids = directory.reply_bot_ids(dir_data)
     except directory.DirectoryError as exc:
         raise OutboundError(str(exc)) from exc
     agents = {a["name"]: a for a in dir_data.get("agents", [])}
     dm_bindings = dm_data.get("dm_bindings", [])
-    return agents, dm_bindings
+    return agents, dm_bindings, bot_ids
 
 
 def _dm_session_for_agent(dm_bindings: list[dict[str, Any]], agent: str) -> str | None:
@@ -1952,7 +1954,7 @@ def run_delegate(
             "sibling delegation from your human-rooted turn before waiting; a "
             "delegated recipient may `reply-current` a result but must not "
             "redelegate.")
-    agents, rooms, bindings = _load_context()
+    agents, rooms, bindings, _ = _load_context()
     _verify_binding(rooms, bindings, turn, session_name)
 
     room = turn["room"]
@@ -2077,7 +2079,7 @@ def run_cancel(
     prune()
 
     turn = _verify_pointer(session_name, origin_ts, turn_ref)
-    agents, rooms, bindings = _load_context()
+    agents, rooms, bindings, _ = _load_context()
     _verify_binding(rooms, bindings, turn, session_name)
 
     source_agent = turn["agent"]
@@ -2252,7 +2254,7 @@ def post_peer_result(
     turn = _verify_pointer(session_name, origin_ts, turn_ref)
     if turn["kind"] != "peer_delegation":
         raise OutboundError(f"current turn kind is {turn['kind']!r}, not peer_delegation")
-    agents, rooms, bindings = _load_context()
+    agents, rooms, bindings, _ = _load_context()
     _verify_binding(rooms, bindings, turn, session_name)
 
     data = _read_json(delegations_dir() / turn["delegation_key"])
@@ -2365,7 +2367,7 @@ def post_peer_synthesis(
     turn = _verify_pointer(session_name, origin_ts, turn_ref)
     if turn["kind"] != "peer_result":
         raise OutboundError(f"current turn kind is {turn['kind']!r}, not peer_result")
-    agents, rooms, bindings = _load_context()
+    agents, rooms, bindings, bot_ids = _load_context()
     _verify_binding(rooms, bindings, turn, session_name)
 
     report_extra = _synthesis_gate(turn, allow_partial=allow_partial)
@@ -2375,7 +2377,7 @@ def post_peer_synthesis(
     if src is None:
         raise OutboundError(f"acting agent {acting!r} is not in the directory")
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body, agents)
+    text = compose_synthesis_text(body, bot_ids)
     intent, outcome = _durable_company_post(
         op="synthesis",
         source_agent=acting, source_app_id=src["app_id"],
@@ -2439,14 +2441,14 @@ def post_company_root_reply(
     if turn["kind"] not in ("ambient", "thread_ambient", "targeted", "peer_input"):
         raise OutboundError(
             f"current turn kind is {turn['kind']!r}, not a room-reply kind")
-    agents, rooms, bindings = _load_context()
+    agents, rooms, bindings, bot_ids = _load_context()
     _verify_binding(rooms, bindings, turn, session_name)
 
     acting = turn["agent"]
     if acting not in agents:
         raise OutboundError(f"acting agent {acting!r} is not in the directory")
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body, agents)
+    text = compose_synthesis_text(body, bot_ids)
     posted_ts = post_message(
         token, channel=turn["channel_id"], text=text,
         thread_ts=turn["thread_root_ts"])
@@ -2469,7 +2471,7 @@ def _post_dm_family_reply(
     (never a blind repost), failed on a definitive 4xx. The spoof guard requires
     the calling session to be the acting agent's ``dm_bindings`` session.
     """
-    agents, dm_bindings = _load_dm_context()
+    agents, dm_bindings, bot_ids = _load_dm_context()
     _verify_dm_binding(dm_bindings, turn, session_name)
 
     acting = turn["agent"]
@@ -2487,7 +2489,7 @@ def _post_dm_family_reply(
             f"{acting!r} directory app_id {src.get('app_id')!r}")
 
     token = load_bot_token(acting)
-    text = compose_synthesis_text(body, agents)
+    text = compose_synthesis_text(body, bot_ids)
     # Direct messages are flat conversations: a reply to a top-level message
     # posts in-channel. Threading applies only when the human themselves replied
     # inside a thread (the turn's root differs from its own ts). The intent tuple

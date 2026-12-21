@@ -1107,6 +1107,7 @@ def test_company_reply_preserves_line_break_input(env, tmp_path, body):
 
 @pytest.mark.parametrize("entity", [
     "<!channel>", "<!here>", "<!everyone>", "<!subteam^S123|@team>",
+    "<!group>", "<!group|group>",
     "<!here|here>", "<@U0AAAAAA2>", "<@U0AAAAAA2|peer>",
 ])
 @pytest.mark.parametrize("route", ["room", "dm", "mpim"])
@@ -1114,6 +1115,41 @@ def test_company_reply_neutralizes_notifications(env, tmp_path, entity, route):
     body = f"<@U12345678> {entity} > {entity}"
     inert = f"&lt;{entity[1:-1]}&gt;"
     assert _posted_reply(env, tmp_path, route, body) == f"<@U12345678> {inert} > {inert}"
+
+
+def test_company_reply_after_directory_reimport(env, tmp_path, monkeypatch):
+    """The running adapter may still route mentions using the original bots."""
+    import slack_company_directory as directory
+
+    monkeypatch.setattr(directory, "verify_memberships", lambda _: [])
+    source = tmp_path / "rooms.toml"
+    source.write_text("""
+schema_version = 1
+[[agents]]
+name = "ollie"
+app_id = "A0AAAAAA1"
+bot_user_id = "U0AAAAAA1"
+[[rooms]]
+name = "orchestrator-team"
+team_id = "T0AAAAAAA"
+channel_id = "C0AAAAAAA"
+members = ["*"]
+mention_wake = ["*"]
+""")
+    # Two imports can precede a single adapter reload.
+    for _ in range(2):
+        assert directory.cmd_import(argparse.Namespace(file=source)) == 0
+    assert len(directory.load_directory()["agents"]) == 1
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@U0AAAAAA2>")
+    assert text == "<@U12345678> &lt;@U0AAAAAA2&gt;"
+
+
+def test_company_reply_rejects_malformed_retired_ids(env, tmp_path):
+    # A scalar string must not be interpreted as a set of single characters.
+    path = tmp_path / ".gc" / "slack" / "company_directory.json"
+    path.write_text(json.dumps(dict(DIRECTORY, retired_bot_user_ids="U12345678")))
+    with pytest.raises(env.OutboundError, match="bot identities"):
+        _posted_reply(env, tmp_path, "room", "<@U12345678>")
 
 
 def test_company_reply_nested_notification(env, tmp_path):
