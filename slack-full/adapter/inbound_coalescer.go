@@ -3223,6 +3223,9 @@ func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbo
 // delivers its envelope byte-identical to the immediate path so the
 // common case has zero format churn.
 func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInbound) error {
+	// soleQuoted / soleAnchored: the parent a single-entry delivery showed,
+	// in its quote or its anchor, after the reminder budget's fit.
+	var soleQuoted, soleAnchored string
 	sort.SliceStable(batch, func(i, j int) bool {
 		return batch[i].inbound.ProviderMessageID < batch[j].inbound.ProviderMessageID
 	})
@@ -3341,13 +3344,19 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 				p.anchor = formatThreadReplyAnchor(rt, "", "")
 			}
 		}
+		soleQuoted, soleAnchored = batch[0].parentQuoted, batch[0].parentAnchored
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
 		if batch[0].parentQuoted != "" && batch[0].anchorWithParent != "" && !rootQuoteKept(composed, p.preamble) {
 			// The budget dropped the quoted parent: the protected anchor
 			// carries its line instead, and the root is not recorded as shown.
 			p.anchor = batch[0].anchorWithParent
 			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
-			batch[0].parentAnchored, batch[0].parentQuoted = batch[0].parentQuoted, ""
+			// Kept in locals: a failed delivery restores the entry as it was,
+			// and its retry decides again.
+			soleAnchored = batch[0].parentQuoted
+			if !rootQuoteKept(composed, p.preamble) {
+				soleQuoted = ""
+			}
 		}
 		text = composed
 		env.injectionWindows = selectedInjectionWindows(batch[0].inbound, p.preamble, p.preambleLean, composed)
@@ -3485,11 +3494,14 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 	// a multi-entry delivery prints no anchors, so only a quoted parent
 	// counts as shown there. Then learn the sessions gc named.
 	for _, p := range batch {
-		parent := p.parentQuoted
-		if parent == "" && len(batch) == 1 {
-			parent = p.parentAnchored
+		quoted, parent := p.parentQuoted, p.parentQuoted
+		if len(batch) == 1 {
+			quoted, parent = soleQuoted, soleQuoted
+			if parent == "" {
+				parent = soleAnchored
+			}
 		}
-		cfg.channelContext.settle(p.ctxView, nil, parent, shownTSs(p.inbound.ProviderMessageID, p.parentQuoted)...)
+		cfg.channelContext.settle(p.ctxView, nil, parent, shownTSs(p.inbound.ProviderMessageID, quoted)...)
 	}
 	cfg.channelContext.settle(channelContextView{channel: channel}, receiptHandoffSessions(receipt), "")
 	recordRecoveredPeers(cfg, peerItems)

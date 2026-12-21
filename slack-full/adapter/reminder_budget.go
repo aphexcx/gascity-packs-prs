@@ -91,6 +91,9 @@ func contextOmissionNotice(count int) string {
 // including already-delivered and incomplete-window notices. Only an oversized
 // newest line is clipped. Even a tiny budget retains its truncation marker and
 // the count; these mandatory diagnostics may exceed that pathological budget.
+// contextTruncationMarker ends a context line the fit clipped.
+const contextTruncationMarker = "… [truncated]"
+
 func fitThreadContext(preamble string, budget int) string {
 	if len(preamble) <= budget {
 		return preamble
@@ -110,7 +113,7 @@ func fitThreadContext(preamble string, budget int) string {
 		candidate := lines[i] + "\n" + selected
 		if len(candidate)+len(contextOmissionNotice(i))+1 > budget {
 			if selected == "" {
-				const marker = "… [truncated]"
+				const marker = contextTruncationMarker
 				available := budget - len(contextOmissionNotice(i)) - len(marker) - 2
 				selected = clipRuneSafe(lines[i], available) + marker + "\n"
 				return selected + contextOmissionNotice(i) + "\n"

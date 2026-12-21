@@ -354,8 +354,9 @@ func shownTSs(ts, quotedRoot string) []string {
 
 // rootQuoteKept reports whether composed still carries the first quoted line
 // of preamble, which is the thread's root when the preamble quotes it: the
-// reminder budget's fit keeps a newest suffix, so the root is the first line
-// it drops.
+// reminder budget's fit keeps a newest suffix, so the root is the first quote
+// line it drops. A line counts when it is the root's line whole, or the
+// root's head with the fit's truncation marker (a clipped root was shown).
 func rootQuoteKept(composed, preamble string) bool {
 	i := strings.Index(preamble, " earlier message")
 	if i < 0 {
@@ -366,6 +367,17 @@ func rootQuoteKept(composed, preamble string) bool {
 	if j < 0 {
 		return false
 	}
-	line, _, _ := strings.Cut(rest[j+3:], "\n")
-	return line != "" && strings.Contains(composed, line)
+	root, _, _ := strings.Cut(rest[j+3:], "\n")
+	if root == "" {
+		return false
+	}
+	for _, l := range strings.Split(composed, "\n") {
+		if l == root {
+			return true
+		}
+		if head, clipped := strings.CutSuffix(l, contextTruncationMarker); clipped && head != "" && strings.HasPrefix(root, head) {
+			return true
+		}
+	}
+	return false
 }
