@@ -81,7 +81,9 @@ func parseGoogleError(statusCode int, rawBody []byte) (ge GoogleError, notMember
 			items = append(items, googleapi.ErrorItem{Reason: item.Reason})
 		}
 		ge.Reason = extractGoogleReason(reply.Error.Details, items)
-		notMember = strings.Contains(strings.ToLower(reply.Error.Message), "not a member")
+		// Google may wrap the phrase across lines. Keep only the match.
+		message := strings.Join(strings.Fields(reply.Error.Message), " ")
+		notMember = strings.Contains(strings.ToLower(message), "not a member")
 	}
 	return ge, notMember
 }

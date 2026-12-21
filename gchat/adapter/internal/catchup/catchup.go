@@ -153,8 +153,7 @@ func (r *Runner) FreezeFrom(ctx context.Context, now time.Time, foundBy string) 
 			return ErrIdentityUnavailable
 		}
 		member, err := r.opts.Chat.GetMembership(ctx, space.Name, identity)
-		var apiErr *googleapi.Error
-		if err != nil && errors.As(err, &apiErr) && apiErr.Code == http.StatusForbidden && r.opts.Logger != nil {
+		if err != nil && r.opts.Logger != nil {
 			if ge, ok := chat.ExtractGoogleError(err); ok {
 				kind, _ := chat.Classify(err)
 				attrs := []any{"operation", "membership_read", "space", space.Name, "cause_kind", kind, "failure_kind", kind, "http_status", ge.HTTPStatus, "google_http_status", ge.HTTPStatus}
@@ -164,9 +163,15 @@ func (r *Runner) FreezeFrom(ctx context.Context, now time.Time, foundBy string) 
 				if ge.Reason != "" {
 					attrs = append(attrs, "google_reason", ge.Reason)
 				}
-				r.opts.Logger.Warn("membership read failed", attrs...)
+				log := r.opts.Logger.Warn
+				if ge.HTTPStatus == http.StatusNotFound {
+					// A new space can legitimately lack a membership at discovery.
+					log = r.opts.Logger.Info
+				}
+				log("membership read failed", attrs...)
 			}
 		}
+		var apiErr *googleapi.Error
 		if err != nil && !(errors.As(err, &apiErr) && (apiErr.Code == 403 || apiErr.Code == 404)) {
 			return fmt.Errorf("catchup: read membership for %s: %w", space.Name, err)
 		}
