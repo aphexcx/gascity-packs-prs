@@ -357,15 +357,13 @@ transitively. The envelope keeps `peer_authority: peer_only` for every peer
 turn and records human linkage separately as `root_provenance:
 human_root_verified`; consumers must not collapse the two.
 
-Slack has no `allowed_mentions` equivalent, so mention discipline is a
-composition contract: company posts use top-level `text` only — never
-`blocks`, never `link_names`, never `parse=full` (defaults only) — and
-agent-supplied bodies are entity-escaped (`&`, `<`, `>`) before posting.
-Under those constraints the service-constructed `<@target>` is the only
-live mention in a delegation and the recorded requester the only live
-mention in a result; bare `@channel` / `@here` / `#channel` text cannot
-become live notifications because automatic parsing is never enabled.
-Synthesis replies to the human root contain no live agent mentions.
+Room replies, synthesis, DMs and group DMs preserve Slack mrkdwn, including
+links, quote lines and real newlines. An explicit user tag such as `<@U12345678>`
+can notify a person. Replies escape tags for every bot in the company directory
+and all broadcasts, including user groups. Posts use top-level `text` with
+automatic mention parsing off, so bare `@here` stays inert. Delegations and
+results still escape the entire supplied body. Only the service can add the
+single live mention of the target or recorded requester.
 
 ## Command Contract
 
