@@ -714,8 +714,6 @@ def main(argv: list[str]) -> int:
             if inbound_conv.get("mention_only") and inbound_conv.get("conversation_id") == conv["conversation_id"]:
                 conv["mention_only"] = "1"
 
-    # Mention-only rooms (jg-vobf70): the session holds no gc binding for
-    # the conversation, so gc's /extmsg/outbound would reject the publish.
     # Route through the adapter when the inbound being answered came via
     # the mention-only lane. (An explicit --conversation-id naming a
     # mention-only room is handled below: gc is tried first and the
@@ -756,19 +754,24 @@ def main(argv: list[str]) -> int:
         else:
             # gc refuses an unbound (session, conversation) either as an
             # HTTP error or — its normal shape — as a 200 whose receipt
-            # says Delivered=false / FailureKind=auth (codex r5 P2). If
-            # the adapter lists the session as a mention-only participant
-            # there, gc could never have posted, so the adapter is the
-            # correct — and only — route.
+            # says Delivered=false / FailureKind=auth (codex r5 P2).
+            # A mention-only listing alone cannot prove refusal. Even
+            # without a direct binding, gc can publish for a group member.
             refusal = ""
             try:
                 result = common.publish_via_gc_outbound(**publish_kwargs)
+                if not common.has_publish_receipt(result):
+                    raise common.GCAPIResponseLost("missing outbound receipt")
+            except common.GCAPIResponseLost:
+                # The original POST may still land. Only read its receipt,
+                # never try another send through the mention-only fallback.
+                result = {"Receipt": common.lookup_outbound_receipt(session_id, idempotency_key)}
             except common.GCAPIError as gc_exc:
                 refusal = str(gc_exc)
                 result = None
             else:
                 delivered, kind = common.interpret_publish_receipt(result)
-                if not delivered and kind == "auth":
+                if delivered is False and kind == "auth":
                     refusal = "receipt: not delivered, failure_kind=auth"
             if refusal:
                 if not common.session_is_mention_only_in(session_id, conv["conversation_id"]):
@@ -784,6 +787,9 @@ def main(argv: list[str]) -> int:
                     )
                     via = "adapter"
                     result = common.publish_via_adapter(**publish_kwargs)
+    except common.AdapterTimeout:
+        # Direct publishes have no receipt lookup. Never make a second send.
+        result = {"delivered": None, "failure_kind": "unknown", "idempotency_key": idempotency_key}
     except (common.AdapterError, common.GCAPIError) as exc:
         return _print_failure_envelope(
             stage="publish",
@@ -810,6 +816,7 @@ def main(argv: list[str]) -> int:
             result,
             conversation_id=conv["conversation_id"],
             thread_ts=reply_to,
+            idempotency_key=idempotency_key,
         ), indent=2))
 
     return common.publish_receipt_exit_code(result)
