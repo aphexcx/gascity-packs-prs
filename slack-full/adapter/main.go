@@ -2224,6 +2224,7 @@ func main() {
 	// plus the Phase 5 body-redaction hook (`gc slack company-redact`).
 	// Registered only when the company gateway is wired.
 	if cfg.companyGateway != nil {
+		internalMux.HandleFunc("/internal/company/reply-bots", cfg.companyGateway.handleCompanyReplyBots)
 		internalMux.HandleFunc("/internal/company/receipts", cfg.companyGateway.handleCompanyReceipts)
 		internalMux.HandleFunc("/internal/company/redrive", cfg.companyGateway.handleCompanyRedrive)
 		internalMux.HandleFunc("/internal/company/redact", cfg.companyGateway.handleCompanyRedact)

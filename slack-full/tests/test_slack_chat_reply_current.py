@@ -1010,6 +1010,9 @@ def test_company_peer_delegation_posts_result(
 
 def test_company_peer_result_posts_synthesis_no_agent_mentions(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    import slack_company_admin as admin
+
+    monkeypatch.setattr(admin, "_internal_request", lambda *_: (200, {"bot_user_ids": ["U0AAAAAA2"]}))
     rc, _common = _import_modules()
     outbound = _import_outbound()
     _setup_company(outbound, tmp_path)
