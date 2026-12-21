@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sender names on customized Slack posts** (gp-9c1uy). `gc slack read`
+  now prefers the message username when Slack also returns the shared bot
+  profile. Text publishes require a stored session display name and report
+  it in `metadata.display_name`. Set a name with `gc slack identity --as NAME`
+  before sending from a new session.
+
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries
   of the same alarm keep their key across restarts. After the first 1,000
