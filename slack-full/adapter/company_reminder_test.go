@@ -101,7 +101,7 @@ func TestCompanyReminderThreadReplyAnchorAndCount(t *testing.T) {
 	}
 	got := renderCompanyReminder(in)
 	want := "- Bo (human): [reply in thread " + root + "; parent @Bo: \"15:00 works for me.\"]\n" +
-		"Room context: 2 earlier messages already delivered.\n\n---\n\nInvite updated.\n\n" +
+		"Invite updated.\n\n" +
 		"ts=" + ts + " (thread=" + root + ")\n\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("thread reply slot:\n%s\nwant it to contain:\n%s", got, want)

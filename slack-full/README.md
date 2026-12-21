@@ -1208,15 +1208,22 @@ visible in metadata and CLI stderr. See the [delivery-evidence contract](docs/de
 for receipt fields, retry behavior, and durable receipt lookup.
 
 When a human replies inside a Slack thread, the text the session
-receives starts with a `[thread reply …]` anchor line naming the thread
-root's ts and the parent's first line; gc's `ts=<ts> (thread=<root ts>)`
-line repeats the root at the end. (Earlier versions also
+receives starts with a `[reply in thread …]` anchor line naming the thread
+root's ts and, on the first reply of the thread this context sees, the
+parent's first line; gc's `ts=<ts> (thread=<root ts>)` line repeats the
+root at the end. The parent line is left out when the context below quotes
+the parent. (Earlier versions also
 sent a `[slack thread_ts=<root ts>]` marker line; it carried the same ts
 a third time and was dropped.) After the anchor comes the earlier
 thread context: the root
-message's text on every reply, even when a bot posted it (shown as
+message's text, even when a bot posted it (shown as
 `[bot <bot id>]: ...`), plus any human messages newer than the last
-reply this session already received. Other bot messages, and messages
+reply this session already received. Messages the session already had
+(its own turns, the root once quoted, its own posts) are counted, not
+quoted, and a thread with nothing new carries no context line. That
+record follows the session's context: after a handoff, a reset, a
+compaction (a fall in `context_pct`) or `gc slack context-reset`, the
+next reply quotes the thread whole once. Other bot messages, and messages
 with no text (a file-only root, for example), are left out. If the adapter cannot fetch the thread from Slack, the
 anchor is followed by `Thread parent could not be fetched.`
 instead of the context. `gc slack reply-current` already answers in

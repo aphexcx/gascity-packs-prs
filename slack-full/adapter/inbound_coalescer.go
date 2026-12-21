@@ -128,6 +128,14 @@ const overCapRetryCeiling = time.Second
 // (thread preamble, mention rewrite, and files block already applied).
 type pendingChannelInbound struct {
 	inbound externalInboundMessage
+	// ctxView is the channel context the parts were rendered against
+	// (channel_context_reset.go). In memory only: a spooled or replayed
+	// entry carries none and records nothing in the context record.
+	ctxView channelContextView
+	// parentQuoted / parentAnchored name the thread whose parent line the
+	// preamble quotes / the anchor carries ("" when it shows none).
+	parentQuoted   string
+	parentAnchored string
 	// reaction marks a no-wake reaction notification (gp-9e7 item 1):
 	// admitted via admitReaction, merged into the channel's batch at
 	// take time, and returned to the reaction side-buffer — never
@@ -3463,6 +3471,17 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 	}
 	cfg.deliveredIDs.record("", channel, tss...)
 	cfg.channelReplyGuard.observe(receipt)
+	// The context record: each entry under the view it rendered against;
+	// a multi-entry delivery prints no anchors, so only a quoted parent
+	// counts as shown there. Then learn the sessions gc named.
+	for _, p := range batch {
+		parent := p.parentQuoted
+		if parent == "" && len(batch) == 1 {
+			parent = p.parentAnchored
+		}
+		cfg.channelContext.settle(p.ctxView, nil, parent, shownTSs(p.inbound.ProviderMessageID, p.parentQuoted)...)
+	}
+	cfg.channelContext.settle(channelContextView{channel: channel}, receiptHandoffSessions(receipt), "")
 	recordRecoveredPeers(cfg, peerItems)
 	cfg.postFailures.clear(channel)
 	log.Printf("inbound (coalesced): chan=%s batch=%d newest_ts=%s text=%dch %s",

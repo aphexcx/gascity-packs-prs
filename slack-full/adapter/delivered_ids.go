@@ -125,6 +125,28 @@ func (d *deliveredIDs) forgetTarget(target string) {
 	d.keyOrder = kept
 }
 
+// forgetKey drops one (target, channel) audience, so its next preamble
+// quotes in full.
+func (d *deliveredIDs) forgetKey(target, channel string) {
+	if d == nil {
+		return
+	}
+	key := deliveredIDsKey(target, channel)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.perKey[key]; !ok {
+		return
+	}
+	delete(d.perKey, key)
+	kept := d.keyOrder[:0]
+	for _, k := range d.keyOrder {
+		if k != key {
+			kept = append(kept, k)
+		}
+	}
+	d.keyOrder = kept
+}
+
 // seen reports whether ts was recorded as delivered to the exact
 // (target, channel) audience.
 func (d *deliveredIDs) seen(target, channel, ts string) bool {
