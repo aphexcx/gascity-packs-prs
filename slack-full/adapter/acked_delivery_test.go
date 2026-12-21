@@ -1075,6 +1075,25 @@ func TestAckedDeliveryScenario4AdapterSIGKILLRestart(t *testing.T) {
 	// Literally SIGKILL adapter 1!
 	adapter1.killSIGKILL(t)
 
+	// The kill can land inside a ledger save, between ackedAtomicSave's
+	// CreateTemp and its Rename. Where it lands depends on the scheduler, so
+	// make that case certain: leave the temp file such a kill leaves, holding
+	// the ledger as it was being written. Both rows are owed, so by design the
+	// ledger carries their text for the replay; recovery must not keep it.
+	ledgerBytes, err := os.ReadFile(filepath.Join(cityDir, ".gc", "slack", "acked-delivery", "ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range markers {
+		if !strings.Contains(string(ledgerBytes), marker) {
+			t.Fatalf("an owed row's ledger copy must carry its text for the replay; %q is missing", marker)
+		}
+	}
+	orphan := filepath.Join(cityDir, ".gc", "slack", "acked-delivery", ".acked-1492655768")
+	if err := os.WriteFile(orphan, ledgerBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// Start fresh adapter 2 and fresh session incarnation 2.
 	gcMock.mu.Lock()
 	gcMock.running = true
@@ -1092,13 +1111,92 @@ func TestAckedDeliveryScenario4AdapterSIGKILLRestart(t *testing.T) {
 		counts := ledgerEntriesByState(readLedgerMap(t, cityDir))
 		return counts["acked"] == 2 && counts["pending"] == 0 && counts["in_flight"] == 0
 	})
-	time.Sleep(500 * time.Millisecond)
+	// Here only acked delivery's poll pass replays these rows (inbound
+	// recovery holds no line the ledger owns, and nothing calls the session
+	// start hook). Each pass probes the session before it drains, and passes
+	// run one at a time, so two more probes mean a whole pass has run after
+	// both acks were saved.
+	gcMock.mu.Lock()
+	probes := gcMock.sessionPolls
+	gcMock.mu.Unlock()
+	waitAckedUntil(t, 8*time.Second, "a whole poll pass after both acks", func() bool {
+		gcMock.mu.Lock()
+		defer gcMock.mu.Unlock()
+		return gcMock.sessionPolls >= probes+2
+	})
 
 	got := gcMock.deliveriesFor("tok-after-adapter-kill")
 	if len(got) != 2 || got[0].MessageTS != ts1 || got[1].MessageTS != ts2 {
 		t.Fatalf("after adapter SIGKILL restart expected [%s, %s] once; got %+v", ts1, ts2, got)
 	}
 	assertZeroMessageText(t, cityDir, markers)
+}
+
+// A kill between ackedAtomicSave's CreateTemp and its Rename leaves a
+// ".acked-<n>" file holding what that save was writing: for the ledger, the
+// owed rows with their message text. Start-up removes these, in the ledger's
+// directory and in the health file's, before the ledger loads. The committed
+// files and other writers' temp files stay.
+func TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft(t *testing.T) {
+	cityDir := t.TempDir()
+	writeGuaranteedPolicy(t, cityDir, map[string]any{"target_session": "session-example"})
+	slackDir := filepath.Join(cityDir, ".gc", "slack")
+	ledgerDir := filepath.Join(slackDir, "acked-delivery")
+	if err := os.MkdirAll(ledgerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := "SECRET_MARKER_KILLED_SAVE"
+	owed := ackedDeliveryState{NextSeq: 1, Entries: map[string]*ackedDeliveryEntry{
+		"ad-example": {
+			DeliveryID: "ad-example", Channel: "C0EXAMPLE1", MessageTS: "1700000000.000100",
+			TargetSession: "session-example", State: "pending", CreatedAt: time.Now().UTC(),
+			ReplayInbound: &externalInboundMessage{ProviderMessageID: "1700000000.000100", Text: marker},
+			ReplayParts:   &recoveryParts{Body: marker},
+		},
+	}}
+	ledgerBytes, err := json.MarshalIndent(owed, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Left by the kill: a ledger save and a health save, each cut short.
+	ledgerTemp := filepath.Join(ledgerDir, ".acked-1492655768")
+	healthTemp := filepath.Join(slackDir, ".acked-937266969")
+	write(ledgerTemp, ledgerBytes)
+	write(healthTemp, []byte(`{"state":"ok","overdue_count":0}`))
+	// Kept: the committed ledger (its owed row is the replay's source), the
+	// event log and another writer's temp file.
+	kept := map[string][]byte{
+		filepath.Join(ledgerDir, "ledger.json"):             ledgerBytes,
+		filepath.Join(ledgerDir, "events-2026-12-20.jsonl"): []byte(`{"event":"admitted","delivery_id":"ad-example"}` + "\n"),
+		filepath.Join(slackDir, ".turn-1.tmp"):              []byte("another writer's temp file"),
+	}
+	for path, b := range kept {
+		write(path, b)
+	}
+
+	m, err := newAckedDeliveryManager(config{cityPath: cityDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{ledgerTemp, healthTemp} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("start-up must remove %s, a killed save's temp file: stat err=%v", filepath.Base(path), err)
+		}
+	}
+	for path, want := range kept {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("start-up must keep %s unchanged: err=%v", filepath.Base(path), err)
+		}
+	}
+	if e := m.state.Entries["ad-example"]; e == nil || e.ReplayInbound == nil || e.ReplayInbound.Text != marker {
+		t.Fatalf("the owed row must still load from the committed ledger for its replay: %+v", e)
+	}
 }
 
 // Scenario 5: Overdue health-file alert and recovery at a short test bound.

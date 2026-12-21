@@ -10,6 +10,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
+  tag now gets a fresh alarm key when the previous send timed out. Retries
+  of the same alarm keep their key across restarts. After the first 1,000
+  outstanding tags, repeat reports of the most recent 1,000 overflow tags
+  count once. A session that already received held context skips it on the
+  next bot tag. A session-message timeout no longer triggers another post,
+  and a pending receipt or unconfirmed recovery leaves the destination
+  provisional until delivery is known.
+
+- **Mention-only deliveries and bot tags** (gp-00be, the follow-up of
+  gp-expz). A mention-only delivery stays provisional until gc establishes
+  it: a `pending` receipt is followed to gc's conclusion before the room can
+  outrank the session's other conversations as its `--thread-current`
+  destination, and a `no_route`
+  receipt or a held injection gc concludes lost removes the delivery and
+  marks the message ⚠️. An injection gc accepted but whose result the event
+  stream could not give is asked about again, never posted a second time;
+  while it is unconfirmed, its Slack twin waits. A bot's tag reaches the
+  room's mention-only sessions with the thread's context, whichever app's
+  copy of the event arrives first, and a tag held over the hourly cap rides
+  the sessions' next bot-tag injection. The tag alarm counts one tag once,
+  names each reason, and keeps its quiet hour, held tags and dedup key
+  across a restart (`SLACK_PEER_BOT_TAG_STATE_PATH`).
+
 - In split rooms where nobody was queued, a delivered copy without proof
   now gets the usual unseen alert after three minutes instead of a loss
   alert and a dead letter. Queued copies retain the 30-minute window.
@@ -318,6 +342,11 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   dropped as already delivered: the line goes once, by the legacy path, and
   the seat it tags is not woken.
 
+- When a gc send times out, loses its response or returns a server error,
+  `reply-current` checks the original receipt once by idempotency key. If
+  delivery is still unknown or a direct adapter publish times out, it reports
+  `delivered: null` with the key and directs the sender to read the thread
+  without resending.
 - Shared rooms retry only missing copies when another member's copy was
   queued or delivered. Pending pastes wait for the conclusion. Queued
   member retries get the same observation window as queued room messages.
