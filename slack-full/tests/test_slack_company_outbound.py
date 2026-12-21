@@ -1185,7 +1185,7 @@ def test_company_reply_neutralizes_notifications(env, tmp_path, entity, route):
     assert _posted_reply(env, tmp_path, route, body) == f"<@U12345678> {inert} > {inert}"
 
 
-def test_company_reply_after_directory_reimport(env, tmp_path, monkeypatch):
+def test_company_reply_after_directory_reimport(env, tmp_path, monkeypatch, reply_users):
     """The running adapter may still route mentions using the original bots."""
     import tomllib
 
@@ -1215,6 +1215,8 @@ mention_wake = ["*"]
     assert len(directory.load_directory()["agents"]) == 1
     text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@U0AAAAAA2>")
     assert text == "<@U12345678> &lt;@U0AAAAAA2&gt;"
+    _, calls = reply_users
+    assert calls == ["U12345678"]  # The serving snapshot vetoes the removed bot.
 
 
 @pytest.mark.parametrize("response", [
@@ -1234,12 +1236,14 @@ def test_company_reply_unknown_snapshot_keeps_tags_inert(env, tmp_path, monkeypa
     assert text == "&lt;@U12345678&gt;\n> quoted"
 
 
-def test_company_reply_checks_disk_even_before_reload(env, tmp_path, monkeypatch):
+def test_company_reply_checks_disk_even_before_reload(env, tmp_path, monkeypatch, reply_users):
     import slack_company_admin as admin
 
     monkeypatch.setattr(admin, "_internal_request", lambda *_: (200, {"bot_user_ids": ["U0AAAAAA1"]}))
     text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@U0AAAAAA2>")
     assert text == "<@U12345678> &lt;@U0AAAAAA2&gt;"
+    _, calls = reply_users
+    assert calls == ["U12345678"]  # The on-disk directory vetoes the new bot.
 
 
 def test_company_reply_nested_notification(env, tmp_path):

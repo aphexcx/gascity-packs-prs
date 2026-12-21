@@ -364,9 +364,11 @@ member is human through `users.info` (`users:read`). The seat still posts with
 its own token. Replies escape broadcasts, including user groups, and tags for
 bots in either the imported directory or the adapter's active copy. If the
 adapter cannot confirm its bot IDs, the command warns and escapes all user
-tags. Other IDs are checked once per reply with a shared three-second lookup
-budget. Unknown IDs, bot accounts and failed lookups leave the tag escaped
-without stopping the reply. Posts use top-level `text` with
+tags. The composer checks each remaining ID at most once per reply. It stops
+starting lookups after three seconds and uses the remaining time as the
+socket timeout. A request already in progress can take longer. Unknown IDs,
+bot accounts and failed lookups leave the tag escaped without stopping the
+reply. Posts use top-level `text` with
 automatic mention parsing off, so bare `@here` stays inert. Delegations and
 results still escape the entire supplied body. Only the service can add the
 single live mention of the target or recorded requester.
