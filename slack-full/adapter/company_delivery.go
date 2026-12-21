@@ -96,6 +96,14 @@ type companyGateway struct {
 	// promptCheck answers whether a bound agent's prompt carries the slack-v0
 	// reply command; nil (bare test gateways) means every prompt does.
 	promptCheck *promptReplyCheck
+	// contexts holds, per session audience, the context its record describes
+	// (company_context_reset.go): the record is dropped when gc shows that
+	// context replaced. contextRead swaps the gc read in tests.
+	contextsMu   sync.Mutex
+	contexts     map[string]*companySessionContext
+	contextRead  func(TargetDelivery) (companySessionContextRead, error)
+	contextNonce int64
+	contextSeq   atomic.Uint64
 	// authors resolves bot_id -> registered directory agent (Phase 2c).
 	// Swappable in tests; the production value is an HTTP botInfoResolver.
 	authors companyAuthorResolver
@@ -398,6 +406,8 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		slackClient:         slackClient,
 		deliveredLines:      newDeliveredIDs(),
 		turnRules:           newOncePerChannel(),
+		contexts:            make(map[string]*companySessionContext),
+		contextNonce:        time.Now().UnixNano(),
 		authors:             newBotInfoResolver(cfg.slackBotToken),
 		intentsDir:          cfg.companyIntentsDir,
 		delegationsDir:      cfg.companyDelegationsDir,

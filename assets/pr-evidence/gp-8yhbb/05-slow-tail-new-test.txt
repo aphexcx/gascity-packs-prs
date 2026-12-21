@@ -1,0 +1,50 @@
+Same 100 ms pause, the retry test at def2deff (bounded wait for the caught-up state).
+Command: GOMAXPROCS=4 go test -overlay=<slow-new> -count=5 -v -run '^TestOwedRecordRetiredDuringTheRetryPassIsNotStranded$' .
+
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:33:52 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:52 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:33:52 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:52 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:52 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:52 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:33:52 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.35s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:53 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:53 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:53 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:33:53 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.34s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:53 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:53 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:53 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:33:53 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.35s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:33:53 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:53 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:53 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:53 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:33:54 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.33s)
+=== RUN   TestOwedRecordRetiredDuringTheRetryPassIsNotStranded
+2026/12/20 01:33:54 coalesce: chan=C1 ts=1.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:54 coalesce: chan=C1 ts=1.0 verdict record write FAILED (dead-lettered this message) — the message stays retired in memory; the record retries in 20ms (until it lands, a restart could admit a delayed redelivery once as fresh bytes)
+2026/12/20 01:33:54 coalesce: chan=C1 ts=1.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:54 coalesce: chan=C1 ts=2.0 the refused message could not be spooled before its dead-letter write — a crash inside the write would lose it
+2026/12/20 01:33:54 coalesce: chan=C1 ts=2.0 dead-lettered after 1 rejected deliveries — later messages in this channel no longer wait behind it: 422 Unprocessable Entity: {"code":"validation-failed"}
+2026/12/20 01:33:54 coalesce: chan=C1 durable writes still failing (0 written, 0 parked, 1 verdict record(s) owed) after attempt #2 — next retry in 40ms
+2026/12/20 01:33:54 coalesce: chan=C1 durable writes caught up after 2 failed attempt(s): 0 parked entries dead-lettered, every owed verdict record written
+--- PASS: TestOwedRecordRetiredDuringTheRetryPassIsNotStranded (0.34s)
+PASS
+ok  	github.com/sjarmak/gc-slack-adapter	1.941s

@@ -355,7 +355,7 @@ func TestMentionOnlyJournalRecordsTargetAndRenderedBytes(t *testing.T) {
 	cfg := config{gcAPIBase: srv.URL, cityName: "test", injectionMode: "minimal", inboundJournal: j}
 	m := externalInboundMessage{Conversation: conversationRef{ConversationID: "C1"}, ProviderMessageID: "100.2", ReplyToMessageID: "100.1", Text: "private payload"}
 	body := formatMentionOnlyReminder(cfg, m, "mention", "example")
-	if _, ok := postMentionOnlyReminder(cfg, "session1", body, nil, m); !ok {
+	if ok := postMentionOnlyInjection(cfg, "session1", body, nil, m).accepted; !ok {
 		t.Fatal("delivery failed")
 	}
 	files, _ := filepath.Glob(filepath.Join(j.dir, "*.jsonl"))

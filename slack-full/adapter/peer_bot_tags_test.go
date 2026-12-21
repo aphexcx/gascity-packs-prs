@@ -323,14 +323,14 @@ func TestPeerBotTags_InFlightAlarmIsNotDoubled(t *testing.T) {
 		sent = append(sent, a)
 		pending = append(pending, done)
 	})
-	msg := slackMessageEvent{Channel: "C1", TS: "100.2"}
-	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel)
-	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel)
+	// Three tags (one per ts: one tag counts once, gp-00be item 5).
+	tags.notDelivered("held over the hourly cap", slackMessageEvent{Channel: "C1", TS: "100.2"}, tagTestBotID, tagTestLabel)
+	tags.notDelivered("held over the hourly cap", slackMessageEvent{Channel: "C1", TS: "100.3"}, tagTestBotID, tagTestLabel)
 	if len(sent) != 1 {
 		t.Fatalf("sends while one is in flight = %d, want 1", len(sent))
 	}
 	pending[0](false)
-	tags.notDelivered("held over the hourly cap", msg, tagTestBotID, tagTestLabel)
+	tags.notDelivered("held over the hourly cap", slackMessageEvent{Channel: "C1", TS: "100.4"}, tagTestBotID, tagTestLabel)
 	if len(sent) != 2 || sent[1].Held != 3 {
 		t.Fatalf("alarms = %+v, want a new send counting all 3 after the failure", sent)
 	}
@@ -370,7 +370,9 @@ func TestBotTagAlarmSenderRetriesWithOneKey(t *testing.T) {
 }
 
 // A room bound mention-only: its session is not a gc member, so a bot's tag
-// must reach it by injection, as a person's tag does.
+// must reach it by injection, as a person's tag does. The lane runs
+// detached: the test waits for it to end before judging (gp-00be item 7),
+// so a delivery that fails after its first POST cannot pass.
 func TestPeerBot_TagReachesMentionOnlySession(t *testing.T) {
 	slackStub, _ := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
@@ -388,20 +390,33 @@ func TestPeerBot_TagReachesMentionOnlySession(t *testing.T) {
 	env := peerBotEnvelope(t, "message", "Ev1", "C1", "100.000200", "", tagOfOurBot("please check the key"), tagTestBotID, "")
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, injections := gc.snapshot(); len(injections) > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	laneDone := make(chan struct{})
+	go func() {
+		dispatchInflightWG.Wait()
+		close(laneDone)
+	}()
+	select {
+	case <-laneDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the detached mention-only lane did not end")
 	}
 	_, injections := gc.snapshot()
 	if len(injections) != 1 || injections[0].sessionID != "mayor-session" {
-		t.Fatalf("injections = %+v, want one to the mention-only session", injections)
+		t.Fatalf("injections after the lane ended = %+v, want exactly one to the mention-only session", injections)
 	}
 	body := injections[0].body
 	if !strings.Contains(body, "please check the key") || !strings.Contains(body, unlistedBotTagMarker) {
 		t.Errorf("injection does not carry the marked line:\n%s", body)
+	}
+	var record *mentionOnlyDelivery
+	for _, d := range cfg.mentionOnlyDeliveries.forSession("mayor-session") {
+		if d.ChannelID == "C1" && d.TS == "100.000200" {
+			d := d
+			record = &d
+		}
+	}
+	if record == nil || record.Provisional {
+		t.Fatalf("delivery record = %+v, want a confirmed one", record)
 	}
 	if a := alarms.snapshot(); len(a) != 0 {
 		t.Errorf("a delivered tag raised %d alarm(s)", len(a))
