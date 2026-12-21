@@ -138,7 +138,7 @@ func TestNeverSilentSuccessfulWordsBeforeReadbackAndRecovery(t *testing.T) {
 				withSlackAPIStub(t, fake)
 				w := httptest.NewRecorder()
 				if mode == "accepted-text" {
-					handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(w, httptest.NewRequest("POST", "/publish", strings.NewReader(`{"session_id":"mayor","conversation":{"conversation_id":"C1"},"text":"reply","idempotency_key":"example-key"}`)))
+					handlePublish(cfg, testPublishIdentities(t, "mayor"), nil, newPublishDedupCache(publishDedupTTL))(w, httptest.NewRequest("POST", "/publish", strings.NewReader(`{"session_id":"mayor","conversation":{"conversation_id":"C1"},"text":"reply","idempotency_key":"example-key"}`)))
 				} else {
 					file := filepath.Join(dir, "example.png")
 					if err = os.WriteFile(file, []byte("PNGDATA"), 0600); err != nil {

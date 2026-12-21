@@ -263,6 +263,24 @@ def test_read_keeps_human_own_and_peer_authors(slack_api, monkeypatch, capsys, t
     assert [m["text"] for m in result["messages"]] == [m["text"] for m in messages]
 
 
+def test_thread_read_prefers_each_senders_username_to_shared_bot_profile(slack_api, monkeypatch, capsys):
+    mod = _import_module(monkeypatch, slack_api.url)
+    bot = {"bot_id": "B1", "bot_profile": {"name": "Shared bot"}}
+    slack_api.handlers["/conversations.replies"] = _static({
+        "ok": True,
+        "messages": [
+            _msg("100.0", "", "first", username="First seat", **bot),
+            _msg("101.0", "", "second", username="Second seat", **bot),
+            _msg("102.0", "", "default", username="  ", **bot),
+        ],
+    })
+    assert mod.main(["--conversation-id", "C1", "--thread-ts", "100.0", "--json"]) == 0
+    messages = json.loads(capsys.readouterr().out)["messages"]
+    assert [m["author"] for m in messages] == [
+        "First seat (bot B1)", "Second seat (bot B1)", "Shared bot (bot B1)",
+    ]
+
+
 @pytest.mark.parametrize("limit", [1, 50])
 def test_thread_read_retains_newest_n_across_all_pages(slack_api, monkeypatch, capsys, limit):
     mod = _import_module(monkeypatch, slack_api.url)

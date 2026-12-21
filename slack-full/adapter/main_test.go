@@ -596,6 +596,93 @@ func TestHandleIdentity(t *testing.T) {
 	}
 }
 
+func testPublishIdentities(t *testing.T, sessionIDs ...string) *identityRegistry {
+	t.Helper()
+	reg, err := newIdentityRegistry("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range sessionIDs {
+		if err := reg.Set(id, identityRecord{Username: "Seat " + id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg
+}
+
+func TestPublishToSameUnboundChannelUsesSenderIdentity(t *testing.T) {
+	reg, err := newIdentityRegistry("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	senders := map[string]identityRecord{
+		"first":  {Username: "First seat", IconURL: "https://example.test/first.png"},
+		"second": {Username: "Second seat", IconURL: "https://example.test/second.png"},
+	}
+	for id, identity := range senders {
+		if err := reg.Set(id, identity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var post slackPostMessageReq
+	posts := 0
+	server := httptest.NewServer(newFakeSlackPublishHandler(t, &post, "100.001", func() { posts++ }))
+	t.Cleanup(server.Close)
+	withSlackAPIStub(t, server)
+	handler := handlePublish(config{slackBotToken: "xoxb-test"}, reg, nil, newPublishDedupCache(publishDedupTTL))
+	for _, id := range []string{"first", "second"} {
+		post = slackPostMessageReq{}
+		body := `{"session_id":"` + id + `","conversation":{"conversation_id":"C1","kind":"room"},"reply_to_message_id":"99.001","text":"hello"}`
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
+		var receipt publishReceipt
+		if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || !receipt.Delivered {
+			t.Fatalf("%s: unexpected receipt: %s", id, w.Body)
+		}
+		want := senders[id]
+		if post.Channel != "C1" || post.Username != want.Username || post.IconURL != want.IconURL {
+			t.Errorf("%s: wrong Slack post: %+v", id, post)
+		}
+		if got := receipt.Metadata["display_name"]; got != want.Username {
+			t.Errorf("%s: receipt display_name = %q, want %q", id, got, want.Username)
+		}
+	}
+	if posts != 2 {
+		t.Fatalf("got %d posts, want 2", posts)
+	}
+}
+
+func TestPublishRefusesMissingSenderIdentity(t *testing.T) {
+	reg, err := newIdentityRegistry("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Set("other", identityRecord{Username: "Other"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Set("blank", identityRecord{Username: "  ", IconEmoji: ":robot_face:"}); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected Slack request to %s", r.URL.Path)
+		_, _ = w.Write([]byte(`{"ok":false,"error":"unexpected"}`))
+	}))
+	t.Cleanup(server.Close)
+	withSlackAPIStub(t, server)
+	handler := handlePublish(config{}, reg, nil, newPublishDedupCache(publishDedupTTL))
+	for _, body := range []string{
+		`{"session_id":"missing","metadata":{"source_session_id":"other"},"conversation":{"conversation_id":"C1"},"text":"hi"}`,
+		`{"metadata":{"source_session_id":"missing"},"conversation":{"conversation_id":"C1"},"text":"hi"}`,
+		`{"session_id":"blank","conversation":{"conversation_id":"C1"},"text":"hi"}`,
+	} {
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Slack identity") {
+			t.Errorf("want missing identity refusal, got %d: %s", w.Code, w.Body)
+		}
+	}
+}
+
 func TestHandlePublishInjectsIdentity(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -621,13 +708,6 @@ func TestHandlePublishInjectsIdentity(t *testing.T) {
 			publishBody:  `{"session_id":"gc-cos","conversation":{"conversation_id":"C2","kind":"room"},"text":"x"}`,
 			wantUsername: "cos",
 			wantIconURL:  "https://example.com/cos.png",
-		},
-		{
-			name:        "unknown session id sends no identity overrides",
-			registerSID: "gc-other",
-			registerRec: identityRecord{Username: "Other"},
-			publishBody: `{"session_id":"gc-pl-99","conversation":{"conversation_id":"C3","kind":"room"},"text":"y"}`,
-			// All want* zero — no override should be sent.
 		},
 	}
 	for _, tc := range cases {
@@ -692,11 +772,6 @@ func TestHandlePublishIdentityFallsBackToMetadataSourceSessionID(t *testing.T) {
 			name:         "explicit SessionID wins over metadata",
 			body:         `{"session_id":"gc-pl-1","conversation":{"conversation_id":"C1"},"text":"x","metadata":{"source_session_id":"gc-other"}}`,
 			wantUsername: "Gascity PL",
-		},
-		{
-			name:         "metadata with unknown session id has no identity",
-			body:         `{"conversation":{"conversation_id":"C1"},"text":"x","metadata":{"source_session_id":"gc-unknown"}}`,
-			wantUsername: "",
 		},
 	}
 	for _, tc := range cases {
@@ -803,10 +878,7 @@ func TestHandlePublishDedupesOnIdempotencyKey(t *testing.T) {
 	// gpk-lbhl: a retry carrying the same idempotency key (the shape of an
 	// agent re-publishing after a delivered-but-timed-out POST) must return
 	// the original receipt WITHOUT posting a second Slack message.
-	reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-	if err != nil {
-		t.Fatalf("newIdentityRegistry: %v", err)
-	}
+	reg := testPublishIdentities(t, "gc-1")
 
 	origBase := slackAPIBase
 	t.Cleanup(func() { slackAPIBase = origBase })
@@ -835,6 +907,9 @@ func TestHandlePublishDedupesOnIdempotencyKey(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("first publish status = %d, want 200 (body=%q)", first.Code, first.Body.String())
 	}
+	if err := reg.Set("gc-1", identityRecord{Username: "Renamed seat"}); err != nil {
+		t.Fatal(err)
+	}
 	second := publish()
 	if second.Code != http.StatusOK {
 		t.Fatalf("first retry status = %d, want 200 (body=%q)", second.Code, second.Body.String())
@@ -856,6 +931,9 @@ func TestHandlePublishDedupesOnIdempotencyKey(t *testing.T) {
 		if !got.Delivered || got.MessageID != ts {
 			t.Errorf("receipt = %+v, want delivered with message_id %q", got, ts)
 		}
+		if got.Metadata["display_name"] != "Seat gc-1" {
+			t.Errorf("receipt lost the original display name: %v", got.Metadata)
+		}
 	}
 
 	// Dedup is scoped to the caller-supplied key, not the conversation or text.
@@ -870,10 +948,7 @@ func TestHandlePublishDedupesOnIdempotencyKey(t *testing.T) {
 func TestHandlePublishNoDedupWithoutKey(t *testing.T) {
 	// Without an idempotency key, every call is a fresh post — dedup must
 	// not collapse independent messages that merely share text.
-	reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-	if err != nil {
-		t.Fatalf("newIdentityRegistry: %v", err)
-	}
+	reg := testPublishIdentities(t, "gc-1")
 	origBase := slackAPIBase
 	t.Cleanup(func() { slackAPIBase = origBase })
 	var posts int
@@ -936,10 +1011,7 @@ func TestPublishDedupCache(t *testing.T) {
 
 // A keyed publish must preserve the caller's text without a visible footer.
 func TestHandlePublishKeyedTextHasNoReferenceFooter(t *testing.T) {
-	reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-	if err != nil {
-		t.Fatalf("newIdentityRegistry: %v", err)
-	}
+	reg := testPublishIdentities(t, "gc-pl-1")
 
 	origBase := slackAPIBase
 	t.Cleanup(func() { slackAPIBase = origBase })
@@ -967,10 +1039,7 @@ func TestHandlePublishKeyedTextHasNoReferenceFooter(t *testing.T) {
 }
 
 func TestHandlePublishPreservesUnkeyedText(t *testing.T) {
-	reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-	if err != nil {
-		t.Fatalf("newIdentityRegistry: %v", err)
-	}
+	reg := testPublishIdentities(t, "gc-pl-1")
 
 	origBase := slackAPIBase
 	t.Cleanup(func() { slackAPIBase = origBase })
@@ -995,10 +1064,7 @@ func TestHandlePublishPreservesUnkeyedText(t *testing.T) {
 
 // Empty keyed text must retain Slack's no_text failure.
 func TestHandlePublishRejectsEmptyKeyedText(t *testing.T) {
-	reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-	if err != nil {
-		t.Fatalf("newIdentityRegistry: %v", err)
-	}
+	reg := testPublishIdentities(t, "gc-pl-1")
 
 	origBase := slackAPIBase
 	t.Cleanup(func() { slackAPIBase = origBase })
@@ -1063,10 +1129,7 @@ func TestHandlePublishPreservesTextAtSlackCeiling(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-			if err != nil {
-				t.Fatalf("newIdentityRegistry: %v", err)
-			}
+			reg := testPublishIdentities(t, "gc-pl-1")
 
 			origBase := slackAPIBase
 			t.Cleanup(func() { slackAPIBase = origBase })
@@ -1139,10 +1202,7 @@ type gcWirePublishReceipt struct {
 // only the decode of Slack's warning; nothing pinned what the adapter then does
 // with it, and a log line is not observable by later receipt readers.
 func TestHandlePublishSurfacesSlackTruncationOnTheReceipt(t *testing.T) {
-	reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-	if err != nil {
-		t.Fatalf("newIdentityRegistry: %v", err)
-	}
+	reg := testPublishIdentities(t, "gc-pl-1")
 
 	origBase := slackAPIBase
 	t.Cleanup(func() { slackAPIBase = origBase })
@@ -1162,7 +1222,7 @@ func TestHandlePublishSurfacesSlackTruncationOnTheReceipt(t *testing.T) {
 		}
 		// Slack's delivered-but-truncated shape: ok, a real ts, and the
 		// warning as the only signal that the tail is gone.
-		_, _ = w.Write([]byte(`{"ok":true,"ts":"1.2","response_metadata":{"warnings":["message_truncated"]}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"ts":"1.2","message":{"username":"Slack name"},"response_metadata":{"warnings":["message_truncated"]}}`))
 	}))
 	t.Cleanup(fakeSlack.Close)
 	slackAPIBase = fakeSlack.URL
@@ -1197,6 +1257,9 @@ func TestHandlePublishSurfacesSlackTruncationOnTheReceipt(t *testing.T) {
 	if got := receipt.Metadata[receiptMetadataKeyReadback]; got != slackReadbackUnconfirmed {
 		t.Errorf("receipt metadata[%q] = %q, want %q", receiptMetadataKeyReadback, got, slackReadbackUnconfirmed)
 	}
+	if got := receipt.Metadata["display_name"]; got != "Slack name" {
+		t.Errorf("display_name = %q, want the name returned by Slack", got)
+	}
 	if receipt.Metadata["truncated"] != "true" {
 		t.Errorf(`receipt metadata = %v, want metadata["truncated"]="true": Slack warned that it truncated the post, and the receipt is the only place a caller can see that its text was cut off`,
 			receipt.Metadata)
@@ -1220,10 +1283,7 @@ func TestHandlePublishPreservesKeyedThreadReply(t *testing.T) {
 	const key = "dr-3msk6.3-test-vector"
 	const parentTS = "1699999999.000100"
 
-	reg, err := newIdentityRegistry(filepath.Join(t.TempDir(), "id.json"))
-	if err != nil {
-		t.Fatalf("newIdentityRegistry: %v", err)
-	}
+	reg := testPublishIdentities(t, "gc-pl-1")
 
 	origBase := slackAPIBase
 	t.Cleanup(func() { slackAPIBase = origBase })

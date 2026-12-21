@@ -97,7 +97,7 @@ func TestHandlePublishReplayThatReVerifiesDeliveryRunsTheDeliveryBookkeeping(t *
 				t.Fatalf("own-thread registry: %v", err)
 			}
 			cfg := config{slackBotToken: "xoxb-test", busyReaction: "hourglass", busyMarks: marks, ownThreads: own}
-			handler := handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))
+			handler := handlePublish(cfg, testPublishIdentities(t, "gc-1", "gc-other"), nil, newPublishDedupCache(publishDedupTTL))
 			calls := 0
 			publish := func() publishReceipt {
 				t.Helper()
@@ -253,7 +253,7 @@ func TestHandlePublishReplayDoesNotClearABusyMarkNewerThanTheReply(t *testing.T)
 	done, _ := marks.markBoth("C1", "", "1600.000")
 	close(done)
 	cfg := config{slackBotToken: "xoxb-test", busyReaction: "hourglass", busyMarks: marks}
-	handler := handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))
+	handler := handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))
 	publish := func() publishReceipt {
 		t.Helper()
 		raw, _ := json.Marshal(publishRequest{
