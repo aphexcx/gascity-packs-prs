@@ -845,6 +845,11 @@ type config struct {
 	// already received so thread-context preambles stop re-quoting
 	// them (item 2). Nil-safe: nil means never-seen → full quote.
 	deliveredIDs *deliveredIDs
+	// channelContext is the record the thread-context preamble collapses
+	// against, kept only while the receiving sessions keep their context
+	// (channel_context_reset.go); deliveredIDs stays the de-duplication
+	// record. Nil (bare test configs) keeps collapsing on deliveredIDs.
+	channelContext *channelContextTracker
 	// channelNames caches conversations.info name lookups backing the
 	// "#name (Cid)" rendering in pack-owned wrapper blocks (item 4).
 	// nil disables resolution — raw ids pass through, keeping
@@ -2120,6 +2125,11 @@ func main() {
 	cfg.channelNames = newChannelNameCache()
 	cfg.injectionParents = &injectionParents{}
 	cfg.replyHelp = newOncePerChannel()
+	contextClient := &http.Client{Timeout: companyDeliverTimeout}
+	contextAPIBase, contextCity := cfg.gcAPIBase, cfg.cityName
+	cfg.channelContext = newChannelContextTracker(func(session string) (companySessionContextRead, error) {
+		return readSessionContextMarks(contextClient, contextAPIBase, contextCity, session)
+	}, cfg.threadContextCache, cfg.replyHelp)
 	cfg.channelReplyGuard = newChannelReplyGuard(cfg)
 	cfg.postFailures = newRepeatedFailureLog()
 	cfg.bindingCheck = newBindingCheckCache()
@@ -3625,6 +3635,10 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	// A thread a session posted in is one the liveness probe reads after an
 	// outage, whatever its parent's age (gp-y1sa).
 	cfg.inboundLiveness.rememberPublished(conversationID, root, messageTS)
+	// The session wrote this post in its current context: a later preamble
+	// counts it as delivered instead of quoting it back to the channel's
+	// sessions; a reset of the session's context quotes it again.
+	cfg.channelContext.recordOwnPost(sessionID, conversationID, messageTS)
 }
 
 // clearBusyReaction consumes pending busy mark(s) for a delivered
@@ -4651,8 +4665,21 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// head of the delivery and gc's "Message id: … (in thread …)" line at
 	// its tail, and the alias copy names the thread itself, so the marker
 	// was a third copy of the same ts on every thread reply.
+	// The audience's context view (channel_context_reset.go): read before
+	// every channel delivery, so a reset re-arms the once-per-run lines and a
+	// top-level line is recorded under the context that got it.
+	ctxAlias := ""
+	if target != "" {
+		ctxAlias = aliasedSessionID
+	}
+	ctxView := channelContextView{target: target, channel: msg.Channel}
+	if !skipChannelPost {
+		ctxView = cfg.channelContext.observe(target, msg.Channel, ctxAlias)
+	}
+	// parentQuoted is set when the preamble quotes the thread's parent.
+	parentQuoted := false
 	if !skipChannelPost && isThreadReply && cfg.threadContextCache != nil && !cfg.minimalInjection() {
-		sinceTS := cfg.threadContextCache.lastDeliveredFor(target, msg.Channel, msg.ThreadTS)
+		sinceTS := cfg.channelContext.sinceTS(cfg, ctxView, msg.ThreadTS)
 		fetchCtx, cancel := context.WithTimeout(context.Background(), threadContextFetchTimeout)
 		replies, err := fetchThreadReplies(fetchCtx, cfg.slackBotToken, msg.Channel, msg.ThreadTS, cfg.slackThreadContextLimit, msg.TS)
 		cancel()
@@ -4689,8 +4716,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// same or an earlier delivery than this message (a parent
 			// still in the coalesce buffer must not be re-quoted in
 			// its own reply's preamble).
+			// The context record follows the receiving sessions' contexts
+			// (channel_context_reset.go): after a reset nothing counts.
 			alreadyDelivered := func(ts string) bool {
-				if cfg.deliveredIDs.seen(target, msg.Channel, ts) {
+				if cfg.channelContext.delivered(cfg, ctxView, ts) {
 					return true
 				}
 				return target == "" && cfg.coalescer.pendingContains(msg.Channel, ts)
@@ -4698,6 +4727,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// History includes all authors; classification changes provenance only.
 			botAuthor := newThreadBotClassifier(cfg, env).classify
 			preamble = formatThreadContextPreamble(replies, msg.ThreadTS, msg.TS, sinceTS, resolveName, alreadyDelivered, botAuthor, &contextWindow)
+			parentQuoted = preamble != "" && threadRootQuoted(replies, msg.ThreadTS, msg.TS, alreadyDelivered)
 			if err != nil {
 				preamble = threadContextIncompleteNotice + preamble
 			} else {
@@ -4738,9 +4768,19 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// it carried went unread for ~50 minutes. Computed once here so the
 	// buffered copy carries the same anchor the immediate path renders.
 	anchor := ""
+	// parentAnchored is set when the anchor carries the parent line.
+	parentAnchored := false
 	if isThreadReply {
+		// The parent line rides the anchor once per thread per run of the
+		// audience's context, and never beside a quote of the parent.
+		if cfg.channelContext != nil && !cfg.minimalInjection() &&
+			(parentQuoted || cfg.channelContext.parentShown(ctxView, msg.ThreadTS)) {
+			parentAuthor, parentFirstLine = "", ""
+		}
 		anchor = formatThreadReplyAnchor(msg.ThreadTS, parentAuthor, parentFirstLine)
+		parentAnchored = firstLineClipped(parentFirstLine, threadAnchorParentLineRunes) != ""
 	}
+	ctxParent := ctxParentThread(msg.ThreadTS, parentQuoted, parentAnchored)
 
 	var attachments []externalAttachment
 	if len(msg.Files) > 0 {
@@ -5007,11 +5047,14 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// delivery re-composes under the head-protection contract
 		// exactly like the immediate path (gp-0qw).
 		cfg.coalescer.enqueue(msg.Channel, pendingChannelInbound{
-			inbound:      inboundForChannel,
-			threadAnchor: anchor,
-			preamble:     preamble,
-			body:         text,
-			files:        filesBlock,
+			inbound:        inboundForChannel,
+			threadAnchor:   anchor,
+			preamble:       preamble,
+			body:           text,
+			files:          filesBlock,
+			ctxView:        ctxView,
+			parentQuoted:   parentQuotedThread(msg.ThreadTS, parentQuoted),
+			parentAnchored: parentQuotedThread(msg.ThreadTS, parentAnchored),
 		})
 		return
 	}
@@ -5434,6 +5477,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		if !channelHeld {
 			cfg.deliveredIDs.record("", msg.Channel, msg.TS)
 			cfg.channelReplyGuard.observe(receipt)
+			if target == "" || aliasSuppressed {
+				cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(msg.TS, parentQuotedThread(msg.ThreadTS, parentQuoted))...)
+			}
+			cfg.channelContext.settle(channelContextView{channel: msg.Channel}, receiptHandoffSessions(receipt), "")
 		}
 		if aliasSuppressed && !channelHeld {
 			cfg.deliveredIDs.record(target, msg.Channel, msg.TS)
@@ -5697,6 +5744,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 							}
 						}
 						cfg.deliveredIDs.record(target, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
+						cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(inbound.ProviderMessageID, parentQuotedThread(msg.ThreadTS, parentQuoted))...)
 					}
 					// HOLD restored these marks: their owners remain unanswered.
 					if !aliasHeld {

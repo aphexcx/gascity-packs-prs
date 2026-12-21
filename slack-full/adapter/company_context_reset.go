@@ -116,14 +116,22 @@ func (g *companyGateway) readCompanySessionContext(td TargetDelivery) (companySe
 	if !ok || apiBase == "" {
 		return companySessionContextRead{}, errors.New("no gc API base for the session's city")
 	}
+	return readSessionContextMarks(g.deliverClient, apiBase, targetCity, td.Session)
+}
+
+// readSessionContextMarks reads one session's context marks from gc at
+// apiBase: the session record by name or id (its canonical id and
+// context_pct), then the session bead by that id. Any failure is an error,
+// on which the caller quotes.
+func readSessionContextMarks(client *http.Client, apiBase, targetCity, session string) (companySessionContextRead, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), companyContextReadTimeout)
 	defer cancel()
 	var sess struct {
 		ID         string `json:"id"`
 		ContextPct *int   `json:"context_pct"`
 	}
-	if err := g.getCompanyContextJSON(ctx, fmt.Sprintf("%s/v0/city/%s/session/%s",
-		apiBase, url.PathEscape(targetCity), url.PathEscape(td.Session)), &sess); err != nil {
+	if err := getSessionContextJSON(ctx, client, fmt.Sprintf("%s/v0/city/%s/session/%s",
+		apiBase, url.PathEscape(targetCity), url.PathEscape(session)), &sess); err != nil {
 		return companySessionContextRead{}, fmt.Errorf("session record: %w", err)
 	}
 	id := strings.TrimSpace(sess.ID)
@@ -133,7 +141,7 @@ func (g *companyGateway) readCompanySessionContext(td TargetDelivery) (companySe
 	var bead struct {
 		Metadata map[string]string `json:"metadata"`
 	}
-	if err := g.getCompanyContextJSON(ctx, fmt.Sprintf("%s/v0/city/%s/bead/%s",
+	if err := getSessionContextJSON(ctx, client, fmt.Sprintf("%s/v0/city/%s/bead/%s",
 		apiBase, url.PathEscape(targetCity), url.PathEscape(id)), &bead); err != nil {
 		return companySessionContextRead{}, fmt.Errorf("session bead: %w", err)
 	}
@@ -158,13 +166,13 @@ func companyResetPending(v string) bool {
 	return v != "" && !strings.EqualFold(v, "false")
 }
 
-func (g *companyGateway) getCompanyContextJSON(ctx context.Context, target string, into any) error {
+func getSessionContextJSON(ctx context.Context, client *http.Client, target string, into any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-GC-Request", companyContextRequestTag)
-	resp, err := g.deliverClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

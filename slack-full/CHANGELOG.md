@@ -171,6 +171,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`gc slack status --reply-check`). Transcript proofs of acked delivery read
   both envelopes. A gc that predates `envelope_format` keeps its long labels.
 
+- **The main session's thread context follows its context**. The record the
+  thread-context preamble counts against is now kept apart from the
+  de-duplication record and follows the sessions gc names in its delivery
+  receipts: before each channel delivery the adapter reads their
+  `session_key`, `continuation_epoch`, `continuation_reset_pending` and
+  `context_pct`, as for the company record. A handoff, a reset, a pending
+  reset, a shrunk context or `gc slack context-reset` drops that audience's
+  record, its thread cursor, its once-per-channel reply how-to and its
+  once-per-thread parent lines, so the next reply in each thread quotes the
+  thread whole once. No known session or a failed read quotes. Three trims
+  ride on that record: a session's own post counts as delivered when the
+  adapter posted it for that session (it is quoted again after a reset); the
+  thread anchor names the parent once per thread per context, and never
+  beside a quote of the parent; and a thread whose every earlier message was
+  delivered carries no context line at all, on both paths, where it used to
+  carry "N earlier messages already delivered." and a separator.
+
 - **Compact company reminders**. A company turn (room, thread, tag,
   DM, group DM or peer turn) now reaches its session in the same form as the
   main session's Slack reminders: a header naming the conversation,

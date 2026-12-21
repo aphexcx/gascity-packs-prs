@@ -28,7 +28,9 @@ type contextResetResponse struct {
 	OK        bool   `json:"ok"`
 	SessionID string `json:"session_id,omitempty"`
 	// Company counts the company record's session audiences dropped.
-	Company int    `json:"company"`
+	Company int `json:"company"`
+	// Channel counts the channel path's session contexts dropped.
+	Channel int    `json:"channel"`
 	Error   string `json:"error,omitempty"`
 }
 
@@ -49,6 +51,7 @@ func handleContextReset(cfg config) http.HandlerFunc {
 		}
 		resp := contextResetResponse{OK: true, SessionID: session}
 		resp.Company = cfg.companyGateway.dropCompanySessionContext(session)
+		resp.Channel = cfg.channelContext.dropSession(session)
 		_ = json.NewEncoder(w).Encode(resp)
 	}
 }

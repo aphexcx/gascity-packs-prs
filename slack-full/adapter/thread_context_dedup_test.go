@@ -36,18 +36,20 @@ func TestPreambleCollapsesDeliveredParent(t *testing.T) {
 }
 
 func TestPreambleAllDeliveredCollapsesToOneLine(t *testing.T) {
+	// A thread whose every prior was delivered gets no preamble at all: the
+	// count-only line and its separator told the session nothing it could
+	// act on. The record it counts against follows the receiving sessions'
+	// contexts (channel_context_reset.go), so a reset quotes again.
 	got := formatThreadContextPreamble(dedupReplies(), "", "4.0", "", nil,
 		func(string) bool { return true }, nil)
-	if !strings.Contains(got, "3 earlier messages already delivered.") {
-		t.Fatalf("missing collapse line:\n%s", got)
+	if got != "" {
+		t.Fatalf("fully-delivered thread should carry no preamble, got:\n%q", got)
 	}
-	for _, quoted := range []string{"parent message", "first reply", "second reply"} {
-		if strings.Contains(got, quoted) {
-			t.Fatalf("fully-delivered thread must quote nothing, found %q:\n%s", quoted, got)
-		}
-	}
-	if !strings.HasSuffix(got, "\n---\n\n") {
-		t.Fatalf("preamble must keep its separator:\n%q", got)
+	// One prior still quoted keeps the count line above the quote.
+	got = formatThreadContextPreamble(dedupReplies(), "", "4.0", "", nil,
+		func(ts string) bool { return ts != dedupReplies()[0].TS }, nil)
+	if !strings.Contains(got, "2 earlier messages already delivered.") || !strings.HasSuffix(got, "\n---\n\n") {
+		t.Fatalf("partly-delivered thread should keep the count line and separator:\n%q", got)
 	}
 }
 

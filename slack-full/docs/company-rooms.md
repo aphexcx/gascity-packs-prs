@@ -353,7 +353,8 @@ address. Only these lines go beyond that form, each for the reason given:
 
 Context lines (the verified root and the excerpt) appear in the channel
 path's thread-context form: lines the session already had collapse to
-"N earlier messages already delivered" and the rest are quoted once. A line
+"N earlier messages already delivered" and the rest are quoted once; when it
+had them all, no context line is printed. A line
 counts as delivered when the session got it as its own turn or saw it quoted
 in an earlier delivered reminder, both in its current context, or wrote it
 itself after that context began. At top level the root is the message itself
