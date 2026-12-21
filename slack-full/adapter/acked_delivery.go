@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjarmak/gc-slack-adapter/internal/neversilent"
@@ -469,6 +470,7 @@ type ackedDeliveryManager struct {
 	dir          string
 	ledgerPath   string
 	healthPath   string
+	starting     bool
 	policy       *guaranteedDeliveryRegistry
 	bound        time.Duration
 	pollInterval time.Duration
@@ -522,13 +524,14 @@ func newAckedDeliveryManager(cfg config) (*ackedDeliveryManager, error) {
 			OverdueCounts: emptyOverdueCounts(),
 		},
 	}
-	removeAckedSaveTemps(m.dir)
-	removeAckedSaveTemps(filepath.Dir(m.healthPath))
+	m.sweepSaveTemps()
 	if err := m.loadLedger(); err != nil {
 		return nil, err
 	}
 	m.mu.Lock()
+	m.starting = true
 	_ = m.refreshHealthLocked(m.now())
+	m.starting = false
 	m.mu.Unlock()
 	return m, nil
 }
@@ -574,21 +577,47 @@ func (m *ackedDeliveryManager) saveLedgerLocked() error {
 	if err != nil {
 		return err
 	}
-	return ackedAtomicSave(m.ledgerPath, b)
+	return m.ackedAtomicSave(m.ledgerPath, b)
 }
 
-// ackedSaveTempPrefix begins the name of every temp file ackedAtomicSave
-// creates. No other writer uses it in the ledger's or the health file's
-// directory.
+// Reserved for ackedAtomicSave in both the ledger and health directories.
 const ackedSaveTempPrefix = ".acked-"
+
+// Both destinations share one lock on the ledger directory. A save holds
+// it shared from before CreateTemp through rename or cleanup. Only a sweep
+// needs exclusive access. Closing the descriptor releases the lock.
+func (m *ackedDeliveryManager) lockSaveDir(mode int) (*os.File, error) {
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return nil, err
+	}
+	dir, err := os.Open(m.dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(dir.Fd()), mode); err != nil {
+		dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+func (m *ackedDeliveryManager) sweepSaveTemps() {
+	lock, err := m.lockSaveDir(syscall.LOCK_EX | syscall.LOCK_NB)
+	if err != nil {
+		log.Printf("acked-delivery: skipping save temp sweep, cannot lock %s: %v", m.dir, err)
+		return
+	}
+	defer lock.Close()
+	removeAckedSaveTemps(m.dir)
+	removeAckedSaveTemps(filepath.Dir(m.healthPath))
+}
 
 // removeAckedSaveTemps deletes the temp files that saves into dir left
 // behind. A process killed between ackedAtomicSave's CreateTemp and its
 // Rename leaves one holding the bytes it was saving: for the ledger, owed
 // rows with their message text. The ledger compacts a row's text at its
-// ack, but such a file would keep it on disk. Called at start-up, before
-// this process saves into dir, so every match is a dead process's (one
-// adapter serves a city, as the registries' start-up sweep also assumes).
+// ack, but such a file would keep it on disk. Caller holds the exclusive
+// ledger directory lock across both scans.
 func removeAckedSaveTemps(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -611,11 +640,20 @@ func removeAckedSaveTemps(dir string) {
 	}
 }
 
-func ackedAtomicSave(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+func (m *ackedDeliveryManager) ackedAtomicSave(path string, b []byte) error {
+	// The initial health refresh must not turn a skipped sweep into a
+	// blocking startup. Live writes wait for an overlapping sweep so a
+	// brief overlap cannot send an admission down the live-only fallback.
+	mode := syscall.LOCK_SH
+	if m.starting {
+		mode |= syscall.LOCK_NB
 	}
+	lock, err := m.lockSaveDir(mode)
+	if err != nil {
+		return fmt.Errorf("lock %s for save: %w", m.dir, err)
+	}
+	defer lock.Close()
+	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ackedSaveTempPrefix+"*")
 	if err != nil {
 		return err
@@ -2070,7 +2108,7 @@ func (m *ackedDeliveryManager) refreshHealthLocked(now time.Time) (flipped bool)
 	m.lastHealth = status
 
 	if b, err := json.MarshalIndent(status, "", "  "); err == nil {
-		if err := ackedAtomicSave(m.healthPath, b); err != nil {
+		if err := m.ackedAtomicSave(m.healthPath, b); err != nil {
 			log.Printf("acked-delivery: write health file: %v", err)
 		}
 	}
