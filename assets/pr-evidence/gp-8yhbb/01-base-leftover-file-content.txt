@@ -1,0 +1,216 @@
+The probe's dump from that failing run: the directory at the check, the leftover
+.acked-* file's whole content, and the committed ledger.json beside it.
+The second .acked-* file in the listing is the live restarted adapter's own save in
+progress (same size as ledger.json, no marker).
+
+test: TestAckedDeliveryScenario4AdapterSIGKILLRestart
+violating file: .acked-1492655768
+violating file size: 4697
+directory listing of .gc/slack/acked-delivery at the check:
+  .acked-1492655768 4697 bytes mode -rw------- mtime 2026-12-20T07:25:18.533319266Z
+  .acked-937266969 2623 bytes mode -rw------- mtime 2026-12-20T07:25:19.409474313Z
+  events-2026-12-20.jsonl 1798 bytes mode -rw------- mtime 2026-12-20T07:25:18.910999323Z
+  ledger.json 2623 bytes mode -rw------- mtime 2026-12-20T07:25:19.209252289Z
+--- violating file content ---
+{
+  "next_seq": 2,
+  "entries": {
+    "ad-23f8e0d21406aa15": {
+      "delivery_id": "ad-23f8e0d21406aa15",
+      "channel": "C0EXAMPLE1",
+      "message_ts": "1797751518.000402",
+      "slack_seq": 2,
+      "author_id": "U0EXAMPLE1",
+      "priority_class": "priority_user",
+      "target_session": "session-example",
+      "state": "pending",
+      "created_at": "2026-12-20T07:25:18.484997Z",
+      "acked_at": "0001-01-01T00:00:00Z",
+      "payload_sha256": "65d0fd4f282b3cd49bd20de16630bff8248c37f147a8cde87845d972312d74ed",
+      "replay_inbound": {
+        "provider_message_id": "1797751518.000402",
+        "conversation": {
+          "scope_id": "test-city",
+          "provider": "slack",
+          "account_id": "T01234567",
+          "conversation_id": "C0EXAMPLE1",
+          "kind": "room"
+        },
+        "actor": {
+          "id": "U0EXAMPLE1",
+          "display_name": "Example Founder",
+          "is_bot": false
+        },
+        "text": "SECRET_MARKER_S4_PENDING\n\n[channel #example-room (C0EXAMPLE1) — full reply how-to, sent once per channel per adapter session]\nTo reply: write your reply to a file, then run:\n  gc slack reply-current --conversation-id C0EXAMPLE1 --reply-to \u003cts\u003e --body-file \u003cfile\u003e\n--reply-to \u003cts\u003e replies in that message's thread; a top-level message's own ts starts its thread. --no-thread forces a top-level post.\nTo react: gc slack react --emoji \u003cname\u003e\n[acked-delivery:ad-23f8e0d21406aa15]",
+        "dedup_key": "slack-1797751518.000402",
+        "received_at": "2026-12-20T07:25:18.481718Z"
+      },
+      "replay_parts": {
+        "body": "SECRET_MARKER_S4_PENDING",
+        "windows": [
+          {
+            "message_ts": "1797751518.000402",
+            "collapsed": 0,
+            "known": true
+          }
+        ]
+      },
+      "overdue_since": "0001-01-01T00:00:00Z",
+      "next_retry_at": "2026-12-20T07:25:18.732911Z",
+      "retry_count": 1,
+      "queued_at": "0001-01-01T00:00:00Z"
+    },
+    "ad-cb321c49a24d522a": {
+      "delivery_id": "ad-cb321c49a24d522a",
+      "channel": "D0EXAMPLE1",
+      "message_ts": "1797751518.000401",
+      "slack_seq": 1,
+      "author_id": "U0EXAMPLE1",
+      "priority_class": "priority_user",
+      "target_session": "session-example",
+      "state": "in_flight",
+      "created_at": "2026-12-20T07:25:18.381102Z",
+      "attempts": [
+        {
+          "incarnation_key": "tok-incarnation-1",
+          "receipt_id": "rcpt-1",
+          "dispatched_at": "2026-12-20T07:25:18.45314Z"
+        }
+      ],
+      "acked_at": "0001-01-01T00:00:00Z",
+      "payload_sha256": "3b265fd63b0b3ba127f3f13f64d8c0032a92d490f5f6ed8faca37e7a76014cbf",
+      "replay_inbound": {
+        "provider_message_id": "1797751518.000401",
+        "conversation": {
+          "scope_id": "test-city",
+          "provider": "slack",
+          "account_id": "T01234567",
+          "conversation_id": "D0EXAMPLE1",
+          "kind": "dm"
+        },
+        "actor": {
+          "id": "U0EXAMPLE1",
+          "display_name": "Example Founder",
+          "is_bot": false
+        },
+        "text": "SECRET_MARKER_S4_INFLIGHT\n\n[channel #example-room (D0EXAMPLE1) — full reply how-to, sent once per channel per adapter session]\nTo reply: write your reply to a file, then run:\n  gc slack reply-current --conversation-id D0EXAMPLE1 --reply-to \u003cts\u003e --body-file \u003cfile\u003e\n--reply-to \u003cts\u003e replies in that message's thread; a top-level message's own ts starts its thread. --no-thread forces a top-level post.\nTo react: gc slack react --emoji \u003cname\u003e\n[acked-delivery:ad-cb321c49a24d522a]",
+        "dedup_key": "slack-1797751518.000401",
+        "received_at": "2026-12-20T07:25:18.379835Z"
+      },
+      "replay_parts": {
+        "body": "SECRET_MARKER_S4_INFLIGHT",
+        "windows": [
+          {
+            "message_ts": "1797751518.000401",
+            "collapsed": 0,
+            "known": true
+          }
+        ]
+      },
+      "overdue_since": "0001-01-01T00:00:00Z",
+      "next_retry_at": "0001-01-01T00:00:00Z",
+      "queued_at": "0001-01-01T00:00:00Z"
+    }
+  },
+  "incarnations": {
+    "session-example": {
+      "canonical_id": "session-example",
+      "alias": "mayor",
+      "session_name": "mayor-example",
+      "base_incarnation": "tok-incarnation-1",
+      "effective_key": "tok-incarnation-1",
+      "drained_incarnation": "tok-incarnation-1",
+      "running": false,
+      "session_state": "stopped",
+      "last_checked_at": "2026-12-20T07:25:18.520468Z"
+    }
+  },
+  "overdue_since": "0001-01-01T00:00:00Z",
+  "overdue_counts": {
+    "idle": 0,
+    "in_turn": 0,
+    "no_session": 0,
+    "stopped": 0
+  }
+}
+--- committed ledger.json at the check ---
+{
+  "next_seq": 2,
+  "entries": {
+    "ad-23f8e0d21406aa15": {
+      "delivery_id": "ad-23f8e0d21406aa15",
+      "channel": "C0EXAMPLE1",
+      "message_ts": "1797751518.000402",
+      "slack_seq": 2,
+      "author_id": "U0EXAMPLE1",
+      "priority_class": "priority_user",
+      "target_session": "session-example",
+      "state": "acked",
+      "created_at": "2026-12-20T07:25:18.484997Z",
+      "attempts": [
+        {
+          "incarnation_key": "tok-after-adapter-kill",
+          "receipt_id": "rcpt-3",
+          "dispatched_at": "2026-12-20T07:25:18.727051Z"
+        }
+      ],
+      "acked_at": "2026-12-20T07:25:18.83381Z",
+      "ack_incarnation": "tok-after-adapter-kill",
+      "ack_kind": "rendered_transcript",
+      "payload_sha256": "65d0fd4f282b3cd49bd20de16630bff8248c37f147a8cde87845d972312d74ed",
+      "overdue_since": "0001-01-01T00:00:00Z",
+      "next_retry_at": "0001-01-01T00:00:00Z",
+      "queued_at": "0001-01-01T00:00:00Z"
+    },
+    "ad-cb321c49a24d522a": {
+      "delivery_id": "ad-cb321c49a24d522a",
+      "channel": "D0EXAMPLE1",
+      "message_ts": "1797751518.000401",
+      "slack_seq": 1,
+      "author_id": "U0EXAMPLE1",
+      "priority_class": "priority_user",
+      "target_session": "session-example",
+      "state": "acked",
+      "created_at": "2026-12-20T07:25:18.381102Z",
+      "attempts": [
+        {
+          "incarnation_key": "tok-incarnation-1",
+          "receipt_id": "rcpt-1",
+          "dispatched_at": "2026-12-20T07:25:18.45314Z"
+        },
+        {
+          "incarnation_key": "tok-after-adapter-kill",
+          "receipt_id": "rcpt-2",
+          "dispatched_at": "2026-12-20T07:25:18.672352Z"
+        }
+      ],
+      "acked_at": "2026-12-20T07:25:18.83381Z",
+      "ack_incarnation": "tok-after-adapter-kill",
+      "ack_kind": "rendered_transcript",
+      "payload_sha256": "3b265fd63b0b3ba127f3f13f64d8c0032a92d490f5f6ed8faca37e7a76014cbf",
+      "overdue_since": "0001-01-01T00:00:00Z",
+      "next_retry_at": "0001-01-01T00:00:00Z",
+      "queued_at": "0001-01-01T00:00:00Z"
+    }
+  },
+  "incarnations": {
+    "session-example": {
+      "canonical_id": "session-example",
+      "alias": "mayor",
+      "session_name": "mayor-example",
+      "base_incarnation": "tok-after-adapter-kill",
+      "effective_key": "tok-after-adapter-kill",
+      "drained_incarnation": "tok-after-adapter-kill",
+      "running": true,
+      "session_state": "idle",
+      "last_checked_at": "2026-12-20T07:25:19.209041Z"
+    }
+  },
+  "overdue_since": "0001-01-01T00:00:00Z",
+  "overdue_counts": {
+    "idle": 0,
+    "in_turn": 0,
+    "no_session": 0,
+    "stopped": 0
+  }
+}

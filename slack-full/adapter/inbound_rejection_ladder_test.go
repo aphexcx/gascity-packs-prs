@@ -2605,18 +2605,30 @@ func TestOwedRecordRetiredDuringTheRetryPassIsNotStranded(t *testing.T) {
 	waitFor(t, "2.0's record — the pass's tail must see the record owed by the message retired during it", func() bool {
 		return countVerdictLines(t, spool.path, "2.0") == 1
 	})
-	time.Sleep(60 * time.Millisecond)
-	c.mu.Lock()
-	_, armed := c.deadLetterTimers["C1"]
-	owed := 0
-	for _, v := range c.verdicts["C1"] {
-		if v.retired && !v.durable {
-			owed++
+	// The record reaches the file before the pass marks it durable and its
+	// tail disarms the timer, so wait for that state rather than a fixed time.
+	owedAndArmed := func() (int, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, armed := c.deadLetterTimers["C1"]
+		owed := 0
+		for _, v := range c.verdicts["C1"] {
+			if v.retired && !v.durable {
+				owed++
+			}
 		}
+		return owed, armed
 	}
-	c.mu.Unlock()
-	if armed || owed != 0 {
-		t.Fatalf("caught up: nothing owed (%d), no retry armed (%v)", owed, armed)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		owed, armed := owedAndArmed()
+		if !armed && owed == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("caught up: nothing owed (%d), no retry armed (%v)", owed, armed)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

@@ -330,7 +330,7 @@ func TestCompanyViewChecksOnlyOwnCitySeats(t *testing.T) {
 		city string
 		want bool
 	}{{"", false}, {"home", false}, {"team-b", true}} {
-		view := g.companyTargetView(nil, TargetDelivery{City: tc.city, Session: "mayor-main", Agent: "mayor"}, testChannel, "1700000000.000500", h)
+		view := g.companyTargetView(nil, TargetDelivery{City: tc.city, Session: "mayor-main", Agent: "mayor"}, testChannel, "1700000000.000500", h, companyContextObservation{})
 		if view.FullReply != tc.want {
 			t.Errorf("city %q: FullReply = %v, want %v", tc.city, view.FullReply, tc.want)
 		}

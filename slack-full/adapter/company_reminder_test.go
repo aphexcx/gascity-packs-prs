@@ -175,7 +175,8 @@ func admitAmbient(t *testing.T, h *companyHarness, ts, text string) {
 // TestCompanyContextCountsDeliveredQuotedAndOwnLines — a context line counts
 // as delivered to the session when the session got it as its own wake, when
 // it was quoted to the session in a delivered reminder, or when the session's
-// own agent wrote it; everything else is quoted once.
+// own agent wrote it after the session's context began; everything else is
+// quoted once.
 func TestCompanyContextCountsDeliveredQuotedAndOwnLines(t *testing.T) {
 	l1 := companyExcerptLine{TS: "1700000000.000101", User: "U0OTHER1", Text: "first line"}
 	own := companyExcerptLine{TS: "1700000000.000102", User: botOllie, Text: "ollie's own post"}
@@ -187,6 +188,9 @@ func TestCompanyContextCountsDeliveredQuotedAndOwnLines(t *testing.T) {
 		"1700000000.000710": {l1, own, peer, m1},
 		"1700000000.000720": {l1, own, peer, m1, fresh},
 	})
+	// The gateway first sees the session's context before every line here.
+	contextStart := time.Unix(1700000000-100, 0).UTC()
+	h.gw.now = func() time.Time { return contextStart }
 
 	admitAmbient(t, h, m1.TS, "first ambient")
 	admitAmbient(t, h, "1700000000.000710", "second ambient")
@@ -494,17 +498,35 @@ func TestCompanySettleRecordsOnlyQuotedLines(t *testing.T) {
 	l1 := companyExcerptLine{TS: "1700000000.000101", User: "U0OTHER1", Text: "counted"}
 	l2 := companyExcerptLine{TS: "1700000000.000102", User: "U0OTHER1", Text: "quoted"}
 	r := &IngressReceipt{Origin: roomOrigin("1700000000.000700")}
-	results := map[string]TargetDelivery{
-		companyBoundTargetKeyPrefix + "ollie-main": {
-			Session: "ollie-main", Agent: "ollie", Kind: wakeKindAmbient, Status: companyTargetDelivered,
-			View: &companyRenderView{Delivered: []string{l1.TS}},
-		},
+	obs := h.gw.observeCompanyContext(TargetDelivery{Session: "ollie-main"})
+	if !obs.ok || obs.token == "" {
+		t.Fatalf("context read: %+v", obs)
 	}
+	target := TargetDelivery{
+		Session: "ollie-main", Agent: "ollie", Kind: wakeKindAmbient, Status: companyTargetDelivered,
+		View: &companyRenderView{Delivered: []string{l1.TS}, Mark: obs.mark, Record: obs.token},
+	}
+	results := map[string]TargetDelivery{companyBoundTargetKeyPrefix + "ollie-main": target}
 	hy := companyHydration{ContextStatus: companyContextAvailable, Excerpt: []companyExcerptLine{l1, l2}}
 	h.gw.settleCompanyRenderRecords(r, results, hy)
 	for ts, want := range map[string]bool{r.Origin.TS: true, l2.TS: true, l1.TS: false} {
 		if got := h.gw.deliveredLines.seen("ollie-main", testChannelID, ts); got != want {
 			t.Errorf("recorded %s = %v, want %v", ts, got, want)
+		}
+	}
+
+	// A view frozen against a record generation that a reset has since
+	// replaced, or with no context known, settles nothing.
+	h.gw.forgetCompanySession(target)
+	stale := target
+	stale.View = &companyRenderView{Mark: obs.mark, Record: obs.token}
+	unknown := target
+	unknown.View = &companyRenderView{}
+	for name, td := range map[string]TargetDelivery{"stale": stale, "unknown": unknown} {
+		h.gw.observeCompanyContext(TargetDelivery{Session: "ollie-main"})
+		h.gw.settleCompanyRenderRecords(r, map[string]TargetDelivery{companyBoundTargetKeyPrefix + "ollie-main": td}, hy)
+		if h.gw.deliveredLines.seen("ollie-main", testChannelID, l2.TS) {
+			t.Errorf("%s view settled into the new record", name)
 		}
 	}
 }
