@@ -65,12 +65,16 @@ type routeFakeGC struct {
 	posts         []routeFakePost
 	received      []string // what the target session received, by Slack ts, in order
 	noRouteIDs    map[string]bool
+	refuse        map[string]int    // Slack ts -> the status gc refuses its room post with
+	renderOwn     bool              // an own-route copy gc delivers is rendered in the transcript
+	transcript    []json.RawMessage // the target session's transcript
+	alias         string            // the target's alias, as gc names it
 }
 
 func newRouteFakeGC(t *testing.T) (*routeFakeGC, string) {
 	t.Helper()
 	g := &routeFakeGC{running: true, token: "inc-1", noRoute: map[string]bool{}, hold: make(chan struct{}),
-		reqFailed: map[int]bool{}, noRouteIDs: map[string]bool{}}
+		reqFailed: map[int]bool{}, noRouteIDs: map[string]bool{}, refuse: map[string]int{}, alias: "worker"}
 	srv := httptest.NewServer(http.HandlerFunc(g.serve))
 	t.Cleanup(srv.Close)
 	// Before the server closes: let held reports go and the workers that
@@ -123,6 +127,10 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 		id := fmt.Sprintf("room-%d", g.seq)
 		ts := env.Message.ProviderMessageID
 		g.posts = append(g.posts, routeFakePost{route: "room", ts: ts, token: g.token, id: id})
+		if status := g.refuse[ts]; status != 0 {
+			http.Error(w, "gc refuses this payload", status)
+			return
+		}
 		if g.noRoute[env.Message.Conversation.ConversationID] {
 			g.noRouteIDs[id] = true
 			fmt.Fprintf(w, `{"delivery":{"receipt_id":%q,"status":"no_route"}}`, id)
@@ -153,6 +161,7 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 				g.reqFailed[n] = true
 			} else {
 				g.received = append(g.received, ts)
+				g.renderLocked(req.Message)
 			}
 			w.WriteHeader(http.StatusAccepted)
 			fmt.Fprintf(w, `{"status":"accepted","request_id":"req-%d","event_cursor":"%d"}`, n, n)
@@ -162,6 +171,7 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 		id := fmt.Sprintf("own-%d", g.seq)
 		g.posts = append(g.posts, routeFakePost{route: "own", ts: ts, token: g.token, id: id})
 		g.received = append(g.received, ts)
+		g.renderLocked(req.Message)
 		fmt.Fprintf(w, `{"delivery":{"receipt_id":%q,"status":"delivered","members":[{"session_id":"s-a","status":"delivered"}]}}`, id)
 	case path == "events/stream" && r.Method == http.MethodGet:
 		n, _ := strconv.Atoi(r.URL.Query().Get("after_seq"))
@@ -213,7 +223,10 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]string{"instance_token": tok}})
 	case strings.HasPrefix(path, "session/") && strings.HasSuffix(path, "/transcript"):
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "s-a", "format": "raw", "messages": []any{},
+		g.mu.Lock()
+		msgs := append([]json.RawMessage{}, g.transcript...)
+		g.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "s-a", "format": "raw", "messages": msgs,
 			"pagination": map[string]any{"has_older_messages": false}})
 	case strings.HasPrefix(path, "session/"):
 		if strings.TrimPrefix(path, "session/") != "s-a" {
@@ -221,17 +234,28 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.mu.Lock()
-		running := g.running
+		running, alias := g.running, g.alias
 		g.mu.Unlock()
 		state := "active"
 		if !running {
 			state = "asleep"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "s-a", "alias": "worker", "session_name": "worker-s",
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "s-a", "alias": alias, "session_name": "worker-s",
 			"running": running, "state": state, "activity": "idle"})
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// renderLocked writes an own-route copy gc delivered into the target's
+// transcript, as the session renders it, when renderOwn is set.
+func (g *routeFakeGC) renderLocked(body string) {
+	if !g.renderOwn || !g.running {
+		return
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "user", "uuid": fmt.Sprintf("own-render-%d", len(g.transcript)+1),
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano), "message": map[string]any{"role": "user", "content": body}})
+	g.transcript = append(g.transcript, raw)
 }
 
 // newRouteTestManager is the ledger for target "s-a" in cityDir, on a fast
@@ -581,8 +605,8 @@ type routeLiveResult struct {
 }
 
 // Part 3: a line goes to the target only after every earlier line to it is
-// handed over; a line that waited goes only when gc says the target still
-// runs the process it waited for, and is left to the drain otherwise.
+// handed over. A live line behind an earlier line is left to the drain, which
+// hands both over in order to the process gc names when it runs.
 func TestAckedLiveLineWaitsForEveryEarlierLine(t *testing.T) {
 	ctx := context.Background()
 	// An earlier line's hand-off failed; the next live line must not
@@ -610,9 +634,10 @@ func TestAckedLiveLineWaitsForEveryEarlierLine(t *testing.T) {
 		}
 	})
 	// waitWhileEarlierInFlight holds the first line's claim (its post in
-	// flight), starts the second line, checks that it waits, applies
-	// change, then concludes the first line and returns the second line's
-	// result.
+	// flight) and starts the second line, which must not go live: it is left
+	// to the drain at once, without holding its caller (round 1 finding 7:
+	// the caller holds the event's dispatch slot). It then applies change
+	// and concludes the first line, and returns the second line's result.
 	waitWhileEarlierInFlight := func(t *testing.T, g *routeFakeGC, m *ackedDeliveryManager, change func()) (string, string, externalInboundMessage, routeLiveResult) {
 		idA, _ := routeAdmit(t, m, "C0ORDER1", "1700000661.000661", "WAIT_ONE")
 		if _, _, _, _, leave := m.PrepareLiveDispatch(ctx, "s-a", idA); leave || !m.AcquireDispatchClaim(idA) {
@@ -624,21 +649,19 @@ func TestAckedLiveLineWaitsForEveryEarlierLine(t *testing.T) {
 			inc, run, can, _, leave := m.PrepareLiveDispatch(ctx, "s-a", idB)
 			done <- routeLiveResult{inc: inc, canonical: can, running: run, leave: leave}
 		}()
+		var r routeLiveResult
 		select {
-		case r := <-done:
-			t.Fatalf("the second line went (leave=%v) while the first line's hand-off was in flight", r.leave)
-		case <-time.After(300 * time.Millisecond):
+		case r = <-done:
+			if !r.leave {
+				t.Fatalf("the second line went live while the first line's hand-off was in flight")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the second line held its caller while the first line's hand-off was in flight")
 		}
 		change()
 		m.RecordDispatchResult(idA, "s-a", "inc-1", true, deliveredReceipt("room-first", "s-a", 10), nil)
 		m.ReleaseDispatchClaim(idA)
-		select {
-		case r := <-done:
-			return idA, idB, taggedB, r
-		case <-time.After(5 * time.Second):
-			t.Fatal("the second line did not go on after the first line's hand-off concluded")
-		}
-		return "", "", externalInboundMessage{}, routeLiveResult{}
+		return idA, idB, taggedB, r
 	}
 	t.Run("target_replaced_while_waiting", func(t *testing.T) {
 		g, url := newRouteFakeGC(t)
@@ -666,8 +689,8 @@ func TestAckedLiveLineWaitsForEveryEarlierLine(t *testing.T) {
 			t.Errorf("the new process received %q, want 000661,000662 once each and in order", got)
 		}
 	})
-	// Gate r4 MAJOR 3: after the wait, a target read whose identity lookup
-	// fails is inconclusive, never the same process.
+	// Gate r4 MAJOR 3: while the identity lookup fails, the line left to the
+	// drain is not posted; it goes once after the lookup recovers.
 	t.Run("identity_read_fails_while_waiting", func(t *testing.T) {
 		g, url := newRouteFakeGC(t)
 		m := newRouteTestManager(t, url, t.TempDir())

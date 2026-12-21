@@ -22,9 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reports the request delivered; the request is written on the line first,
   so a restarted adapter confirms it before posting again, and a read of the
   stream that ends without a complete report is never taken as a loss. A
-  line goes to a session only after every earlier line to it is handed over,
-  and a line that waited goes only when gc says the session still runs the
-  same process; otherwise the drain hands it over in its place.
+  line goes to a session only after every earlier line to it is handed over:
+  a live line behind an earlier one is left to the drain, which hands it over
+  in its place, and the live path never waits for its turn holding the
+  event's dispatch slot. A copy by the target's own route makes the line's
+  conversation the session's current one for reply-current, upload
+  --thread-current and reactions, and the transcript proves it by its
+  rendered reminder. A Slack message and its app_mention twin give the target
+  one copy whichever lane carries it, also for rows admitted before this
+  change and after a rename of the target. The mention-only lane and the
+  alias leg hand earlier lines over before their own copy. A line gc refuses
+  for good (400, 413, 415, 422) stays owed without holding later lines back.
+  A line left to the drain gives back the busy marks it displaced.
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries
