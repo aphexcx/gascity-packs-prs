@@ -1548,6 +1548,7 @@ type slackPostMessageResp struct {
 	Error   string `json:"error,omitempty"`
 	Message struct {
 		ThreadTS string `json:"thread_ts,omitempty"`
+		Username string `json:"username,omitempty"`
 	} `json:"message,omitempty"`
 	// Slack reports non-fatal problems here instead of failing the call. The
 	// one that matters to us is "message_truncated": Slack truncates text past
@@ -1661,8 +1662,7 @@ type reactReceipt struct {
 }
 
 // identityRecord is the persisted Slack identity override for a single gc
-// session id. All fields are optional; an empty record means "use the default
-// bot identity for any publish from this session". Slack's chat.postMessage
+// session id. /publish requires a nonblank username. Slack's chat.postMessage
 // requires the `chat:write.customize` scope for these fields to take effect.
 type identityRecord struct {
 	Username  string `json:"username,omitempty"`
@@ -1672,7 +1672,7 @@ type identityRecord struct {
 
 // identityRequest is the body of POST /identity. SessionID is required;
 // every other field is optional. Posting an empty record (only session_id)
-// effectively resets the session back to the default bot identity.
+// clears the override, so /publish will refuse new sends from this session.
 type identityRequest struct {
 	SessionID string `json:"session_id"`
 	Username  string `json:"username,omitempty"`
@@ -2853,29 +2853,33 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 			return
 		}
 
+		identity, ok := reg.Get(identitySessionID)
+		if !ok || strings.TrimSpace(identity.Username) == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "Set this session's Slack identity with gc slack identity --as NAME before sending a message.",
+			})
+			return
+		}
+
 		// Rewrite outbound @handle body mentions to Slack mention syntax
 		// for handles the operator has mapped (gpk-uha7). Unmapped handles
 		// and a nil/empty map leave the text untouched, so this is a no-op
 		// for installs that haven't curated slack-user-aliases.json.
 		rewrittenText := userAliases.rewrite(req.Text)
 		post := slackPostMessageReq{
-			Channel:  req.Conversation.ConversationID,
-			Text:     rewrittenText,
-			ThreadTS: req.ReplyToMessageID,
-		}
-		identityApplied := ""
-		if reg != nil {
-			if rec, ok := reg.Get(identitySessionID); ok {
-				post.Username = rec.Username
-				post.IconURL = rec.IconURL
-				post.IconEmoji = rec.IconEmoji
-				identityApplied = rec.Username
-			}
+			Channel:   req.Conversation.ConversationID,
+			Text:      rewrittenText,
+			ThreadTS:  req.ReplyToMessageID,
+			Username:  identity.Username,
+			IconURL:   identity.IconURL,
+			IconEmoji: identity.IconEmoji,
 		}
 		// text= is the request length; posted= includes the alias rewrite.
 		log.Printf("publish: conv=%s text=%dch posted=%dch reply_to=%s idem=%s session=%s as=%q mentions_rewritten=%t",
 			req.Conversation.ConversationID, len(req.Text), len(post.Text), req.ReplyToMessageID,
-			req.IdempotencyKey, identitySessionID, identityApplied, rewrittenText != req.Text)
+			req.IdempotencyKey, identitySessionID, post.Username, rewrittenText != req.Text)
 
 		// Read back the exact timestamp and the alias-rewritten text.
 		target := slackReadbackTarget{
@@ -2924,7 +2928,10 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 		}
 
 		slackResp, err := postToSlack(cfg.slackBotToken, post)
-		receipt := publishReceipt{Conversation: req.Conversation}
+		receipt := publishReceipt{
+			Conversation: req.Conversation,
+			Metadata:     map[string]string{"display_name": post.Username},
+		}
 		switch {
 		case err != nil:
 			log.Printf("slack POST error: %v", err)
@@ -2945,6 +2952,9 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 			}
 		default:
 			receipt.MessageID = slackResp.TS
+			if name := strings.TrimSpace(slackResp.Message.Username); name != "" {
+				receipt.Metadata["display_name"] = name
+			}
 			// The words line carries Slack's canonical thread; the readback and
 			// the stored receipt keep the requested target, as at the base.
 			wordsThread := target.threadTS
@@ -2960,9 +2970,6 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 				log.Printf("publish: slack truncated the posted text (posted=%dch ceiling=%d) idem=%s conv=%s ts=%s",
 					len(post.Text), slackMaxMessageLength, req.IdempotencyKey,
 					req.Conversation.ConversationID, slackResp.TS)
-				if receipt.Metadata == nil {
-					receipt.Metadata = map[string]string{}
-				}
 				receipt.Metadata["truncated"] = "true"
 			}
 			// Slack accepted this timestamp even if it truncated the body.
@@ -6753,9 +6760,11 @@ func newIdentityRegistry(diskPath string) (*identityRegistry, error) {
 }
 
 // Get returns the identity record for sessionID, plus a boolean indicating
-// whether one is registered. Callers should treat the no-record case as
-// "use default bot identity" rather than an error.
+// whether one is registered.
 func (r *identityRegistry) Get(sessionID string) (identityRecord, bool) {
+	if r == nil {
+		return identityRecord{}, false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	rec, ok := r.byID[sessionID]

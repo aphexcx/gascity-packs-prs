@@ -453,8 +453,15 @@ request must carry a `session_id` (or, for older gc binaries, the legacy
 {"error": "publish requires session attribution: provide session_id or metadata.source_session_id"}
 ```
 
-This fails closed against identity-less channel-root posts under the default
-bot identity. System/bot status notifications that intentionally post as the bot
+The sending session must also have a stored display name. Register it with
+`gc slack identity --as "Your name"` before publishing. A missing or blank
+name returns HTTP 400 before any Slack request. This applies to bound sends
+and to `publish-to-channel`, including thread replies. The receipt includes
+`metadata.display_name` from Slack's message username when present, otherwise
+the name sent to Slack. When reading a customized bot post, `gc slack read`
+prefers the message username over the shared app profile.
+
+System/bot status notifications that intentionally post as the bot
 go through `gc slack post-message` (direct to Slack `chat.postMessage`),
 which bypasses `/publish` entirely and is unaffected by this guard.
 

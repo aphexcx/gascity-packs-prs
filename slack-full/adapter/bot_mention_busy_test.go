@@ -197,7 +197,7 @@ func TestBusyReaction_DualDeliverySingleMarkSingleRemove(t *testing.T) {
 	// The agent's reply clears the merged mark: exactly one remove.
 	req := httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(publishBody("C1", "100.000014")))
 	rec := httptest.NewRecorder()
-	handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(rec, req)
+	handlePublish(cfg, testPublishIdentities(t, "gc-1"), nil, newPublishDedupCache(publishDedupTTL))(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("publish status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
