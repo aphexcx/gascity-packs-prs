@@ -353,21 +353,39 @@ reason given:
 Context lines (the verified root and the excerpt) appear in the channel
 path's thread-context form: lines the session already had collapse to
 "N earlier messages already delivered" and the rest are quoted once. A line
-counts as delivered when the session got it as its own turn, saw it quoted in
-an earlier delivered reminder, or wrote it itself. At top level the root is
-the message itself and is never repeated. A top-level line with nothing new
-gets no context line. The record lives in memory, keyed by session and
-conversation. An adapter restart forgets it, and so does a gateway
-materialize or boot of the session. The first reminder afterwards quotes in
-full and carries K5. A session that gc recreates without the gateway keeps
-its old record, the same limitation as the channel path; `gc slack read`
-recovers. The author names freeze with the hydration. Each target's view
-(the lines counted, whether K5 rides) freezes on the receipt right before the
-target's first POST, after the session guard, so a redrive renders the same
-bytes under the same Idempotency-Key. A target whose session goes missing
-drops its view (gc releases the key for a missing session): the session that
-answers next, re-resolved or materialized, gets a view of its own. K5 is
-printed below the trust line, outside the sender's text.
+counts as delivered when the session got it as its own turn or saw it quoted
+in an earlier delivered reminder, both in its current context, or wrote it
+itself after that context began. At top level the root is the message itself
+and is never repeated. A top-level line with nothing new gets no context
+line. The record lives in memory, keyed by session and conversation. An
+adapter restart forgets it, and so does a gateway materialize or boot of the
+session. The first reminder afterwards quotes in full and carries K5.
+
+The record follows the session's context, not the gc session. A handoff, a
+`gc session reset`, a compaction or a `/clear` gives the session a new
+context under the same gc session. So before each target's view freezes,
+the gateway reads the session's record (`GET /v0/city/{city}/session/{name}`
+for its id and `context_pct`) and its bead (`GET /v0/city/{city}/bead/{id}`
+for `session_key`, `continuation_epoch` and `continuation_reset_pending`). It
+drops the session's record (inbound lines, quoted lines and the session's own
+posts) and re-arms K5 when the session_key or the epoch moved (a handoff or a
+reset), a reset is pending, or `context_pct` fell since the last reminder (a
+compaction or `/clear`). The next reminder in each conversation then quotes
+in full once. A kill-and-resume keeps both marks and the context, so it keeps
+the record. A failed read quotes: that reminder counts nothing as delivered
+and records nothing. `gc slack context-reset` (a `SessionStart` hook with the
+matcher `compact|clear` calls it with no arguments) drops the calling
+session's record directly; it is bounded and always exits 0.
+
+The author names freeze with the hydration. Each target's view (the lines
+counted, whether K5 rides, and the context it counted for) freezes on the
+receipt right before the target's first POST, after the session guard, so a
+redrive renders the same bytes under the same Idempotency-Key. A target whose
+session goes missing drops its view (gc releases the key for a missing
+session): the session that answers next, re-resolved or materialized, gets a
+view of its own. A redrive that finds the session in a new context (a new
+session_key or epoch) gets a new Idempotency-Key and a view frozen for that
+context. K5 is printed below the trust line, outside the sender's text.
 
 A seat whose prompt does not compose the slack-v0 fragment has the turn rules
 (when to answer an ambient line, answer only through the turn's Reply command,

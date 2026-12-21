@@ -169,6 +169,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   main path's users.info cache, frozen with the hydration; a failed lookup
   keeps the user id. The slack-v0 fragment describes the new form.
 
+- **The company record follows the session's context**. Before a company
+  reminder's view freezes, the adapter reads the target session's
+  `session_key`, `continuation_epoch` and `continuation_reset_pending` from gc
+  (and its `context_pct`). When one moved, a reset is pending or the context
+  shrank, it drops what it recorded as delivered to that session, the
+  session's own posts included, so after a handoff, a reset or a compaction
+  the next reminder in each conversation quotes in full once and carries the
+  turn rules again. A failed read quotes. A retry of a reminder frozen for a
+  context that has since been replaced is re-keyed and rendered again. New
+  verb `gc slack context-reset` (`POST /internal/session/context-reset`)
+  drops the calling session's record; a `SessionStart` hook with the matcher
+  `compact|clear` calls it with no arguments, and it always exits 0.
+
 - A bot outside `peer_bots.json` that natively tags this adapter's bot user is
   delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
   times an hour per bot (default 6; `0` delivers none). The session sees the

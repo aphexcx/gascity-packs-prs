@@ -2232,6 +2232,7 @@ func main() {
 	internalMux.HandleFunc("POST /internal/inbound/redrive", cfg.inboundRecovery.handleRedrive)
 	internalMux.HandleFunc("POST /internal/inbound/ack", cfg.ackedDelivery.handleAck)
 	internalMux.HandleFunc("POST /internal/inbound/session-start", cfg.ackedDelivery.handleSessionStart)
+	internalMux.HandleFunc("POST /internal/session/context-reset", handleContextReset(cfg))
 	internalMux.HandleFunc("GET /internal/inbound/unacked", cfg.ackedDelivery.handleUnacked)
 
 	startup := &startupGate{}
