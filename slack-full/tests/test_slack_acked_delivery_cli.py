@@ -353,10 +353,17 @@ def test_context_reset_no_arguments_posts_the_calling_session(tmp_path: pathlib.
         srv.server_close()
 
 
-@pytest.mark.parametrize("case", ["adapter-down", "refused", "no-session", "bad-flag"])
+@pytest.mark.parametrize("case", ["adapter-down", "refused", "no-session", "bad-flag", "odd-answer"])
 def test_context_reset_fails_open_with_one_line(tmp_path: pathlib.Path, disconnected_adapter, case: str) -> None:
     class RefuseHandler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
+            if case == "odd-answer":
+                # An adapter that answers ok with a count that is not a number.
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true,"company":"several"}')
+                return
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -385,7 +392,8 @@ def test_context_reset_fails_open_with_one_line(tmp_path: pathlib.Path, disconne
         res = _run_cmd("slack_chat_ack.py", args, env=env)
         assert res.returncode == 0, f"{case}: must fail open with exit 0; stderr={res.stderr!r}"
         lines = [ln for ln in res.stdout.strip().splitlines() if ln.strip()]
-        assert len(lines) == 1 and lines[0].startswith("slack context-reset: fail-open"), lines
+        prefix = "slack context-reset: ok" if case == "odd-answer" else "slack context-reset: fail-open"
+        assert len(lines) == 1 and lines[0].startswith(prefix), lines
         assert time.monotonic() - start < 2.5
     finally:
         srv.shutdown()

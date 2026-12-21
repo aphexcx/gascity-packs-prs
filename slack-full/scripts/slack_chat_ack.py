@@ -275,7 +275,10 @@ def _cmd_context_reset(argv: list[str]) -> int:
         err = data.get("error") or f"HTTP {status}"
         return _fail_open(f"refused ({err})")
 
-    dropped = int(data.get("company") or 0)
+    try:
+        dropped = int(data.get("company") or 0)
+    except (TypeError, ValueError):
+        dropped = 0
     if args.as_json:
         print(json.dumps({"ok": True, "session_id": session_id, "company": dropped}))
     else:

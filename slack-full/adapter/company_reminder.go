@@ -449,7 +449,7 @@ func (g *companyGateway) freezeCompanyTargetView(r *IngressReceipt, key string, 
 		}
 		// The frozen body counted lines for a context that is gone.
 		td = g.dropCompanyView(td)
-		td.IdempotencyKey = companyContextIdempotencyKey(r.ID, td.Session, obs.mark)
+		td.IdempotencyKey = companyContextIdempotencyKey(oldKey, obs.mark)
 		rekey = true
 		log.Printf("company: frozen view outlived its context receipt=%s session=%s: re-keyed", r.ID, td.Session)
 	}
@@ -511,9 +511,11 @@ func (g *companyGateway) settleCompanyRenderRecords(r *IngressReceipt, results m
 			// The turn and the lines it quoted; a line it only counted was
 			// already in the record, and after a boot emptied the record the
 			// new runtime never saw it. Only into the record generation the
-			// view counted against: a reset since then (or a view frozen
-			// with no context known) records nothing.
-			if td.View == nil || !g.companyRecordCurrent(audience, td.View.Record) {
+			// view counted against: a reset since then, a view frozen with
+			// no context known, or a boot of a still-asleep session right
+			// after this delivery (it starts a new record) records nothing,
+			// so the next reminder quotes again.
+			if td.View == nil {
 				continue
 			}
 			tss := []string{originTS}
@@ -522,7 +524,7 @@ func (g *companyGateway) settleCompanyRenderRecords(r *IngressReceipt, results m
 					tss = append(tss, l.TS)
 				}
 			}
-			g.deliveredLines.record(audience, channel, tss...)
+			g.recordCompanyContextLines(audience, td.View.Record, channel, tss...)
 		case companyTargetFailed:
 			if td.View != nil && td.View.Rules {
 				g.turnRules.unmark(audience)
