@@ -421,3 +421,44 @@ func TestChannelContextBudgetKeepsTheParentVisible(t *testing.T) {
 		t.Errorf("a parent the budget dropped was recorded as shown:\n%s", next)
 	}
 }
+
+// TestChannelContextClippedRootShownOnce — a root longer than the reminder
+// budget is clipped, not dropped: it was shown, so after a handoff it is
+// quoted (clipped) once and the next reply carries neither it nor the
+// parent line.
+func TestChannelContextClippedRootShownOnce(t *testing.T) {
+	e := newChannelContextE2E(t)
+	e.cfg.reminderTextBudget = 1500
+	root := "300.000001"
+	long := strings.Repeat("x", 2000)
+	e.post("299.000001", "", "U_BOB", "morning")
+	e.mu.Lock()
+	e.replies = []slackThreadMessage{{User: "U_ALICE", Text: long, TS: root}}
+	e.mu.Unlock()
+	e.post(root, "", "U_ALICE", long)
+	e.marks.set("s-main", companySessionContextRead{SessionKey: "k2", Epoch: "2"})
+	first := e.post("300.000002", root, "U_BOB", "first after the handoff")
+	if !strings.Contains(first, "[truncated]") {
+		t.Fatalf("the first reply after the handoff should quote the clipped root:\n%s", first)
+	}
+	next := e.post("300.000003", root, "U_BOB", "the reply after")
+	if strings.Contains(next, "[truncated]") || strings.Contains(next, "parent @") {
+		t.Errorf("a clipped root was shown once; the next reply should carry neither it nor the parent:\n%s", next)
+	}
+}
+
+// TestRootQuoteKeptMatchesTheWholeLine — the root counts as kept only as a
+// whole line or as its own clipped head, never because a later line begins
+// with the same words.
+func TestRootQuoteKeptMatchesTheWholeLine(t *testing.T) {
+	preamble := "Thread context (2 earlier messages):\n@U_ALICE: ship it\n@U_ALICE: ship it after the freeze\n\n---\n\n"
+	for composed, want := range map[string]bool{
+		"[reply in thread 1.0]\n" + preamble + "body":                                                                 true,
+		"[reply in thread 1.0]\n[1 omitted — thread context over budget]\n@U_ALICE: ship it after the freeze\n\nbody": false,
+		"[reply in thread 1.0]\n@U_ALICE: sh… [truncated]\nbody":                                                      true,
+	} {
+		if got := rootQuoteKept(composed, preamble); got != want {
+			t.Errorf("rootQuoteKept(%q) = %v, want %v", composed, got, want)
+		}
+	}
+}
