@@ -776,6 +776,13 @@ def main(argv: list[str]) -> int:
             if refusal:
                 if not common.session_is_mention_only_in(session_id, conv["conversation_id"]):
                     if result is None:
+                        if (args.conversation_id and conv["kind"] == "room"
+                                and "extmsg-group-not-found" in refusal):
+                            refusal += (
+                                " For a company room, use gc slack reply-current --turn-ref <ref> "
+                                "with the ref from that room's reminder. A company binding alone "
+                                "does not create a gc messaging group."
+                            )
                         raise common.GCAPIError(refusal)
                     # Not a mention-only room: the auth receipt stands as
                     # gc's answer (reported below like any failed receipt).

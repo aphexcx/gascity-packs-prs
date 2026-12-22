@@ -1,7 +1,7 @@
 """Tests for the slack-pack company-rooms outbound surface (company rooms 2b).
 
-Hermetic: no network, no real Slack. The single provider seam
-(``_slack_web_post``) is monkeypatched, receipt/intent/delegation state lives
+Hermetic: no network, no real Slack. Slack reads and posts are
+monkeypatched, receipt/intent/delegation state lives
 under ``tmp_path``, and the retry sleep is stubbed. Covers the sanitizer
 fixture parity, the record parsers against the golden fixtures, the token
 loader's permission/symlink refusal, the intent lifecycle + receipt-based
@@ -12,6 +12,7 @@ policy, the ``delegate``/``--cancel`` verbs, and pruning.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import multiprocessing
@@ -263,8 +264,15 @@ def _mock_ok(captured: list, ts_values=None):
 
 
 @pytest.fixture
-def env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
+def env(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, reply_users):
     mod = _mod()
+    import slack_company_admin as admin
+
+    def snapshot(method, path):
+        assert (method, path) == ("GET", "/internal/company/reply-bots")
+        return 200, {"bot_user_ids": [a["bot_user_id"] for a in DIRECTORY["agents"]]}
+
+    monkeypatch.setattr(admin, "_internal_request", snapshot)
     _write_registries(tmp_path)
     _write_secret(mod, "ollie")
     _write_secret(mod, "riley")
@@ -1060,10 +1068,195 @@ def test_dm_reply_posts_with_owner_token(env, tmp_path) -> None:
     assert p["channel"] == "D0HUMANOLLIE"
     # Top-level DM message (root == ts): the reply posts flat, in-channel.
     assert "thread_ts" not in p
-    assert p["text"] == "hi human"  # escaped, no live mention
+    assert p["text"] == "hi human"
     assert "<@" not in p["text"]
     assert p["metadata"]["event_type"] == "gc_dm_reply"
     assert p["metadata"]["event_payload"]["nonce"] == result["nonce"]
+
+
+def _posted_reply(env, tmp_path, route, body):
+    captured = []
+    env._slack_web_post = _mock_ok(captured)
+    if route == "room":
+        _write_turn(env, "ollie-main")
+        env.post_company_root_reply(body=body, origin_ts="", session_name="ollie-main")
+    else:
+        _write_dm_bindings(tmp_path)
+        writer = _write_dm_turn if route == "dm" else _write_mpim_turn
+        writer(env, "ollie-dm")
+        post = env.post_company_dm_reply if route == "dm" else env.post_company_mpim_reply
+        post(body=body, origin_ts="", session_name="ollie-dm")
+    [request] = captured
+    return request["payload"]["text"]
+
+
+REPLY_BODY = "<@U12345678> <https://example.com/a|this thread>\n> quoted line\nnext line"
+
+
+def test_company_reply_proof_external_bot(env, tmp_path, reply_users):
+    replies, calls = reply_users
+    replies["UEXTERNAL"] = {"ok": True, "user": {"id": "UEXTERNAL", "is_bot": True}}
+    text = _posted_reply(env, tmp_path, "mpim", "<@UEXTERNAL|peer> <@UEXTERNAL>")
+    assert text == "&lt;@UEXTERNAL|peer&gt; &lt;@UEXTERNAL&gt;"
+    assert calls == ["UEXTERNAL"]
+
+
+def test_company_reply_proof_human(env, tmp_path, reply_users):
+    _, calls = reply_users
+    body = "<@U12345678> <@U12345678|reader>"
+    assert _posted_reply(env, tmp_path, "room", body) == body
+    # A live tag must have positive proof, even when both directories omit it.
+    assert calls == ["U12345678"]
+
+
+def test_company_reply_proof_timeout(env, tmp_path, reply_users):
+    replies, calls = reply_users
+    replies["UTIMEOUT"] = TimeoutError()
+    text = _posted_reply(env, tmp_path, "dm", "still posted <@UTIMEOUT>")
+    assert text == "still posted &lt;@UTIMEOUT&gt;"
+    assert calls == ["UTIMEOUT"]
+
+
+def test_company_reply_proof_mixed(env, tmp_path, reply_users):
+    _, calls = reply_users
+    text = _posted_reply(env, tmp_path, "room", "<@W12345678> <@UUNKNOWN>")
+    assert text == "<@W12345678> &lt;@UUNKNOWN&gt;"
+    assert calls == ["W12345678", "UUNKNOWN"]
+
+
+@pytest.mark.parametrize("reply", [
+    {"ok": False, "error": "missing_scope"},
+    {"ok": True, "user": None},
+    {"ok": True, "user": {"id": "UOTHER", "is_bot": False}},
+    {"ok": True, "user": {"id": "U12345678"}},
+    {"ok": True, "user": {"id": "U12345678", "is_bot": 0}},
+    {"ok": True, "user": {"id": "U12345678", "is_bot": False, "is_app_user": True}},
+    {"ok": True, "user": {"id": "U12345678", "is_bot": False, "profile": {"bot_id": "BOTHER"}}},
+])
+def test_company_reply_rejects_unverified_user(env, tmp_path, reply_users, reply):
+    replies, _ = reply_users
+    replies["U12345678"] = reply
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "&lt;@U12345678&gt;"
+
+
+@pytest.mark.parametrize("key,value", [("SLACK_WORKSPACE_ID", "TOTHER"), ("SLACK_BOT_TOKEN", "")])
+def test_company_reply_no_matching_switchboard(env, tmp_path, reply_users, monkeypatch, key, value):
+    _, calls = reply_users
+    monkeypatch.setenv(key, value)
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "&lt;@U12345678&gt;"
+    assert calls == []
+
+
+def test_company_reply_skips_known_bots_and_malformed_tags(env, tmp_path, reply_users):
+    _, calls = reply_users
+    body = "<@USLACKBOT> <@U0AAAAAA2> <@u12345678> <@U12345678"
+    assert _posted_reply(env, tmp_path, "room", body) == env.escape_body(body)
+    assert calls == []
+
+
+@pytest.mark.parametrize("route", ["room", "dm", "mpim"])
+def test_company_reply_mrkdwn(env, tmp_path, route):
+    assert _posted_reply(env, tmp_path, route, REPLY_BODY) == REPLY_BODY
+
+
+def test_company_reply_matches_publish_to_channel(env, tmp_path):
+    import slack_chat_publish_to_channel as publish
+
+    body = REPLY_BODY + "\n<https://example.com/?a=1&b=2|details> & more"
+    body += "\n<@W12345678|user> <!date^1700000000^{date}|today>"
+    args = argparse.Namespace(body=body, body_file="", raw=False)
+    assert _posted_reply(env, tmp_path, "room", body) == publish._load_body(args)
+
+
+@pytest.mark.parametrize("body", [r"first\nsecond", "first\nsecond"])
+def test_company_reply_preserves_line_break_input(env, tmp_path, body):
+    assert _posted_reply(env, tmp_path, "room", body) == body
+
+
+@pytest.mark.parametrize("entity", [
+    "<!channel>", "<!here>", "<!everyone>", "<!subteam^S123|@team>",
+    "<!group>", "<!group|group>",
+    "<!here|here>", "<@U0AAAAAA2>", "<@U0AAAAAA2|peer>",
+])
+@pytest.mark.parametrize("route", ["room", "dm", "mpim"])
+def test_company_reply_neutralizes_notifications(env, tmp_path, entity, route):
+    body = f"<@U12345678> {entity} > {entity}"
+    inert = f"&lt;{entity[1:-1]}&gt;"
+    assert _posted_reply(env, tmp_path, route, body) == f"<@U12345678> {inert} > {inert}"
+
+
+def test_company_reply_after_directory_reimport(env, tmp_path, monkeypatch, reply_users):
+    """The running adapter may still route mentions using the original bots."""
+    import tomllib
+
+    import slack_company_directory as directory
+
+    monkeypatch.setattr(directory, "verify_memberships", lambda _: [])
+    source = tmp_path / "rooms.toml"
+    source.write_text("""
+schema_version = 1
+[[agents]]
+name = "ollie"
+app_id = "A0AAAAAA1"
+bot_user_id = "U0AAAAAA1"
+[[rooms]]
+name = "orchestrator-team"
+team_id = "T0AAAAAAA"
+channel_id = "C0AAAAAAA"
+members = ["*"]
+mention_wake = ["*"]
+""")
+    # The peer was already removed on disk before upgrade. An import cannot
+    # reconstruct the adapter's still-active bot IDs from this file.
+    path = directory.company_directory_path()
+    path.write_text(json.dumps(directory.normalize_directory(tomllib.loads(source.read_text()))))
+    for _ in range(2):
+        assert directory.cmd_import(argparse.Namespace(file=source)) == 0
+    assert len(directory.load_directory()["agents"]) == 1
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@U0AAAAAA2>")
+    assert text == "<@U12345678> &lt;@U0AAAAAA2&gt;"
+    _, calls = reply_users
+    assert calls == ["U12345678"]  # The serving snapshot vetoes the removed bot.
+
+
+@pytest.mark.parametrize("response", [
+    (404, None), (200, {}), (200, {"bot_user_ids": "U12345678"}),
+    (200, {"bot_user_ids": [" U12345678 "]}), None,
+])
+def test_company_reply_unknown_snapshot_keeps_tags_inert(env, tmp_path, monkeypatch, response):
+    import slack_company_admin as admin
+
+    def snapshot(method, path):
+        if response is None:
+            raise admin.AdminConnectionError("offline")
+        return response
+
+    monkeypatch.setattr(admin, "_internal_request", snapshot)
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678>\n> quoted")
+    assert text == "&lt;@U12345678&gt;\n> quoted"
+
+
+def test_company_reply_checks_disk_even_before_reload(env, tmp_path, monkeypatch, reply_users):
+    import slack_company_admin as admin
+
+    monkeypatch.setattr(admin, "_internal_request", lambda *_: (200, {"bot_user_ids": ["U0AAAAAA1"]}))
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@U0AAAAAA2>")
+    assert text == "<@U12345678> &lt;@U0AAAAAA2&gt;"
+    _, calls = reply_users
+    assert calls == ["U12345678"]  # The on-disk directory vetoes the new bot.
+
+
+def test_company_reply_nested_notification(env, tmp_path):
+    body = "<https://example.com|<!here>> <@U12345678|<@U0AAAAAA2>> <@U0AAAAAA2|<b>>"
+    text = _posted_reply(env, tmp_path, "room", body)
+    assert "<!here>" not in text and "<@U0AAAAAA2" not in text
+
+
+@pytest.mark.parametrize("composer", ["compose_delegation_text", "compose_result_text"])
+def test_service_mention_is_the_only_live_tag(env, composer):
+    text = getattr(env, composer)("U0AAAAAA2", "<@U12345678> <@U0AAAAAA1> <!here>")
+    assert text.startswith("<@U0AAAAAA2> ") and text.count("<@") == 1
+    assert "<!here>" not in text
 
 
 @pytest.mark.parametrize("route", ["room", "dm", "mpim"])
@@ -1106,14 +1299,14 @@ def test_dm_reply_threads_only_when_human_threaded(env, tmp_path) -> None:
     assert captured[0]["payload"]["thread_ts"] == "1700000000.000900"
 
 
-def test_dm_reply_escapes_body(env, tmp_path) -> None:
+def test_dm_reply_escapes_only_peer_tag(env, tmp_path) -> None:
     _write_dm_bindings(tmp_path)
     _write_dm_turn(env, "ollie-dm")
     captured: list = []
     env._slack_web_post = _mock_ok(captured, ["1700000000.001000"])
     env.post_company_dm_reply(body="<@U0AAAAAA2> & <b>", origin_ts="", session_name="ollie-dm")
     text = captured[0]["payload"]["text"]
-    assert "<@" not in text and "&amp;" in text and "&lt;b&gt;" in text
+    assert text == "&lt;@U0AAAAAA2&gt; & <b>"
 
 
 def test_dm_reply_spoof_guard_unbound_session(env, tmp_path) -> None:
