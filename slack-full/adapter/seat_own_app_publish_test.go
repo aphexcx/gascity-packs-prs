@@ -935,6 +935,113 @@ func TestSeatPublishFile_AllScenarios(t *testing.T) {
 	})
 }
 
+// An ok:false answer that carries no error word is still a refusal: nothing
+// was shared, so the receipt must never say delivered for it, and a seat's
+// refused upload falls back once to the switchboard like any other refusal.
+func TestSeatPublishFile_RefusalWithoutErrorWordIsNotDelivered(t *testing.T) {
+	gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
+		"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+		"ci-wisp-plain":   {"id": "ci-wisp-plain", "alias": "plain", "session_name": "plain"},
+	})
+	df := standardSeatDirectory()
+	dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
+	sdir := writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken})
+	const (
+		seatAuth  = "Bearer " + seatTestBoxesToken
+		swAuth    = "Bearer " + seatTestSwitchboardToken
+		firstStep = "/files.getUploadURLExternal"
+		lastStep  = "/files.completeUploadExternal"
+	)
+
+	for _, step := range []string{firstStep, lastStep} {
+		for _, tc := range []struct {
+			name          string
+			session       string
+			refused       []string
+			wantDelivered bool
+			wantSeatCalls int
+			wantOwnApp    string
+		}{
+			{name: "ordinary session", session: "ci-wisp-plain", refused: []string{swAuth}},
+			{name: "seat falls back once", session: "ci-wisp-octavia", refused: []string{seatAuth}, wantDelivered: true, wantSeatCalls: 1, wantOwnApp: "unknown"},
+			{name: "seat and switchboard both refused", session: "ci-wisp-octavia", refused: []string{seatAuth, swAuth}, wantSeatCalls: 1, wantOwnApp: "unknown"},
+		} {
+			t.Run(strings.TrimPrefix(step, "/")+"/"+tc.name, func(t *testing.T) {
+				fix := newSeatPublishFixture(t, gcSrv.URL, &df, nil, &dmf, sdir)
+				fpath := filepath.Join(fix.cfg.fileUploadRoot, "report.txt")
+				if err := os.WriteFile(fpath, []byte("payload bytes"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var mu sync.Mutex
+				calls := map[string]int{} // calls to the refusing step, by token
+
+				var slackSrv *httptest.Server
+				slackSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					auth := r.Header.Get("Authorization")
+					w.Header().Set("Content-Type", "application/json")
+					if strings.HasSuffix(r.URL.Path, step) {
+						mu.Lock()
+						calls[auth]++
+						mu.Unlock()
+						for _, refused := range tc.refused {
+							if auth == refused {
+								_, _ = fmt.Fprint(w, `{"ok":false}`)
+								return
+							}
+						}
+					}
+					fileID := "F_SW"
+					if auth == seatAuth {
+						fileID = "F_SEAT"
+					}
+					switch {
+					case strings.HasSuffix(r.URL.Path, firstStep):
+						_, _ = fmt.Fprintf(w, `{"ok":true,"upload_url":%q,"file_id":%q}`, slackSrv.URL+"/upload/x", fileID)
+					case strings.HasPrefix(r.URL.Path, "/upload/"):
+						_, _ = io.Copy(io.Discard, r.Body)
+						_, _ = fmt.Fprint(w, "OK - 13")
+					case strings.HasSuffix(r.URL.Path, lastStep):
+						_, _ = fmt.Fprintf(w, `{"ok":true,"files":[{"id":%q}]}`, fileID)
+					}
+				}))
+				t.Cleanup(slackSrv.Close)
+				withSlackAPIStub(t, slackSrv)
+
+				body, err := json.Marshal(publishFileRequest{
+					SessionID:    tc.session,
+					Conversation: conversationRef{ConversationID: "C0123", Kind: "room"},
+					FilePath:     fpath,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				handlePublishFile(fix.cfg, fix.ident)(w, httptest.NewRequest(http.MethodPost, "/publish-file", bytes.NewReader(body)))
+				var receipt testFileReceipt
+				if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil {
+					t.Fatalf("decode receipt %q: %v", w.Body.String(), err)
+				}
+
+				wantFileID, wantPostedAs := "", ""
+				if tc.wantDelivered {
+					wantFileID, wantPostedAs = "F_SW", "switchboard"
+				}
+				if receipt.Delivered != tc.wantDelivered || receipt.FileID != wantFileID {
+					t.Errorf("receipt = %+v, want delivered=%t file_id=%q", receipt, tc.wantDelivered, wantFileID)
+				}
+				if receipt.Metadata["posted_as"] != wantPostedAs || receipt.Metadata["own_app"] != tc.wantOwnApp {
+					t.Errorf("metadata = %v, want posted_as=%q own_app=%q", receipt.Metadata, wantPostedAs, tc.wantOwnApp)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if calls[seatAuth] != tc.wantSeatCalls || calls[swAuth] != 1 {
+					t.Errorf("calls to %s: seat=%d switchboard=%d, want %d/1", step, calls[seatAuth], calls[swAuth], tc.wantSeatCalls)
+				}
+			})
+		}
+	}
+}
+
 // Item 5(b): Company rooms: a member agent's own-app ROOT post enrols that
 // agent for the thread it roots, surviving restart; human/unknown-bot/switchboard
 // roots enrol nobody; an ambient-wake agent gets the reply once.
