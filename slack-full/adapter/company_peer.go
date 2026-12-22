@@ -415,7 +415,8 @@ func (env companyPeerEnv) countStalePostingIntents() int {
 }
 
 // resolvePeerWakes refines the router's bot-authored wakes: a gc_delegation
-// post wakes as peer_delegation (keyed to its own record); on a metadata-gated
+// post wakes its target as peer_delegation (keyed to its own record) and any
+// other seat its body tags as peer_input; on a metadata-gated
 // result it claims the matching delegation record and wakes the requester as
 // peer_result; on a plausibly in-flight or ambiguous correlation it returns a
 // fail-closed park reason (wakes nil). Everything uncorrelated — plain peer
@@ -425,14 +426,24 @@ func (env companyPeerEnv) resolvePeerWakes(msg CompanyMessage, author *CompanyAg
 	meta := parseMessageMetadata(msg.Metadata)
 	derivedRoot := deriveHumanRootTS(msg)
 	isResult := meta.EventType == companyResultEventType
+	var delegation struct {
+		Target string `json:"target"`
+	}
+	if len(meta.EventPayload) > 0 {
+		_ = json.Unmarshal(meta.EventPayload, &delegation)
+	}
+	target := delegation.Target // empty in metadata that names none
 
 	for _, wt := range wakes {
 		requester := wt.Agent
 		if !isResult {
 			// A gc_delegation post correlates to its own record (keyed by its
 			// posted ts) and wakes as peer_delegation; plain peer chatter
-			// without gc metadata is uncorrelated peer_input (no key).
-			if meta.EventType == companyDelegateEventType {
+			// without gc metadata is uncorrelated peer_input (no key). The
+			// body is the seat's own words and can tag other seats: the record
+			// expects a result from the named target only, so any other seat
+			// is woken by an ordinary tag.
+			if meta.EventType == companyDelegateEventType && (target == "" || target == requester.Name) {
 				out = append(out, peerWake{
 					Agent:         requester,
 					Kind:          wakeKindPeerDelegation,

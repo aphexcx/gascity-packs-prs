@@ -357,21 +357,27 @@ transitively. The envelope keeps `peer_authority: peer_only` for every peer
 turn and records human linkage separately as `root_provenance:
 human_root_verified`; consumers must not collapse the two.
 
-Room replies, synthesis, DMs and group DMs preserve Slack mrkdwn, including
-links, quote lines and real newlines. An explicit user tag such as `<@U12345678>`
-can notify a person only when the workspace switchboard confirms the exact
-member is human through `users.info` (`users:read`). The seat still posts with
-its own token. Replies escape broadcasts, including user groups, and tags for
-bots in either the imported directory or the adapter's active copy. If the
-adapter cannot confirm its bot IDs, the command warns and escapes all user
-tags. The composer checks each remaining ID at most once per reply. It stops
-starting lookups after three seconds and uses the remaining time as the
-socket timeout. A request already in progress can take longer. Unknown IDs,
-bot accounts and failed lookups leave the tag escaped without stopping the
-reply. Posts use top-level `text` with
-automatic mention parsing off, so bare `@here` stays inert. Delegations and
-results still escape the entire supplied body. Only the service can add the
-single live mention of the target or recorded requester.
+What a seat writes reaches Slack as written. Room replies, syntheses, DMs,
+group DMs, delegations and results send the same text `publish-to-channel`
+would: tags of people and of agents, links, quotes and broadcasts such as
+`<!here>` are live, and nothing is escaped because of the room. The seat posts
+with its own token, so the command asks the adapter (`POST /internal/mentions`)
+to turn plain `@handle` words from `slack-user-aliases.json` into mentions, the
+same rewrite `/publish` applies. If the adapter does not answer, the command
+warns, sends those words as plain text and still posts. Posts use top-level
+`text` with automatic mention parsing off, so a bare `@here` stays plain text
+here as it does everywhere else.
+
+The service adds one mention of its own, at the front: the target of a
+delegation, or the recorded requester of a result. It is built only from an id
+that has the shape of a Slack member id; any other id refuses the post.
+
+A live tag wakes by the rules above. A seat that tags another member seat in a
+room wakes it as `peer_input`, and a delegation's body that tags a further seat
+does the same: only the named target gets `peer_delegation`. A seat's own post
+never wakes that seat. Two seats that keep tagging each other keep waking each
+other; the adapter sets no limit on the number of turns. A tag of an agent the
+directory does not list, such as another city's, wakes nobody in this city.
 
 ## Command Contract
 
