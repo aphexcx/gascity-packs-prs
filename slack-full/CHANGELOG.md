@@ -8,6 +8,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
+  Sessions that resolve to a seat (matched through `dm_bindings.json` or
+  `company_bindings.json` to a loaded directory agent with a loadable bot
+  token) now post text and upload files through the seat's own Slack app
+  without name or icon overrides wherever the app can post, falling back once
+  to the switchboard (mayor) app with stored overrides when Slack returns
+  `ok: false` (`not_in_channel`, `channel_not_found`, `missing_scope`, etc.)
+  while never falling back on unknown transport/decode outcomes; non-seats
+  continue on the switchboard. Receipts now include `metadata.posted_as`,
+  `metadata.posted_app_id`, and `metadata.own_app` on fallback, and
+  `publish-to-channel`, `publish`, `reply-current`'s adapter road, and
+  `upload` emit a plain fallback sentence on stderr without changing their
+  exit code. Untagged human thread replies now reach the posting seat in both
+  company rooms (root posts enrol the member agent) and non-company rooms
+  (seat rows in `own_threads` deliver as `own_thread` even without a
+  mention-only binding), and outside company rooms directory agent apps are
+  guarded against self-echo; two limits remain documented: company-room
+  enrolment lasts only as long as ingress receipts are kept (seven days), and
+  a seat's post that fell back to the switchboard enrols nobody (top-level
+  file uploads still write no thread row).
+
 ### Fixed
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
