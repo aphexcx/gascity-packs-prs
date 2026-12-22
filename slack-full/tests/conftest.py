@@ -73,19 +73,21 @@ def only_test_servers(monkeypatch, tmp_path_factory):
 
 @pytest.fixture
 def adapter_handles(monkeypatch):
-    """Stand in for the adapter's own @handle rewrite: (its map, the texts asked for)."""
-    import slack_company_admin as admin
-
+    """Stand in for the adapter's own @handle rewrite: (its map, the URLs asked)."""
     handles, asked = {}, []
+    other = urllib.request.urlopen
 
-    def mentions(method, path, body=None):
-        assert (method, path) == ("POST", "/internal/mentions")
-        asked.append(body["text"])
+    def urlopen(req, *args, **kwargs):
+        url = getattr(req, "full_url", req)
+        if not url.endswith("/internal/mentions"):
+            return other(req, *args, **kwargs)
+        assert req.get_method() == "POST" and req.get_header("X-gc-request")
+        asked.append(url)
         text = re.sub(r"(^|[^A-Za-z0-9._-])@([A-Za-z0-9._-]+)",
-                      lambda m: m[1] + handles.get(m[2], "@" + m[2]), body["text"])
-        return 200, {"text": text}
+                      lambda m: m[1] + handles.get(m[2], "@" + m[2]), json.loads(req.data)["text"])
+        return io.BytesIO(json.dumps({"text": text}).encode())
 
-    monkeypatch.setattr(admin, "_internal_request", mentions)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     return handles, asked
 
 

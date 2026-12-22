@@ -1073,7 +1073,7 @@ _BOT_USER_ID_RE = re.compile(r"^[UW][A-Z0-9]{2,}$")
 
 
 def _validate_bot_user_id(bot_user_id: str, *, role: str) -> str:
-    if not isinstance(bot_user_id, str) or not _BOT_USER_ID_RE.match(bot_user_id):
+    if not isinstance(bot_user_id, str) or not _BOT_USER_ID_RE.fullmatch(bot_user_id):
         raise OutboundError(
             f"{role} bot_user_id {bot_user_id!r} is not a valid Slack member id "
             "(^[UW][A-Z0-9]{2,}$); refusing to interpolate into a mention")
@@ -1096,17 +1096,17 @@ def seat_text(body: str) -> str:
     Every company post goes through here, so a seat's words are never changed
     because of the room they are for. The one thing ``/publish`` changes is an
     ``@handle`` word the operator mapped to a mention. The adapter owns that map
-    and does the rewrite for both. With no answer the handles stay plain words,
-    as an unmapped handle does, and the post still goes out.
+    and does the rewrite for both; it is asked at the address the publish
+    commands use, so both ask the same one. With no answer the handles stay
+    plain words, as an unmapped handle does, and the post still goes out.
     """
     if "@" not in body:
         return body
-    import slack_company_admin as admin
+    import slack_intake_common as common
     try:
-        status, data = admin._internal_request("POST", "/internal/mentions", {"text": body})
-    except admin.AdminError:
-        status, data = 0, None
-    text = data.get("text") if status == 200 and isinstance(data, dict) else None
+        text = common._adapter_json("POST", "/internal/mentions", {"text": body}).get("text")
+    except common.AdapterError:
+        text = None
     if not isinstance(text, str):
         print("warning: the Slack adapter did not answer; any plain @handle words "
               "are sent as written, not as mentions", file=sys.stderr)
