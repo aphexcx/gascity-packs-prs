@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   internal route `POST /internal/mentions`. The service still puts one mention
   of its own first in a delegation or a result, from a validated id, and the
   tilde guard is unchanged. A further seat tagged in the body of a delegation or a
-  result wakes as `peer_input`, and cannot hold up the result. The check that kept
+  result wakes as `peer_input`. The check that kept
   only proven people's tags live is gone, with its internal route
   `/internal/company/reply-bots`. To get this, move the pack's pin and restart
   the adapter. Until the restart, tags already work and plain `@handle` words

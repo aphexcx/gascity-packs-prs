@@ -2236,7 +2236,7 @@ def post_peer_result(
     """Post a delegation result into the human root's thread (responder → requester).
 
     The acting agent is the delegation's expected responder; the result posts
-    with its own token, mentioning only the recorded requester, and carries the
+    with its own token, behind a mention of the recorded requester, and carries the
     result metadata gate (``gc_delegation_result`` + nonce + delegation_ts).
     Routed through a durable intent (op=result): created before the POST,
     reconciled-before-repost on a timeout/5xx, failed on a definitive 4xx.
