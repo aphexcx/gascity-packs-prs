@@ -70,6 +70,7 @@ def test_publish_fallback_prints_plain_sentence_and_exits_zero(
     publish_mod, common = _load("slack_chat_publish")
     monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0123")
     monkeypatch.setenv("GC_SESSION_ID", "ci-wisp-octavia")
+    monkeypatch.setattr(common, "gc_city_name", lambda: "city")
     monkeypatch.setattr(
         common,
         "look_up_binding",
