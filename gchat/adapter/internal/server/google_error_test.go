@@ -54,6 +54,49 @@ func findLogRecord(records []map[string]any, op, level string) map[string]any {
 	return nil
 }
 
+func TestWrappedMembershipRefusal(t *testing.T) {
+	for _, message := range []string{"Caller is not\na member of the space", "Caller is NOT  a\tmember of the space"} {
+		f := setup(t)
+		var logs bytes.Buffer
+		f.s.opts.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+		encoded, err := json.Marshal(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := `{"error":{"code":403,"status":"PERMISSION_DENIED","message":` + string(encoded) + `}}`
+		client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			return googleErrorResponse(r, 403, nil, body), nil
+		})}
+		c, err := chat.New(t.Context(), client, f.cfg.Endpoints)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.ReadOwnMembership(t.Context(), "spaces/dm", fakegoogle.UserID)
+		if err == nil || err.Error() != "Google HTTP 403 PERMISSION_DENIED" {
+			t.Fatalf("unexpected membership error: %v", err)
+		}
+		p := wire.PublishRequest{Conversation: conversation("spaces/dm")}
+		receipt := f.s.failure(p, err)
+		f.s.logPublish(p, receipt, err)
+		rec := findLogRecord(jsonLogRecords(t, logs.String()), "publish", "WARN")
+		if rec["failure_kind"] != "not_found" || rec["google_http_status"] != float64(403) {
+			t.Errorf("log = %v, want not_found with HTTP 403", rec)
+		}
+		if receipt.FailureKind != "not_found" || receipt.Metadata["google_http_status"] != "403" {
+			t.Errorf("receipt = %+v, want not_found with HTTP 403", receipt)
+		}
+		raw, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"Caller", "member of the space", "google_message"} {
+			if strings.Contains(string(raw), forbidden) || strings.Contains(logs.String(), forbidden) {
+				t.Errorf("membership prose or field %q leaked into receipt or log", forbidden)
+			}
+		}
+	}
+}
+
 func TestGoogleRefusal403WithDetails(t *testing.T) {
 	const privateProse = "The caller does not have permission to post in spaces/dm."
 	const body403 = `{"error":{"code":403,"message":"` + privateProse + `","status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"CHAT_SPACE_WRITE_FORBIDDEN","domain":"chat.googleapis.com","metadata":{"user":"person@example.com"}}]}}`
