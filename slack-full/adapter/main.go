@@ -1660,6 +1660,9 @@ type reactRequest struct {
 type reactReceipt struct {
 	Delivered   bool   `json:"delivered"`
 	FailureKind string `json:"failure_kind,omitempty"`
+	// Error is set only when the adapter itself refuses the call: a seat whose
+	// own token is missing.
+	Error string `json:"error,omitempty"`
 }
 
 // identityRecord is the persisted Slack identity override for a single gc
@@ -2879,7 +2882,7 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 		// that must not be re-posted, answer from it. This is the chokepoint
 		// that absorbs a retry after a delivered-but-timed-out POST (gpk-lbhl)
 		// — the original Slack message stands, no duplicate.
-		replay, replayed := replayPublishReceipt(cfg.slackBotToken, dedup, req.IdempotencyKey, target)
+		replay, replayed := replayPublishReceiptAsPoster(cfg, dedup, req.IdempotencyKey, target)
 		cfg.publishReceipts.recordReadback(req.IdempotencyKey, &replay.receipt)
 		if replayed {
 			cached := replay.receipt
@@ -3045,7 +3048,8 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 			target.messageTS = slackResp.TS
 			receipt.readbackTarget = target
 			receipt.sourceSessionID = identitySessionID
-			confirmPublishReceipt(cfg.slackBotToken, &receipt, target)
+			readToken, readNoScope := postedAppTokens(cfg, receipt.Metadata)
+			confirmPublishReceipt(readToken, &receipt, target, readNoScope...)
 			cfg.publishReceipts.recordReadback(req.IdempotencyKey, &receipt)
 		}
 		// Remember any receipt a retry must not re-post — delivered, or posted
@@ -3588,6 +3592,15 @@ func handleReact(cfg config) http.HandlerFunc {
 		}
 		log.Printf("react: op=%s conv=%s ts=%s emoji=%s", method, req.Conversation.ConversationID, req.MessageID, emoji)
 
+		// A seat reacts on its own app (gp-rhakg). The time gc takes to name the
+		// session is part of the wait that dates the act back below.
+		token, seat, lookup, seatErr := sessionSlackToken(cfg, req.SessionID)
+		if seatErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(reactReceipt{FailureKind: "auth", Error: seatErr.Error()})
+			return
+		}
+
 		// With ACK_REACTION on, the session's calls on one reaction reach
 		// Slack one at a time, each with its bookkeeping below, so the
 		// session's mark follows the order in which Slack applied them
@@ -3608,11 +3621,17 @@ func handleReact(cfg config) http.HandlerFunc {
 		}
 		defer release()
 
-		slackResp, err := callSlackReactions(cfg.slackBotToken, method, slackReactionsAddReq{
+		call := slackReactionsAddReq{
 			Channel:   req.Conversation.ConversationID,
 			Name:      emoji,
 			Timestamp: req.MessageID,
-		})
+		}
+		slackResp, err := callSlackReactions(token, method, call)
+		if seat != "" && err == nil && !slackResp.OK && seatAppDoesNotSit(slackResp.Error) {
+			log.Printf("react: seat=%s app answered %s in conv=%s; the switchboard reacts", seat, slackResp.Error, req.Conversation.ConversationID)
+			seat = ""
+			slackResp, err = callSlackReactions(cfg.slackBotToken, method, call)
+		}
 		receipt := reactReceipt{}
 		switch {
 		case err != nil:
@@ -3648,7 +3667,9 @@ func handleReact(cfg config) http.HandlerFunc {
 			// even when the acknowledgement's record was written after it.
 			if fresh {
 				cfg.arrival.SessionPlaced(req.Conversation.ConversationID, req.MessageID, emoji)
-			} else if err == nil && cfg.arrival.TakePlaced(req.Conversation.ConversationID, req.MessageID, emoji) {
+			} else if err == nil && seat == "" && cfg.arrival.TakePlaced(req.Conversation.ConversationID, req.MessageID, emoji) {
+				// Only the switchboard's placements are recorded, so a seat's
+				// already_reacted is always its own earlier reaction.
 				fresh = true
 			}
 			act := ingestionSessionAct{
@@ -3660,7 +3681,7 @@ func handleReact(cfg config) http.HandlerFunc {
 				// never-silent judges by the moment the session asked; the
 				// stopwatch keeps when the reaction landed.
 				act.landed = time.Now()
-				act.Timestamp = act.landed.Add(-waited)
+				act.Timestamp = act.landed.Add(-waited - lookup)
 				act.NoticeNoActivity = !fresh
 				if !act.NoticeNoActivity {
 					cfg.noticeError(cfg.neverSilent.Act(act.Channel, "", act.SessionID, act.Timestamp))

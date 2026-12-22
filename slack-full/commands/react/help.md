@@ -20,7 +20,8 @@ With no arguments, the command:
    inbound message routed to that session.
 3. POSTs to the local Slack adapter `/react` with the message's
    conversation id + ts and the chosen emoji.
-4. The adapter calls Slack `reactions.add`.
+4. The adapter calls Slack `reactions.add`, on the seat's own app when the
+   session is a seat and its app is in the channel, else on the switchboard's.
 
 ## Explicit mode
 
@@ -37,6 +38,7 @@ directly. Both flags must be set together.
 
 ## Failure modes
 
+- The session is a seat whose own bot token is missing → exit 1, nothing sent.
 - No recent inbound for this session → exit 1, message tells you to
   pass explicit flags.
 - Slack `channel_not_found`/`message_not_found` → receipt
@@ -53,7 +55,7 @@ gc slack react --emoji eyes
 gc slack react --emoji thinking_face
 
 # React to a specific message (e.g. from a debug script):
-gc slack react --conversation-id C0B1A0CKEH0 \
+gc slack react --conversation-id C0EXAMPLE1 \
                --message-id 1733184537.123456 \
                --emoji white_check_mark
 ```

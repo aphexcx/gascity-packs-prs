@@ -277,6 +277,8 @@ func writeCurrentTurnPointer(turnsDir string, p companyCurrentTurn) error {
 		dir = filepath.Join(turnsDir, "dm")
 	case receiptKindMpim:
 		dir = filepath.Join(turnsDir, "mpim")
+	case receiptKindSeatChannel:
+		dir = filepath.Join(turnsDir, receiptKindSeatChannel)
 	}
 	if dir != turnsDir {
 		if err := os.MkdirAll(dir, 0o700); err != nil {

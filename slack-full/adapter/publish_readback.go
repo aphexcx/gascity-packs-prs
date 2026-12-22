@@ -7,6 +7,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -540,7 +541,9 @@ func readBackPublishedMessageOnce(client *http.Client, token string, target slac
 		// retry. /publish-file already classifies these through mapSlackError;
 		// this arm keeps the readback leg consistent with it.
 		switch result.Error {
-		case "invalid_auth", "not_authed", "token_revoked", "missing_scope":
+		case errSlackMissingScope.Error():
+			return readbackFailure(slackReadbackAuth, false, "Slack readback rejected: %w", errSlackMissingScope)
+		case "invalid_auth", "not_authed", "token_revoked":
 			return readbackFailure(slackReadbackAuth, false, "Slack readback rejected: %s", result.Error)
 		}
 		return readbackFailure(slackReadbackUnavailable, true, "Slack readback rejected: %s", result.Error)
@@ -585,8 +588,9 @@ func publishReadbackConfirmed(receipt publishReceipt) bool {
 
 // confirmPublishReceipt preserves Slack's accepted write even when its read
 // API is unavailable, has not indexed the message, or returns different text.
-// Callers must not retry a posted message as though Slack rejected it.
-func confirmPublishReceipt(token string, receipt *publishReceipt, target slackReadbackTarget) {
+// Callers must not retry a posted message as though Slack rejected it. A token
+// in noScope is asked only when the one before it has no scope to read.
+func confirmPublishReceipt(token string, receipt *publishReceipt, target slackReadbackTarget, noScope ...string) {
 	if receipt.MessageID == "" {
 		// ok without a ts is not evidence of acceptance.
 		receipt.Delivered = false
@@ -596,6 +600,12 @@ func confirmPublishReceipt(token string, receipt *publishReceipt, target slackRe
 	receipt.Delivered = true
 	receipt.FailureKind = ""
 	err := readBackPublishedMessage(slackReadbackHTTPClient, token, target)
+	for _, next := range noScope {
+		if !errors.Is(err, errSlackMissingScope) {
+			break
+		}
+		err = readBackPublishedMessage(slackReadbackHTTPClient, next, target)
+	}
 	if err == nil {
 		delete(receipt.Metadata, receiptMetadataKeyReadback)
 		return
@@ -630,6 +640,7 @@ func replayPublishReceipt(
 	dedup *publishDedupCache,
 	key string,
 	target slackReadbackTarget,
+	noScope ...string,
 ) (publishReplay, bool) {
 	cached, ok := dedup.Get(key)
 	if !ok {
@@ -646,7 +657,7 @@ func replayPublishReceipt(
 		target = cached.readbackTarget
 	}
 	target.messageTS = cached.MessageID
-	confirmPublishReceipt(token, &cached, target)
+	confirmPublishReceipt(token, &cached, target, noScope...)
 	if publishReadbackConfirmed(cached) {
 		// The transition is claimed under the cache's lock: of several
 		// concurrent retries that re-verified the same receipt, exactly one

@@ -225,6 +225,9 @@ type companyGateway struct {
 	// missing — /healthz company_dm_token_missing.
 	dmSigRejects   atomic.Uint64
 	dmTokenMissing atomic.Uint64
+	// seatChannelLeftToRoom counts seat copies dropped because the channel is a
+	// directory room whose row lists the seat.
+	seatChannelLeftToRoom atomic.Uint64
 	// dmStatusCounts is the sweep-computed gauge of dm-family receipts by kind
 	// and status, surfaced on /healthz (company_dm_receipts + company_mpim_receipts).
 	// Stored as an immutable pointer swapped each sweep pass.
@@ -320,6 +323,8 @@ type dmReceiptStatusCounts struct {
 type dmFamilyReceiptCounts struct {
 	DM   dmReceiptStatusCounts
 	Mpim dmReceiptStatusCounts
+	// SeatChannel counts channel lines heard by a seat's own app.
+	SeatChannel dmReceiptStatusCounts
 }
 
 // Company delivery tunables. Retention is Discord parity (7 days); the
@@ -547,6 +552,11 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		// Undecodable inner event: let the legacy async path log + drop it
 		// exactly as before rather than 5xx an unkeyable body.
 		return false
+	}
+	// A seat's own app (gp-rhakg): its channel lines, tags and reactions stay on
+	// the seat's road. Its direct and group direct messages go on below.
+	if g.isSeatApp(env, agentApps) && g.tryHandleSeatEvent(w, r, env, ev) {
+		return true
 	}
 	switch ev.Type {
 	case "message":
@@ -793,8 +803,11 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// forever on RoomByChannel (spec §Kind-dispatch inventory), so the family
 	// gate is checked BEFORE the room resolution below.
 	if isDMFamilyKind(r.Kind) {
-		if r.Kind == receiptKindMpim {
+		switch r.Kind {
+		case receiptKindMpim:
 			return g.deliverMpimReceipt(r, origin, msg)
+		case receiptKindSeatChannel:
+			return g.deliverSeatChannelReceipt(r, origin, msg)
 		}
 		return g.deliverDMReceipt(r, origin, msg)
 	}
@@ -2614,5 +2627,5 @@ func (g *companyGateway) healthzDetail() string {
 		body.Missing,
 		body.Redacted,
 		bodyDigestMismatch,
-	)
+	) + seatChannelHealthz(dm.SeatChannel, g.seatChannelLeftToRoom.Load())
 }

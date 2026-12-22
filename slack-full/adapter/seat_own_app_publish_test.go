@@ -267,8 +267,8 @@ func TestSeatPublish_ResolvesViaDMBindingsAndGCSessionRecord(t *testing.T) {
 	if posts[0].req.Username != "" || posts[0].req.IconURL != "" || posts[0].req.IconEmoji != "" {
 		t.Errorf("seat own-app post must not send username/icon override, got %+v", posts[0].req)
 	}
-	if len(readbackAuths) != 1 || readbackAuths[0] != "Bearer "+seatTestSwitchboardToken {
-		t.Errorf("readback auths = %v, want single switchboard token readback", readbackAuths)
+	if len(readbackAuths) != 1 || readbackAuths[0] != "Bearer "+seatTestBoxesToken {
+		t.Errorf("readback auths = %v, want a single readback on the seat's own token", readbackAuths)
 	}
 	if receipt.Metadata["posted_as"] != "boxes-intake" {
 		t.Errorf("metadata.posted_as = %q, want boxes-intake (meta=%v)", receipt.Metadata["posted_as"], receipt.Metadata)
