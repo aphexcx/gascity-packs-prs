@@ -87,6 +87,16 @@ it is absolute, and against the rig the bead names when it is relative (for
 your own rig, your lane worktree); if it does not exist there, name it in your
 READY or close reason and never guess another.
 
+How much you test follows the bead. When it says how much checking it wants,
+do that much. When it says nothing: run the tests for what you changed, once,
+and the repository's full suite once before your READY or close (its verify
+skill names the commands where it has one). Do not benchmark, compare old
+with new, rehearse, or run again a test that passed, unless the bead, the
+repository's verify skill or a review skill you are running asks for it. A
+fault that is hard to reproduce, a migration, and a bead whose review class
+is SAFETY are the exception: check as much as you need. Either way, say what
+you ran and what you did not.
+
 A claimed bead whose metadata carries `wait.gate` comes back from a wait (the
 `waits` paragraph in Close). Before any other step, read its newest comment
 that starts with `WAITS` and every comment after it, check that the event its
