@@ -505,7 +505,8 @@ def switchboard_proof_unavailability(team_id: str) -> str | None:
     Loads the adapter env file if needed. Never includes env values in the
     returned diagnostic.
     """
-    token = _switchboard_token()
+    file_is_plain = common._maybe_load_adapter_env()
+    token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
     workspace_id = os.environ.get("SLACK_WORKSPACE_ID", "").strip()
     reasons: list[str] = []
     if not token:
@@ -514,6 +515,8 @@ def switchboard_proof_unavailability(team_id: str) -> str | None:
         reasons.append("SLACK_WORKSPACE_ID is missing")
     elif workspace_id != team_id:
         reasons.append("SLACK_WORKSPACE_ID does not match turn workspace")
+    if reasons and not file_is_plain:
+        reasons.insert(0, "the adapter settings file is not plain KEY=value lines")
     return "; ".join(reasons) if reasons else None
 
 

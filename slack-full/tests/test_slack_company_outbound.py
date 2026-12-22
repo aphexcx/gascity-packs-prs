@@ -1326,6 +1326,52 @@ def test_company_reply_unreadable_adapter_env_fails_closed_with_warning(
     assert "SLACK_WORKSPACE_ID" in err_lines[0]
 
 
+def _write_adapter_env_with_branch(tmp_path):
+    env_file = tmp_path / "adapter-env"
+    env_file.write_text(
+        "SLACK_BOT_TOKEN=xoxb-secret-sentinel\n"
+        "SLACK_WORKSPACE_ID=T0AAAAAAA\n"
+        "if false; then\n"
+        "SLACK_BOT_TOKEN=xoxb-other-sentinel\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    return env_file
+
+
+@pytest.mark.parametrize("workspace", [None, "T0CALLER"])
+def test_company_reply_warns_once_that_adapter_env_is_not_plain(
+    env, tmp_path, reply_users, monkeypatch, capsys, workspace,
+):
+    _, calls = reply_users
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(_write_adapter_env_with_branch(tmp_path)))
+    monkeypatch.delenv("SLACK_BOT_TOKEN")
+    monkeypatch.delenv("SLACK_WORKSPACE_ID")
+    if workspace is not None:
+        monkeypatch.setenv("SLACK_WORKSPACE_ID", workspace)
+
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@W12345678>")
+    assert text == "&lt;@U12345678&gt; &lt;@W12345678&gt;"
+    assert calls == []
+    err_lines = capsys.readouterr().err.splitlines()
+    assert len(err_lines) == 1, err_lines
+    assert "the adapter settings file is not plain KEY=value lines" in err_lines[0]
+    assert "SLACK_BOT_TOKEN is missing" in err_lines[0]
+    for private in ("sentinel", "T0AAAAAAA", "T0CALLER", "if false", "SLACK_BOT_TOKEN="):
+        assert private not in err_lines[0]
+
+
+def test_company_reply_uses_caller_env_when_adapter_env_is_not_plain(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+):
+    _, calls = reply_users
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(_write_adapter_env_with_branch(tmp_path)))
+
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "<@U12345678>"
+    assert calls == ["U12345678"]
+    assert capsys.readouterr().err == ""
+
+
 def test_company_reply_skips_known_bots_and_malformed_tags(env, tmp_path, reply_users):
     _, calls = reply_users
     body = "<@USLACKBOT> <@U0AAAAAA2> <@u12345678> <@U12345678"

@@ -585,16 +585,13 @@ def test_adapter_env_parses_inline_comments_and_quotes_like_shell(monkeypatch, t
         "GC_API_BASE_URL=http://127.0.0.1:8372#frag # unquoted adjacent hash stays\n"
         "TEST_SHELL_QUOTE='a'\\''b' # oauth shellQuote form\n"
         "TEST_EMPTY= # empty with comment\n"
-        "TEST_PRESERVED=from-file\n"
-        'TEST_UNCLOSED="missing-quote\n'
-        'if [ "$A" = "1" ]; then\n',
+        "TEST_PRESERVED=from-file\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(env_file))
     for key in (
         "SLACK_WORKSPACE_ID", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET",
-        "GC_API_BASE_URL", "TEST_SHELL_QUOTE", "TEST_EMPTY", "TEST_UNCLOSED",
-        'if [ "$A"',
+        "GC_API_BASE_URL", "TEST_SHELL_QUOTE", "TEST_EMPTY",
     ):
         monkeypatch.setenv(key, "")
         monkeypatch.delenv(key, raising=False)
@@ -609,9 +606,170 @@ def test_adapter_env_parses_inline_comments_and_quotes_like_shell(monkeypatch, t
     assert os.environ["GC_API_BASE_URL"] == "http://127.0.0.1:8372#frag"
     assert os.environ["TEST_SHELL_QUOTE"] == "a'b"
     assert os.environ["TEST_EMPTY"] == ""
-    assert "TEST_UNCLOSED" not in os.environ
-    assert 'if [ "$A"' not in os.environ
     assert os.environ["TEST_PRESERVED"] == "from-caller"
+
+
+def _load_adapter_env(monkeypatch, env_file, content, *unset):
+    """Import the loader against env_file, with the ``unset`` names absent."""
+    env_file.write_bytes(content.encode("utf-8"))
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(env_file))
+    for key in unset:
+        # Set first: undoing a delenv of an absent name restores nothing.
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
+    sys.modules.pop("slack_intake_common", None)
+    import slack_intake_common  # noqa: F401  # type: ignore
+
+
+_OTHER = "GC_API_BASE_URL=http://127.0.0.1:9"
+_NOT_PLAIN = {
+    # a. branches
+    "if": f"if false; then\n{_OTHER}\nfi",
+    "if-one-line": f"if false; then {_OTHER}; fi",
+    "elif-else": f"if false; then\n:\nelif false; then\n{_OTHER}\nelse\n:\nfi",
+    "case": f"case x in\ny)\n{_OTHER}\n;;\nesac",
+    "and": f"false && {_OTHER}",
+    "or": f"true || {_OTHER}",
+    "and-after-value": f"TEST_A=x && {_OTHER}",
+    "or-after-value": f"TEST_A=x||{_OTHER}",
+    # b. loops
+    "for": f"for x in; do\n{_OTHER}\ndone",
+    "while": f"while false; do\n{_OTHER}\ndone",
+    "until": f"until true; do\n{_OTHER}\ndone",
+    # c. functions and groups
+    "function-uncalled": f"other() {{\n{_OTHER}\n}}",
+    "function-called": f"other() {{\n{_OTHER}\n}}\nother",
+    "function-keyword": f"function other {{\n{_OTHER}\n}}",
+    "brace-group": f"{{\n{_OTHER}\n}}",
+    "paren-group": f"(\n{_OTHER}\n)",
+    "array": "TEST_A=(x)",
+    "open-paren": "TEST_A=(x",
+    "close-paren": "TEST_A=x)",
+    "brace-expansion": "export TEST_A={x,y}",
+    "open-brace": "TEST_A={x",
+    "close-brace": "TEST_A=x}",
+    # d. command substitution
+    "command": "TEST_A=$(printf x)",
+    "command-double-quoted": 'TEST_A="$(printf x)"',
+    "backticks": "TEST_A=`pwd`",
+    "backticks-double-quoted": 'TEST_A="`printf x`"',
+    # e. heredocs
+    "heredoc": f"cat >/dev/null <<EOF\n{_OTHER}\nEOF",
+    "heredoc-quoted": f": <<'EOF'\n{_OTHER}\nEOF",
+    "heredoc-after-value": f"TEST_A=x<<EOF\n{_OTHER}\nEOF",
+    # f. expansions
+    "variable": "TEST_A=$HOME",
+    "variable-braces": "TEST_A=${HOME}",
+    "variable-double-quoted": 'TEST_A="$HOME/x"',
+    "variable-braces-double-quoted": 'TEST_A="${HOME}/x"',
+    "variable-after-quotes": "TEST_A='x'$HOME",
+    "ansi-c-quotes": r"TEST_A=$'x\ty'",
+    "tilde": "TEST_A=~/x",
+    "tilde-after-colon": "TEST_A=/x:~/y",
+    # g. other commands
+    "export-name": "export TEST_A",
+    "export-two": f"export TEST_A=x {_OTHER}",
+    "unset": "unset TEST_A",
+    "set": "set -u",
+    "source": "source /dev/null",
+    "dot": ". /dev/null",
+    "bare-word": "true",
+    "append": "TEST_A+=x",
+    "semicolon": "TEST_A=x; export TEST_A",
+    "semicolon-joined": f"TEST_A=x;{_OTHER}",
+    "background": "TEST_A=x&",
+    "pipe": "TEST_A=x|cat",
+    "redirect-in": "TEST_A=x</dev/null",
+    "redirect-out": "TEST_A=x>/dev/null",
+    # h. not one whole word on one line
+    "unclosed-double": 'TEST_A="x',
+    "unclosed-single": "TEST_A='x",
+    "quote-over-lines": f"TEST_A='x\n{_OTHER}\n'",
+    "second-word": "TEST_A=x true",
+    "second-word-quoted": "TEST_A='x' 'y'",
+    "continued": f"TEST_A=x\\\n{_OTHER}",
+    "continued-after-space": f"TEST_A=x \\\n{_OTHER}",
+    "continued-double-quoted": 'TEST_A="x\\\ny"',
+    # Bash reads none of these the way an editor shows them.
+    "carriage-return": "TEST_A=x\r",
+    "carriage-return-alone": "\r",
+    "byte-order-mark": "\ufeffTEST_A=x",
+    "null-byte": "TEST_A=x\0y",
+}
+
+
+@pytest.mark.parametrize("form", _NOT_PLAIN.values(), ids=_NOT_PLAIN)
+def test_adapter_env_that_is_not_plain_is_not_used_at_all(monkeypatch, tmp_path, form):
+    """run.sh sources the file, so one line only bash can read spoils all of it."""
+    names = {"SLACK_WORKSPACE_ID", "SLACK_SIGNING_SECRET", "GC_API_BASE_URL", "TEST_A"}
+    _load_adapter_env(
+        monkeypatch, tmp_path / "adapter-env",
+        f"SLACK_WORKSPACE_ID=T0BEFORE\n{form}\nSLACK_SIGNING_SECRET=after\n", *names)
+
+    assert names & os.environ.keys() == set()
+    # The caller's own value stands (set by the module's fixture).
+    assert os.environ["SLACK_BOT_TOKEN"] == "xoxb-test-token"
+
+
+def test_adapter_env_that_is_not_plain_is_not_replaced_by_the_default_file(
+        monkeypatch, tmp_path):
+    default = tmp_path / "xdg" / "gc-slack-adapter" / "env"
+    default.parent.mkdir(parents=True)
+    default.write_text("SLACK_WORKSPACE_ID=T0DEFAULT\n", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    _load_adapter_env(
+        monkeypatch, tmp_path / "adapter-env",
+        "SLACK_WORKSPACE_ID=T0NAMED\nunset TEST_A\n", "SLACK_WORKSPACE_ID")
+
+    assert "SLACK_WORKSPACE_ID" not in os.environ
+
+
+@pytest.mark.parametrize("char", ["\r", "\v", "\f", "\x1c", "\x85", "\u2028"])
+def test_adapter_env_comment_ends_only_at_a_newline(monkeypatch, tmp_path, char):
+    """Bash runs a comment to the newline, so nothing after ``char`` is a setting."""
+    _load_adapter_env(
+        monkeypatch, tmp_path / "adapter-env",
+        f"SLACK_WORKSPACE_ID=T0PLAIN\n# was:{char}{_OTHER}\n",
+        "SLACK_WORKSPACE_ID", "GC_API_BASE_URL")
+
+    assert os.environ["SLACK_WORKSPACE_ID"] == "T0PLAIN"
+    assert "GC_API_BASE_URL" not in os.environ
+
+
+def test_adapter_env_reads_the_file_the_installer_writes(monkeypatch, tmp_path):
+    """The exact shape of writeInstallEnv and shellQuote in adapter/oauth.go."""
+    _load_adapter_env(
+        monkeypatch, tmp_path / "install.env",
+        "# Written by slack-pack OAuth install flow (gc-cby.9).\n"
+        "# Source this file before starting the adapter:\n"
+        "#   set -a; source /city/.gc/slack/install.env; set +a\n"
+        "SLACK_BOT_TOKEN='xoxb-in'\\''ner'\n"
+        "SLACK_WORKSPACE_ID='T0INSTALL'\n"
+        "SLACK_APP_ID='A0INSTALL'\n",
+        "SLACK_BOT_TOKEN", "SLACK_WORKSPACE_ID", "SLACK_APP_ID")
+
+    assert os.environ["SLACK_BOT_TOKEN"] == "xoxb-in'ner"
+    assert os.environ["SLACK_WORKSPACE_ID"] == "T0INSTALL"
+    assert os.environ["SLACK_APP_ID"] == "A0INSTALL"
+
+
+@pytest.mark.parametrize("raw,value", [
+    ("'$HOME ${HOME} $(id) `id` ; & | < > ( ) { } ~ \\'",
+     "$HOME ${HOME} $(id) `id` ; & | < > ( ) { } ~ \\"),
+    (r"\$HOME\$\(id\)\`id\`\;\&\|\<\>\{\}\ x\~", "$HOME$(id)`id`;&|<>{} x~"),
+    (r"\~/x", "~/x"),
+    (r'"\$HOME \$(id) \`id\` ; & | < > ( ) { } ~ \\"',
+     "$HOME $(id) `id` ; & | < > ( ) { } ~ \\"),
+    ("x~y", "x~y"),
+    ("'if' # then; $(id)", "if"),
+], ids=["single-quoted", "escaped", "escaped-tilde", "double-quoted", "tilde-inside",
+        "comment"])
+def test_adapter_env_special_characters_as_plain_text_still_load(
+        monkeypatch, tmp_path, raw, value):
+    _load_adapter_env(
+        monkeypatch, tmp_path / "adapter-env", f"export TEST_A={raw}\n", "TEST_A")
+
+    assert os.environ["TEST_A"] == value
 
 
 def test_adapter_env_stat_permission_error_is_ignored(monkeypatch, tmp_path):

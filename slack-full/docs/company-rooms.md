@@ -367,7 +367,8 @@ The seat still posts with its own token. Replies escape broadcasts, including
 user groups, and tags for bots in either the imported directory or the adapter's
 active copy. If the adapter cannot confirm its bot IDs, or the switchboard
 token or matching workspace ID is unavailable, the command warns on stderr and
-escapes user tags. The composer checks each remaining ID at most once per reply. It stops
+escapes user tags. An env file that is not plain `NAME=value` lines is not used
+at all, and the warning says so. The composer checks each remaining ID at most once per reply. It stops
 starting lookups after three seconds and uses the remaining time as the
 socket timeout. A request already in progress can take longer. Unknown IDs,
 bot accounts and failed lookups leave the tag escaped without stopping the
