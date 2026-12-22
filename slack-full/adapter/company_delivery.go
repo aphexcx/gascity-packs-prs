@@ -977,6 +977,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// and re-persists before any POST.
 	if len(r.Hydration) == 0 && hasPendingBoundTarget(r) {
 		hy := g.hydrate(msg)
+		hy.PrioritySender = g.prioritySender(msg)
 		data, merr := json.Marshal(hy)
 		if merr != nil {
 			log.Printf("company: marshal hydration %s: %v", id, merr)
