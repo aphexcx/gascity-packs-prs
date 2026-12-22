@@ -177,10 +177,16 @@ observes no room events.
 The **per-agent DM phase (Phase 4)** turns each agent app into the
 admission owner of its own DMs. The template now declares:
 
-- `oauth_config.scopes.bot`: `chat:write`, **`im:history`** (read the DM
-  channel for hydration), and **`reactions:write`** (the agent app is the
-  visible-ack actor on its own DM channel — the switchboard token is never
-  used on a DM channel).
+- `oauth_config.scopes.bot`: `chat:write`, **`files:write`** (own-app file
+  uploads through `gc slack upload`), **`im:history`** (read the DM channel
+  for hydration), **`mpim:history`** (group-DM hydration and membership
+  probe), and **`reactions:write`** (the agent app is the visible-ack actor
+  on its own DM channel — the switchboard token is never used on a DM
+  channel). Existing agent apps provisioned before `files:write` was added
+  need `files:write` added under **OAuth & Permissions → Bot Token Scopes**
+  and a workspace **Reinstall** before their file uploads go out on their own
+  app (until then, uploads fall back once to the switchboard app with
+  `own_app=missing_scope`).
 - `settings.event_subscriptions.bot_events`: **`message.im`**, pointed at
   the **same public funnel `request_url` as the switchboard**. As with
   `app.json`, the committed template omits `request_url` (it is
