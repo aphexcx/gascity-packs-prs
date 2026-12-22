@@ -373,8 +373,9 @@ delegation, or the recorded requester of a result. It is built only from an id
 that has the shape of a Slack member id; any other id refuses the post.
 
 A live tag wakes by the rules above. A seat that tags another member seat in a
-room wakes it as `peer_input`, and a delegation's body that tags a further seat
-does the same: only the named target gets `peer_delegation`. A seat's own post
+room wakes it as `peer_input`. A further seat tagged in the body of a delegation
+or a result wakes the same way: only the named target gets `peer_delegation`,
+and only the recorded requester gets `peer_result`. A seat's own post
 never wakes that seat. Two seats that keep tagging each other keep waking each
 other; the adapter sets no limit on the number of turns. A tag of an agent the
 directory does not list, such as another city's, wakes nobody in this city.
@@ -425,7 +426,7 @@ workspace, channel, thread root, and recorded Slack `ts`.
 
 On a peer delegation, the reminder's exact
 `gc slack reply-current --turn-ref …` command posts the result into the
-same human-root thread, mentioning only the recorded requester. Slack has
+same human-root thread, behind a mention of the recorded requester. Slack has
 no nested replies, so a result cannot reference the delegation message
 directly; correlation is by durable record. A claim requires the full
 peer trust checklist plus: the message is in thread `thread_root_ts` and
@@ -439,7 +440,7 @@ enforces at most one pending delegation per `(team, channel,
 thread_root_ts, responder, requester)` under a cross-process lock, and
 the turn-bound `gc slack delegate --cancel` recovers a wedged tuple without waiting out
 the TTL. On a peer result, the requester is directed back to the
-verified human root without mentioning ambient or prior peer agents. An
+verified human root; the command adds no mention of other agents. An
 unmatched reply is never an implicitly trusted result — potentially
 in-flight references are parked for recovery, identifiable replies to
 the switchboard itself are rejected, and other unmatched replies remain

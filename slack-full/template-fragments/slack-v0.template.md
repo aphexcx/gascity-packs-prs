@@ -204,9 +204,9 @@ To formally hand work to one peer, visibly:
 gc slack delegate --turn-ref <turn_ref> --to <agent> --body-file <path>
 ```
 
-Do not type a textual `@name` and assume it wakes anyone — text that
-merely looks like a mention never wakes a session. The command resolves
-the peer's registered Slack identity, posts a native mention into the
+Do not type a textual `@name` and assume it wakes anyone — unless the operator
+mapped that name to a Slack id, it stays plain text and wakes no session. The
+command resolves the peer's registered Slack identity, posts a native mention into the
 human root's thread, and durably records the expected responder.
 
 Rules that are enforced, not advisory:

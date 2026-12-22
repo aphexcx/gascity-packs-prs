@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -112,5 +114,40 @@ func TestDelegationBodyTagIsNotADelegation(t *testing.T) {
 				t.Errorf("the seat tagged in the body woke as %+v, want %s", out[1], tc.casey)
 			}
 		})
+	}
+}
+
+// TestResultBodyTagDoesNotHoldUpTheRequester: a result's body can tag a third
+// seat. That seat may have a delegation of its own to the same responder still
+// in flight in the thread; that must not park the result the requester waits for.
+func TestResultBodyTagDoesNotHoldUpTheRequester(t *testing.T) {
+	const botCasey = "U0AAAAAA3"
+	env := peerTestEnv(t)
+	key := writeRecord(t, env, pendingRecord(delegationTS))
+	intent, err := companyMarshalIntent(&companyIntentRecord{
+		SchemaVersion: 1, Nonce: "gcs-casey000000000000", Status: companyIntentStatusPosted,
+		TeamID: testTeam, ChannelID: testChannel, HumanRootTS: humanRootTS,
+		SourceAgent: "casey", SourceBotUserID: botCasey, TargetAgent: "riley", TargetBotUserID: botRiley,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.intentsDir, "gcs-casey000000000000.json"), intent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	riley, wakes := peerAgents(t)
+	wakes = append(wakes, WakeTarget{Agent: CompanyAgent{Name: "casey", BotUserID: botCasey}, Kind: wakeKindPeerDelegation})
+	msg := resultMessage(fixtureNonce, delegationTS)
+	msg.Text += ", cc <@" + botCasey + ">"
+
+	out, park, err := env.resolvePeerWakes(msg, riley, wakes)
+	if err != nil || park != "" || len(out) != 2 {
+		t.Fatalf("out=%+v park=%q err=%v, want both seats woken", out, park, err)
+	}
+	if out[0].Kind != wakeKindPeerResult || out[0].DelegationKey != key || out[0].Snapshot == nil {
+		t.Errorf("the requester woke as %+v, want peer_result with record %s", out[0], key)
+	}
+	if out[1].Kind != wakeKindPeerInput || out[1].DelegationKey != "" {
+		t.Errorf("the seat tagged in the body woke as %+v, want peer_input", out[1])
 	}
 }

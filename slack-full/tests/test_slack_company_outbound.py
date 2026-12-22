@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import multiprocessing
 import os
 import pathlib
 import sys
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 
 import pytest
@@ -817,6 +820,9 @@ def test_compose_rejects_hostile_bot_user_id(env) -> None:
     assert "member id" in str(exc.value)
     with pytest.raises(env.OutboundError):
         env.compose_result_text("U0><https://evil.example|click", "hi")
+    for composer in (env.compose_delegation_text, env.compose_result_text):
+        with pytest.raises(env.OutboundError):
+            composer("U0AAAAAA2\n", "hi")  # "$" alone allows a last newline
     # A well-formed id still composes to exactly one live mention.
     text = env.compose_delegation_text("U0AAAAAA2", "hi")
     assert text.startswith("<@U0AAAAAA2> ") and text.count("<@") == 1
@@ -1122,7 +1128,6 @@ def test_company_post_matches_publish_to_channel(
         env, tmp_path, monkeypatch, adapter_handles, route, raw):
     """The same body reaches Slack the same, but for the service's own mention."""
     import slack_chat_publish_to_channel as publish
-    import slack_company_admin as admin
 
     handles, _ = adapter_handles
     handles.update(casey="<@U0CASEY00>", oncall="<!subteam^S0ONCALL>")
@@ -1134,8 +1139,8 @@ def test_company_post_matches_publish_to_channel(
     flags = ["--raw"] if raw else []
     assert publish.main(["--conversation-id", "C0AAAAAAA", "--body", body, *flags]) == 0
     # /publish applies the adapter's rewrite to the text it is handed.
-    _, answer = admin._internal_request("POST", "/internal/mentions", {"text": sent["text"]})
-    outside = answer["text"]
+    outside = publish.common._adapter_json(
+        "POST", "/internal/mentions", {"text": sent["text"]})["text"]
     assert "<@U0CASEY00>, <!subteam^S0ONCALL> and a@casey.example" in outside
 
     guarded = publish._load_body(argparse.Namespace(body=body, body_file="", raw=raw))
@@ -1148,21 +1153,37 @@ def test_company_post_without_an_at_sign_asks_nothing(env, tmp_path, adapter_han
     assert asked == []
 
 
+@pytest.mark.parametrize("base", ["http://127.0.0.1:8776", None])
+def test_company_post_asks_the_adapter_that_publishes(
+        env, tmp_path, monkeypatch, adapter_handles, base):
+    """Another adapter could hold another handle map."""
+    import slack_intake_common as common
+
+    if base:
+        monkeypatch.setenv("SLACK_ADAPTER_PUBLISH_URL", base + "/publish")
+    _, asked = adapter_handles
+    _posted_text(env, tmp_path, "room", "@casey ok")
+    assert asked == [common.adapter_publish_url().removesuffix("/publish") + "/internal/mentions"]
+    assert base is None or asked[0].startswith(base)
+
+
 @pytest.mark.parametrize("answer", [
-    (404, None), (500, {"error": "x"}), (200, None), (200, {}), (200, {"text": 5}), None,
-])
+    b"", b"null", b"{}", b'{"text": 5}', b"not json", 404, 500,
+    urllib.error.URLError("refused"), TimeoutError(), ConnectionResetError(),
+], ids=repr)
 @pytest.mark.parametrize("route", COMPANY_POSTS)
 def test_company_post_goes_out_when_the_adapter_cannot_answer(
         env, tmp_path, monkeypatch, capsys, route, answer):
     """Plain @handles stay plain then; the tags the seat wrote are still live."""
-    import slack_company_admin as admin
+    def urlopen(req, *, timeout):
+        assert req.full_url.endswith("/internal/mentions")
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(req.full_url, answer, "no", {}, io.BytesIO(b"no"))
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
 
-    def mentions(*_):
-        if answer is None:
-            raise admin.AdminConnectionError("offline")
-        return answer
-
-    monkeypatch.setattr(admin, "_internal_request", mentions)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     body = "<@U12345678> and @casey"
     assert _posted_text(env, tmp_path, route, body) == COMPANY_POSTS[route] + body
     assert "@handle" in capsys.readouterr().err
