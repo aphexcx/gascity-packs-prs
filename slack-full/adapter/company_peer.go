@@ -299,8 +299,14 @@ type delegationMatch struct {
 }
 
 // scanDelegations returns every delegation record whose tuple fields match t,
-// regardless of status. A corrupt file is skipped, not fatal.
+// regardless of status.
 func (env companyPeerEnv) scanDelegations(t companyDelegationTuple) ([]delegationMatch, error) {
+	return env.findDelegations(t.matchesRecord)
+}
+
+// findDelegations returns every delegation record match accepts. A corrupt
+// file is skipped, not fatal.
+func (env companyPeerEnv) findDelegations(match func(*companyDelegationRecord) bool) ([]delegationMatch, error) {
 	entries, err := os.ReadDir(env.delegationsDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -321,7 +327,7 @@ func (env companyPeerEnv) scanDelegations(t companyDelegationTuple) ([]delegatio
 		if perr != nil {
 			continue
 		}
-		if t.matchesRecord(rec) {
+		if match(rec) {
 			out = append(out, delegationMatch{record: rec, filename: e.Name()})
 		}
 	}
@@ -487,17 +493,17 @@ func (env companyPeerEnv) resolvePeerWakes(msg CompanyMessage, author *CompanyAg
 // recordedRequester returns the bot user id of the seat whose delegation a
 // result names by ts and nonce, or "" when no readable record matches; every
 // tagged seat is then checked as a possible requester. The field is written
-// once, with the record, so this read takes no lock.
+// once, with the record, so this read takes no lock. The ts and nonce come from
+// Slack's metadata, so they are only compared, never made into a path.
 func (env companyPeerEnv) recordedRequester(msg CompanyMessage, payload gcResultPayload) string {
-	data, err := os.ReadFile(filepath.Join(env.delegationsDir, companyDelegationFilename(msg.TeamID, msg.ChannelID, payload.DelegationTS)))
-	if err != nil {
+	found, err := env.findDelegations(func(r *companyDelegationRecord) bool {
+		return r.TeamID == msg.TeamID && r.ChannelID == msg.ChannelID &&
+			r.TS == payload.DelegationTS && r.Nonce == payload.Nonce
+	})
+	if err != nil || len(found) != 1 {
 		return ""
 	}
-	rec, err := companyParseDelegation(data)
-	if err != nil || rec.Nonce != payload.Nonce {
-		return ""
-	}
-	return rec.RequesterBotUserID
+	return found[0].record.RequesterBotUserID
 }
 
 // resolveResultWake handles one requester candidate for a gc_delegation_result
