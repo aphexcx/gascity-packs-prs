@@ -192,7 +192,7 @@ func resolveSeatAgent(cfg config, sessionID string) (resolvedSeat, bool) {
 	}
 
 	if len(matched) == 0 {
-		return resolvedSeat{}, false
+		return resolvedSeat{Identifiers: ids}, false
 	}
 	if len(matched) > 1 {
 		agents := make([]string, 0, len(matched))

@@ -3665,11 +3665,10 @@ func handleReact(cfg config) http.HandlerFunc {
 			// it would with the acknowledgement off. Slack's ok marks the
 			// session's own reaction, so a later already_reacted is its repeat
 			// even when the acknowledgement's record was written after it.
-			if fresh {
+			// The marks below are kept per line for the switchboard's app.
+			if fresh && seat == "" {
 				cfg.arrival.SessionPlaced(req.Conversation.ConversationID, req.MessageID, emoji)
-			} else if err == nil && seat == "" && cfg.arrival.TakePlaced(req.Conversation.ConversationID, req.MessageID, emoji) {
-				// Only the switchboard's placements are recorded, so a seat's
-				// already_reacted is always its own earlier reaction.
+			} else if !fresh && err == nil && seat == "" && cfg.arrival.TakePlaced(req.Conversation.ConversationID, req.MessageID, emoji) {
 				fresh = true
 			}
 			act := ingestionSessionAct{
@@ -3695,7 +3694,7 @@ func handleReact(cfg config) http.HandlerFunc {
 		// A definite removal (ok or no_reaction): the session's own reaction
 		// is no longer there, so its next one counts as it would with the
 		// acknowledgement off.
-		if receipt.Delivered && req.Remove {
+		if receipt.Delivered && req.Remove && seat == "" {
 			cfg.arrival.SessionRemoved(req.Conversation.ConversationID, req.MessageID, emoji)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -5832,7 +5831,22 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// the session's react/reply can resolve it as soon as the
 				// reminder lands (codex r1 P2 + r3 P2); rolled back below
 				// when gc rejects the injection.
+				// The addressed session may be a seat whose own app heard this
+				// line too (gp-rhakg): one of the two copies wakes it.
+				aliasHold, aliasMine := cfg.companyGateway.holdSeatLine(inbound.Conversation.AccountID,
+					inbound.Conversation.ConversationID, inbound.ProviderMessageID, []string{aliasedSessionID})
+				if !aliasMine {
+					log.Printf("alias dispatch: handle=%s ts=%s the session heard this line on its own app — skipped",
+						target, inbound.ProviderMessageID)
+					cfg.channelClaims.commit(aliasKey)
+					for _, d := range displaced {
+						go removeBusyReaction(cfg, inbound.Conversation.ConversationID, d.mark)
+					}
+					concludeEvent()
+					return
+				}
 				if cfg.inboundRecovery.knownAlias(inbound, aliasedSessionID) {
+					aliasHold.leave(true)
 					cfg.channelClaims.commit(aliasKey)
 					concludeEvent()
 					return
@@ -5893,6 +5907,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 						target, inbound.ProviderMessageID, deliveryReceiptRepostAttempts, aliasReceipt.logField(aliasVerdict))
 					aliasOK = false
 				}
+				aliasHold.leave(aliasOK)
 				if aliasOK {
 					cfg.channelClaims.commit(aliasKey)
 					if !aliasHeld {

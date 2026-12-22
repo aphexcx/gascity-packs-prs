@@ -29,13 +29,19 @@ SWITCHBOARD_TOKEN = "xoxb-made-up-switchboard"
 
 
 @pytest.fixture
-def city(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, reply_users):
+def city(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, empty_gc_reads):
     """A city with one seat, ollie, bound to session ``ollie-dm``."""
     for var in list(os.environ):
         if var.startswith("SLACK_COMPANY_") or var in ("GC_SESSION_ID", "GC_SESSION_NAME", "GC_ALIAS"):
             monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("GC_CITY_NAME", "test-city")
     monkeypatch.setenv("GC_CITY_PATH", str(tmp_path))
+    # No adapter settings file, no adapter, no Slack: nothing real can answer.
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-adapter-env"))
+    monkeypatch.setenv("LISTEN_INTERNAL", "127.0.0.1:9")
+    monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0AAAAAAA")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", SWITCHBOARD_TOKEN)
+    monkeypatch.setenv("SLACK_API_BASE_URL", "https://slack.invalid/api")
     for name in ("slack_company_outbound", "slack_chat_reply_current", "slack_chat_read",
                  "slack_chat_react", "slack_chat_upload", "slack_intake_common"):
         sys.modules.pop(name, None)
@@ -204,26 +210,33 @@ def test_upload_knows_a_seat_channel_turn(city, monkeypatch) -> None:
         "ci-wisp-made-up", "C0OTHER", "1700000000.000001") == "seat_channel"
 
 
+def test_the_same_words_answer_two_lines_of_one_thread(city, monkeypatch, capsys) -> None:
+    posts = record_posts(monkeypatch, city)
+    for ts, ref in (("1700000000.006001", TURN_REF), ("1700000000.006002", "gct-fedcba98765432100000")):
+        turn = write_turn(city, ts=ts, thread_root_ts="1700000000.006000", turn_ref=ref)
+        (city.turns_dir() / "by-ref" / f"{ref}.json").write_text(json.dumps(turn))
+        assert reply(monkeypatch, "--turn-ref", ref, "--body", "Yes.") == 0
+    assert [(p["thread_ts"], p["text"]) for p in posts] == [("1700000000.006000", "Yes.")] * 2
+
+
 # --- item 3: reading and reacting -------------------------------------------
 
 @pytest.fixture
 def slack(monkeypatch):
     api = ScriptedSlackAPI()
     monkeypatch.setenv("SLACK_API_BASE_URL", api.url)
-    monkeypatch.setenv("SLACK_BOT_TOKEN", SWITCHBOARD_TOKEN)
     yield api
     api.close()
 
 
-def read(monkeypatch, session: str) -> int:
-    # conftest replaces urlopen for gc and users.info; the reads go to a real
-    # local server here.
+def read(monkeypatch, session: str, *argv: str, names: bool = False) -> int:
+    # conftest replaces urlopen for gc; the reads go to a real local server here.
     import urllib.request
     monkeypatch.setattr(urllib.request, "urlopen", urllib.request.build_opener().open)
     if session:
         monkeypatch.setenv("GC_SESSION_NAME", session)
     import slack_chat_read
-    return slack_chat_read.main(["--conversation-id", CHANNEL, "--no-names"])
+    return slack_chat_read.main(["--conversation-id", CHANNEL, *([] if names else ["--no-names"]), *argv])
 
 
 def readers(api: ScriptedSlackAPI) -> list[str]:
@@ -279,3 +292,26 @@ def test_react_says_why_the_adapter_refused(city, monkeypatch) -> None:
         "delivered": False, "failure_kind": "auth", "error": 'the Slack app of seat "ollie" has no usable bot token'})
     with pytest.raises(SystemExit, match="no usable bot token"):
         slack_chat_react.main(["--conversation-id", CHANNEL, "--message-id", "1700000000.000001"])
+
+
+def test_author_names_are_read_with_the_switchboards_app(city, slack, monkeypatch, capsys) -> None:
+    # Names are people, not the channel, and a direct-message app may not read them.
+    slack.handlers["/conversations.history"] = lambda _q, _h: (200, HISTORY)
+    slack.handlers["/users.info"] = lambda _q, headers: (
+        200, {"ok": True, "user": {"profile": {"display_name": "Ana"}}} if SWITCHBOARD_TOKEN in headers["Authorization"]
+        else {"ok": False, "error": "missing_scope"})
+    assert read(monkeypatch, "ollie-dm", names=True) == 0
+    assert readers(slack) == ["ollie"]
+    assert "Ana (U1)" in capsys.readouterr().out
+
+
+def test_download_falls_back_where_the_seats_app_may_not_fetch_files(city, slack, monkeypatch, tmp_path) -> None:
+    shared = {**HISTORY["messages"][0], "files": [
+        {"id": "F1", "name": "a.txt", "url_private": f"{slack.url}/files-pri/a.txt"}]}
+    slack.handlers["/conversations.history"] = lambda _q, _h: (200, {"ok": True, "messages": [shared]})
+    slack.handlers["/files-pri/a.txt"] = lambda _q, headers: (
+        (200, b"bytes") if SWITCHBOARD_TOKEN in headers["Authorization"] else (302, b""))
+    import slack_chat_read
+    monkeypatch.setattr(slack_chat_read, "_is_slack_file_url", lambda _url: True)
+    assert read(monkeypatch, "ollie-dm", "--download", "--download-dir", str(tmp_path / "in")) == 0
+    assert [p.read_bytes() for p in (tmp_path / "in").rglob("*a.txt")] == [b"bytes"]
