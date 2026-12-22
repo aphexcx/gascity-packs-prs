@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dm_bindings` session, with no directory row for the channel, on durable
   receipts of its own (`kind: seat_channel`). The seat's copy never enters the
   switchboard's road or uses up its copy; a room whose row lists the seat is
-  left to the row. The answer goes into the line's thread through
+  left to the row. One line wakes a seat once, whichever app's copy comes first.
+  The answer goes into the line's thread through
   `reply-current --turn-ref`. `gc slack react`, `gc slack read` and the
   read-back after a seat's own post now use the seat's token wherever its app
   sits, and a seat whose token is missing is refused instead of acting through

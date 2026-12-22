@@ -17,8 +17,13 @@ import (
 // memory; after a restart the durable receipts answer (seatHasOwnReceipt,
 // switchboardWokeSeat).
 
-// seatLineTTL outlasts Slack's retries of one event, as eventDedupTTL does.
+// seatLineTTL outlasts Slack's retries of one event, as eventDedupTTL does. It
+// runs from the last thing that happened to the line.
 const seatLineTTL = eventDedupTTL
+
+// seatRoadLimit is how long a seat's own copy waits for a road at work: past
+// it a second copy is better than none.
+const seatRoadLimit = 30 * time.Minute
 
 type seatLineLedger struct {
 	mu     sync.Mutex
@@ -39,6 +44,7 @@ type seatLineHold struct {
 	ledger *seatLineLedger
 	line   *seatLineEntry
 	names  []string
+	since  time.Time
 	woke   bool
 	done   chan struct{} // closed when the road has ended
 }
@@ -63,7 +69,7 @@ func (l *seatLineLedger) at(channel, ts string) *seatLineEntry {
 	if now.Sub(l.pruned) > time.Minute {
 		l.pruned = now
 		for k, e := range l.lines {
-			working := slices.ContainsFunc(e.roads, func(h *seatLineHold) bool { return !h.woke })
+			working := slices.ContainsFunc(e.roads, func(h *seatLineHold) bool { return h.atWork(now) })
 			if !working && now.Sub(e.at) > seatLineTTL {
 				delete(l.lines, k)
 			}
@@ -88,9 +94,15 @@ func (l *seatLineLedger) hold(channel, ts string, names []string) (h *seatLineHo
 	if slices.ContainsFunc(names, func(n string) bool { return e.seats[n] }) {
 		return nil, false
 	}
-	h = &seatLineHold{ledger: l, line: e, names: names, done: make(chan struct{})}
+	h = &seatLineHold{ledger: l, line: e, names: names, since: time.Now(), done: make(chan struct{})}
 	e.roads = append(e.roads, h)
 	return h, true
+}
+
+// atWork reports whether the road may still reach its session. The caller holds
+// the ledger's lock.
+func (h *seatLineHold) atWork(now time.Time) bool {
+	return !h.woke && now.Sub(h.since) <= seatRoadLimit
 }
 
 // leave ends the road: woke says that the session has the line, or may have it.
@@ -106,6 +118,7 @@ func (h *seatLineHold) leave(woke bool) {
 	default:
 	}
 	h.woke = woke
+	h.line.at = time.Now()
 	if !woke {
 		h.line.roads = slices.DeleteFunc(h.line.roads, func(o *seatLineHold) bool { return o == h })
 	}
@@ -127,7 +140,9 @@ func (l *seatLineLedger) take(channel, ts string, names []string) (woken bool, b
 		if h.woke {
 			return true, nil
 		}
-		busy = h.done
+		if h.atWork(time.Now()) {
+			busy = h.done
+		}
 	}
 	if busy != nil {
 		return false, busy
@@ -137,6 +152,9 @@ func (l *seatLineLedger) take(channel, ts string, names []string) (woken bool, b
 	}
 	return false, nil
 }
+
+// cityIsOurs reports whether a binding's city is the adapter's own.
+func (g *companyGateway) cityIsOurs(city string) bool { return city == "" || city == g.cfg.cityName }
 
 // seatAgentName is the ledger's name for an agent whichever its session: a
 // session name never carries a NUL.
@@ -164,8 +182,11 @@ func (g *companyGateway) seatHasOwnReceipt(team, channel, ts string, names []str
 	}
 	names = canonicalNames(names)
 	for _, bd := range bindings.byAgent {
-		if bd == nil || (bd.City != "" && bd.City != g.cfg.cityName) ||
-			(!slices.Contains(names, canonicalSessionKey(bd.Session)) && !slices.Contains(names, seatAgentName(bd.Agent))) {
+		if bd == nil {
+			continue
+		}
+		bySession := g.cityIsOurs(bd.City) && slices.Contains(names, canonicalSessionKey(bd.Session))
+		if !bySession && !slices.Contains(names, seatAgentName(bd.Agent)) {
 			continue
 		}
 		agent, ok := dir.AgentByName(bd.Agent)
@@ -181,8 +202,10 @@ func (g *companyGateway) seatHasOwnReceipt(team, channel, ts string, names []str
 }
 
 // switchboardWokeSeat reports whether the receipt of the switchboard's copy of
-// a directory room's line already carries this seat.
-func (g *companyGateway) switchboardWokeSeat(origin ReceiptOrigin, agent string, names []string) bool {
+// a directory room's line already carries this seat as a target. The receipt's
+// MentionOnlyDelivered is no such proof: it lists every session the lane is
+// done with, one gc had no route to included.
+func (g *companyGateway) switchboardWokeSeat(origin ReceiptOrigin, agent string) bool {
 	origin.AppID = ""
 	r, err := g.store().Get(origin)
 	if err != nil || r == nil {
@@ -193,10 +216,7 @@ func (g *companyGateway) switchboardWokeSeat(origin ReceiptOrigin, agent string,
 			return true
 		}
 	}
-	names = canonicalNames(names)
-	return slices.ContainsFunc(r.MentionOnlyDelivered, func(s string) bool {
-		return slices.Contains(names, canonicalSessionKey(s))
-	})
+	return false
 }
 
 // holdOverlaySeats drops the overlay wakes of seats whose own app brought

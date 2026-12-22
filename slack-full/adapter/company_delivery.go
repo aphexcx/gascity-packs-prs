@@ -875,15 +875,15 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			g.parkReceipt(r)
 			return deliverParkedPreclaim
 		}
-		// Holds of overlay-woken seats: kept by the routing commit below, given up
-		// on every return before it.
+		// Holds of overlay-woken seats: they end with the routing commit below,
+		// or unused on a return before it (a hold ends once).
 		var overlayHolds []*seatLineHold
-		routed := false
-		defer func() {
+		endOverlayHolds := func(routed bool) {
 			for _, h := range overlayHolds {
 				h.leave(routed)
 			}
-		}()
+		}
+		defer endOverlayHolds(false)
 		// Persist authenticated in-thread company-agent authorship before any
 		// terminalization or gc delivery. Later untagged human replies derive their
 		// ambient readers from this receipt-backed evidence, including after a
@@ -994,7 +994,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: claim routing %s: %v", id, err)
 			return deliverError
 		}
-		routed = true
+		endOverlayHolds(true)
 	}
 
 	// Frozen hydration (Phase 2c): fetch the verified root + bounded excerpt

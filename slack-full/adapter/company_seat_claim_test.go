@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // company_seat_claim_test.go: one line wakes a seat once, whichever app's copy
@@ -18,13 +20,14 @@ import (
 // oldPath is the switchboard's road for a channel outside the directory, wired
 // to the harness's gateway and fake gc.
 type oldPath struct {
-	cfg     config
-	aliases *handleAliasRegistry
+	cfg       config
+	aliases   *handleAliasRegistry
+	reactions *reactionRecorder
 }
 
 func newOldPath(t *testing.T, h *companyHarness, gc *fakeGC) *oldPath {
 	t.Helper()
-	slackStub, _ := newReactionRecordingSlackStub(t)
+	slackStub, reactions := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
 	cfg := mentionOnlyTestConfig(t, gc.server.URL)
 	cfg.accountID = testTeamID
@@ -32,7 +35,7 @@ func newOldPath(t *testing.T, h *companyHarness, gc *fakeGC) *oldPath {
 	cfg.bindingCheck = newBindingCheckCache()
 	cfg.companyGateway = h.gw
 	cfg.companySecretsDir = h.gw.secretsDir
-	return &oldPath{cfg: cfg, aliases: newTestHandleAliasRegistry(t)}
+	return &oldPath{cfg: cfg, aliases: newTestHandleAliasRegistry(t), reactions: reactions}
 }
 
 func (p *oldPath) send(t *testing.T, ts, threadTS, text string) {
@@ -129,17 +132,17 @@ func TestSeatClaimIsFreedWhenTheOldPathFails(t *testing.T) {
 	}
 }
 
-// A seat whose app subscribes to direct messages only never sends a copy, so
-// the switchboard's roads to it stay as they were.
-func TestSeatClaimLeavesASeatWithoutARegisteredAppAlone(t *testing.T) {
+// An app registered for direct messages only never sends a channel copy: the
+// switchboard's roads to its seat stay as they were, line after line.
+func TestSeatClaimLeavesASeatThatSendsNoCopyAlone(t *testing.T) {
 	for _, road := range oldPathRoads {
 		t.Run(road.name, func(t *testing.T) {
 			h, gc, _ := setupSeatChannel(t)
-			h.gw.agentApps = &agentAppsStore{}
 			p := newOldPath(t, h, gc)
 			road.arrange(t, p)
 			p.send(t, claimLineTS, road.thread, road.text)
-			wantWoken(t, gc, "ollie")
+			p.send(t, "1700000000.007101", road.thread, road.text)
+			wantWoken(t, gc, "ollie", "ollie")
 		})
 	}
 }
@@ -329,4 +332,215 @@ func containsAll(s string, parts ...string) bool {
 		}
 	}
 	return true
+}
+
+// ---- round 2 ----------------------------------------------------------------
+
+func bindInOtherCity(t *testing.T, h *companyHarness, gc *fakeGC, agent string) {
+	t.Helper()
+	h.gw.dmBindStore = loadDMBindingsStore(t, h, dmBindingsFile{
+		SchemaVersion: 1, DMBindings: []DMBinding{{Agent: agent, Session: agent, City: "other"}}})
+	h.gw.cfg.companyCityAPIs = map[string]string{"other": gc.server.URL}
+}
+
+// The seat lives in another city. A session here that has the same name is not
+// the seat: each gets the line its own road brings.
+func TestSeatClaimANamesakeInThisCityIsAnotherSession(t *testing.T) {
+	for _, road := range oldPathRoads {
+		if road.thread != "" {
+			continue // own-threads rows are matched to a seat of this city
+		}
+		for _, seatFirst := range []bool{true, false} {
+			name := road.name + ", switchboard first"
+			if seatFirst {
+				name = road.name + ", seat first"
+			}
+			t.Run(name, func(t *testing.T) {
+				h, gc, _ := setupSeatChannel(t)
+				bindInOtherCity(t, h, gc, "ollie")
+				p := newOldPath(t, h, gc)
+				road.arrange(t, p)
+				ev := seatLine(seatOpenChannel, claimLineTS, road.text)
+				if seatFirst {
+					sendSeatLine(t, h, ollieAppID, ev)
+				}
+				p.send(t, claimLineTS, "", road.text)
+				if !seatFirst {
+					sendSeatLine(t, h, ollieAppID, ev)
+				}
+				cities := map[string]int{}
+				for _, c := range gc.sessionCalls() {
+					cities[strings.Split(c.path, "/")[3]]++
+				}
+				if len(cities) != 2 || cities["other"] != 1 || cities["test-city"] != 1 {
+					t.Fatalf("deliveries by city = %v, want one here and one in the other city", cities)
+				}
+			})
+		}
+	}
+}
+
+func TestSeatClaimOverlayOfASeatInAnotherCityWakesOnce(t *testing.T) {
+	for _, apps := range [][]string{{switchAppID, sageAppID}, {sageAppID, switchAppID}} {
+		t.Run(apps[0]+" first, restart between", func(t *testing.T) {
+			h, gc, _ := setupSeatChannel(t)
+			bindInOtherCity(t, h, gc, "sage")
+			var probes int32
+			h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{sageBotUserID: true}, true, &probes)
+			ev := seatLine(testChannelID, claimLineTS, driftMention(sageBotUserID))
+			sendSeatLine(t, h, apps[0], ev)
+			h.gw.seatLines = newSeatLineLedger() // what a restart forgets
+			sendSeatLine(t, h, apps[1], ev)
+			wantWoken(t, gc, "sage")
+		})
+	}
+}
+
+// scriptedGC serves stub and points the gateway at it.
+func scriptedGC(t *testing.T, stub *laneGCStub, h *companyHarness) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(stub.handler())
+	t.Cleanup(srv.Close)
+	h.gw.cfg.gcAPIBase = srv.URL
+	return srv
+}
+
+func postsTo(stub *laneGCStub, session string) int {
+	posts, _ := stub.snapshot()
+	n := 0
+	for _, p := range posts {
+		if p.sessionID == session {
+			n++
+		}
+	}
+	return n
+}
+
+// In a directory room the lane is done with a session gc had no route to, and
+// the receipt says so. That session was not woken: the seat's own copy is.
+func TestSeatClaimALaneThatWokeNobodyLeavesTheLineToTheSeat(t *testing.T) {
+	h, _, _ := setupSeatChannel(t)
+	df := baseDirectoryFile()
+	df.Agents = append(df.Agents, CompanyAgent{Name: "sage", AppID: sageAppID, BotUserID: sageBotUserID})
+	df.Rooms[0].AmbientWake = nil // only the lane under test posts
+	if err := os.WriteFile(h.dirPath, marshalDirectory(t, df), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.dirStore.Load(h.dirPath); err != nil {
+		t.Fatal(err)
+	}
+	slackStub, _ := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	stub := &laneGCStub{postReplies: []gcReply{syncReceipt("r1", "no_route"), syncReceipt("r2", "delivered")}}
+	scriptedGC(t, stub, h)
+	withMentionOnlyLane(t, h, mentionOnlyBinding{SessionID: "sage", Handle: "sage"})
+	h.gw.cfg.deliveryReceiptGate = true
+
+	ev := seatLine(testChannelID, claimLineTS, "<@"+companyMOBotUserID+"> any news?")
+	admitCompanyRoomMessage(t, h, ev)
+	h.wait()
+	if n := postsTo(stub, "sage"); n != 1 {
+		t.Fatalf("the lane posted %d times, want the one gc had no route for", n)
+	}
+	sendSeatLine(t, h, sageAppID, ev)
+	if n := postsTo(stub, "sage"); n != 2 {
+		t.Fatalf("posts = %d, want 2: the seat's own copy must wake it", n)
+	}
+}
+
+// gc answers "pending" and says later whether the line landed. The seat's copy
+// waits for that, and wakes the seat only if it did not.
+func TestSeatClaimWaitsForAHeldDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		end  string
+		want int
+	}{{"delivered", 1}, {"no_route", 2}} {
+		t.Run(tc.end, func(t *testing.T) {
+			h, gc, _ := setupSeatChannel(t)
+			p := newOldPath(t, h, gc)
+			stub := &laneGCStub{
+				postReplies: []gcReply{syncReceipt("r1", "pending"), syncReceipt("r2", "delivered")},
+				receiptReplies: map[string][]gcReply{"r1": {
+					polledReceipt("r1", "pending", ""), polledReceipt("r1", "pending", ""), polledReceipt("r1", "concluded", tc.end)}},
+			}
+			srv := scriptedGC(t, stub, h)
+			cfg := laneTestConfig(t, srv.URL, &botTagAlarmCapture{})
+			cfg.accountID, cfg.busyReaction = testTeamID, ""
+			cfg.bindingCheck, cfg.companyGateway, cfg.companySecretsDir = p.cfg.bindingCheck, h.gw, h.gw.secretsDir
+			p.cfg = cfg
+			oldPathRoads[1].arrange(t, p)
+			p.send(t, claimLineTS, "", oldPathRoads[1].text)
+			sendSeatEventLine(t, h, ollieAppID, seatLine(seatOpenChannel, claimLineTS, oldPathRoads[1].text))
+			awaitLane(t, cfg)
+			h.wait()
+			if n := postsTo(stub, "ollie"); n != tc.want {
+				t.Fatalf("posts = %d, want %d", n, tc.want)
+			}
+		})
+	}
+}
+
+// sendSeatEventLine hands over a seat's copy without waiting for its delivery.
+func sendSeatEventLine(t *testing.T, h *companyHarness, appID string, ev slackMessageEvent) {
+	t.Helper()
+	ev.Type = "message"
+	w, handled := sendSeatEvent(t, h, appID, ev)
+	mustOwn(t, w, handled)
+}
+
+// The handle leg stands down for the seat's copy: no answer will come over the
+// switchboard's road, so its hourglass goes.
+func TestSeatClaimASkippedHandleAddressLeavesNoHourglass(t *testing.T) {
+	h, gc, _ := setupSeatChannel(t)
+	p := newOldPath(t, h, gc)
+	p.cfg.busyReaction = busyReactionDefault
+	oldPathRoads[2].arrange(t, p)
+	sendSeatLine(t, h, ollieAppID, seatLine(seatOpenChannel, claimLineTS, oldPathRoads[2].text))
+	p.send(t, claimLineTS, "", oldPathRoads[2].text)
+	count := func(op string) int {
+		p.reactions.mu.Lock()
+		defer p.reactions.mu.Unlock()
+		n := 0
+		for _, c := range p.reactions.calls {
+			if c.op == op && c.name == busyReactionDefault && c.timestamp == claimLineTS {
+				n++
+			}
+		}
+		return n
+	}
+	for deadline := time.Now().Add(5 * time.Second); count("add") != count("remove") || count("remove") == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("hourglass added %d time(s), removed %d", count("add"), count("remove"))
+		}
+	}
+	if n := p.cfg.busyMarks.size(); n != 0 {
+		t.Errorf("%d busy marks left", n)
+	}
+}
+
+func TestSeatLineLedgerRemembersARoadThatWorkedLong(t *testing.T) {
+	l := newSeatLineLedger()
+	h, ok := l.hold("C1", "1.0", []string{"ollie"})
+	if !ok {
+		t.Fatal("hold refused")
+	}
+	h.line.at = time.Now().Add(-2 * seatLineTTL)
+	l.pruned = time.Time{}
+	h.leave(true)
+	if woken, busy := l.take("C1", "1.0", []string{"ollie"}); !woken || busy != nil {
+		t.Fatalf("take = %v, %v; want the seat known as woken", woken, busy)
+	}
+}
+
+// A road that never ends must not keep a line from the seat for good.
+func TestSeatLineLedgerStopsWaitingForARoadThatNeverEnds(t *testing.T) {
+	l := newSeatLineLedger()
+	h, _ := l.hold("C1", "1.0", []string{"ollie"})
+	if _, busy := l.take("C1", "1.0", []string{"ollie"}); busy == nil {
+		t.Fatal("a road at work was not waited for")
+	}
+	h.since = time.Now().Add(-2 * seatRoadLimit)
+	if woken, busy := l.take("C1", "1.0", []string{"ollie"}); woken || busy != nil {
+		t.Fatalf("take = %v, %v; want the line given to the seat", woken, busy)
+	}
 }

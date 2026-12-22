@@ -132,7 +132,9 @@ func (g *companyGateway) deliverSeatChannelReceipt(r *IngressReceipt, origin Rec
 		// The switchboard's copy may have reached this seat on a road of its
 		// own (company_seat_lines.go).
 		names := []string{seatAgentName(owner.Name)}
-		if bd, bound := g.dmBindStore.Snapshot().BindingFor(owner.Name); bound {
+		if bd, bound := g.dmBindStore.Snapshot().BindingFor(owner.Name); bound && g.cityIsOurs(bd.City) {
+			// A session name counts in its own city only: those roads reach
+			// sessions here, and one here may be a namesake.
 			ids, _ := resolveSessionIdentifiers(g.cfg, bd.Session)
 			names = append(names, ids...)
 		}
@@ -148,7 +150,7 @@ func (g *companyGateway) deliverSeatChannelReceipt(r *IngressReceipt, origin Rec
 			}()
 			return deliverPending
 		}
-		if woken || g.switchboardWokeSeat(origin, owner.Name, names) {
+		if woken || g.switchboardWokeSeat(origin, owner.Name) {
 			return g.finalizeDMNoDelivery(r, wakeReasonSeatChannelAlreadyWoken)
 		}
 		g.applyAdmissionAck(r)

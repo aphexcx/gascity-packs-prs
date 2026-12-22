@@ -1283,8 +1283,9 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			// pending=HOLD (gp-32q): gc has not finished trying, and a twin
 			// must not post a second copy, so the claim commits. The record
 			// stays provisional until the follow-up hears gc conclude.
+			// The hold on the line against the seat's own copy ends with gc's
+			// answer (noteMentionOnlyHold).
 			cfg.channelClaims.commit(key)
-			t.seatHold.leave(true)
 			log.Printf("mention-only: HELD session=%s chan=%s ts=%s thread=%s reason=%s gc accepted the injection and has not finished delivering it — the record stays provisional until gc concludes — %s",
 				t.binding.SessionID, channel, ts, inbound.ReplyToMessageID, t.reason, receipt.logField(verdict))
 			noteMentionOnlyHold(cfg, lane, t, inbound, body, receipt)
@@ -1337,6 +1338,9 @@ func concludeMentionOnlyUnknown(cfg config, lane mentionOnlyLane, t mentionOnlyT
 func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, body string, receipt deliveryReceipt) {
 	session := t.binding.SessionID
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
+	if cfg.receiptFollowUps == nil {
+		t.seatHold.leave(true) // nothing will tell; the session may have it
+	}
 	cfg.receiptFollowUps.note(heldDelivery{
 		unknownIsInconclusive: true,
 		receiptID:             receipt.id,
@@ -1363,6 +1367,7 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 			return p.receipt, nil
 		},
 		settled: func(s heldSettlement) {
+			t.seatHold.leave(s != heldNoRoute && s != heldLost)
 			switch s {
 			case heldLanded:
 				cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
