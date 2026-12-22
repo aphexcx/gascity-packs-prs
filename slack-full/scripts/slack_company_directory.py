@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -467,7 +468,9 @@ def _slack_api_base() -> str:
     return os.environ.get("SLACK_API_BASE_URL", DEFAULT_SLACK_API_BASE).rstrip("/")
 
 
-def _slack_api_call(method: str, params: dict[str, Any], token: str, api_base: str) -> dict[str, Any]:
+def _slack_api_call(
+    method: str, params: dict[str, Any], token: str, api_base: str, *, timeout: float = 10,
+) -> dict[str, Any]:
     """GET a Slack Web API method. Returns the parsed JSON body.
 
     Raises :class:`MembershipCheckError` on any transport/decoding failure.
@@ -481,7 +484,7 @@ def _slack_api_call(method: str, params: dict[str, Any], token: str, api_base: s
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as exc:
         raise MembershipCheckError(f"{method} -> HTTP {exc.code}") from exc
@@ -494,6 +497,27 @@ def _slack_api_call(method: str, params: dict[str, Any], token: str, api_base: s
     if not isinstance(parsed, dict):
         raise MembershipCheckError(f"{method}: response is not an object")
     return parsed
+
+
+def is_human_member(team_id: str, member_id: str, *, timeout: float) -> bool:
+    """Use the workspace switchboard's users:read scope, never the posting seat's token."""
+    # Slackbot is the exception to Slack's is_bot classification.
+    if member_id == "USLACKBOT":
+        return False
+    try:
+        token = _switchboard_token()
+        if not token or team_id != os.environ.get("SLACK_WORKSPACE_ID", "").strip():
+            return False
+        data = _slack_api_call("users.info", {"user": member_id}, token, _slack_api_base(),
+                               timeout=timeout)
+    except (MembershipCheckError, OSError, http.client.HTTPException, ValueError):
+        return False
+    user = data.get("user")
+    if data.get("ok") is not True or not isinstance(user, dict) or user.get("id") != member_id:
+        return False
+    profile = user.get("profile", {})
+    return (user.get("is_bot") is False and user.get("is_app_user", False) is False
+            and isinstance(profile, dict) and not profile.get("bot_id") and not profile.get("api_app_id"))
 
 
 def _channel_members(channel_id: str, token: str, api_base: str) -> set[str]:
