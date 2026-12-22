@@ -3186,7 +3186,8 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 		type uploadAttempt struct {
 			fileID       string
 			completeResp *slackCompleteUploadResp
-			slackErr     string
+			refused      bool   // Slack answered ok:false: nothing was shared
+			slackErr     string // Slack's error word for a refusal; may be empty
 			transportErr error
 			step         string
 		}
@@ -3199,7 +3200,7 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 			}
 			if !urlResp.OK {
 				log.Printf("slack files.getUploadURLExternal returned error: %s", urlResp.Error)
-				return uploadAttempt{slackErr: urlResp.Error, step: "getUploadURLExternal"}
+				return uploadAttempt{refused: true, slackErr: urlResp.Error, step: "getUploadURLExternal"}
 			}
 			// Step 2: POST bytes (multipart) to the pre-signed URL.
 			if err := slackPutFileBytes(urlResp.UploadURL, filename, fileBytes); err != nil {
@@ -3220,7 +3221,7 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 			}
 			if !completeResp.OK {
 				log.Printf("slack files.completeUploadExternal returned error: %s", completeResp.Error)
-				return uploadAttempt{slackErr: completeResp.Error, step: "completeUploadExternal"}
+				return uploadAttempt{refused: true, slackErr: completeResp.Error, step: "completeUploadExternal"}
 			}
 			return uploadAttempt{fileID: urlResp.FileID, completeResp: completeResp}
 		}
@@ -3238,7 +3239,7 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 			case attempt.transportErr != nil:
 				// Outcome is unknown (including when step 3's outcome is not
 				// known): never fall back to the switchboard.
-			case attempt.slackErr != "":
+			case attempt.refused:
 				ownAppErr = strings.TrimSpace(attempt.slackErr)
 				if ownAppErr == "" {
 					ownAppErr = "unknown"
@@ -3249,7 +3250,7 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 						seat.Agent.Name, attempt.step, ownAppErr, req.Conversation.ConversationID, identitySessionID)
 				}
 				attempt = runUpload(cfg.slackBotToken)
-				if attempt.transportErr == nil && attempt.slackErr == "" {
+				if attempt.transportErr == nil && !attempt.refused {
 					postedAs = "switchboard"
 					postedAppID = strings.TrimSpace(cfg.slackAppID)
 				}
@@ -3259,7 +3260,7 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 			}
 		} else {
 			attempt = runUpload(cfg.slackBotToken)
-			if attempt.transportErr == nil && attempt.slackErr == "" {
+			if attempt.transportErr == nil && !attempt.refused {
 				postedAs = "switchboard"
 				postedAppID = strings.TrimSpace(cfg.slackAppID)
 			}
@@ -3275,7 +3276,7 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 			writeJSON(w, receipt)
 			return
 		}
-		if attempt.slackErr != "" {
+		if attempt.refused {
 			receipt.FailureKind = mapSlackError(attempt.slackErr)
 			receipt.Error = attempt.slackErr
 			writeJSON(w, receipt)
