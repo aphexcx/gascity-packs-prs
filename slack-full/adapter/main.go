@@ -5842,6 +5842,13 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					for _, d := range displaced {
 						go removeBusyReaction(cfg, inbound.Conversation.ConversationID, d.mark)
 					}
+					// No answer comes over this road, so this message's own
+					// hourglass goes too.
+					if cfg.busyReaction != "" {
+						for _, tk := range cfg.busyMarks.takeMessage(inbound.Conversation.ConversationID, inbound.ReplyToMessageID, inbound.ProviderMessageID) {
+							go removeBusyReaction(cfg, inbound.Conversation.ConversationID, tk)
+						}
+					}
 					concludeEvent()
 					return
 				}
