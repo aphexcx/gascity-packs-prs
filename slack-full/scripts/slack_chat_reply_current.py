@@ -826,6 +826,7 @@ def main(argv: list[str]) -> int:
             idempotency_key=idempotency_key,
         ), indent=2))
 
+    common.emit_own_app_fallback_notice(result, conversation_id=conv["conversation_id"])
     return common.publish_receipt_exit_code(result)
 
 
