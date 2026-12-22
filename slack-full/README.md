@@ -458,6 +458,24 @@ bot identity. System/bot status notifications that intentionally post as the bot
 go through `gc slack post-message` (direct to Slack `chat.postMessage`),
 which bypasses `/publish` entirely and is unaffected by this guard.
 
+When a `/publish` or `/publish-file` session resolves to a seat (matched via
+`dm_bindings.json` or `company_bindings.json` to a loaded directory agent
+with a loadable bot token), the adapter posts or uploads through that seat's
+own Slack app with no name or icon override; if Slack refuses with `ok: false`
+(such as `not_in_channel`, `channel_not_found`, or `missing_scope`), it falls
+back once to the switchboard (mayor) app with the session's stored override,
+while non-seats post on the switchboard as before and unknown transport or
+decode outcomes never fall back. Receipts report `metadata.posted_as` (the
+agent name or `switchboard`), `metadata.posted_app_id`, and on fallback
+`metadata.own_app` with Slack's error word, and `publish-to-channel`,
+`publish`, `reply-current`'s adapter road, and `upload` print one plain
+fallback sentence on stderr without changing their exit code. Untagged human
+replies in a thread a seat started reach that seat in both company and
+non-company rooms, with two limits: in a company room thread enrolment lasts
+only as long as ingress receipts are kept (seven days), and a seat's post
+that fell back to the switchboard enrols nobody (top-level file uploads also
+write no thread row).
+
 ### Held inbound deliveries and dead-letter replay
 
 An accepted channel, DM, peer-bot message or alias injection whose receipt does
