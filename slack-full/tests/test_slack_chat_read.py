@@ -513,6 +513,137 @@ def test_adapter_env_export_prefix_is_stripped(monkeypatch, tmp_path):
     assert os.environ["SLACK_WORKSPACE_ID"] == "T0PLAIN"
 
 
+def test_adapter_env_honors_xdg_empty_override_and_missing_home(monkeypatch, tmp_path):
+    """Default adapter env resolution matches adapter/run.sh."""
+    import os
+
+    fake_home = tmp_path / "home"
+    home_env = fake_home / ".config" / "gc-slack-adapter" / "env"
+    home_env.parent.mkdir(parents=True)
+    home_env.write_text(
+        "SLACK_BOT_TOKEN=xoxb-home\nSLACK_WORKSPACE_ID=T0HOME\n",
+        encoding="utf-8",
+    )
+    xdg_dir = tmp_path / "xdg"
+    xdg_env = xdg_dir / "gc-slack-adapter" / "env"
+    xdg_env.parent.mkdir(parents=True)
+    xdg_env.write_text(
+        "SLACK_BOT_TOKEN=xoxb-xdg\nSLACK_WORKSPACE_ID=T0XDG\n",
+        encoding="utf-8",
+    )
+    passwd_home = tmp_path / "passwd-home"
+    passwd_env = passwd_home / ".config" / "gc-slack-adapter" / "env"
+    passwd_env.parent.mkdir(parents=True)
+    passwd_env.write_text(
+        "SLACK_BOT_TOKEN=xoxb-passwd\nSLACK_WORKSPACE_ID=T0PASSWD\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pathlib.Path, "home", classmethod(lambda cls: passwd_home))
+
+    # 1. XDG_CONFIG_HOME overrides HOME/.config, including when GC_SLACK_ADAPTER_ENV is empty.
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir))
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", "")
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+    sys.modules.pop("slack_intake_common", None)
+    import slack_intake_common as common  # type: ignore
+
+    assert os.environ["SLACK_BOT_TOKEN"] == "xoxb-xdg"
+    assert os.environ["SLACK_WORKSPACE_ID"] == "T0XDG"
+
+    # 2. Empty XDG_CONFIG_HOME falls back to HOME/.config dynamically (without re-import).
+    monkeypatch.setenv("XDG_CONFIG_HOME", "")
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+    common._maybe_load_adapter_env()
+    assert os.environ["SLACK_BOT_TOKEN"] == "xoxb-home"
+    assert os.environ["SLACK_WORKSPACE_ID"] == "T0HOME"
+
+    # 3. Neither XDG_CONFIG_HOME nor HOME set -> no default path (never reads passwd home).
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+    common._maybe_load_adapter_env()
+    assert "SLACK_BOT_TOKEN" not in os.environ
+    assert "SLACK_WORKSPACE_ID" not in os.environ
+
+
+def test_adapter_env_parses_inline_comments_and_quotes_like_shell(monkeypatch, tmp_path):
+    """Inline comments and shell quoting match bash source in adapter/run.sh."""
+    import os
+
+    env_file = tmp_path / "adapter-env"
+    env_file.write_text(
+        "# leading comment\n"
+        "SLACK_WORKSPACE_ID=T0OLD # overridden later in same file\n"
+        "export\tSLACK_WORKSPACE_ID=T0AAAAAAA # prod workspace = main\n"
+        'export SLACK_BOT_TOKEN="xoxb-quoted" # bot token\n'
+        "SLACK_SIGNING_SECRET='sec # ret' # literal hash inside quotes\n"
+        "GC_API_BASE_URL=http://127.0.0.1:8372#frag # unquoted adjacent hash stays\n"
+        "TEST_SHELL_QUOTE='a'\\''b' # oauth shellQuote form\n"
+        "TEST_EMPTY= # empty with comment\n"
+        "TEST_PRESERVED=from-file\n"
+        'TEST_UNCLOSED="missing-quote\n'
+        'if [ "$A" = "1" ]; then\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(env_file))
+    for key in (
+        "SLACK_WORKSPACE_ID", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET",
+        "GC_API_BASE_URL", "TEST_SHELL_QUOTE", "TEST_EMPTY", "TEST_UNCLOSED",
+        'if [ "$A"',
+    ):
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("TEST_PRESERVED", "from-caller")
+
+    sys.modules.pop("slack_intake_common", None)
+    import slack_intake_common  # noqa: F401  # type: ignore
+
+    assert os.environ["SLACK_WORKSPACE_ID"] == "T0AAAAAAA"
+    assert os.environ["SLACK_BOT_TOKEN"] == "xoxb-quoted"
+    assert os.environ["SLACK_SIGNING_SECRET"] == "sec # ret"
+    assert os.environ["GC_API_BASE_URL"] == "http://127.0.0.1:8372#frag"
+    assert os.environ["TEST_SHELL_QUOTE"] == "a'b"
+    assert os.environ["TEST_EMPTY"] == ""
+    assert "TEST_UNCLOSED" not in os.environ
+    assert 'if [ "$A"' not in os.environ
+    assert os.environ["TEST_PRESERVED"] == "from-caller"
+
+
+def test_adapter_env_stat_permission_error_is_ignored(monkeypatch, tmp_path):
+    """A sandboxed seat that cannot stat the adapter env degrades cleanly."""
+    import os
+
+    env_file = tmp_path / "denied-env"
+    env_file.write_text("SLACK_BOT_TOKEN=xoxb-denied\n", encoding="utf-8")
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(env_file))
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "")
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    orig_is_file = pathlib.Path.is_file
+    orig_exists = pathlib.Path.exists
+
+    def deny_is_file(self):
+        if self == env_file:
+            raise PermissionError("sandbox denied")
+        return orig_is_file(self)
+
+    def deny_exists(self):
+        if self == env_file:
+            raise PermissionError("sandbox denied")
+        return orig_exists(self)
+
+    monkeypatch.setattr(pathlib.Path, "is_file", deny_is_file)
+    monkeypatch.setattr(pathlib.Path, "exists", deny_exists)
+    sys.modules.pop("slack_intake_common", None)
+    import slack_intake_common  # noqa: F401  # type: ignore
+
+    assert "SLACK_BOT_TOKEN" not in os.environ
+
+
 def test_history_continues_after_empty_cursor_page(monkeypatch, capsys):
     mod = _import_module(monkeypatch, 'http://unused.invalid')
     calls = []

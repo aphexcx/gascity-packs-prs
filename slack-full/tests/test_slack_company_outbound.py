@@ -1147,6 +1147,185 @@ def test_company_reply_no_matching_switchboard(env, tmp_path, reply_users, monke
     assert calls == []
 
 
+@pytest.mark.parametrize("token,workspace,expect_present,expect_absent", [
+    (None, "T0AAAAAAA", ("SLACK_BOT_TOKEN",), ("SLACK_WORKSPACE_ID",)),
+    ("xoxb-secret-sentinel", None, ("SLACK_WORKSPACE_ID",), ("SLACK_BOT_TOKEN", "xoxb-secret-sentinel")),
+    ("xoxb-secret-sentinel", "TOTHER", ("SLACK_WORKSPACE_ID",), ("SLACK_BOT_TOKEN", "xoxb-secret-sentinel", "TOTHER")),
+    (None, None, ("SLACK_BOT_TOKEN", "SLACK_WORKSPACE_ID"), ()),
+    ("", "xoxb-secret-sentinel", ("SLACK_BOT_TOKEN", "SLACK_WORKSPACE_ID"), ("xoxb-secret-sentinel",)),
+])
+def test_company_reply_warns_once_when_switchboard_env_unavailable(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+    token, workspace, expect_present, expect_absent,
+):
+    _, calls = reply_users
+    if token is None:
+        monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("SLACK_BOT_TOKEN", token)
+    if workspace is None:
+        monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+    else:
+        monkeypatch.setenv("SLACK_WORKSPACE_ID", workspace)
+
+    text = _posted_reply(env, tmp_path, "room", "<@U12345678> <@W12345678>")
+    assert text == "&lt;@U12345678&gt; &lt;@W12345678&gt;"
+    assert calls == []
+    err_lines = capsys.readouterr().err.splitlines()
+    assert len(err_lines) == 1, err_lines
+    for item in expect_present:
+        assert item in err_lines[0], err_lines
+    for item in expect_absent:
+        assert item not in err_lines[0], err_lines
+
+
+def test_company_reply_no_switchboard_warning_without_candidate_user_tags(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+):
+    _, calls = reply_users
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+
+    assert _posted_reply(env, tmp_path, "room", "plain reply") == "plain reply"
+    assert capsys.readouterr().err == ""
+
+    body = "<!here> <@U0AAAAAA2> <@USLACKBOT> <@u12345678> <@U12345678"
+    assert _posted_reply(env, tmp_path, "room", body) == env.escape_body(body)
+    assert capsys.readouterr().err == ""
+    assert calls == []
+
+
+def test_company_reply_no_duplicate_warning_when_snapshot_unavailable(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+):
+    import slack_company_admin as admin
+
+    monkeypatch.setattr(admin, "_internal_request", lambda *_: (404, None))
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "&lt;@U12345678&gt;"
+    err_lines = capsys.readouterr().err.splitlines()
+    assert len(err_lines) == 1, err_lines
+    assert "active company bots" in err_lines[0]
+
+
+def test_company_reply_loads_switchboard_env_from_xdg_config_home(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+):
+    import slack_intake_common as common
+
+    _, calls = reply_users
+    fake_home = tmp_path / "home"
+    xdg_home = tmp_path / "xdg"
+    env_file = xdg_home / "gc-slack-adapter" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "export SLACK_BOT_TOKEN='test-switchboard' # bot token comment\n"
+        "SLACK_WORKSPACE_ID=T0AAAAAAA # workspace comment\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_home))
+    monkeypatch.setattr(common, "DEFAULT_ADAPTER_ENV", fake_home / ".config" / "gc-slack-adapter" / "env")
+    monkeypatch.delenv("GC_SLACK_ADAPTER_ENV", raising=False)
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "<@U12345678>"
+    assert calls == ["U12345678"]
+    assert capsys.readouterr().err == ""
+
+
+def test_company_reply_loads_switchboard_env_when_override_is_empty(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+):
+    import slack_intake_common as common
+
+    _, calls = reply_users
+    fake_home = tmp_path / "home"
+    env_file = fake_home / ".config" / "gc-slack-adapter" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        'SLACK_BOT_TOKEN="test-switchboard" # quoted comment\n'
+        "SLACK_WORKSPACE_ID=T0AAAAAAA\t# tab comment\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(common, "DEFAULT_ADAPTER_ENV", env_file)
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", "")
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "<@U12345678>"
+    assert calls == ["U12345678"]
+    assert capsys.readouterr().err == ""
+
+
+def test_company_reply_explicit_missing_env_does_not_fall_back_and_warns(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+):
+    import slack_intake_common as common
+
+    _, calls = reply_users
+    fake_home = tmp_path / "home"
+    xdg_home = tmp_path / "xdg"
+    env_file = xdg_home / "gc-slack-adapter" / "env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text(
+        "SLACK_BOT_TOKEN=test-switchboard\n"
+        "SLACK_WORKSPACE_ID=T0AAAAAAA\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_home))
+    monkeypatch.setattr(common, "DEFAULT_ADAPTER_ENV", fake_home / ".config" / "gc-slack-adapter" / "env")
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "missing-env"))
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "&lt;@U12345678&gt;"
+    assert calls == []
+    err_lines = capsys.readouterr().err.splitlines()
+    assert len(err_lines) == 1, err_lines
+    assert "SLACK_BOT_TOKEN" in err_lines[0]
+    assert "SLACK_WORKSPACE_ID" in err_lines[0]
+
+
+def test_company_reply_unreadable_adapter_env_fails_closed_with_warning(
+    env, tmp_path, reply_users, monkeypatch, capsys,
+):
+    _, calls = reply_users
+    env_file = tmp_path / "denied-env"
+    env_file.write_text("SLACK_BOT_TOKEN=test-switchboard\nSLACK_WORKSPACE_ID=T0AAAAAAA\n")
+    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(env_file))
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_WORKSPACE_ID", raising=False)
+    orig_is_file = pathlib.Path.is_file
+    orig_exists = pathlib.Path.exists
+
+    def deny_stat(self):
+        if self == env_file:
+            raise PermissionError("sandbox denied")
+        return orig_is_file(self)
+
+    def deny_exists(self):
+        if self == env_file:
+            raise PermissionError("sandbox denied")
+        return orig_exists(self)
+
+    monkeypatch.setattr(pathlib.Path, "is_file", deny_stat)
+    monkeypatch.setattr(pathlib.Path, "exists", deny_exists)
+
+    assert _posted_reply(env, tmp_path, "room", "<@U12345678>") == "&lt;@U12345678&gt;"
+    assert calls == []
+    err_lines = capsys.readouterr().err.splitlines()
+    assert len(err_lines) == 1, err_lines
+    assert "SLACK_BOT_TOKEN" in err_lines[0]
+    assert "SLACK_WORKSPACE_ID" in err_lines[0]
+
+
 def test_company_reply_skips_known_bots_and_malformed_tags(env, tmp_path, reply_users):
     _, calls = reply_users
     body = "<@USLACKBOT> <@U0AAAAAA2> <@u12345678> <@U12345678"

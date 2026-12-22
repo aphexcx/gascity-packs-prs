@@ -59,7 +59,8 @@ Schema reference: <https://api.slack.com/reference/manifests>
     the `reaction_added`/`reaction_removed` event subscriptions
   - `reactions:write` — `gc slack react` emoji ack
   - `users:read` — company rooms: resolve a company bot author's
-    `bot_id` → `user_id` (`bots.info`) for peer trust; no paired event
+    `bot_id` → `user_id` (`bots.info`) for peer trust, and confirm human
+    user tags in seat replies (`users.info`); no paired event
     subscription
 - **`settings.event_subscriptions.bot_events`** — the events the
   adapter actually dispatches on (see `processSlackEvent` in
@@ -343,7 +344,8 @@ and both changes require operator follow-up:
 
 - **Scope additions require a reinstall.** `app.json` now declares
   `channels:read`, `groups:read` (per-room membership checks) and
-  `users:read` (`bots.info` author resolution). These are read-only API
+  `users:read` (`bots.info` author resolution and `users.info` human-tag
+  verification in seat replies). These are read-only API
   scopes with **no** paired event subscription, so they do not change
   the switchboard's `bot_events`. Adding scopes to an installed app is
   not live until you **reinstall** the switchboard app to the workspace

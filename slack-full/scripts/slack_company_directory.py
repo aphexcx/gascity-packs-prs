@@ -499,6 +499,24 @@ def _slack_api_call(
     return parsed
 
 
+def switchboard_proof_unavailability(team_id: str) -> str | None:
+    """Return why switchboard users.info proof cannot run for team_id, or None.
+
+    Loads the adapter env file if needed. Never includes env values in the
+    returned diagnostic.
+    """
+    token = _switchboard_token()
+    workspace_id = os.environ.get("SLACK_WORKSPACE_ID", "").strip()
+    reasons: list[str] = []
+    if not token:
+        reasons.append("SLACK_BOT_TOKEN is missing")
+    if not workspace_id:
+        reasons.append("SLACK_WORKSPACE_ID is missing")
+    elif workspace_id != team_id:
+        reasons.append("SLACK_WORKSPACE_ID does not match turn workspace")
+    return "; ".join(reasons) if reasons else None
+
+
 def is_human_member(team_id: str, member_id: str, *, timeout: float) -> bool:
     """Use the workspace switchboard's users:read scope, never the posting seat's token."""
     # Slackbot is the exception to Slack's is_bot classification.
@@ -506,7 +524,8 @@ def is_human_member(team_id: str, member_id: str, *, timeout: float) -> bool:
         return False
     try:
         token = _switchboard_token()
-        if not token or team_id != os.environ.get("SLACK_WORKSPACE_ID", "").strip():
+        workspace_id = os.environ.get("SLACK_WORKSPACE_ID", "").strip()
+        if not token or not workspace_id or team_id != workspace_id:
             return False
         data = _slack_api_call("users.info", {"user": member_id}, token, _slack_api_base(),
                                timeout=timeout)

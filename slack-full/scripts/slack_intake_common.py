@@ -25,43 +25,122 @@ CSRF_HEADER = "X-GC-Request"
 DEFAULT_GC_API = "http://127.0.0.1:8372"
 _LEGACY_ADAPTER_PUBLISH = "http://127.0.0.1:8766/publish"  # legacy nohup mode (pre gc-5rz Phase A)
 DEFAULT_ADAPTER_ENV = pathlib.Path.home() / ".config" / "gc-slack-adapter" / "env"
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _adapter_env_path() -> pathlib.Path | None:
+    """Resolve the adapter env file the same way adapter/run.sh does.
+
+    Non-empty GC_SLACK_ADAPTER_ENV is authoritative (no fallback if missing).
+    Unset or empty GC_SLACK_ADAPTER_ENV falls back to
+    ${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env, or None when
+    neither XDG_CONFIG_HOME nor HOME is set.
+    """
+    explicit = os.environ.get("GC_SLACK_ADAPTER_ENV", "")
+    if explicit.strip():
+        return pathlib.Path(explicit)
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if xdg:
+        return pathlib.Path(xdg) / "gc-slack-adapter" / "env"
+    home = os.environ.get("HOME", "")
+    if home:
+        return pathlib.Path(home) / ".config" / "gc-slack-adapter" / "env"
+    return None
+
+
+def _parse_env_value(raw: str) -> str | None:
+    """Parse one shell assignment RHS, honoring quotes and inline comments.
+
+    Matches how bash ``source`` in ``adapter/run.sh`` reads plain env lines:
+    unquoted ``#`` starts a comment only after whitespace (including directly
+    after ``=`` as ``KEY= # comment``), ``#`` inside quotes or adjacent to
+    unquoted text stays literal, and adjacent quoted segments concatenate.
+    Returns None on malformed quoting or trailing non-comment tokens.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    quote: str | None = None
+    while i < n:
+        ch = raw[i]
+        if quote is None:
+            if ch in (" ", "\t"):
+                rest = raw[i:].lstrip(" \t")
+                if not rest or rest.startswith("#"):
+                    break
+                return None
+            if ch in ("'", '"'):
+                quote = ch
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < n:
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            out.append(ch)
+            i += 1
+        elif quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                out.append(ch)
+            i += 1
+        else:  # quote == '"'
+            if ch == '"':
+                quote = None
+                i += 1
+            elif ch == "\\" and i + 1 < n and raw[i + 1] in ('"', "\\", "$", "`"):
+                out.append(raw[i + 1])
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+    if quote is not None:
+        return None
+    return "".join(out)
 
 
 def _maybe_load_adapter_env() -> None:
     """Load SLACK_* keys from the adapter's env file if not in os.environ.
 
-    The adapter's run.sh reads ~/.config/gc-slack-adapter/env. Pack
-    commands are invoked from inside agent sessions that don't inherit
+    The adapter's run.sh reads ${GC_SLACK_ADAPTER_ENV:-${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env}.
+    Pack commands are invoked from inside agent sessions that don't inherit
     that file, so opportunistically read it here.
     """
-    env_path = pathlib.Path(os.environ.get("GC_SLACK_ADAPTER_ENV", str(DEFAULT_ADAPTER_ENV)))
-    if not env_path.exists():
-        return
     needed = {"SLACK_WORKSPACE_ID", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET",
               "GC_API_BASE_URL"}
     if not needed - os.environ.keys():
         return
-    try:
-        for raw in env_path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" not in line:
-                continue
-            # The live env file is written shell-style (`export KEY=value`,
-            # sourced by the adapter's run.sh); without stripping the prefix
-            # every key parses as "export KEY" and nothing loads.
-            if line.startswith("export "):
-                line = line[len("export "):]
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip()
-            if value and value[0] in ("'", '"') and value[-1] == value[0]:
-                value = value[1:-1]
-            if key and key not in os.environ:
-                os.environ[key] = value
-    except OSError:
+    env_path = _adapter_env_path()
+    if env_path is None:
         return
+    try:
+        if not env_path.is_file():
+            return
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return
+    parsed: dict[str, str] = {}
+    for raw in lines:
+        line = raw.lstrip(" \t")
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        # The live env file is written shell-style (`export KEY=value`,
+        # sourced by the adapter's run.sh); without stripping the prefix
+        # every key parses as "export KEY" and nothing loads.
+        if line.startswith("export") and len(line) > 6 and line[6] in (" ", "\t"):
+            line = line[6:].lstrip(" \t")
+        key, _, raw_value = line.partition("=")
+        if not _ENV_KEY_RE.fullmatch(key):
+            continue
+        value = _parse_env_value(raw_value)
+        if value is not None:
+            parsed[key] = value
+    for key, value in parsed.items():
+        if key not in os.environ:
+            os.environ[key] = value
 
 
 _maybe_load_adapter_env()

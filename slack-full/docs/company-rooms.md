@@ -359,12 +359,15 @@ human_root_verified`; consumers must not collapse the two.
 
 Room replies, synthesis, DMs and group DMs preserve Slack mrkdwn, including
 links, quote lines and real newlines. An explicit user tag such as `<@U12345678>`
-can notify a person only when the workspace switchboard confirms the exact
-member is human through `users.info` (`users:read`). The seat still posts with
-its own token. Replies escape broadcasts, including user groups, and tags for
-bots in either the imported directory or the adapter's active copy. If the
-adapter cannot confirm its bot IDs, the command warns and escapes all user
-tags. The composer checks each remaining ID at most once per reply. It stops
+can notify a person only when the seat's reply CLI confirms the exact member is
+human through `users.info` (`users:read`), reading `SLACK_BOT_TOKEN` and a
+matching `SLACK_WORKSPACE_ID` from its environment or the adapter env file
+(`GC_SLACK_ADAPTER_ENV`, or `${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env`).
+The seat still posts with its own token. Replies escape broadcasts, including
+user groups, and tags for bots in either the imported directory or the adapter's
+active copy. If the adapter cannot confirm its bot IDs, or the switchboard
+token or matching workspace ID is unavailable, the command warns on stderr and
+escapes user tags. The composer checks each remaining ID at most once per reply. It stops
 starting lookups after three seconds and uses the remaining time as the
 socket timeout. A request already in progress can take longer. Unknown IDs,
 bot accounts and failed lookups leave the tag escaped without stopping the

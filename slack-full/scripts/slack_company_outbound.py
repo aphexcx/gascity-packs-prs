@@ -1133,11 +1133,26 @@ def compose_synthesis_text(body: str, agents: dict[str, dict[str, Any]], *, team
     # unknown tags shares one lookup budget so failures don't stall the post.
     humans: dict[str, bool] = {}
     deadline = time.monotonic() + 3
+    proof_checked = False
+    proof_unavailable: str | None = None
 
     def guard(match: re.Match[str]) -> str:
+        nonlocal proof_checked, proof_unavailable
         member = match["member"]
         if (serving is None or member is None or not match[0].endswith(">")
-                or not _BOT_USER_ID_RE.fullmatch(member) or member in bot_ids):
+                or not _BOT_USER_ID_RE.fullmatch(member)
+                or member in bot_ids or member == "USLACKBOT"):
+            return escape_body(match[0])
+        if not proof_checked:
+            proof_checked = True
+            proof_unavailable = directory.switchboard_proof_unavailability(team_id)
+            if proof_unavailable is not None:
+                print(
+                    f"warning: cannot verify human user tags ({proof_unavailable}); "
+                    "escaping user tags",
+                    file=sys.stderr,
+                )
+        if proof_unavailable is not None:
             return escape_body(match[0])
         if member not in humans:
             remaining = deadline - time.monotonic()
