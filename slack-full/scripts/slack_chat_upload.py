@@ -94,7 +94,8 @@ def _company_turn_not_older_than(session_id: str, conversation_id: str, message_
     except ImportError:
         return None
     readers = {"room": "read_current_turn", "dm": "read_current_turn_dm",
-               "mpim": "read_current_turn_mpim"}
+               "mpim": "read_current_turn_mpim",
+               "seat_channel": "read_current_turn_seat_channel"}
     try:
         source = outbound.resolve_reply_pointer_source(session_name)
         if source is None:

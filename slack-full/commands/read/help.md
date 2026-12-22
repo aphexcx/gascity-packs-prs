@@ -6,6 +6,10 @@ bot token. No claude.ai MCP, no adapter process in the path — reads
 work whenever slack.com and the adapter env file are reachable, which
 is what makes mayors outage-proof for history recovery.
 
+A seat with its own Slack app reads with that app's token wherever the app
+sits. Where it does not, the switchboard's token reads and a note on stderr
+says so. A seat whose token is missing is refused.
+
 ## Usage
 
 ```

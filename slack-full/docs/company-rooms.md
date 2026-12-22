@@ -67,9 +67,10 @@ apps at 10 workspace-wide; on paid plans bots are not billed member seats
 (switchboard, two agents) fits a Free workspace if slots remain.
 
 The switchboard model satisfies the durable-request-ledger drafts'
-single-admission-owner constraint: per-agent apps observe nothing in rooms,
-so one event stream exists per visibility boundary and one receipt per
-message. If an enclave must not be visible to the shared switchboard, that
+single-admission-owner constraint: per-agent apps observe nothing in
+directory rooms that list them, so one event stream exists per visibility
+boundary and one receipt per message. (A seat's regular app also hears other
+channels, on a road of its own: see "A Seat's Own App in Channels".) If an enclave must not be visible to the shared switchboard, that
 enclave gets its own switchboard app and directory.
 
 ## Membership and Provisioning
@@ -487,6 +488,43 @@ the final phase, after room parity.
   session. Bot-authored DMs deliver nothing in v0 — delegation and results
   stay visible in company rooms; DMs never carry peer authority.
 - Hydration, receipts, retries, and visible-ack semantics match rooms.
+
+## A Seat's Own App in Channels
+
+A seat's app made from [`manifest/app.json`](../manifest/app.json) (the
+regular app, not the minimal `agent-app.json`) hears every public or private
+channel it is invited into. No directory row, room list or room key is
+needed. Each line a person writes there, tagged or not and from whatever
+workspace, wakes that seat's one `dm_bindings` session. A bot's line and the
+seat's own post wake nobody.
+
+- **Its own road.** The seat's copy of a line gets its own receipt
+  (`kind: seat_channel`, keyed by team, channel, ts and app), so it never uses
+  up the switchboard's copy or another seat's. It is retried, redriven and
+  replayed after a restart as a direct message is. `app_mention` and reaction
+  copies are acknowledged and dropped: the message copy carries the tag, and
+  the switchboard forwards reactions.
+- **Directory rooms are unchanged.** In a room whose row lists the seat, the
+  row alone decides when it wakes, and the seat's own copy is dropped
+  (`company_seat_channel_left_to_room` on `/healthz`).
+- **Its own token.** Context, the visible marks and the failure reply use only
+  the seat's token. Without one the line arrives marked
+  `context_unavailable`. `gc slack react`, `gc slack read` and the read-back
+  after a post use it too, wherever the seat's app sits; where Slack answers
+  that it does not (`not_in_channel`, `channel_not_found`, `missing_scope`),
+  the switchboard's app acts as before. A seat with no usable token is
+  refused, never served by the switchboard.
+- **The answer** goes through `gc slack reply-current --turn-ref …` into the
+  line's thread, and only from the session the seat is bound to. The direct
+  messages of the same app stay as described above, allowlist included.
+- **Limits.** A line written while the adapter is down rests on Slack's own
+  retries (turn on Delayed Events for the app): the switchboard's backfill
+  does not read for seat apps. `ACK_REACTION` marks no seat-channel line, since
+  its record is kept per line and would use up the switchboard's.
+
+**This is not a wall.** In a channel shared with another company the pack
+decides which app hears, reads and answers. What the seat may say there, and
+what of ours it may read, is held by its brief and its own gate.
 
 ## Reliability and Loop Controls
 

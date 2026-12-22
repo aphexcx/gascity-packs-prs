@@ -105,6 +105,9 @@ def main(argv: list[str]) -> int:
         )
     except common.AdapterError as exc:
         raise SystemExit(str(exc)) from exc
+    # Set only when the adapter refused the call itself: a seat with no token.
+    if isinstance(result, dict) and result.get("error"):
+        raise SystemExit(f"gc slack react: {result['error']}")
 
     print(json.dumps({
         "conversation_id": conv_id,

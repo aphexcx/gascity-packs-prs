@@ -348,7 +348,12 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			log.Printf("company dm: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
 			continue
 		}
-		body := renderCompanyDMReminder(owner.Name, msg.Text, origin.TS, threadRootTS, hydration, &ptr)
+		body := ""
+		if r.Kind == receiptKindSeatChannel {
+			body = renderSeatChannelReminder(owner, msg, threadRootTS, hydration, &ptr)
+		} else {
+			body = renderCompanyDMReminder(owner.Name, msg.Text, origin.TS, threadRootTS, hydration, &ptr)
+		}
 		result := g.postCompanyMessage(td, body)
 		td.NoticeKind = result.noticeKind
 		td.Attempts++
