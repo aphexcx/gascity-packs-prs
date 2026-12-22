@@ -129,6 +129,28 @@ func (g *companyGateway) deliverSeatChannelReceipt(r *IngressReceipt, origin Rec
 		if !g.seatChannelPersonWrote(dir, msg) {
 			return g.finalizeDMNoDelivery(r, wakeReasonSeatChannelNotAPerson)
 		}
+		// The switchboard's copy may have reached this seat on a road of its
+		// own (company_seat_lines.go).
+		names := []string{seatAgentName(owner.Name)}
+		if bd, bound := g.dmBindStore.Snapshot().BindingFor(owner.Name); bound {
+			ids, _ := resolveSessionIdentifiers(g.cfg, bd.Session)
+			names = append(names, ids...)
+		}
+		woken, busy := g.seatLines.take(origin.ChannelID, origin.TS, names)
+		if busy != nil {
+			// That road is at work now. The receipt stays pending, holds no
+			// dispatch slot, and is asked again when the road has ended.
+			g.deliverWG.Add(1)
+			go func() {
+				defer g.deliverWG.Done()
+				<-busy
+				g.triggerDelivery(origin)
+			}()
+			return deliverPending
+		}
+		if woken || g.switchboardWokeSeat(origin, owner.Name, names) {
+			return g.finalizeDMNoDelivery(r, wakeReasonSeatChannelAlreadyWoken)
+		}
 		g.applyAdmissionAck(r)
 		now := g.now().UTC()
 		if err := g.commitReceipt(r, func(cur *IngressReceipt) {

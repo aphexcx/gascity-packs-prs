@@ -70,7 +70,8 @@ The switchboard model satisfies the durable-request-ledger drafts'
 single-admission-owner constraint: per-agent apps observe nothing in
 directory rooms that list them, so one event stream exists per visibility
 boundary and one receipt per message. (A seat's regular app also hears other
-channels, on a road of its own: see "A Seat's Own App in Channels".) If an enclave must not be visible to the shared switchboard, that
+channels, on a road of its own: see "A Seat's Own App in Channels".)
+If an enclave must not be visible to the shared switchboard, that
 enclave gets its own switchboard app and directory.
 
 ## Membership and Provisioning
@@ -503,7 +504,14 @@ seat's own post wake nobody.
   up the switchboard's copy or another seat's. It is retried, redriven and
   replayed after a restart as a direct message is. `app_mention` and reaction
   copies are acknowledged and dropped: the message copy carries the tag, and
-  the switchboard forwards reactions.
+  the switchboard forwards reactions where it sits. In a channel only the
+  seat's app is in, a person's reaction reaches nobody.
+- **One line, one wake.** Where both apps sit, the switchboard's copy can also
+  reach the seat's session: by a thread the seat posted in, a mention-only
+  binding, a handle address, or a tag in a room whose row does not list it.
+  Whichever copy comes first wakes the seat and the other stands down. The one
+  road this cannot see is gc's own: do not also bind the seat's session to the
+  channel with `bind-room`, or it gets each line twice.
 - **Directory rooms are unchanged.** In a room whose row lists the seat, the
   row alone decides when it wakes, and the seat's own copy is dropped
   (`company_seat_channel_left_to_room` on `/healthz`).
@@ -512,11 +520,17 @@ seat's own post wake nobody.
   `context_unavailable`. `gc slack react`, `gc slack read` and the read-back
   after a post use it too, wherever the seat's app sits; where Slack answers
   that it does not (`not_in_channel`, `channel_not_found`, `missing_scope`),
-  the switchboard's app acts as before. A seat with no usable token is
-  refused, never served by the switchboard.
+  the switchboard's app acts as before. For these three a seat with no usable
+  token is refused, never served by the switchboard. (A new post or upload
+  keeps its own rule: without a seat token it goes out on the switchboard's
+  app and the receipt says so.) Author names are read with the switchboard's
+  app: they are people, not the channel.
 - **The answer** goes through `gc slack reply-current --turn-ref …` into the
   line's thread, and only from the session the seat is bound to. The direct
   messages of the same app stay as described above, allowlist included.
+- **By origin.** A line both apps heard has two receipts. `company-status
+  --origin` lists both; `company-redrive` and `company-redact` ask for
+  `--receipt` then.
 - **Limits.** A line written while the adapter is down rests on Slack's own
   retries (turn on Delayed Events for the app): the switchboard's backfill
   does not read for seat apps. `ACK_REACTION` marks no seat-channel line, since

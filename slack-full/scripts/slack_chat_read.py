@@ -389,12 +389,14 @@ def download_file(url: str, dest: pathlib.Path, token: str) -> None:
 
 
 def spool_files(messages: list[dict[str, Any]], conversation_id: str, store: str,
-                token: str) -> dict[str, str]:
+                token: str, second: str = "") -> dict[str, str]:
     """Download every attachment to the CLI's own namespace at
     ``<store>/<channel>/<ts>-<safe-filename>``, while the adapter uses
     ``<store>/<channel>.adapter/<ts>-<file-index>-<safe-filename>``.
     Returns file-id → local path for the downloads that succeeded;
-    failures warn and are skipped so one bad file doesn't sink the read."""
+    failures warn and are skipped so one bad file doesn't sink the read.
+    ``second`` is tried for a file ``token`` was refused: a direct-message
+    app may read a conversation and not its files."""
     local: dict[str, str] = {}
     base = pathlib.Path(store) / _safe_path_component(conversation_id)
     for msg in messages:
@@ -407,7 +409,12 @@ def spool_files(messages: list[dict[str, Any]], conversation_id: str, store: str
             name = str(f.get("name") or f.get("title") or fid)
             dest = base / f"{ts}-{_safe_path_component(name)}"
             try:
-                download_file(url, dest, token)
+                try:
+                    download_file(url, dest, token)
+                except SlackAPIError:
+                    if not second or second == token:
+                        raise
+                    download_file(url, dest, second)
             except SlackAPIError as exc:
                 print(f"warning: file {fid} ({name}) download failed: {exc}", file=sys.stderr)
                 continue
@@ -549,12 +556,15 @@ def main(argv: list[str]) -> int:
     except SlackAPIError as exc:
         raise SystemExit(f"gc slack read: {_friendly_api_error(exc, conversation_id, thread_ts)}") from exc
 
-    names = {} if args.no_names else resolve_authors(messages, token)
+    # Names are people, not this channel, and a seat's app may lack the scope.
+    switchboard = os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    names = {} if args.no_names else resolve_authors(messages, switchboard or token)
     local_files: dict[str, str] = {}
     if args.download:
         store = args.download_dir.strip() or os.environ.get(
             "INBOUND_FILE_STORE", DEFAULT_INBOUND_FILE_STORE)
-        local_files = spool_files(messages, conversation_id, store, token)
+        local_files = spool_files(messages, conversation_id, store, token,
+                                  second=switchboard if seat else "")
 
     records = [message_record(m, names, local_files) for m in messages]
     if args.as_json:

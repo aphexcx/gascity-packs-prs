@@ -206,6 +206,12 @@ type ReceiptOrigin struct {
 	AppID string `json:"app_id,omitempty"`
 }
 
+// sameLine reports whether two origins name one Slack message, whichever app
+// heard it.
+func (o ReceiptOrigin) sameLine(other ReceiptOrigin) bool {
+	return o.TeamID == other.TeamID && o.ChannelID == other.ChannelID && o.TS == other.TS
+}
+
 // TargetDelivery records the per-session delivery state of a receipt.
 type TargetDelivery struct {
 	Session string `json:"session"`

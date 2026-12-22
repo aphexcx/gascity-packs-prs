@@ -40,6 +40,10 @@ func sessionSlackToken(cfg config, sessionID string) (token, seat string, took t
 	s, ok := resolveSeatAgent(cfg, sessionID)
 	took = time.Since(asked)
 	if !ok {
+		if len(s.Identifiers) == 1 && s.Identifiers[0] != "" {
+			// Only the id the caller gave: gc named no session for it.
+			log.Printf("seat lookup: gc named no session for %s; if it is a seat, the switchboard's app acts for this call", sessionID)
+		}
 		return cfg.slackBotToken, "", took, nil
 	}
 	token, err = seatBotToken(cfg, s.Agent.Name)

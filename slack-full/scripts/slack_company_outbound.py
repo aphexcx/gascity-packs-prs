@@ -2548,7 +2548,10 @@ def _post_dm_family_reply(
         # No mention: key the tuple on the acting identity itself (like synthesis).
         target_agent=acting, target_bot_user_id=src["bot_user_id"],
         team=turn["team_id"], channel=turn["channel_id"], room="",
-        human_root_ts=turn["thread_root_ts"], requester_session=session_name,
+        # A channel thread holds many of the seat's answers: the line answered, not
+        # the thread, tells a repeated "Yes." from a retry of the same post.
+        human_root_ts=turn["ts"] if always_thread else turn["thread_root_ts"],
+        requester_session=session_name,
         body=body, text=text, thread_ts=thread_ts, token=token,
         metadata_nonce="",
         make_metadata=dm_metadata,
