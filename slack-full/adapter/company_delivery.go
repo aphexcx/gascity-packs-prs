@@ -977,7 +977,6 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// and re-persists before any POST.
 	if len(r.Hydration) == 0 && hasPendingBoundTarget(r) {
 		hy := g.hydrate(msg)
-		hy.PrioritySender = g.prioritySender(msg)
 		data, merr := json.Marshal(hy)
 		if merr != nil {
 			log.Printf("company: marshal hydration %s: %v", id, merr)
@@ -1585,7 +1584,7 @@ const (
 //     unrecoverable request-construction error. The caller marks the target
 //     failed rather than retrying forever.
 func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) companyPostResult {
-	payload, err := json.Marshal(gcSessionMessageRequest{Message: body})
+	payload, err := json.Marshal(gcSessionMessageRequest{Message: body, ToolBoundary: true})
 	if err != nil {
 		// Deterministic construction failure: retrying cannot help.
 		return companyPostResult{disposition: postDefinitive, detail: "marshal session-message body: " + err.Error()}
@@ -1660,6 +1659,15 @@ func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) comp
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, companyMaxErrorBodyBytesRead))
 	detail := fmt.Sprintf("%s: %s", resp.Status, strings.TrimSpace(string(respBody)))
 	noticeKind := companyNoticeTransport(resp.StatusCode, respBody, nil)
+	if resp.StatusCode == http.StatusConflict {
+		var problem struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(respBody, &problem) == nil && problem.Type == "urn:gascity:error:idempotency-in-flight" {
+			// The first POST may still be accepting this turn. Reuse its key.
+			return companyPostResult{disposition: postRetryable, detail: detail, noticeKind: noticeKind}
+		}
+	}
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		// 404: the bound session does not exist. Recoverable — the caller keeps

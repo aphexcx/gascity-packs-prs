@@ -685,8 +685,6 @@ type config struct {
 	// Optional (empty OK in Phase 1). Sourced from
 	// SLACK_SWITCHBOARD_BOT_USER_ID.
 	companySelfBotUserID string
-	// Workspace and user IDs for already-admitted human DMs and direct tags.
-	companyPrioritySenders map[string]bool
 	// companyVisibleAcks gates the config-driven visible-ack reactions
 	// (Phase 3b). Off by default: unset/empty/"0" = off, anything else = on.
 	// Sourced from SLACK_COMPANY_VISIBLE_ACKS.
@@ -1254,17 +1252,6 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	cfg.companyAgentAppsPath = envOrFn("SLACK_COMPANY_AGENT_APPS_PATH", defaultCompanyAgentAppsPath)
 	cfg.companyIngressDir = envOrFn("SLACK_COMPANY_INGRESS_DIR", defaultCompanyIngressDir)
 	cfg.companySelfBotUserID = getenv("SLACK_SWITCHBOARD_BOT_USER_ID")
-	if raw := strings.TrimSpace(getenv("SLACK_COMPANY_PRIORITY_SENDERS")); raw != "" {
-		cfg.companyPrioritySenders = make(map[string]bool)
-		for _, entry := range strings.Split(raw, ",") {
-			entry = strings.TrimSpace(entry)
-			team, user, ok := strings.Cut(entry, ":")
-			if !ok || team == "" || user == "" || strings.ContainsAny(user, ":") || strings.ContainsAny(entry, " \t\r\n") {
-				return config{}, fmt.Errorf("SLACK_COMPANY_PRIORITY_SENDERS requires comma-separated team:user pairs")
-			}
-			cfg.companyPrioritySenders[entry] = true
-		}
-	}
 	if raw := getenv("SLACK_COMPANY_CITY_APIS"); raw != "" {
 		cfg.companyCityAPIs = make(map[string]string)
 		for _, pair := range strings.Split(raw, ",") {
@@ -1734,7 +1721,8 @@ type handleAliasDeleteReceipt struct {
 // inject a system reminder into a session that has no binding for the
 // originating Slack conversation.
 type gcSessionMessageRequest struct {
-	Message string `json:"message"`
+	Message      string `json:"message"`
+	ToolBoundary bool   `json:"tool_boundary,omitempty"`
 }
 
 type slackEventEnvelope struct {
@@ -7203,7 +7191,7 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		result.targetSessionID = sessionID
 		cfg.inboundRecovery.observe(result)
 	}()
-	payload, _ := json.Marshal(gcSessionMessageRequest{Message: body})
+	payload, _ := json.Marshal(gcSessionMessageRequest{Message: body, ToolBoundary: true})
 	// PathEscape cityName and sessionID so URL-significant characters
 	// (slash, percent, etc.) cannot alter routing on the gc API side
 	// (sec-S-06). cityName comes from operator config and sessionID is

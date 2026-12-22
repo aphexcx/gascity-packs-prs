@@ -30,9 +30,10 @@ const (
 // ---- fake gc ---------------------------------------------------------------
 
 type gcDelivery struct {
-	path    string
-	idemKey string
-	body    string
+	path         string
+	idemKey      string
+	body         string
+	toolBoundary bool
 }
 
 type fakeGC struct {
@@ -53,13 +54,17 @@ func newFakeGC(t *testing.T) *fakeGC {
 	f := &fakeGC{}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
-		var m gcSessionMessageRequest
+		var m struct {
+			Message      string `json:"message"`
+			ToolBoundary bool   `json:"tool_boundary"`
+		}
 		_ = json.Unmarshal(raw, &m) // errors (e.g. inbound object body) leave Message empty
 		f.mu.Lock()
 		f.calls = append(f.calls, gcDelivery{
-			path:    r.URL.Path,
-			idemKey: r.Header.Get("Idempotency-Key"),
-			body:    m.Message,
+			path:         r.URL.Path,
+			idemKey:      r.Header.Get("Idempotency-Key"),
+			body:         m.Message,
+			toolBoundary: m.ToolBoundary,
 		})
 		reqNum := len(f.calls) - 1
 		hook := f.hook

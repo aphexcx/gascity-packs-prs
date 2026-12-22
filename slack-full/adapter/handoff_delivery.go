@@ -722,7 +722,7 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
 }
 
 func postHandoffCarry(ctx context.Context, cfg config, sessionID, body string, carry inboundHandoffCarry) (deliveryReceipt, error) {
-	payload, err := json.Marshal(gcSessionMessageRequest{Message: body})
+	payload, err := json.Marshal(gcSessionMessageRequest{Message: body, ToolBoundary: true})
 	if err != nil {
 		return deliveryReceipt{}, err
 	}

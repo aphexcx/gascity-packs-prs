@@ -886,7 +886,7 @@ func postMentionOnlyInjection(cfg config, sessionID, body string, confirm mentio
 		msg.injectionStartedAt = started
 		cfg.inboundJournal.recordDirect(cfg, msg, r, sessionID, body)
 	}()
-	payload, _ := json.Marshal(gcSessionMessageRequest{Message: body})
+	payload, _ := json.Marshal(gcSessionMessageRequest{Message: body, ToolBoundary: true})
 	target := fmt.Sprintf("%s/v0/city/%s/session/%s/messages",
 		cfg.gcAPIBase, url.PathEscape(cfg.cityName), url.PathEscape(sessionID))
 	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(payload))
