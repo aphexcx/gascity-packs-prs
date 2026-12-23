@@ -11,11 +11,13 @@ import (
 	"time"
 )
 
-// session_identity.go — which session is posting (gp-78nmn).
+// session_identity.go — which session is posting (gp-bbsdg).
 //
 // A post carries a session id; the rows that name a seat carry session names.
-// gc knows both, and an id names the same session for as long as it exists, so
-// the adapter asks gc once per id and remembers the answer.
+// gc knows both, so the adapter remembers its answer by id. The id stays with
+// its session but the names can change: gc clears them when a session closes,
+// and an alias can come late. So only posts use the memory, and it is asked
+// again in the background. Who is woken is asked of gc every time.
 
 // seatSessionLookupTimeout bounds how long a post or an event waits for gc.
 // A variable so tests can shorten it.
@@ -25,6 +27,10 @@ var seatSessionLookupTimeout = 3 * time.Second
 // gc slower than the wait would otherwise never get an answer remembered, and
 // every post would ask it again.
 const sessionIdentityAskTimeout = 30 * time.Second
+
+// sessionIdentityMaxAge is how old an answer may be before the next post asks
+// gc again. That post does not wait: it uses the old answer.
+const sessionIdentityMaxAge = 5 * time.Minute
 
 // sessionIdentitiesMax caps the remembered ids. A city has far fewer sessions
 // alive at once.
@@ -53,17 +59,22 @@ type sessionIdentityQuestion struct {
 	answer sessionIdentityAnswer // read only after done is closed
 }
 
+type knownSessionIdentity struct {
+	rec gcSessionIdentityRecord
+	at  time.Time
+}
+
 // sessionIdentities remembers gc's answers by session id. A nil one asks gc
 // every time.
 type sessionIdentities struct {
 	mu     sync.Mutex
-	known  map[string]gcSessionIdentityRecord
+	known  map[string]knownSessionIdentity
 	asking map[string]*sessionIdentityQuestion
 }
 
 func newSessionIdentities() *sessionIdentities {
 	return &sessionIdentities{
-		known:  make(map[string]gcSessionIdentityRecord),
+		known:  make(map[string]knownSessionIdentity),
 		asking: make(map[string]*sessionIdentityQuestion),
 	}
 }
@@ -76,9 +87,10 @@ func (s *sessionIdentities) lookup(cfg config, session string) sessionIdentityAn
 		return askGCSessionIdentity(cfg, session, seatSessionLookupTimeout)
 	}
 	s.mu.Lock()
-	if rec, ok := s.known[session]; ok {
+	k, known := s.known[session]
+	if known && k.rec.Alias != "" && time.Since(k.at) < sessionIdentityMaxAge {
 		s.mu.Unlock()
-		return sessionIdentityAnswer{rec: rec, found: true}
+		return sessionIdentityAnswer{rec: k.rec, found: true}
 	}
 	q := s.asking[session]
 	if q == nil {
@@ -87,6 +99,9 @@ func (s *sessionIdentities) lookup(cfg config, session string) sessionIdentityAn
 		go s.ask(cfg, session, q)
 	}
 	s.mu.Unlock()
+	if known {
+		return sessionIdentityAnswer{rec: k.rec, found: true}
+	}
 
 	wait := time.NewTimer(seatSessionLookupTimeout)
 	defer wait.Stop()
@@ -100,17 +115,33 @@ func (s *sessionIdentities) lookup(cfg config, session string) sessionIdentityAn
 
 func (s *sessionIdentities) ask(cfg config, session string, q *sessionIdentityQuestion) {
 	q.answer = askGCSessionIdentity(cfg, session, sessionIdentityAskTimeout)
-	s.mu.Lock()
-	// Only an id is remembered: a name or an alias can move to a new session.
-	if q.answer.found && q.answer.rec.ID == session {
-		if len(s.known) >= sessionIdentitiesMax {
-			s.known = make(map[string]gcSessionIdentityRecord)
-		}
-		s.known[session] = q.answer.rec
+	switch {
+	case q.answer.failed: // no answer changes nothing
+	case q.answer.rec.ID == session:
+		s.keep(q.answer.rec)
+	default:
+		// gc knows no such session, or session is a name or an alias, which
+		// can move to a new session.
+		s.mu.Lock()
+		delete(s.known, session)
+		s.mu.Unlock()
 	}
+	s.mu.Lock()
 	delete(s.asking, session)
 	s.mu.Unlock()
 	close(q.done)
+}
+
+func (s *sessionIdentities) keep(rec gcSessionIdentityRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.known) >= sessionIdentitiesMax {
+		for id := range s.known {
+			delete(s.known, id)
+			break
+		}
+	}
+	s.known[rec.ID] = knownSessionIdentity{rec: rec, at: time.Now()}
 }
 
 func askGCSessionIdentity(cfg config, session string, timeout time.Duration) sessionIdentityAnswer {

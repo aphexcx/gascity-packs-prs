@@ -437,7 +437,7 @@ func mergeBindingIdentifiers(b mentionOnlyBinding, ids []string) mentionOnlyBind
 func canonicalClaimSessionID(cfg config, b mentionOnlyBinding) string {
 	if strings.TrimSpace(cfg.gcAPIBase) != "" && strings.TrimSpace(cfg.cityName) != "" {
 		for _, id := range b.identifiers() {
-			rec := cfg.sessionIdentities.lookup(cfg, id).rec
+			rec := askGCSessionIdentity(cfg, id, seatSessionLookupTimeout).rec
 			if rec.ID == "" {
 				continue
 			}
