@@ -1229,7 +1229,7 @@ def _slack_web_post(
         status = exc.code
         headers = {k: v for k, v in (exc.headers or {}).items()}
     except (TimeoutError, urllib.error.URLError, OSError) as exc:
-        # urllib raises URLError only while it connects and sends, so Slack never
+        # urllib raises URLError when it cannot connect or send, so Slack never
         # had the whole request. An error after that comes as it is.
         unsent = isinstance(exc, urllib.error.URLError)
         raise (PostNotTakenError if unsent else TransientPostError)(
@@ -1544,16 +1544,18 @@ def prune(retention_seconds: int = PRUNE_RETENTION_SECONDS) -> dict[str, int]:
             watermark_nonce[key] = intent["nonce"]
 
     for intent in all_intents:
-        # A room reply's key names the turn it answers, and that turn is swept
-        # before its intent is this old. Nobody asks for the reply again, so it
-        # needs no watermark, and one that was never confirmed goes too.
+        # A room reply's key names the turn it answers. The adapter sweeps that
+        # turn after the same retention, once an hour, so a day later nobody can
+        # ask for the reply again: it needs no watermark, and one that was never
+        # confirmed goes too.
         room_reply = intent["op"] == "room"
         if intent["status"] not in _INTENT_TERMINAL and not room_reply:
             continue
         if watermark_nonce.get(_tuple8(intent)) == intent["nonce"] and not room_reply:
             continue  # retain the per-tuple watermark
         updated = _parse_rfc3339(intent.get("updated_at", "")) or _parse_rfc3339(intent.get("created_at", ""))
-        if updated is None or (now - updated).total_seconds() <= retention:
+        keep = retention + (86400 if room_reply else 0)
+        if updated is None or (now - updated).total_seconds() <= keep:
             continue
         try:
             os.unlink(_intent_path(intent["nonce"]))

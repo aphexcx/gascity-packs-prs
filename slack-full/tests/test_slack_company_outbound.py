@@ -1130,20 +1130,32 @@ def test_room_reply_found_later_records_its_activity_once(env, tmp_path) -> None
 def test_prune_removes_old_room_replies(env) -> None:
     """The key of a room reply names its turn. Once the turn is gone nobody asks
     for the reply again, so nothing of it is kept, also when it was never
-    confirmed."""
+    confirmed. An unconfirmed post of another kind stays."""
+    from datetime import timedelta
     _write_room_turn(env)
     env._slack_web_post = _mock_ok([])
     _room_reply(env, "posted")
     _lose_the_answer(env, [])
     _room_reply(env, "unconfirmed")
-    assert {i["status"] for i in env.list_intents()} == {"published", "posting"}
-    for intent in env.list_intents():
-        env.write_intent(dict(intent, updated_at="2000-01-01T00:00:00Z"))
-    env._slack_web_post = _mock_ok([])
-    assert _room_reply(env, "new")["status"] == "posted"
-    [kept] = env.list_intents()
-    assert kept["updated_at"] != "2000-01-01T00:00:00Z"
-    assert [p.name for p in env.locks_dir().iterdir()] == [env.intent_lock_name(kept["nonce"])]
+    assert env.run_delegate(to="riley", body="unconfirmed", origin_ts="", turn_ref=ROOM_TURN,
+                            session_name="ollie-main")["status"] == "parked"
+    # A later one in the same words, so the first is not kept as the newest.
+    [parked] = [i for i in env.list_intents() if i["op"] == "delegation"]
+    env.write_intent(dict(parked, nonce="gcs-later000000000000", retry_seq=1, status="failed"))
+
+    def after(**age):
+        for intent in env.list_intents():
+            env.write_intent(dict(
+                intent, updated_at=env._rfc3339(env._now() - timedelta(**age))))
+        env.prune()
+        return sorted((i["op"], i["status"]) for i in env.list_intents())
+
+    # The adapter sweeps the turns of the seven days once an hour.
+    delegations = [("delegation", "failed"), ("delegation", "posting")]
+    assert after(days=7, hours=2) == delegations + [("room", "posting"), ("room", "published")]
+    assert after(days=9) == delegations
+    assert [p.name for p in env.locks_dir().glob("intent-*")] == [
+        env.intent_lock_name(parked["nonce"])]
 
 
 def test_session_name_aliases_dot_dunder():
