@@ -518,6 +518,9 @@ def format_own_app_fallback_notice(result: Any, *, conversation_id: str = "") ->
         str(conv.get("ConversationID") or conv.get("conversation_id") or "")
         if isinstance(conv, dict) else ""
     )
+    if own_app_err == "session_lookup_failed":
+        return ("posted on the mayor's app: gc did not say in time which session this is, "
+                "so if it has an app of its own, that app was not used (session_lookup_failed)")
     if own_app_err in ("not_in_channel", "channel_not_found"):
         where = f" of {chan}" if chan else ""
         return f"posted on the mayor's app: {agent}'s own app is not a member{where}"

@@ -26,6 +26,7 @@ type agentBoundCase struct {
 	agent       string               // agent the room is bound to in gc
 	status      string               // binding status, "" means active
 	roomCode    int                  // status code of the by-room query, 0 means 200
+	remembered  []gcSessionIdentityRecord
 }
 
 // runAgentBoundReply sends one untagged human reply through the legacy lane
@@ -35,6 +36,7 @@ func runAgentBoundReply(t *testing.T, c agentBoundCase) (roomCopies int, direct 
 	slackStub, _ := newReactionRecordingSlackStub(t)
 	withSlackAPIStub(t, slackStub)
 	records := map[string]string{
+		"ci-closed":    `{"id":"ci-closed","alias":"","session_name":""}`, // gc clears the names for the successor
 		"ci-front":     `{"id":"ci-front","alias":"boxes-intake","session_name":"boxes-intake"}`,
 		"ci-back":      `{"id":"ci-back","alias":"back","session_name":"back-desk"}`,
 		"back-desk":    `{"id":"ci-back","alias":"back","session_name":"back-desk"}`,
@@ -96,6 +98,10 @@ func runAgentBoundReply(t *testing.T, c agentBoundCase) (roomCopies int, direct 
 	fix := newSeatPublishFixture(t, srv.URL, &df, &bf, &dmf, writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken}))
 	cfg.companyGateway = fix.cfg.companyGateway
 	cfg.companySecretsDir = fix.secrets
+	cfg.sessionIdentities = newSessionIdentities()
+	for _, rec := range c.remembered {
+		cfg.sessionIdentities.keep(rec)
+	}
 	for _, p := range c.posters {
 		cfg.ownThreads.record(agentBoundRoom, agentBoundThread, p)
 	}
@@ -227,5 +233,19 @@ func TestParseCompanyBindings_PostsOnlyOfTheWrongTypeIsDroppedAlone(t *testing.T
 		if s, ok := b.SessionFor("dynasty", "boxes-intake"); !ok || s != "front" {
 			t.Errorf("posts_only %s: room wake = %q %v, want front", posts, s, ok)
 		}
+	}
+}
+
+// A post remembers who a session is; a wake asks gc every time. The seat's
+// closed session is still remembered under the name its successor now has, and
+// the reply must reach the successor.
+func TestSeatOwnThread_AsksGCAndNotTheMemory(t *testing.T) {
+	_, direct, _ := runAgentBoundReply(t, agentBoundCase{
+		posters:    []string{"ci-closed", "ci-front"},
+		agent:      "someone-else",
+		remembered: []gcSessionIdentityRecord{{ID: "ci-closed", Alias: "boxes-intake", Name: "boxes-intake"}},
+	})
+	if len(direct) != 1 || direct[0] != "ci-front" {
+		t.Fatalf("direct copies = %v, want one to ci-front, the live session", direct)
 	}
 }

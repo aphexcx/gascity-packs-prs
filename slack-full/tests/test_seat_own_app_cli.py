@@ -159,6 +159,25 @@ def test_upload_missing_scope_fallback_prints_plain_sentence_and_exits_zero(
     assert "missing_scope" in captured.err
 
 
+def test_failed_session_lookup_is_said_and_exits_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ptc_mod, common = _load("slack_chat_publish_to_channel")
+    monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0123")
+    monkeypatch.setenv("GC_SESSION_ID", "ci-wisp-octavia")
+    receipt = _fallback_receipt("session_lookup_failed")
+    del receipt["metadata"]["own_app_agent"]  # gc did not say who it is
+    monkeypatch.setattr(common, "publish_to_channel_via_adapter", lambda **kwargs: receipt)
+
+    assert ptc_mod.main(["--conversation-id", "C0123", "--body", "hello"]) == 0
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)["metadata"]
+    assert (out["posted_as"], out["own_app"]) == ("switchboard", "session_lookup_failed")
+    assert "posted on the mayor's app: gc did not say in time which session this is" in captured.err
+    # Said to any session gc did not name, so it must not claim an app exists.
+    assert "if it has an app of its own" in captured.err
+
+
 def test_own_app_success_prints_no_fallback_stderr(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
