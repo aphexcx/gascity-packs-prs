@@ -894,8 +894,8 @@ type config struct {
 	// turn-dedup (item 5). Nil-safe: nil preserves the historical
 	// double-dispatch behavior.
 	bindingCheck *bindingCheckCache
-	// sessionIdentities remembers which session an id is. Nil-safe: nil
-	// asks gc for every post.
+	// sessionIdentities remembers which session an id is, for posts.
+	// Nil-safe: nil asks gc every time.
 	sessionIdentities *sessionIdentities
 	// eventWG tracks the detached per-event processing goroutines
 	// spawned by handleSlackEvents so shutdown can await them BEFORE
@@ -5050,8 +5050,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				seenClaimIDs[t.claimSessionID] = true
 			}
 		}
+		asking := cfg
+		asking.sessionIdentities = nil // a poster may have closed since: a wake never uses the memory
 		for _, poster := range ownThreadPosters {
-			seat, ok := resolvePublishSeat(cfg, poster)
+			seat, ok := resolvePublishSeat(asking, poster)
 			if !ok || seat.PostsOnly {
 				continue
 			}

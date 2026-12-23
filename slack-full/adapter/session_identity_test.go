@@ -21,6 +21,7 @@ type slowIdentityGC struct {
 	delay   atomic.Int64 // nanoseconds
 	status  atomic.Int64 // 0 means 200
 	lookups atomic.Int64
+	record  atomic.Value // string, the session record; unset means the front desk's
 }
 
 func (g *slowIdentityGC) serve(t *testing.T) *httptest.Server {
@@ -37,10 +38,25 @@ func (g *slowIdentityGC) serve(t *testing.T) *httptest.Server {
 			w.WriteHeader(int(code))
 			return
 		}
+		if rec, ok := g.record.Load().(string); ok {
+			_, _ = fmt.Fprint(w, rec)
+			return
+		}
 		_, _ = fmt.Fprint(w, `{"id":"ci-front","alias":"boxes-intake","session_name":"boxes-intake"}`)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// untilSeat resolves ci-front until it is a seat, or is none.
+func untilSeat(t *testing.T, cfg config, seat bool, what string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if _, ok := resolvePublishSeat(cfg, "ci-front"); ok == seat {
+			return
+		}
+	}
+	t.Fatal(what)
 }
 
 func identityFixture(t *testing.T, gcURL string, withRow bool) seatPublishFixture {
@@ -101,18 +117,62 @@ func TestSessionIdentity_SlowAnswerIsKeptForTheNextPost(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, ok := resolvePublishSeat(fix.cfg, "ci-front"); ok {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the slow answer was never kept")
-		}
-	}
+	untilSeat(t, fix.cfg, true, "the slow answer was never kept")
 	if n := gc.lookups.Load(); n != 1 {
 		t.Fatalf("lookups = %d, want 1: posts of one session share the lookup in flight", n)
 	}
+}
+
+// The id stays, the names can change: an old answer is served at once and asked
+// again, and one without an alias is asked again every time.
+func TestSessionIdentity_ChangedNamesAreNoticed(t *testing.T) {
+	const full = `{"id":"ci-front","alias":"boxes-intake","session_name":"boxes-intake"}`
+	const noAlias = `{"id":"ci-front","alias":"","session_name":"s-ci-front"}`
+	age := func(cfg config) {
+		s := cfg.sessionIdentities
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		k := s.known["ci-front"]
+		k.at = k.at.Add(-sessionIdentityMaxAge)
+		s.known["ci-front"] = k
+	}
+
+	t.Run("an alias that comes late", func(t *testing.T) {
+		gc := &slowIdentityGC{}
+		gc.record.Store(noAlias)
+		fix := identityFixture(t, gc.serve(t).URL, true)
+		if _, ok := resolvePublishSeat(fix.cfg, "ci-front"); ok {
+			t.Fatal("a seat before gc names it")
+		}
+		gc.record.Store(full)
+		untilSeat(t, fix.cfg, true, "the late alias was never noticed")
+	})
+	t.Run("a name that moved away", func(t *testing.T) {
+		gc := &slowIdentityGC{}
+		fix := identityFixture(t, gc.serve(t).URL, true)
+		untilSeat(t, fix.cfg, true, "not a seat at first")
+		gc.record.Store(noAlias)
+		age(fix.cfg)
+		if _, ok := resolvePublishSeat(fix.cfg, "ci-front"); !ok {
+			t.Fatal("an old answer must be served while gc is asked again")
+		}
+		untilSeat(t, fix.cfg, false, "the change was never noticed")
+	})
+	t.Run("gc fails, then knows no such session", func(t *testing.T) {
+		gc := &slowIdentityGC{}
+		fix := identityFixture(t, gc.serve(t).URL, true)
+		untilSeat(t, fix.cfg, true, "not a seat at first")
+		gc.status.Store(http.StatusServiceUnavailable)
+		age(fix.cfg)
+		for i := 0; i < 3; i++ {
+			if _, ok := resolvePublishSeat(fix.cfg, "ci-front"); !ok {
+				t.Fatal("a failed question must not cost what is known")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		gc.status.Store(http.StatusNotFound)
+		untilSeat(t, fix.cfg, false, "a session gc does not know was still remembered")
+	})
 }
 
 func TestSessionIdentity_FailureIsNotRemembered(t *testing.T) {

@@ -174,6 +174,8 @@ def test_failed_session_lookup_is_said_and_exits_zero(
     out = json.loads(captured.out)["metadata"]
     assert (out["posted_as"], out["own_app"]) == ("switchboard", "session_lookup_failed")
     assert "posted on the mayor's app: gc did not say in time which session this is" in captured.err
+    # Said to any session gc did not name, so it must not claim an app exists.
+    assert "if it has an app of its own" in captured.err
 
 
 def test_own_app_success_prints_no_fallback_stderr(

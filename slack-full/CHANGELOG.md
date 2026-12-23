@@ -60,9 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
   adapter asked gc before every post which session was posting, and after 3
-  seconds took a seat for an ordinary session. It now asks once per session
-  id and remembers the answer; an answer slower than the wait serves the next
-  post. A post or upload that still goes out on the switchboard app for want
+  seconds took a seat for an ordinary session. It now remembers the answer by
+  session id and asks again in the background once it is 5 minutes old; an
+  answer slower than the wait serves the next post. Who is woken is still asked
+  of gc every time. A post or upload that still goes out on the switchboard app for want
   of an answer says so: `own_app=session_lookup_failed` in the receipt and one
   sentence on stderr.
 - **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
