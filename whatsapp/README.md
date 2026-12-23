@@ -174,8 +174,9 @@ is read that way (tolerated, never rewritten).
     snapshot and a failed read change nothing and write nothing;
   - **the mayor's answer**: a delivered `gc whatsapp publish --reply-to <id>`
     or a placed `gc whatsapp react` that names the message, from a session the
-    message was sent to. It settles only the message it names. A send that
-    failed, a reaction taken away and a terminal hold are left as they are.
+    message was sent to or the mayor's current one. It settles only the message
+    it names. A send that failed, a reaction taken away and a terminal hold are
+    left as they are.
 
   **What stays open.** A message Claude Code takes in the middle of a turn is
   not a user turn in its log, and gc leaves it out of the transcript answer:

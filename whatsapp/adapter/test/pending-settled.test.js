@@ -400,6 +400,15 @@ test('a failed route lookup for one message does not keep the look from another;
   assert.deepEqual(limits, [60000]);
 });
 
+test('sent to a session that is gone since: the mayor answers from its new one, and that settles it', async (t) => {
+  const w = await engine(t, { policy: () => ({ ...PENDING, sessionId: 's-before' }) });
+  const id = w.gw.addText(OWNER, 'wamid.MOVED', 'please confirm');
+  await w.until(() => w.journal.entries.get(rid('wamid.MOVED'))?.accepted, 'gc\'s pending answer');
+  assert.deepEqual(w.journal.entries.get(rid('wamid.MOVED')).members, ['s-before']);
+  await w.answer('wamid.MOVED');
+  await w.until(() => w.gw.acked.has(id), 'the ack on the answer');
+});
+
 test('a terminal hold is the operator\'s: an answer does not resolve it', async (t) => {
   const w = await engine(t, { policy: () => ({ ...PENDING, terminal: true }) });
   const id = w.gw.addText(OWNER, 'wamid.HELD', 'held');

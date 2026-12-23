@@ -966,16 +966,16 @@ export function createInbound({
   // reply, a reaction): the proof that it was read which a handoff cannot
   // take away, and the only one for a message taken in the middle of a turn,
   // which gc's transcript answer leaves out. It counts from a session the
-  // message was sent to. A terminal hold stays the operator's.
+  // message was sent to, or from the routed agent's current one. A terminal
+  // hold stays the operator's.
   async function answered({ conversationId, messageId, sessionId, by }) {
     const e = entries().get(ridFor(messageId));
     if (!e || e.conversationId !== conversationId || !e.posts) return;
     try {
-      const known = sessionsOf(e);
-      const sessions = known.length ? known : await targetSessions();
+      const theirs = sessionsOf(e).includes(sessionId) || (await targetSessions()).includes(sessionId);
       if (settled(e.rid) || entryState(e) === 'held') return;
-      if (!sessions.includes(sessionId)) {
-        log(`${ref(e.rid)}: a ${by} from session ${sessionId || '(unnamed)'}, which this message was not sent to; not settled by it`);
+      if (!theirs) {
+        log(`${ref(e.rid)}: a ${by} from session ${sessionId || '(unnamed)'}, neither one it was sent to nor the mayor's; not settled by it`);
         return;
       }
       await markDelivered(e.rid, by);
