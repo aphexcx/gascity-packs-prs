@@ -211,7 +211,7 @@ test('one read a minute serves every pending message of a session', async (t) =>
 
 // --- a step held open while the answer arrives ---------------------------------
 
-async function engine(t, { policy, hold }) {
+async function engine(t, { policy, hold, media }) {
   const dir = tempDir('wa-settle-');
   const clock = createTestClock(dir);
   const gw = await startFakeGateway({ clock });
@@ -219,11 +219,13 @@ async function engine(t, { policy, hold }) {
   gc.policy = policy;
   const stateDir = path.join(dir, '.gc', 'whatsapp');
   const journal = openJournal({ stateDir, clock: clock.now });
+  const deadLetters = createDeadLetters({ stateDir });
   const logs = [];
   const client = createGcClient({ base: gc.url, city: CITY });
   const inbound = createInbound({
     journal,
-    deadLetters: createDeadLetters({ stateDir }),
+    deadLetters,
+    media,
     city: CITY,
     clock: clock.now,
     gateway: createGatewayClient({ url: gw.url, credential: CREDENTIAL }),
@@ -252,7 +254,8 @@ async function engine(t, { policy, hold }) {
     }
   }
   const answer = (pmid) => inbound.answered({ conversationId: OWNER, messageId: pmid, sessionId: 's-mayor', by: 'reply' });
-  return { clock, gw, gc, journal, logs, inbound, until, pump, answer };
+  const lines = (pmid) => fs.readFileSync(journal.file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((line) => line.rid === rid(pmid));
+  return { clock, gw, gc, journal, deadLetters, logs, lines, inbound, until, pump, answer };
 }
 
 test('answered while gc still holds the POST open: the pending answer that comes after it does not reopen the message', async (t) => {
@@ -274,34 +277,79 @@ test('answered while gc still holds the POST open: the pending answer that comes
   assert.equal(w.gw.acked.has(id), true);
 });
 
-test('answered between the in-doubt look and the second post: the copy is not sent', async (t) => {
-  let probing;
-  let go;
-  const reached = new Promise((resolve) => { probing = resolve; });
-  const held = new Promise((resolve) => { go = resolve; });
-  let forgotten = false;
-  const w = await engine(t, {
-    policy: onlyFirst(),
-    hold: (client) => ({
-      sessionTranscript: async (...args) => {
-        const answer = await client.sessionTranscript(...args);
-        if (forgotten) { probing(); await held; }
-        return answer;
-      },
-    }),
+// Holds one of the engine's own steps open: pass() waits, once on, until release().
+function latch() {
+  const l = { on: false, hit: false };
+  const open = new Promise((resolve) => { l.release = resolve; });
+  l.pass = async () => { if (l.on) { l.hit = true; await open; } };
+  return l;
+}
+
+const image = (id) => ({ from: OWNER, id, timestamp: '1', type: 'image', image: { id: 'media-1', mime_type: 'image/jpeg' } });
+
+for (const race of [
+  {
+    name: 'the in-doubt look, which found nothing',
+    hold: (client, l) => ({ sessionTranscript: async (...args) => { const answer = await client.sessionTranscript(...args); await l.pass(); return answer; } }),
+  },
+  {
+    name: 'the in-doubt look, which found it too',
+    plan: { logPaste: true },
+    hold: (client, l) => ({ sessionTranscript: async (...args) => { const answer = await client.sessionTranscript(...args); await l.pass(); return answer; } }),
+  },
+  {
+    name: 'the download of the picture for the second copy',
+    message: image,
+    media: (l) => ({ hydrate: async () => { await l.pass(); return { ok: true }; }, describe: () => '[a picture]' }),
+  },
+  {
+    name: 'a read-back that then says failed',
+    hold: (client, l) => ({ receipt: async (id) => { await l.pass(); return client.receipt(id); } }),
+    then: (w) => w.gc.conclude([...w.gc.receipts.keys()][0], { status: 'failed', delivered_bytes: 0 }),
+  },
+  {
+    name: 'a POST that gc then refuses',
+    fromTheStart: true,
+    hold: (client, l) => ({ postInbound: async (m) => { await client.postInbound(m); await l.pass(); throw Object.assign(new Error('HTTP 400'), { status: 400 }); } }),
+    then: () => {},
+  },
+]) {
+  test(`answered during ${race.name}: no second copy, no dead letter, settled once`, async (t) => {
+    const l = latch();
+    l.on = Boolean(race.fromTheStart);
+    const w = await engine(t, { policy: onlyFirst(race.plan), hold: race.hold && ((client) => race.hold(client, l)), media: race.media?.(l) });
+    w.gw.ackBehaviour.push(500); // while the ack is owed, only the journal says it is settled
+    const id = w.gw.addDelivery({ wa_id: OWNER, message: race.message?.('wamid.RACE') ?? { from: OWNER, id: 'wamid.RACE', timestamp: '1', type: 'text', text: { body: 'please confirm' } } });
+    const entry = () => w.journal.entries.get(rid('wamid.RACE'));
+    if (!race.fromTheStart) {
+      await w.until(() => entry()?.accepted, 'gc\'s pending answer');
+      l.on = true;
+      (race.then ?? (() => w.gc.restart()))(w);
+      w.clock.advance(5000);
+    }
+    await w.until(() => l.hit, 'the held step');
+    await w.answer('wamid.RACE');
+    l.release();
+    await w.pump(75000);
+    assert.equal(w.gc.count('wamid.RACE'), 1, 'one POST in all');
+    assert.equal(w.deadLetters.count(), 0);
+    assert.equal(w.lines('wamid.RACE').filter((line) => line.verdict === 'delivered').length, 1);
+    w.gw.ackBehaviour.splice(0, Infinity, 'ok');
+    await w.pump(75000);
+    assert.equal(w.gw.acked.has(id), true);
   });
-  const id = w.gw.addText(OWNER, 'wamid.RACE', 'please confirm');
-  await w.until(() => w.journal.entries.get(rid('wamid.RACE'))?.accepted, 'gc\'s pending answer');
-  w.gc.restart();
-  forgotten = true;
-  w.clock.advance(5000);
-  await w.until(() => w.logs.some((line) => line.includes('receipt reads unknown')), 'the in-doubt rule');
-  await reached;
-  await w.answer('wamid.RACE');
-  go();
-  await w.pump(75000);
-  assert.equal(w.gc.count('wamid.RACE'), 1);
-  assert.equal(w.gw.acked.has(id), true);
+}
+
+test('a session whose log cannot be read does not keep the look from another', async (t) => {
+  const w = await engine(t, { policy: (pmid) => ({ ...PENDING, logPaste: true, sessionId: pmid === 'wamid.S1' ? 's-broken' : 's-mayor' }) });
+  w.gc.logs.set('s-broken', []);
+  w.gc.sessionMode.set('s-broken', 500);
+  const broken = w.gw.addText(OWNER, 'wamid.S1', 'one');
+  const good = w.gw.addText(OWNER, 'wamid.S2', 'two');
+  await w.until(() => ['wamid.S1', 'wamid.S2'].every((pmid) => w.journal.entries.get(rid(pmid))?.accepted), 'both pending answers');
+  await w.pump(15000);
+  await w.until(() => w.gw.acked.has(good), 'the look at the other session');
+  assert.equal(w.gw.held(broken), true);
 });
 
 // An older gc answers a slow fan-out with a bare pending receipt and names

@@ -2,10 +2,10 @@
 
 ## Unreleased (gp-5ohlp)
 
-- A message the mayor read and answered no longer comes a second time after a
-  handoff. While gc still calls a message pending, the adapter looks at the
-  session's log once a minute and settles it at the first find. The mayor's
-  delivered reply or reaction that names the message settles it too.
+- A message gc still calls pending no longer waits for gc alone, so a handoff
+  no longer brings back what the mayor had read. The adapter looks at the
+  session's log once a minute and settles the message at the first find. The
+  mayor's delivered reply or reaction that names the message settles it too.
 - A message that reached no session still comes again, once, with its mark.
   What counts as proof in the log is unchanged.
 - Still open: a message taken in the middle of a turn is not in gc's
