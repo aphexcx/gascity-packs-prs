@@ -662,6 +662,7 @@ func TestAckedLiveLineWaitsForEveryEarlierLine(t *testing.T) {
 	t.Run("after_a_failed_hand_off", func(t *testing.T) {
 		g, url := newRouteFakeGC(t)
 		m := newRouteTestManager(t, url, t.TempDir())
+		clock := stoppedClock(m)
 		idA, _ := routeAdmit(t, m, "C0ORDER1", "1700000651.000651", "ORDER_ONE")
 		incA, runA, canA, _, leaveA := m.PrepareLiveDispatch(ctx, "s-a", idA)
 		if leaveA || !m.AcquireDispatchClaim(idA) {
@@ -674,6 +675,7 @@ func TestAckedLiveLineWaitsForEveryEarlierLine(t *testing.T) {
 		if !leave {
 			routeLivePost(t, m, idB, taggedB, inc, can, run)
 		}
+		clock(retryAt(m, idA).Sub(m.now())) // the first line goes again at its retry time, not before
 		m.tick(ctx)
 		_, received, _ := g.snapshot()
 		t.Logf("leaveB=%v received=%v", leave, routeSuffixes(received))
