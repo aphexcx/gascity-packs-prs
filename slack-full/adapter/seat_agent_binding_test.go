@@ -211,3 +211,21 @@ func TestParseCompanyBindings_FaultyPostsOnlyRowsNeverCostARoomItsWake(t *testin
 		t.Fatalf("posts-only = %v, want back__desk as boxes-intake alone", b.postsOnly)
 	}
 }
+
+func TestParseCompanyBindings_PostsOnlyOfTheWrongTypeIsDroppedAlone(t *testing.T) {
+	dir, err := ParseCompanyDirectory(marshalDirectory(t, standardSeatDirectory()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for posts, warned := range map[string]int{`null`: 0, `{}`: 1, `"back"`: 1, `[1]`: 1, `[{"agent":"boxes-intake","session":7}]`: 1} {
+		raw := `{"schema_version":1,"bindings":[{"room":"dynasty","agent":"boxes-intake","session":"front"}],"posts_only":` + posts + `}`
+		b, warnings, err := ParseCompanyBindings([]byte(raw), dir)
+		if err != nil || len(warnings) != warned || len(b.postsOnly) != 0 {
+			t.Errorf("posts_only %s: err = %v, warnings = %q; want no error and %d warning(s)", posts, err, warnings, warned)
+			continue
+		}
+		if s, ok := b.SessionFor("dynasty", "boxes-intake"); !ok || s != "front" {
+			t.Errorf("posts_only %s: room wake = %q %v, want front", posts, s, ok)
+		}
+	}
+}
