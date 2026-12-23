@@ -2035,6 +2035,65 @@ def test_guard_crash_fails_open_to_unguarded_body(
 
 
 # --------------------------------------------------------------------------
+# No inbound to answer (gp-c1kg6): the saved binding names the room only when
+# it is the session's one room.
+# --------------------------------------------------------------------------
+
+
+def _reply_without_inbound(
+        monkeypatch: pytest.MonkeyPatch, bindings: dict[str, list[tuple[str, str]]],
+) -> tuple[Any, list[dict[str, Any]]]:
+    """gc with no inbound event; ``bindings`` maps an identity to (room, status)."""
+    rc, common = _import_modules()
+    posts: list[dict[str, Any]] = []
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        if method == "POST":
+            posts.append(body or {})
+            return {"Receipt": {"Delivered": True, "MessageID": "9.000"}}
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.path.endswith("/sessions"):
+            return {"items": [{"id": "gc-test-session", "alias": "test-agent"}]}
+        if parsed.path.endswith("/extmsg/bindings"):
+            identity = urllib.parse.parse_qs(parsed.query)["session_id"][0]
+            return {"items": [
+                {"Status": status, "Conversation": {
+                    "scope_id": "test-city", "provider": "slack", "account_id": "T0TESTWS",
+                    "conversation_id": room, "kind": "room"}}
+                for room, status in bindings.get(identity, [])]}
+        return {"items": []}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    return rc, posts
+
+
+@pytest.mark.parametrize("bindings", [
+    {"gc-test-session": [("C0ROOM1", "active"), ("C0ROOM2", "active")]},
+    {"gc-test-session": [("C0ROOM1", "active")], "test-agent": [("C0ROOM2", "active")]},
+], ids=["by-session", "by-session-and-agent-name"])
+def test_no_inbound_and_two_bound_rooms_refuses(
+        monkeypatch: pytest.MonkeyPatch, bindings: dict[str, list[tuple[str, str]]]) -> None:
+    rc, posts = _reply_without_inbound(monkeypatch, bindings)
+    with pytest.raises(SystemExit) as exc:
+        rc.main(["--session", "gc-test-session", "--body", "hello"])
+    assert "bound to 2 rooms" in str(exc.value)
+    assert posts == []
+
+
+@pytest.mark.parametrize("bindings", [
+    [("C0ROOM1", "active")],
+    [("C0ROOM1", "active"), ("C0ROOM1", "active")],
+    [("C0ROOM1", "active"), ("C0ROOM2", "ended")],
+], ids=["one", "one-bound-twice", "other-ended"])
+def test_no_inbound_and_one_bound_room_still_replies_there(
+        monkeypatch: pytest.MonkeyPatch, bindings: list[tuple[str, str]]) -> None:
+    rc, posts = _reply_without_inbound(monkeypatch, {"gc-test-session": bindings})
+    assert rc.main(["--session", "gc-test-session", "--body", "hello"]) == 0
+    assert [p["conversation"]["conversation_id"] for p in posts] == ["C0ROOM1"]
+
+
+# --------------------------------------------------------------------------
 # Mention-only deliveries vs company pointers (jg-vobf70 round 4 — citadel
 # gate MAJOR on PR #35): a company-room/DM pointer must not intercept
 # `reply-current --thread-current` when a NEWER mention-only delivery is the
