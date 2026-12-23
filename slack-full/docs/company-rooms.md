@@ -385,9 +385,15 @@ A live tag wakes by the rules above. A seat that tags another member seat in a
 room wakes it as `peer_input`. A further seat tagged in the body of a delegation
 or a result wakes the same way: only the named target gets `peer_delegation`,
 and only the recorded requester gets `peer_result`. A seat's own post
-never wakes that seat. Two seats that keep tagging each other keep waking each
-other; the adapter sets no limit on the number of turns. A tag of an agent the
-directory does not list, such as another city's, wakes nobody in this city.
+never wakes that seat. A tag of an agent the directory does not list, such as
+another city's, wakes nobody in this city.
+
+After three posts in a row that woke seats as `peer_input` in one thread, the
+next such tag wakes nobody until a human writes in that thread: the post stands
+in Slack as written, its receipt ends as `no_delivery` with the reason
+`peer_turn_limit`, and the adapter logs one line with the thread, the author and
+the seats it did not wake. Delegations and results always arrive and do not
+count.
 
 ## Command Contract
 

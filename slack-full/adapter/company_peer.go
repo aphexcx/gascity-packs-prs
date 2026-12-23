@@ -55,6 +55,11 @@ type peerWake struct {
 	// hit carries the record's stored, S10-normalized snapshot). It rides up to
 	// deliverReceipt, which freezes it onto the receipt in the routing commit.
 	Snapshot *companySynthesisSnapshot
+	// AwaitsResult marks the requester of the delegation this result names. It
+	// stays set when the result can no longer claim the record (the delegation
+	// expired, or has its result already) and wakes as peer_input: the peer turn
+	// limit must not hold back an answer the requester asked for.
+	AwaitsResult bool
 }
 
 // Five-condition peer-trust checklist reasons (design "Trust and Authority").
@@ -485,6 +490,7 @@ func (env companyPeerEnv) resolvePeerWakes(msg CompanyMessage, author *CompanyAg
 		if park != "" {
 			return nil, park, nil
 		}
+		pw.AwaitsResult = waiting != ""
 		out = append(out, pw)
 	}
 	return out, "", nil
