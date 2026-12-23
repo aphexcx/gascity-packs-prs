@@ -19,6 +19,7 @@ import json
 import multiprocessing
 import os
 import pathlib
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -916,6 +917,196 @@ def test_result_timeout_then_reconcile_never_double_posts(env) -> None:
     assert second["posted_ts"] == "1700000000.000700"
     assert len(posts) == 1  # still exactly one provider POST
     assert env.list_intents()[0]["status"] == "published"
+
+
+def _lose_the_answer(env, posts: list) -> None:
+    """Slack takes the post, then its answer never arrives."""
+    def fn(method, token, payload, *, api_base, timeout):
+        posts.append(payload)
+        raise env.TransientPostError("simulated timeout")
+    env._slack_web_post = fn
+
+
+def test_second_delegation_answered_in_the_same_words_is_posted(env) -> None:
+    """A result answers one delegation. The next one in the same thread gets a
+    post of its own, also when the words are the same."""
+    posts: list = []
+    env._slack_web_post = _mock_ok(posts, ["1700000000.000701", "1700000000.000702"])
+    delegations = [("1700000000.000500", "gcs-build41000000000"),
+                   ("1700000000.000600", "gcs-build42000000000")]
+    for (ts, nonce), posted_ts in zip(delegations, ["1700000000.000701", "1700000000.000702"]):
+        _write_peer_delegation(env, "riley-main", ts=ts, nonce=nonce)
+        report = env.post_peer_result(body="passed", origin_ts="", session_name="riley-main")
+        assert (report["status"], report["posted_ts"]) == ("posted", posted_ts)
+        # The same answer to the same delegation is still one post.
+        again = env.post_peer_result(body="passed", origin_ts="", session_name="riley-main")
+        assert again["posted_ts"] == posted_ts
+    assert [p["payload"]["metadata"]["event_payload"] for p in posts] == [
+        {"v": 1, "nonce": nonce, "delegation_ts": ts} for ts, nonce in delegations]
+
+
+def test_result_is_posted_while_the_same_words_to_another_delegation_are_parked(env) -> None:
+    """An answer Slack never confirmed holds back a retry of itself and nothing else."""
+    posts: list = []
+    _lose_the_answer(env, posts)
+    _write_peer_delegation(env, "riley-main", ts="1700000000.000500", nonce="gcs-build41000000000")
+    first = env.post_peer_result(body="passed", origin_ts="", session_name="riley-main")
+    assert first["status"] == "parked"
+    env._slack_web_post = _mock_ok(posts, ["1700000000.000702"])
+    _write_peer_delegation(env, "riley-main", ts="1700000000.000600", nonce="gcs-build42000000000")
+    second = env.post_peer_result(body="passed", origin_ts="", session_name="riley-main")
+    assert (second["status"], second["posted_ts"]) == ("posted", "1700000000.000702")
+    assert len(posts) == 2
+
+
+# An ordinary room reply: the turn it answers, its words and the caller's key.
+
+ROOM_TURN = "gct-" + "a" * 20
+LATER_TURN = "gct-" + "b" * 20
+
+
+def _write_room_turn(env, turn_ref=ROOM_TURN, ts="1700000000.000500") -> None:
+    turn = _write_turn(env, "ollie-main", ts=ts, turn_ref=turn_ref)
+    ref_dir = env.turns_dir() / "by-ref"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    (ref_dir / f"{turn_ref}.json").write_text(json.dumps(turn))
+
+
+def _room_reply(env, body="done", *, turn_ref=ROOM_TURN, key="") -> dict:
+    given = {"idempotency_key": key} if key else {}
+    return env.post_company_root_reply(
+        body=body, origin_ts="", session_name="ollie-main", turn_ref=turn_ref, **given)
+
+
+@pytest.mark.parametrize("key", ["", "key-42"])
+def test_room_reply_retried_after_a_lost_answer_is_one_post(env, adapter_handles, key) -> None:
+    handles, _ = adapter_handles
+    _write_room_turn(env)
+    posts: list = []
+    _lose_the_answer(env, posts)
+    handles["casey"] = "<@U0CASEY00>"
+    first = _room_reply(env, "@casey ok", key=key)
+    assert first["status"] == "parked" and not first["posted_ts"]
+    assert "--idempotency-key" in first["note"]  # the way to send it again
+    # The map changes between the tries. The seat's words did not.
+    handles["casey"] = "<@U0CASEY99>"
+    second = _room_reply(env, "@casey ok", key=key)
+    assert second["status"] == "parked"
+    assert [p["text"] for p in posts] == ["<@U0CASEY00> ok"]
+
+    # The nonce is what the reply's echo is known by once it is a receipt.
+    [intent] = env.list_intents()
+    assert posts[0]["metadata"] == {"event_type": "gc_room_reply",
+                                    "event_payload": {"v": 1, "nonce": intent["nonce"]}}
+    _drop_receipt(env, intent["nonce"], "1700000000.000700", event_type="gc_room_reply")
+    third = _room_reply(env, "@casey ok", key=key)
+    assert (third["status"], third["posted_ts"]) == ("posted", "1700000000.000700")
+    assert (third["kind"], third["thread_ts"]) == ("targeted", "1700000000.000100")
+    assert len(posts) == 1
+
+
+def test_room_reply_in_the_same_words_to_a_later_turn_is_posted(env) -> None:
+    posts: list = []
+    env._slack_web_post = _mock_ok(posts, ["1700000000.000701", "1700000000.000702"])
+    _write_room_turn(env)
+    assert _room_reply(env)["posted_ts"] == "1700000000.000701"
+    _write_room_turn(env, LATER_TURN, "1700000000.000600")
+    assert _room_reply(env, turn_ref=LATER_TURN)["posted_ts"] == "1700000000.000702"
+    assert _room_reply(env)["posted_ts"] == "1700000000.000701"  # a retry of the first
+    # A pointer from before turn references is told apart by its message.
+    for ts in ("1700000000.000800", "1700000000.000900"):
+        env._slack_web_post = _mock_ok(posts, [ts])
+        _write_turn(env, "ollie-main", ts=ts)
+        assert _room_reply(env, turn_ref="")["posted_ts"] == ts
+    assert len(posts) == 4
+
+
+def test_room_reply_with_a_new_key_is_sent_again(env) -> None:
+    _write_room_turn(env)
+    posts: list = []
+    _lose_the_answer(env, posts)
+    assert _room_reply(env, key="key-1")["status"] == "parked"
+    env._slack_web_post = _mock_ok(posts, ["1700000000.000702"])
+    assert _room_reply(env, key="key-1")["status"] == "parked"
+    assert _room_reply(env, key="key-2")["posted_ts"] == "1700000000.000702"
+    assert len(posts) == 2
+
+
+@pytest.mark.parametrize("answer", [
+    (429, {}, {"ok": False, "error": "ratelimited"}),
+    (200, {}, {"ok": False, "error": "ratelimited"}),
+    (200, {}, {"ok": False, "error": "not_in_channel"}),
+    (403, {}, {}),
+])
+def test_room_reply_slack_refused_goes_out_on_the_retry(env, answer) -> None:
+    _write_room_turn(env)
+    env._slack_web_post = lambda *a, **k: answer
+    with pytest.raises((env.OutboundError, env.TransientPostError, env.DefinitivePostError)):
+        _room_reply(env)
+    posts: list = []
+    env._slack_web_post = _mock_ok(posts, ["1700000000.000702"])
+    assert _room_reply(env)["posted_ts"] == "1700000000.000702"
+    assert len(posts) == 1
+
+
+@pytest.mark.parametrize("reason", [
+    ConnectionRefusedError(61, "Connection refused"),
+    socket.gaierror(8, "nodename nor servname provided, or not known"),
+])
+def test_room_reply_that_never_reached_slack_goes_out_on_the_retry(
+        env, monkeypatch, reason) -> None:
+    """No connection was made, so nothing can have been taken."""
+    _write_room_turn(env)
+
+    def offline(req, *, timeout):
+        raise urllib.error.URLError(reason)
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    with pytest.raises(env.TransientPostError):
+        _room_reply(env)
+    posts: list = []
+    monkeypatch.setattr(env, "_slack_web_post", _mock_ok(posts, ["1700000000.000702"]))
+    assert _room_reply(env)["posted_ts"] == "1700000000.000702"
+    assert len(posts) == 1
+
+
+def test_room_reply_does_not_stand_in_for_another_company_post(env) -> None:
+    """A synthesis in the words of an earlier room reply is still posted."""
+    posts: list = []
+    env._slack_web_post = _mock_ok(posts, ["1700000000.000701", "1700000000.000702"])
+    _write_room_turn(env)
+    assert _room_reply(env)["posted_ts"] == "1700000000.000701"
+    _write_turn(env, "ollie-main", kind="peer_result", delegation_key="dg-gone.json")
+    synthesis = env.post_peer_synthesis(body="done", origin_ts="", session_name="ollie-main")
+    assert synthesis["posted_ts"] == "1700000000.000702"
+
+
+def test_room_reply_found_later_records_its_activity_once(env, tmp_path) -> None:
+    """Whoever finds the echo, the activity is the one the reply itself records."""
+    state = tmp_path / ".gc" / "slack"
+    (state / "never-silent.json").write_text("{}")
+    _write_room_turn(env)
+    _lose_the_answer(env, [])
+    _room_reply(env)
+    assert not (state / "never-silent-acts").exists()
+    _drop_receipt(env, env.list_intents()[0]["nonce"], "1700000000.000700",
+                  event_type="gc_room_reply")
+    assert env.reconcile_posting_intents() == 1
+    assert _room_reply(env)["status"] == "posted"
+    [record] = (state / "never-silent-acts").glob("*.json")
+    assert json.loads(record.read_text()) == {
+        "conversation": "C0AAAAAAA", "thread": "1700000000.000100",
+        "session": "ollie-main", "at": "2023-11-14T22:13:20.000700+00:00"}
+
+
+def test_prune_removes_old_room_replies(env) -> None:
+    """Every room reply has a key of its own, so none is kept as a watermark."""
+    _write_room_turn(env)
+    env._slack_web_post = _mock_ok([])
+    _room_reply(env, "old")
+    env.write_intent(dict(env.list_intents()[0], updated_at="2000-01-01T00:00:00Z"))
+    _room_reply(env, "new")
+    [kept] = env.list_intents()
+    assert kept["updated_at"] != "2000-01-01T00:00:00Z"
 
 
 def test_session_name_aliases_dot_dunder():

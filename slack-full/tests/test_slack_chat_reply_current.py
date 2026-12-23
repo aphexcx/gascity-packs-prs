@@ -1132,7 +1132,7 @@ def test_company_peer_input_posts_root_reply_as_written(
     assert captured[0]["token"] == "xoxb-riley"
     assert p["thread_ts"] == "1700000000.000100"
     assert p["text"] == "on it <b> & @here"
-    assert "metadata" not in p  # ordinary reply carries no gc metadata
+    assert p["metadata"]["event_type"] == "gc_room_reply"  # an ordinary reply
 
 
 def test_keyless_peer_input_pointer_parses(
@@ -1278,6 +1278,58 @@ def test_company_parked_report_is_delivered_false_exit_1(
     assert "delivered=false" in out.err
 
 
+def test_company_room_reply_retried_after_a_lost_answer_is_one_post(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+        capsys: pytest.CaptureFixture) -> None:
+    """Slack takes the reply and its answer is lost. The same command again
+    sends nothing, and says whether the first one arrived. Another
+    ``--idempotency-key`` is another post."""
+    rc, _common = _import_modules()
+    outbound = _import_outbound()
+    _setup_company(outbound, tmp_path)
+    turn_ref = "gct-" + "a" * 20
+    turn = _write_turn(outbound, session="ollie-main", kind="targeted", agent="ollie",
+                       ts="1700000000.000500", turn_ref=turn_ref)
+    ref_dir = outbound.turns_dir() / "by-ref"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    (ref_dir / f"{turn_ref}.json").write_text(json.dumps(turn))
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-main")
+
+    posts: list = []
+
+    def lost(method, token, payload, *, api_base, timeout):
+        posts.append(payload)
+        raise outbound.TransientPostError("simulated timeout")
+    monkeypatch.setattr(outbound, "_slack_web_post", lost)
+
+    def reply(key: str) -> int:
+        try:
+            return rc.main(["--turn-ref", turn_ref, "--idempotency-key", key, "--body", "done"])
+        except SystemExit as exc:
+            return exc.code if isinstance(exc.code, int) else 1
+
+    assert reply("key-1") == 1
+    capsys.readouterr()
+    assert reply("key-1") == 1
+    assert len(posts) == 1
+    unconfirmed = json.loads(capsys.readouterr().out)
+    assert unconfirmed["delivered"] is False and unconfirmed["failure_kind"] == "parked"
+
+    outbound.ingress_dir().mkdir(parents=True, exist_ok=True)
+    (outbound.ingress_dir() / "in-echo.json").write_text(json.dumps({
+        "id": "in-echo",
+        "origin": {"team_id": "T0AAAAAAA", "channel_id": "C0AAAAAAA", "ts": "1700000000.000700"},
+        "event": {"type": "message", "bot_id": "B0OLLIE", "app_id": "A0AAAAAA1",
+                  "metadata": posts[0]["metadata"]},
+    }))
+    assert reply("key-1") == 0
+    assert json.loads(capsys.readouterr().out)["message_id"] == "1700000000.000700"
+    assert len(posts) == 1
+
+    assert reply("key-2") == 1
+    assert len(posts) == 2
+
+
 @pytest.mark.parametrize("kind", ["ambient", "thread_ambient", "targeted"])
 def test_company_ambient_targeted_posts_root_reply(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, kind: str) -> None:
@@ -1314,7 +1366,10 @@ def test_company_ambient_targeted_posts_root_reply(
     assert captured[0]["token"] == "xoxb-ollie"
     assert p["thread_ts"] == "1700000000.000100"
     assert "<@" not in p["text"]
-    assert "metadata" not in p
+    # Only what the reply's echo is found by.
+    [intent] = outbound.list_intents()
+    assert p["metadata"] == {"event_type": "gc_room_reply",
+                             "event_payload": {"v": 1, "nonce": intent["nonce"]}}
 
 
 def test_company_turn_ref_keeps_concurrent_room_reply_in_origin_thread(
@@ -1535,7 +1590,7 @@ def test_company_kind_override_selects_room_over_newer_dm(
     assert rc.main(["--body", "to the room", "--kind", "room"]) == 0
     p = captured[0]["payload"]
     assert p["channel"] == "C0AAAAAAA"  # room channel, not the DM channel
-    assert "metadata" not in p  # ambient/targeted room reply carries no metadata
+    assert p["metadata"]["event_type"] == "gc_room_reply"  # an ordinary reply
 
 
 def test_company_newest_dm_wins_without_override(
