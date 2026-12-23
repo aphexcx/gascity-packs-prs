@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -548,5 +549,183 @@ func TestPeerBot_OutsideCompanyBotAlarmNamesTheCap(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the mail lacks %q:\n%s", want, body)
 		}
+	}
+}
+
+// outsideLane is a room with a mention-only session, received by two of our
+// apps: the switchboard, whose bot user is tagged, and a second app that does
+// not know the tag is ours.
+type outsideLane struct {
+	cfg    config
+	gc     *laneGCStub
+	alarms *botTagAlarmCapture
+	mu     sync.Mutex
+	now    time.Time
+}
+
+func newOutsideLane(t *testing.T, perHour int) *outsideLane {
+	t.Helper()
+	slackStub, _ := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	l := &outsideLane{gc: &laneGCStub{}, alarms: &botTagAlarmCapture{}, now: time.Unix(1_700_000_000, 0)}
+	gcSrv := httptest.NewServer(l.gc.handler())
+	t.Cleanup(gcSrv.Close)
+	l.cfg = laneTestConfig(t, gcSrv.URL, l.alarms)
+	l.cfg.slackAppID = outsideTestOwnApp
+	l.cfg.peerAuthors = &stubAuthorResolver{outcome: botResolveUnknown}
+	l.cfg.peerBots = newTestPeerBotsRegistry(t, outsideTestList(fmt.Sprintf(`%s, "lines_per_hour": %d`, outsideTestIDsAll, perHour)))
+	l.cfg.peerBotTags.now = func() time.Time { l.mu.Lock(); defer l.mu.Unlock(); return l.now }
+	return l
+}
+
+func (l *outsideLane) advance(d time.Duration) { l.mu.Lock(); l.now = l.now.Add(d); l.mu.Unlock() }
+
+// secondApp and switchboard deliver that app's copy of the tag at ts.
+func (l *outsideLane) secondApp(t *testing.T, ts, words string) {
+	t.Helper()
+	p := newOutsidePost("message", ts, tagOfOurBot(words))
+	p.event["channel"], p.apiApp, p.own = "C1", "A0OWNAPP02", "U0OWNBOT02"
+	p.deliver(t, l.cfg, "Ev-second-"+ts)
+	awaitLane(t, l.cfg)
+}
+
+func (l *outsideLane) switchboard(t *testing.T, ts, words string) {
+	t.Helper()
+	p := newOutsidePost("message", ts, tagOfOurBot(words))
+	p.event["channel"] = "C1"
+	p.deliver(t, l.cfg, "Ev-switchboard-"+ts)
+	awaitLane(t, l.cfg)
+}
+
+// The second app's copy is held over the cap and rides a person's message
+// before the switchboard's copy comes. The mention-only session never saw the
+// channel copy: the tag is still owed to it, with its line and its alarm, once.
+func TestPeerBot_OutsideCompanyBotTagThatRodeTheChannelIsStillOwed(t *testing.T) {
+	logs := captureLogs(t)
+	l := newOutsideLane(t, 0)
+	l.secondApp(t, "300.000001", "held words")
+	processSlackEvent(l.cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, humanEnvelope(t, "Ev-human", "C1", "300.000002", "a person writes"), func() {})
+	awaitLane(t, l.cfg)
+	if n := l.cfg.peerContext.count("C1"); n != 0 {
+		t.Fatalf("%d lines still held, want the line to have ridden the person's message", n)
+	}
+	l.switchboard(t, "300.000001", "held words")
+	l.switchboard(t, "300.000001", "held words")
+
+	if n := countLines(logs.String(), "tag of our bot user held over the hourly cap"); n != 1 {
+		t.Errorf("the tag logged %d times, want 1", n)
+	}
+	if n := len(l.alarms.snapshot()); n != 1 {
+		t.Errorf("%d alarms, want 1", n)
+	}
+	if held := l.cfg.peerBotTags.takeHeldForSessions("C1"); len(held) != 1 || held[0].item.TS != "300.000001" {
+		t.Errorf("held for the mention-only session = %+v, want the one tag", held)
+	}
+}
+
+// A tag held over the cap rides the session's next tag, whichever app's copy
+// of that next tag comes first.
+func TestPeerBot_HeldTagRidesTheNextTagWhicheverCopyIsFirst(t *testing.T) {
+	for _, secondAppFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("second app first=%t", secondAppFirst), func(t *testing.T) {
+			l := newOutsideLane(t, 1)
+			both := func(ts, words string) {
+				if secondAppFirst {
+					l.secondApp(t, ts, words)
+					l.switchboard(t, ts, words)
+				} else {
+					l.switchboard(t, ts, words)
+					l.secondApp(t, ts, words)
+				}
+			}
+			both("300.000001", "first words")
+			l.advance(time.Minute)
+			both("300.000002", "held words")
+			l.advance(time.Hour)
+			both("300.000003", "next words")
+
+			posts, _ := l.gc.snapshot()
+			if len(posts) != 2 {
+				t.Fatalf("%d injections, want 2: one for each admitted tag", len(posts))
+			}
+			for _, want := range []string{"held words", "next words"} {
+				if n := strings.Count(posts[1].body, want); n != 1 {
+					t.Errorf("the second injection has %q %d times, want once:\n%s", want, n, posts[1].body)
+				}
+			}
+			if held := l.cfg.peerBotTags.takeHeldForSessions("C1"); len(held) != 0 {
+				t.Errorf("still held for the session: %+v", held)
+			}
+			if n := l.gc.inboundCount(); n != 2 {
+				t.Errorf("%d channel deliveries, want 2", n)
+			}
+		})
+	}
+}
+
+// A line over the cap wakes nobody, so it must not push out the messages
+// people wrote that still wait in the channel's buffer. A line under the cap
+// delivers them first, as before.
+func TestPeerBot_LineOverTheCapLeavesBufferedMessagesAlone(t *testing.T) {
+	outside := &stubAuthorResolver{outcome: botResolveUnknown}
+	known := &stubAuthorResolver{info: companyBotInfo{UserID: outsideTestUser, AppID: outsideTestApp}, outcome: botResolveOK}
+	for _, tc := range []struct {
+		name, list  string
+		author      companyAuthorResolver
+		unlistedCap int
+		text        string
+		want        int
+	}{
+		{"outside bot, no lines", outsideTestList(outsideTestIDsAll + `, "lines_per_hour": 0`), outside, 6, "hello", 0},
+		{"outside bot's tag, no lines", outsideTestList(outsideTestIDsAll + `, "lines_per_hour": 0`), outside, 6, tagOfOurBot("hello"), 0},
+		{"unlisted bot's tag over the cap", `{"peers": []}`, known, 0, tagOfOurBot("hello"), 0},
+		{"outside bot under the cap", outsideTestList(outsideTestIDsAll), outside, 0, "hello", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			h := newOutsideHarness(t, tc.list, tc.unlistedCap)
+			h.cfg.peerAuthors = tc.author
+			h.cfg.coalescer = newInboundCoalescer(time.Hour, nil)
+			h.cfg.coalescer.deliver = func(channel string, batch []pendingChannelInbound) error {
+				return deliverCoalescedBatch(h.cfg, channel, batch)
+			}
+			defer h.cfg.coalescer.flushAll()
+			h.cfg.coalescer.enqueue(outsideTestChannel, testPending(outsideTestChannel, "100.000001", "a person writes"))
+			newOutsidePost("message", "100.000002", tc.text).deliver(t, h.cfg, "Ev1")
+			if n := len(h.capture.snapshot()); n != tc.want {
+				t.Fatalf("%d deliveries, want %d", n, tc.want)
+			}
+			if waits := h.cfg.coalescer.pendingContains(outsideTestChannel, "100.000001"); waits != (tc.want == 0) {
+				t.Errorf("the person's message waits = %t", waits)
+			}
+		})
+	}
+}
+
+// The alarm mail names a cap only for a tag the cap held back, and the cap
+// that held it: a dropped tag has none, whatever the bot's entry once said.
+func TestPeerBot_AlarmNamesACapOnlyWhenTheCapHeldTheTag(t *testing.T) {
+	const capLine = "admitted under its hourly cap"
+	captureLogs(t)
+	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll+`, "lines_per_hour": 9`), 4)
+	newOutsidePost("message", "100.1", tagOfOurBot("hello")).deliver(t, h.cfg, "Ev1")
+	h.cfg.peerBots.Commit(&peerBotsSnapshot{})
+	newOutsidePost("message", "100.2", tagOfOurBot("hello")).deliver(t, h.cfg, "Ev2")
+	alarms := h.alarms.snapshot()
+	if len(alarms) != 1 {
+		t.Fatalf("%d alarms, want 1", len(alarms))
+	}
+	if _, body := botTagAlarmText(alarms[0]); strings.Contains(body, capLine) || !strings.Contains(body, "a bot of another company not at all") {
+		t.Errorf("the mail for a dropped tag:\n%s", body)
+	}
+
+	h = newOutsideHarness(t, `{"peers": []}`, 0)
+	h.cfg.peerAuthors = &stubAuthorResolver{info: companyBotInfo{UserID: outsideTestUser, AppID: outsideTestApp}, outcome: botResolveOK}
+	newOutsidePost("message", "100.1", tagOfOurBot("hello")).deliver(t, h.cfg, "Ev1")
+	if alarms = h.alarms.snapshot(); len(alarms) != 1 {
+		t.Fatalf("%d alarms, want 1", len(alarms))
+	}
+	if _, body := botTagAlarmText(alarms[0]); !strings.Contains(body, capLine+" in the last hour: 0 of 0") {
+		t.Errorf("the mail for a held tag lacks its cap:\n%s", body)
 	}
 }
