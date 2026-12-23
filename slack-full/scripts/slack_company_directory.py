@@ -411,8 +411,7 @@ def load_bindings() -> dict[str, Any]:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise DirectoryError(f"cannot read company bindings {path}: {exc}") from exc
-    if (not isinstance(data, dict) or not isinstance(data.get("bindings"), list)
-            or not isinstance(data.get("posts_only", []), list)):
+    if not isinstance(data, dict) or not isinstance(data.get("bindings"), list):
         raise DirectoryError(f"company bindings {path} is malformed")
     return data
 
@@ -609,6 +608,17 @@ def cmd_import(args: argparse.Namespace) -> int:
 
 # --- subcommand: bind-company-agent ---------------------------------------
 
+def _posts_only_rows(bindings: dict[str, Any]) -> list[dict[str, str]]:
+    """The file's posts-only rows, for a command that writes them back."""
+    rows = bindings.get("posts_only")
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise DirectoryError(f"posts_only in {company_bindings_path()} is not a list of rows; "
+                             "correct or remove it first")
+    return rows
+
+
 def _write_company_bindings(entries: list[dict[str, str]], posts_only: list[dict[str, str]]) -> pathlib.Path:
     dest = company_bindings_path()
     data: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "bindings": entries}
@@ -638,7 +648,7 @@ def cmd_bind_posts_only(args: argparse.Namespace) -> int:
                 f"session {session!r} is already bound to agent {entry.get('agent')!r} for {where}. "
                 "That row wakes it and names its app, so a posts-only row would change nothing")
 
-    rows: list[dict[str, str]] = bindings.get("posts_only", [])
+    rows = _posts_only_rows(bindings)
     row = {"agent": agent, "session": session}
     kept = [r for r in rows if _canonical_dm_session(r.get("session", "")) != key]
     action = "created" if len(kept) == len(rows) else "unchanged" if row in rows else "replaced"
@@ -730,7 +740,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
         entries.append(new_entry)
     entries.sort(key=lambda e: (e.get("room", ""), e.get("agent", "")))
 
-    dest = _write_company_bindings(entries, bindings.get("posts_only", []))
+    dest = _write_company_bindings(entries, _posts_only_rows(bindings))
 
     print(json.dumps({
         "bindings_path": str(dest),
@@ -934,7 +944,7 @@ def cmd_peers(args: argparse.Namespace) -> int:
     print(json.dumps({
         "rooms": report_rooms,
         "dm_bindings": dm_report,
-        "posts_only": bindings.get("posts_only", []),
+        "posts_only": bindings.get("posts_only") or [],
         "membership_warnings": membership_warnings,
         "binding_warnings": binding_warnings,
     }, indent=2, sort_keys=True))

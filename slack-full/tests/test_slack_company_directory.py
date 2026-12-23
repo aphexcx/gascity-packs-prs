@@ -972,6 +972,28 @@ def test_bind_posts_only_refusals_write_nothing(tmp_path: pathlib.Path, capsys):
         assert mod.company_bindings_path().read_bytes() == before
 
 
+@pytest.mark.parametrize("posts_only", [None, {}, "desk", [1]])
+def test_faulty_posts_only_list_stops_only_its_writers(tmp_path: pathlib.Path, capsys, posts_only):
+    """Company replies read this file too, so a hand edit of the list must not
+    stop them. A command that would write the list back refuses instead."""
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    row = {"room": "orchestrator-team", "agent": "ollie", "session": "ollie-main"}
+    path = mod.company_bindings_path()
+    path.write_text(json.dumps({"schema_version": 1, "bindings": [row], "posts_only": posts_only}))
+    before = path.read_bytes()
+    assert mod.load_bindings()["bindings"] == [row]
+
+    capsys.readouterr()
+    for argv in (["--room", "orchestrator-team", "--session", "ollie-backup"], ["--posts-only", "--session", "desk"]):
+        rc = mod.main(["bind-company-agent", "--agent", "ollie", *argv])
+        if posts_only is None:
+            assert rc == 0
+        else:
+            assert rc == 1 and "posts_only" in capsys.readouterr().err
+            assert path.read_bytes() == before
+
+
 def test_bind_same_session_name_different_city_allowed(tmp_path: pathlib.Path, capsys):
     """The one-session-one-agent-per-room guard compares (session, city):
     the same session NAME in different cities is a different session."""
