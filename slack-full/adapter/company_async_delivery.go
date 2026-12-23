@@ -82,6 +82,23 @@ func normalizeCompanyAsyncAcceptance(accepted companyAsyncAccepted) (requestID, 
 	return requestID, strconv.FormatUint(seq, 10), nil
 }
 
+// usableAsyncAcceptance is the request an HTTP 202 body names, and the cursor
+// to read gc's report on it from; both are empty when it names none. A field
+// gc shaped in a way this adapter cannot read costs that field alone: a
+// request whose event cursor is unusable is still the request gc reports on,
+// and the stream is then read from its start.
+func usableAsyncAcceptance(body []byte) (requestID, eventCursor string) {
+	var accepted companyAsyncAccepted
+	_ = json.Unmarshal(body, &accepted)
+	accepted.Status = "accepted" // the HTTP status says so
+	requestID, eventCursor, err := normalizeCompanyAsyncAcceptance(accepted)
+	if err != nil {
+		accepted.EventCursor = ""
+		requestID, eventCursor, _ = normalizeCompanyAsyncAcceptance(accepted)
+	}
+	return requestID, eventCursor
+}
+
 func boundCompanyAsyncDetail(detail string) string {
 	detail = strings.TrimSpace(detail)
 	if len(detail) <= companyMaxAsyncDetailBytes {

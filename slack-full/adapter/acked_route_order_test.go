@@ -32,7 +32,9 @@ import (
 //     handed over; a line that waited goes only when gc says the target
 //     still runs the same process.
 
-var routeFakeTSRe = regexp.MustCompile(`ts=([0-9]+\.[0-9]+);`)
+// A room reminder names its line "(ts=...; thread=...)", an alias reminder
+// "(Slack ts ...)".
+var routeFakeTSRe = regexp.MustCompile(`(?:ts=|Slack ts )([0-9]+\.[0-9]+)[;),]`)
 
 type routeFakePost struct {
 	route string // "room" or "own"
@@ -69,6 +71,16 @@ type routeFakeGC struct {
 	renderOwn     bool              // an own-route copy gc delivers is rendered in the transcript
 	transcript    []json.RawMessage // the target session's transcript
 	alias         string            // the target's alias, as gc names it
+	others        []string          // further sessions gc runs, idle
+	failCode      string            // the error code of a failed request ("" is message_failed)
+	// onPost runs, without the fake's lock, before gc answers a post.
+	onPost func(route, ts string)
+	// ownAnswer, when set, is gc's whole answer to an own-route post. The post
+	// is recorded and nothing is received.
+	ownAnswer func(w http.ResponseWriter)
+	// ownRendered runs, without the fake's lock, after an own-route copy is
+	// rendered and before gc answers the post.
+	ownRendered func()
 }
 
 func newRouteFakeGC(t *testing.T) (*routeFakeGC, string) {
@@ -121,6 +133,7 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 			Message externalInboundMessage `json:"message"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&env)
+		g.beforePost("room", env.Message.ProviderMessageID)
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.seq++
@@ -150,7 +163,19 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 		if sub := routeFakeTSRe.FindStringSubmatch(req.Message); len(sub) == 2 {
 			ts = sub[1]
 		}
+		g.beforePost("own", ts)
 		g.mu.Lock()
+		if answer := g.ownAnswer; answer != nil {
+			g.posts = append(g.posts, routeFakePost{route: "own", ts: ts, token: g.token, id: "answered"})
+			g.renderLocked(req.Message)
+			rendered := g.ownRendered
+			g.mu.Unlock()
+			if rendered != nil {
+				rendered()
+			}
+			answer(w)
+			return
+		}
 		defer g.mu.Unlock()
 		if g.async {
 			g.reqSeq++
@@ -189,7 +214,11 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 		if cut {
 			g.cutNext--
 		}
-		holding, hold, failed := g.holdReports, g.hold, g.reqFailed[n]
+		holding, hold := g.holdReports, g.hold
+		code := g.failCode
+		if code == "" {
+			code = "message_failed"
+		}
 		g.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -208,8 +237,11 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		g.mu.Lock()
+		failed := g.reqFailed[n]
+		g.mu.Unlock()
 		if failed {
-			fmt.Fprintf(w, "data: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"req-%d\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"not delivered\"}}\n\n", n)
+			fmt.Fprintf(w, "data: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"req-%d\",\"operation\":\"session.message\",\"error_code\":%q,\"error_message\":\"not delivered\"}}\n\n", n, code)
 			return
 		}
 		fmt.Fprintf(w, "data: {\"type\":\"request.result.session.message\",\"payload\":{\"request_id\":\"req-%d\"}}\n\n", n)
@@ -229,8 +261,15 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "s-a", "format": "raw", "messages": msgs,
 			"pagination": map[string]any{"has_older_messages": false}})
 	case strings.HasPrefix(path, "session/"):
-		if strings.TrimPrefix(path, "session/") != "s-a" {
-			http.NotFound(w, r)
+		if id := strings.TrimPrefix(path, "session/"); id != "s-a" {
+			g.mu.Lock()
+			known := slices.Contains(g.others, id)
+			g.mu.Unlock()
+			if !known {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "running": true, "state": "active", "activity": "idle"})
 			return
 		}
 		g.mu.Lock()
@@ -244,6 +283,15 @@ func (g *routeFakeGC) serve(w http.ResponseWriter, r *http.Request) {
 			"running": running, "state": state, "activity": "idle"})
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+func (g *routeFakeGC) beforePost(route, ts string) {
+	g.mu.Lock()
+	onPost := g.onPost
+	g.mu.Unlock()
+	if onPost != nil {
+		onPost(route, ts)
 	}
 }
 

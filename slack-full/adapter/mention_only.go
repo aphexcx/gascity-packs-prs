@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -575,10 +576,10 @@ func (l *mentionOnlyDeliveryLog) record(b mentionOnlyBinding, d mentionOnlyDeliv
 }
 
 // confirm clears the provisional mark of the (channel, ts) record once gc
-// concluded the injection delivered.
-func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts string) {
+// concluded the injection delivered. It reports whether there is one.
+func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts string) (found bool) {
 	if l == nil {
-		return
+		return false
 	}
 	keys := b.logKeys()
 	l.mu.Lock()
@@ -587,8 +588,32 @@ func (l *mentionOnlyDeliveryLog) confirm(b mentionOnlyBinding, channel, ts strin
 		for i := range l.bySession[k] {
 			if d := &l.bySession[k][i]; d.ChannelID == channel && d.TS == ts {
 				d.Provisional = false
+				found = true
 			}
 		}
+	}
+	return found
+}
+
+// place files d at its place by ReceivedAt under every identifier the
+// binding is known by, instead of any record of the same (channel, ts): a
+// record settled late does not become newer than what came after it.
+func (l *mentionOnlyDeliveryLog) place(b mentionOnlyBinding, d mentionOnlyDelivery) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, k := range b.logKeys() {
+		list := slices.DeleteFunc(slices.Clone(l.bySession[k]), func(o mentionOnlyDelivery) bool {
+			return o.ChannelID == d.ChannelID && o.TS == d.TS
+		})
+		at := slices.IndexFunc(list, func(o mentionOnlyDelivery) bool { return !o.ReceivedAt.After(d.ReceivedAt) })
+		if at < 0 {
+			at = len(list)
+		}
+		list = slices.Insert(list, at, d)
+		l.bySession[k] = list[:min(len(list), mentionOnlyDeliveryLogPerSession)]
 	}
 }
 
@@ -986,6 +1011,21 @@ type mentionOnlyLane struct {
 	// an acceptance stayed unconfirmed, or the retry ladder ran out.
 	// nil: the log line and the ⚠️ are the record.
 	onLost func(t mentionOnlyTarget)
+	// ledger is acknowledged delivery's side of the message this lane
+	// carries (nil with the feature off, and for the other lanes).
+	ledger *ackedLaneLine
+}
+
+// confirmFor is the lane's confirmation hook for t. gc has taken the copy
+// when it runs, so the ledger learns of the copy there, before the wait.
+func (l mentionOnlyLane) confirmFor(t mentionOnlyTarget) mentionOnlyAsyncConfirm {
+	if l.ledger == nil || l.confirm == nil {
+		return l.confirm
+	}
+	return func(requestID, eventCursor string) (string, mentionOnlyConfirmOutcome) {
+		l.ledger.made(t.binding.identifiers())
+		return l.confirm(requestID, eventCursor)
+	}
 }
 
 func (l mentionOnlyLane) lost(t mentionOnlyTarget) {
@@ -1169,6 +1209,30 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 	for _, t := range targets {
 		key := t.claimKey(channel, ts)
 		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
+		names, confirm := t.binding.identifiers(), lane.confirmFor(t)
+		// proved: the session is known to have the line, whatever gc said
+		// of this lane's post.
+		proved := func() bool {
+			if !lane.ledger.proved(names) {
+				return false
+			}
+			cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
+			if mentionOnlyFailures.recovered(channel, ts, t.binding.SessionID) {
+				clearMentionOnlyDispatchFailure(cfg.slackBotToken, channel, ts)
+			}
+			return true
+		}
+		// served: the ledger says the session needs no copy of this lane's.
+		served := func() bool {
+			if !proved() && lane.ledger.mayPost(names) {
+				return false
+			}
+			log.Printf("mention-only: session=%s chan=%s ts=%s acknowledged delivery has the session's copy already — skipped",
+				t.binding.SessionID, channel, ts)
+			lane.ledger.over(names)
+			out.settled = append(out.settled, t)
+			return true
+		}
 		var p mentionOnlyPost
 		if t.request != nil {
 			// gc accepted this injection earlier and nobody learned the
@@ -1179,6 +1243,12 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				cfg.inboundJournal.recordDirect(cfg, inbound, deliveryReceipt{status: "delivered"}, t.binding.SessionID, body, "concluded")
 			}
 		} else {
+			// The turn comes before the claim: a twin parked on the claim
+			// waits for one post, never for other lines.
+			lane.ledger.turn(t.binding.SessionID)
+			if served() {
+				continue
+			}
 			proceed, wait := cfg.channelClaims.begin(key)
 			skipped := false
 			for !proceed {
@@ -1192,7 +1262,14 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				proceed, wait = cfg.channelClaims.begin(key)
 			}
 			if skipped {
+				lane.ledger.over(names)
 				out.settled = append(out.settled, t)
+				continue
+			}
+			if served() {
+				// Released, not committed: this lane made nothing, and the
+				// ledger takes the claim for its own copy.
+				cfg.channelClaims.forget(key)
 				continue
 			}
 			// The anchor is logged BEFORE the POST (codex r3 P2): gc can
@@ -1210,15 +1287,26 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				ReceivedAt:  inbound.ReceivedAt,
 				Provisional: true,
 			})
-			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
+			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, confirm, inbound)
 		}
 		t.request = nil
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)
 		for attempt := 0; p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
 			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
 				t.binding.SessionID, channel, ts, p.receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
-			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
+			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, confirm, inbound)
 			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
+		}
+		if p.uncertain || (p.accepted && verdict != receiptUnconfirmed && verdict != receiptNoRoute) {
+			lane.ledger.made(names)
+			lane.ledger.over(names)
+		} else if proved() {
+			cfg.channelClaims.commit(key)
+			lane.ledger.over(names)
+			out.settled = append(out.settled, t)
+			continue
+		} else {
+			lane.ledger.failed(names) // the turn stays this lane's while it retries
 		}
 		if p.uncertain {
 			// gc accepted this copy and nobody learned whether it landed
@@ -1355,6 +1443,7 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 				}
 				log.Printf("mention-only: delivered session=%s chan=%s ts=%s after its hold — record confirmed", session, channel, ts)
 			case heldNoRoute, heldLost:
+				lane.ledger.failed(t.binding.identifiers())
 				cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
 				markMentionOnlyMiss(cfg, channel, ts, session)
 				log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s the held injection did not land (%s) — record removed, message marked ⚠️", session, channel, ts, s)
