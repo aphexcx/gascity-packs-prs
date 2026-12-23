@@ -5040,7 +5040,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 		for _, poster := range ownThreadPosters {
 			seat, ok := resolvePublishSeat(cfg, poster)
-			if !ok {
+			if !ok || seat.PostsOnly {
 				continue
 			}
 			if seat.CanonicalID != "" && seenClaimIDs[seat.CanonicalID] {

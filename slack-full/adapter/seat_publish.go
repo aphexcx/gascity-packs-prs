@@ -30,6 +30,9 @@ type resolvedSeat struct {
 	BotToken    string
 	Identifiers []string
 	CanonicalID string
+	// PostsOnly is true when only a posts-only row names the session: it
+	// posts as the agent and its threads do not wake it.
+	PostsOnly bool
 }
 
 type gcSessionIdentityRecord struct {
@@ -173,6 +176,19 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 			}
 		}
 	}
+	// A row that wakes the session also names its app, so posts-only rows
+	// count only for a session no such row names.
+	postsOnly := false
+	if len(matched) == 0 && cfg.companyGateway.bindStore != nil {
+		if cb := cfg.companyGateway.bindStore.Snapshot(); cb != nil {
+			for key := range wantKeys {
+				if agent, ok := cb.postsOnly[key]; ok {
+					matched[agent] = true
+					postsOnly = true
+				}
+			}
+		}
+	}
 
 	if len(matched) == 0 {
 		return resolvedSeat{}, false
@@ -209,6 +225,7 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 		BotToken:    token,
 		Identifiers: ids,
 		CanonicalID: canonicalID,
+		PostsOnly:   postsOnly,
 	}, true
 }
 
@@ -235,9 +252,10 @@ func setReceiptMeta(m *map[string]string, k, v string) {
 }
 
 // sessionIsGCParticipantInRoom reports whether any identifier of a session
-// already receives messages for conversationID through gc (either an active
-// extmsg binding or an active extmsg group participant bead). Lookup errors
-// fail open (false) so a transient gc fault never drops a seat's reply.
+// already receives messages for conversationID through gc (an active extmsg
+// binding to the session, one to its agent, or an active extmsg group
+// participant bead). Lookup errors fail open (false) so a transient gc fault
+// never drops a seat's reply.
 func sessionIsGCParticipantInRoom(cfg config, identifiers []string, conversationID string) bool {
 	if len(identifiers) == 0 || conversationID == "" || strings.TrimSpace(cfg.gcAPIBase) == "" || strings.TrimSpace(cfg.cityName) == "" {
 		return false
@@ -251,7 +269,53 @@ func sessionIsGCParticipantInRoom(cfg config, identifiers []string, conversation
 			return true
 		}
 	}
-	return sessionInGCExtmsgGroup(cfg, identifiers, conversationID)
+	return roomBoundToAgent(cfg, identifiers, conversationID) || sessionInGCExtmsgGroup(cfg, identifiers, conversationID)
+}
+
+// roomBoundToAgent reports whether gc binds conversationID to an agent that
+// one of identifiers names. Such a binding carries no session, so the
+// by-session query above never lists it; gc finds the agent's live session at
+// delivery time. A gc that cannot list bindings by room answers an error, which
+// counts as not bound.
+func roomBoundToAgent(cfg config, identifiers []string, conversationID string) bool {
+	if cfg.provider == "" || cfg.accountID == "" {
+		return false
+	}
+	q := url.Values{
+		"scope_id":        {cfg.cityName},
+		"provider":        {cfg.provider},
+		"account_id":      {cfg.accountID},
+		"conversation_id": {conversationID},
+		"kind":            {"room"},
+	}
+	target := fmt.Sprintf("%s/v0/city/%s/extmsg/bindings?%s", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName), q.Encode())
+	client := &http.Client{Timeout: seatSessionLookupTimeout}
+	resp, err := client.Get(target)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false
+	}
+	var listing struct {
+		Items []struct{ Status, AgentName string }
+	}
+	if json.Unmarshal(body, &listing) != nil {
+		return false
+	}
+	for _, item := range listing.Items {
+		if item.Status != "active" || item.AgentName == "" {
+			continue
+		}
+		for _, id := range identifiers {
+			if canonicalSessionKey(id) == canonicalSessionKey(item.AgentName) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sessionInGCExtmsgGroup(cfg config, identifiers []string, conversationID string) bool {
