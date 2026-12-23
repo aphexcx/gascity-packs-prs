@@ -238,16 +238,16 @@ func writeLedger(t *testing.T, cityDir string, ledger map[string]any) {
 // from the ledger after the upgrade.
 func TestAckedRowFromBeforeTheLaneRecordGetsNoSecondCopy(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []struct{ name, channel, target string }{
-		{"alias_leg", "C0NOROUTE1", "helper"},
-		{"mention_only_lane", "C0MENTION1", ""},
+	for _, tc := range []struct{ name, channel, target, text string }{
+		{"alias_leg", "C0NOROUTE1", "helper", "ADMITTED_BEFORE_THE_LANE_RECORD"},
+		{"mention_only_lane", "C0MENTION1", "", "<@" + testBotUserID + "> ADMITTED_BEFORE_THE_LANE_RECORD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cityDir := t.TempDir()
 			g, url := newRouteFakeGC(t)
 			g.set(func(g *routeFakeGC) { g.noRoute[tc.channel] = true })
 			ts := "1700000741.000741"
-			line := routeLine(tc.channel, ts, "ADMITTED_BEFORE_THE_LANE_RECORD")
+			line := routeLine(tc.channel, ts, tc.text)
 			line.ExplicitTarget = tc.target
 			id := ackedDeliveryID(tc.channel, ts, tc.target)
 			line.Text = appendAckedDeliveryTag(line.Text, id)
@@ -385,7 +385,10 @@ func TestAckedLineHeldInOrderHoldsNoDispatchSlot(t *testing.T) {
 	h := newLedgerEventHarness(t, func(g *routeFakeGC) {
 		g.noRoute["C0NOROUTE1"] = true
 		g.async, g.holdReports = true, true
-	}, func(cfg *config) { cfg.dispatchSem = make(chan struct{}, 1) })
+	}, func(cfg *config) {
+		cfg.dispatchSem = make(chan struct{}, 1)
+		cfg.ackedDeliveryDrainGate = slotGate
+	})
 	send := func(env slackEventEnvelope) bool {
 		release, _, ok := h.cfg.acquireDispatchSlot()
 		if !ok {
@@ -403,8 +406,10 @@ func TestAckedLineHeldInOrderHoldsNoDispatchSlot(t *testing.T) {
 	if !send(botMentionEnvelope(t, "message", "EvSlot-B", "C0NOROUTE1", tsB, "", "SLOT_TWO", true)) {
 		t.Fatal("setup: no slot for the second line")
 	}
-	time.Sleep(300 * time.Millisecond)
-	admittedC := send(botMentionEnvelope(t, "message", "EvSlot-C", "C0ORDER1", tsC, "", "SLOT_THREE", true))
+	admittedC := false
+	for start := time.Now(); !admittedC && time.Since(start) < slotWait; time.Sleep(20 * time.Millisecond) {
+		admittedC = send(botMentionEnvelope(t, "message", "EvSlot-C", "C0ORDER1", tsC, "", "SLOT_THREE", true))
+	}
 	t.Logf("third message got a dispatch slot: %v", admittedC)
 	if !admittedC {
 		t.Errorf("a message arriving while the second line waits in order found no dispatch slot: Slack got 200 and the message was dropped before admission")

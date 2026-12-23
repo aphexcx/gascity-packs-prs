@@ -2203,6 +2203,7 @@ func main() {
 			}
 		}
 		cfg.ackedDelivery.mu.Unlock()
+		cfg.ackedDelivery.fillDeliveryLog()
 	}
 	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/publish", handlePublish(cfg, identityReg, userAliases, newPublishDedupCache(publishDedupTTL)))
@@ -5122,6 +5123,14 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// Add precedes this event goroutine's Done); slotless past the
 		// hold, like the company lane.
 		firstAttemptFailed := make(chan bool, 1)
+		// A guaranteed line's copy may have to wait for its turn behind
+		// earlier lines to its session (gp-dqk1w). The event does not wait
+		// with it: it holds a dispatch slot.
+		laneWaits := make(chan struct{})
+		ledger := cfg.ackedDelivery.laneLine(inbound, ackedGuaranteed, sync.OnceFunc(func() { close(laneWaits) }))
+		for _, t := range targets {
+			ledger.open(t.binding.identifiers())
+		}
 		if cfg.eventWG != nil {
 			cfg.eventWG.Add(1)
 		}
@@ -5131,15 +5140,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				defer cfg.eventWG.Done()
 			}
 			defer dispatchInflightWG.Done()
-			if ackedGuaranteed && cfg.ackedDelivery != nil {
-				// A guaranteed line's lane copy goes after every earlier
-				// line to its session (gp-dqk1w).
-				id := ackedDeliveryID(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget)
-				for _, t := range targets {
-					cfg.ackedDelivery.OrderLaneCopy(context.Background(), t.binding.SessionID, id)
-				}
-			}
+			defer ledger.over(nil)
 			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
+			lane.ledger = ledger
 			o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
 			firstAttemptFailed <- len(o.failed) > 0
 			if len(o.failed)+len(o.uncertain) == 0 {
@@ -5172,6 +5175,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				commitDedup = false
 				cfg.eventDedup.forget(env.EventID)
 			}
+		case <-laneWaits:
+			log.Printf("mention-only: chan=%s ts=%s the injection waits for its turn behind earlier lines — the lane finishes detached (it owns its retries); the channel copy proceeds",
+				inbound.Conversation.ConversationID, inbound.ProviderMessageID)
 		case <-time.After(mentionOnlyConfirmHold):
 			log.Printf("mention-only: chan=%s ts=%s gc has not concluded the injection after %s — the lane finishes detached (it owns its retries); the channel copy proceeds",
 				inbound.Conversation.ConversationID, inbound.ProviderMessageID, mentionOnlyConfirmHold)
@@ -5300,6 +5306,23 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// P2): a session replying before the channel copy lands clears the
 	// mark instead of stranding the hourglass the add below would leave.
 	runMentionOnly()
+
+	// The alias leg's copy of a guaranteed line holds its place among its
+	// session's lines from here, before the line is admitted, to the leg's
+	// end, or to this function's when the leg never starts (gp-dqk1w).
+	var aliasSlot func() // gives back the dispatch slot, once the leg owns it
+	aliasNames := []string{aliasedSessionID}
+	var aliasLedger *ackedLaneLine
+	if aliasedSessionID != "" && !aliasSuppressed {
+		aliasLedger = cfg.ackedDelivery.laneLine(inbound, ackedGuaranteed, func() { aliasSlot() })
+		aliasLedger.open(aliasNames)
+	}
+	aliasStarted := false
+	defer func() {
+		if !aliasStarted {
+			aliasLedger.over(nil)
+		}
+	}()
 
 	if !skipChannelPost {
 		// The undecorated channel text, kept for the drain-time spool
@@ -5777,13 +5800,30 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// conclude under an alias POST that may still need the spool.
 			endAlias := cfg.coalescer.beginEvent()
 			dispatchInflightWG.Add(1)
+			aliasStarted = true
+			aliasSlot = sync.OnceFunc(release)
 			go func(displaced []busyDisplaced) {
 				defer endAlias()
 				if cfg.eventWG != nil {
 					defer cfg.eventWG.Done()
 				}
 				defer dispatchInflightWG.Done()
-				defer release()
+				defer aliasSlot()
+				defer aliasLedger.over(nil)
+				// served concludes the event as the success branch does,
+				// for a copy the addressed session got another way.
+				served := func() {
+					for _, d := range displaced {
+						go removeBusyReaction(cfg, inbound.Conversation.ConversationID, d.mark)
+					}
+					concludeEvent()
+				}
+				// A guaranteed line's alias copy goes after every earlier
+				// line to its session, and waits for that turn without the
+				// dispatch slot (gp-dqk1w). The turn comes before the claim:
+				// a twin parked on the claim waits for one post, never for
+				// other lines.
+				aliasLedger.turn(aliasedSessionID)
 				// Alias-injection claim (gp-ios, codex review P1): the
 				// session-message injection has no gc-side dedup at all,
 				// and a bot-mention twin that skipped its channel copy
@@ -5805,10 +5845,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 						// The twin's injection IS this event's addressed
 						// delivery: conclude exactly like the success
 						// branch below.
-						for _, d := range displaced {
-							go removeBusyReaction(cfg, inbound.Conversation.ConversationID, d.mark)
-						}
-						concludeEvent()
+						served()
 						return
 					}
 					log.Printf("alias dispatch: handle=%s ts=%s parked behind in-flight same-ts twin injection",
@@ -5843,11 +5880,15 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					concludeEvent()
 					return
 				}
-				if ackedGuaranteed && cfg.ackedDelivery != nil {
-					// A guaranteed line's alias copy goes after every earlier
-					// line to its session (gp-dqk1w).
-					cfg.ackedDelivery.OrderLaneCopy(context.Background(), aliasedSessionID,
-						ackedDeliveryID(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget))
+				if !aliasLedger.mayPost(aliasNames) {
+					// Acknowledged delivery knows of a copy the in-memory
+					// claims do not: one made before a restart. The claim is
+					// released, not committed: this leg made nothing.
+					log.Printf("alias dispatch: handle=%s ts=%s acknowledged delivery has the session's copy already — skipped",
+						target, inbound.ProviderMessageID)
+					cfg.channelClaims.forget(aliasKey)
+					served()
+					return
 				}
 				recordAliasDeliveryForMentionOnly(cfg, mentionOnlyBindings, aliasedSessionID, inbound, true)
 				// Rendered ONCE: the in-place re-dispatch and the
@@ -5904,6 +5945,13 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					log.Printf("alias dispatch: UNDELIVERED handle=%s ts=%s gc accepted the injection but did not vouch that it reached the session after %d re-dispatch(es) — %s",
 						target, inbound.ProviderMessageID, deliveryReceiptRepostAttempts, aliasReceipt.logField(aliasVerdict))
 					aliasOK = false
+				}
+				if aliasOK {
+					aliasLedger.made(aliasNames)
+				} else if aliasLedger.proved(aliasNames) {
+					aliasOK = true // the session has the line, whatever gc said of this post
+				} else {
+					aliasLedger.failed(aliasNames)
 				}
 				if aliasOK {
 					cfg.channelClaims.commit(aliasKey)
@@ -7482,12 +7530,7 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 	if resp.StatusCode == http.StatusAccepted {
 		// gc accepted the injection for later: name the request it reports
 		// on, for a caller that awaits that report (gp-dqk1w).
-		var acceptance companyAsyncAccepted
-		if json.Unmarshal(respBody, &acceptance) == nil {
-			if id, cursor, err := normalizeCompanyAsyncAcceptance(acceptance); err == nil {
-				receipt.asyncRequestID, receipt.asyncEventCursor = id, cursor
-			}
-		}
+		receipt.asyncRequestID, receipt.asyncEventCursor = usableAsyncAcceptance(respBody)
 	}
 	log.Printf("alias dispatch: handle=%s -> session=%s OK %s",
 		handle, sessionID, receipt.logField(receipt.verdict(cfg.deliveryReceiptGate)))
