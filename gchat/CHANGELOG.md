@@ -16,6 +16,11 @@
   nothing was posted. Without it `failure_kind` is `unknown`, and stays so
   until a later try with the key delivers. A script that takes every nonzero
   exit for a failed send must let 3 pass.
+- "Not delivered" no longer rests on gc's word alone. A send is marked open in
+  the state file before its create goes to Google, and the mark goes only when
+  Google refuses it or takes it. So a plain failure from gc, while its callback
+  is still posting or after an answer was lost, is now `unknown`. A failed
+  `--to` lookup says `unknown` too when its key may already have posted.
 - The recovery sweep passes over a send whose own command is still at work.
 - A finished send keeps no post text in the state file, only a SHA-256 digest of it. The text goes in the save that ends the send; a send still to be posted or recorded keeps it. Once it is gone, a retry with the same key must bring the same text to post or record what is left; another text is refused as `permanent`. Records finished before this change stay as they are.
 - A Markdown link in a message reads `label: address`, or the bare address

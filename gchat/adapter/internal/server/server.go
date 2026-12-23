@@ -872,6 +872,16 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		receipt.FailureKind = kindUnknown
 		return receipt, err
 	}
+	// Saved before a create leaves: gc may answer for this send without having
+	// heard its end, and this process may die before it hears it.
+	openBefore := false
+	if err = s.update(ctx, func(l *ledger.Ledger) error {
+		v := l.Sends[send.Key]
+		openBefore, v.Open = v.Open, true
+		return nil
+	}); err != nil {
+		return s.failure(p, err), err
+	}
 	for i, part := range send.Parts {
 		if part.MessageName != "" {
 			continue
@@ -882,6 +892,13 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		}
 		name, thread, sentAt, e := c.CreateMessageWithAttachmentsAndTime(ctx, send.Space, part.Text, send.Thread, part.RequestID, named, attachments)
 		if e != nil {
+			if !chat.Unconfirmed(e) && !openBefore {
+				// Refused, and no earlier try can have posted. A mark that could
+				// not be taken off only costs the caller a look in the room.
+				if err := s.settle(ctx, func(l *ledger.Ledger) error { l.Sends[send.Key].Open = false; return nil }); err != nil {
+					s.opts.Logger.Warn("could not close a refused send", "key", send.Key)
+				}
+			}
 			return s.failure(p, e), e
 		}
 		send.Parts[i].MessageName = name
@@ -921,7 +938,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		if v.Receipt != nil && !v.Receipt.Delivered && !v.NotRecordable && !v.Recorded {
 			v.RecordPending = true
 		}
-		v.Receipt = &receipt
+		v.Receipt, v.Open = &receipt, false
 		if v.NotRecordable || v.Recorded {
 			v.RecordPending = false
 		}
@@ -1051,6 +1068,9 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			res := CommandResult{Key: cmd.IdempotencyKey, Reason: reason, FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
 			applyGoogleMetadata(&res, receipt.Metadata)
+			if _, open, _ := s.record(r.Context(), cmd.IdempotencyKey); open {
+				res.Reason, res.FailureKind = reason+"; an earlier try with this key may be in the room", kindUnknown
+			}
 			respond(w, 200, res)
 		} else {
 			problem(w, 400, err)
@@ -1410,6 +1430,19 @@ func mayBePosted(v *ledger.SendState) bool {
 		slices.ContainsFunc(v.Parts, func(part ledger.SendPart) bool { return part.MessageName != "" })
 }
 
+// record reads a send and whether it may be in the room: by its record, or
+// because gc's callback, which holds the send lock, is still at work. The lock
+// is asked first, so a callback that ends in between has saved its outcome.
+func (s *Server) record(ctx context.Context, key string) (v *ledger.SendState, open bool, err error) {
+	atWork := s.locked("send:" + key)
+	l, err := s.snapshot(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	v = l.Sends[key]
+	return v, atWork || (v != nil && mayBePosted(v)), nil
+}
+
 // judge runs last in every command and gives an undelivered send its kind. Any
 // kind but "unknown" promises that nothing was posted, so the saved record must
 // prove it.
@@ -1419,21 +1452,17 @@ func (s *Server) judge(ctx context.Context, key string, result *CommandResult) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	l, err := s.snapshot(ctx)
-	if err != nil {
+	v, open, err := s.record(ctx, key)
+	if err == nil && v != nil && v.Receipt != nil && v.Receipt.Delivered { // gc's callback came meanwhile
+		*result = commandOutcome(v)
+		return
+	}
+	if open {
 		result.FailureKind = kindUnknown
 		return
 	}
 	kind := "transient" // without a record there was no attempt
-	if v := l.Sends[key]; v != nil {
-		if v.Receipt != nil && v.Receipt.Delivered { // gc's callback came meanwhile
-			*result = commandOutcome(v)
-			return
-		}
-		if mayBePosted(v) {
-			result.FailureKind = kindUnknown
-			return
-		}
+	if v != nil {
 		kind = v.Receipt.FailureKind
 	}
 	if result.FailureKind == "" {
