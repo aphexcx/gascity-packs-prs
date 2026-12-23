@@ -501,6 +501,16 @@ def test_import_is_idempotent(tmp_path: pathlib.Path):
     assert first["source_sha256"] == second["source_sha256"]
 
 
+def test_bot_rotation_does_not_grow_registry(tmp_path, monkeypatch):
+    mod = _mod()
+    src = _write_toml(tmp_path, VALID_TOML)
+    assert mod.main(["import-company-directory", "--file", str(src)]) == 0
+    monkeypatch.setattr(mod, "_MAX_REGISTRY_BYTES", mod.company_directory_path().stat().st_size)
+    src.write_text(VALID_TOML.replace("U0AAAAAA2", "U0AAAAAA3"))
+    assert mod.main(["import-company-directory", "--file", str(src)]) == 0
+    assert mod.load_directory()["agents"][1]["bot_user_id"] == "U0AAAAAA3"
+
+
 def test_invalid_import_leaves_existing_registry_untouched(tmp_path: pathlib.Path):
     mod = _mod()
     good = _write_toml(tmp_path, VALID_TOML)

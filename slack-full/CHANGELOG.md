@@ -8,6 +8,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
+  Sessions that resolve to a seat (matched through `dm_bindings.json` or
+  `company_bindings.json` to a loaded directory agent with a loadable bot
+  token) now post text and upload files through the seat's own Slack app
+  without name or icon overrides wherever the app can post, falling back once
+  to the switchboard (mayor) app with stored overrides when Slack returns
+  `ok: false` (`not_in_channel`, `channel_not_found`, `missing_scope`, etc.)
+  while never falling back on unknown transport/decode outcomes; non-seats
+  continue on the switchboard. Receipts now include `metadata.posted_as`,
+  `metadata.posted_app_id`, and `metadata.own_app` on fallback, and
+  `publish-to-channel`, `publish`, `reply-current`'s adapter road, and
+  `upload` emit a plain fallback sentence on stderr without changing their
+  exit code. Untagged human thread replies now reach the posting seat in both
+  company rooms (root posts enrol the member agent) and non-company rooms
+  (seat rows in `own_threads` deliver as `own_thread` even without a
+  mention-only binding), and outside company rooms directory agent apps are
+  guarded against self-echo; two limits remain documented: company-room
+  enrolment lasts only as long as ingress receipts are kept (seven days), and
+  a seat's post that fell back to the switchboard enrols nobody (top-level
+  file uploads still write no thread row).
+
+### Changed
+
+- **A seat's text is no longer escaped because of the room** (gp-nqoct).
+  Company-room replies, syntheses, DMs, group DMs, delegations and results
+  now send Slack the same text `publish-to-channel` sends: tags of people and
+  agents, links and broadcasts are live, and mapped plain `@handle` words
+  become mentions. The adapter does that rewrite for both, through the new
+  internal route `POST /internal/mentions`. The service still puts one mention
+  of its own first in a delegation or a result, from a validated id, and the
+  tilde guard is unchanged. A further seat tagged in the body of a delegation or a
+  result wakes as `peer_input`. The check that kept
+  only proven people's tags live is gone, with its internal route
+  `/internal/company/reply-bots`. To get this, move the pack's pin and restart
+  the adapter. Until the restart, tags already work and plain `@handle` words
+  stay plain, with a warning on stderr; and the old adapter still wakes a further
+  seat tagged in a delegation as a second delegate.
+
 ### Fixed
 
 - **Acknowledged delivery: no route, posts gc accepts for later, and
@@ -43,6 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next bot tag. A session-message timeout no longer triggers another post,
   and a pending receipt or unconfirmed recovery leaves the destination
   provisional until delivery is known.
+
+- **Acknowledged delivery** (gp-wok99). Startup now locks the ledger
+  directory before removing temporary files. If another adapter is saving
+  the ledger or health file, startup skips cleanup in both directories so
+  the active save can finish.
 
 - **Mention-only deliveries and bot tags** (gp-00be, the follow-up of
   gp-expz). A mention-only delivery stays provisional until gc establishes

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,14 +24,18 @@ import (
 	"time"
 )
 
-// TestAckedDeliveryHelperProcess launches either a real gc-slack-adapter child
-// process (for SIGKILL / restart durability tests) or a real session stand-in
-// child process (for SIGKILL mid-delivery tests). Inert during normal `go test`.
+// TestAckedDeliveryHelperProcess runs manager startup, the real adapter
+// or a session stand-in in a child process. Inert during normal `go test`.
 func TestAckedDeliveryHelperProcess(t *testing.T) {
 	mode := os.Getenv("GO_WANT_ACKED_HELPER_PROCESS")
 	switch mode {
 	case "":
 		return
+	case "startup":
+		// The parent sets the working directory to its temporary city.
+		if _, err := newAckedDeliveryManager(config{cityPath: "."}); err != nil {
+			t.Fatal(err)
+		}
 	case "adapter":
 		if base := os.Getenv("TEST_SLACK_API_BASE"); base != "" {
 			slackAPIBase = base
@@ -1195,6 +1200,69 @@ func TestAckedDeliveryScenario4AdapterSIGKILLRestart(t *testing.T) {
 		t.Fatalf("after adapter SIGKILL restart expected [%s, %s] once; got %+v", ts1, ts2, got)
 	}
 	assertZeroMessageText(t, cityDir, markers)
+}
+
+// The parent holds the ledger directory lock across a second process's
+// startup. Both a save (shared lock) and a sweep (exclusive lock) must
+// prevent the newcomer from removing either directory's temp files.
+func TestAckedDeliveryStartupSkipsBusySaveTemps(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lock int
+	}{
+		{"save", syscall.LOCK_SH},
+		{"sweep", syscall.LOCK_EX},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cityDir := t.TempDir()
+			writeGuaranteedPolicy(t, cityDir, map[string]any{"target_session": "session-example"})
+			slackDir := filepath.Join(cityDir, ".gc", "slack")
+			ledgerDir := filepath.Join(slackDir, "acked-delivery")
+			if err := os.MkdirAll(ledgerDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := os.Open(ledgerDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), tc.lock|syscall.LOCK_NB); err != nil {
+				t.Fatal(err)
+			}
+			temps := []string{filepath.Join(ledgerDir, ".acked-123"), filepath.Join(slackDir, ".acked-456")}
+			for _, path := range temps {
+				if err := os.WriteFile(path, []byte("saving"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAckedDeliveryHelperProcess$")
+			cmd.Dir = cityDir
+			cmd.Env = append(os.Environ(), "GO_WANT_ACKED_HELPER_PROCESS=startup")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("startup under lock: %v (%v)\n%s", err, ctx.Err(), out)
+			}
+			for _, path := range temps {
+				if got, err := os.ReadFile(path); err != nil || string(got) != "saving" {
+					t.Errorf("startup changed %s under lock: %v", path, err)
+				}
+			}
+			if bytes.Count(out, []byte("skipping save temp sweep")) != 1 {
+				t.Errorf("want one log line for the skipped sweep, got %s", out)
+			}
+			// Startup also exercises a real save. It can publish health
+			// alongside another save, but never during an exclusive sweep.
+			_, err = os.Stat(filepath.Join(slackDir, "never-silent-health.json"))
+			if tc.lock == syscall.LOCK_SH && err != nil {
+				t.Errorf("concurrent health save failed: %v", err)
+			}
+			if tc.lock == syscall.LOCK_EX && !os.IsNotExist(err) {
+				t.Errorf("health save must respect the sweep lock, stat err=%v", err)
+			}
+		})
+	}
 }
 
 // A kill between ackedAtomicSave's CreateTemp and its Rename leaves a

@@ -357,15 +357,28 @@ transitively. The envelope keeps `peer_authority: peer_only` for every peer
 turn and records human linkage separately as `root_provenance:
 human_root_verified`; consumers must not collapse the two.
 
-Slack has no `allowed_mentions` equivalent, so mention discipline is a
-composition contract: company posts use top-level `text` only — never
-`blocks`, never `link_names`, never `parse=full` (defaults only) — and
-agent-supplied bodies are entity-escaped (`&`, `<`, `>`) before posting.
-Under those constraints the service-constructed `<@target>` is the only
-live mention in a delegation and the recorded requester the only live
-mention in a result; bare `@channel` / `@here` / `#channel` text cannot
-become live notifications because automatic parsing is never enabled.
-Synthesis replies to the human root contain no live agent mentions.
+What a seat writes reaches Slack as written. Room replies, syntheses, DMs,
+group DMs, delegations and results send the same text `publish-to-channel`
+would: tags of people and of agents, links, quotes and broadcasts such as
+`<!here>` are live, and nothing is escaped because of the room. The seat posts
+with its own token, so the command asks the adapter (`POST /internal/mentions`)
+to turn plain `@handle` words from `slack-user-aliases.json` into mentions, the
+same rewrite `/publish` applies. If the adapter does not answer, the command
+warns, sends those words as plain text and still posts. Posts use top-level
+`text` with automatic mention parsing off, so a bare `@here` stays plain text
+here as it does everywhere else.
+
+The service adds one mention of its own, at the front: the target of a
+delegation, or the recorded requester of a result. It is built only from an id
+that has the shape of a Slack member id; any other id refuses the post.
+
+A live tag wakes by the rules above. A seat that tags another member seat in a
+room wakes it as `peer_input`. A further seat tagged in the body of a delegation
+or a result wakes the same way: only the named target gets `peer_delegation`,
+and only the recorded requester gets `peer_result`. A seat's own post
+never wakes that seat. Two seats that keep tagging each other keep waking each
+other; the adapter sets no limit on the number of turns. A tag of an agent the
+directory does not list, such as another city's, wakes nobody in this city.
 
 ## Command Contract
 
@@ -413,7 +426,7 @@ workspace, channel, thread root, and recorded Slack `ts`.
 
 On a peer delegation, the reminder's exact
 `gc slack reply-current --turn-ref …` command posts the result into the
-same human-root thread, mentioning only the recorded requester. Slack has
+same human-root thread, behind a mention of the recorded requester. Slack has
 no nested replies, so a result cannot reference the delegation message
 directly; correlation is by durable record. A claim requires the full
 peer trust checklist plus: the message is in thread `thread_root_ts` and
@@ -427,7 +440,7 @@ enforces at most one pending delegation per `(team, channel,
 thread_root_ts, responder, requester)` under a cross-process lock, and
 the turn-bound `gc slack delegate --cancel` recovers a wedged tuple without waiting out
 the TTL. On a peer result, the requester is directed back to the
-verified human root without mentioning ambient or prior peer agents. An
+verified human root; the command adds no mention of other agents. An
 unmatched reply is never an implicitly trusted result — potentially
 in-flight references are parked for recovery, identifiable replies to
 the switchboard itself are rejected, and other unmatched replies remain
