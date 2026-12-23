@@ -818,6 +818,7 @@ class FormulaAssetTests(unittest.TestCase):
             'Never claim "drained" without acknowledgement',
             "When it says nothing and you changed code, run the tests for",
             "If the code changes afterward, rerun the affected",
+            "checks, including any required full suite. When the bead is silent, follow any",
             "testing instructions in your role, formula or applicable skills before using",
         ):
             with self.subTest(required=required):
