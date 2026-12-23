@@ -412,7 +412,8 @@ def load_bindings() -> dict[str, Any]:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise DirectoryError(f"cannot read company bindings {path}: {exc}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("bindings"), list):
+    if (not isinstance(data, dict) or not isinstance(data.get("bindings"), list)
+            or not isinstance(data.get("posts_only", []), list)):
         raise DirectoryError(f"company bindings {path} is malformed")
     return data
 
@@ -632,12 +633,55 @@ def cmd_import(args: argparse.Namespace) -> int:
 
 # --- subcommand: bind-company-agent ---------------------------------------
 
+def _write_company_bindings(entries: list[dict[str, str]], posts_only: list[dict[str, str]]) -> pathlib.Path:
+    dest = company_bindings_path()
+    data: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "bindings": entries}
+    if posts_only:
+        data["posts_only"] = posts_only
+    _atomic_write_json(dest, data)
+    return dest
+
+
+def cmd_bind_posts_only(args: argparse.Namespace) -> int:
+    """Record that a session of this city posts through an agent's app and is never woken by the row."""
+    agent, session = args.agent.strip(), args.session.strip()
+    if not session:
+        raise DirectoryError("--session must be non-empty")
+    if args.room.strip() or args.city.strip():
+        raise DirectoryError("--posts-only takes no --room and no --city: the row belongs to no "
+                             "room, and only this city's sessions post through this adapter")
+    if agent not in {a.get("name") for a in load_directory().get("agents", [])}:
+        raise DirectoryError(f"unknown agent {agent!r} (not in the company directory)")
+
+    bindings = load_bindings()
+    key = _canonical_dm_session(session)
+    for entry in bindings["bindings"] + load_dm_bindings()["dm_bindings"]:
+        if not entry.get("city") and _canonical_dm_session(entry.get("session", "")) == key:
+            where = f"room {entry['room']!r}" if entry.get("room") else "its direct messages"
+            raise DirectoryError(
+                f"session {session!r} is already bound to agent {entry.get('agent')!r} for {where}. "
+                "That row wakes it and names its app, so a posts-only row would change nothing")
+
+    rows: list[dict[str, str]] = bindings.get("posts_only", [])
+    row = {"agent": agent, "session": session}
+    kept = [r for r in rows if _canonical_dm_session(r.get("session", "")) != key]
+    action = "created" if len(kept) == len(rows) else "unchanged" if row in rows else "replaced"
+    rows = sorted([*kept, row], key=lambda r: (r.get("agent", ""), r.get("session", "")))
+    dest = _write_company_bindings(bindings["bindings"], rows)
+    print(json.dumps({"bindings_path": str(dest), "posts_only": True, "agent": agent,
+                      "session": session, "action": action, "total_posts_only": len(rows)}, indent=2))
+    return 0
+
+
 def cmd_bind(args: argparse.Namespace) -> int:
+    if getattr(args, "posts_only", False):
+        return cmd_bind_posts_only(args)
     room = args.room.strip()
     agent = args.agent.strip()
     session = args.session.strip()
     city = (getattr(args, "city", "") or "").strip()
-    posts_only = bool(getattr(args, "posts_only", False))
+    if not room:
+        raise DirectoryError("--room is required (only --posts-only goes without a room)")
     if not session:
         raise DirectoryError("--session must be non-empty")
     # City is optional; when present it is interpolated into
@@ -657,7 +701,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
 
     # Non-fatal nicety: flag binding an agent that isn't a member of the room.
     for r in directory.get("rooms", []):
-        if not posts_only and r.get("name") == room and agent not in (r.get("members") or []):
+        if r.get("name") == room and agent not in (r.get("members") or []):
             print(
                 f"warning: agent {agent!r} is not a member of room {room!r}; "
                 f"it will never wake there",
@@ -690,38 +734,27 @@ def cmd_bind(args: argparse.Namespace) -> int:
     action = "created"
     for entry in entries:
         if entry.get("room") == room and entry.get("agent") == agent:
-            if posts_only and not entry.get("posts_only"):
-                raise DirectoryError(
-                    f"agent {agent!r} wakes session {entry.get('session')!r} in room {room!r}; "
-                    "a posts-only row would take that wake away. Name a room where the agent "
-                    "has no row")
             # The (room, agent) binding already exists: "replaced" when the
-            # session, city or kind differs, "unchanged" when identical — never
+            # session or city differs, "unchanged" when identical — never
             # "created", so an operator scripting on the action can't
             # misfire first-time side effects on an idempotent re-run.
             unchanged = (entry.get("session") == session
-                         and (entry.get("city") or "") == city
-                         and bool(entry.get("posts_only")) == posts_only)
+                         and (entry.get("city") or "") == city)
             action = "unchanged" if unchanged else "replaced"
             entry["session"] = session
-            if not posts_only:
-                entry.pop("posts_only", None)
             if city:
                 entry["city"] = city
             else:
                 entry.pop("city", None)
             break
     else:
-        new_entry: dict[str, Any] = {"room": room, "agent": agent, "session": session}
+        new_entry = {"room": room, "agent": agent, "session": session}
         if city:
             new_entry["city"] = city
-        if posts_only:
-            new_entry["posts_only"] = True
         entries.append(new_entry)
     entries.sort(key=lambda e: (e.get("room", ""), e.get("agent", "")))
 
-    dest = company_bindings_path()
-    _atomic_write_json(dest, {"schema_version": SCHEMA_VERSION, "bindings": entries})
+    dest = _write_company_bindings(entries, bindings.get("posts_only", []))
 
     print(json.dumps({
         "bindings_path": str(dest),
@@ -729,7 +762,6 @@ def cmd_bind(args: argparse.Namespace) -> int:
         "agent": agent,
         "session": session,
         **({"city": city} if city else {}),
-        **({"posts_only": True} if posts_only else {}),
         "action": action,
         "total_bindings": len(entries),
     }, indent=2))
@@ -880,8 +912,7 @@ def cmd_peers(args: argparse.Namespace) -> int:
                 f"the directory; dropped")
             continue
         per_room.setdefault(b_room, []).append(
-            {"agent": b_agent, "session": entry.get("session", ""),
-             **({"posts_only": True} if entry.get("posts_only") else {})})
+            {"agent": b_agent, "session": entry.get("session", "")})
 
     # DM bindings are per-agent singletons (no room); drop any referencing an
     # agent no longer in the directory (surfaced as a warning, reader-side rule).
@@ -927,6 +958,7 @@ def cmd_peers(args: argparse.Namespace) -> int:
     print(json.dumps({
         "rooms": report_rooms,
         "dm_bindings": dm_report,
+        "posts_only": bindings.get("posts_only", []),
         "membership_warnings": membership_warnings,
         "binding_warnings": binding_warnings,
     }, indent=2, sort_keys=True))
@@ -953,7 +985,8 @@ def build_parser() -> argparse.ArgumentParser:
         "bind-company-agent",
         help="Record the singleton (room, agent) -> session binding.",
     )
-    p_bind.add_argument("--room", required=True, help="Directory room name (slug)")
+    p_bind.add_argument("--room", default="",
+                        help="Directory room name (slug); required without --posts-only")
     p_bind.add_argument("--agent", required=True, help="Directory agent name (slug)")
     p_bind.add_argument("--session", required=True, help="gc session name to bind")
     p_bind.add_argument(
@@ -963,8 +996,8 @@ def build_parser() -> argparse.ArgumentParser:
              "SLACK_COMPANY_CITY_APIS entry)")
     p_bind.add_argument(
         "--posts-only", action="store_true",
-        help="The row only names the app this session posts with; it never "
-             "wakes the session.")
+        help="Only let the session post through the agent's app; the row belongs "
+             "to no room and wakes nobody.")
     p_bind.set_defaults(func=cmd_bind)
 
     p_bind_dm = sub.add_parser(

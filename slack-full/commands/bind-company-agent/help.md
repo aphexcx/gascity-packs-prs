@@ -29,13 +29,13 @@ Rebind (replaces the existing entry, still one binding for the pair):
 Let a second session post through the agent's app without waking it:
 
   gc slack bind-company-agent \
-      --room support-team \
       --agent ollie \
       --session ollie-desk \
       --posts-only
 
-Name a room that does not list the agent as a member. The command refuses a
-posts-only row where the agent already wakes a session in that room. The
-adapter reads the row on SIGHUP or at its next start.
+The row belongs to no room, so it takes no --room and no --city. The command
+refuses a session that already has a room or direct-message row: that row
+wakes it and names its app. The adapter reads the row on SIGHUP or at its next
+start.
 
 Routes to: scripts/slack_company_directory.py bind-company-agent
