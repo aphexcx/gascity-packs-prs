@@ -1,0 +1,1 @@
+ALTER TABLE deliveries ADD COLUMN sent_at INTEGER;

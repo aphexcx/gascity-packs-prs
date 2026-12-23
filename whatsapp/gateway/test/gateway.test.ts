@@ -1332,7 +1332,9 @@ describe("Health, logs, the entry point", () => {
     await t.say(wa, "secret plans");
     const r = await t.call("GET", "/healthz");
     expect(r.status).toBe(200);
-    expect(Object.keys(r.body).sort()).toEqual(["last_webhook_at", "ok", "pending_total"]);
+    expect(Object.keys(r.body).sort()).toEqual([
+      "last_late_at", "last_webhook_at", "late_count", "missing_or_future_count", "ok", "pending_total", "worst_lag_seconds",
+    ]);
     expect(r.body.ok).toBe(true);
     expect(r.body.pending_total).toBeGreaterThanOrEqual(2);
     expect(r.body.last_webhook_at).toBe(t.clock.now);

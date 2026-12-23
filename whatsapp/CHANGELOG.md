@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (gp-s2kf)
+
+The gateway keeps the original inbound send time after acknowledgment.
+Health checks now report late arrivals and missing or future timestamps
+for the past hour. Administrators can see the same counts per hosted box.
+Apply migration 0006 before deploying the gateway.
+
 ## Unreleased (gp-a6ba)
 
 - The skill's rule on the update template now says it is the template
