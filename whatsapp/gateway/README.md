@@ -609,23 +609,26 @@ These rules add to the contract without changing a route or a field. Each has it
   page shows a code in two halves and people copy it as it stands. White space and invisible
   direction marks may stand around it. A longer number, two codes or a code inside a sentence is an
   ordinary text.
-- **Invite-code attempts.** A stranger may text such codes 5 times a day. The sixth is not
-  bound even by a live code, and a Meta redelivery of any attempt is not a second attempt, however
-  the redeliveries interleave: A, B, A, B, A is two attempts (gp-0g2s). Nor does a redelivery bind
-  what its first delivery did not: a text is decided once. The day is the 24 hours
-  from its first attempt. The gateway keeps each counted text's wamid for 8 days, as long as Meta
-  may redeliver it. Codes are checked against the time Meta stamped the text, so a code texted
-  while live still binds on a redelivery after its expiry. The residual risk is many WhatsApp
-  accounts guessing in parallel: each live code is one in a million per guess, and a code lives
-  24 hours.
+- **Invite-code attempts.** A stranger may text such codes 5 times a day, the 24 hours from the
+  first. A fifth that does not bind locks codes for the rest of that day: none binds, a live one
+  included. A text is decided once, by its wamid. A Meta redelivery of any attempt is not a second
+  attempt, however the redeliveries interleave (A, B, A, B, A is two attempts, gp-0g2s), and it
+  does not bind what its first delivery did not. The gateway keeps each code text's wamid for 8
+  days, as long as Meta may redeliver it. Codes are checked against the time Meta stamped the text,
+  so a code texted while live still binds after its expiry when no earlier delivery of it was
+  stored. The residual risk is many WhatsApp accounts guessing in parallel: each live code is one
+  in a million per guess, and a code lives 24 hours.
 - **A code that did not join is answered** (gp-s0eb8), once per wamid, so Meta's redelivery is not
-  a second answer. Attempts 1 to 5 hear "That code didn't work. Press Get my code on your page once
+  a second answer. Attempts 1 to 4 hear "That code didn't work. Press Get my code on your page once
   more and send the six digits it shows. A new code replaces the old one, and each lasts a day."
-  The sixth hears "That was too many tries for today. Please try again tomorrow, or ask the person
-  who set this up for you.", and after it the gateway says nothing more to that user id until the
-  day is over, the canned line included. A code text never hears the canned line and never uses up
-  its once in 7 days. A redelivery of a code that did join is not answered. The answer is best
-  effort, like the welcome: a failed send is counted (`code_answer_failed`) and not repeated.
+  The fifth hears "That was too many tries from this phone. Codes work again 24 hours after your
+  first try. Until then, please ask the person who set this up for you." A code sent while codes are
+  locked hears that same line, at most once an hour from the last time it was told
+  (`unknown_senders.last_code_wamid` names the text that was). Any other text hears nothing until
+  the day is over, the canned line included: it would ask for a code that cannot bind. A code text
+  never hears the canned line and never uses up its once in 7 days. A redelivery of a code that did
+  join is not answered. The answer is best effort, like the welcome: a send Meta refuses is counted
+  (`code_answer_failed`) and not repeated, and one lost between the write and the send is neither.
 - **Sends Meta never confirmed.** See `outcome_unknown` above. Only Meta's explicit refusal frees
   a key for a retry.
 - **Batches.** A payload is written in D1 batches of at most 400 statements, cut only between

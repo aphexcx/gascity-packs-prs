@@ -66,10 +66,12 @@ export const ENROLL_SECONDS = 3 * DAY;
 /** An unknown sender hears the canned line at most once per this. */
 export const CANNED_EVERY_SECONDS = 7 * DAY;
 /**
- * Invite-code texts a stranger may send per day. The sixth binds nothing, a right code included,
- * and is told so; after it the gateway says nothing more to that user id until the day is over.
+ * Invite-code texts a stranger may send per day, the 24 hours from the first. A fifth that does
+ * not bind locks the user id for the rest of the day: no code binds, a right one included.
  */
 export const MAX_CODE_ATTEMPTS = 5;
+/** A locked user id's codes are told so at most once per this; its other texts hear nothing. */
+export const LOCKED_LINE_EVERY_SECONDS = 3600;
 /**
  * A send claim with no wamid this old reads as outcome unknown, never in flight: the Worker that
  * held it died somewhere between the claim and the record, maybe after Meta took the message.
@@ -82,12 +84,12 @@ const ENROLL_CODES_KEEP_SECONDS = 30 * DAY;
 const ORPHAN_SECONDS = DAY;
 /** The gateway's own texts (the welcome, the canned line, a code's answer) must not hold Meta's answer long. */
 const TELL_TIMEOUT_MS = 8000;
-/** The answer to a counted code text, the first five of a day, that did not join its sender. */
+/** The answer to a counted code text that did not join its sender while another try is left. */
 const WRONG_CODE_LINE =
   "That code didn't work. Press Get my code on your page once more and send the six digits it shows. A new code replaces the old one, and each lasts a day.";
-/** The answer to the sixth. */
+/** The answer when none is left: to the fifth, and to a code sent while the user id is locked. */
 const TOO_MANY_CODES_LINE =
-  "That was too many tries for today. Please try again tomorrow, or ask the person who set this up for you.";
+  "That was too many tries from this phone. Codes work again 24 hours after your first try. Until then, please ask the person who set this up for you.";
 /**
  * Statements per D1 batch. A payload that needs more is written in several batches, in order,
  * and a batch boundary never falls inside one message's statements (its bind, its code, its
@@ -417,10 +419,16 @@ type Reply =
   | { kind: "canned"; id: string; index: number }
   /**
    * A code text. `bind`'s one changed row means it bound an owner, told at id. Else `attempt`
-   * returns which of the day's attempts it was, or no row when it counted none: a redelivery, or
-   * no stranger's text.
+   * returns which of the day's attempts it was and whether it is told that codes are locked
+   * (Attempt), or no row when it counted none: a redelivery, or no stranger's text.
    */
   | { kind: "code"; id: string; wamid: string; attempt: number; bind: number };
+
+interface Attempt {
+  code_attempts: number;
+  /** 1 when this text is the one told that codes are locked, 0 when it is not. */
+  told_locked: number;
+}
 
 interface Plan {
   statements: D1PreparedStatement[];
@@ -588,9 +596,9 @@ export function createGateway(deps: Deps) {
         const whose = owner ? `${owner.name}'s` : "your";
         if (await tell(owner?.user_id ?? r.id, `You're connected to ${whose} AI super employee. Say hi.`, "welcome")) welcomed += 1;
       } else {
-        const tries = (results[r.attempt]?.results as Array<{ code_attempts: number }> | undefined)?.[0]?.code_attempts;
-        if (tries === undefined || tries > MAX_CODE_ATTEMPTS + 1) continue;
-        if (await tell(r.id, tries > MAX_CODE_ATTEMPTS ? TOO_MANY_CODES_LINE : WRONG_CODE_LINE, "code_answer")) codeAnswers += 1;
+        const tried = (results[r.attempt]?.results as Attempt[] | undefined)?.[0];
+        if (!tried || (tried.code_attempts >= MAX_CODE_ATTEMPTS && !tried.told_locked)) continue;
+        if (await tell(r.id, tried.told_locked ? TOO_MANY_CODES_LINE : WRONG_CODE_LINE, "code_answer")) codeAnswers += 1;
       }
     }
     if (failed) return fail(500, "store_failed");
@@ -742,7 +750,9 @@ export function createGateway(deps: Deps) {
         // once per wamid, which is recorded after them: a redelivery of a text already decided is no
         // second attempt and binds nothing, so what its sender was told stands. A stranger is keyed
         // by its user id. Which attempt it was is returned, for its answer when it binds nothing:
-        // decided here, in the transaction, as the bind is.
+        // decided here, in the transaction, as the bind is. last_code_wamid is the code text last
+        // told that codes are locked (the day's fifth, then at most one an hour); the time it was
+        // told is its own row's in code_attempt_wamids.
         const attempt = push(
           db
             .prepare(
@@ -750,10 +760,15 @@ export function createGateway(deps: Deps) {
                SELECT ?1, 1, ?2 WHERE ${stranger("?1", "?5")} AND NOT EXISTS (SELECT 1 FROM code_attempt_wamids WHERE wamid = ?4)
                ON CONFLICT (sender_key) DO UPDATE SET
                  code_attempts = CASE WHEN attempts_since <= ?3 THEN 1 ELSE code_attempts + 1 END,
-                 attempts_since = CASE WHEN attempts_since <= ?3 THEN ?2 ELSE attempts_since END
-               RETURNING code_attempts`,
+                 attempts_since = CASE WHEN attempts_since <= ?3 THEN ?2 ELSE attempts_since END,
+                 last_code_wamid = CASE
+                   WHEN attempts_since <= ?3 OR code_attempts + 1 < ?6 THEN NULL
+                   WHEN EXISTS (SELECT 1 FROM code_attempt_wamids w
+                                WHERE w.wamid = unknown_senders.last_code_wamid AND w.counted_at > ?7) THEN last_code_wamid
+                   ELSE ?4 END
+               RETURNING code_attempts, last_code_wamid IS ?4 AS told_locked`,
             )
-            .bind(user, now, now - DAY, m.wamid, stamp),
+            .bind(user, now, now - DAY, m.wamid, stamp, MAX_CODE_ATTEMPTS, now - LOCKED_LINE_EVERY_SECONDS),
         );
         // The bind: only a stranger's user id, one no binding answers to now (by its own id or a
         // chain of links, so a previous id of a standing binding never binds a second one) and
@@ -910,9 +925,9 @@ export function createGateway(deps: Deps) {
       if (!owned && !m.change && user !== null && code === null) {
         // A stranger hears the canned line at its user id at most once per 7 days, claimed before
         // it is sent. A code text has an answer of its own, so it neither hears the canned line
-        // nor claims it; nor does any text of a day that went past its code attempts. A number
-        // change is Meta's notice, not the user writing: never answered. A message naming no user
-        // id hears nothing: the gateway sends only to user ids.
+        // nor claims it; nor does any text of a locked user id, which the line would ask for a
+        // code that cannot bind. A number change is Meta's notice, not the user writing: never
+        // answered. A message naming no user id hears nothing: the gateway sends only to user ids.
         const cannedIndex = push(
           db
             .prepare(
@@ -920,7 +935,7 @@ export function createGateway(deps: Deps) {
                SELECT ?1, ?2 WHERE ${stranger("?1", "?4")}
                ON CONFLICT (sender_key) DO UPDATE SET last_replied_at = excluded.last_replied_at
                WHERE (unknown_senders.last_replied_at IS NULL OR unknown_senders.last_replied_at <= ?3)
-                 AND NOT (unknown_senders.code_attempts > ?5 AND unknown_senders.attempts_since > ?6)`,
+                 AND NOT (unknown_senders.code_attempts >= ?5 AND unknown_senders.attempts_since > ?6)`,
             )
             .bind(user, now, now - CANNED_EVERY_SECONDS, stamp, MAX_CODE_ATTEMPTS, now - DAY),
         );
