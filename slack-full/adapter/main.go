@@ -2207,6 +2207,7 @@ func main() {
 	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/publish", handlePublish(cfg, identityReg, userAliases, newPublishDedupCache(publishDedupTTL)))
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
+	internalMux.HandleFunc("POST /internal/mentions", userAliases.handleMentions)
 	internalMux.HandleFunc("/publish-file", handlePublishFile(cfg, identityReg))
 	internalMux.HandleFunc("/react", handleReact(cfg))
 	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
@@ -2226,7 +2227,6 @@ func main() {
 	// plus the Phase 5 body-redaction hook (`gc slack company-redact`).
 	// Registered only when the company gateway is wired.
 	if cfg.companyGateway != nil {
-		internalMux.HandleFunc("/internal/company/reply-bots", cfg.companyGateway.handleCompanyReplyBots)
 		internalMux.HandleFunc("/internal/company/receipts", cfg.companyGateway.handleCompanyReceipts)
 		internalMux.HandleFunc("/internal/company/redrive", cfg.companyGateway.handleCompanyRedrive)
 		internalMux.HandleFunc("/internal/company/redact", cfg.companyGateway.handleCompanyRedact)

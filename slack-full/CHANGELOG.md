@@ -39,6 +39,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   switchboard app again; an older `bind-company-agent` drops the list when it
   writes the file.
 
+### Changed
+
+- **A seat's text is no longer escaped because of the room** (gp-nqoct).
+  Company-room replies, syntheses, DMs, group DMs, delegations and results
+  now send Slack the same text `publish-to-channel` sends: tags of people and
+  agents, links and broadcasts are live, and mapped plain `@handle` words
+  become mentions. The adapter does that rewrite for both, through the new
+  internal route `POST /internal/mentions`. The service still puts one mention
+  of its own first in a delegation or a result, from a validated id, and the
+  tilde guard is unchanged. A further seat tagged in the body of a delegation or a
+  result wakes as `peer_input`. The check that kept
+  only proven people's tags live is gone, with its internal route
+  `/internal/company/reply-bots`. To get this, move the pack's pin and restart
+  the adapter. Until the restart, tags already work and plain `@handle` words
+  stay plain, with a warning on stderr; and the old adapter still wakes a further
+  seat tagged in a delegation as a second delegate.
+
 ### Fixed
 
 - **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
