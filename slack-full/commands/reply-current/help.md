@@ -32,7 +32,9 @@ Examples:
   gc slack reply-current --conversation-id D0EXAMPLE1 --body "explicit channel"
   gc slack reply-current --body "top-level on purpose" --no-thread
 
-If the session has no inbound history, --conversation-id is required.
+If the session has no recent inbound, the reply goes to the room the
+session is bound to. A session bound to more than one room, or to none,
+must pass --conversation-id; without it the command sends nothing.
 
 Company reminders include an immutable `turn_ref` and an exact command. Copy
 that command: `--turn-ref` binds the reply to the originating channel/thread

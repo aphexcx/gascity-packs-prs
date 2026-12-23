@@ -7,7 +7,8 @@ The lookup order:
 2. Otherwise, scan recent extmsg.inbound events for one targeting the
    current session, and reply to the same conversation.
 3. If neither yields a target, fall back to the session's saved
-   extmsg binding.
+   extmsg binding when it is bound to exactly one room. With more than
+   one, nothing says which room is meant, so the command refuses.
 
 Threading: when the latest inbound routed to this session was a thread
 reply, the reply inherits its thread_ts and lands in the same thread —
@@ -130,6 +131,18 @@ def _slack_kind_from_channel_id(cid: str, fallback: str = "dm") -> str:
     return fallback
 
 
+def _bound_rooms(session_id: str) -> set[str]:
+    """Rooms actively bound to this session, by its id or by its names."""
+    rooms: set[str] = set()
+    for identity in common.session_identity_candidates(session_id):
+        query = urllib.parse.urlencode({"session_id": identity})
+        for entry in common.gc_get(f"/extmsg/bindings?{query}").get("items") or []:
+            room = (entry.get("Conversation") or {}).get("conversation_id")
+            if entry.get("Status") == "active" and room:
+                rooms.add(room)
+    return rooms
+
+
 def _resolve_conversation(
     args: argparse.Namespace, session_id: str
 ) -> dict[str, str]:
@@ -169,6 +182,11 @@ def _resolve_conversation(
             return conv
     binding = common.look_up_binding(session_id)
     if binding:
+        rooms = _bound_rooms(session_id)
+        if len(rooms) > 1:
+            raise SystemExit(
+                f"no inbound event found and this session is bound to {len(rooms)} "
+                f"rooms ({', '.join(sorted(rooms))}); pass --conversation-id explicitly")
         return {
             "scope_id": binding.get("scope_id", common.gc_city_name()),
             "provider": binding.get("provider", "slack"),

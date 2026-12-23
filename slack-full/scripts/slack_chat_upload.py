@@ -144,9 +144,9 @@ def main(argv: list[str]) -> int:
                         help="Slack message ts to thread under. Mutually "
                              "exclusive with --thread-current.")
     parser.add_argument("--thread-current", action="store_true",
-                        help="Thread under the latest inbound for this session, "
-                             "at that inbound's thread root when it was itself "
-                             "a thread reply (same logic as `gc slack "
+                        help="Upload to the room of the latest inbound for this "
+                             "session and thread under it, at that inbound's "
+                             "thread root when it was itself a thread reply (same logic as `gc slack "
                              "reply-current`). Mutually exclusive with "
                              "--thread-ts.")
     parser.add_argument("--idempotency-key", default="",
@@ -268,6 +268,11 @@ def main(argv: list[str]) -> int:
             raise SystemExit(
                 f"session {session_id!r} binding has no conversation_id "
                 "(corrupt binding record?)")
+        if thread_current_match is not None:
+            # The binding only proves this session may upload. look_up_binding
+            # picks the room bound LAST, which on a session bound to two rooms
+            # is not always the room of the turn being answered (gp-c1kg6).
+            conv = thread_current_match[1]
     bindingless = bool(conversation_id) or mention_only_conv is not None
 
     initial_comment = args.initial_comment

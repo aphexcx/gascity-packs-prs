@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import pathlib
 import sys
+import urllib.parse
 from typing import Any
 
 import pytest
@@ -578,3 +579,111 @@ def test_conversation_id_requires_workspace_id(
             "--conversation-id", "C0INCIDENT",
         ])
     assert "SLACK_WORKSPACE_ID" in str(exc.value)
+
+
+# --- two rooms on one session (gp-c1kg6) ----------------------------------
+#
+# Faked at the HTTP transport, so the real binding, event and transcript
+# lookups run: the wrong room came from combining them.
+
+_ROOM_1, _ROOM_2 = "C0ROOM1", "C0ROOM2"
+_ROOM_TS = {_ROOM_1: "1700000001.000100", _ROOM_2: "1700000002.000200"}
+
+
+def _two_room_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    common: Any,
+    *,
+    bound_as: str,
+    current_room: str | None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """gc with both rooms bound to ``bound_as``, room 2 last; returns the POSTs."""
+    def conversation(room: str) -> dict[str, str]:
+        return {**_fake_binding(), "conversation_id": room}
+
+    posts: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        if method == "POST":
+            posts.append((url, body or {}))
+            return {"Receipt": {"Delivered": True, "FileID": "F1"}}
+        parsed = urllib.parse.urlsplit(url)
+        query = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        if parsed.path.endswith("/sessions"):
+            return {"items": [{"id": "gc-test-session", "alias": "test-agent"}]}
+        if parsed.path.endswith("/extmsg/bindings"):
+            return {"items": [
+                {"Status": "active", "Conversation": conversation(room)}
+                for room in (_ROOM_1, _ROOM_2) if query["session_id"] == bound_as]}
+        if parsed.path.endswith("/events"):
+            return {"items": [] if current_room is None else [{
+                "type": "extmsg.inbound", "ts": "2026-12-23T20:00:00Z",
+                "payload": {"provider": "slack", "conversation_id": current_room,
+                            "target_session": bound_as}}]}
+        if parsed.path.endswith("/extmsg/transcript"):
+            room = query["conversation_id"]
+            return {"items": [{
+                "Kind": "inbound", "ProviderMessageID": _ROOM_TS[room],
+                "Conversation": conversation(room)}]}
+        if parsed.path.endswith("/mention-only/deliveries"):
+            return {"items": []}
+        raise AssertionError(f"unexpected request: {method} {url}")
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    return posts
+
+
+@pytest.mark.parametrize("via", ["gc", "adapter"])
+@pytest.mark.parametrize("current_room", [_ROOM_1, _ROOM_2])
+def test_thread_current_uploads_to_the_current_turns_room(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    capsys: pytest.CaptureFixture[str],
+    current_room: str,
+    via: str,
+) -> None:
+    """The file goes to the turn's room, not to the room bound last."""
+    upload, common = _import_modules()
+    posts = _two_room_transport(
+        monkeypatch, common, bound_as="gc-test-session", current_room=current_room)
+
+    assert upload.main(["--file", str(_make_file(tmp_path)),
+                        "--thread-current", "--via", via]) == 0
+    assert len(posts) == 1
+    url, body = posts[0]
+    assert url.endswith("/extmsg/outbound-file" if via == "gc" else "/publish-file")
+    assert body["conversation"] == {**_fake_binding(), "conversation_id": current_room}
+    assert body["reply_to_message_id"] == _ROOM_TS[current_room]
+    assert json.loads(capsys.readouterr().out)["conversation_id"] == current_room
+
+
+@pytest.mark.parametrize("current_room", [_ROOM_1, _ROOM_2])
+def test_thread_current_with_rooms_bound_by_agent_name_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+    current_room: str,
+) -> None:
+    """Rooms bound by agent name leave the session with no binding of its own."""
+    upload, common = _import_modules()
+    posts = _two_room_transport(
+        monkeypatch, common, bound_as="test-agent", current_room=current_room)
+
+    with pytest.raises(SystemExit) as exc:
+        upload.main(["--file", str(_make_file(tmp_path)), "--thread-current"])
+    assert "no active extmsg binding" in str(exc.value)
+    assert posts == []
+
+
+def test_thread_current_without_a_current_turn_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: pathlib.Path,
+) -> None:
+    upload, common = _import_modules()
+    posts = _two_room_transport(
+        monkeypatch, common, bound_as="gc-test-session", current_room=None)
+
+    with pytest.raises(SystemExit) as exc:
+        upload.main(["--file", str(_make_file(tmp_path)), "--thread-current"])
+    assert "no inbound to thread under" in str(exc.value)
+    assert posts == []
