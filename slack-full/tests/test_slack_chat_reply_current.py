@@ -2192,12 +2192,13 @@ def test_thread_current_provisional_mention_only_delivery_never_beats_company_po
     assert len(company_posts) == 1
 
 
-def test_upload_thread_current_refuses_mention_only_room_behind_a_newer_company_turn(
+def test_upload_thread_current_answers_a_company_turn_newer_than_the_mention_only_room(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     """codex r7 P1: company deliveries move pointers, not extmsg.inbound
     events, so an OLDER mention-only delivery can look like the latest
     inbound. upload --thread-current must not post the file into that
-    (public) room while the session is answering a newer company turn."""
+    (public) room while the session is answering a newer company turn; it
+    goes to the company turn's thread (gp-dy9ee; it refused before)."""
     rc, _company_posts, legacy_posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path,
         pointer_delivered_at="2026-09-10T09:00:00Z",
@@ -2208,10 +2209,11 @@ def test_upload_thread_current_refuses_mention_only_room_behind_a_newer_company_
     f = tmp_path / "shot.png"
     f.write_bytes(b"\x89PNG")
 
-    with pytest.raises(SystemExit) as exc:
-        upload.main(["--file", str(f), "--session", "ollie-main", "--thread-current"])
-    assert "company room turn" in str(exc.value)
-    assert legacy_posts == []
+    assert upload.main(["--file", str(f), "--session", "ollie-main", "--thread-current"]) == 0
+    url, body = legacy_posts.pop()
+    assert url == _MO_ADAPTER_BASE + "/publish-file"
+    assert body["conversation"]["conversation_id"] == "C0AAAAAAA"
+    assert body["reply_to_message_id"] == "1700000000.000100"
 
     # A strictly newer mention-only delivery is the inbound being answered.
     rc.common.mention_only_deliveries_via_adapter = (
@@ -2258,20 +2260,22 @@ def test_turn_ts_naming_a_mention_only_delivery_bypasses_company_pointer(
     assert body["reply_to_message_id"] == "1.000"
 
 
-def test_same_second_mention_only_delivery_ties_to_company_pointer(
+def test_same_second_mention_only_delivery_and_company_pointer_refuse(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     """codex r4 P1: the adapter writes company delivered_at at whole-second
     RFC3339 while mention-only received_at keeps fractions. A delivery at
-    .100 within the pointer's second is a TIE, not newer — company wins."""
+    .100 within the pointer's second is a TIE, not newer. Neither is known to
+    be the current turn, so nothing is sent (gp-dy9ee; company won before)."""
     rc, company_posts, legacy_posts = _company_pointer_and_mention_only(
         monkeypatch, tmp_path,
         pointer_delivered_at="2026-09-10T08:00:00Z",
         delivery_received_at="2026-09-10T08:00:00.100000Z")
 
-    code = rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
-    assert code == 0
+    with pytest.raises(SystemExit) as exc:
+        rc.main(["--session", "ollie-main", "--body", "answering the room", "--thread-current"])
+    assert "cannot tell which turn is newer" in str(exc.value)
     assert legacy_posts == []
-    assert len(company_posts) == 1
+    assert company_posts == []
 
 
 def test_turn_ts_pins_the_named_mention_only_room_over_a_newer_one(
@@ -2729,3 +2733,176 @@ def test_reply_to_trims_whitespace_before_publishing(monkeypatch):
                     "--reply-to", " 100.000001 ", "--body", "thread this"]) == 0
     assert len(posts) == 1
     assert posts[0]["reply_to_message_id"] == "100.000001"
+
+
+# --------------------------------------------------------------------------
+# A company turn and a gc-bound turn on one session (gp-dy9ee): the "current"
+# form of each command answers the NEWER of the two.
+# --------------------------------------------------------------------------
+
+_GC_ROOM, _GC_TS, _GC_ROOT = "C0GCBOUND", "1800000000.000200", "1800000000.000100"
+_GC_AT = "2026-09-10T08:00:00Z"
+_COMPANY_ROOM, _COMPANY_TS, _COMPANY_ROOT = "C0AAAAAAA", "1700000000.000500", "1700000000.000100"
+
+
+def _run_current(
+        command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, *,
+        company_at: str, gc_at: str | None = _GC_AT, session: str = "gc-test-session",
+        gc_down: bool = False, **turn: Any,
+) -> list[tuple[str, str, str]]:
+    """Run one command's "current" form; return its sends as (road, room, anchor).
+
+    Session gc-test-session is ollie-main: it holds a company turn and a turn
+    from a gc-bound room. A second gc room is bound last, so no send may use
+    the binding to pick its room.
+    """
+    rc, common = _import_modules()
+    outbound = _import_outbound()
+    _setup_company(outbound, tmp_path)
+    _write_turn(outbound, session="ollie-main",
+                **{"kind": "ambient", "agent": "ollie", "ts": _COMPANY_TS,
+                   "delivered_at": company_at, **turn})
+    monkeypatch.setenv("GC_SESSION_ID", "gc-test-session")
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-main")
+    sends: list[tuple[str, str, str]] = []
+
+    def conversation(room: str) -> dict[str, str]:
+        return {"scope_id": "test-city", "provider": "slack", "account_id": "T0TESTWS",
+                "conversation_id": room, "kind": "room"}
+
+    def fake_company_post(method, token, payload, *, api_base, timeout):
+        sends.append(("company", payload["channel"], payload.get("thread_ts", "")))
+        return 200, {}, {"ok": True, "ts": "1700000000.000800"}
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        parsed = urllib.parse.urlsplit(url)
+        if method == "POST":
+            sends.append((parsed.path.rsplit("/", 1)[-1], body["conversation"]["conversation_id"],
+                          body.get("reply_to_message_id", "")))
+            return {"delivered": True, "message_id": "9.000", "file_id": "F1"}
+        if parsed.path.endswith("/events"):
+            if gc_down:
+                raise common.GCAPIError("GET /events failed")
+            return {"items": [] if gc_at is None else [{
+                "type": "extmsg.inbound", "ts": gc_at,
+                "payload": {"provider": "slack", "conversation_id": _GC_ROOM,
+                            "target_session": session}}]}
+        if parsed.path.endswith("/extmsg/bindings"):
+            return {"items": [{"Status": "active", "Conversation": conversation(room)}
+                              for room in (_GC_ROOM, "C0BOUNDLAST")]}
+        if parsed.path.endswith("/extmsg/transcript"):
+            return {"items": [{"Kind": "inbound", "ProviderMessageID": _GC_TS,
+                               "ReplyToMessageID": _GC_ROOT,
+                               "Conversation": conversation(_GC_ROOM)}]}
+        return {"items": []}
+
+    def fake_react(*, conversation_id, message_id, **_kw):
+        sends.append(("react", conversation_id, message_id))
+        return {"delivered": True}
+
+    monkeypatch.setattr(outbound, "_slack_web_post", fake_company_post)
+    monkeypatch.setattr(common, "_request", fake_request)
+    monkeypatch.setattr(common, "react_via_adapter", fake_react)
+    who = ["--session", session]
+    if command == "reply":
+        assert rc.main([*who, "--body", "on it", "--thread-current"]) == 0
+    elif command == "upload":
+        sys.modules.pop("slack_chat_upload", None)
+        import slack_chat_upload as upload  # type: ignore
+        f = tmp_path / "shot.png"
+        f.write_bytes(b"\x89PNG")
+        assert upload.main([*who, "--file", str(f), "--thread-current"]) == 0
+    else:
+        sys.modules.pop("slack_chat_react", None)
+        import slack_chat_react as react  # type: ignore
+        assert react.main([*who, "--current"]) == 0
+    return sends
+
+
+_COMMANDS = ("reply", "upload", "react")
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("reply", ("company", _COMPANY_ROOM, _COMPANY_ROOT)),
+    ("upload", ("publish-file", _COMPANY_ROOM, _COMPANY_ROOT)),
+    ("react", ("react", _COMPANY_ROOM, _COMPANY_TS)),
+])
+@pytest.mark.parametrize("gc_at", [_GC_AT, None], ids=["older-gc-turn", "no-gc-turn"])
+def test_current_answers_the_newer_company_turn(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+        command: str, expected: tuple[str, str, str], gc_at: str | None) -> None:
+    assert _run_current(command, monkeypatch, tmp_path, gc_at=gc_at,
+                        company_at="2026-09-10T09:00:00Z") == [expected]
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("reply", ("outbound", _GC_ROOM, _GC_ROOT)),
+    ("upload", ("outbound-file", _GC_ROOM, _GC_TS)),
+    ("react", ("react", _GC_ROOM, _GC_TS)),
+])
+def test_current_answers_the_newer_gc_bound_turn(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+        command: str, expected: tuple[str, str, str]) -> None:
+    assert _run_current(command, monkeypatch, tmp_path,
+                        company_at="2026-09-10T07:00:00Z") == [expected]
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+@pytest.mark.parametrize("company_at, gc_at", [
+    ("2026-09-10T08:00:00Z", "2026-09-10T08:00:00.700Z"),
+    ("not a time", _GC_AT),
+    ("2026-09-10T09:00:00Z", "not a time"),
+], ids=["same-second", "bad-company-time", "bad-gc-time"])
+def test_current_refuses_turns_it_cannot_order(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+        command: str, company_at: str, gc_at: str) -> None:
+    """The company pointer is stamped in whole seconds, so within one second
+    the order is unknown."""
+    with pytest.raises(SystemExit) as exc:
+        _run_current(command, monkeypatch, tmp_path, company_at=company_at, gc_at=gc_at)
+    assert "cannot tell which turn is newer" in str(exc.value)
+
+
+@pytest.mark.parametrize("command", _COMMANDS)
+def test_current_refuses_when_gc_cannot_say(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, command: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _run_current(command, monkeypatch, tmp_path, gc_down=True,
+                     company_at="2026-09-10T09:00:00Z")
+    assert "GET /events failed" in str(exc.value)
+
+
+@pytest.mark.parametrize("command", ("upload", "react"))
+def test_current_for_another_session_ignores_this_sessions_company_turn(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, command: str) -> None:
+    sends = _run_current(command, monkeypatch, tmp_path, session="gc-other-session",
+                         company_at="2026-09-10T09:00:00Z")
+    assert [(room, anchor) for _road, room, anchor in sends] == [(_GC_ROOM, _GC_TS)]
+
+
+@pytest.mark.parametrize("kind", ["dm", "mpim"])
+def test_upload_to_an_unthreaded_company_dm_turn_stays_unthreaded(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, kind: str) -> None:
+    """Same place the company DM reply posts: top level unless the human threaded."""
+    outbound = _import_outbound()
+    monkeypatch.setattr(outbound, "turns_dir", lambda: tmp_path / "turns")
+    (tmp_path / "turns" / kind).mkdir(parents=True)
+    (tmp_path / "turns" / kind / "ollie-main.json").write_text(json.dumps({
+        "schema_version": 1, "session": "ollie-main", "receipt_id": "in-x",
+        "team_id": "T0AAAAAAA", "channel_id": "D0AAAAAAA", "ts": "5.000", "room": "",
+        "kind": kind, "thread_root_ts": "5.000", "agent": "ollie",
+        "owner_app_id": "A0AAAAAAA", "delivered_at": _GC_AT}))
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-main")
+    _rc, common = _import_modules()
+    sys.modules.pop("slack_chat_upload", None)
+    import slack_chat_upload as upload  # type: ignore
+    posts: list[dict[str, Any]] = []
+    monkeypatch.setattr(common, "_request", lambda method, url, body=None, **_kw: (
+        posts.append(body) or {"delivered": True, "file_id": "F1"}) if method == "POST" else {"items": []})
+    f = tmp_path / "shot.png"
+    f.write_bytes(b"\x89PNG")
+    assert upload.main(["--file", str(f), "--thread-current"]) == 0
+    assert posts[0]["conversation"]["conversation_id"] == "D0AAAAAAA"
+    assert posts[0]["conversation"]["kind"] == ("dm" if kind == "dm" else "room")
+    assert "reply_to_message_id" not in posts[0]

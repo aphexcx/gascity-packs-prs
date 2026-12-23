@@ -40,6 +40,8 @@ Company reminders include an immutable `turn_ref` and an exact command. Copy
 that command: `--turn-ref` binds the reply to the originating channel/thread
 even if a newer message in another channel wakes the same agent session.
 Post-rollout company turns fail closed when the flag is omitted.
+Without the flag, a session that holds a company turn and also has another
+inbound answers the newer of the two, and refuses when it cannot tell.
 
 Formatting guard: tildes that would accidentally pair into Slack
 strikethrough (e.g. "~$58.5k … ~$16.5k" — tilde as "approximately") are

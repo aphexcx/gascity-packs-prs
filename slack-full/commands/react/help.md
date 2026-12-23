@@ -16,8 +16,9 @@ gc slack react --conversation-id Cxxx --message-id 1234.5678 [--emoji NAME]
 With no arguments, the command:
 
 1. Resolves the current session id from `GC_SESSION_ID`.
-2. Queries `gc /v0/city/<city>/extmsg/transcript` for the latest
-   inbound message routed to that session.
+2. Finds the session's newest turn: its company turn, or the latest
+   inbound in `gc /v0/city/<city>/extmsg/transcript`. If the two cannot
+   be ordered by time, it refuses.
 3. POSTs to the local Slack adapter `/react` with the message's
    conversation id + ts and the chosen emoji.
 4. The adapter calls Slack `reactions.add`.

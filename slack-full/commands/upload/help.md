@@ -65,9 +65,11 @@ gc slack upload --file ./evidence.jpg \
   as the message body for threading purposes.
 - `--thread-ts TS` — Slack message ts to thread under. Mutually
   exclusive with `--thread-current`.
-- `--thread-current` — upload to the room of the latest inbound for
-  this session, whichever room was bound last, and thread under it, at that inbound's thread root when it was itself a thread
-  reply — same logic as `gc slack reply-current`. That anchor is the
+- `--thread-current` — upload to the room of this session's newest
+  turn, a company turn or an inbound, whichever room was bound last,
+  and thread under it, at its thread root when it was itself a thread
+  reply — same logic as `gc slack reply-current`. If a company turn and
+  an inbound cannot be ordered by time, it refuses. That anchor is the
   conversation's newest inbound, not provably the message being
   answered: in a busy shared channel someone else's threaded message
   can arrive first and become the anchor. Pass `--thread-ts <ts>` when
