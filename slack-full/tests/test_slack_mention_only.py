@@ -840,6 +840,7 @@ def _fake_company_outbound(monkeypatch: pytest.MonkeyPatch, source: str | None, 
         pass
 
     fake.OutboundError = OutboundError
+    fake.turns_dir = lambda: pathlib.Path("/nonexistent")  # no seat's app heard a channel
     fake.resolve_reply_pointer_source = lambda _name, **_kw: source
     for reader in ("read_current_turn", "read_current_turn_dm", "read_current_turn_mpim"):
         setattr(fake, reader, lambda _name: {"delivered_at": delivered_at})

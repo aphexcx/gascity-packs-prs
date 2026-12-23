@@ -169,24 +169,12 @@ func TestSeatReplyInARoomThatBindsTheSeatGoesByTheRoomsBinding(t *testing.T) {
 	}
 }
 
-// The room gets a binding of its own after the wake failed. The redriven turn
-// goes to that session, and the room's binding is what its answer is checked
-// against.
-func TestSeatReplyAfterARedriveGoesByTheBindingUsedThen(t *testing.T) {
-	h, gc, _ := setupSeatChannel(t)
-	var probes int32
-	h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{sageBotUserID: true}, true, &probes)
-	refuse := true
-	gc.respStatus = func(int) int {
-		if refuse {
-			return http.StatusBadRequest
-		}
-		return http.StatusOK
-	}
-	sendSeatLine(t, h, switchAppID, seatLine(testChannelID, claimLineTS, driftMention(sageBotUserID)))
-	refuse = false
+// bindRoomAndRedrive gives sage a binding of the room's own and redrives her
+// line.
+func bindRoomAndRedrive(t *testing.T, h *companyHarness, session string) {
+	t.Helper()
 	bf := baseBindingsFile()
-	bf.Bindings = append(bf.Bindings, CompanyBinding{Room: "orchestrator-team", Agent: "sage", Session: "sage-room"})
+	bf.Bindings = append(bf.Bindings, CompanyBinding{Room: "orchestrator-team", Agent: "sage", Session: session})
 	if err := os.WriteFile(h.bindPath, marshalBindings(t, bf), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -199,14 +187,40 @@ func TestSeatReplyAfterARedriveGoesByTheBindingUsedThen(t *testing.T) {
 	if code != http.StatusOK && code != http.StatusAccepted {
 		t.Fatalf("redrive = %d %s", code, answer)
 	}
-	calls := gc.sessionCalls()
-	if last := calls[len(calls)-1].path; !strings.Contains(last, "/session/sage-room/") {
-		t.Fatalf("the redrive went to %s, want sage-room", last)
-	}
-	slack := newFakeSlackPosts(t)
-	out, err := runReply(t, h, slack, "sage-room", []DMBinding{{Agent: "sage", Session: "sage"}}, lastReplyCommand(t, gc)...)
-	if err != nil || len(slack.all()) != 1 {
-		t.Fatalf("the session the room binds could not answer: err=%v posts=%v\n%s", err, slack.all(), out)
+}
+
+// The room gets a binding of its own after the wake failed. The redriven turn
+// goes to the session that binding names, also when that is the first one
+// again, and the room's binding is what the answer is checked against.
+func TestSeatReplyAfterARedriveGoesByTheBindingUsedThen(t *testing.T) {
+	for _, rooms := range [][]string{{"sage-room"}, {"sage-room", "sage"}} {
+		t.Run(strings.Join(rooms, ", then "), func(t *testing.T) {
+			h, gc, _ := setupSeatChannel(t)
+			var probes int32
+			h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{sageBotUserID: true}, true, &probes)
+			refuse := true
+			gc.respStatus = func(int) int {
+				if refuse {
+					return http.StatusBadRequest
+				}
+				return http.StatusOK
+			}
+			sendSeatLine(t, h, switchAppID, seatLine(testChannelID, claimLineTS, driftMention(sageBotUserID)))
+			for i, session := range rooms {
+				refuse = i < len(rooms)-1
+				bindRoomAndRedrive(t, h, session)
+			}
+			last := rooms[len(rooms)-1]
+			calls := gc.sessionCalls()
+			if path := calls[len(calls)-1].path; !strings.Contains(path, "/session/"+last+"/") {
+				t.Fatalf("the last redrive went to %s, want %s", path, last)
+			}
+			slack := newFakeSlackPosts(t)
+			out, err := runReply(t, h, slack, last, []DMBinding{{Agent: "sage", Session: "sage-elsewhere"}}, lastReplyCommand(t, gc)...)
+			if err != nil || len(slack.all()) != 1 {
+				t.Fatalf("the session the room binds could not answer: err=%v posts=%v\n%s", err, slack.all(), out)
+			}
+		})
 	}
 }
 

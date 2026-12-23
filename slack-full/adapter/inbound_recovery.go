@@ -637,12 +637,15 @@ type inboundRecovery struct {
 	followQueued bool
 	readQueued   func() (queuedProofIndex, error)
 	queuedRead   map[string]bool
+	// noRoute marks the handle addresses gc concluded with nobody to deliver
+	// to. Their entries stay held until the bound; see aliasSettled.
+	noRoute map[string]bool
 }
 
 func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
 	r := &inboundRecovery{path: path, deadDir: deadDir, ceiling: 15 * time.Minute,
 		bound: 30 * time.Minute, replayMaxAge: 24 * time.Hour, gated: true, now: time.Now, wake: make(chan struct{}, 1),
-		counted: map[string]bool{}, queuedReactions: map[string]bool{}, queuedRead: map[string]bool{},
+		counted: map[string]bool{}, queuedReactions: map[string]bool{}, queuedRead: map[string]bool{}, noRoute: map[string]bool{},
 		sessions: map[string]bool{}, manual: map[string]bool{},
 		state: inboundRecoveryState{Entries: map[string]inboundRecoveryEntry{}, Notices: map[string]inboundHoldNotice{}, HandoffCarry: map[string]inboundHandoffCarry{}}}
 	if path != "" {
@@ -828,42 +831,46 @@ func (r *inboundRecovery) holdAlias(msg externalInboundMessage, session, handle,
 }
 
 func (r *inboundRecovery) knownAlias(msg externalInboundMessage, session string) bool {
-	_, ok := r.aliasEntry(msg, session)
-	return ok
-}
-
-// aliasEntry is the hold on msg's handle address to session.
-func (r *inboundRecovery) aliasEntry(msg externalInboundMessage, session string) (inboundRecoveryEntry, bool) {
 	if r == nil {
-		return inboundRecoveryEntry{}, false
+		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.state.Entries[recoveryKey(msg)+"|alias:"+session]; ok {
-		return e, true
+	return r.aliasKeyLocked(msg, session) != ""
+}
+
+// aliasKeyLocked is the key of the hold on msg's handle address to session, or
+// "" when there is none.
+func (r *inboundRecovery) aliasKeyLocked(msg externalInboundMessage, session string) string {
+	key := recoveryKey(msg) + "|alias:" + session
+	if _, ok := r.state.Entries[key]; ok {
+		return key
 	}
-	for _, e := range r.state.Entries {
+	for key, e := range r.state.Entries {
 		if e.AliasSessionID == session && recoveryKey(e.Inbound) == recoveryKey(msg) {
-			return e, true
+			return key
 		}
 	}
-	return inboundRecoveryEntry{}, false
+	return ""
 }
 
 // aliasSettled reports whether the hold on msg's handle address to session has
-// ended, and if so whether that session has the line. A dead letter is a line
-// nobody is known to have.
+// ended, and if so whether that session has the line. A dead letter, or a
+// delivery gc concluded with no route, is a line nobody is known to have.
 func (r *inboundRecovery) aliasSettled(msg externalInboundMessage, session string) (ended, reached bool) {
-	e, ok := r.aliasEntry(msg, session)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := r.aliasKeyLocked(msg, session)
+	e := r.state.Entries[key]
 	switch {
-	case !ok:
+	case key == "":
 		return true, false
 	case !e.DeliveredAt.IsZero():
 		return true, e.AliasSessionID == session // the handle may name another by now
 	case !e.AcknowledgedAt.IsZero():
 		return true, true
 	}
-	return !e.DeadLetteredAt.IsZero() || e.ManualRecovery, false
+	return !e.DeadLetteredAt.IsZero() || e.ManualRecovery || r.noRoute[key], false
 }
 
 // Unvouched riders belong to the submitted envelope too. Even on a write
@@ -2660,6 +2667,11 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 		}
 		if state == receiptPollConcluded && verdict == receiptHeld {
 			return receipt, errRecoveryUncertain, false
+		}
+		if err == nil && state == receiptPollConcluded && verdict == receiptNoRoute {
+			r.mu.Lock()
+			r.noRoute[key] = true
+			r.mu.Unlock()
 		}
 		// An unknown ID cannot prove the original paste never happened.
 		if err != nil || state != receiptPollConcluded || verdict == receiptNoRoute {
