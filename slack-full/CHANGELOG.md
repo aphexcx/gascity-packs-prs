@@ -31,6 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a seat's post that fell back to the switchboard enrols nobody (top-level
   file uploads still write no thread row).
 
+- **Posts-only rows** (gp-78nmn). `gc slack bind-company-agent --posts-only`
+  lets a second session post through an agent's app without waking it for
+  replies in the threads it posted in. The rows are a list of their own
+  (`posts_only`) in `company_bindings.json`. An older adapter does not read
+  the list, so with the pack pin moved back the session posts through the
+  switchboard app again; an older `bind-company-agent` drops the list when it
+  writes the file.
+
 ### Changed
 
 - **A seat's text is no longer escaped because of the room** (gp-nqoct).
@@ -82,6 +90,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while it waited. A line gc refuses for good (400, 413, 415, 422) stays owed
   without holding later lines back. A line left to the drain gives back the
   busy marks it displaced.
+
+- **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
+  adapter asked gc before every post which session was posting, and after 3
+  seconds took a seat for an ordinary session. It now remembers the answer by
+  session id and asks again in the background once it is 5 minutes old; an
+  answer slower than the wait serves the next post. Who is woken is still asked
+  of gc every time. A post or upload that still goes out on the switchboard app for want
+  of an answer says so: `own_app=session_lookup_failed` in the receipt and one
+  sentence on stderr.
+- **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
+  untagged reply in a thread a seat posted in was sent straight to the seat
+  even when gc already delivered the room to it through a binding to its
+  agent, so the seat got the reply twice. gc lists no such binding when
+  asked by session, so the adapter now also asks by room. If gc cannot
+  answer, or is too old to list bindings by room, the direct copy still goes
+  out.
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries

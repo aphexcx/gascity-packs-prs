@@ -469,12 +469,21 @@ decode outcomes never fall back. Receipts report `metadata.posted_as` (the
 agent name or `switchboard`), `metadata.posted_app_id`, and on fallback
 `metadata.own_app` with Slack's error word, and `publish-to-channel`,
 `publish`, `reply-current`'s adapter road, and `upload` print one plain
-fallback sentence on stderr without changing their exit code. Untagged human
+fallback sentence on stderr without changing their exit code. A post carries a
+session id and the bindings carry names, so the adapter asks gc and remembers
+the answer. Once it is 5 minutes old, or when it had no alias, a post uses it
+and asks again in the background, so a live session whose alias has changed
+posts as before until gc's next answer. The first post waits 3 seconds; a
+slower answer serves the next post, and this one goes out on the switchboard
+app with `own_app=session_lookup_failed`. Untagged human
 replies in a thread a seat started reach that seat in both company and
 non-company rooms, with two limits: in a company room thread enrolment lasts
 only as long as ingress receipts are kept (seven days), and a seat's post
 that fell back to the switchboard enrols nobody (top-level file uploads also
-write no thread row).
+write no thread row). A seat that already gets the room through gc, by a
+binding to its session or to its agent, or as a group participant, gets the
+reply that way alone. A session bound with `gc slack bind-company-agent
+--posts-only` posts through the agent's app, and its threads do not wake it.
 
 ### Held inbound deliveries and dead-letter replay
 
