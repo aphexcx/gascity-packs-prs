@@ -100,5 +100,25 @@ chmod 700 "$state/data"
 [ -e "$state/tangerine.env" ] || (umask 077 && : >"$state/tangerine.env")
 "$pack/assets/tangerine.sh" "$state" migrate
 
+# The MCP server takes the store's one organization when it starts and cannot write without it.
+# Bootstrap only an empty store: on any other it would replace the key an owner may be using.
+organizations=$(env -i "$state/node/bin/node" -e '
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1], { readOnly: true });
+console.log(db.prepare("select count(*) as n from organizations").get().n);
+' "$state/data/tangerine.db") || fail 'cannot count the organizations in the store'
+case "$organizations" in
+    0)
+        # The new API key goes only to this file, which the exit trap removes with $work.
+        "$pack/assets/tangerine.sh" "$state" bootstrap --name 'Default organization' \
+            --output-file "$work/organization.json" >/dev/null ||
+            fail 'could not make the organization the store needs; run gc tangerine install again'
+        ;;
+    1) ;;
+    *)
+        printf '%s\n' 'The store holds more than one organization, so the MCP server cannot start. Install changed none of them.' >&2
+        ;;
+esac
+
 printf 'Tangerine %s is installed in %s\n' "$commit" "$state"
 printf '%s\n' 'Check it with: gc tangerine check'

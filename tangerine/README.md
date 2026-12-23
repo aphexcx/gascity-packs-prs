@@ -23,6 +23,13 @@ the locked dependencies and sets up the local store. Run install again after
 a pack update. It skips the build when the same commit is already installed.
 The check prints the installed version and lists the MCP tools.
 
+A session that was already running when install ran must be restarted before it
+can use Tangerine.
+
+If the store has no organization, install makes one named `Default organization`
+and keeps no copy of its API key. Do not make a second one: the MCP server
+does not start on a store that holds more than one.
+
 ## Settings
 
 The city keeps the app, runtime, store and settings in `.gc/runtime/packs/tangerine/`.

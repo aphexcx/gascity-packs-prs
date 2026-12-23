@@ -15,6 +15,7 @@ import pytest
 
 PACK = Path(__file__).resolve().parents[1] / "tangerine"
 REPOSITORY = "https://github.com/madebywelch/tangerine"
+KEY = "tg_live_example"
 
 
 def test_source_pin():
@@ -89,7 +90,22 @@ exec "$git_bin" "$@"
     arch = "arm64" if platform.machine() in ("aarch64", "arm64") else "x64"
     node_bin = state / f"node-v24.22.3-{platform.system().lower()}-{arch}" / "bin"
     node_bin.mkdir(parents=True)
-    executable(node_bin / "node", "exit 0\n")
+    # Stand in for the store: one line in `organizations` for each organization it holds.
+    (tmp_path / "organizations").touch()
+    executable(node_bin / "node", f"""
+fixture={shlex.quote(str(tmp_path))}
+case "$*" in
+    "-e "*) grep -c . "$fixture/organizations" || true ;;
+    *"/dist/cli.js migrate") echo migrate >> "$fixture/calls" ;;
+    *"/dist/cli.js bootstrap "*)
+        echo bootstrap >> "$fixture/calls"
+        [ ! -e "$fixture/bootstrap-fails" ] || exit 1
+        echo made-by-install >> "$fixture/organizations"
+        for output; do :; done
+        echo {KEY} | tee "$output"
+        ;;
+esac
+""")
     executable(node_bin / "corepack", """
 if [ "$*" = "pnpm build" ]; then
     cat source.txt >> "$HOME/builds"
@@ -141,3 +157,45 @@ def test_install_rebuilds_only_on_pin_change(install, tmp_path):
     assert (state / "installed-commit").read_text().strip() == second
     assert {p.name for p in (state / "app").iterdir()} == {"source.txt", "dist"}
     assert settings.read_text() == "# retained\n"
+
+
+def test_install_makes_the_one_organization(install, tmp_path):
+    run, _, first, second = install
+    for pin in (first, first, second):
+        result = run(pin, pin)
+        assert result.returncode == 0, result.stderr
+    assert (tmp_path / "calls").read_text().split() == ["migrate", "bootstrap", "migrate", "migrate"]
+    assert (tmp_path / "organizations").read_text() == "made-by-install\n"
+
+
+def test_install_keeps_no_organization_key(install):
+    run, state, first, _ = install
+    result = run(first, first)
+    assert result.returncode == 0, result.stderr
+    assert KEY not in result.stdout + result.stderr
+    assert not [p for p in state.rglob("*") if p.is_file() and p.name != "node" and KEY in p.read_text()]
+
+
+def test_install_recovers_when_the_organization_fails(install, tmp_path):
+    run, _, first, _ = install
+    (tmp_path / "bootstrap-fails").touch()
+    result = run(first, first)
+    assert result.returncode != 0
+    assert "is installed" not in result.stdout
+    assert len(result.stderr.splitlines()) == 1 and "organization" in result.stderr
+    (tmp_path / "bootstrap-fails").unlink()
+    result = run(first, first)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "organizations").read_text() == "made-by-install\n"
+
+
+@pytest.mark.parametrize("existing", ["kept\n", "kept\nalso kept\n"])
+def test_install_leaves_existing_organizations(install, tmp_path, existing):
+    run, _, first, _ = install
+    (tmp_path / "organizations").write_text(existing)
+    result = run(first, first)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "calls").read_text().split() == ["migrate"]
+    assert (tmp_path / "organizations").read_text() == existing
+    warned = [line for line in result.stderr.splitlines() if "more than one organization" in line]
+    assert len(warned) == existing.count("\n") - 1
