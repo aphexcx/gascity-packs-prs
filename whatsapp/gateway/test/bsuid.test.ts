@@ -28,7 +28,7 @@ import {
 } from "./harness.js";
 
 const CLOSE = DAY - 120;
-const CANNED = "This number serves Dynasty cities. Ask your city for an invite code.";
+const CANNED = "This is Dynasty Computer. To connect, send the six-digit code from your page: press Get my code there.";
 
 /**
  * The owner rows naming any of these ids, as D1 holds them: by conversation_id, by current
@@ -81,7 +81,7 @@ describe("BSUID: binding and routing", () => {
         recipient_type: "individual",
         recipient: user,
         type: "text",
-        text: { body: "You're connected to Example City's mayor. Say hi.", preview_url: false },
+        text: { body: "You're connected to Example City's AI super employee. Say hi.", preview_url: false },
       },
     ]);
     const joined = (await t.inbox(a)).body.deliveries;
@@ -181,7 +181,7 @@ describe("BSUID: binding and routing", () => {
     // and welcomed at it.
     await t.joinAs(other, { wa, user: newcomer });
     expect(await owners(newcomer)).toEqual([{ conversation_id: newcomer, shows: wa, user_id: newcomer, username: null, city_id: other.id }]);
-    expect(t.graph.sends().at(-1)!.body).toMatchObject({ recipient: newcomer, text: { body: "You're connected to Other City's mayor. Say hi." } });
+    expect(t.graph.sends().at(-1)!.body).toMatchObject({ recipient: newcomer, text: { body: "You're connected to Other City's AI super employee. Say hi." } });
     expect((await t.inbox(other)).body.deliveries.map((d: any) => [d.kind, d.conversation_id])).toEqual([["joined", newcomer]]);
   });
 
@@ -1584,7 +1584,7 @@ describe("BSUID: the operator's unbind, a notice naming no previous id, and an o
     const calls = t.graph.sends().length;
     expect((await t.webhook(joining)).status).toBe(200);
     expect(await owners(a3)).toEqual([{ conversation_id: a2, shows: q, user_id: a3, username: null, city_id: city.id }]);
-    expect(t.graph.sends().slice(calls).map((c) => [c.body?.recipient, c.body?.text?.body])).toEqual([[a3, "You're connected to Example City's mayor. Say hi."]]);
+    expect(t.graph.sends().slice(calls).map((c) => [c.body?.recipient, c.body?.text?.body])).toEqual([[a3, "You're connected to Example City's AI super employee. Say hi."]]);
     // The owner writes under its newest id: its own city, no canned line.
     t.clock.now = T0 + 3 * HOUR;
     const next = await t.sayAs({ wa: q, user: a3 }, "my new phone");
