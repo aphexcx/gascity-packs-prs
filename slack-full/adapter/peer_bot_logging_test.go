@@ -83,7 +83,11 @@ func TestPeerBotAdmissionDiagnostics(t *testing.T) {
 				}
 			}
 			reg.Commit(&peerBotsSnapshot{})
-			reg.logDroppedBot("unlisted", slackMessageEvent{}, "B_TEST", "", "")
+			reason := tc.want
+			if reason == "contradicted" {
+				reason = botContradicted
+			}
+			reg.logDroppedBot(reason, slackMessageEvent{}, "B_TEST", "", "")
 			if logs.String() != got {
 				t.Fatal("reload reset the rate limit")
 			}

@@ -51,41 +51,49 @@ type peerBotsRegistry struct {
 	dropLogs  peerBotDropLogs
 }
 
-// One diagnostic per bot per hour, including across registry reloads. Expired
-// keys are removed as new diagnostics arrive; no message text is retained.
+// One diagnostic per bot and reason per hour, including across registry
+// reloads: a list that was corrected and still does not admit the bot says
+// why at the bot's next post. Expired keys are removed as new diagnostics
+// arrive; no message text is retained.
 type peerBotDropLogs struct {
 	mu   sync.Mutex
 	last map[string]time.Time
 }
 
-func (l *peerBotDropLogs) allow(botID string, now time.Time) bool {
+func (l *peerBotDropLogs) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if last, ok := l.last[botID]; ok && now.Sub(last) < time.Hour {
+	if last, ok := l.last[key]; ok && now.Sub(last) < time.Hour {
 		return false
 	}
-	for id, last := range l.last {
+	for k, last := range l.last {
 		if now.Sub(last) >= time.Hour {
-			delete(l.last, id)
+			delete(l.last, k)
 		}
 	}
 	if l.last == nil {
 		l.last = make(map[string]time.Time)
 	}
-	l.last[botID] = now
+	l.last[key] = now
 	return true
 }
 
 var missingPeerRegistryDropLogs peerBotDropLogs
 
 func (r *peerBotsRegistry) logDroppedBot(reason string, msg slackMessageEvent, botID, appID, botUserID string) {
+	r.logBotLine(reason, "dropped", msg, botID, appID, botUserID)
+}
+
+// logBotLine says once an hour what became of a bot's line and why, with the
+// ids an operator needs for peer_bots.json.
+func (r *peerBotsRegistry) logBotLine(reason, fate string, msg slackMessageEvent, botID, appID, botUserID string) {
 	limiter := &missingPeerRegistryDropLogs
 	if r != nil {
 		limiter = &r.dropLogs
 	}
-	if limiter.allow(botID, time.Now()) {
-		log.Printf("peer-bot: %s chan=%q ts=%q bot_id=%q app_id=%q bot_user_id=%q — dropped",
-			reason, msg.Channel, msg.TS, botID, appID, botUserID)
+	if limiter.allow(botID+"|"+reason, time.Now()) {
+		log.Printf("peer-bot: %s chan=%q ts=%q bot_id=%q app_id=%q bot_user_id=%q — %s",
+			reason, msg.Channel, msg.TS, botID, appID, botUserID, fate)
 	}
 }
 
@@ -225,6 +233,78 @@ func (r *peerBotsRegistry) matchPeerByBotUserID(botUserID string) (peerBotEntry,
 		}
 	}
 	return peerBotEntry{}, false
+}
+
+// Why a bot's line is not admitted, as its log line names it.
+const (
+	botIncompleteEvent = "incomplete event"
+	botNoContent       = "no text or file"
+	botOwnPost         = "own post"
+	botUnresolvable    = "author cannot be resolved"
+	botDeleted         = "deleted bot"
+	botUnknownHere     = "bot unknown to this workspace"
+	botContradicted    = "contradicted identity"
+	botOutsideUnlisted = "unlisted bot of another company"
+	botOutsidePartial  = "bot of another company not matched by app_id and bot_id or bot_user_id"
+	botOutsideUser     = "bot of another company names a user its bot_profile and the list do not"
+	botOutsideOverCap  = "bot of another company over the hourly cap"
+)
+
+// declaredBotAuthor is what a bot's event says about its own author: the app
+// and user id at the top level, else in bot_profile. consistent is false when
+// the two places name different ids, the bot id included.
+func declaredBotAuthor(msg slackMessageEvent) (info companyBotInfo, consistent bool) {
+	p := parseBotProfile(msg.BotProfile)
+	consistent = true
+	pick := func(top, profile string) string {
+		if top == "" {
+			return profile
+		}
+		if profile != "" && profile != top {
+			consistent = false
+		}
+		return top
+	}
+	pick(msg.BotID, p.ID)
+	info = companyBotInfo{AppID: pick(msg.AppID, p.AppID), UserID: pick(msg.User, p.UserID)}
+	return info, consistent
+}
+
+// matchOutsideBot finds the entry that admits a bot bots.info does not know,
+// from the ids its event declares. Nothing else vouches for that author, so
+// one id is not enough: one entry must name the declared app_id and the
+// declared bot_id or bot_user_id, and no other id than the declared ones. A
+// user the event names (userNamed) without its bot_profile agreeing may be a
+// person posting through the app, so the entry must name that user. reason is
+// empty on a match, else why there is none. Nil-safe.
+func (r *peerBotsRegistry) matchOutsideBot(botID string, info companyBotInfo, userNamed bool) (entry peerBotEntry, reason string) {
+	reason = botOutsideUnlisted
+	if r == nil {
+		return peerBotEntry{}, reason
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, p := range r.peers {
+		app := p.AppID != "" && p.AppID == info.AppID
+		bot := p.BotID != "" && p.BotID == botID
+		user := p.BotUserID != "" && p.BotUserID == info.UserID
+		if !app && !bot && !user {
+			continue
+		}
+		switch {
+		case (p.AppID != "" && info.AppID != "" && !app) ||
+			(p.BotID != "" && botID != "" && !bot) ||
+			(p.BotUserID != "" && info.UserID != "" && !user):
+			reason = botContradicted
+		case !app || !(bot || user):
+			reason = botOutsidePartial
+		case userNamed && !user:
+			reason = botOutsideUser
+		default:
+			return p, ""
+		}
+	}
+	return peerBotEntry{}, reason
 }
 
 // immediateChannel exposes the deprecated config value for compatibility
@@ -449,7 +529,9 @@ func unknownBotLabel(msg slackMessageEvent, botID string, info companyBotInfo) s
 // maybeDeliverPeerBotMessage admits an allowlisted non-self author, or an
 // unlisted one's native tag of our bot user under the hourly cap (gp-expz),
 // then uses the ordinary single-message composer, delivery receipt and dedup
-// path.
+// path. A bot of another company, which bots.info does not know, is admitted
+// in a room shared with it when the list names both its ids, every line under
+// that same cap (gp-t13tc). No line is dropped without a log line.
 // A bot's text does not grant aliases or change channel ownership.
 func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMessageEvent) {
 	// Only plain "message" events. A peer post @-mentioning our bot ALSO
@@ -457,14 +539,19 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	// admitting both would double-deliver the post since the two carry
 	// distinct event_ids that dedup cannot collapse. The app_mention twin
 	// is a tag of our bot user, so it still leaves a line (gp-expz).
-	if msg.Type != "message" || msg.Channel == "" || msg.TS == "" {
-		if msg.Type == "app_mention" && msg.Channel != "" && msg.TS != "" {
+	if msg.Channel == "" || msg.TS == "" {
+		cfg.peerBots.logDroppedBot(botIncompleteEvent, msg, msg.BotID, msg.AppID, msg.User)
+		return
+	}
+	if msg.Type != "message" {
+		if msg.Type == "app_mention" {
 			log.Printf("peer-bot: app_mention twin of a bot's tag chan=%q ts=%q bot_id=%q — its message event carries the line",
 				msg.Channel, msg.TS, msg.BotID)
 		}
 		return
 	}
 	if strings.TrimSpace(msg.Text) == "" && len(msg.Files) == 0 {
+		cfg.peerBots.logDroppedBot(botNoContent, msg, msg.BotID, msg.AppID, msg.User)
 		return
 	}
 
@@ -481,78 +568,18 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			cfg.peerBotTags.notDelivered(reason, msg, botID, unknownBotLabel(msg, botID, info))
 		}
 	}
-	// dropBot keeps the hourly diagnostic for untagged lines only.
+	// dropBot writes the hourly line with the author's ids; a tag also gets
+	// its own line and alarm.
 	dropBot := func(reason string, info companyBotInfo, appID, userID string) {
-		if tagged {
-			cfg.peerBotTags.notDelivered("dropped ("+reason+" identity)", msg, botID, unknownBotLabel(msg, botID, info))
-			return
-		}
+		tagNotDelivered("dropped ("+reason+")", info)
 		cfg.peerBots.logDroppedBot(reason, msg, botID, appID, userID)
 	}
 
-	// Self-guard, declared ids: our own posts must never come back to us
-	// (safety rule 1), even when the operator misconfigures the allowlist
-	// with our own app. Outside company rooms, a post authored by any loaded
-	// directory agent's app is also this adapter's own (gp-bs9bt item 6).
-	if cfg.slackAppID != "" && authorAppID == cfg.slackAppID {
-		return
-	}
-	if env.APIAppID != "" && authorAppID == env.APIAppID {
-		return
-	}
-	var companyDir *CompanyDirectory
-	if cfg.companyGateway != nil && cfg.companyGateway.dirStore != nil {
-		companyDir = cfg.companyGateway.dirStore.Snapshot()
-	}
-	if companyDir != nil {
-		if _, ok := companyDir.AgentByAppID(authorAppID); ok {
-			return
-		}
-		if _, ok := companyDir.AgentByBotUserID(msg.User); ok {
-			return
-		}
-	}
-
-	allowPriorityBot := cfg.ackedDelivery != nil && cfg.ackedDelivery.AllowPriorityUserBotPost(msg.User)
-	if allowPriorityBot {
-		if own := env.botUserID(); own != "" && msg.User == own {
-			return
-		}
-		if cfg.companySelfBotUserID != "" && msg.User == cfg.companySelfBotUserID {
-			return
-		}
-	}
-
-	entry, matched := cfg.peerBots.matchPeer(botID, authorAppID)
-
-	// Every inbound requires a definitive bots.info resolution of the author's
-	// bot user id and can prove it is not our own. Reuses the company
-	// gateway's resolver scaffolding (company_authors.go); the per-bot
-	// TTL cache keeps this to one API call per bot, not per post. Without
-	// a bot_id there is nothing to resolve against — drop.
-	if cfg.peerAuthors == nil || botID == "" {
-		if allowPriorityBot {
-			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
-			return
-		}
-		tagNotDelivered("dropped (author cannot be resolved)", companyBotInfo{})
-		return
-	}
-	info, outcome := cfg.peerAuthors.Resolve(botID)
-	if outcome != botResolveOK {
-		if allowPriorityBot {
-			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
-			return
-		}
-		if outcome == botResolveTransient {
-			log.Printf("peer-bot: bots.info transient failure for bot_id=%s chan=%s ts=%s — bot post dropped (context is best-effort)",
-				botID, msg.Channel, msg.TS)
-		}
-		tagNotDelivered("dropped (author not resolved)", info)
-		return
-	}
-	// Self-guard, resolved ids (safety rule 1) — checked BEFORE any priority
-	// bot admission so our own adapter posts can never self-loop.
+	// Self-guard (safety rule 1): our own posts must never come back to us,
+	// even when the operator misconfigures the allowlist with our own app.
+	// Outside company rooms, a post authored by any loaded directory agent's
+	// app is also this adapter's own (gp-bs9bt item 6). Checked on the ids
+	// the event declares here, and on the resolved ones below.
 	selfAppIDs := make([]string, 0, 2)
 	if cfg.slackAppID != "" {
 		selfAppIDs = append(selfAppIDs, cfg.slackAppID)
@@ -567,38 +594,90 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	if cfg.companySelfBotUserID != "" {
 		selfUserIDs = append(selfUserIDs, cfg.companySelfBotUserID)
 	}
-	provenNotSelf := false
-	if info.AppID != "" {
-		for _, id := range selfAppIDs {
-			if info.AppID == id {
-				return // resolved author IS this adapter's app
-			}
-		}
-		if len(selfAppIDs) > 0 {
-			provenNotSelf = true
-		}
+	var companyDir *CompanyDirectory
+	if cfg.companyGateway != nil && cfg.companyGateway.dirStore != nil {
+		companyDir = cfg.companyGateway.dirStore.Snapshot()
 	}
-	if info.UserID != "" {
-		for _, id := range selfUserIDs {
-			if info.UserID == id {
-				return // resolved author IS this adapter's bot user
-			}
+	ownAuthor := func(appID, userID string) bool {
+		if containsString(selfAppIDs, appID) || containsString(selfUserIDs, userID) {
+			return true
 		}
-		if len(selfUserIDs) > 0 {
-			provenNotSelf = true
+		if companyDir == nil {
+			return false
 		}
+		if _, ok := companyDir.AgentByAppID(appID); ok {
+			return true
+		}
+		_, ok := companyDir.AgentByBotUserID(userID)
+		return ok
 	}
-	// Directory agent self-guard on resolved ids: kept separate from
-	// selfAppIDs/selfUserIDs above so provenNotSelf still requires proving the
-	// author is not the switchboard itself.
-	if companyDir != nil {
-		if _, ok := companyDir.AgentByAppID(info.AppID); ok {
-			return // resolved author IS a loaded directory agent's app
-		}
-		if _, ok := companyDir.AgentByBotUserID(info.UserID); ok {
-			return // resolved author IS a loaded directory agent's bot user
-		}
+	if ownAuthor(authorAppID, msg.User) {
+		cfg.peerBots.logDroppedBot(botOwnPost, msg, botID, authorAppID, msg.User)
+		return
 	}
+
+	allowPriorityBot := cfg.ackedDelivery != nil && cfg.ackedDelivery.AllowPriorityUserBotPost(msg.User)
+
+	entry, matched := cfg.peerBots.matchPeer(botID, authorAppID)
+
+	// Every inbound requires a definitive bots.info resolution of the author's
+	// bot user id and can prove it is not our own. Reuses the company
+	// gateway's resolver scaffolding (company_authors.go); the per-bot
+	// TTL cache keeps this to one API call per bot, not per post. Without
+	// a bot_id there is nothing to resolve against — drop.
+	if cfg.peerAuthors == nil || botID == "" {
+		if allowPriorityBot {
+			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
+			return
+		}
+		dropBot(botUnresolvable, companyBotInfo{}, authorAppID, msg.User)
+		return
+	}
+	info, outcome := cfg.peerAuthors.Resolve(botID)
+	// outside: a bot of another company. bots.info knows only the bots
+	// installed in this workspace, so in a room shared with another company
+	// a definitive "no such bot" is not the end: the ids the event declares
+	// stand in for the resolution. Every check below runs on them, and
+	// matchOutsideBot then asks for two of them in one list entry. A bot
+	// deleted here is known here, and stays dropped.
+	outside := false
+	if outcome != botResolveOK {
+		if allowPriorityBot {
+			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
+			return
+		}
+		if outcome == botResolveTransient {
+			log.Printf("peer-bot: bots.info transient failure for bot_id=%s chan=%s ts=%s — bot post dropped (context is best-effort)",
+				botID, msg.Channel, msg.TS)
+			tagNotDelivered("dropped (author not resolved)", info)
+			return
+		}
+		deleted := info.Deleted
+		var consistent bool
+		info, consistent = declaredBotAuthor(msg)
+		switch {
+		case deleted:
+			dropBot(botDeleted, info, info.AppID, info.UserID)
+			return
+		case !env.IsExtSharedChannel:
+			dropBot(botUnknownHere, info, info.AppID, info.UserID)
+			return
+		case !consistent:
+			dropBot(botContradicted, info, info.AppID, info.UserID)
+			return
+		}
+		outside = true
+	}
+	// Self-guard, resolved ids (safety rule 1) — checked BEFORE any priority
+	// bot admission so our own adapter posts can never self-loop.
+	if ownAuthor(info.AppID, info.UserID) {
+		cfg.peerBots.logDroppedBot(botOwnPost, msg, botID, info.AppID, info.UserID)
+		return
+	}
+	// A directory agent's ids do not count here: only the adapter's own app
+	// or bot user, compared with the author's, proves the author is not the
+	// switchboard itself.
+	provenNotSelf := (info.AppID != "" && len(selfAppIDs) > 0) || (info.UserID != "" && len(selfUserIDs) > 0)
 	// Corroborate event-declared identifiers against the resolution, same
 	// checklist as resolveCompanyAuthor: a mismatch fails closed.
 	if msg.AppID != "" && msg.AppID != info.AppID {
@@ -606,7 +685,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
 			return
 		}
-		dropBot("contradicted", info, msg.AppID, info.UserID)
+		dropBot(botContradicted, info, msg.AppID, info.UserID)
 		return
 	}
 	if bp := parseBotProfileAppID(msg.BotProfile); bp != "" && bp != info.AppID {
@@ -614,7 +693,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
 			return
 		}
-		dropBot("contradicted", info, bp, info.UserID)
+		dropBot(botContradicted, info, bp, info.UserID)
 		return
 	}
 	// Human corroboration (fix round 3b), completing the
@@ -634,7 +713,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, appID)
 			return
 		}
-		dropBot("contradicted", info, info.AppID, msg.User)
+		dropBot(botContradicted, info, info.AppID, msg.User)
 		return
 	}
 
@@ -645,6 +724,15 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		return
 	}
 
+	if outside {
+		var reason string
+		entry, reason = cfg.peerBots.matchOutsideBot(botID, info, msg.User != "" && parseBotProfile(msg.BotProfile).UserID == "")
+		if reason != "" {
+			dropBot(reason, info, info.AppID, info.UserID)
+			return
+		}
+		matched = true
+	}
 	if !matched {
 		// Re-match with the RESOLVED app id (gp-bhq D): an app_id-only
 		// entry can never match a sparse event — one carrying neither
@@ -665,11 +753,13 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		// Config corroboration: an entry that pins ids the resolution
 		// contradicts does not match (fail closed) — and a contradicted
 		// author must not slip through as a generic unknown bot either,
-		// so this stays a hard drop.
-		if (entry.BotID != "" && entry.BotID != botID) ||
+		// so this stays a hard drop. matchOutsideBot has already checked an
+		// outside bot's entry, where an id the event leaves out is missing,
+		// not contradicted.
+		if !outside && ((entry.BotID != "" && entry.BotID != botID) ||
 			(entry.BotUserID != "" && entry.BotUserID != info.UserID) ||
-			(entry.AppID != "" && info.AppID != "" && entry.AppID != info.AppID) {
-			dropBot("contradicted", info, info.AppID, info.UserID)
+			(entry.AppID != "" && info.AppID != "" && entry.AppID != info.AppID)) {
+			dropBot(botContradicted, info, info.AppID, info.UserID)
 			return
 		}
 	} else {
@@ -713,6 +803,20 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	item := peerContextItem{Label: entry.Label, ActorID: actorID, Channel: msg.Channel,
 		TS: msg.TS, ThreadTS: msg.ThreadTS, Text: body, Files: files, inbound: inbound}
 	lostForSession := func() { tagNotDelivered("lost for a mention-only session", info) }
+	// Every line of a bot of another company, tag or not, is under the hourly
+	// cap of an unlisted bot's tags: both sides hear each other's every line,
+	// so without it two assistants could answer each other without end.
+	capped := unlisted || outside
+	overCap := func() {
+		if !tagged {
+			cfg.peerBots.logBotLine(botOutsideOverCap, "held for the channel's next delivery", msg, botID, info.AppID, info.UserID)
+			return
+		}
+		if len(cfg.mentionOnly.ForChannel(msg.Channel)) > 0 {
+			cfg.peerBotTags.holdForSessions(item, botID)
+		}
+		tagNotDelivered("held over the hourly cap", info)
+	}
 	// Like an urgent human arrival, deliver older buffered messages first.
 	// No twin is withheld: a queued same-ts copy can settle normally, and
 	// the delivered-ID check below then suppresses this duplicate.
@@ -726,25 +830,26 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	// seen the tag (a persona app's copy of a tag of the switchboard), so a
 	// tag still owes the room's mention-only sessions their copy. It
 	// settles on its own per-session claims and records, not on the
-	// channel's (gp-00be item 4): a session already reached is skipped. An
-	// unlisted bot's line only when its tag was admitted.
-	if cfg.deliveredIDs.seen("", msg.Channel, msg.TS) || cfg.peerContext.contains(msg.Channel, msg.TS) {
-		if tagged && (!unlisted || cfg.peerBotTags.admittedOrigin(botID, msg.Channel, msg.TS)) {
+	// channel's (gp-00be item 4): a session already reached is skipped. A
+	// capped bot's line only when it was admitted. An outside bot's line held
+	// from a copy that did not see the tag is held as a tag now.
+	delivered := cfg.deliveredIDs.seen("", msg.Channel, msg.TS)
+	if delivered || cfg.peerContext.contains(msg.Channel, msg.TS) {
+		if tagged && (!capped || cfg.peerBotTags.admittedOrigin(botID, msg.Channel, msg.TS)) {
 			pending, _ := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
 			deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, false, lostForSession)
+		} else if tagged && outside && !delivered {
+			overCap()
 		}
 		return
 	}
-	// Over the hourly cap an unlisted bot's tag is held, never a wake: it
-	// rides the channel's next delivery, like a failed forward, and the
-	// room's next bot-tag injection into its mention-only sessions
+	// Over the hourly cap a capped bot's line is held, never a wake: it
+	// rides the channel's next delivery, like a failed forward, and a tag
+	// also the room's next bot-tag injection into its mention-only sessions
 	// (gp-00be item 8).
-	if unlisted && !cfg.peerBotTags.admit(botID, msg.Channel, msg.TS) {
+	if capped && !cfg.peerBotTags.admit(botID, msg.Channel, msg.TS) {
 		cfg.peerContext.add(item)
-		if len(cfg.mentionOnly.ForChannel(msg.Channel)) > 0 {
-			cfg.peerBotTags.holdForSessions(item, botID)
-		}
-		tagNotDelivered("held over the hourly cap", info)
+		overCap()
 		return
 	}
 	pending, complete := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
