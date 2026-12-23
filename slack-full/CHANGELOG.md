@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A session id is looked up by its stored record** (gp-h8b9v). The adapter
+  asked gc's session endpoint who was posting. That endpoint also gathers live
+  state and can take longer than the 3 seconds a post waits, so a seat's post
+  went out on the switchboard app and a thread reply did not reach it. The
+  adapter now asks for the session's record, which holds the same names. A
+  name or an alias, and whatever is not a session's record, still goes to the
+  session endpoint.
 - **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
   adapter asked gc before every post which session was posting, and after 3
   seconds took a seat for an ordinary session. It now remembers the answer by
