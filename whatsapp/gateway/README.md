@@ -56,7 +56,8 @@ were posted on both beads.
 ### Changed since: what the gateway says to a person (gp-s0eb8)
 
 The contract above keeps the words it was agreed with. Three things in its first item read
-differently now. No route and no field changed.
+differently now. No route and no field changed, and a box is handed a joined person's code as bare
+digits, as before.
 
 - **The welcome** is "You're connected to <city name>'s AI super employee. Say hi."
 - **The canned line** is "This is Dynasty Computer. To connect, send the six-digit code from your
@@ -80,7 +81,8 @@ changes a route or a field.
    - `message`: Meta's `messages[]` object exactly as received (its `id` is the wamid).
    - `status`: Meta's `statuses[]` object exactly as received (its `id` is the outbound wamid, and
      a failed status carries `errors[]`).
-   - `joined`: the invite text's Meta `messages[]` object.
+   - `joined`: the invite text's Meta `messages[]` object, its `text.body` the bare six digits
+     however the person wrote them (gp-s0eb8): the box finds the invite's own settings by them.
 
    `profile_name` is null on a status.
 3. **Ack.** `POST /v1/inbox/ack {ids: [1..500 positive integers]}` answers `200 {ok: true}`. It
@@ -609,7 +611,8 @@ These rules add to the contract without changing a route or a field. Each has it
   ordinary text.
 - **Invite-code attempts.** A stranger may text such codes 5 times a day. The sixth is not
   bound even by a live code, and a Meta redelivery of any attempt is not a second attempt, however
-  the redeliveries interleave: A, B, A, B, A is two attempts (gp-0g2s). The day is the 24 hours
+  the redeliveries interleave: A, B, A, B, A is two attempts (gp-0g2s). Nor does a redelivery bind
+  what its first delivery did not: a text is decided once. The day is the 24 hours
   from its first attempt. The gateway keeps each counted text's wamid for 8 days, as long as Meta
   may redeliver it. Codes are checked against the time Meta stamped the text, so a code texted
   while live still binds on a redelivery after its expiry. The residual risk is many WhatsApp
