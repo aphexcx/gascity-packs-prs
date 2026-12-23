@@ -562,12 +562,12 @@ func TestIngestionMentionOnlyDelayedAsyncConfirmation(t *testing.T) {
 	j := &inboundJournal{dir: t.TempDir(), now: func() time.Time { now = now.Add(time.Millisecond); return now }}
 	cfg := config{gcAPIBase: server.URL, cityName: "test", inboundJournal: j}
 	msg := externalInboundMessage{Conversation: conversationRef{ConversationID: "C1"}, ProviderMessageID: reference.MessageTS}
-	_, ok := postMentionOnlyReminder(cfg, "s1", body, func(requestID, cursor string) (string, bool) {
+	ok := postMentionOnlyInjection(cfg, "s1", body, func(requestID, cursor string) (string, mentionOnlyConfirmOutcome) {
 		if requestID != "mo-req-1" || cursor != "1" {
 			t.Fatal("wrong confirmation identity")
 		}
-		return "delivered", true
-	}, msg)
+		return "delivered", mentionOnlyConfirmDelivered
+	}, msg).accepted
 	if !ok {
 		t.Fatal("async confirmation failed")
 	}

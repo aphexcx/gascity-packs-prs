@@ -1,0 +1,207 @@
+// Package inbound reads the Teams gateway and hands verified messages to gc.
+// One goroutine owns the complete durable state. Status publishes a snapshot.
+package inbound
+
+import (
+	"context"
+	"crypto/rsa"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"teams-adapter/internal/config"
+	"teams-adapter/internal/token"
+)
+
+type Status struct {
+	Enabled    bool      `json:"enabled"`
+	Enrolled   bool      `json:"enrolled"`
+	Expires    time.Time `json:"expires,omitzero"`
+	LastNotice time.Time `json:"last_notice,omitzero"`
+	LastAck    time.Time `json:"last_ack,omitzero"`
+	Held       int       `json:"held"`
+	Dropped    int       `json:"dropped"`
+	Rejected   int       `json:"rejected"`
+	Stalled    bool      `json:"retrying"`
+}
+
+type Reader struct {
+	cfg              config.Config
+	source           *token.Source
+	log              *slog.Logger
+	path, me, bearer string
+	account          token.Account
+	registered       bool
+	now              func() time.Time
+	isRoot           func(fs.FileInfo) bool
+	s                state
+	key              *rsa.PrivateKey
+	keys             keySet
+	mu               sync.Mutex
+	status           Status
+}
+
+func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
+	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, isRoot: ownedByRoot,
+		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys},
+		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != ""}}
+}
+
+func (r *Reader) Status() Status {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status
+}
+
+func (r *Reader) cycle(ctx context.Context) (err error) {
+	st := r.Status()
+	if !st.Enabled {
+		return nil
+	}
+	defer func() {
+		st.Stalled = err != nil
+		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
+		st.Rejected = 0
+		for _, count := range r.s.Drops {
+			st.Rejected += count
+		}
+		r.mu.Lock()
+		r.status = st
+		r.mu.Unlock()
+	}()
+	cred, err := credential(r.cfg)
+	st.Enrolled = err == nil
+	if err != nil {
+		return err
+	}
+	if r.bearer != cred {
+		r.registered = false
+		r.bearer = cred
+	}
+	if err = r.load(); err != nil {
+		return err
+	}
+	if !validBase(r.cfg.GCBase) || r.cfg.City == "" {
+		return errRemote
+	}
+	if err = r.identify(ctx); err != nil {
+		return err
+	}
+	if err = r.maintain(ctx, false); err != nil {
+		return err
+	}
+	if r.now().Sub(r.s.LastRead) > 4*time.Hour && !r.s.LastGap.After(r.s.LastRead) {
+		r.s.Gap = true
+	}
+	if err = r.drain(ctx); err != nil {
+		return err
+	}
+	if err = r.retire(ctx); err != nil {
+		return err
+	}
+	r.s.LastRead = r.now()
+	if err = r.save(); err != nil {
+		return err
+	}
+	var stats struct{ Held, Dropped int }
+	if err = r.gateway(ctx, "GET", "status", nil, &stats); err != nil {
+		return err
+	}
+	st.Held, st.Dropped = stats.Held, stats.Dropped
+	return nil
+}
+
+func (r *Reader) Run(ctx context.Context) {
+	if !r.Status().Enabled {
+		return
+	}
+	wake := make(chan struct{}, 1)
+	go r.listen(ctx, wake)
+	for ctx.Err() == nil {
+		delay := 5 * time.Minute
+		if err := r.cycle(ctx); err != nil {
+			r.log.Warn("Teams inbound will retry")
+			delay = 30 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-time.After(delay):
+		}
+	}
+}
+
+func (r *Reader) listen(ctx context.Context, wake chan<- struct{}) {
+	for ctx.Err() == nil {
+		if cred, err := credential(r.cfg); err == nil {
+			r.socket(ctx, cred, wake)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(30 * time.Second):
+		}
+	}
+}
+
+// The ingress speaks application-level text ping/pong. A missing pong or
+// a disabled wake endpoint leaves the independent safety read in place.
+func (r *Reader) socket(ctx context.Context, cred string, wake chan<- struct{}) {
+	endpoint := "ws" + strings.TrimPrefix(r.cfg.GatewayURL, "http") + "/v1/wake"
+	dial, cancel := context.WithTimeout(ctx, 15*time.Second)
+	conn, _, err := websocket.Dial(dial, endpoint, &websocket.DialOptions{
+		HTTPClient: httpClient, HTTPHeader: http.Header{"Authorization": {"Bearer " + cred}},
+	})
+	cancel()
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(32)
+	signal := func() {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+	signal()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			if conn.Write(ctx, websocket.MessageText, []byte("ping")) != nil {
+				stop()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	for ctx.Err() == nil {
+		read, cancelRead := context.WithTimeout(ctx, time.Minute)
+		kind, msg, err := conn.Read(read)
+		cancelRead()
+		if err != nil || kind != websocket.MessageText {
+			return
+		}
+		switch string(msg) {
+		case "wake":
+			signal()
+		case "pong":
+		default:
+			return
+		}
+	}
+}

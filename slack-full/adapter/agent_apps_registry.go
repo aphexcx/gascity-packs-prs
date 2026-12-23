@@ -135,6 +135,19 @@ func (a *AgentApps) isRegisteredSecret(secret string) bool {
 	return false
 }
 
+// AppIDs returns every registered api_app_id, sorted. Nil-safe.
+func (a *AgentApps) AppIDs() []string {
+	if a == nil {
+		return nil
+	}
+	ids := make([]string, 0, len(a.byAppID))
+	for id := range a.byAppID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // Len returns the number of registered agent apps.
 func (a *AgentApps) Len() int {
 	if a == nil {
