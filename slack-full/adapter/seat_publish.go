@@ -126,6 +126,23 @@ func fetchGCSessionIdentity(cfg config, sessionID string) (gcSessionIdentityReco
 // conflicting rows naming two different agents, or an unloadable token all
 // return ok=false so callers behave identically to the switchboard base.
 func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
+	seat, ok := resolveSeatAgent(cfg, sessionID)
+	if !ok {
+		return resolvedSeat{}, false
+	}
+	token, err := seatBotToken(cfg, seat.Agent.Name)
+	if err != nil {
+		return resolvedSeat{}, false
+	}
+	seat.BotToken = token
+	return seat, true
+}
+
+// resolveSeatAgent names the seat a session is, without its token: a caller
+// that must tell a seat with no token from a session that is no seat asks
+// here. Missing directory, no matching binding row, and rows naming two
+// different agents all return ok=false.
+func resolveSeatAgent(cfg config, sessionID string) (resolvedSeat, bool) {
 	if cfg.companyGateway == nil || cfg.companyGateway.dirStore == nil {
 		return resolvedSeat{}, false
 	}
@@ -175,7 +192,7 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	}
 
 	if len(matched) == 0 {
-		return resolvedSeat{}, false
+		return resolvedSeat{Identifiers: ids}, false
 	}
 	if len(matched) > 1 {
 		agents := make([]string, 0, len(matched))
@@ -196,17 +213,8 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	if !ok || agent == nil {
 		return resolvedSeat{}, false
 	}
-	secretsDir := cfg.companyGateway.secretsDir
-	if secretsDir == "" {
-		secretsDir = cfg.companySecretsDir
-	}
-	token, err := loadOwnerBotToken(secretsDir, agent.Name)
-	if err != nil {
-		return resolvedSeat{}, false
-	}
 	return resolvedSeat{
 		Agent:       *agent,
-		BotToken:    token,
 		Identifiers: ids,
 		CanonicalID: canonicalID,
 	}, true

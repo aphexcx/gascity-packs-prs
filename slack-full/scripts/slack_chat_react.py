@@ -94,6 +94,12 @@ def main(argv: list[str]) -> int:
             )
         msg_id, conv = match
         conv_id = conv["conversation_id"]
+        newer = common.newer_seat_channel_turn(session_id, conv, msg_id)
+        if newer:
+            raise SystemExit(
+                f"gc slack react: this session's latest line, {newer['ts']} in "
+                f"{newer['channel_id']}, came through its own app, after {msg_id} in {conv_id}; "
+                "nothing was sent. Pass --conversation-id and --message-id of the one you mean")
 
     try:
         result = common.react_via_adapter(
@@ -105,6 +111,9 @@ def main(argv: list[str]) -> int:
         )
     except common.AdapterError as exc:
         raise SystemExit(str(exc)) from exc
+    # Set only when the adapter refused the call itself: a seat with no token.
+    if isinstance(result, dict) and result.get("error"):
+        raise SystemExit(f"gc slack react: {result['error']}")
 
     print(json.dumps({
         "conversation_id": conv_id,

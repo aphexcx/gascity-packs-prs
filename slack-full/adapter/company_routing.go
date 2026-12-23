@@ -54,6 +54,9 @@ const (
 	// semantics — one owner, one target. Shares the "dm" literal with the
 	// receipt kind and the current-turn pointer kind.
 	wakeKindDM = receiptKindDM
+	// wakeKindSeatChannel is the single wake of a channel line heard by a
+	// seat's own app (company_seat_channel.go).
+	wakeKindSeatChannel = receiptKindSeatChannel
 )
 
 // Machine-readable no-delivery reasons. An empty Reason on a RouteDecision
@@ -80,6 +83,14 @@ const (
 	// policy answer. Distinct from dm_author_not_allowed, which is the terminal
 	// denial reserved for a LIVE registry that answered the policy question.
 	wakeReasonDMAppUnregistered = "dm_app_unregistered"
+	// wakeReasonSeatChannelNotAPerson ends a seat-channel receipt whose line a
+	// bot, a seat or Slackbot wrote. The receipt stays as the memory a reply
+	// of unknown outcome is matched against.
+	wakeReasonSeatChannelNotAPerson = "seat_channel_not_a_person"
+	// The switchboard's copy reached the seat first, or (on that copy's own
+	// receipt) the seat's app brought it the line: one line wakes a seat once.
+	wakeReasonSeatChannelAlreadyWoken = "seat_channel_already_woken"
+	wakeReasonSeatHeardItself         = "seat_heard_it_itself"
 )
 
 // AdmissibleSubtype reports whether a Slack message subtype is admissible:

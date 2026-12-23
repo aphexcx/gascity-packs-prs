@@ -226,6 +226,7 @@ _COMPANY_POINTER_READERS = {
     "room": "read_current_turn",
     "dm": "read_current_turn_dm",
     "mpim": "read_current_turn_mpim",
+    "seat_channel": "read_current_turn_seat_channel",
 }
 
 
@@ -486,6 +487,10 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
                 turn_ref=turn_ref)
         elif source == "mpim":
             result = outbound.post_company_mpim_reply(
+                body=body, origin_ts=origin_ts, session_name=session_name,
+                turn_ref=turn_ref)
+        elif source == "seat_channel":
+            result = outbound.post_seat_channel_reply(
                 body=body, origin_ts=origin_ts, session_name=session_name,
                 turn_ref=turn_ref)
         else:

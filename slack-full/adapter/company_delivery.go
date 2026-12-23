@@ -30,9 +30,9 @@ import (
 // unconditionally.
 type companyGateway struct {
 	// cfg is captured by value at construction (after cfg.dispatchSem is
-	// initialized). The gateway never reads cfg.companyGateway, so the
-	// copy having a nil back-pointer is fine; the dispatch semaphore is a
-	// channel and therefore shared with the live cfg.
+	// initialized). Its companyGateway is nil: code the gateway shares with
+	// the old path gets a copy that has it set (runMentionOnlyTargets). The
+	// dispatch semaphore is a channel and therefore shared with the live cfg.
 	cfg config
 
 	dirStore  *companyDirectoryStore
@@ -225,6 +225,11 @@ type companyGateway struct {
 	// missing — /healthz company_dm_token_missing.
 	dmSigRejects   atomic.Uint64
 	dmTokenMissing atomic.Uint64
+	// seatChannelLeftToRoom counts seat copies dropped because the channel is a
+	// directory room whose row lists the seat.
+	seatChannelLeftToRoom atomic.Uint64
+	// seatLines makes one line wake a seat once (company_seat_lines.go).
+	seatLines *seatLineLedger
 	// dmStatusCounts is the sweep-computed gauge of dm-family receipts by kind
 	// and status, surfaced on /healthz (company_dm_receipts + company_mpim_receipts).
 	// Stored as an immutable pointer swapped each sweep pass.
@@ -320,6 +325,8 @@ type dmReceiptStatusCounts struct {
 type dmFamilyReceiptCounts struct {
 	DM   dmReceiptStatusCounts
 	Mpim dmReceiptStatusCounts
+	// SeatChannel counts channel lines heard by a seat's own app.
+	SeatChannel dmReceiptStatusCounts
 }
 
 // Company delivery tunables. Retention is Discord parity (7 days); the
@@ -397,6 +404,7 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		secretsDir:          cfg.companySecretsDir,
 		verifySessions:      cfg.companyVerifySessions,
 		sessionCache:        make(map[string]time.Time),
+		seatLines:           newSeatLineLedger(),
 		materializeAttempts: make(map[string]time.Time),
 		retention:           companyReceiptRetention,
 		sweepInterval:       companySweepInterval,
@@ -547,6 +555,11 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		// Undecodable inner event: let the legacy async path log + drop it
 		// exactly as before rather than 5xx an unkeyable body.
 		return false
+	}
+	// A seat's own app (gp-rhakg): its channel lines, tags and reactions stay on
+	// the seat's road. Its direct and group direct messages go on below.
+	if g.isSeatApp(env, agentApps) && g.tryHandleSeatEvent(w, r, env, ev) {
+		return true
 	}
 	switch ev.Type {
 	case "message":
@@ -793,8 +806,11 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// forever on RoomByChannel (spec §Kind-dispatch inventory), so the family
 	// gate is checked BEFORE the room resolution below.
 	if isDMFamilyKind(r.Kind) {
-		if r.Kind == receiptKindMpim {
+		switch r.Kind {
+		case receiptKindMpim:
 			return g.deliverMpimReceipt(r, origin, msg)
+		case receiptKindSeatChannel:
+			return g.deliverSeatChannelReceipt(r, origin, msg)
 		}
 		return g.deliverDMReceipt(r, origin, msg)
 	}
@@ -859,6 +875,15 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			g.parkReceipt(r)
 			return deliverParkedPreclaim
 		}
+		// Holds of overlay-woken seats: they end with the routing commit below,
+		// or unused on a return before it (a hold ends once).
+		var overlayHolds []*seatLineHold
+		endOverlayHolds := func(routed bool) {
+			for _, h := range overlayHolds {
+				h.leave(routed)
+			}
+		}
+		defer endOverlayHolds(false)
 		// Persist authenticated in-thread company-agent authorship before any
 		// terminalization or gc delivery. Later untagged human replies derive their
 		// ambient readers from this receipt-backed evidence, including after a
@@ -886,7 +911,14 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// availability — a probe failure or a non-member leaves the fail-closed
 			// terminalize below intact — never persists to the directory, never
 			// broadens ambient, and never admits a non-directory identity.
-			if overlay := g.admitRosterDriftWakes(dir, room, decision, msg); len(overlay) > 0 {
+			overlay := g.admitRosterDriftWakes(dir, room, decision, msg)
+			if admitted := len(overlay); admitted > 0 {
+				// A seat whose own app heard this line is not woken twice.
+				if overlay, overlayHolds = g.holdOverlaySeats(origin, overlay); len(overlay) == 0 {
+					decision.Reason = wakeReasonSeatHeardItself
+				}
+			}
+			if len(overlay) > 0 {
 				decision.Wakes = overlay
 				decision.Reason = ""
 				// The arrival task never probes; on a cold member cache it
@@ -962,6 +994,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: claim routing %s: %v", id, err)
 			return deliverError
 		}
+		endOverlayHolds(true)
 	}
 
 	// Frozen hydration (Phase 2c): fetch the verified root + bounded excerpt
@@ -1278,7 +1311,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
 	}
 	for _, wt := range wakes {
-		var session, targetCity string
+		var session, targetCity, boundBy string
 		binding, bound := bindings.BindingFor(room.Name, wt.Agent.Name)
 		if bound {
 			// Existing room bindings win when present, even for an overlay agent.
@@ -1290,6 +1323,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 			// the agent already runs — carrying that binding's city.
 			if db, ok := g.dmBindStore.Snapshot().BindingFor(wt.Agent.Name); ok {
 				session, targetCity, bound = db.Session, db.City, true
+				boundBy = boundByDMBindings
 			}
 		}
 		if !bound {
@@ -1321,6 +1355,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 		r.Targets[key] = TargetDelivery{
 			Session:        session,
 			City:           targetCity,
+			BoundBy:        boundBy,
 			Kind:           wt.Kind,
 			Status:         companyTargetPending,
 			IdempotencyKey: companyIdempotencyKey(r.ID, session),
@@ -1782,6 +1817,7 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		old := td.Session
 		td.Session = session
 		td.City = city
+		td.BoundBy = "" // the room's own binding names this one
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
@@ -2614,5 +2650,5 @@ func (g *companyGateway) healthzDetail() string {
 		body.Missing,
 		body.Redacted,
 		bodyDigestMismatch,
-	)
+	) + seatChannelHealthz(dm.SeatChannel, g.seatChannelLeftToRoom.Load())
 }

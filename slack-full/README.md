@@ -1135,7 +1135,9 @@ assume only the switchboard app subscribes `app_mention`; set
 `SLACK_APP_ID` (and ideally `SLACK_SWITCHBOARD_BOT_USER_ID`) so a persona
 app's copy of an event is never read as a switchboard mention — with
 `SLACK_APP_ID` unset, every delivering app's `app_mention` and bot user
-id are taken as the switchboard's. Delivery is at-least-once: the
+id are taken as the switchboard's (a registered seat app's copies never
+reach this lane: `docs/company-rooms.md`, "A Seat's Own App in
+Channels"). Delivery is at-least-once: the
 sessions the lane reached are recorded on the durable ingress receipt,
 so Slack redeliveries after a restart are not injected again.
 

@@ -93,6 +93,10 @@ const (
 const (
 	receiptKindDM   = "dm"
 	receiptKindMpim = "mpim"
+	// receiptKindSeatChannel is a channel line heard by a seat's own app
+	// (company_seat_channel.go). It belongs to the family: same worker, same
+	// owner-token custody, same dm_bindings session.
+	receiptKindSeatChannel = "seat_channel"
 )
 
 // isDMFamilyKind reports whether a receipt/target/pointer kind belongs to the
@@ -101,7 +105,7 @@ const (
 // worker dispatch, the owner-token ack actor, the dm_bindings redrive
 // re-resolution, and the shared degradation counters all cover both kinds.
 func isDMFamilyKind(kind string) bool {
-	return kind == receiptKindDM || kind == receiptKindMpim
+	return kind == receiptKindDM || kind == receiptKindMpim || kind == receiptKindSeatChannel
 }
 
 // ingressRetentionFloor is the minimum accepted Sweep retention. Terminal
@@ -191,12 +195,25 @@ var ErrReceiptSwept = errors.New("ingress receipts: receipt swept during redact"
 
 // ReceiptOrigin is the canonical dedup key for a company-room event:
 // (team_id, channel_id, ts). ts is unique per channel; the observing app
-// is never a key input.
+// is a key input only for a seat's own copy of a channel line (AppID), which
+// is a delivery of its own beside the switchboard's and every other seat's.
 type ReceiptOrigin struct {
 	TeamID    string `json:"team_id"`
 	ChannelID string `json:"channel_id"`
 	TS        string `json:"ts"`
+	// AppID is set on a seat_channel receipt only. Empty everywhere else, where
+	// it changes neither the stored origin nor the receipt id.
+	AppID string `json:"app_id,omitempty"`
 }
+
+// sameLine reports whether two origins name one Slack message, whichever app
+// heard it.
+func (o ReceiptOrigin) sameLine(other ReceiptOrigin) bool {
+	return o.TeamID == other.TeamID && o.ChannelID == other.ChannelID && o.TS == other.TS
+}
+
+// boundByDMBindings is the one value of TargetDelivery.BoundBy.
+const boundByDMBindings = "dm_bindings"
 
 // TargetDelivery records the per-session delivery state of a receipt.
 type TargetDelivery struct {
@@ -204,6 +221,10 @@ type TargetDelivery struct {
 	// City optionally targets a session in a different gc city than the
 	// adapter's own (city-qualified binding); empty = the adapter's city.
 	City string `json:"city,omitempty"`
+	// BoundBy is boundByDMBindings on a room target whose session came from
+	// dm_bindings, not from the room's own binding (a roster-drift wake). It
+	// moves into the turn record, where the reply is checked against it.
+	BoundBy string `json:"bound_by,omitempty"`
 	// Kind is the frozen wake kind: "ambient" | "thread_ambient" | "targeted"
 	// (human legs) or "peer_delegation" | "peer_result" | "peer_input"
 	// (company-bot legs, Phase 2c). Only peer_delegation / peer_result carry a
@@ -901,6 +922,8 @@ func (c *dmFamilyReceiptCounts) tally(r *IngressReceipt) {
 		c.DM.add(r.Status)
 	case receiptKindMpim:
 		c.Mpim.add(r.Status)
+	case receiptKindSeatChannel:
+		c.SeatChannel.add(r.Status)
 	}
 }
 
@@ -1561,7 +1584,11 @@ func receiptID(o ReceiptOrigin) string {
 	readable := safeStorageID(o.TeamID, "team") + "-" +
 		safeStorageID(o.ChannelID, "chan") + "-" +
 		safeStorageID(o.TS, "ts")
-	sum := sha256.Sum256([]byte(o.TeamID + "\x00" + o.ChannelID + "\x00" + o.TS))
+	key := o.TeamID + "\x00" + o.ChannelID + "\x00" + o.TS
+	if o.AppID != "" {
+		key += "\x00" + o.AppID
+	}
+	sum := sha256.Sum256([]byte(key))
 	return "in-" + readable + "-" + hex.EncodeToString(sum[:])[:12]
 }
 

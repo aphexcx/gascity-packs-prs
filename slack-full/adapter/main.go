@@ -1660,6 +1660,9 @@ type reactRequest struct {
 type reactReceipt struct {
 	Delivered   bool   `json:"delivered"`
 	FailureKind string `json:"failure_kind,omitempty"`
+	// Error is set only when the adapter itself refuses the call: a seat whose
+	// own token is missing.
+	Error string `json:"error,omitempty"`
 }
 
 // identityRecord is the persisted Slack identity override for a single gc
@@ -2879,7 +2882,7 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 		// that must not be re-posted, answer from it. This is the chokepoint
 		// that absorbs a retry after a delivered-but-timed-out POST (gpk-lbhl)
 		// — the original Slack message stands, no duplicate.
-		replay, replayed := replayPublishReceipt(cfg.slackBotToken, dedup, req.IdempotencyKey, target)
+		replay, replayed := replayPublishReceiptAsPoster(cfg, dedup, req.IdempotencyKey, target)
 		cfg.publishReceipts.recordReadback(req.IdempotencyKey, &replay.receipt)
 		if replayed {
 			cached := replay.receipt
@@ -3045,7 +3048,8 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 			target.messageTS = slackResp.TS
 			receipt.readbackTarget = target
 			receipt.sourceSessionID = identitySessionID
-			confirmPublishReceipt(cfg.slackBotToken, &receipt, target)
+			readToken, readNoScope := postedAppTokens(cfg, receipt.Metadata)
+			confirmPublishReceipt(readToken, &receipt, target, readNoScope...)
 			cfg.publishReceipts.recordReadback(req.IdempotencyKey, &receipt)
 		}
 		// Remember any receipt a retry must not re-post — delivered, or posted
@@ -3588,6 +3592,15 @@ func handleReact(cfg config) http.HandlerFunc {
 		}
 		log.Printf("react: op=%s conv=%s ts=%s emoji=%s", method, req.Conversation.ConversationID, req.MessageID, emoji)
 
+		// A seat reacts on its own app (gp-rhakg). The time gc takes to name the
+		// session is part of the wait that dates the act back below.
+		token, seat, lookup, seatErr := sessionSlackToken(cfg, req.SessionID)
+		if seatErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(reactReceipt{FailureKind: "auth", Error: seatErr.Error()})
+			return
+		}
+
 		// With ACK_REACTION on, the session's calls on one reaction reach
 		// Slack one at a time, each with its bookkeeping below, so the
 		// session's mark follows the order in which Slack applied them
@@ -3608,11 +3621,17 @@ func handleReact(cfg config) http.HandlerFunc {
 		}
 		defer release()
 
-		slackResp, err := callSlackReactions(cfg.slackBotToken, method, slackReactionsAddReq{
+		call := slackReactionsAddReq{
 			Channel:   req.Conversation.ConversationID,
 			Name:      emoji,
 			Timestamp: req.MessageID,
-		})
+		}
+		slackResp, err := callSlackReactions(token, method, call)
+		if seat != "" && err == nil && !slackResp.OK && seatAppDoesNotSit(slackResp.Error) {
+			log.Printf("react: seat=%s app answered %s in conv=%s; the switchboard reacts", seat, slackResp.Error, req.Conversation.ConversationID)
+			seat = ""
+			slackResp, err = callSlackReactions(cfg.slackBotToken, method, call)
+		}
 		receipt := reactReceipt{}
 		switch {
 		case err != nil:
@@ -3646,9 +3665,10 @@ func handleReact(cfg config) http.HandlerFunc {
 			// it would with the acknowledgement off. Slack's ok marks the
 			// session's own reaction, so a later already_reacted is its repeat
 			// even when the acknowledgement's record was written after it.
-			if fresh {
+			// The marks below are kept per line for the switchboard's app.
+			if fresh && seat == "" {
 				cfg.arrival.SessionPlaced(req.Conversation.ConversationID, req.MessageID, emoji)
-			} else if err == nil && cfg.arrival.TakePlaced(req.Conversation.ConversationID, req.MessageID, emoji) {
+			} else if !fresh && err == nil && seat == "" && cfg.arrival.TakePlaced(req.Conversation.ConversationID, req.MessageID, emoji) {
 				fresh = true
 			}
 			act := ingestionSessionAct{
@@ -3660,7 +3680,7 @@ func handleReact(cfg config) http.HandlerFunc {
 				// never-silent judges by the moment the session asked; the
 				// stopwatch keeps when the reaction landed.
 				act.landed = time.Now()
-				act.Timestamp = act.landed.Add(-waited)
+				act.Timestamp = act.landed.Add(-waited - lookup)
 				act.NoticeNoActivity = !fresh
 				if !act.NoticeNoActivity {
 					cfg.noticeError(cfg.neverSilent.Act(act.Channel, "", act.SessionID, act.Timestamp))
@@ -3674,7 +3694,7 @@ func handleReact(cfg config) http.HandlerFunc {
 		// A definite removal (ok or no_reaction): the session's own reaction
 		// is no longer there, so its next one counts as it would with the
 		// acknowledgement off.
-		if receipt.Delivered && req.Remove {
+		if receipt.Delivered && req.Remove && seat == "" {
 			cfg.arrival.SessionRemoved(req.Conversation.ConversationID, req.MessageID, emoji)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -5811,7 +5831,35 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// the session's react/reply can resolve it as soon as the
 				// reminder lands (codex r1 P2 + r3 P2); rolled back below
 				// when gc rejects the injection.
+				// The addressed session may be a seat whose own app heard this
+				// line too (gp-rhakg): one of the two copies wakes it.
+				aliasHold, aliasMine := cfg.companyGateway.holdSeatLine(inbound.Conversation.AccountID,
+					inbound.Conversation.ConversationID, inbound.ProviderMessageID, []string{aliasedSessionID})
+				if !aliasMine {
+					log.Printf("alias dispatch: handle=%s ts=%s the session heard this line on its own app — skipped",
+						target, inbound.ProviderMessageID)
+					cfg.channelClaims.commit(aliasKey)
+					for _, d := range displaced {
+						go removeBusyReaction(cfg, inbound.Conversation.ConversationID, d.mark)
+					}
+					// No answer comes over this road, so this message's own
+					// hourglass goes too.
+					if cfg.busyReaction != "" {
+						for _, tk := range cfg.busyMarks.takeMessage(inbound.Conversation.ConversationID, inbound.ReplyToMessageID, inbound.ProviderMessageID) {
+							go removeBusyReaction(cfg, inbound.Conversation.ConversationID, tk)
+						}
+					}
+					concludeEvent()
+					return
+				}
+				// What the hold loop owns is not delivered yet: the seat's own
+				// copy waits for how it ends.
+				aliasLine := inbound
+				aliasSettled := func() (ended, reached bool) {
+					return cfg.inboundRecovery.aliasSettled(aliasLine, aliasedSessionID)
+				}
 				if cfg.inboundRecovery.knownAlias(inbound, aliasedSessionID) {
+					aliasHold.leaveWhenSettled(aliasSettled)
 					cfg.channelClaims.commit(aliasKey)
 					concludeEvent()
 					return
@@ -5865,12 +5913,21 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 						deadLetter: func(cause error) bool {
 							return deadLetterHeldAliasLoss(heldCfg, heldEnv, heldSession, heldTarget, heldBody, cause)
 						},
+						settled: func(s heldSettlement) { aliasHold.leave(s != heldNoRoute && s != heldLost) },
 					})
 				}
 				if aliasOK && aliasVerdict == receiptUnconfirmed && !aliasHeld {
 					log.Printf("alias dispatch: UNDELIVERED handle=%s ts=%s gc accepted the injection but did not vouch that it reached the session after %d re-dispatch(es) — %s",
 						target, inbound.ProviderMessageID, deliveryReceiptRepostAttempts, aliasReceipt.logField(aliasVerdict))
 					aliasOK = false
+				}
+				switch {
+				case aliasHeld:
+					aliasHold.leaveWhenSettled(aliasSettled)
+				case aliasOK && aliasVerdict == receiptHeld && cfg.receiptFollowUps != nil:
+					// The follow-up above ends it.
+				default:
+					aliasHold.leave(aliasOK && aliasVerdict != receiptNoRoute)
 				}
 				if aliasOK {
 					cfg.channelClaims.commit(aliasKey)

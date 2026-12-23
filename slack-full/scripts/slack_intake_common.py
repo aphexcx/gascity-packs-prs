@@ -1165,6 +1165,47 @@ def find_latest_inbound_thread_for_session(
     return None
 
 
+def newer_seat_channel_turn(
+    session_id: str, conversation: dict[str, str], message_id: str
+) -> dict[str, Any] | None:
+    """The session's seat-channel turn, when it is at least as new as the
+    inbound find_latest_inbound_thread_for_session chose (conversation,
+    message_id); else None.
+
+    A line the seat's own app heard leaves neither a gc inbound nor a
+    mention-only record: its turn pointer is the only trace. A command that
+    takes its destination from the latest inbound asks here first, or it acts
+    in the channel the session heard before. The two times are compared by
+    mention_only_delivery_supersedes, so a tie, or an inbound whose time cannot
+    be told, counts for the turn. Only the time counts: a delivery that is still
+    provisional is as new as it is.
+    """
+    import slack_company_outbound as outbound
+    if not (outbound.turns_dir() / "seat_channel").is_dir():
+        return None
+    turns = []
+    for name in session_identity_candidates(session_id):
+        try:
+            turn = outbound.read_current_turn_seat_channel(name)
+        except outbound.OutboundError:
+            continue
+        if turn is not None:
+            turns.append(turn)
+    if not turns:
+        return None
+    turn = max(turns, key=lambda t: t["delivered_at"])
+    channel = conversation.get("conversation_id") or ""
+    if conversation.get("mention_only"):
+        heard_at = next((d.get("received_at") for d in mention_only_deliveries_via_adapter(session_id)
+                         if d.get("channel_id") == channel and d.get("ts") == message_id), "")
+    else:
+        event = find_latest_inbound_for_session(session_id) or {}
+        same = (event.get("payload") or {}).get("conversation_id") == channel
+        heard_at = event.get("ts") if same else ""
+    older = mention_only_delivery_supersedes({"received_at": heard_at}, turn["delivered_at"])
+    return None if older else turn
+
+
 def _transcript_items_desc(
     conv_id: str, provider: str, kinds: tuple[str, ...] = ("room", "dm")
 ) -> list[dict[str, Any]]:

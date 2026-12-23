@@ -625,11 +625,12 @@ _DELEGATION_STATUSES = frozenset({"pending", "result_claimed", "expired"})
 _DELEGATION_TERMINAL = frozenset({"result_claimed", "expired"})
 _TURN_KINDS = frozenset({
     "ambient", "thread_ambient", "targeted", "peer_delegation", "peer_result",
-    "peer_input", "dm", "mpim",
+    "peer_input", "dm", "mpim", "seat_channel",
 })
-# The direct-message family (per-agent DM + group DM) shares the empty-room
-# relaxation, the required owner_app_id, and the dm_bindings spoof guard.
-_DM_FAMILY_KINDS = frozenset({"dm", "mpim"})
+# The direct-message family (per-agent DM + group DM, and a channel line heard
+# by a seat's own app) shares the empty-room relaxation, the required
+# owner_app_id, and the dm_bindings spoof guard.
+_DM_FAMILY_KINDS = frozenset({"dm", "mpim", "seat_channel"})
 _TURN_REF_RE = re.compile(r"^gct-[0-9a-f]{20}$")
 
 _INTENT_STR_FIELDS = (
@@ -1637,6 +1638,18 @@ def read_current_turn_mpim(session: str) -> dict[str, Any] | None:
     return None
 
 
+def read_current_turn_seat_channel(session: str) -> dict[str, Any] | None:
+    """Parse ``seat_channel/<session>.json``: the last line the seat's own app
+    heard in a channel (None if absent). A namespace of its own, as for dm and
+    mpim, so a busy channel never clobbers an unanswered private turn."""
+    folder = turns_dir() / "seat_channel"
+    for name in session_name_aliases(session):
+        data = _read_json(folder / f"{name}.json")
+        if data is not None:
+            return parse_current_turn(data)
+    return None
+
+
 def read_turn_ref(session: str, turn_ref: str) -> dict[str, Any] | None:
     """Read one immutable delivery record by its opaque turn reference.
 
@@ -1667,8 +1680,9 @@ def read_turn_ref(session: str, turn_ref: str) -> dict[str, Any] | None:
 # Reply-pointer source priority for tie-breaking newest-wins: the more private /
 # more specific surface wins a delivered_at tie, so a reply is never auto-routed
 # from a private turn into a public room (nor from a 1:1 DM into a group) — an
-# operator disambiguates with --kind.
-_POINTER_SOURCE_PRIORITY = {"dm": 3, "mpim": 2, "room": 1}
+# operator disambiguates with --kind. A seat's channel comes last: people from
+# other companies may read it.
+_POINTER_SOURCE_PRIORITY = {"dm": 3, "mpim": 2, "room": 1, "seat_channel": 0}
 
 
 def resolve_reply_pointer_source(
@@ -1676,7 +1690,8 @@ def resolve_reply_pointer_source(
 ) -> str | None:
     """Decide whether ``reply-current`` acts on the room, DM, or mpim pointer.
 
-    Returns ``"room"``, ``"dm"``, ``"mpim"``, or ``None`` (no company pointer at
+    Returns ``"room"``, ``"dm"``, ``"mpim"``, ``"seat_channel"`` (a channel line
+    the seat's own app heard), or ``None`` (no company pointer at
     all). With more than one live, the NEWEST by ``delivered_at`` wins;
     ``kind_override`` (``room``/``dm``/``mpim``) forces one and errors if that
     pointer is absent. On an equal (second-granularity) ``delivered_at``, or when
@@ -1691,9 +1706,7 @@ def resolve_reply_pointer_source(
             raise OutboundError(
                 f"no immutable company turn record for --turn-ref {turn_ref!r}")
         source = (
-            "dm" if turn["kind"] == "dm" else
-            "mpim" if turn["kind"] == "mpim" else
-            "room"
+            turn["kind"] if turn["kind"] in _DM_FAMILY_KINDS else "room"
         )
         if kind_override and kind_override != source:
             raise OutboundError(
@@ -1706,6 +1719,7 @@ def resolve_reply_pointer_source(
         ("room", read_current_turn),
         ("dm", read_current_turn_dm),
         ("mpim", read_current_turn_mpim),
+        ("seat_channel", read_current_turn_seat_channel),
     ):
         try:
             turn = reader(session)
@@ -1738,7 +1752,7 @@ def resolve_reply_pointer_source(
     if any(v is None for v in parsed.values()):
         # An unparseable timestamp anywhere: fall back to the most-private
         # present surface rather than trusting any ordering (privacy-safe).
-        for pref in ("dm", "mpim", "room"):
+        for pref in ("dm", "mpim", "room", "seat_channel"):
             if pref in present:
                 return pref
     best_src = None
@@ -1894,6 +1908,29 @@ def _verify_binding(rooms, bindings, turn: dict[str, Any], session_name: str) ->
         raise OutboundError(
             f"(room={room}, agent={agent}) is not bound to session "
             f"{session_name!r} (bound to {bound!r}); refusing to act (spoof guard)")
+    _verify_room_route(rooms, turn)
+
+
+def _verify_reply_binding(rooms, bindings, turn: dict[str, Any], session_name: str) -> None:
+    """:func:`_verify_binding` for a plain reply, by the binding that woke the session.
+
+    A seat tagged in a room whose row omits it can be woken through
+    ``dm_bindings``; the adapter then writes that on the turn. Such a turn is
+    answered by the session that registry still names, and by no other. It
+    gives no more than the reply: delegating asks for the room's binding.
+    """
+    if turn.get("bound_by") != "dm_bindings":
+        _verify_binding(rooms, bindings, turn, session_name)
+        return
+    if turn["room"] not in rooms:
+        raise OutboundError(f"room {turn['room']!r} is not in the company directory")
+    _, dm_bindings = _load_dm_context()
+    _verify_dm_binding(dm_bindings, turn, session_name)
+    _verify_room_route(rooms, turn)
+
+
+def _verify_room_route(rooms, turn: dict[str, Any]) -> None:
+    room = turn["room"]
     room_rec = rooms[room]
     expected_route = (room_rec.get("team_id"), room_rec.get("channel_id"))
     actual_route = (turn.get("team_id"), turn.get("channel_id"))
@@ -1929,7 +1966,8 @@ def _verify_dm_binding(dm_bindings, turn: dict[str, Any], session_name: str) -> 
     Extends the room guard (keyed against ``company_bindings.json``) to the DM
     surface: a kind-``dm`` reply is admitted only from the session that
     ``dm_bindings`` binds to the turn's owner agent, with the same dot/dunder
-    session aliasing.
+    session aliasing. A turn in a channel is also held to the binding's city;
+    direct messages keep the rule they had.
     """
     agent = turn["agent"]
     bound = _dm_session_for_agent(dm_bindings, agent)
@@ -1937,6 +1975,33 @@ def _verify_dm_binding(dm_bindings, turn: dict[str, Any], session_name: str) -> 
         raise OutboundError(
             f"DM agent {agent!r} is not bound to session {session_name!r} "
             f"(bound to {bound!r}); refusing to act (spoof guard)")
+    if turn["kind"] not in ("dm", "mpim"):
+        _verify_seat_city(next(e for e in dm_bindings if e.get("agent") == agent), turn)
+
+
+def _verify_seat_city(binding: dict[str, Any], turn: dict[str, Any]) -> None:
+    """The caller, the turn and the binding must name one city's session.
+
+    Two cities may each run a session of the same name. A turn or a binding
+    that names no city means the adapter's own, which is this session's when
+    the registries in use lie in its city's folder. Where neither names one,
+    the session name decides, as it always did.
+    """
+    import slack_company_directory as directory
+    delivered, bound = turn.get("city") or "", binding.get("city") or ""
+    if not delivered and not bound:
+        return
+    here = os.environ.get("GC_CITY_NAME", "").strip()
+    home = os.environ.get("GC_CITY_PATH", "").strip()
+    adapters = ""
+    if home and directory.company_dm_bindings_path().resolve().is_relative_to(pathlib.Path(home).resolve()):
+        adapters = here
+    if (delivered or adapters) != (bound or adapters) or (bound and bound != here):
+        own = adapters or "(the adapter's own)"
+        raise OutboundError(
+            f"seat {turn['agent']!r} answers from city {bound or own}, this turn went to city "
+            f"{delivered or own}, and this session is in city {here or '(GC_CITY_NAME is not set)'}; "
+            "refusing to act for a session of another city (spoof guard)")
 
 
 # --- verb: delegate --------------------------------------------------------
@@ -2471,7 +2536,7 @@ def post_company_root_reply(
         raise OutboundError(
             f"current turn kind is {turn['kind']!r}, not a room-reply kind")
     agents, rooms, bindings = _load_context()
-    _verify_binding(rooms, bindings, turn, session_name)
+    _verify_reply_binding(rooms, bindings, turn, session_name)
 
     acting = turn["agent"]
     if acting not in agents:
@@ -2488,6 +2553,7 @@ def post_company_root_reply(
 
 def _post_dm_family_reply(
     turn: dict[str, Any], *, body: str, session_name: str, report_kind: str,
+    always_thread: bool = False,
 ) -> dict[str, Any]:
     """Shared dm-family (dm/mpim) reply core over an already-verified pointer.
 
@@ -2523,7 +2589,9 @@ def _post_dm_family_reply(
     # posts in-channel. Threading applies only when the human themselves replied
     # inside a thread (the turn's root differs from its own ts). The intent tuple
     # still keys on thread_root_ts either way.
-    thread_ts = "" if turn["thread_root_ts"] == turn["ts"] else turn["thread_root_ts"]
+    thread_ts = turn["thread_root_ts"]
+    if thread_ts == turn["ts"] and not always_thread:
+        thread_ts = ""
     intent, outcome = _durable_company_post(
         op="dm",
         source_agent=acting, source_app_id=src["app_id"],
@@ -2531,7 +2599,10 @@ def _post_dm_family_reply(
         # No mention: key the tuple on the acting identity itself (like synthesis).
         target_agent=acting, target_bot_user_id=src["bot_user_id"],
         team=turn["team_id"], channel=turn["channel_id"], room="",
-        human_root_ts=turn["thread_root_ts"], requester_session=session_name,
+        # A channel thread holds many of the seat's answers: the line answered, not
+        # the thread, tells a repeated "Yes." from a retry of the same post.
+        human_root_ts=turn["ts"] if always_thread else turn["thread_root_ts"],
+        requester_session=session_name,
         body=body, text=text, thread_ts=thread_ts, token=token,
         metadata_nonce="",
         make_metadata=dm_metadata,
@@ -2583,6 +2654,73 @@ def post_company_mpim_reply(
     turn = _verify_pointer_mpim(session_name, origin_ts, turn_ref)
     return _post_dm_family_reply(
         turn, body=body, session_name=session_name, report_kind="mpim")
+
+
+def post_seat_channel_reply(
+    *, body: str, origin_ts: str, session_name: str, turn_ref: str,
+) -> dict[str, Any]:
+    """Answer a channel line the seat's own app heard, in that line's thread.
+
+    The direct-message road with one difference: a channel answer is always
+    threaded. The seat's token posts it, and only from the session
+    ``dm_bindings`` binds the seat to. The adapter gives every such turn a
+    reference, so there is no older pointer form to accept.
+    """
+    if not body.strip():
+        raise OutboundError("--body/--body-file must be non-empty")
+    reconcile_posting_intents()
+    prune()
+
+    if not turn_ref:
+        turn = read_current_turn_seat_channel(session_name)
+        shown = (turn or {}).get("turn_ref") or "<turn_ref>"
+        raise OutboundError(
+            "a channel answer names the line it answers; pass "
+            f"--turn-ref {shown} exactly as shown in the Slack reminder")
+    turn = _verify_turn_ref(session_name, origin_ts, turn_ref)
+    if turn["kind"] != "seat_channel":
+        raise OutboundError(
+            f"--turn-ref {turn_ref!r} has kind {turn['kind']!r}, not 'seat_channel'")
+    return _post_dm_family_reply(
+        turn, body=body, session_name=session_name, report_kind="seat_channel",
+        always_thread=True)
+
+
+# --- a seat's own token for its other calls ---------------------------------
+
+def current_seat_token() -> tuple[str, str]:
+    """``(token, agent)`` of the seat the calling session is, or ``("", "")``.
+
+    The adapter's rule for posts (``resolveSeatAgent``): a session is the seat
+    that ``dm_bindings`` or the room bindings bind to it, and a session two
+    seats claim is none. As there, a row whose room or agent the directory no
+    longer has binds nobody. Raises :class:`OutboundError` for a seat whose
+    token cannot be loaded: the switchboard must not act in its place.
+    """
+    names = {alias
+             for var in ("GC_SESSION_NAME", "GC_ALIAS", "GC_SESSION_ID")
+             for alias in session_name_aliases(os.environ.get(var, "").strip())}
+    if not names:
+        return "", ""
+    import slack_company_directory as directory
+    if not directory.company_directory_path().exists():
+        return "", ""
+    try:
+        listed = directory.load_directory()
+        agents = {a["name"] for a in listed.get("agents", [])}
+        rooms = {r["name"] for r in listed.get("rooms", [])}
+        rows = directory.load_dm_bindings()["dm_bindings"] + [
+            row for row in directory.load_bindings()["bindings"] if row.get("room") in rooms]
+    except directory.DirectoryError as exc:
+        print(f"warning: cannot tell whether this session is a seat: {exc}", file=sys.stderr)
+        return "", ""
+    city = os.environ.get("GC_CITY_NAME", "").strip()
+    seats = {row.get("agent") for row in rows
+             if row.get("session") in names and (row.get("city") or city) == city} & agents
+    if len(seats) != 1:
+        return "", ""
+    [agent] = seats
+    return load_bot_token(agent), agent
 
 
 # --- CLI entry point -------------------------------------------------------

@@ -42,17 +42,23 @@ type companyCurrentTurn struct {
 	OwnerAppID string `json:"owner_app_id,omitempty"`
 	// City is the target session's gc city when a city-qualified binding
 	// delivered this turn cross-city; empty = the adapter's own city.
-	City        string `json:"city,omitempty"`
+	City string `json:"city,omitempty"`
+	// BoundBy is TargetDelivery.BoundBy: the binding a room turn's reply is
+	// checked against when it is not the room's.
+	BoundBy     string `json:"bound_by,omitempty"`
 	DeliveredAt string `json:"delivered_at"`
 }
 
 // companyTurnReference derives one stable opaque reference for a frozen
 // receipt target. Redrives of the same target reuse it; different agents,
-// sessions, cities, or wake kinds under one receipt cannot collide.
+// sessions, cities, or wake kinds under one receipt cannot collide, nor can one
+// session reached first by one binding and then by the other.
 func companyTurnReference(receiptID string, td TargetDelivery) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		receiptID, td.City, td.Session, td.Agent, td.Kind,
-	}, "\x00")))
+	parts := []string{receiptID, td.City, td.Session, td.Agent, td.Kind}
+	if td.BoundBy != "" {
+		parts = append(parts, td.BoundBy)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return fmt.Sprintf("gct-%x", sum[:10])
 }
 
@@ -277,6 +283,8 @@ func writeCurrentTurnPointer(turnsDir string, p companyCurrentTurn) error {
 		dir = filepath.Join(turnsDir, "dm")
 	case receiptKindMpim:
 		dir = filepath.Join(turnsDir, "mpim")
+	case receiptKindSeatChannel:
+		dir = filepath.Join(turnsDir, receiptKindSeatChannel)
 	}
 	if dir != turnsDir {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -305,6 +313,7 @@ func companyPointerFromTarget(r *IngressReceipt, room *CompanyRoom, td TargetDel
 		TurnRef:       companyTurnReference(r.ID, td),
 		Session:       td.Session,
 		City:          td.City,
+		BoundBy:       td.BoundBy,
 		ReceiptID:     r.ID,
 		TeamID:        r.Origin.TeamID,
 		ChannelID:     r.Origin.ChannelID,

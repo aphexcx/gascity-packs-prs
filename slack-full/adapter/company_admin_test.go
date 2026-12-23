@@ -411,7 +411,7 @@ func TestCompanyReceiptsListingFilters(t *testing.T) {
 	mk := func(ts, threadTS, status string, mutate func(*IngressReceipt)) *IngressReceipt {
 		ev := slackMessageEvent{Type: "message", User: "Uhuman", Channel: testChannelID, TS: ts, ThreadTS: threadTS, Text: "x"}
 		raw, _ := json.Marshal(ev)
-		r := &IngressReceipt{Origin: ReceiptOrigin{testTeamID, testChannelID, ts}, Event: raw, Status: status}
+		r := &IngressReceipt{Origin: ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: ts}, Event: raw, Status: status}
 		if mutate != nil {
 			mutate(r)
 		}
