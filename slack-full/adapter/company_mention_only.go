@@ -665,6 +665,9 @@ func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope
 // scan failed): the outcome writes then leave the admission intent in place.
 func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMessageEvent, explicitTarget string, targets []mentionOnlyTarget, selectionUnfinished bool) {
 	cfg := g.cfg
+	// The shared path below asks the gateway whether a seat's own app has the
+	// line, and g.cfg was copied before any gateway was on it.
+	cfg.companyGateway = g
 	targets = g.mentionOnlyAlreadyReached(origin, targets)
 	if len(targets) == 0 {
 		if !selectionUnfinished {

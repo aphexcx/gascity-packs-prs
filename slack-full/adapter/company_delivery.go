@@ -30,9 +30,9 @@ import (
 // unconditionally.
 type companyGateway struct {
 	// cfg is captured by value at construction (after cfg.dispatchSem is
-	// initialized). The gateway never reads cfg.companyGateway, so the
-	// copy having a nil back-pointer is fine; the dispatch semaphore is a
-	// channel and therefore shared with the live cfg.
+	// initialized). Its companyGateway is nil: code the gateway shares with
+	// the old path gets a copy that has it set (runMentionOnlyTargets). The
+	// dispatch semaphore is a channel and therefore shared with the live cfg.
 	cfg config
 
 	dirStore  *companyDirectoryStore
@@ -1311,7 +1311,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 		r.Targets = make(map[string]TargetDelivery, len(wakes))
 	}
 	for _, wt := range wakes {
-		var session, targetCity string
+		var session, targetCity, boundBy string
 		binding, bound := bindings.BindingFor(room.Name, wt.Agent.Name)
 		if bound {
 			// Existing room bindings win when present, even for an overlay agent.
@@ -1323,6 +1323,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 			// the agent already runs — carrying that binding's city.
 			if db, ok := g.dmBindStore.Snapshot().BindingFor(wt.Agent.Name); ok {
 				session, targetCity, bound = db.Session, db.City, true
+				boundBy = boundByDMBindings
 			}
 		}
 		if !bound {
@@ -1354,6 +1355,7 @@ func (g *companyGateway) ensureTargets(r *IngressReceipt, room *CompanyRoom, wak
 		r.Targets[key] = TargetDelivery{
 			Session:        session,
 			City:           targetCity,
+			BoundBy:        boundBy,
 			Kind:           wt.Kind,
 			Status:         companyTargetPending,
 			IdempotencyKey: companyIdempotencyKey(r.ID, session),
@@ -1815,6 +1817,7 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		old := td.Session
 		td.Session = session
 		td.City = city
+		td.BoundBy = "" // the room's own binding names this one
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)

@@ -125,6 +125,27 @@ func (h *seatLineHold) leave(woke bool) {
 	close(h.done)
 }
 
+// seatHoldPoll is how often a followed hold asks whether it has ended.
+const seatHoldPoll = 250 * time.Millisecond
+
+// leaveWhenSettled ends the road when settled says how it ended, asking now and
+// then until it does. It gives up where the seat's own copy stops waiting.
+func (h *seatLineHold) leaveWhenSettled(settled func() (ended, reached bool)) {
+	if h == nil {
+		return
+	}
+	go func() {
+		for {
+			ended, reached := settled()
+			if ended || time.Since(h.since) > seatRoadLimit {
+				h.leave(reached)
+				return
+			}
+			time.Sleep(seatHoldPoll)
+		}
+	}()
+}
+
 // take gives the line to the seat's own copy. woken: a road has reached the
 // seat already. busy, when not nil: a road is still at work; ask again once it
 // is closed.

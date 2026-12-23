@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -464,5 +466,95 @@ func TestSeatChannelHealthzCountsOnlyOnceASeatHears(t *testing.T) {
 		if !strings.Contains(d, want) {
 			t.Errorf("healthz lacks %q: %q", want, d)
 		}
+	}
+}
+
+// ---- a seat's copy writes inside the receipt folder only ---------------------
+
+// filesUnder reads every file under root but those of the named folders in it.
+func filesUnder(t *testing.T, root string, but ...string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if slices.Contains(but, p) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		out[p] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// The body of a seat's line is kept in a file named after the line's team,
+// channel and time, all from Slack's event. A body whose receipt is gone is
+// replaced there. Neither write may leave the folder, whatever the event says.
+func TestSeatChannelBodyFileStaysInItsFolder(t *testing.T) {
+	for _, tc := range []struct{ name, team, channel, ts string }{
+		{"plain", testTeamID, seatOpenChannel, "1700000000.008000"},
+		{"channel climbs", testTeamID, "../../../victim", "1700000000.008000"},
+		{"channel is absolute", testTeamID, "ROOT/victim", "1700000000.008000"},
+		{"time climbs", testTeamID, seatOpenChannel, "../../../victim"},
+		{"time is absolute", testTeamID, seatOpenChannel, "ROOT/victim"},
+		{"team climbs", "../../../victim", seatOpenChannel, "1700000000.008000"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := setupSeatChannel(t)
+			root := filepath.Dir(h.ingressDir)
+			channel, ts := strings.ReplaceAll(tc.channel, "ROOT", root), strings.ReplaceAll(tc.ts, "ROOT", root)
+			// Folders a climbing name could step through, were it used raw.
+			for _, step := range []string{"in-" + testTeamID + "-..", "in-" + testTeamID + "-" + seatOpenChannel + "-..", "in-.."} {
+				if err := os.MkdirAll(filepath.Join(h.ingressDir, "bodies", step), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outside := func() map[string]string { return filesUnder(t, root, h.ingressDir, h.turnsDir, h.locksDir) }
+			before := outside()
+			send := func(text string) {
+				ev := seatLine(channel, ts, text)
+				ev.Type = "message"
+				raw, err := json.Marshal(ev)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				env := slackEventEnvelope{Type: "event_callback", TeamID: tc.team, APIAppID: ollieAppID, EventID: "Ev-" + text, Event: raw}
+				h.gw.tryHandleEvent(w, httptest.NewRequest(http.MethodPost, "/slack/events", nil), env, h.gw.agentAppsSnapshot())
+				h.wait()
+				if after := outside(); !maps.Equal(before, after) {
+					t.Fatalf("files outside the receipt folder changed:\nbefore %v\nafter  %v", before, after)
+				}
+				if w.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200", w.Code)
+				}
+			}
+			send("first")
+			receipts := allReceipts(t, h)
+			if len(receipts) != 1 {
+				t.Fatalf("%d receipts, want 1", len(receipts))
+			}
+			if err := os.Remove(h.gw.store().pathForID(receipts[0].ID)); err != nil {
+				t.Fatal(err)
+			}
+			send("second") // the body is there, its receipt is not: replaced
+			bodies := filesUnder(t, filepath.Join(h.ingressDir, "bodies"))
+			if len(bodies) != 1 {
+				t.Fatalf("%d body files, want the one replaced", len(bodies))
+			}
+			for path, body := range bodies {
+				if !strings.Contains(body, "second") {
+					t.Errorf("%s was not replaced: %s", path, body)
+				}
+			}
+		})
 	}
 }

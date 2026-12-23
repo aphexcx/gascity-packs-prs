@@ -544,3 +544,163 @@ func TestSeatLineLedgerStopsWaitingForARoadThatNeverEnds(t *testing.T) {
 		t.Fatalf("take = %v, %v; want the line given to the seat", woken, busy)
 	}
 }
+
+// ---- the lane of a directory room --------------------------------------------
+
+// roomLaneRoads are the mention-only lane's ways to a seat the room omits.
+var roomLaneRoads = []struct{ name, thread, text string }{
+	{"a bot mention", "", "<@" + companyMOBotUserID + "> any news?"},
+	{"a handle address", "", "@sage: any news?"},
+	{"a thread the seat posted in", claimThreadTS, "any news?"},
+}
+
+// setupRoomLane is a directory room that omits sage, whose session has a
+// mention-only binding there. The gateway is built as main.go builds it: from
+// a configuration no gateway is on yet.
+func setupRoomLane(t *testing.T, stub *laneGCStub) *companyHarness {
+	t.Helper()
+	h, _, _ := setupSeatChannel(t)
+	df := baseDirectoryFile()
+	df.Agents = append(df.Agents, CompanyAgent{Name: "sage", AppID: sageAppID, BotUserID: sageBotUserID})
+	df.Rooms[0].AmbientWake = nil // only the lane under test posts
+	if err := os.WriteFile(h.dirPath, marshalDirectory(t, df), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.dirStore.Load(h.dirPath); err != nil {
+		t.Fatal(err)
+	}
+	slackStub, _ := newReactionRecordingSlackStub(t)
+	withSlackAPIStub(t, slackStub)
+	scriptedGC(t, stub, h)
+	withMentionOnlyLane(t, h, mentionOnlyBinding{SessionID: "sage", Handle: "sage"})
+	h.gw.cfg.ownThreads.record(testChannelID, claimThreadTS, "sage")
+	h.gw.cfg.deliveryReceiptGate = true
+	return h
+}
+
+func TestSeatClaimRoomLaneAndSeatCopyWakeOnce(t *testing.T) {
+	for _, road := range roomLaneRoads {
+		for _, seatFirst := range []bool{true, false} {
+			name := road.name + ", switchboard first"
+			if seatFirst {
+				name = road.name + ", seat first"
+			}
+			t.Run(name, func(t *testing.T) {
+				stub := &laneGCStub{postReplies: []gcReply{syncReceipt("r1", "delivered"), syncReceipt("r2", "delivered")}}
+				h := setupRoomLane(t, stub)
+				ev := seatLine(testChannelID, claimLineTS, road.text)
+				ev.ThreadTS = road.thread
+				if seatFirst {
+					sendSeatLine(t, h, sageAppID, ev)
+				}
+				admitCompanyRoomMessage(t, h, ev)
+				h.wait()
+				if !seatFirst {
+					if n := postsTo(stub, "sage"); n != 1 {
+						t.Fatalf("the lane woke sage %d times, want once", n)
+					}
+					sendSeatLine(t, h, sageAppID, ev)
+				}
+				if n := postsTo(stub, "sage"); n != 1 {
+					t.Fatalf("sage was woken %d times for one line, want once", n)
+				}
+			})
+		}
+	}
+}
+
+// ---- a handle address gc did not deliver --------------------------------------
+
+// newHandleRoad is the switchboard's road for "@ollie:" as production runs it:
+// receipts gated, and the hold loop owning what gc has not delivered yet. Its
+// clock moves only with the returned function, which also runs one pass.
+func newHandleRoad(t *testing.T, h *companyHarness, gc *fakeGC, stub *laneGCStub) (*oldPath, func(time.Duration)) {
+	t.Helper()
+	p := newOldPath(t, h, gc)
+	cfg := recoveryTestConfig(t, scriptedGC(t, stub, h).URL)
+	cfg.accountID, cfg.busyReaction = testTeamID, ""
+	cfg.bindingCheck, cfg.companyGateway, cfg.companySecretsDir = p.cfg.bindingCheck, h.gw, h.gw.secretsDir
+	p.cfg = cfg
+	oldPathRoads[2].arrange(t, p)
+	now := time.Now()
+	cfg.inboundRecovery.now = func() time.Time { return now }
+	return p, func(d time.Duration) {
+		now = now.Add(d)
+		cfg.inboundRecovery.tick(false)
+	}
+}
+
+func seatReceipt(t *testing.T, h *companyHarness) *IngressReceipt {
+	t.Helper()
+	r, err := h.gw.store().Get(ReceiptOrigin{TeamID: testTeamID, ChannelID: seatOpenChannel, TS: claimLineTS, AppID: ollieAppID})
+	if err != nil || r == nil {
+		t.Fatalf("the seat's receipt: %v, %v", r, err)
+	}
+	return r
+}
+
+// gc answered 200 and had no session to deliver to: nobody has the line.
+func TestSeatClaimAHandleAddressWithNoRouteLeavesTheLineToTheSeat(t *testing.T) {
+	h, gc, _ := setupSeatChannel(t)
+	stub := &laneGCStub{postReplies: []gcReply{syncReceipt("r1", "no_route"), syncReceipt("r2", "delivered")}}
+	p, _ := newHandleRoad(t, h, gc, stub)
+	p.send(t, claimLineTS, "", oldPathRoads[2].text)
+	if n := postsTo(stub, "ollie"); n != 1 {
+		t.Fatalf("the handle address posted %d times, want the one gc had no route for", n)
+	}
+	sendSeatLine(t, h, ollieAppID, seatLine(seatOpenChannel, claimLineTS, oldPathRoads[2].text))
+	if n := postsTo(stub, "ollie"); n != 2 {
+		t.Fatalf("posts = %d, want 2: the seat's own copy must wake it", n)
+	}
+}
+
+// gc took a handle address and has not delivered it. The seat's copy waits for
+// the end: it wakes the seat when the hold loop gives the line up, and stands
+// down when the line got through after all.
+func TestSeatClaimWaitsForAHeldHandleAddress(t *testing.T) {
+	concluded := func(status string) map[string][]gcReply {
+		return map[string][]gcReply{"r1": {polledReceipt("r1", "concluded", status)}}
+	}
+	for _, tc := range []struct {
+		name       string
+		polls      map[string][]gcReply
+		posts      int
+		seatStatus string
+	}{
+		{"delivered in the end", concluded("delivered"), 1, ingressStatusNoDelivery},
+		{"lost, and the second try got through", concluded("failed"), 2, ingressStatusNoDelivery},
+		{"never concluded", map[string][]gcReply{"r1": {polledReceipt("r1", "pending", "")}}, 2, ingressStatusDelivered},
+	} {
+		for _, again := range []bool{false, true} {
+			name := tc.name
+			if again {
+				name += ", a second switchboard copy after a restart"
+			}
+			t.Run(name, func(t *testing.T) {
+				h, gc, _ := setupSeatChannel(t)
+				stub := &laneGCStub{receiptReplies: tc.polls,
+					postReplies: []gcReply{syncReceipt("r1", "pending"), syncReceipt("r2", "delivered")}}
+				p, pass := newHandleRoad(t, h, gc, stub)
+				p.send(t, claimLineTS, "", oldPathRoads[2].text)
+				if again {
+					h.gw.seatLines = newSeatLineLedger()
+					p.cfg.channelClaims = newEventDedupCache(eventDedupTTL)
+					p.cfg.deliveredIDs = newDeliveredIDs()
+					p.send(t, claimLineTS, "", oldPathRoads[2].text)
+				}
+				sendSeatEventLine(t, h, ollieAppID, seatLine(seatOpenChannel, claimLineTS, oldPathRoads[2].text))
+				time.Sleep(50 * time.Millisecond) // time for a copy that does not wait
+				if n, status := postsTo(stub, "ollie"), seatReceipt(t, h).Status; n != 1 || status != ingressStatusReceived {
+					t.Fatalf("before gc's answer is known: posts = %d, the seat's copy is %s; want 1 and %s", n, status, ingressStatusReceived)
+				}
+				for i := 0; i < 4; i++ {
+					pass(10 * time.Minute)
+				}
+				h.wait()
+				if n, status := postsTo(stub, "ollie"), seatReceipt(t, h).Status; n != tc.posts || status != tc.seatStatus {
+					t.Fatalf("posts = %d, the seat's copy is %s; want %d and %s", n, status, tc.posts, tc.seatStatus)
+				}
+			})
+		}
+	}
+}

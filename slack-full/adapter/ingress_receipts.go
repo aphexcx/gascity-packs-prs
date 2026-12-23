@@ -212,12 +212,19 @@ func (o ReceiptOrigin) sameLine(other ReceiptOrigin) bool {
 	return o.TeamID == other.TeamID && o.ChannelID == other.ChannelID && o.TS == other.TS
 }
 
+// boundByDMBindings is the one value of TargetDelivery.BoundBy.
+const boundByDMBindings = "dm_bindings"
+
 // TargetDelivery records the per-session delivery state of a receipt.
 type TargetDelivery struct {
 	Session string `json:"session"`
 	// City optionally targets a session in a different gc city than the
 	// adapter's own (city-qualified binding); empty = the adapter's city.
 	City string `json:"city,omitempty"`
+	// BoundBy is boundByDMBindings on a room target whose session came from
+	// dm_bindings, not from the room's own binding (a roster-drift wake). It
+	// moves into the turn record, where the reply is checked against it.
+	BoundBy string `json:"bound_by,omitempty"`
 	// Kind is the frozen wake kind: "ambient" | "thread_ambient" | "targeted"
 	// (human legs) or "peer_delegation" | "peer_result" | "peer_input"
 	// (company-bot legs, Phase 2c). Only peer_delegation / peer_result carry a

@@ -234,6 +234,15 @@ def main(argv: list[str]) -> int:
                         f"({latest_conv.get('conversation_id')}/{mid}); refusing to "
                         "guess the destination — pass --conversation-id <id> "
                         "--thread-ts <ts> explicitly")
+            else:
+                turn = common.newer_seat_channel_turn(session_id, latest_conv or {}, mid)
+                if turn:
+                    raise SystemExit(
+                        f"--thread-current: this session's latest line, {turn['ts']} in "
+                        f"{turn['channel_id']} (thread {turn['thread_root_ts']}), came through its "
+                        f"own app, after {mid} in {(latest_conv or {}).get('conversation_id')} "
+                        f"(thread {thread_root or mid}); nothing was uploaded. Pass "
+                        "--conversation-id and --thread-ts of the thread you mean")
 
     if conversation_id:
         if not os.environ.get("SLACK_WORKSPACE_ID", "").strip():

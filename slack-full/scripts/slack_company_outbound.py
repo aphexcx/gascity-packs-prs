@@ -1908,6 +1908,29 @@ def _verify_binding(rooms, bindings, turn: dict[str, Any], session_name: str) ->
         raise OutboundError(
             f"(room={room}, agent={agent}) is not bound to session "
             f"{session_name!r} (bound to {bound!r}); refusing to act (spoof guard)")
+    _verify_room_route(rooms, turn)
+
+
+def _verify_reply_binding(rooms, bindings, turn: dict[str, Any], session_name: str) -> None:
+    """:func:`_verify_binding` for a plain reply, by the binding that woke the session.
+
+    A seat tagged in a room whose row omits it can be woken through
+    ``dm_bindings``; the adapter then writes that on the turn. Such a turn is
+    answered by the session that registry still names, and by no other. It
+    gives no more than the reply: delegating asks for the room's binding.
+    """
+    if turn.get("bound_by") != "dm_bindings":
+        _verify_binding(rooms, bindings, turn, session_name)
+        return
+    if turn["room"] not in rooms:
+        raise OutboundError(f"room {turn['room']!r} is not in the company directory")
+    _, dm_bindings = _load_dm_context()
+    _verify_dm_binding(dm_bindings, turn, session_name)
+    _verify_room_route(rooms, turn)
+
+
+def _verify_room_route(rooms, turn: dict[str, Any]) -> None:
+    room = turn["room"]
     room_rec = rooms[room]
     expected_route = (room_rec.get("team_id"), room_rec.get("channel_id"))
     actual_route = (turn.get("team_id"), turn.get("channel_id"))
@@ -1943,7 +1966,8 @@ def _verify_dm_binding(dm_bindings, turn: dict[str, Any], session_name: str) -> 
     Extends the room guard (keyed against ``company_bindings.json``) to the DM
     surface: a kind-``dm`` reply is admitted only from the session that
     ``dm_bindings`` binds to the turn's owner agent, with the same dot/dunder
-    session aliasing.
+    session aliasing. A turn in a channel is also held to the binding's city;
+    direct messages keep the rule they had.
     """
     agent = turn["agent"]
     bound = _dm_session_for_agent(dm_bindings, agent)
@@ -1951,6 +1975,33 @@ def _verify_dm_binding(dm_bindings, turn: dict[str, Any], session_name: str) -> 
         raise OutboundError(
             f"DM agent {agent!r} is not bound to session {session_name!r} "
             f"(bound to {bound!r}); refusing to act (spoof guard)")
+    if turn["kind"] not in ("dm", "mpim"):
+        _verify_seat_city(next(e for e in dm_bindings if e.get("agent") == agent), turn)
+
+
+def _verify_seat_city(binding: dict[str, Any], turn: dict[str, Any]) -> None:
+    """The caller, the turn and the binding must name one city's session.
+
+    Two cities may each run a session of the same name. A turn or a binding
+    that names no city means the adapter's own, which is this session's when
+    the registries in use lie in its city's folder. Where neither names one,
+    the session name decides, as it always did.
+    """
+    import slack_company_directory as directory
+    delivered, bound = turn.get("city") or "", binding.get("city") or ""
+    if not delivered and not bound:
+        return
+    here = os.environ.get("GC_CITY_NAME", "").strip()
+    home = os.environ.get("GC_CITY_PATH", "").strip()
+    adapters = ""
+    if home and directory.company_dm_bindings_path().resolve().is_relative_to(pathlib.Path(home).resolve()):
+        adapters = here
+    if (delivered or adapters) != (bound or adapters) or (bound and bound != here):
+        own = adapters or "(the adapter's own)"
+        raise OutboundError(
+            f"seat {turn['agent']!r} answers from city {bound or own}, this turn went to city "
+            f"{delivered or own}, and this session is in city {here or '(GC_CITY_NAME is not set)'}; "
+            "refusing to act for a session of another city (spoof guard)")
 
 
 # --- verb: delegate --------------------------------------------------------
@@ -2485,7 +2536,7 @@ def post_company_root_reply(
         raise OutboundError(
             f"current turn kind is {turn['kind']!r}, not a room-reply kind")
     agents, rooms, bindings = _load_context()
-    _verify_binding(rooms, bindings, turn, session_name)
+    _verify_reply_binding(rooms, bindings, turn, session_name)
 
     acting = turn["agent"]
     if acting not in agents:
@@ -2642,8 +2693,9 @@ def current_seat_token() -> tuple[str, str]:
 
     The adapter's rule for posts (``resolveSeatAgent``): a session is the seat
     that ``dm_bindings`` or the room bindings bind to it, and a session two
-    seats claim is none. Raises :class:`OutboundError` for a seat whose token
-    cannot be loaded: the switchboard must not act in its place.
+    seats claim is none. As there, a row whose room or agent the directory no
+    longer has binds nobody. Raises :class:`OutboundError` for a seat whose
+    token cannot be loaded: the switchboard must not act in its place.
     """
     names = {alias
              for var in ("GC_SESSION_NAME", "GC_ALIAS", "GC_SESSION_ID")
@@ -2654,15 +2706,18 @@ def current_seat_token() -> tuple[str, str]:
     if not directory.company_directory_path().exists():
         return "", ""
     try:
-        known = {a["name"] for a in directory.load_directory().get("agents", [])}
-        rows = directory.load_dm_bindings()["dm_bindings"] + directory.load_bindings()["bindings"]
+        listed = directory.load_directory()
+        agents = {a["name"] for a in listed.get("agents", [])}
+        rooms = {r["name"] for r in listed.get("rooms", [])}
+        rows = directory.load_dm_bindings()["dm_bindings"] + [
+            row for row in directory.load_bindings()["bindings"] if row.get("room") in rooms]
     except directory.DirectoryError as exc:
         print(f"warning: cannot tell whether this session is a seat: {exc}", file=sys.stderr)
         return "", ""
     city = os.environ.get("GC_CITY_NAME", "").strip()
     seats = {row.get("agent") for row in rows
-             if row.get("session") in names and (row.get("city") or city) == city}
-    if len(seats) != 1 or not seats <= known:
+             if row.get("session") in names and (row.get("city") or city) == city} & agents
+    if len(seats) != 1:
         return "", ""
     [agent] = seats
     return load_bot_token(agent), agent

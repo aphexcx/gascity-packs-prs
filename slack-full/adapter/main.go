@@ -5852,8 +5852,14 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					concludeEvent()
 					return
 				}
+				// What the hold loop owns is not delivered yet: the seat's own
+				// copy waits for how it ends.
+				aliasLine := inbound
+				aliasSettled := func() (ended, reached bool) {
+					return cfg.inboundRecovery.aliasSettled(aliasLine, aliasedSessionID)
+				}
 				if cfg.inboundRecovery.knownAlias(inbound, aliasedSessionID) {
-					aliasHold.leave(true)
+					aliasHold.leaveWhenSettled(aliasSettled)
 					cfg.channelClaims.commit(aliasKey)
 					concludeEvent()
 					return
@@ -5907,6 +5913,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 						deadLetter: func(cause error) bool {
 							return deadLetterHeldAliasLoss(heldCfg, heldEnv, heldSession, heldTarget, heldBody, cause)
 						},
+						settled: func(s heldSettlement) { aliasHold.leave(s != heldNoRoute && s != heldLost) },
 					})
 				}
 				if aliasOK && aliasVerdict == receiptUnconfirmed && !aliasHeld {
@@ -5914,7 +5921,14 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 						target, inbound.ProviderMessageID, deliveryReceiptRepostAttempts, aliasReceipt.logField(aliasVerdict))
 					aliasOK = false
 				}
-				aliasHold.leave(aliasOK)
+				switch {
+				case aliasHeld:
+					aliasHold.leaveWhenSettled(aliasSettled)
+				case aliasOK && aliasVerdict == receiptHeld && cfg.receiptFollowUps != nil:
+					// The follow-up above ends it.
+				default:
+					aliasHold.leave(aliasOK && aliasVerdict != receiptNoRoute)
+				}
 				if aliasOK {
 					cfg.channelClaims.commit(aliasKey)
 					if !aliasHeld {
