@@ -32,11 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file uploads still write no thread row).
 
 - **Posts-only rows** (gp-78nmn). `gc slack bind-company-agent --posts-only`
-  writes a company binding that lets a second session post through an
-  agent's app and never wakes it: not from the room the row names, and not
-  from replies in threads the session posted in. Before moving the pack pin
-  back past this entry, check that such a row names a room that does not
-  list the agent as a member; an older adapter reads it as an ordinary row.
+  lets a second session post through an agent's app without waking it for
+  replies in the threads it posted in. The rows are a list of their own
+  (`posts_only`) in `company_bindings.json`. An older adapter does not read
+  the list, so with the pack pin moved back the session posts through the
+  switchboard app again; an older `bind-company-agent` drops the list when it
+  writes the file.
 
 ### Fixed
 
@@ -45,7 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   even when gc already delivered the room to it through a binding to its
   agent, so the seat got the reply twice. gc lists no such binding when
   asked by session, so the adapter now also asks by room. If gc cannot
-  answer, the direct copy still goes out.
+  answer, or is too old to list bindings by room, the direct copy still goes
+  out.
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries

@@ -30,8 +30,8 @@ type resolvedSeat struct {
 	BotToken    string
 	Identifiers []string
 	CanonicalID string
-	// PostsOnly is true when every row that names the session is posts-only:
-	// it posts as the agent and its threads never wake it.
+	// PostsOnly is true when only a posts-only row names the session: it
+	// posts as the agent and its threads do not wake it.
 	PostsOnly bool
 }
 
@@ -146,7 +146,6 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	}
 
 	matched := make(map[string]bool)
-	postsOnly := true
 	if cfg.companyGateway.dmBindStore != nil {
 		if dmb := cfg.companyGateway.dmBindStore.Snapshot(); dmb != nil {
 			for _, bd := range dmb.byAgent {
@@ -158,7 +157,6 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 				}
 				if wantKeys[canonicalSessionKey(bd.Session)] {
 					matched[bd.Agent] = true
-					postsOnly = false
 				}
 			}
 		}
@@ -174,7 +172,19 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 				}
 				if wantKeys[canonicalSessionKey(bd.Session)] {
 					matched[bd.Agent] = true
-					postsOnly = postsOnly && bd.PostsOnly
+				}
+			}
+		}
+	}
+	// A row that wakes the session also names its app, so posts-only rows
+	// count only for a session no such row names.
+	postsOnly := false
+	if len(matched) == 0 && cfg.companyGateway.bindStore != nil {
+		if cb := cfg.companyGateway.bindStore.Snapshot(); cb != nil {
+			for key := range wantKeys {
+				if agent, ok := cb.postsOnly[key]; ok {
+					matched[agent] = true
+					postsOnly = true
 				}
 			}
 		}
@@ -265,7 +275,8 @@ func sessionIsGCParticipantInRoom(cfg config, identifiers []string, conversation
 // roomBoundToAgent reports whether gc binds conversationID to an agent that
 // one of identifiers names. Such a binding carries no session, so the
 // by-session query above never lists it; gc finds the agent's live session at
-// delivery time.
+// delivery time. A gc that cannot list bindings by room answers an error, which
+// counts as not bound.
 func roomBoundToAgent(cfg config, identifiers []string, conversationID string) bool {
 	if cfg.provider == "" || cfg.accountID == "" {
 		return false

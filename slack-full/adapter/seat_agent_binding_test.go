@@ -19,11 +19,13 @@ const (
 )
 
 type agentBoundCase struct {
-	rows     []CompanyBinding // extra company rows beside the two seats' own
-	posters  []string         // sessions on the thread's own_threads row
-	agent    string           // agent the room is bound to in gc
-	status   string           // binding status, "" means active
-	roomCode int              // status code of the by-room query, 0 means 200
+	rows        []CompanyBinding // room rows, beside the front desk's DM row
+	postsOnly   []PostsOnlyRow
+	mentionOnly []mentionOnlyBinding // sessions registered mention-only in the room
+	posters     []string             // sessions on the thread's own_threads row
+	agent       string               // agent the room is bound to in gc
+	status      string               // binding status, "" means active
+	roomCode    int                  // status code of the by-room query, 0 means 200
 }
 
 // runAgentBoundReply sends one untagged human reply through the legacy lane
@@ -81,10 +83,15 @@ func runAgentBoundReply(t *testing.T, c agentBoundCase) (roomCopies int, direct 
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, b := range c.mentionOnly {
+		if err := reg.Set(agentBoundRoom, b); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cfg.mentionOnly = reg
 	cfg.bindingCheck = newBindingCheckCache()
 	df := standardSeatDirectory()
-	bf := companyBindingsFile{SchemaVersion: 1, Bindings: c.rows}
+	bf := companyBindingsFile{SchemaVersion: 1, Bindings: c.rows, PostsOnly: c.postsOnly}
 	dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
 	fix := newSeatPublishFixture(t, srv.URL, &df, &bf, &dmf, writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken}))
 	cfg.companyGateway = fix.cfg.companyGateway
@@ -111,7 +118,8 @@ func TestSeatOwnThread_RoomBoundToTheSeatsAgentGetsOneCopy(t *testing.T) {
 func TestSeatOwnThread_OtherAgentBindingKeepsTheDirectCopy(t *testing.T) {
 	for name, c := range map[string]agentBoundCase{
 		"bound to another agent": {posters: []string{"ci-front"}, agent: "someone-else"},
-		"binding not active":     {posters: []string{"ci-front"}, agent: "boxes-intake", status: "removed"},
+		"binding not active":     {posters: []string{"ci-front"}, agent: "boxes-intake", status: "ended"},
+		"gc cannot list by room": {posters: []string{"ci-front"}, agent: "boxes-intake", roomCode: http.StatusBadRequest},
 		"by-room query fails":    {posters: []string{"ci-front"}, agent: "boxes-intake", roomCode: http.StatusInternalServerError},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -123,11 +131,10 @@ func TestSeatOwnThread_OtherAgentBindingKeepsTheDirectCopy(t *testing.T) {
 	}
 }
 
+var backDeskPostsOnly = []PostsOnlyRow{{Agent: "boxes-intake", Session: "back-desk"}}
+
 func TestPostsOnlyRow_NamesTheSeatAndNeverWakesIt(t *testing.T) {
-	df := standardSeatDirectory()
-	room := df.Rooms[0].Name
-	row := CompanyBinding{Room: room, Agent: "boxes-intake", Session: "back-desk", PostsOnly: true}
-	_, direct, cfg := runAgentBoundReply(t, agentBoundCase{rows: []CompanyBinding{row}, posters: []string{"ci-back"}, agent: "boxes-intake"})
+	_, direct, cfg := runAgentBoundReply(t, agentBoundCase{postsOnly: backDeskPostsOnly, posters: []string{"ci-back"}, agent: "someone-else"})
 	if len(direct) != 0 {
 		t.Fatalf("direct copies = %v, want none for a posts-only session", direct)
 	}
@@ -135,36 +142,72 @@ func TestPostsOnlyRow_NamesTheSeatAndNeverWakesIt(t *testing.T) {
 	if !ok || seat.Agent.Name != "boxes-intake" || seat.BotToken != seatTestBoxesToken {
 		t.Fatalf("seat = %+v ok=%v, want the posts-only session to post as boxes-intake", seat.Agent, ok)
 	}
-	if s, bound := cfg.companyGateway.bindStore.Snapshot().SessionFor(room, "boxes-intake"); bound {
-		t.Fatalf("a posts-only row is the room's wake target (%s), want none", s)
-	}
 }
 
 // Two desks share one agent and its app: the front desk gets the room through
 // gc's agent binding, the back desk only posts as the agent. Whoever posted in
 // the thread, an untagged reply is one copy, the front desk's own.
 func TestSharedSeat_UntaggedReplyIsOneCopy(t *testing.T) {
-	postsOnly := []CompanyBinding{{Room: standardSeatDirectory().Rooms[0].Name, Agent: "boxes-intake", Session: "back-desk", PostsOnly: true}}
 	for name, c := range map[string]agentBoundCase{
 		"front desk posted, no posts-only row": {posters: []string{"ci-front"}, agent: "boxes-intake"},
-		"back desk posted":                     {rows: postsOnly, posters: []string{"ci-back"}, agent: "boxes-intake"},
-		"both desks posted":                    {rows: postsOnly, posters: []string{"ci-front", "ci-back"}, agent: "boxes-intake"},
+		"back desk posted":                     {postsOnly: backDeskPostsOnly, posters: []string{"ci-back"}, agent: "boxes-intake"},
+		"both desks posted":                    {postsOnly: backDeskPostsOnly, posters: []string{"ci-front", "ci-back"}, agent: "boxes-intake"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			copies, direct, _ := runAgentBoundReply(t, c)
-			if copies+len(direct) != 1 || copies != 1 {
+			if copies != 1 || len(direct) != 0 {
 				t.Fatalf("room copies = %d, direct copies = %v; want one copy in all, through gc", copies, direct)
 			}
 		})
 	}
 }
 
-// A session that also holds an ordinary row keeps its thread wakes: posts-only
-// describes a session with no other row.
-func TestPostsOnlyRow_BesideAnOrdinaryRowKeepsTheWake(t *testing.T) {
-	row := CompanyBinding{Room: standardSeatDirectory().Rooms[0].Name, Agent: "boxes-intake", Session: "boxes-intake", PostsOnly: true}
-	_, direct, _ := runAgentBoundReply(t, agentBoundCase{rows: []CompanyBinding{row}, posters: []string{"ci-front"}, agent: "someone-else"})
-	if len(direct) != 1 || direct[0] != "ci-front" {
-		t.Fatalf("direct copies = %v, want one to ci-front", direct)
+// A posts-only row adds no wake and takes none away: what else binds the
+// session still wakes it.
+func TestPostsOnlyRow_LeavesOtherWakesAlone(t *testing.T) {
+	room := standardSeatDirectory().Rooms[0].Name
+	for name, c := range map[string]agentBoundCase{
+		"direct-message row": {postsOnly: []PostsOnlyRow{{Agent: "cards", Session: "boxes-intake"}}, posters: []string{"ci-front"}},
+		"room row":           {rows: []CompanyBinding{{Room: room, Agent: "boxes-intake", Session: "back-desk"}}, postsOnly: backDeskPostsOnly, posters: []string{"ci-back"}},
+		"mention-only":       {mentionOnly: []mentionOnlyBinding{{SessionID: "ci-back", SessionName: "back-desk", Handle: "back"}}, postsOnly: backDeskPostsOnly, posters: []string{"ci-back"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c.agent = "someone-else"
+			_, direct, cfg := runAgentBoundReply(t, c)
+			if len(direct) != 1 || direct[0] != c.posters[0] {
+				t.Fatalf("direct copies = %v, want one to %s", direct, c.posters[0])
+			}
+			if seat, ok := resolvePublishSeat(cfg, c.posters[0]); !ok || seat.Agent.Name != "boxes-intake" {
+				t.Fatalf("seat = %+v ok=%v, want boxes-intake", seat.Agent, ok)
+			}
+		})
+	}
+}
+
+func TestParseCompanyBindings_FaultyPostsOnlyRowsNeverCostARoomItsWake(t *testing.T) {
+	df := standardSeatDirectory()
+	dir, err := ParseCompanyDirectory(marshalDirectory(t, df))
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := df.Rooms[0].Name
+	b, warnings, err := ParseCompanyBindings(marshalBindings(t, companyBindingsFile{
+		SchemaVersion: 1,
+		Bindings:      []CompanyBinding{{Room: room, Agent: "boxes-intake", Session: "front"}},
+		PostsOnly: []PostsOnlyRow{
+			{Agent: "boxes-intake", Session: "back.desk"},
+			{Agent: "cards", Session: "back__desk"}, // the same session, another agent
+			{Agent: "nobody", Session: "other"},
+			{Agent: "boxes-intake"},
+		},
+	}), dir)
+	if err != nil || len(warnings) != 3 {
+		t.Fatalf("err = %v, warnings = %q; want no error and one warning per faulty row", err, warnings)
+	}
+	if s, ok := b.SessionFor(room, "boxes-intake"); !ok || s != "front" {
+		t.Fatalf("room wake = %q %v, want front", s, ok)
+	}
+	if len(b.postsOnly) != 1 || b.postsOnly["back__desk"] != "boxes-intake" {
+		t.Fatalf("posts-only = %v, want back__desk as boxes-intake alone", b.postsOnly)
 	}
 }

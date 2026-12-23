@@ -477,7 +477,7 @@ that fell back to the switchboard enrols nobody (top-level file uploads also
 write no thread row). A seat that already gets the room through gc, by a
 binding to its session or to its agent, or as a group participant, gets the
 reply that way alone. A session bound with `gc slack bind-company-agent
---posts-only` posts through the agent's app and is never woken by its threads.
+--posts-only` posts through the agent's app, and its threads do not wake it.
 
 ### Held inbound deliveries and dead-letter replay
 

@@ -1765,8 +1765,7 @@ def _load_context():
 
 def _session_for_binding(bindings: list[dict[str, Any]], room: str, agent: str) -> str | None:
     for entry in bindings:
-        if (entry.get("room") == room and entry.get("agent") == agent
-                and not entry.get("posts_only")):
+        if entry.get("room") == room and entry.get("agent") == agent:
             return entry.get("session")
     return None
 

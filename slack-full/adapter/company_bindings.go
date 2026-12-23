@@ -22,10 +22,14 @@ type CompanyBinding struct {
 	// stays the single admission owner and delivers wakes cross-city).
 	// Empty means the adapter's configured city.
 	City string `json:"city,omitempty"`
-	// PostsOnly makes the row name the app this session posts with and
-	// nothing else: it is never a wake target, in the room it names or
-	// through a thread the session posted in.
-	PostsOnly bool `json:"posts_only,omitempty"`
+}
+
+// PostsOnlyRow names the agent whose app a session of this city posts with,
+// and nothing else: it wakes nobody. The rows have a list of their own, so an
+// adapter or a command from before them never reads one as a wake target.
+type PostsOnlyRow struct {
+	Agent   string `json:"agent"`
+	Session string `json:"session"`
 }
 
 // companyBindingsFile is the on-disk JSON envelope for
@@ -33,13 +37,15 @@ type CompanyBinding struct {
 type companyBindingsFile struct {
 	SchemaVersion int              `json:"schema_version"`
 	Bindings      []CompanyBinding `json:"bindings"`
+	PostsOnly     []PostsOnlyRow   `json:"posts_only,omitempty"`
 }
 
 // CompanyBindings is a validated, normalized (room, agent) → session
 // index. Like CompanyDirectory it is immutable after parse and safe for
 // concurrent reads; the snapshot holder swaps whole values.
 type CompanyBindings struct {
-	byPair map[string]*CompanyBinding // companyBindingKey(room, agent) -> binding
+	byPair    map[string]*CompanyBinding // companyBindingKey(room, agent) -> binding
+	postsOnly map[string]string          // canonicalSessionKey(session) -> agent
 }
 
 // companyBindingsSchemaVersion is the only bindings schema this build
@@ -59,7 +65,8 @@ func companyBindingKey(room, agent string) string {
 // dropped with a warning rather than failing the whole file, since the
 // directory may have shrunk since the binding was written. An empty
 // bindings document is valid. dir may be nil (routing disabled), in which
-// case every binding drops as an unknown reference.
+// case every binding drops as an unknown reference. A faulty posts-only row is
+// always dropped with a warning: it must not take the rooms' wakes with it.
 func ParseCompanyBindings(data []byte, dir *CompanyDirectory) (b *CompanyBindings, warnings []string, err error) {
 	var file companyBindingsFile
 	if err := json.Unmarshal(data, &file); err != nil {
@@ -101,6 +108,19 @@ func ParseCompanyBindings(data []byte, dir *CompanyDirectory) (b *CompanyBinding
 		bound := bd
 		out.byPair[key] = &bound
 	}
+	out.postsOnly = make(map[string]string, len(file.PostsOnly))
+	for i, row := range file.PostsOnly {
+		key := canonicalSessionKey(row.Session)
+		_, known := dir.AgentByName(row.Agent)
+		switch first, taken := out.postsOnly[key]; {
+		case row.Session == "" || !known:
+			warnings = append(warnings, fmt.Sprintf("posts_only[%d] (agent=%q, session=%q) has no session or an unknown agent; dropped", i, row.Agent, row.Session))
+		case taken && first != row.Agent:
+			warnings = append(warnings, fmt.Sprintf("posts_only[%d]: session %q already posts as %q; keeping the first row", i, row.Session, first))
+		default:
+			out.postsOnly[key] = row.Agent
+		}
+	}
 	return out, warnings, nil
 }
 
@@ -114,16 +134,13 @@ func (b *CompanyBindings) SessionFor(room, agent string) (string, bool) {
 }
 
 // BindingFor returns the full singleton binding for (room, agent),
-// including its optional target city. A posts-only row binds nobody.
+// including its optional target city.
 func (b *CompanyBindings) BindingFor(room, agent string) (*CompanyBinding, bool) {
 	if b == nil {
 		return nil, false
 	}
 	bd, ok := b.byPair[companyBindingKey(room, agent)]
-	if !ok || bd.PostsOnly {
-		return nil, false
-	}
-	return bd, true
+	return bd, ok
 }
 
 // companyBindingsStore is the in-memory snapshot holder for the company
