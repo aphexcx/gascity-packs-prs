@@ -25,7 +25,6 @@ import json
 import os
 import pathlib
 import re
-import socket
 import stat
 import sys
 import tempfile
@@ -89,7 +88,7 @@ class TransientPostError(RuntimeError):
 
 class PostNotTakenError(TransientPostError):
     """A transient failure in which Slack surely did not take the post: it was
-    rate-limited to the last try, or no connection was ever made."""
+    rate-limited to the last try, or never had the whole request."""
 
 
 # --- path resolution ------------------------------------------------------
@@ -679,11 +678,14 @@ def parse_intent(data: dict[str, Any]) -> dict[str, Any]:
     # A DM reply intent (op=dm) legitimately has no room — the pointer's room is
     # empty for kind dm — so `room` is permitted-empty there. Every other op
     # keeps room required non-empty. Intents are Python-owned (the outbound
-    # side of the ownership split), so this relaxation is Python-local.
+    # side of the ownership split), so this relaxation is Python-local. A room
+    # reply (op=room) names its session in ``session`` and leaves
+    # ``requester_session`` empty (see _durable_company_post).
     op_for_room = data.get("op", "delegation")
     for key in _INTENT_STR_FIELDS:
         allow_empty = key in ("created_at", "updated_at", "retry_deadline") or (
-            key == "room" and op_for_room == "dm")
+            key == "room" and op_for_room == "dm") or (
+            key == "requester_session" and op_for_room == "room")
         _require_str(data, key, ctx, allow_empty=allow_empty)
     if data["status"] not in _INTENT_STATUSES:
         raise OutboundError(f"intent status invalid: {data['status']!r}")
@@ -694,6 +696,8 @@ def parse_intent(data: dict[str, Any]) -> dict[str, Any]:
     op = data.setdefault("op", "delegation")
     if op not in _INTENT_OPS:
         raise OutboundError(f"intent op invalid: {op!r}")
+    if op == "room":
+        _require_str(data, "session", ctx)
     mnonce = data.setdefault("metadata_nonce", data["nonce"])
     if not isinstance(mnonce, str) or not mnonce:
         raise OutboundError("intent metadata_nonce must be a non-empty string")
@@ -1225,9 +1229,9 @@ def _slack_web_post(
         status = exc.code
         headers = {k: v for k, v in (exc.headers or {}).items()}
     except (TimeoutError, urllib.error.URLError, OSError) as exc:
-        # An unknown host or a refused connection: nothing was ever sent.
-        unsent = isinstance(getattr(exc, "reason", None),
-                            (socket.gaierror, ConnectionRefusedError))
+        # urllib raises URLError only while it connects and sends, so Slack never
+        # had the whole request. An error after that comes as it is.
+        unsent = isinstance(exc, urllib.error.URLError)
         raise (PostNotTakenError if unsent else TransientPostError)(
             f"{method} transport failure: {exc}") from exc
     try:
@@ -1540,12 +1544,13 @@ def prune(retention_seconds: int = PRUNE_RETENTION_SECONDS) -> dict[str, int]:
             watermark_nonce[key] = intent["nonce"]
 
     for intent in all_intents:
-        if intent["status"] not in _INTENT_TERMINAL:
-            continue
         # A room reply's key names the turn it answers, and that turn is swept
-        # before its intent is this old: nothing mints the nonce again, so it
-        # needs no watermark, and one file per reply is not kept for ever.
-        if intent["op"] != "room" and watermark_nonce.get(_tuple8(intent)) == intent["nonce"]:
+        # before its intent is this old. Nobody asks for the reply again, so it
+        # needs no watermark, and one that was never confirmed goes too.
+        room_reply = intent["op"] == "room"
+        if intent["status"] not in _INTENT_TERMINAL and not room_reply:
+            continue
+        if watermark_nonce.get(_tuple8(intent)) == intent["nonce"] and not room_reply:
             continue  # retain the per-tuple watermark
         updated = _parse_rfc3339(intent.get("updated_at", "")) or _parse_rfc3339(intent.get("created_at", ""))
         if updated is None or (now - updated).total_seconds() <= retention:
@@ -1553,6 +1558,8 @@ def prune(retention_seconds: int = PRUNE_RETENTION_SECONDS) -> dict[str, int]:
         try:
             os.unlink(_intent_path(intent["nonce"]))
             removed["intents"] += 1
+            if room_reply:
+                os.unlink(locks_dir() / intent_lock_name(intent["nonce"]))
         except OSError:
             pass
 
@@ -2211,6 +2218,11 @@ def _durable_company_post(
             human_root_ts=human_root_ts, requester_session=requester_session,
             body_hex=body_hex, op=op, metadata_nonce=metadata_nonce or nonce,
         )
+        if op == "room":
+            # The adapter takes a published intent with a requester_session for
+            # activity of that session, without a thread. A room reply records
+            # its own, with the thread, so its session has a field of its own.
+            intent.update(requester_session="", session=requester_session)
         intent, _created = create_intent_once(intent)
         if intent["status"] == "published":
             return intent, "reused"
@@ -2437,7 +2449,7 @@ def _record_never_silent_intent(intent: dict[str, Any]) -> None:
         return
     if intent.get("op") == "room":
         _record_never_silent_reply(
-            {"channel_id": intent["channel_id"], "session": intent["requester_session"]},
+            {"channel_id": intent["channel_id"], "session": intent["session"]},
             intent["posted_ts"], intent["human_root_ts"])
         return
     for session in session_name_aliases(intent.get("requester_session", "")):

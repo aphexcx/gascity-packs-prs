@@ -21,6 +21,7 @@ import os
 import pathlib
 import socket
 import sys
+import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -1052,10 +1053,12 @@ def test_room_reply_slack_refused_goes_out_on_the_retry(env, answer) -> None:
 @pytest.mark.parametrize("reason", [
     ConnectionRefusedError(61, "Connection refused"),
     socket.gaierror(8, "nodename nor servname provided, or not known"),
+    OSError(65, "No route to host"),
+    TimeoutError("timed out"),
 ])
 def test_room_reply_that_never_reached_slack_goes_out_on_the_retry(
         env, monkeypatch, reason) -> None:
-    """No connection was made, so nothing can have been taken."""
+    """urllib failed while it connected or sent, so Slack never had the reply."""
     _write_room_turn(env)
 
     def offline(req, *, timeout):
@@ -1067,6 +1070,28 @@ def test_room_reply_that_never_reached_slack_goes_out_on_the_retry(
     monkeypatch.setattr(env, "_slack_web_post", _mock_ok(posts, ["1700000000.000702"]))
     assert _room_reply(env)["posted_ts"] == "1700000000.000702"
     assert len(posts) == 1
+
+
+def test_room_reply_slack_read_and_never_answered_is_one_post(env, monkeypatch) -> None:
+    """The same through a real connection, closed once the request was read."""
+    _write_room_turn(env)
+    requests: list = []
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def take_and_hang_up():
+            while True:
+                try:
+                    connection, _ = server.accept()
+                except OSError:
+                    return
+                with connection, connection.makefile("rb") as request:
+                    headers = list(iter(request.readline, b"\r\n"))
+                    [size] = [int(h.split(b":")[1]) for h in headers
+                              if h.lower().startswith(b"content-length")]
+                    requests.append(json.loads(request.read(size))["text"])
+        threading.Thread(target=take_and_hang_up, daemon=True).start()
+        monkeypatch.setenv("SLACK_API_BASE_URL", "http://127.0.0.1:%d" % server.getsockname()[1])
+        assert [_room_reply(env)["status"], _room_reply(env)["status"]] == ["parked", "parked"]
+    assert requests == ["done"]
 
 
 def test_room_reply_does_not_stand_in_for_another_company_post(env) -> None:
@@ -1092,6 +1117,10 @@ def test_room_reply_found_later_records_its_activity_once(env, tmp_path) -> None
                   event_type="gc_room_reply")
     assert env.reconcile_posting_intents() == 1
     assert _room_reply(env)["status"] == "posted"
+    # With a requester_session the adapter would take the intent itself for
+    # activity, without the thread, and drop this record as a copy of it.
+    [intent] = env.list_intents()
+    assert (intent["requester_session"], intent["session"]) == ("", "ollie-main")
     [record] = (state / "never-silent-acts").glob("*.json")
     assert json.loads(record.read_text()) == {
         "conversation": "C0AAAAAAA", "thread": "1700000000.000100",
@@ -1099,14 +1128,22 @@ def test_room_reply_found_later_records_its_activity_once(env, tmp_path) -> None
 
 
 def test_prune_removes_old_room_replies(env) -> None:
-    """Every room reply has a key of its own, so none is kept as a watermark."""
+    """The key of a room reply names its turn. Once the turn is gone nobody asks
+    for the reply again, so nothing of it is kept, also when it was never
+    confirmed."""
     _write_room_turn(env)
     env._slack_web_post = _mock_ok([])
-    _room_reply(env, "old")
-    env.write_intent(dict(env.list_intents()[0], updated_at="2000-01-01T00:00:00Z"))
-    _room_reply(env, "new")
+    _room_reply(env, "posted")
+    _lose_the_answer(env, [])
+    _room_reply(env, "unconfirmed")
+    assert {i["status"] for i in env.list_intents()} == {"published", "posting"}
+    for intent in env.list_intents():
+        env.write_intent(dict(intent, updated_at="2000-01-01T00:00:00Z"))
+    env._slack_web_post = _mock_ok([])
+    assert _room_reply(env, "new")["status"] == "posted"
     [kept] = env.list_intents()
     assert kept["updated_at"] != "2000-01-01T00:00:00Z"
+    assert [p.name for p in env.locks_dir().iterdir()] == [env.intent_lock_name(kept["nonce"])]
 
 
 def test_session_name_aliases_dot_dunder():
