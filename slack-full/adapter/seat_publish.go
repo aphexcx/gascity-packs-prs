@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"time"
 )
 
 // seat_publish.go — seat resolution for /publish, /publish-file, and legacy
@@ -23,30 +22,28 @@ import (
 // publish via gc or adapter, reply-current, upload via gc or adapter) and
 // inbound own_threads resolution share one lookup without changing gc.
 
-const seatSessionLookupTimeout = 3 * time.Second
-
 type resolvedSeat struct {
 	Agent       CompanyAgent
 	BotToken    string
 	Identifiers []string
 	CanonicalID string
-}
-
-type gcSessionIdentityRecord struct {
-	ID    string `json:"id"`
-	Alias string `json:"alias"`
-	Name  string `json:"session_name"`
+	// PostsOnly is true when only a posts-only row names the session: it
+	// posts as the agent and its threads do not wake it.
+	PostsOnly bool
+	// LookupFailed is set on a session that is no seat as far as the adapter
+	// can tell: the city has seats, and gc did not say which session this is.
+	LookupFailed bool
 }
 
 // resolveSessionIdentifiers gathers every known identifier for sessionID
 // (the request's id plus any id, session_name, and alias gc's session record
 // reports) and returns one canonical identifier for per-message claim keys.
 // When gcAPIBase/cityName are unset or gc is unreachable, it degrades cleanly
-// to the caller-supplied sessionID alone.
-func resolveSessionIdentifiers(cfg config, sessionID string) (identifiers []string, canonicalID string) {
+// to the caller-supplied sessionID alone; failed says that gc gave no answer.
+func resolveSessionIdentifiers(cfg config, sessionID string) (identifiers []string, canonicalID string, failed bool) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return nil, ""
+		return nil, "", false
 	}
 	seen := make(map[string]bool, 4)
 	add := func(v string) {
@@ -61,12 +58,13 @@ func resolveSessionIdentifiers(cfg config, sessionID string) (identifiers []stri
 	canonicalID = canonicalSessionKey(sessionID)
 
 	if strings.TrimSpace(cfg.gcAPIBase) == "" || strings.TrimSpace(cfg.cityName) == "" {
-		return identifiers, canonicalID
+		return identifiers, canonicalID, false
 	}
-	rec, ok := fetchGCSessionIdentity(cfg, sessionID)
-	if !ok {
-		return identifiers, canonicalID
+	answer := cfg.sessionIdentities.lookup(cfg, sessionID)
+	if !answer.found {
+		return identifiers, canonicalID, answer.failed
 	}
+	rec := answer.rec
 	// Corroborate that the returned record actually names sessionID (exact or
 	// dot/dunder alias match) before adopting its identifiers.
 	reqCanon := canonicalSessionKey(sessionID)
@@ -76,7 +74,7 @@ func resolveSessionIdentifiers(cfg config, sessionID string) (identifiers []stri
 		(rec.Alias != "" && canonicalSessionKey(rec.Alias) == reqCanon) ||
 		(rec.Name != "" && canonicalSessionKey(rec.Name) == reqCanon)
 	if !matches {
-		return identifiers, canonicalID
+		return identifiers, canonicalID, false
 	}
 	if rec.ID != "" {
 		add(rec.ID)
@@ -84,47 +82,14 @@ func resolveSessionIdentifiers(cfg config, sessionID string) (identifiers []stri
 	}
 	add(rec.Name)
 	add(rec.Alias)
-	return identifiers, canonicalID
-}
-
-func fetchGCSessionIdentity(cfg config, sessionID string) (gcSessionIdentityRecord, bool) {
-	target := fmt.Sprintf("%s/v0/city/%s/session/%s",
-		strings.TrimRight(cfg.gcAPIBase, "/"),
-		url.PathEscape(cfg.cityName),
-		url.PathEscape(sessionID),
-	)
-	req, err := http.NewRequest(http.MethodGet, target, nil)
-	if err != nil {
-		return gcSessionIdentityRecord{}, false
-	}
-	req.Header.Set("X-GC-Request", "gc-slack-adapter-seat-resolve")
-	client := &http.Client{Timeout: seatSessionLookupTimeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return gcSessionIdentityRecord{}, false
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return gcSessionIdentityRecord{}, false
-	}
-	var rec gcSessionIdentityRecord
-	if err := json.Unmarshal(body, &rec); err != nil {
-		return gcSessionIdentityRecord{}, false
-	}
-	rec.ID = strings.TrimSpace(rec.ID)
-	rec.Alias = strings.TrimSpace(rec.Alias)
-	rec.Name = strings.TrimSpace(rec.Name)
-	if rec.ID == "" && rec.Alias == "" && rec.Name == "" {
-		return gcSessionIdentityRecord{}, false
-	}
-	return rec, true
+	return identifiers, canonicalID, false
 }
 
 // resolvePublishSeat resolves sessionID to a seat backed by a loaded directory
 // agent and loadable bot token. Missing directory, no matching binding row,
 // conflicting rows naming two different agents, or an unloadable token all
-// return ok=false so callers behave identically to the switchboard base.
+// return ok=false so callers behave identically to the switchboard base. When
+// that may only be because gc did not answer, LookupFailed is set.
 func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	if cfg.companyGateway == nil || cfg.companyGateway.dirStore == nil {
 		return resolvedSeat{}, false
@@ -133,7 +98,7 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	if dir == nil {
 		return resolvedSeat{}, false
 	}
-	ids, canonicalID := resolveSessionIdentifiers(cfg, sessionID)
+	ids, canonicalID, lookupFailed := resolveSessionIdentifiers(cfg, sessionID)
 	if len(ids) == 0 {
 		return resolvedSeat{}, false
 	}
@@ -143,6 +108,7 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 	}
 
 	matched := make(map[string]bool)
+	citySeats := false
 	if cfg.companyGateway.dmBindStore != nil {
 		if dmb := cfg.companyGateway.dmBindStore.Snapshot(); dmb != nil {
 			for _, bd := range dmb.byAgent {
@@ -152,6 +118,7 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 				if bd.City != "" && bd.City != cfg.cityName {
 					continue
 				}
+				citySeats = true
 				if wantKeys[canonicalSessionKey(bd.Session)] {
 					matched[bd.Agent] = true
 				}
@@ -167,15 +134,30 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 				if bd.City != "" && bd.City != cfg.cityName {
 					continue
 				}
+				citySeats = true
 				if wantKeys[canonicalSessionKey(bd.Session)] {
 					matched[bd.Agent] = true
 				}
 			}
 		}
 	}
+	// A row that wakes the session also names its app, so posts-only rows
+	// count only for a session no such row names.
+	postsOnly := false
+	if len(matched) == 0 && cfg.companyGateway.bindStore != nil {
+		if cb := cfg.companyGateway.bindStore.Snapshot(); cb != nil {
+			citySeats = citySeats || len(cb.postsOnly) > 0
+			for key := range wantKeys {
+				if agent, ok := cb.postsOnly[key]; ok {
+					matched[agent] = true
+					postsOnly = true
+				}
+			}
+		}
+	}
 
 	if len(matched) == 0 {
-		return resolvedSeat{}, false
+		return resolvedSeat{LookupFailed: lookupFailed && citySeats}, false
 	}
 	if len(matched) > 1 {
 		agents := make([]string, 0, len(matched))
@@ -209,6 +191,7 @@ func resolvePublishSeat(cfg config, sessionID string) (resolvedSeat, bool) {
 		BotToken:    token,
 		Identifiers: ids,
 		CanonicalID: canonicalID,
+		PostsOnly:   postsOnly,
 	}, true
 }
 
@@ -235,9 +218,10 @@ func setReceiptMeta(m *map[string]string, k, v string) {
 }
 
 // sessionIsGCParticipantInRoom reports whether any identifier of a session
-// already receives messages for conversationID through gc (either an active
-// extmsg binding or an active extmsg group participant bead). Lookup errors
-// fail open (false) so a transient gc fault never drops a seat's reply.
+// already receives messages for conversationID through gc (an active extmsg
+// binding to the session, one to its agent, or an active extmsg group
+// participant bead). Lookup errors fail open (false) so a transient gc fault
+// never drops a seat's reply.
 func sessionIsGCParticipantInRoom(cfg config, identifiers []string, conversationID string) bool {
 	if len(identifiers) == 0 || conversationID == "" || strings.TrimSpace(cfg.gcAPIBase) == "" || strings.TrimSpace(cfg.cityName) == "" {
 		return false
@@ -251,7 +235,53 @@ func sessionIsGCParticipantInRoom(cfg config, identifiers []string, conversation
 			return true
 		}
 	}
-	return sessionInGCExtmsgGroup(cfg, identifiers, conversationID)
+	return roomBoundToAgent(cfg, identifiers, conversationID) || sessionInGCExtmsgGroup(cfg, identifiers, conversationID)
+}
+
+// roomBoundToAgent reports whether gc binds conversationID to an agent that
+// one of identifiers names. Such a binding carries no session, so the
+// by-session query above never lists it; gc finds the agent's live session at
+// delivery time. A gc that cannot list bindings by room answers an error, which
+// counts as not bound.
+func roomBoundToAgent(cfg config, identifiers []string, conversationID string) bool {
+	if cfg.provider == "" || cfg.accountID == "" {
+		return false
+	}
+	q := url.Values{
+		"scope_id":        {cfg.cityName},
+		"provider":        {cfg.provider},
+		"account_id":      {cfg.accountID},
+		"conversation_id": {conversationID},
+		"kind":            {"room"},
+	}
+	target := fmt.Sprintf("%s/v0/city/%s/extmsg/bindings?%s", strings.TrimRight(cfg.gcAPIBase, "/"), url.PathEscape(cfg.cityName), q.Encode())
+	client := &http.Client{Timeout: seatSessionLookupTimeout}
+	resp, err := client.Get(target)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false
+	}
+	var listing struct {
+		Items []struct{ Status, AgentName string }
+	}
+	if json.Unmarshal(body, &listing) != nil {
+		return false
+	}
+	for _, item := range listing.Items {
+		if item.Status != "active" || item.AgentName == "" {
+			continue
+		}
+		for _, id := range identifiers {
+			if canonicalSessionKey(id) == canonicalSessionKey(item.AgentName) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sessionInGCExtmsgGroup(cfg config, identifiers []string, conversationID string) bool {
@@ -407,8 +437,8 @@ func mergeBindingIdentifiers(b mentionOnlyBinding, ids []string) mentionOnlyBind
 func canonicalClaimSessionID(cfg config, b mentionOnlyBinding) string {
 	if strings.TrimSpace(cfg.gcAPIBase) != "" && strings.TrimSpace(cfg.cityName) != "" {
 		for _, id := range b.identifiers() {
-			rec, ok := fetchGCSessionIdentity(cfg, id)
-			if !ok || rec.ID == "" {
+			rec := askGCSessionIdentity(cfg, id, seatSessionLookupTimeout).rec
+			if rec.ID == "" {
 				continue
 			}
 			reqCanon := canonicalSessionKey(id)

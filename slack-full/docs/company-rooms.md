@@ -148,6 +148,15 @@ topology. A woken agent with no binding is a recorded delivery failure
 for that target, never a legacy fallback. The directory cannot launch
 arbitrary sessions.
 
+A **posts-only** row (`--posts-only`, the file's `posts_only` list) lets a
+second session of this city post through an agent's app. The row belongs to no
+room and wakes nobody: replies in threads the session posted in do not reach
+it, so the agent's own session, or another, must hear those rooms. A binding
+the session holds elsewhere still wakes it: mention-only, or in gc. A room or
+direct-message row of the session already names its app and wins over a
+posts-only one. An adapter from before this list does not read it: there the
+session posts through the switchboard app and is not woken.
+
 The adapter keeps normalized in-memory snapshots of both registries. They
 are staged and committed **outside** the existing six-registry atomic
 reload: a valid replacement becomes the new snapshot; a malformed or

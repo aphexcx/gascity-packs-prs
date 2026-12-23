@@ -163,7 +163,8 @@ or `not_in_channel`), the adapter uploads once on the switchboard (mayor)
 app, while non-seats upload on the switchboard as before (an unknown outcome
 on the final share step never falls back). The receipt metadata reports
 `posted_as` (the agent name or `switchboard`) and `posted_app_id`, plus
-`own_app` with Slack's error word on fallback, alongside one plain sentence
+`own_app` with Slack's error word on fallback (`session_lookup_failed` when gc
+did not say in time which session this is), alongside one plain sentence
 on stderr without changing the exit code. Two limits apply to untagged thread
 replies: a top-level file upload writes no thread row, and in a company room
 thread enrolment lasts only as long as ingress receipts are kept (seven days)

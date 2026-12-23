@@ -894,6 +894,9 @@ type config struct {
 	// turn-dedup (item 5). Nil-safe: nil preserves the historical
 	// double-dispatch behavior.
 	bindingCheck *bindingCheckCache
+	// sessionIdentities remembers which session an id is, for posts.
+	// Nil-safe: nil asks gc every time.
+	sessionIdentities *sessionIdentities
 	// eventWG tracks the detached per-event processing goroutines
 	// spawned by handleSlackEvents so shutdown can await them BEFORE
 	// draining the coalescer: an event still in flight when flushAll
@@ -2071,6 +2074,7 @@ func main() {
 	// shares one component. It needs only gc's address, the city, the
 	// gate switch and the drain flag, all set by now.
 	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
+	cfg.sessionIdentities = newSessionIdentities()
 	companyGW := newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	if rerr != nil {
 		companyGW.setStoreError(rerr)
@@ -2973,6 +2977,10 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 				}
 			}
 		} else {
+			if seat.LookupFailed {
+				ownAppErr = ownAppErrSessionLookup
+				log.Printf("WARN: publish: gc did not say which session %s is; posting on the switchboard app conv=%s", identitySessionID, req.Conversation.ConversationID)
+			}
 			var identityApplied string
 			post, identityApplied = applySwitchboardIdentity(basePost)
 			// text= is the request length; posted= includes the alias rewrite.
@@ -3260,6 +3268,10 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 				postedAppID = seat.Agent.AppID
 			}
 		} else {
+			if seat.LookupFailed {
+				ownAppErr = ownAppErrSessionLookup
+				log.Printf("WARN: publish-file: gc did not say which session %s is; uploading on the switchboard app conv=%s", identitySessionID, req.Conversation.ConversationID)
+			}
 			attempt = runUpload(cfg.slackBotToken)
 			if attempt.transportErr == nil && !attempt.refused {
 				postedAs = "switchboard"
@@ -5039,9 +5051,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				seenClaimIDs[t.claimSessionID] = true
 			}
 		}
+		asking := cfg
+		asking.sessionIdentities = nil // a poster may have closed since: a wake never uses the memory
 		for _, poster := range ownThreadPosters {
-			seat, ok := resolvePublishSeat(cfg, poster)
-			if !ok {
+			seat, ok := resolvePublishSeat(asking, poster)
+			if !ok || seat.PostsOnly {
 				continue
 			}
 			if seat.CanonicalID != "" && seenClaimIDs[seat.CanonicalID] {
