@@ -109,26 +109,6 @@ func newAdminReceiptView(r *IngressReceipt, bodyState string) adminReceiptView {
 	return v
 }
 
-// A CLI may read a newer directory than the one routing mentions until reload.
-// Expose only the active bot user IDs on the internal listener.
-func (g *companyGateway) handleCompanyReplyBots(w http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	dir := g.dirStore.Snapshot()
-	if dir == nil {
-		writeAdminError(w, http.StatusServiceUnavailable, "company directory unavailable")
-		return
-	}
-	ids := make([]string, 0, len(dir.agents))
-	for _, agent := range dir.agents {
-		ids = append(ids, agent.BotUserID)
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeAdminJSON(w, http.StatusOK, map[string]any{"bot_user_ids": ids})
-}
-
 // handleCompanyReceipts serves GET /internal/company/receipts: a bounded JSON
 // listing of receipts, filtered by origin (team:channel:ts), root
 // (team:channel:root_ts), and/or status. Read-only.
