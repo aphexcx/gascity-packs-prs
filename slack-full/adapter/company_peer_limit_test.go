@@ -414,23 +414,37 @@ func TestPeerLimitChangesNoText(t *testing.T) {
 	}
 }
 
-// TestPeerLimitCountsAroundALatePost: a post that is handled late, after later
-// posts of the same stretch, joins the count of that stretch. The human who
-// wrote after it does not give it a new one.
+// TestPeerLimitCountsAroundALatePost: a post that is handled late is measured
+// with the posts of its own stretch, though they came after it, and not with
+// those that came after the next human post.
 func TestPeerLimitCountsAroundALatePost(t *testing.T) {
-	r := newPeerLimitRoom(t)
-	known := r.gw.authors
-	r.gw.authors = fakeAuthorResolver{transient: map[string]bool{"B0CASEY": true}}
-	r.want(seatPost("casey", limitTS(0), humanRootTS, nil, "ollie"), "") // waits for its author
-	r.gw.authors = known
-	r.turns(10, peerTurnLimit, humanRootTS)
-	r.post(limitHuman(limitTS(20), humanRootTS, "go on"))
-	r.turns(30, 1, humanRootTS)
+	for _, tc := range []struct {
+		name          string
+		stretch, next int // turns in its own stretch, and after the human
+		withheld      bool
+	}{
+		{"its stretch is full", peerTurnLimit, 1, true},
+		{"its stretch has room", peerTurnLimit - 1, peerTurnLimit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPeerLimitRoom(t)
+			known := r.gw.authors
+			r.gw.authors = fakeAuthorResolver{transient: map[string]bool{"B0CASEY": true}}
+			r.want(seatPost("casey", limitTS(0), humanRootTS, nil, "ollie"), "") // waits for its author
+			r.gw.authors = known
+			r.turns(10, tc.stretch, humanRootTS)
+			r.post(limitHuman(limitTS(20), humanRootTS, "go on"))
+			r.turns(30, tc.next, humanRootTS)
 
-	r.gw.triggerDelivery(limitOrigin(limitTS(0)))
-	r.wait()
-	r.wantWithheld(limitTS(0))
-	r.turns(40, peerTurnLimit-1, humanRootTS) // the later stretch is as it was
+			r.gw.triggerDelivery(limitOrigin(limitTS(0)))
+			r.wait()
+			if tc.withheld {
+				r.wantWithheld(limitTS(0))
+			} else {
+				r.wantKind(limitTS(0), wakeKindPeerInput)
+			}
+		})
+	}
 }
 
 // TestPeerLimitRedactedHumanTurnStillResets: a human's post stays a human turn
