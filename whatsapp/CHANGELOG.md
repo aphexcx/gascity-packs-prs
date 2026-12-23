@@ -9,9 +9,10 @@
   handed the bare six digits, so the invite's consent, hours and zone are
   found as before, by the adapter already installed.
 - A code that did not join its sender is answered, once per text. The first
-  five of a day hear that the code did not work and how to get a new one. The
-  sixth hears that it was too many for today, and then the gateway is silent
-  to that person until the day is over. The limit of five is unchanged.
+  four of a day hear that the code did not work and how to get a new one. The
+  fifth hears that codes work again 24 hours after the first try. So does a
+  code sent before then, at most once an hour. The limit of five and the day
+  of 24 hours are unchanged.
 - A code text is decided once. Meta's redelivery of one that did not join is
   not answered again, costs no try, and no longer joins on a later day.
 - The welcome now reads "You're connected to <name>'s AI super employee. Say

@@ -34,7 +34,8 @@ const CLOSE = DAY - 120; // the window's length after the margin
 const CANNED = "This is Dynasty Computer. To connect, send the six-digit code from your page: press Get my code there.";
 const WRONG_CODE =
   "That code didn't work. Press Get my code on your page once more and send the six digits it shows. A new code replaces the old one, and each lasts a day.";
-const TOO_MANY_CODES = "That was too many tries for today. Please try again tomorrow, or ask the person who set this up for you.";
+const TOO_MANY_CODES =
+  "That was too many tries from this phone. Codes work again 24 hours after your first try. Until then, please ask the person who set this up for you.";
 const welcomeTo = (name: string) => `You're connected to ${name}'s AI super employee. Say hi.`;
 
 /** Every text the gateway sent this phone's user id, oldest first. */
@@ -586,37 +587,109 @@ describe("Meta side: a code that did not join is answered (gp-s0eb8)", () => {
     await t.say(other, "example text 1");
     await t.say(other, "example text 2");
     expect(heard(t, other)).toEqual([WRONG_CODE, CANNED]);
-    // Nor do all five tries of a day: only the sixth ends what the gateway says that day.
-    const fifth = phone();
-    for (let i = 0; i < 5; i++) await t.say(fifth, await deadCode(i));
-    await t.say(fifth, "example text 1");
-    expect(heard(t, fifth)).toEqual([...Array(5).fill(WRONG_CODE), CANNED]);
+    // Nor do four tries of a day; the fifth ends it, since the canned line would ask for a sixth.
+    const [fourth, fifth] = [phone(), phone()];
+    for (let i = 0; i < 4; i++) for (const wa of [fourth, fifth]) await t.say(wa, await deadCode(i));
+    await t.say(fifth, await deadCode(4));
+    for (const wa of [fourth, fifth]) await t.say(wa, "example text 1");
+    expect(heard(t, fourth)).toEqual([...Array(4).fill(WRONG_CODE), CANNED]);
+    expect(heard(t, fifth)).toEqual([...Array(4).fill(WRONG_CODE), TOO_MANY_CODES]);
   });
 
-  it("five tries hear that the code did not work, the sixth that it was too many, a right code included, and then nothing at all until the day is over", async () => {
+  /** The five wrong tries that lock a phone, all at the clock's present moment. */
+  const lock = async (t: ReturnType<typeof setup>, wa: string) => {
+    for (let i = 0; i < 5; i++) await t.say(wa, await deadCode(i));
+  };
+  const LOCKED = [...Array(4).fill(WRONG_CODE), TOO_MANY_CODES];
+
+  it("the first four tries that do not join hear how to get a new code, the fifth that codes are locked, since a sixth is refused even when right; a right fifth joins", async () => {
     const t = setup();
     const city = await t.enrollCity();
     const code = await t.invite(city);
     const wa = phone();
-    for (let i = 0; i < 5; i++) await t.say(wa, await deadCode(i));
-    expect(heard(t, wa)).toEqual(Array(5).fill(WRONG_CODE));
-    const sixth = await t.say(wa, code);
-    const all = [...Array(5).fill(WRONG_CODE), TOO_MANY_CODES];
-    expect(heard(t, wa)).toEqual(all);
-    await t.say(wa, code, { wamid: sixth.wamid }); // Meta's redelivery of the sixth
+    await lock(t, wa);
+    expect(heard(t, wa)).toEqual(LOCKED);
     await t.say(wa, code);
-    await t.say(wa, await deadCode());
-    await t.say(wa, "example text 1"); // no canned line that day either, though none was ever sent
-    t.clock.now += DAY - 1;
-    await t.say(wa, "example text 2");
-    expect(heard(t, wa)).toEqual(all);
     expect((await t.inbox(city)).body.deliveries).toEqual([]);
-    // The day is over: an ordinary text hears the canned line, a wrong code its answer, a live one joins.
+    const other = phone();
+    for (let i = 0; i < 4; i++) await t.say(other, await deadCode(i));
+    await t.say(other, code);
+    expect(heard(t, other)).toEqual([...Array(4).fill(WRONG_CODE), welcomeTo(city.name)]);
+  });
+
+  it("locked in the evening, a good code the next morning, 13 hours after the first try, is told so and does not join; 24 hours after the first try one joins", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const wa = phone();
+    const evening = T0 + 12 * HOUR; // 20:00 UTC
+    for (let i = 0; i < 5; i++) {
+      t.clock.now = evening + i * 120;
+      await t.say(wa, await deadCode(i));
+    }
+    expect(heard(t, wa)).toEqual(LOCKED);
+    t.clock.now = evening + 13 * HOUR; // 09:00 the next morning
+    await t.say(wa, await t.invite(city));
+    expect(heard(t, wa)).toEqual([...LOCKED, TOO_MANY_CODES]);
+    expect((await t.inbox(city)).body.deliveries).toEqual([]);
+    t.clock.now = evening + DAY - 1;
+    await t.say(wa, await t.invite(city));
+    expect(heard(t, wa)).toEqual([...LOCKED, TOO_MANY_CODES, TOO_MANY_CODES]);
+    t.clock.now = evening + DAY; // from the first try, not from the fifth or the last
+    await t.say(wa, await t.invite(city));
+    expect(heard(t, wa)).toEqual([...LOCKED, TOO_MANY_CODES, TOO_MANY_CODES, welcomeTo(city.name)]);
+  });
+
+  it("while a phone is locked its codes hear the line at most once an hour, counted from the last time it was told and not from the last code; its other texts hear nothing", async () => {
+    const t = setup();
+    const wa = phone();
+    await lock(t, wa);
+    const told = () => heard(t, wa).length - LOCKED.length;
+    const sent: Array<[number, number]> = []; // minutes after the fifth try, times told since
+    for (const minute of [0, 40, 59, 60, 100, 119, 120, 121]) {
+      t.clock.now = T0 + minute * 60;
+      await t.say(wa, await deadCode());
+      await t.say(wa, `example text ${minute}`);
+      sent.push([minute, told()]);
+    }
+    expect(sent).toEqual([[0, 0], [40, 0], [59, 0], [60, 1], [100, 1], [119, 1], [120, 2], [121, 2]]);
+    expect(heard(t, wa).slice(LOCKED.length)).toEqual([TOO_MANY_CODES, TOO_MANY_CODES]);
+  });
+
+  it("a locked code Meta delivers again an hour later is not told a second time", async () => {
+    const t = setup();
+    const wa = phone();
+    for (let i = 0; i < 4; i++) await t.say(wa, await deadCode(i));
+    const wrong = await deadCode();
+    const { wamid } = await t.say(wa, wrong);
+    t.clock.now += HOUR;
+    await t.say(wa, wrong, { wamid, ts: T0 });
+    expect(heard(t, wa)).toEqual(LOCKED);
+  });
+
+  it("a phone the gateway before this one left locked hears the line on its next code", async () => {
+    const t = setup();
+    const wa = phone();
+    await env.DB.prepare("INSERT INTO unknown_senders (sender_key, last_replied_at, code_attempts, attempts_since) VALUES (?, ?, 6, ?)")
+      .bind(userOf(wa), T0 - HOUR, T0 - HOUR)
+      .run();
+    await t.say(wa, await deadCode());
+    await t.say(wa, await deadCode());
+    expect(heard(t, wa)).toEqual([TOO_MANY_CODES]);
+  });
+
+  it("the day over, a locked phone starts anew: an ordinary text hears the canned line, a wrong code how to get a new one, a live one joins", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const wa = phone();
+    await lock(t, wa);
+    t.clock.now += DAY - 1;
+    await t.say(wa, "example text 1");
+    expect(heard(t, wa)).toEqual(LOCKED);
     t.clock.now += 1;
-    await t.say(wa, "example text 3");
+    await t.say(wa, "example text 2");
     await t.say(wa, await deadCode());
     await t.say(wa, await t.invite(city));
-    expect(heard(t, wa)).toEqual([...all, CANNED, WRONG_CODE, welcomeTo(city.name)]);
+    expect(heard(t, wa)).toEqual([...LOCKED, CANNED, WRONG_CODE, welcomeTo(city.name)]);
   });
 
   it("a wrong code Meta delivers again, in the same payload or later, is answered once", async () => {
@@ -708,11 +781,11 @@ describe("Meta side: a code that did not join is answered (gp-s0eb8)", () => {
     const city = await t.enrollCity();
     const code = await t.invite(city);
     const wa = phone();
-    for (let i = 0; i < 5; i++) await t.say(wa, await deadCode(i));
+    await lock(t, wa);
     const sixth = await t.say(wa, code);
     t.clock.now += DAY;
     await t.say(wa, await deadCode());
-    const answers = [...Array(5).fill(WRONG_CODE), TOO_MANY_CODES, WRONG_CODE];
+    const answers = [...LOCKED, WRONG_CODE];
     expect(heard(t, wa)).toEqual(answers);
     expect((await t.say(wa, code, { wamid: sixth.wamid, ts: T0 })).res.status).toBe(200); // live when Meta stamped it
     expect(heard(t, wa)).toEqual(answers);
