@@ -124,7 +124,18 @@ at the adapter directory; a missing selected file never falls back to another.
 | `WHATSAPP_UPDATE_LANGUAGE` | the update template's language, default `en_US` |
 | `WHATSAPP_OUTBOUND_ROOTS` | allowed absolute directories for outbound files and caption files, separated by the platform path delimiter (`:` on the city boxes); default the city directory and inbound media store. An explicit empty/invalid list fails closed. Denied secret/key paths always remain denied. |
 | `WHATSAPP_MEDIA_DIR`, `WHATSAPP_MEDIA_MAX_BYTES`, `WHATSAPP_MEDIA_QUOTA_BYTES`, `WHATSAPP_MEDIA_MIN_FREE_BYTES`, `WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS`, `WHATSAPP_TRANSCRIBE_TIMEOUT_MS` | the inbound media store (default `<city>/.gc/whatsapp-media/inbound`) and its limits |
-| `ELEVENLABS_API_KEY` | optional Scribe key for voice notes (falls back to `~/.config/elevenlabs/api-key`; without one a voice note is saved and marked not transcribed) |
+| `ELEVENLABS_API_KEY` | optional Scribe key for voice notes (falls back to `~/.config/elevenlabs/api-key`; without one a voice note is saved and marked not transcribed); not used on a city whose voice notes are switched on, below |
+
+**Voice notes by the machine's own command.** The adapter hands every audio
+file to `~/.local/bin/voice-text` when two things hold: the command is there,
+and the city's `CLAUDE.md` has a line that begins `# BEGIN teale voice notes`.
+Put the line in only after the owner knows that a service writes the notes
+out; taking it out switches back. Both are read at each note, so neither way
+needs a restart. The command gets the file's path and prints one JSON line with
+`text`, exit 0; any other exit prints `NOT TRANSCRIBED: <reason>`, and the
+message carries that reason. No second service is asked then. At
+`WHATSAPP_TRANSCRIBE_TIMEOUT_MS` it gets SIGTERM, five seconds later SIGKILL;
+until it ends, later messages of the same conversation wait.
 
 `WHATSAPP_TEST_CLOCK` and `WHATSAPP_TEST_KILL_AT` are test-only (the crash
 tests' clock file and SIGKILL failpoints) and unset in production.

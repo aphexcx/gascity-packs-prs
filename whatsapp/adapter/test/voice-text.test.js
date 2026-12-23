@@ -1,0 +1,207 @@
+// voice-text.test.js — a voice note's words by the box's own command,
+// ~/.local/bin/voice-text, on a city whose CLAUDE.md holds the line that says
+// its owner was told. The command here is a small shell script that notes each
+// run; ElevenLabs is a fetch that notes each call, and a key is always there,
+// so a fallback would show.
+//
+// Run from whatsapp/adapter: node --test test/voice-text.test.js
+
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { createMedia, describeAttachments } from '../src/media.js';
+import { rig, waitFor } from './fakes.js';
+
+const PHONE = '15551234567';
+const OGG = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(60, 3)]);
+const RULE = '# The city\n\n# BEGIN teale voice notes (placed by the operator)\n## Voice notes\n# END teale voice notes\n';
+const HEARD = 'printf \'%s\\n\' \'{"status":"ok","text":"bom dia, são 15 caixas","language":"pt"}\'';
+const NO_ANSWER = 'the service did not answer; the note is kept, try it once more in 15 minutes';
+
+function writeCommand(file, body) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$0.runs"\n${body}\n`, { mode: 0o755 });
+}
+
+// A city, a home and a media store of its own; `command` and `rule` are left
+// out with null.
+function box(t, { command = HEARD, rule = RULE, ...options } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-voice-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const b = {
+    dir,
+    voiceText: path.join(dir, 'home', '.local', 'bin', 'voice-text'),
+    claude: path.join(dir, 'CLAUDE.md'),
+    lines: [],
+    scribeCalls: 0,
+    runs: () => (fs.existsSync(`${b.voiceText}.runs`) ? fs.readFileSync(`${b.voiceText}.runs`, 'utf8').trim().split('\n') : []),
+  };
+  if (command !== null) writeCommand(b.voiceText, command);
+  if (rule !== null) fs.writeFileSync(b.claude, rule);
+  b.media = createMedia({
+    mediaDir: path.join(dir, 'media'),
+    gateway: { media: async () => ({ bytes: OGG, contentType: 'audio/ogg' }) },
+    log: (line) => b.lines.push(String(line)),
+    minFreeBytes: 0,
+    apiKey: () => 'k-test',
+    fetchImpl: async () => {
+      b.scribeCalls += 1;
+      return new Response(JSON.stringify({ text: 'words from the other service' }), { status: 200 });
+    },
+    cityDir: dir,
+    voiceText: b.voiceText,
+    ...options,
+  });
+  b.note = (wamid = 'wamid.V1') => b.media.hydrate({
+    conversationId: PHONE,
+    wamid,
+    kind: 'audio',
+    media: { id: `m-${wamid}`, mime_type: 'audio/ogg; codecs=opus', sha256: crypto.createHash('sha256').update(OGG).digest('base64'), voice: true },
+  });
+  return b;
+}
+
+test('switched on: the note\'s words come from voice-text, run once on the saved file', async (t) => {
+  const b = box(t);
+  const r = await b.note();
+  assert.equal(r.transcript, 'bom dia, são 15 caixas');
+  assert.deepEqual(b.runs(), [r.path]);
+  assert.equal(b.scribeCalls, 0);
+  assert.match(describeAttachments([r]), /\[voice note transcript: .+\]\nbom dia, são 15 caixas$/);
+});
+
+test('the words are kept beside the file and asked for before a second run', async (t) => {
+  const b = box(t);
+  const first = await b.note();
+  assert.equal(fs.statSync(`${first.path}.transcript.txt`).mode & 0o777, 0o600);
+  const again = await b.note();
+  assert.equal(again.transcript, 'bom dia, são 15 caixas');
+  assert.equal(b.runs().length, 1);
+});
+
+for (const [name, rule] of [
+  ['the city\'s CLAUDE.md does not hold the line', '# The city\nThe line "# BEGIN teale voice notes" is not placed yet.\n'],
+  ['the city has no CLAUDE.md', null],
+]) {
+  test(`the command is there and ${name}: voice-text is not run, all is as before`, async (t) => {
+    const b = box(t, { rule });
+    const r = await b.note();
+    assert.equal(r.transcript, 'words from the other service');
+    assert.equal(b.scribeCalls, 1);
+    assert.deepEqual(b.runs(), []);
+  });
+}
+
+test('the line is there and the command is not: all is as before', async (t) => {
+  const b = box(t, { command: null });
+  const r = await b.note();
+  assert.equal(r.transcript, 'words from the other service');
+  assert.equal(b.scribeCalls, 1);
+});
+
+test('the switch is read at each note: on and off again with no restart', async (t) => {
+  const b = box(t, { rule: '# The city\n' });
+  await b.note('wamid.BEFORE');
+  fs.writeFileSync(b.claude, RULE);
+  await b.note('wamid.ON');
+  fs.writeFileSync(b.claude, '# The city\n');
+  await b.note('wamid.AFTER');
+  assert.equal(b.runs().length, 1);
+  assert.match(b.runs()[0], /wamid\.ON/);
+  assert.equal(b.scribeCalls, 2);
+});
+
+for (const [code, reason] of [
+  [2, 'no speech in it'],
+  [3, NO_ANSWER],
+  [4, 'the service asked for money, which this box never pays'],
+  [5, 'this is not a voice note the service can use (it takes Ogg Opus, what WhatsApp sends)'],
+  [13, 'voice notes are not set up right on this box; run voice-text --ready'],
+]) {
+  test(`voice-text ends with ${code}: the message gives its reason, no second service is asked, nothing is kept as words`, async (t) => {
+    const b = box(t, { command: `echo 'NOT TRANSCRIBED: ${reason}'; exit ${code}` });
+    const r = await b.note();
+    assert.equal(r.ok, true, 'the note itself is saved');
+    assert.equal(r.transcript, undefined);
+    assert.ok(describeAttachments([r]).endsWith(`[voice note saved to ${r.path}; not transcribed: ${reason}]`), describeAttachments([r]));
+    assert.equal(b.scribeCalls, 0);
+    assert.equal(fs.existsSync(`${r.path}.transcript.txt`), false);
+  });
+}
+
+for (const [name, command] of [
+  ['exit 0 with no JSON', 'echo hello'],
+  ['exit 0 with no text in the JSON', 'echo \'{"status":"ok"}\''],
+  ['another exit with no reason', 'echo "Traceback: something"; exit 1'],
+  ['a command that cannot start', null],
+]) {
+  test(`an answer that cannot be used (${name}) is a note not transcribed, never words`, async (t) => {
+    const b = box(t, { command: command ?? 'exit 0' });
+    if (command === null) fs.chmodSync(b.voiceText, 0o644);
+    const r = await b.note();
+    assert.equal(r.transcript, undefined);
+    assert.match(describeAttachments([r]), /not transcribed: voice-text gave no answer that can be used\]$/);
+    assert.equal(b.scribeCalls, 0);
+  });
+}
+
+test('empty words are a note not transcribed', async (t) => {
+  const b = box(t, { command: 'echo \'{"status":"ok","text":"  "}\'' });
+  const r = await b.note();
+  assert.equal(r.transcript, undefined);
+  assert.match(describeAttachments([r]), /not transcribed: empty transcript\]$/);
+});
+
+test('at the time limit voice-text is told to stop, and its own reason is given', async (t) => {
+  const b = box(t, {
+    command: `trap 'echo "NOT TRANSCRIBED: ${NO_ANSWER}"; exit 3' TERM\nwhile :; do sleep 0.05; done`,
+    transcribeTimeoutMs: 1000,
+  });
+  const started = Date.now();
+  const r = await b.note();
+  assert.ok(Date.now() - started >= 1000, 'not before the limit');
+  assert.ok(describeAttachments([r]).endsWith(`not transcribed: ${NO_ANSWER}]`), describeAttachments([r]));
+  assert.equal(b.scribeCalls, 0);
+});
+
+test('a voice-text that does not stop when told is ended, so later messages are not held', { timeout: 20000 }, async (t) => {
+  const b = box(t, { command: 'trap "" TERM\nwhile :; do sleep 0.05; done', transcribeTimeoutMs: 300, voiceTextGraceMs: 300 });
+  const r = await b.note();
+  assert.match(describeAttachments([r]), /not transcribed: voice-text gave no answer that can be used\]$/);
+});
+
+test('nothing of a note is logged: not its words, its path, nor what voice-text printed', async (t) => {
+  const heard = box(t);
+  await heard.note();
+  const failed = box(t, { command: 'echo "NOT TRANSCRIBED: SECRET-REASON $1"; exit 3' });
+  await failed.note();
+  for (const b of [heard, failed]) {
+    for (const line of b.lines) {
+      for (const secret of [PHONE, 'wamid.', b.dir, 'caixas', 'SECRET-REASON']) assert.ok(!line.includes(secret), `logged ${secret}: ${line}`);
+    }
+  }
+  assert.ok(failed.lines.some((l) => /not transcribed \(voice-text exit 3\)/.test(l)), failed.lines.join('\n'));
+});
+
+test('the adapter itself: a voice note reaches the mayor with its words', { timeout: 60000 }, async (t) => {
+  const r = await rig({ extra: { WHATSAPP_MEDIA_MIN_FREE_BYTES: '0' } });
+  t.after(() => r.close());
+  // The city and the home are the same directory in this rig.
+  writeCommand(path.join(r.dir, '.local', 'bin', 'voice-text'), HEARD);
+  fs.writeFileSync(path.join(r.dir, 'CLAUDE.md'), RULE);
+  r.gw.media.set('m-voice', { bytes: OGG, mime: 'audio/ogg; codecs=opus' });
+  r.start();
+  r.gw.addDelivery({
+    wa_id: PHONE,
+    message: {
+      from: PHONE, id: 'wamid.WHOLE', timestamp: String(Math.floor(r.clock.now() / 1000)), type: 'audio',
+      audio: { id: 'm-voice', mime_type: 'audio/ogg; codecs=opus', sha256: crypto.createHash('sha256').update(OGG).digest('base64'), voice: true },
+    },
+  });
+  await waitFor(() => r.gc.pastes.length === 1, { what: 'the message to the mayor' });
+  assert.match(r.gc.pastes[0].text, /\[voice note transcript: .+\]\nbom dia, são 15 caixas/);
+});
