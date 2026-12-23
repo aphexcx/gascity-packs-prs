@@ -458,6 +458,24 @@ bot identity. System/bot status notifications that intentionally post as the bot
 go through `gc slack post-message` (direct to Slack `chat.postMessage`),
 which bypasses `/publish` entirely and is unaffected by this guard.
 
+When a `/publish` or `/publish-file` session resolves to a seat (matched via
+`dm_bindings.json` or `company_bindings.json` to a loaded directory agent
+with a loadable bot token), the adapter posts or uploads through that seat's
+own Slack app with no name or icon override; if Slack refuses with `ok: false`
+(such as `not_in_channel`, `channel_not_found`, or `missing_scope`), it falls
+back once to the switchboard (mayor) app with the session's stored override,
+while non-seats post on the switchboard as before and unknown transport or
+decode outcomes never fall back. Receipts report `metadata.posted_as` (the
+agent name or `switchboard`), `metadata.posted_app_id`, and on fallback
+`metadata.own_app` with Slack's error word, and `publish-to-channel`,
+`publish`, `reply-current`'s adapter road, and `upload` print one plain
+fallback sentence on stderr without changing their exit code. Untagged human
+replies in a thread a seat started reach that seat in both company and
+non-company rooms, with two limits: in a company room thread enrolment lasts
+only as long as ingress receipts are kept (seven days), and a seat's post
+that fell back to the switchboard enrols nobody (top-level file uploads also
+write no thread row).
+
 ### Held inbound deliveries and dead-letter replay
 
 An accepted channel, DM, peer-bot message or alias injection whose receipt does
@@ -1233,7 +1251,7 @@ package docstring at the top of that file. Summary:
 | `SLACK_MENTION_ONLY_BINDINGS_FILE` | `<GC_CITY_PATH>/.gc/slack/mention_only_bindings.json` (or `/tmp/gc-slack-adapter/mention_only_bindings.json`) | JSON registry of mention-only room bindings written by `gc slack bind-room --mentions-only` (`POST`/`DELETE …/mention-only`): channel id → sessions woken only by bot @mentions, handle addresses, and replies in threads they posted in (jg-vobf70). Persisted; survives restarts. |
 | `SLACK_OWN_THREADS_FILE`       | `<GC_CITY_PATH>/.gc/slack/own_threads.json` (or `/tmp/gc-slack-adapter/own_threads.json`) | JSON registry of (channel, thread root) → sessions that posted there via `/publish` / `/publish-file`; read by the mention-only lane for thread follow-ups. Bounded (oldest-updated evicted); a miss falls back to scanning the thread for the bot's own user. |
 | `SLACK_SUBTEAM_ALIAS_FILE`     | `<GC_CITY_PATH>/.gc/slack/subteam-aliases.json` (or `/tmp/gc-slack-adapter/subteam-aliases.json`) | JSON map of Slack User Group ("subteam") IDs → gc handles, hand-edited or written by `gc slack sync-subteam-aliases`. Required to route the unlabeled `<!subteam^Sxxx>` mention shape; the labeled `<!subteam^Sxxx\|@handle>` / `<!subteam^Sxxx\|handle>` shape is gated by `HANDLE_ALIAS_STORE_PATH` instead. Read-only at runtime; SIGHUP or restart to reload. |
-| `SLACK_USER_ALIAS_FILE`        | `<GC_CITY_PATH>/.gc/slack/slack-user-aliases.json` (or `/tmp/gc-slack-adapter/slack-user-aliases.json`) | JSON map of bare gc handle → raw Slack target ID — a user (`Uxxxx`/`Wxxxx`) or User Group (`Sxxxx`). The **outbound** inverse of `SLACK_SUBTEAM_ALIAS_FILE`: `/publish` rewrites `@handle` body tokens to Slack mention syntax (`<@Uxxxx>` / `<!subteam^Sxxxx>`) so they render as clickable, notifying mentions instead of literal text. Only handles present in the map are rewritten — unmapped handles stay literal (fail-safe, no surprise pings). The `@` is only treated as a mention at a left word boundary, so email-like `user@host` strings are left intact. Hand-edited (operator-curated allowlist); read-only at runtime, SIGHUP or restart to reload. |
+| `SLACK_USER_ALIAS_FILE`        | `<GC_CITY_PATH>/.gc/slack/slack-user-aliases.json` (or `/tmp/gc-slack-adapter/slack-user-aliases.json`) | JSON map of bare gc handle → raw Slack target ID — a user (`Uxxxx`/`Wxxxx`) or User Group (`Sxxxx`). The **outbound** inverse of `SLACK_SUBTEAM_ALIAS_FILE`: `/publish` and the company-room commands rewrite `@handle` body tokens to Slack mention syntax (`<@Uxxxx>` / `<!subteam^Sxxxx>`) so they render as clickable, notifying mentions instead of literal text. Only handles present in the map are rewritten — unmapped handles stay literal (fail-safe, no surprise pings). The `@` is only treated as a mention at a left word boundary, so email-like `user@host` strings are left intact. Hand-edited (operator-curated allowlist); read-only at runtime, SIGHUP or restart to reload. |
 | `INBOUND_FILE_STORE`           | `/tmp/gc-slack-adapter/inbound`                  | Directory for downloaded inbound Slack file attachments.                        |
 | `INBOUND_FILE_TTL`             | `168h` (7 days)                                  | Janitor retention. `0` disables sweeping.                                       |
 | `INBOUND_FILE_SWEEP_INTERVAL`  | `1h`                                             | Janitor scan period. `0` disables sweeping.                                     |
@@ -1319,6 +1337,16 @@ generation-stamps its reload snapshots so a SIGHUP racing an OAuth
 callback re-stages instead of rolling the in-memory view back to the
 pre-callback state; if the log shows `apps registry commit skipped`,
 re-send the SIGHUP.
+
+**Reserved state filenames**
+
+Acknowledged delivery reserves names beginning with `.acked-` in both
+`<city>/.gc/slack/acked-delivery/` and `<city>/.gc/slack/`. At startup
+the adapter treats every regular file named `.acked-<suffix>` as an
+interrupted save and removes it, even if another tool created it. It skips
+both directories if it cannot lock the ledger directory exclusively.
+Choose a different prefix for other files in these directories, including
+any custom `SLACK_PEER_BOT_TAG_STATE_PATH`.
 
 **Consumer-specific** (referenced by deployment scripts and prompts in
 sibling tooling, not by the adapter binary): variables consumed by

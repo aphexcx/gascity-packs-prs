@@ -204,6 +204,92 @@ func TestEqualCreateTimesAcrossPageBoundary(t *testing.T) {
 	}
 }
 
+func TestOwnBacklogContentEndsAtCommit(t *testing.T) {
+	for _, window := range []string{"0s", "1s"} {
+		t.Run(window, func(t *testing.T) {
+			f := setup(t)
+			f.opts.Config.Settings.CoalesceWindow = &window
+			const space = "spaces/room"
+			f.addSpace(space, true)
+			m := f.addMessage(space, 1, frozen.Add(-time.Minute))
+			m.Sender.Name = f.p.IdentityUserID()
+			m.Text = "queued-own-body"
+			m.Attachment = []*api.Attachment{{Name: m.Name + "/attachments/one", ContentName: "queued-own-file"}}
+			f.freeze(t)
+			if err := f.r.enumerate(context.Background(), space); err != nil {
+				t.Fatal(err)
+			}
+			reload := func() *ledger.Ledger {
+				t.Helper()
+				l, err := ledger.Load(f.opts.LedgerPath, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				*f.opts.Ledger = *l
+				f.newRunner(t)
+				return l
+			}
+			pending := reload().Spaces[space].Backlog
+			if len(pending) != 1 || !strings.Contains(pending[0], m.Text) || !strings.Contains(pending[0], m.Attachment[0].ContentName) {
+				t.Fatal("pending row lost content on restart")
+			}
+			// Stop after inbound's durable commit but before runner settlement.
+			stopped := false
+			f.opts.Save = func(l *ledger.Ledger) error {
+				if l.Changes[m.Name] != nil {
+					stopped = true
+					return errors.New("interrupted settlement")
+				}
+				return l.Save(f.opts.LedgerPath)
+			}
+			f.newRunner(t)
+			if _, _, err := f.r.Pass(context.Background()); err == nil || !stopped {
+				t.Fatalf("expected interrupted settlement, got %v", err)
+			}
+			f.opts.Save = nil
+			saved := reload()
+			c := saved.Changes[m.Name]
+			if c == nil || c.Status != "committed" || c.Reason != "own" || !c.CatchUp || c.Event != "" {
+				t.Fatal("missing committed own metadata")
+			}
+			data, err := json.Marshal(saved)
+			if err != nil || bytes.Contains(data, []byte(m.Text)) || bytes.Contains(data, []byte(m.Attachment[0].ContentName)) {
+				t.Fatal("own content outlived commit")
+			}
+			f.pass(t, 0, 0)
+			if len(f.gc.Inbound()) != 0 || len(f.opts.Ledger.Changes) != 1 || len(f.opts.Ledger.Spaces[space].Backlog) != 0 {
+				t.Fatal("own row did not settle silently after restart")
+			}
+		})
+	}
+}
+
+func TestOwnCommitLeavesOtherQueuedRevisionsIntact(t *testing.T) {
+	f := setup(t)
+	const space = "spaces/room"
+	f.addSpace(space, true)
+	m := f.addMessage(space, 1, frozen.Add(-time.Hour))
+	m.Sender.Name = f.p.IdentityUserID()
+	edit := func(at time.Time, body string) queuedChange {
+		revision := *m
+		revision.Text, revision.LastUpdateTime = body, at.Format(time.RFC3339Nano)
+		return queuedChange{At: at, Change: puller.Change{Kind: "message.updated", Space: space, Message: &revision, EventTime: at.Add(time.Second)}}
+	}
+	first := edit(frozen.Add(-2*time.Minute), "first revision")
+	next := encode(edit(frozen.Add(-time.Minute), "pending revision"))
+	f.opts.Ledger.Spaces[space].Backlog = []string{next, encode(first)}
+	if out, err := f.p.HandleChange(context.Background(), first.Change); out != puller.Ack || err != nil {
+		t.Fatalf("edit = %v, %v", out, err)
+	}
+	rows := f.opts.Ledger.Spaces[space].Backlog
+	var done queuedChange
+	if len(rows) != 2 || rows[0] != next || json.Unmarshal([]byte(rows[1]), &done) != nil ||
+		!done.Handled || done.Change.Message == nil || done.Change.Message.Text != "" ||
+		!done.Change.ActTime().Equal(first.At) || unavailableID(done) != unavailableID(first) {
+		t.Fatal("own commit changed the wrong revision or lost its history key or time")
+	}
+}
+
 func TestRestartResumesPersistedPageToken(t *testing.T) {
 	f := setup(t)
 	f.addSpace("spaces/room", true)

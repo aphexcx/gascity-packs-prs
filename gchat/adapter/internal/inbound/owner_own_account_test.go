@@ -106,6 +106,29 @@ func must(t *testing.T, err error) {
 	}
 }
 
+func TestChatOwnerCarriedAccountConfirmedOwn(t *testing.T) {
+	cf := setupClaim(t, nil, false)
+	cf.opts.IdentityUserID = ""
+	must(t, cf.opts.Chat.SetIdentityUserID(identity))
+	p, err := New(cf.opts)
+	must(t, err)
+	m := dmMessage("ownwait", claimText)
+	m.Sender.Name = identity
+	ev := &puller.Event{PubSubID: "ownwait", Changes: []puller.Change{{Kind: "message.created", Message: m, Space: dmSpace, PublishTime: time.Now()}}}
+	if out, err := p.Handle(context.Background(), ev); out == puller.Ack || err == nil || cf.l.Changes[m.Name] != nil || m.Text != claimText {
+		t.Fatal("unconfirmed account must wait with the original input intact")
+	}
+	must(t, cf.opts.Chat.SetCredentialIdentityUserID(identity, nil))
+	if out, err := p.Handle(context.Background(), ev); out != puller.Ack || err != nil {
+		t.Fatalf("confirmed redelivery = %v, %v", out, err)
+	}
+	_, saved := cf.saved(t)
+	c := saved.Changes[m.Name]
+	if c == nil || c.Status != "committed" || c.Reason != "own" || c.Event != "" || len(cf.door.Requests()) != 0 || len(cf.gc.Inbound()) != 0 {
+		t.Fatal("confirmed own code must commit without a payload, knock or wake")
+	}
+}
+
 // TestChatOwnerCarriedAccountCodeWaits: the state carries account A and the
 // sign-in names no account, so A may be the mayor's own account still, or
 // the account of the earlier credential. A code-shaped direct message from
