@@ -239,7 +239,7 @@ func (g *companyGateway) dmAuthorDecision(dir *CompanyDirectory, r *IngressRecei
 // definitive FAILED target under the unbound key namespace (failed_dm_unbound),
 // recoverable via company-redrive re-resolution after a binding is imported.
 func (g *companyGateway) ensureDMTarget(r *IngressReceipt, owner *CompanyAgent, dmb *DMBindings, now time.Time) {
-	addDMFamilyTarget(r, owner, dmb, now, wakeKindDM)
+	g.addDMFamilyTarget(r, owner, dmb, now, wakeKindDM)
 }
 
 // deliverDMTargets hydrates (owner token) and delivers the single pending DM

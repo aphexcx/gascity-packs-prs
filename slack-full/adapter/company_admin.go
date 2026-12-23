@@ -24,9 +24,11 @@ import (
 // generation-checked commit, exactly like the delivery worker.
 
 // adminTargetView is the per-target slice of a receipt exposed to the operator
-// verbs (session, kind, status, attempts, detail, delegation_key).
+// verbs (session, kind, status, attempts, detail, delegation_key). City is set
+// for a binding that names one: two targets can have the same session name.
 type adminTargetView struct {
 	Session       string `json:"session,omitempty"`
+	City          string `json:"city,omitempty"`
 	Agent         string `json:"agent,omitempty"`
 	Kind          string `json:"kind"`
 	Status        string `json:"status"`
@@ -98,6 +100,7 @@ func newAdminReceiptView(r *IngressReceipt, bodyState string) adminReceiptView {
 	for _, td := range r.Targets {
 		v.Targets = append(v.Targets, adminTargetView{
 			Session:       td.Session,
+			City:          td.City,
 			Agent:         td.Agent,
 			Kind:          td.Kind,
 			Status:        td.Status,
@@ -419,6 +422,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 	// on failure. An empty reset that still has unresolvable unbound targets is a
 	// 422 (never a silent success).
 	leg := "targets"
+	g.rekeyTargets(r)
 	targetFilter := map[string]bool{}
 	for _, s := range body.Targets {
 		targetFilter[s] = true
@@ -451,7 +455,8 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 	resetSessions := []string{}
 	unresolvable := []string{}
 	// plan maps a current target key to the session it will be reset under; a
-	// key present here is committed to pending.
+	// key present here is committed to pending, or dropped when that session has
+	// the message.
 	// redrivePlanEntry carries the target session plus, for a re-resolved
 	// unbound target, the binding's city qualifier.
 	type redrivePlanEntry struct{ Session, City string }
@@ -474,12 +479,14 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				}
 			}
 			plan[key] = redrivePlanEntry{Session: planSession, City: planCity}
-			resetSessions = append(resetSessions, planSession)
 			continue
 		}
 		// Failed-unbound target: re-resolve from the recorded Agent name.
 		if td.Agent == "" {
 			continue // no agent recorded — cannot re-resolve (defensive)
+		}
+		if strings.HasPrefix(td.Detail, companyReasonAttemptsExhausted) && !body.IncludeFailed {
+			continue // a seat's bound target, filed here by an earlier redrive
 		}
 		session, city := resolveBinding(td.Agent)
 		// Scope: default (no --target) selects every failed-unbound target; a
@@ -492,10 +499,22 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			continue
 		}
 		plan[key] = redrivePlanEntry{Session: session, City: city}
-		resetSessions = append(resetSessions, session)
+	}
+	// A seat can be bound now to a session that a target outside this redrive
+	// names. Delivered: that session has the message, so the seat's own target is
+	// dropped below. Pending: it can still fail or follow its own seat elsewhere,
+	// so the seat's target stays failed for a later redrive.
+	for key, pt := range plan {
+		newKey := g.boundTargetKey(pt.City, pt.Session)
+		held, taken := r.Targets[newKey]
+		if !taken || held.Status == companyTargetFailed {
+			resetSessions = append(resetSessions, pt.Session)
+		} else if held.Status != companyTargetDelivered {
+			delete(plan, key)
+		}
 	}
 
-	if len(resetSessions) == 0 {
+	if len(plan) == 0 || (len(resetSessions) == 0 && len(unresolvable) > 0) {
 		if len(unresolvable) > 0 {
 			// Recoverable-but-unbound targets remain: 422, not a success-shaped
 			// empty reset.
@@ -509,28 +528,40 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 
 	if cerr := g.commitReceipt(r, func(cur *IngressReceipt) {
 		now := g.now().UTC()
-		for key, pt := range plan {
-			td, ok := cur.Targets[key]
-			if !ok {
-				continue
+		// Every planned target comes out before any goes back, so one that moves
+		// to a key another planned target is leaving never writes over it.
+		taken := make(map[string]TargetDelivery, len(plan))
+		for key := range plan {
+			if td, ok := cur.Targets[key]; ok {
+				taken[key] = td
+				delete(cur.Targets, key)
+			}
+		}
+		for key, td := range taken {
+			pt := plan[key]
+			newKey := g.boundTargetKey(pt.City, pt.Session)
+			if held, ok := cur.Targets[newKey]; ok {
+				if held.Status != companyTargetFailed {
+					// Delivered, or reset just now for another seat on this same
+					// session: a session is never posted to twice for one message.
+					continue
+				}
+				// A failed target this redrive was not asked to reset. File it under
+				// its agent, as an unbound seat's: the receipt stays failed, and the
+				// next redrive finds the session that seat is bound to.
+				held.Session = ""
+				cur.Targets[companyUnboundTargetKeyPrefix+held.Agent] = held
 			}
 			if td.Session != pt.Session {
 				// The session changed — a newly re-resolved unbound target (Session
 				// was ""), or a bound target whose live binding now names a different
-				// session (petra). Adopt the new session + city, re-derive the
-				// idempotency key (a new session is a genuinely new delivery), and
-				// relocate to the bound key namespace under the new session.
+				// session (petra). Re-derive the idempotency key: a new session is a
+				// genuinely new delivery. A same-name re-resolution leaves it
+				// untouched (gc dedups a re-post to the same session).
 				td.Session = pt.Session
-				td.City = pt.City
 				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
-				delete(cur.Targets, key)
-				key = companyBoundTargetKeyPrefix + pt.Session
-			} else if td.City != pt.City {
-				// Same session, city qualifier moved: update the city but keep the
-				// key and IdempotencyKey (gc dedups a re-post to the same session).
-				td.City = pt.City
 			}
-			// A same-session re-resolution leaves the IdempotencyKey untouched.
+			td.City = pt.City
 			td.Status = companyTargetPending
 			td.Attempts = 0
 			td.Detail = "operator_redrive"
@@ -541,7 +572,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			td.RequestID = ""
 			td.EventCursor = ""
 			td.UpdatedAt = now
-			cur.Targets[key] = td
+			cur.Targets[newKey] = td
 		}
 		cur.Status = ingressStatusRouting
 		cur.Reason = ""
