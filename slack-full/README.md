@@ -474,7 +474,10 @@ replies in a thread a seat started reach that seat in both company and
 non-company rooms, with two limits: in a company room thread enrolment lasts
 only as long as ingress receipts are kept (seven days), and a seat's post
 that fell back to the switchboard enrols nobody (top-level file uploads also
-write no thread row).
+write no thread row). A seat that already gets the room through gc, by a
+binding to its session or to its agent, or as a group participant, gets the
+reply that way alone. A session bound with `gc slack bind-company-agent
+--posts-only` posts through the agent's app and is never woken by its threads.
 
 ### Held inbound deliveries and dead-letter replay
 
