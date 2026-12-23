@@ -1751,8 +1751,9 @@ type slackEventEnvelope struct {
 	// message tagging the bot without an auth.test round trip (gp-4vq).
 	Authorizations []slackEventAuthorization `json:"authorizations,omitempty"`
 	// IsExtSharedChannel and ContextTeamID are read from verified envelopes
-	// strictly for fields-only install-check observability logs/records; they
-	// are never used for admission decisions.
+	// for the install check's fields-only logs and records. IsExtSharedChannel
+	// also opens the peer path's check of a bot of another company; it admits
+	// nothing by itself. ContextTeamID is never used for admission.
 	IsExtSharedChannel bool   `json:"is_ext_shared_channel,omitempty"`
 	ContextTeamID      string `json:"context_team_id,omitempty"`
 }

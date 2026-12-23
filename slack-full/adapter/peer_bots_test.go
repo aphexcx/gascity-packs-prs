@@ -198,6 +198,23 @@ func TestPeerBotsParseRejectsBadEntries(t *testing.T) {
 	}
 }
 
+func TestPeerBotsParseLinesPerHour(t *testing.T) {
+	reg := newTestPeerBotsRegistry(t, `{"peers": [
+	  {"label": "default", "app_id": "A1", "bot_id": "B1"},
+	  {"label": "none", "app_id": "A2", "bot_id": "B2", "lines_per_hour": 0},
+	  {"label": "more", "app_id": "A3", "bot_id": "B3", "lines_per_hour": 30}
+	]}`)
+	for i, want := range []int{defaultOutsideBotLinesPerHour, 0, 30} {
+		if got := reg.peers[i].linesPerHour(); got != want {
+			t.Errorf("entry %d: %d lines an hour, want %d", i, got, want)
+		}
+	}
+	path := writePeerBotsFile(t, t.TempDir(), `{"peers": [{"label": "x", "app_id": "A1", "bot_id": "B1", "lines_per_hour": -1}]}`)
+	if _, err := newPeerBotsRegistry(path); err == nil {
+		t.Error("a negative lines_per_hour was accepted")
+	}
+}
+
 func TestPeerBotsReloadStageCommit(t *testing.T) {
 	dir := t.TempDir()
 	path := writePeerBotsFile(t, dir, `{"peers": [{"label": "citadel", "bot_id": "B1"}]}`)

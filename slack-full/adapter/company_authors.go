@@ -24,8 +24,12 @@ type botResolveOutcome int
 const (
 	// botResolveOK: bots.info returned a live bot; see companyBotInfo.
 	botResolveOK botResolveOutcome = iota
-	// botResolveUnknown: a definitive negative (bot_not_found or deleted).
-	// Terminal for this message — the author is an unknown bot.
+	// botResolveUnknown: a definitive negative (bot_not_found, or deleted,
+	// which companyBotInfo.Deleted tells apart). Terminal for this message
+	// in a company room — the author is an unknown bot. bots.info knows only
+	// the bots installed in this workspace, so bot_not_found is also its
+	// answer for a bot of another company in a shared room; the peer path
+	// may still admit that one (matchOutsideBot).
 	botResolveUnknown
 	// botResolveTransient: ratelimit (honor Retry-After), timeout, 5xx, or
 	// network error. The caller parks the receipt non-terminally and the
@@ -196,7 +200,7 @@ func (r *botInfoResolver) fetch(botID string) (companyBotInfo, botResolveOutcome
 		}
 	}
 	if sr.Bot.Deleted {
-		return companyBotInfo{}, botResolveUnknown
+		return companyBotInfo{Deleted: true}, botResolveUnknown
 	}
 	return companyBotInfo{UserID: sr.Bot.UserID, AppID: sr.Bot.AppID, Name: sr.Bot.Name, Deleted: false}, botResolveOK
 }

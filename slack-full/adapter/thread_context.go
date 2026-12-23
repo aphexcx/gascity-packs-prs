@@ -447,8 +447,9 @@ func collapseLabel(s string) string {
 }
 
 // slackBotProfile is the subset of a message's bot_profile object the
-// classifier reads.
+// classifier and the peer path read.
 type slackBotProfile struct {
+	ID     string `json:"id"`
 	Name   string `json:"name"`
 	AppID  string `json:"app_id"`
 	UserID string `json:"user_id"`
