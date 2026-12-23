@@ -22,6 +22,10 @@ type CompanyBinding struct {
 	// stays the single admission owner and delivers wakes cross-city).
 	// Empty means the adapter's configured city.
 	City string `json:"city,omitempty"`
+	// PostsOnly makes the row name the app this session posts with and
+	// nothing else: it is never a wake target, in the room it names or
+	// through a thread the session posted in.
+	PostsOnly bool `json:"posts_only,omitempty"`
 }
 
 // companyBindingsFile is the on-disk JSON envelope for
@@ -110,13 +114,16 @@ func (b *CompanyBindings) SessionFor(room, agent string) (string, bool) {
 }
 
 // BindingFor returns the full singleton binding for (room, agent),
-// including its optional target city.
+// including its optional target city. A posts-only row binds nobody.
 func (b *CompanyBindings) BindingFor(room, agent string) (*CompanyBinding, bool) {
 	if b == nil {
 		return nil, false
 	}
 	bd, ok := b.byPair[companyBindingKey(room, agent)]
-	return bd, ok
+	if !ok || bd.PostsOnly {
+		return nil, false
+	}
+	return bd, true
 }
 
 // companyBindingsStore is the in-memory snapshot holder for the company

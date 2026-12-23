@@ -925,6 +925,39 @@ def test_bind_city_qualified(tmp_path: pathlib.Path, capsys):
         capsys.readouterr()
 
 
+def test_bind_posts_only(tmp_path: pathlib.Path, capsys):
+    """A posts-only row names the app a session posts with. It never takes a
+    room's wake away, and it is no session of the room for the spoof guard."""
+    import slack_company_outbound as outbound
+
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    capsys.readouterr()
+    base = ["bind-company-agent", "--room", "orchestrator-team", "--agent", "ollie"]
+
+    assert mod.main([*base, "--session", "ollie-desk", "--posts-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["posts_only"] is True
+    stored = json.loads(mod.company_bindings_path().read_text())["bindings"]
+    assert stored == [{"room": "orchestrator-team", "agent": "ollie",
+                       "session": "ollie-desk", "posts_only": True}]
+    assert outbound._session_for_binding(stored, "orchestrator-team", "ollie") is None
+
+    assert mod.main([*base, "--session", "ollie-desk", "--posts-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["action"] == "unchanged"
+
+    # An ordinary bind makes the row a wake row again.
+    assert mod.main([*base, "--session", "ollie-main"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["action"] == "replaced" and "posts_only" not in out
+    before = mod.company_bindings_path().read_bytes()
+    assert "posts_only" not in json.loads(before)["bindings"][0]
+
+    # The other way round would leave the room with nobody to wake.
+    assert mod.main([*base, "--session", "ollie-desk", "--posts-only"]) != 0
+    assert "ollie-main" in capsys.readouterr().err
+    assert mod.company_bindings_path().read_bytes() == before
+
+
 def test_bind_same_session_name_different_city_allowed(tmp_path: pathlib.Path, capsys):
     """The one-session-one-agent-per-room guard compares (session, city):
     the same session NAME in different cities is a different session."""

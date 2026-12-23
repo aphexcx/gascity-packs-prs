@@ -637,6 +637,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
     agent = args.agent.strip()
     session = args.session.strip()
     city = (getattr(args, "city", "") or "").strip()
+    posts_only = bool(getattr(args, "posts_only", False))
     if not session:
         raise DirectoryError("--session must be non-empty")
     # City is optional; when present it is interpolated into
@@ -656,7 +657,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
 
     # Non-fatal nicety: flag binding an agent that isn't a member of the room.
     for r in directory.get("rooms", []):
-        if r.get("name") == room and agent not in (r.get("members") or []):
+        if not posts_only and r.get("name") == room and agent not in (r.get("members") or []):
             print(
                 f"warning: agent {agent!r} is not a member of room {room!r}; "
                 f"it will never wake there",
@@ -689,23 +690,33 @@ def cmd_bind(args: argparse.Namespace) -> int:
     action = "created"
     for entry in entries:
         if entry.get("room") == room and entry.get("agent") == agent:
+            if posts_only and not entry.get("posts_only"):
+                raise DirectoryError(
+                    f"agent {agent!r} wakes session {entry.get('session')!r} in room {room!r}; "
+                    "a posts-only row would take that wake away. Name a room where the agent "
+                    "has no row")
             # The (room, agent) binding already exists: "replaced" when the
-            # session or city differs, "unchanged" when identical — never
+            # session, city or kind differs, "unchanged" when identical — never
             # "created", so an operator scripting on the action can't
             # misfire first-time side effects on an idempotent re-run.
             unchanged = (entry.get("session") == session
-                         and (entry.get("city") or "") == city)
+                         and (entry.get("city") or "") == city
+                         and bool(entry.get("posts_only")) == posts_only)
             action = "unchanged" if unchanged else "replaced"
             entry["session"] = session
+            if not posts_only:
+                entry.pop("posts_only", None)
             if city:
                 entry["city"] = city
             else:
                 entry.pop("city", None)
             break
     else:
-        new_entry = {"room": room, "agent": agent, "session": session}
+        new_entry: dict[str, Any] = {"room": room, "agent": agent, "session": session}
         if city:
             new_entry["city"] = city
+        if posts_only:
+            new_entry["posts_only"] = True
         entries.append(new_entry)
     entries.sort(key=lambda e: (e.get("room", ""), e.get("agent", "")))
 
@@ -718,6 +729,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
         "agent": agent,
         "session": session,
         **({"city": city} if city else {}),
+        **({"posts_only": True} if posts_only else {}),
         "action": action,
         "total_bindings": len(entries),
     }, indent=2))
@@ -868,7 +880,8 @@ def cmd_peers(args: argparse.Namespace) -> int:
                 f"the directory; dropped")
             continue
         per_room.setdefault(b_room, []).append(
-            {"agent": b_agent, "session": entry.get("session", "")})
+            {"agent": b_agent, "session": entry.get("session", ""),
+             **({"posts_only": True} if entry.get("posts_only") else {})})
 
     # DM bindings are per-agent singletons (no room); drop any referencing an
     # agent no longer in the directory (surfaced as a warning, reader-side rule).
@@ -948,6 +961,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="gc city hosting the session when it differs from the adapter's "
              "own city (city-qualified binding; the adapter needs a matching "
              "SLACK_COMPANY_CITY_APIS entry)")
+    p_bind.add_argument(
+        "--posts-only", action="store_true",
+        help="The row only names the app this session posts with; it never "
+             "wakes the session.")
     p_bind.set_defaults(func=cmd_bind)
 
     p_bind_dm = sub.add_parser(
