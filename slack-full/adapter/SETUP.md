@@ -393,7 +393,8 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
 - `wake` and `immediate_channels` still parse for configuration compatibility.
   They have no effect: every channel is immediate. Startup logs that change
   once. Keeping the keys avoids breaking existing operator files on upgrade.
-- Failed forwards alone enter an in-memory FIFO. Later human, batch or peer
+- Failed forwards, and lines held over the hourly cap, enter an in-memory
+  FIFO; nothing else does. Later human, batch or peer
   deliveries carry whole queued posts when they fit the reminder budget.
   `[N omitted — awaiting delivery]` reports the remaining queue in both modes.
   There is no per-item clip or 20-item eviction. An oversized head rides whole
@@ -466,19 +467,19 @@ then admits the post only when one entry holds both the `app_id` and the
 }
 ```
 
-1. Find the ids. After the bot's next post in the room, the adapter's log has
-   the line `peer-bot: unlisted bot of another company …` with its `bot_id`,
-   `app_id` and `bot_user_id`. Check with the other company that they are its
-   bot's.
+1. Find the ids. When the bot posts in the room, the adapter logs, once an
+   hour, a line `peer-bot: unlisted bot of another company …` with its
+   `bot_id`, `app_id` and `bot_user_id`. Check with the other company that
+   they are its bot's.
 2. List all three. The app id and one of the other two are the least that
    admits a post: one id never does, nor two ids from two entries. When an
    event names a user that its `bot_profile` does not name, the entry must
    name that user.
 3. Send the adapter a SIGHUP. The next post logs `peer-bot: delivered
-   immediate post` with the label, or the reason it was dropped. No line at
-   all means Slack sent no event: check that the app is in the room and
-   subscribes to its messages (`message.channels`, or `message.groups` for a
-   private room).
+   immediate post` with the label, or the reason it was dropped (each reason
+   once an hour). If the bot never left a line, Slack sent no event for it:
+   check that the app is in the room and subscribes to its messages
+   (`message.channels`, or `message.groups` for a private room).
 
 The other company does the same on its side for your bot.
 
@@ -488,15 +489,22 @@ The other company does the same on its side for your bot.
   deleted from your workspace, and any post while `bots.info` is failing.
 - An unlisted bot of another company is dropped even when it tags the bot
   user. The tag logs its own line and alarms, as above.
-- Every line of such a bot, tag or not, takes one place of
-  `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` (default 6 an hour per bot, all rooms
-  together). Two assistants that hear each other's every line would otherwise
-  answer each other without end. Over the cap a line is held and rides the
-  channel's next delivery without a wake; a held tag also alarms. Raise the
-  setting when the two talk more than that. It raises the cap of unlisted
-  bots' tags too, and `0` means these lines never wake the session.
-- When the other company's app is installed in your workspace too,
-  `bots.info` knows it. It is then an ordinary peer: one id is enough and
+- At most 6 lines an hour of such a bot, tags or not, all rooms together,
+  reach the session. Two assistants that hear each other's every line would
+  otherwise answer each other without end. Over the cap a line is held and
+  rides the channel's next delivery without a wake; a restart before that
+  loses it. The first held line of an hour logs `bot of another company over
+  the hourly cap` with the ids; a held tag logs every time and alarms.
+- To hear one bot more often, give its entry `"lines_per_hour": 30` and send a
+  SIGHUP; `0` means its lines never wake the session. The setting is that
+  bot's alone. `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` does not touch it, and it
+  does not let unlisted bots in more often. A bot `bots.info` knows ignores
+  it.
+- An adapter from before this setting refuses a `peer_bots.json` that has it,
+  and then does not start. Add it only once the new adapter runs, and take it
+  out before you go back to an older one.
+- A bot that posts from an install in your own workspace is known to
+  `bots.info`, whoever runs it. It is an ordinary peer: one id is enough and
   there is no cap.
 - Company rooms do not use this list.
 

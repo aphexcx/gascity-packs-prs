@@ -29,8 +29,25 @@ type peerBotEntry struct {
 	AppID     string `json:"app_id,omitempty"`
 	BotID     string `json:"bot_id,omitempty"`
 	BotUserID string `json:"bot_user_id,omitempty"`
+	// LinesPerHour caps the lines of a bot of another company that wake the
+	// session: nil is defaultOutsideBotLinesPerHour, 0 is none. A bot this
+	// workspace knows has no cap. An adapter from before this key refuses
+	// the file.
+	LinesPerHour *int `json:"lines_per_hour,omitempty"`
 	// Deprecated: every allowlisted peer now wakes on arrival.
 	Wake bool `json:"wake,omitempty"`
+}
+
+// defaultOutsideBotLinesPerHour is enough for a short exchange with another
+// company's assistant, not for an endless one. It is a setting of its own:
+// hearing a listed bot more often must not let unlisted ones in more often.
+const defaultOutsideBotLinesPerHour = 6
+
+func (p peerBotEntry) linesPerHour() int {
+	if p.LinesPerHour == nil {
+		return defaultOutsideBotLinesPerHour
+	}
+	return *p.LinesPerHour
 }
 
 // peerBotsFile is the on-disk shape of peer_bots.json.
@@ -91,7 +108,12 @@ func (r *peerBotsRegistry) logBotLine(reason, fate string, msg slackMessageEvent
 	if r != nil {
 		limiter = &r.dropLogs
 	}
-	if limiter.allow(botID+"|"+reason, time.Now()) {
+	// A post without a bot id is told apart by the other ids it declares.
+	author := botID
+	if author == "" {
+		author = appID + "|" + botUserID
+	}
+	if limiter.allow(author+"|"+reason, time.Now()) {
 		log.Printf("peer-bot: %s chan=%q ts=%q bot_id=%q app_id=%q bot_user_id=%q — %s",
 			reason, msg.Channel, msg.TS, botID, appID, botUserID, fate)
 	}
@@ -158,6 +180,9 @@ func parsePeerBots(diskPath string) (*peerBotsSnapshot, error) {
 		}
 		if p.AppID == "" && p.BotID == "" && p.BotUserID == "" {
 			return nil, fmt.Errorf("peer bots: entry %d (%q) has no app_id, bot_id, or bot_user_id", i, p.Label)
+		}
+		if p.LinesPerHour != nil && *p.LinesPerHour < 0 {
+			return nil, fmt.Errorf("peer bots: entry %d (%q) has a negative lines_per_hour", i, p.Label)
 		}
 	}
 	immediate := make(map[string]bool, len(stored.ImmediateChannels))
@@ -531,7 +556,8 @@ func unknownBotLabel(msg slackMessageEvent, botID string, info companyBotInfo) s
 // then uses the ordinary single-message composer, delivery receipt and dedup
 // path. A bot of another company, which bots.info does not know, is admitted
 // in a room shared with it when the list names both its ids, every line under
-// that same cap (gp-t13tc). No line is dropped without a log line.
+// the hourly cap of its entry (gp-t13tc). No line is dropped without a log
+// line.
 // A bot's text does not grant aliases or change channel ownership.
 func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMessageEvent) {
 	// Only plain "message" events. A peer post @-mentioning our bot ALSO
@@ -804,9 +830,13 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		TS: msg.TS, ThreadTS: msg.ThreadTS, Text: body, Files: files, inbound: inbound}
 	lostForSession := func() { tagNotDelivered("lost for a mention-only session", info) }
 	// Every line of a bot of another company, tag or not, is under the hourly
-	// cap of an unlisted bot's tags: both sides hear each other's every line,
-	// so without it two assistants could answer each other without end.
+	// cap of its entry: both sides hear each other's every line, so without
+	// it two assistants could answer each other without end.
 	capped := unlisted || outside
+	perHour := cfg.peerBotTags.unlistedPerHour()
+	if outside {
+		perHour = entry.linesPerHour()
+	}
 	overCap := func() {
 		if !tagged {
 			cfg.peerBots.logBotLine(botOutsideOverCap, "held for the channel's next delivery", msg, botID, info.AppID, info.UserID)
@@ -847,7 +877,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	// rides the channel's next delivery, like a failed forward, and a tag
 	// also the room's next bot-tag injection into its mention-only sessions
 	// (gp-00be item 8).
-	if capped && !cfg.peerBotTags.admit(botID, msg.Channel, msg.TS) {
+	if capped && !cfg.peerBotTags.admit(botID, msg.Channel, msg.TS, perHour) {
 		cfg.peerContext.add(item)
 		overCap()
 		return

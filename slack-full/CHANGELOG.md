@@ -65,10 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when one entry names both the `app_id` and the `bot_id` (or `bot_user_id`)
   that Slack's event declares; one id is not enough. The self-guard, the
   contradiction checks and the check for a person posting through an app run
-  on the declared ids first. Every line of such a bot counts against
-  `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` (default 6 an hour), so two assistants
-  cannot answer each other without end. A bot this workspace knows is
-  admitted as before. See
+  on the declared ids first. At most 6 lines an hour of such a bot wake the
+  session, so two assistants cannot answer each other without end;
+  `lines_per_hour` in the bot's entry changes that for that bot alone. An
+  older adapter refuses a file with that key: take it out before going back.
+  A bot this workspace knows is admitted as before. See
   [SETUP.md](adapter/SETUP.md#a-bot-of-another-company).
 - **No bot's line is dropped in silence** (gp-t13tc). Each reason logs one
   line per bot an hour, with the bot's ids. Until now a bot `bots.info` did
