@@ -29,7 +29,8 @@ gc slack company-redrive (--receipt <id> | --origin <team>:<channel>:<ts>) \
   `--origin`.
 - `--origin <team>:<channel>:<ts>` — select the receipt by message origin.
 - `--target <session>` — restrict to this target session; repeatable.
-  Default is every `failed` target.
+  Default is every `failed` target. Sessions of the same name in two cities
+  are both selected.
 - `--include-failed` — **required** to touch a target whose detail begins
   `attempts_exhausted`.
 

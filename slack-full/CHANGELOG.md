@@ -87,6 +87,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer, or is too old to list bindings by room, the direct copy still goes
   out.
 
+- **Two seats on sessions of the same name in two cities each get their
+  message** (gp-qthtw). A receipt filed a delivery under the session name
+  alone, so a rebound seat's delivery could be dropped for the other seat's
+  and the receipt still said `delivered`. Another city's target now carries
+  its city; receipts saved before are read and finished under the new key. When
+  the session is gone, a retry now also follows a binding that changed only its
+  city, and a redrive no longer writes over another seat's failed delivery.
+
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries
   of the same alarm keep their key across restarts. After the first 1,000

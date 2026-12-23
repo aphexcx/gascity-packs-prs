@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -77,7 +78,7 @@ func TestDeliverCrossCityUsesMappedAPIBase(t *testing.T) {
 
 	g := &companyGateway{
 		cfg: config{
-			cityName:        "gas-city-inc",
+			cityName:        "example-city",
 			gcAPIBase:       own.URL,
 			companyCityAPIs: map[string]string{"platform": other.URL},
 		},
@@ -136,7 +137,7 @@ func TestEnsureTargetsRecordsBindingCity(t *testing.T) {
 	}
 	room, _ := dir.RoomByChannel("T0AAAAAAA", "C0AAAAAAA")
 	agent, _ := dir.AgentByName("ollie")
-	g := &companyGateway{cfg: config{cityName: "gas-city-inc"}}
+	g := &companyGateway{cfg: config{cityName: "example-city"}}
 	r := &IngressReceipt{ID: "in-test"}
 	g.ensureTargets(r, room, []frozenWake{{Agent: *agent, Kind: "ambient"}}, bindings, time.Now())
 	found := false
@@ -150,5 +151,29 @@ func TestEnsureTargetsRecordsBindingCity(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("no bound target recorded: %+v", r.Targets)
+	}
+}
+
+// TestBoundTargetKeys: one key per session a message can be posted to, never
+// the key of an unbound agent, whatever a session or a city is called.
+func TestBoundTargetKeys(t *testing.T) {
+	g := &companyGateway{cfg: config{cityName: "home"}}
+	if empty, written := g.boundTargetKey("", "teams.pm"), g.boundTargetKey("home", "teams.pm"); empty != written {
+		t.Errorf("own city left empty gives %q, written out %q; want one key", empty, written)
+	}
+	seen := map[string][2]string{}
+	for _, at := range [][2]string{
+		{"", "teams.pm"}, {"two", "teams.pm"}, {"three", "teams.pm"},
+		{"", "two\x00teams.pm"}, {"two", "a\x00teams.pm"}, {"two\x00a", "teams.pm"},
+		{"", companyUnboundTargetKeyPrefix + "ollie"}, {"two", companyUnboundTargetKeyPrefix + "ollie"},
+	} {
+		key := g.boundTargetKey(at[0], at[1])
+		if other, taken := seen[key]; taken {
+			t.Errorf("%q and %q share the key %q", other, at, key)
+		}
+		seen[key] = at
+		if strings.HasPrefix(key, companyUnboundTargetKeyPrefix) {
+			t.Errorf("%q has the key of an unbound agent: %q", at, key)
+		}
 	}
 }
