@@ -597,29 +597,38 @@ func (l *outsideLane) switchboard(t *testing.T, ts, words string) {
 	awaitLane(t, l.cfg)
 }
 
-// The second app's copy is held over the cap and rides a person's message
-// before the switchboard's copy comes. The mention-only session never saw the
-// channel copy: the tag is still owed to it, with its line and its alarm, once.
+// A tag held over the cap rides a person's message in the channel between the
+// two apps' copies. The mention-only session never sees that channel copy:
+// the tag stays owed to it, with its line and its alarm, once, whichever
+// app's copy came first.
 func TestPeerBot_OutsideCompanyBotTagThatRodeTheChannelIsStillOwed(t *testing.T) {
-	logs := captureLogs(t)
-	l := newOutsideLane(t, 0)
-	l.secondApp(t, "300.000001", "held words")
-	processSlackEvent(l.cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, humanEnvelope(t, "Ev-human", "C1", "300.000002", "a person writes"), func() {})
-	awaitLane(t, l.cfg)
-	if n := l.cfg.peerContext.count("C1"); n != 0 {
-		t.Fatalf("%d lines still held, want the line to have ridden the person's message", n)
-	}
-	l.switchboard(t, "300.000001", "held words")
-	l.switchboard(t, "300.000001", "held words")
+	for _, secondAppFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("second app first=%t", secondAppFirst), func(t *testing.T) {
+			logs := captureLogs(t)
+			l := newOutsideLane(t, 0)
+			first, second := l.switchboard, l.secondApp
+			if secondAppFirst {
+				first, second = second, first
+			}
+			first(t, "300.000001", "held words")
+			processSlackEvent(l.cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, humanEnvelope(t, "Ev-human", "C1", "300.000002", "a person writes"), func() {})
+			awaitLane(t, l.cfg)
+			if n := l.cfg.peerContext.count("C1"); n != 0 {
+				t.Fatalf("%d lines still held, want the line to have ridden the person's message", n)
+			}
+			second(t, "300.000001", "held words")
+			l.switchboard(t, "300.000001", "held words")
 
-	if n := countLines(logs.String(), "tag of our bot user held over the hourly cap"); n != 1 {
-		t.Errorf("the tag logged %d times, want 1", n)
-	}
-	if n := len(l.alarms.snapshot()); n != 1 {
-		t.Errorf("%d alarms, want 1", n)
-	}
-	if held := l.cfg.peerBotTags.takeHeldForSessions("C1"); len(held) != 1 || held[0].item.TS != "300.000001" {
-		t.Errorf("held for the mention-only session = %+v, want the one tag", held)
+			if n := countLines(logs.String(), "tag of our bot user held over the hourly cap"); n != 1 {
+				t.Errorf("the tag logged %d times, want 1", n)
+			}
+			if n := len(l.alarms.snapshot()); n != 1 {
+				t.Errorf("%d alarms, want 1", n)
+			}
+			if held := l.cfg.peerBotTags.takeHeldForSessions("C1"); len(held) != 1 || held[0].item.TS != "300.000001" {
+				t.Errorf("held for the mention-only session = %+v, want the one tag", held)
+			}
+		})
 	}
 }
 
