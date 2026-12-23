@@ -845,12 +845,15 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		if len(cfg.mentionOnly.ForChannel(msg.Channel)) > 0 {
 			cfg.peerBotTags.holdForSessions(item, botID)
 		}
-		tagNotDelivered("held over the hourly cap", info)
+		cfg.peerBotTags.overCap(msg, botID, unknownBotLabel(msg, botID, info), perHour)
 	}
 	// Like an urgent human arrival, deliver older buffered messages first.
 	// No twin is withheld: a queued same-ts copy can settle normally, and
-	// the delivered-ID check below then suppresses this duplicate.
-	cfg.coalescer.flushAheadOf(msg.Channel, "")
+	// the delivered-ID check below then suppresses this duplicate. A line
+	// over the cap wakes nobody, so it leaves them where they are.
+	if !capped || cfg.peerBotTags.wouldAdmit(botID, msg.Channel, msg.TS, perHour) {
+		cfg.coalescer.flushAheadOf(msg.Channel, "")
+	}
 	release := cfg.coalescer.holdDelivery(msg.Channel)
 	defer release()
 	// The channel copy is delivered, or queued (a queued copy owns
@@ -861,17 +864,25 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	// tag still owes the room's mention-only sessions their copy. It
 	// settles on its own per-session claims and records, not on the
 	// channel's (gp-00be item 4): a session already reached is skipped. A
-	// capped bot's line only when it was admitted. An outside bot's line held
-	// from a copy that did not see the tag is held as a tag now.
-	delivered := cfg.deliveredIDs.seen("", msg.Channel, msg.TS)
-	if delivered || cfg.peerContext.contains(msg.Channel, msg.TS) {
-		if tagged && (!capped || cfg.peerBotTags.admittedOrigin(botID, msg.Channel, msg.TS)) {
+	// capped bot's line only when it was admitted. When no copy before this
+	// one saw the tag (firstTagged), no session was reached: the tag takes
+	// the room's held tags along, and an outside bot's line that was held is
+	// held as a tag now, also when it has ridden a channel delivery since.
+	if cfg.deliveredIDs.seen("", msg.Channel, msg.TS) || cfg.peerContext.contains(msg.Channel, msg.TS) {
+		if !tagged {
+			return
+		}
+		firstTagged := cfg.peerBotTags.takeUntagged(msg.Channel, msg.TS)
+		if !capped || cfg.peerBotTags.admittedOrigin(botID, msg.Channel, msg.TS) {
 			pending, _ := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
-			deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, false, lostForSession)
-		} else if tagged && outside && !delivered {
+			deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, firstTagged, lostForSession)
+		} else if firstTagged {
 			overCap()
 		}
 		return
+	}
+	if !tagged {
+		cfg.peerBotTags.noteUntagged(msg.Channel, msg.TS)
 	}
 	// Over the hourly cap a capped bot's line is held, never a wake: it
 	// rides the channel's next delivery, like a failed forward, and a tag

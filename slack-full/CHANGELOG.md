@@ -71,6 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   older adapter refuses a file with that key: take it out before going back.
   A bot this workspace knows is admitted as before. See
   [SETUP.md](adapter/SETUP.md#a-bot-of-another-company).
+- **A bot's line held over the hourly cap** (gp-t13tc) no longer pushes out
+  the messages people wrote that still wait in the channel's buffer. With two
+  apps in a room, a held tag now reaches the room's mention-only sessions with
+  the next tag, whichever app's copy of that tag comes first. The alarm mail
+  names a cap only when a cap held the tag.
 - **No bot's line is dropped in silence** (gp-t13tc). Each reason logs one
   line per bot an hour, with the bot's ids. Until now a bot `bots.info` did
   not know, the adapter's own post and a post without text left no line, and

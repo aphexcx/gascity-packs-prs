@@ -70,10 +70,11 @@ type botTagAlarm struct {
 	// delivered alarm, this one included; one tag (bot, channel, ts) counts
 	// once however many ways it failed (gp-00be item 5).
 	Held int `json:"held"`
-	// Admitted counts this bot's lines admitted under an hourly cap in the
-	// last hour, against Cap.
-	Admitted int `json:"admitted"`
-	Cap      int `json:"cap"`
+	// Capped: the hourly cap Cap held the latest tag. Admitted counts the
+	// bot's lines admitted under it in the last hour.
+	Capped   bool `json:"capped,omitempty"`
+	Admitted int  `json:"admitted"`
+	Cap      int  `json:"cap"`
 	// Key identifies this exact alarm across attempts and restarts. A
 	// changed alarm needs a fresh key even within the same clock tick.
 	Key string `json:"key"`
@@ -135,11 +136,14 @@ type peerBotTags struct {
 	perHour  int
 	now      func() time.Time
 	admitted map[string][]time.Time // bot id -> admissions inside the window
-	caps     map[string]int         // bot id -> the cap its last line was held to
 	// origins: bot|channel|ts of each admission inside the window, so a
 	// second copy of one tag (another app's) reuses its admission
 	// (gp-00be item 4).
 	origins map[string]time.Time
+	// untagged: channel|ts of each line that came first in the copy of an
+	// app that did not see a tag of ours in it. The first copy that does see
+	// one still owes the room's mention-only sessions the tag.
+	untagged map[string]time.Time
 	// heldForSessions: per channel, tags held over the cap in a room with
 	// mention-only sessions, for the room's next bot-tag injection
 	// (gp-00be item 8). In memory: a restart loses them, as it loses the
@@ -163,7 +167,7 @@ type heldSessionTag struct {
 
 func newPeerBotTags(perHour int, send botTagAlarmSend) *peerBotTags {
 	return &peerBotTags{perHour: perHour, now: time.Now, send: send,
-		admitted: map[string][]time.Time{}, caps: map[string]int{}, origins: map[string]time.Time{},
+		admitted: map[string][]time.Time{}, origins: map[string]time.Time{}, untagged: map[string]time.Time{},
 		heldForSessions: map[string][]heldSessionTag{}, bots: map[string]*botTagBotState{}}
 }
 
@@ -253,7 +257,6 @@ func (t *peerBotTags) admit(botID, channel, ts string, perHour int) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.caps[botID] = perHour
 	if t.admittedLocked(botID, channel, ts) {
 		return true
 	}
@@ -265,6 +268,47 @@ func (t *peerBotTags) admit(botID, channel, ts string, perHour int) bool {
 	t.admitted[botID] = append(recent, now)
 	t.origins[botID+"|"+botTagOriginKey(channel, ts)] = now
 	return true
+}
+
+// wouldAdmit reports whether admit would take the line now, at no charge.
+func (t *peerBotTags) wouldAdmit(botID, channel, ts string, perHour int) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.admittedLocked(botID, channel, ts) || len(t.recentLocked(botID)) < perHour
+}
+
+// noteUntagged records that the first copy of a line did not see a tag of
+// ours in it. Copies of one line come within seconds; the window is ample.
+func (t *peerBotTags) noteUntagged(channel, ts string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	for k, at := range t.untagged {
+		if now.Sub(at) >= unlistedBotTagWindow {
+			delete(t.untagged, k)
+		}
+	}
+	t.untagged[botTagOriginKey(channel, ts)] = now
+}
+
+// takeUntagged reports, once, that no copy of the line has seen a tag of ours
+// before this one.
+func (t *peerBotTags) takeUntagged(channel, ts string) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key := botTagOriginKey(channel, ts)
+	_, ok := t.untagged[key]
+	delete(t.untagged, key)
+	return ok
 }
 
 // admittedOrigin reports whether this bot's line (channel, ts) was admitted
@@ -344,6 +388,15 @@ func (t *peerBotTags) recentLocked(botID string) []time.Time {
 // The tag is kept until an alarm carrying it is delivered: a failed send
 // leaves the next tag free to alarm again with everything still owed.
 func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, label string) {
+	t.report(reason, msg, botID, label, nil)
+}
+
+// overCap is notDelivered for a tag the hourly cap perHour held.
+func (t *peerBotTags) overCap(msg slackMessageEvent, botID, label string, perHour int) {
+	t.report("held over the hourly cap", msg, botID, label, &perHour)
+}
+
+func (t *peerBotTags) report(reason string, msg slackMessageEvent, botID, label string, perHour *int) {
 	log.Printf("peer-bot: tag of our bot user %s chan=%q ts=%q bot_id=%q label=%q",
 		reason, msg.Channel, msg.TS, botID, label)
 	if t == nil {
@@ -373,12 +426,11 @@ func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, 
 	if origin != nil {
 		reasons = origin.Reasons
 	}
-	perHour, ok := t.caps[botID]
-	if !ok {
-		perHour = t.perHour
-	}
 	alarm := botTagAlarm{BotID: botID, Label: label, Reason: strings.Join(reasons, "; "), Channel: msg.Channel, TS: msg.TS,
-		Held: b.held(), Admitted: len(t.recentLocked(botID)), Cap: perHour}
+		Held: b.held()}
+	if perHour != nil {
+		alarm.Capped, alarm.Admitted, alarm.Cap = true, len(t.recentLocked(botID)), *perHour
+	}
 	if p := b.Pending; p != nil && p.Key != "" && p.Channel == alarm.Channel && p.TS == alarm.TS &&
 		p.Held == alarm.Held && p.Reason == alarm.Reason {
 		// Retry the saved payload, including its original label and hourly
@@ -536,17 +588,20 @@ func botTagAlarmSender(mail func(key, subject, body string) error, ladder []time
 
 func botTagAlarmText(a botTagAlarm) (subject, body string) {
 	subject = fmt.Sprintf("SLACK BOT TAG NOT DELIVERED: %s (bot_id %s)", a.Label, a.BotID)
-	body = strings.Join([]string{
+	lines := []string{
 		"A bot tagged this adapter's bot user, and the line was not delivered at once.",
 		fmt.Sprintf("bot_id=%s label=%q", a.BotID, a.Label),
 		fmt.Sprintf("latest: %s chan=%s ts=%s", a.Reason, a.Channel, a.TS),
 		fmt.Sprintf("tags of this bot not delivered at once since its last alarm: %d", a.Held),
-		fmt.Sprintf("lines of this bot admitted under its hourly cap in the last hour: %d of %d", a.Admitted, a.Cap),
+	}
+	if a.Capped {
+		lines = append(lines, fmt.Sprintf("lines of this bot admitted under its hourly cap in the last hour: %d of %d", a.Admitted, a.Cap))
+	}
+	lines = append(lines,
 		"Held lines ride the channel's next delivery; a restart loses them. Every such line is in the adapter log.",
-		"To let an unlisted bot through, list it in peer_bots.json and SIGHUP the adapter. Until then SLACK_UNLISTED_BOT_TAGS_PER_HOUR caps its tags.",
-		"A bot of another company needs its app_id there and its bot_id or bot_user_id; the adapter log names them. It keeps a cap when listed: lines_per_hour in its entry.",
-	}, "\n")
-	return subject, body
+		"To let an unlisted bot through, list it in peer_bots.json and SIGHUP the adapter. Until then a bot of this workspace gets through only when it tags us, SLACK_UNLISTED_BOT_TAGS_PER_HOUR times an hour, and a bot of another company not at all.",
+		"A bot of another company needs its app_id there and its bot_id or bot_user_id; the adapter log names them. It keeps a cap when listed: lines_per_hour in its entry.")
+	return subject, strings.Join(lines, "\n")
 }
 
 // deliverBotTagToMentionOnly gives an admitted bot tag to the room's
