@@ -31,7 +31,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a seat's post that fell back to the switchboard enrols nobody (top-level
   file uploads still write no thread row).
 
+- **Posts-only rows** (gp-78nmn). `gc slack bind-company-agent --posts-only`
+  lets a second session post through an agent's app without waking it for
+  replies in the threads it posted in. The rows are a list of their own
+  (`posts_only`) in `company_bindings.json`. An older adapter does not read
+  the list, so with the pack pin moved back the session posts through the
+  switchboard app again; an older `bind-company-agent` drops the list when it
+  writes the file.
+
+### Changed
+
+- **A seat's text is no longer escaped because of the room** (gp-nqoct).
+  Company-room replies, syntheses, DMs, group DMs, delegations and results
+  now send Slack the same text `publish-to-channel` sends: tags of people and
+  agents, links and broadcasts are live, and mapped plain `@handle` words
+  become mentions. The adapter does that rewrite for both, through the new
+  internal route `POST /internal/mentions`. The service still puts one mention
+  of its own first in a delegation or a result, from a validated id, and the
+  tilde guard is unchanged. A further seat tagged in the body of a delegation or a
+  result wakes as `peer_input`. The check that kept
+  only proven people's tags live is gone, with its internal route
+  `/internal/company/reply-bots`. To get this, move the pack's pin and restart
+  the adapter. Until the restart, tags already work and plain `@handle` words
+  stay plain, with a warning on stderr; and the old adapter still wakes a further
+  seat tagged in a delegation as a second delegate.
+
 ### Fixed
+
+- **A session id is looked up by its stored record** (gp-h8b9v). The adapter
+  asked gc's session endpoint who was posting. That endpoint also gathers live
+  state and can take longer than the 3 seconds a post waits, so a seat's post
+  went out on the switchboard app and a thread reply did not reach it. The
+  adapter now asks for the session's record, which holds the same names. A
+  name or an alias, and whatever is not a session's record, still goes to the
+  session endpoint.
+- **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
+  adapter asked gc before every post which session was posting, and after 3
+  seconds took a seat for an ordinary session. It now remembers the answer by
+  session id and asks again in the background once it is 5 minutes old; an
+  answer slower than the wait serves the next post. Who is woken is still asked
+  of gc every time. A post or upload that still goes out on the switchboard app for want
+  of an answer says so: `own_app=session_lookup_failed` in the receipt and one
+  sentence on stderr.
+- **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
+  untagged reply in a thread a seat posted in was sent straight to the seat
+  even when gc already delivered the room to it through a binding to its
+  agent, so the seat got the reply twice. gc lists no such binding when
+  asked by session, so the adapter now also asks by room. If gc cannot
+  answer, or is too old to list bindings by room, the direct copy still goes
+  out.
 
 - **Adapter env files that hold shell code** (gp-lwp7m). The `gc slack`
   commands no longer pick single lines out of an adapter env file that only

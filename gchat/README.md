@@ -190,9 +190,10 @@ message naming the room and its exact id as Google gives it. Ask the owner
 to reply with the returned code alone, nothing else, and pass that reply as
 `gc gchat join --space spaces/ID --yes spaces/DM/messages/ID`. The code is
 random, belongs to that room, and expires after 24 hours. The approval record
-stores only its hash, and the join audit contains no code. Ordinary outgoing
-and incoming message text retains its existing storage and may contain the
-code. A new request replaces it. The adapter checks the sender, the direct
+stores only its hash, and the join audit contains no code. The saved text of an
+incoming message may contain the code, and so may that of an outgoing one still
+being sent or recorded, or finished before the adapter dropped such text. A new
+request replaces it. The adapter checks the sender, the direct
 message's room and creation time, and that the whole reply is the code (letter
 case and surrounding whitespace ignored), then saves its use before
 one write naming the identity herself. An already joined room needs no yes
@@ -544,7 +545,12 @@ The wrappers make no event, binding or session lookup.
 
 Publish, reply and upload print an idempotency key to stderr **before** sending.
 Keep that key and pass `--idempotency-key KEY` on every retry of the same send,
-including after a timeout. A new invocation without a key creates a new send.
+with the same text, including after a timeout. A new invocation without a key
+creates a new send. Once a send is delivered and settled, or its failure is
+returned, the adapter keeps only a digest of its text. A retry that still has
+something to post or record then takes the text from its own request; if that is
+another text, it is refused as `permanent`, with nothing posted or recorded. So
+is a text of several parts that an updated adapter would cut in another way.
 JSON output reports `delivered` and `recorded` separately. Delivery failure
 exits nonzero; delivery without transcript recording exits zero with a warning.
 Inspect `reason`, `failure_kind` and `retry_after` (nanoseconds) before retrying.
@@ -554,6 +560,9 @@ one INFO line with its operation, destination ids, answered message, key,
 posted message id and session; the text is excluded. The ledger keeps the
 answered message and known space name. Rolling back drops those optional
 fields on the next save; existing delivery receipts and destinations survive.
+An older adapter does not know the digests either: after rolling back, send a
+message that had failed again with a new key, and do not retry a delivered one
+that gc refused to record.
 
 All network commands use `/v0/city/$GC_CITY_NAME/svc/gchat/<route>` at
 `GC_API_BASE_URL`; mutations include `X-GC-Request: gc-gchat`. Publish and reply

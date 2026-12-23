@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import http.client
 import json
 import os
 import pathlib
@@ -468,9 +467,7 @@ def _slack_api_base() -> str:
     return os.environ.get("SLACK_API_BASE_URL", DEFAULT_SLACK_API_BASE).rstrip("/")
 
 
-def _slack_api_call(
-    method: str, params: dict[str, Any], token: str, api_base: str, *, timeout: float = 10,
-) -> dict[str, Any]:
+def _slack_api_call(method: str, params: dict[str, Any], token: str, api_base: str) -> dict[str, Any]:
     """GET a Slack Web API method. Returns the parsed JSON body.
 
     Raises :class:`MembershipCheckError` on any transport/decoding failure.
@@ -484,7 +481,7 @@ def _slack_api_call(
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as exc:
         raise MembershipCheckError(f"{method} -> HTTP {exc.code}") from exc
@@ -497,49 +494,6 @@ def _slack_api_call(
     if not isinstance(parsed, dict):
         raise MembershipCheckError(f"{method}: response is not an object")
     return parsed
-
-
-def switchboard_proof_unavailability(team_id: str) -> str | None:
-    """Return why switchboard users.info proof cannot run for team_id, or None.
-
-    Loads the adapter env file if needed. Never includes env values in the
-    returned diagnostic.
-    """
-    file_is_plain = common._maybe_load_adapter_env()
-    token = os.environ.get("SLACK_BOT_TOKEN", "").strip()
-    workspace_id = os.environ.get("SLACK_WORKSPACE_ID", "").strip()
-    reasons: list[str] = []
-    if not token:
-        reasons.append("SLACK_BOT_TOKEN is missing")
-    if not workspace_id:
-        reasons.append("SLACK_WORKSPACE_ID is missing")
-    elif workspace_id != team_id:
-        reasons.append("SLACK_WORKSPACE_ID does not match turn workspace")
-    if reasons and not file_is_plain:
-        reasons.insert(0, "the adapter settings file is not plain KEY=value lines")
-    return "; ".join(reasons) if reasons else None
-
-
-def is_human_member(team_id: str, member_id: str, *, timeout: float) -> bool:
-    """Use the workspace switchboard's users:read scope, never the posting seat's token."""
-    # Slackbot is the exception to Slack's is_bot classification.
-    if member_id == "USLACKBOT":
-        return False
-    try:
-        token = _switchboard_token()
-        workspace_id = os.environ.get("SLACK_WORKSPACE_ID", "").strip()
-        if not token or not workspace_id or team_id != workspace_id:
-            return False
-        data = _slack_api_call("users.info", {"user": member_id}, token, _slack_api_base(),
-                               timeout=timeout)
-    except (MembershipCheckError, OSError, http.client.HTTPException, ValueError):
-        return False
-    user = data.get("user")
-    if data.get("ok") is not True or not isinstance(user, dict) or user.get("id") != member_id:
-        return False
-    profile = user.get("profile", {})
-    return (user.get("is_bot") is False and user.get("is_app_user", False) is False
-            and isinstance(profile, dict) and not profile.get("bot_id") and not profile.get("api_app_id"))
 
 
 def _channel_members(channel_id: str, token: str, api_base: str) -> set[str]:
@@ -654,11 +608,66 @@ def cmd_import(args: argparse.Namespace) -> int:
 
 # --- subcommand: bind-company-agent ---------------------------------------
 
+def _posts_only_rows(bindings: dict[str, Any]) -> list[dict[str, str]]:
+    """The file's posts-only rows, for a command that writes them back."""
+    rows = bindings.get("posts_only")
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        raise DirectoryError(f"posts_only in {company_bindings_path()} is not a list of rows; "
+                             "correct or remove it first")
+    return rows
+
+
+def _write_company_bindings(entries: list[dict[str, str]], posts_only: list[dict[str, str]]) -> pathlib.Path:
+    dest = company_bindings_path()
+    data: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "bindings": entries}
+    if posts_only:
+        data["posts_only"] = posts_only
+    _atomic_write_json(dest, data)
+    return dest
+
+
+def cmd_bind_posts_only(args: argparse.Namespace) -> int:
+    """Record that a session of this city posts through an agent's app and is never woken by the row."""
+    agent, session = args.agent.strip(), args.session.strip()
+    if not session:
+        raise DirectoryError("--session must be non-empty")
+    if args.room.strip() or args.city.strip():
+        raise DirectoryError("--posts-only takes no --room and no --city: the row belongs to no "
+                             "room, and only this city's sessions post through this adapter")
+    if agent not in {a.get("name") for a in load_directory().get("agents", [])}:
+        raise DirectoryError(f"unknown agent {agent!r} (not in the company directory)")
+
+    bindings = load_bindings()
+    key = _canonical_dm_session(session)
+    for entry in bindings["bindings"] + load_dm_bindings()["dm_bindings"]:
+        if not entry.get("city") and _canonical_dm_session(entry.get("session", "")) == key:
+            where = f"room {entry['room']!r}" if entry.get("room") else "its direct messages"
+            raise DirectoryError(
+                f"session {session!r} is already bound to agent {entry.get('agent')!r} for {where}. "
+                "That row wakes it and names its app, so a posts-only row would change nothing")
+
+    rows = _posts_only_rows(bindings)
+    row = {"agent": agent, "session": session}
+    kept = [r for r in rows if _canonical_dm_session(r.get("session", "")) != key]
+    action = "created" if len(kept) == len(rows) else "unchanged" if row in rows else "replaced"
+    rows = sorted([*kept, row], key=lambda r: (r.get("agent", ""), r.get("session", "")))
+    dest = _write_company_bindings(bindings["bindings"], rows)
+    print(json.dumps({"bindings_path": str(dest), "posts_only": True, "agent": agent,
+                      "session": session, "action": action, "total_posts_only": len(rows)}, indent=2))
+    return 0
+
+
 def cmd_bind(args: argparse.Namespace) -> int:
+    if getattr(args, "posts_only", False):
+        return cmd_bind_posts_only(args)
     room = args.room.strip()
     agent = args.agent.strip()
     session = args.session.strip()
     city = (getattr(args, "city", "") or "").strip()
+    if not room:
+        raise DirectoryError("--room is required (only --posts-only goes without a room)")
     if not session:
         raise DirectoryError("--session must be non-empty")
     # City is optional; when present it is interpolated into
@@ -731,8 +740,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
         entries.append(new_entry)
     entries.sort(key=lambda e: (e.get("room", ""), e.get("agent", "")))
 
-    dest = company_bindings_path()
-    _atomic_write_json(dest, {"schema_version": SCHEMA_VERSION, "bindings": entries})
+    dest = _write_company_bindings(entries, _posts_only_rows(bindings))
 
     print(json.dumps({
         "bindings_path": str(dest),
@@ -936,6 +944,7 @@ def cmd_peers(args: argparse.Namespace) -> int:
     print(json.dumps({
         "rooms": report_rooms,
         "dm_bindings": dm_report,
+        "posts_only": bindings.get("posts_only") or [],
         "membership_warnings": membership_warnings,
         "binding_warnings": binding_warnings,
     }, indent=2, sort_keys=True))
@@ -962,7 +971,8 @@ def build_parser() -> argparse.ArgumentParser:
         "bind-company-agent",
         help="Record the singleton (room, agent) -> session binding.",
     )
-    p_bind.add_argument("--room", required=True, help="Directory room name (slug)")
+    p_bind.add_argument("--room", default="",
+                        help="Directory room name (slug); required without --posts-only")
     p_bind.add_argument("--agent", required=True, help="Directory agent name (slug)")
     p_bind.add_argument("--session", required=True, help="gc session name to bind")
     p_bind.add_argument(
@@ -970,6 +980,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="gc city hosting the session when it differs from the adapter's "
              "own city (city-qualified binding; the adapter needs a matching "
              "SLACK_COMPANY_CITY_APIS entry)")
+    p_bind.add_argument(
+        "--posts-only", action="store_true",
+        help="Only let the session post through the agent's app; the row belongs "
+             "to no room and wakes nobody.")
     p_bind.set_defaults(func=cmd_bind)
 
     p_bind_dm = sub.add_parser(

@@ -148,6 +148,15 @@ topology. A woken agent with no binding is a recorded delivery failure
 for that target, never a legacy fallback. The directory cannot launch
 arbitrary sessions.
 
+A **posts-only** row (`--posts-only`, the file's `posts_only` list) lets a
+second session of this city post through an agent's app. The row belongs to no
+room and wakes nobody: replies in threads the session posted in do not reach
+it, so the agent's own session, or another, must hear those rooms. A binding
+the session holds elsewhere still wakes it: mention-only, or in gc. A room or
+direct-message row of the session already names its app and wins over a
+posts-only one. An adapter from before this list does not read it: there the
+session posts through the switchboard app and is not woken.
+
 The adapter keeps normalized in-memory snapshots of both registries. They
 are staged and committed **outside** the existing six-registry atomic
 reload: a valid replacement becomes the new snapshot; a malformed or
@@ -357,25 +366,28 @@ transitively. The envelope keeps `peer_authority: peer_only` for every peer
 turn and records human linkage separately as `root_provenance:
 human_root_verified`; consumers must not collapse the two.
 
-Room replies, synthesis, DMs and group DMs preserve Slack mrkdwn, including
-links, quote lines and real newlines. An explicit user tag such as `<@U12345678>`
-can notify a person only when the seat's reply CLI confirms the exact member is
-human through `users.info` (`users:read`), reading `SLACK_BOT_TOKEN` and a
-matching `SLACK_WORKSPACE_ID` from its environment or the adapter env file
-(`GC_SLACK_ADAPTER_ENV`, or `${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env`).
-The seat still posts with its own token. Replies escape broadcasts, including
-user groups, and tags for bots in either the imported directory or the adapter's
-active copy. If the adapter cannot confirm its bot IDs, or the switchboard
-token or matching workspace ID is unavailable, the command warns on stderr and
-escapes user tags. An env file that is not plain `NAME=value` lines is not used
-at all, and the warning says so. The composer checks each remaining ID at most once per reply. It stops
-starting lookups after three seconds and uses the remaining time as the
-socket timeout. A request already in progress can take longer. Unknown IDs,
-bot accounts and failed lookups leave the tag escaped without stopping the
-reply. Posts use top-level `text` with
-automatic mention parsing off, so bare `@here` stays inert. Delegations and
-results still escape the entire supplied body. Only the service can add the
-single live mention of the target or recorded requester.
+What a seat writes reaches Slack as written. Room replies, syntheses, DMs,
+group DMs, delegations and results send the same text `publish-to-channel`
+would: tags of people and of agents, links, quotes and broadcasts such as
+`<!here>` are live, and nothing is escaped because of the room. The seat posts
+with its own token, so the command asks the adapter (`POST /internal/mentions`)
+to turn plain `@handle` words from `slack-user-aliases.json` into mentions, the
+same rewrite `/publish` applies. If the adapter does not answer, the command
+warns, sends those words as plain text and still posts. Posts use top-level
+`text` with automatic mention parsing off, so a bare `@here` stays plain text
+here as it does everywhere else.
+
+The service adds one mention of its own, at the front: the target of a
+delegation, or the recorded requester of a result. It is built only from an id
+that has the shape of a Slack member id; any other id refuses the post.
+
+A live tag wakes by the rules above. A seat that tags another member seat in a
+room wakes it as `peer_input`. A further seat tagged in the body of a delegation
+or a result wakes the same way: only the named target gets `peer_delegation`,
+and only the recorded requester gets `peer_result`. A seat's own post
+never wakes that seat. Two seats that keep tagging each other keep waking each
+other; the adapter sets no limit on the number of turns. A tag of an agent the
+directory does not list, such as another city's, wakes nobody in this city.
 
 ## Command Contract
 
@@ -423,7 +435,7 @@ workspace, channel, thread root, and recorded Slack `ts`.
 
 On a peer delegation, the reminder's exact
 `gc slack reply-current --turn-ref …` command posts the result into the
-same human-root thread, mentioning only the recorded requester. Slack has
+same human-root thread, behind a mention of the recorded requester. Slack has
 no nested replies, so a result cannot reference the delegation message
 directly; correlation is by durable record. A claim requires the full
 peer trust checklist plus: the message is in thread `thread_root_ts` and
@@ -437,7 +449,7 @@ enforces at most one pending delegation per `(team, channel,
 thread_root_ts, responder, requester)` under a cross-process lock, and
 the turn-bound `gc slack delegate --cancel` recovers a wedged tuple without waiting out
 the TTL. On a peer result, the requester is directed back to the
-verified human root without mentioning ambient or prior peer agents. An
+verified human root; the command adds no mention of other agents. An
 unmatched reply is never an implicitly trusted result — potentially
 in-flight references are parked for recovery, identifiable replies to
 the switchboard itself are rejected, and other unmatched replies remain

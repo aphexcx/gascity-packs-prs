@@ -682,8 +682,8 @@ func TestEndToEnd(t *testing.T) {
 			}
 		}
 		var all string
-		for _, p := range send.Parts {
-			all += p.Text
+		for _, m := range f.messages() {
+			all += m.Text
 		}
 		if strings.Count(all, "界") != 12000 || strings.Count(all, "é") != 18000 {
 			t.Fatal("split lost content")
