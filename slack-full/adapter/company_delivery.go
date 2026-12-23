@@ -248,6 +248,12 @@ type companyGateway struct {
 	channelMembersCache map[string]channelMemberSet
 	rosterDriftWakes    atomic.Uint64
 
+	// mpimMembers remembers which registered agent apps are in which group
+	// DMs (key channel|api_app_id), so the switchboard's copy of a group DM
+	// is absorbed only when an agent app can hold a copy of it (gp-va02).
+	mpimMembersMu sync.Mutex
+	mpimMembers   map[string]mpimMemberEntry
+
 	retention     time.Duration
 	sweepInterval time.Duration
 	staleWindow   time.Duration
@@ -575,12 +581,11 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 	if ev.ChannelType == "im" {
 		return g.tryHandleDMEvent(w, r, env, ev, agentApps)
 	}
-	// Group-DM admission (Phase 4b): a message.mpim owned by the mpim gateway.
-	// A registered agent app's copy admits (origin-key dedup absorbs the other
-	// member apps' copies); a switchboard-signed mpim — the switchboard also
-	// subscribes to message.mpim — is acked 200 with NO receipt and NO legacy
-	// dispatch (it has no business in agent group DMs). Unlike a switchboard DM,
-	// an unowned mpim must NOT fall through: the room path would N-plicate it.
+	// Group-DM admission (Phase 4b): the gateway deduplicates member apps'
+	// copies. The switchboard's copy falls through to the legacy room path
+	// when no registered agent app is in the group (gp-va02); beside a member
+	// agent app it is acknowledged with 200 and no receipt, so nothing is
+	// delivered twice.
 	if ev.ChannelType == "mpim" {
 		return g.tryHandleMpimEvent(w, r, env, ev, agentApps)
 	}

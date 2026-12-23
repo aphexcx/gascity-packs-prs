@@ -194,6 +194,19 @@ func TestCoalescer422RetriesOnceWithoutAttachmentsThenDelivers(t *testing.T) {
 	}
 }
 
+// The delivery and dead-letter hooks run before the coalescer finishes
+// the batch. Wait for the take to settle and any retries to finish before
+// counting POSTs. Below-cap reactions can stay buffered without a timer.
+func waitForLadderIdle(t *testing.T, c *inboundCoalescer, channel string) {
+	t.Helper()
+	waitFor(t, "delivery and retries to settle on "+channel, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.inflight == 0 && len(c.pending[channel]) == 0 &&
+			c.timers[channel] == nil && c.deadLetterTimers[channel] == nil
+	})
+}
+
 // Refused twice (with, then without attachments): dead-lettered after
 // exactly two POSTs, and a later message in the channel delivers.
 func TestCoalescer422DeadLettersAfterAttachmentlessRetryAndSparesLater(t *testing.T) {
@@ -227,7 +240,7 @@ func TestCoalescer422DeadLettersAfterAttachmentlessRetryAndSparesLater(t *testin
 	}
 	c.enqueue("C1", testPending("C1", "2.0", "later message"))
 	waitForCalls(t, calls, []string{"1.0", "1.0", "2.0"})
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c, "C1")
 	if got := calls(); len(got) != 3 {
 		t.Fatalf("want exactly 3 POSTs, got %v", got)
 	}
@@ -255,7 +268,7 @@ func TestCoalescer422WithoutAttachmentsDeadLettersAtOnce(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("never dead-lettered")
 	}
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c, "C1")
 	if got := calls(); len(got) != 1 {
 		t.Fatalf("a 4xx is never retried as-is: want 1 POST, got %v", got)
 	}
@@ -1824,11 +1837,12 @@ func TestSpoolReplayRestoresTheStrippedVerdict(t *testing.T) {
 		t.Fatalf("replay admitted %d entries, want the stripped retry", n)
 	}
 	waitForCalls(t, calls2, []string{"1.0"}) // the replayed stripped copy lands, once, without its attachments
+	waitForLadderIdle(t, c2, "C1")
 	if !c2.onLadder("C1", "1.0") {
 		t.Fatal("after the replayed stripped copy lands the ladder must still own the message — the urgent twin asks next, original attachments and all")
 	}
 	c2.enqueue("C1", testPendingWithAttachment("C1", "1.0", "A with a voice memo", "/tmp/x/memo.m4a"))
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c2, "C1")
 	if got := calls2(); len(got) != 1 {
 		t.Fatalf("the refused bytes must never go out after the restart: %v", got)
 	}
@@ -1892,7 +1906,7 @@ func TestTerminalVerdictSurvivesRestartViaTheSpool(t *testing.T) {
 			t.Fatalf("restart %d: the dead-letter verdict must survive the restart", restart)
 		}
 		c.enqueue("C1", testPending("C1", "1.0", "a delayed redelivery after the restart"))
-		time.Sleep(60 * time.Millisecond)
+		waitForLadderIdle(t, c, "C1")
 		if got := calls(); len(got) != 0 {
 			t.Fatalf("restart %d: the refused bytes must never go out: %v", restart, got)
 		}
@@ -2484,7 +2498,10 @@ func TestOwedVerdictRecordsAreRetried(t *testing.T) {
 	failing = false
 	mu.Unlock()
 	waitFor(t, "the owed record to land once the disk recovers", func() bool { return countVerdictLines(t, spool.path, "1.0") == 1 })
-	time.Sleep(60 * time.Millisecond) // the retries stop once nothing is owed
+	// The record becomes visible before the retry pass disarms its timer.
+	// Only then watch for a duplicate write.
+	waitForLadderIdle(t, c, "C1")
+	time.Sleep(60 * time.Millisecond)
 	if n := countVerdictLines(t, spool.path, "1.0"); n != 1 {
 		t.Fatalf("one record, written once it could be, got %d", n)
 	}
@@ -2605,18 +2622,30 @@ func TestOwedRecordRetiredDuringTheRetryPassIsNotStranded(t *testing.T) {
 	waitFor(t, "2.0's record — the pass's tail must see the record owed by the message retired during it", func() bool {
 		return countVerdictLines(t, spool.path, "2.0") == 1
 	})
-	time.Sleep(60 * time.Millisecond)
-	c.mu.Lock()
-	_, armed := c.deadLetterTimers["C1"]
-	owed := 0
-	for _, v := range c.verdicts["C1"] {
-		if v.retired && !v.durable {
-			owed++
+	// The record reaches the file before the pass marks it durable and its
+	// tail disarms the timer, so wait for that state rather than a fixed time.
+	owedAndArmed := func() (int, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		_, armed := c.deadLetterTimers["C1"]
+		owed := 0
+		for _, v := range c.verdicts["C1"] {
+			if v.retired && !v.durable {
+				owed++
+			}
 		}
+		return owed, armed
 	}
-	c.mu.Unlock()
-	if armed || owed != 0 {
-		t.Fatalf("caught up: nothing owed (%d), no retry armed (%v)", owed, armed)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		owed, armed := owedAndArmed()
+		if !armed && owed == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("caught up: nothing owed (%d), no retry armed (%v)", owed, armed)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -2768,7 +2797,10 @@ func TestReplaySeedsARefusedReactionBeforeAdmitting(t *testing.T) {
 	c.deadLetter = func(string, []pendingChannelInbound, error) bool { return true }
 	c.recordVerdict = spool.recordVerdict
 	spool.replayInto(c)
-	time.Sleep(60 * time.Millisecond)
+	waitFor(t, "the replayed reaction's dead-letter record", func() bool {
+		return countVerdictLines(t, spool.path, "1.5") == 1
+	})
+	waitForLadderIdle(t, c, "C1")
 	for _, call := range calls() {
 		if strings.Contains(","+call+",", ",1.5(r),") { // recordingDeliver renders a reaction as "ts(r)"
 			t.Fatalf("the refused reaction's plain copy rode a POST (%q) — its verdict must be seeded before any copy is admitted", call)
@@ -3365,7 +3397,7 @@ func TestReplayedStrippedDecisionSurvivesASecondCrash(t *testing.T) {
 	}
 	c2.enqueue("C1", testPendingWithAttachment("C1", "1.0", "A with a voice memo", "/tmp/x/memo.m4a"))
 	waitForCalls(t, calls, []string{"1.0"})
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c2, "C1")
 	if got := calls(); len(got) != 1 {
 		t.Fatalf("the redelivered original must post once, stripped: %v", got)
 	}
@@ -3409,7 +3441,7 @@ func TestPausedIsolationIsDurable(t *testing.T) {
 	c2.enqueue("C1", testPending("C1", "1.0", "A"))
 	c2.enqueue("C1", testPending("C1", "2.0", "B"))
 	waitForCalls(t, calls2, []string{"1.0", "2.0"})
-	time.Sleep(60 * time.Millisecond)
+	waitForLadderIdle(t, c2, "C1")
 	for _, call := range calls2() {
 		if strings.Contains(call, ",") {
 			t.Fatalf("the refused batch must never be re-posted after a restart: %v", calls2())

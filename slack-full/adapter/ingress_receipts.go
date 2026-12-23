@@ -290,11 +290,12 @@ type IngressReceipt struct {
 	ThreadRootTS string `json:"thread_root_ts,omitempty"`
 	NeverSilent  bool   `json:"never_silent,omitempty"` // enabled at fresh human admission; absent on historical receipts
 	// ThreadParticipantAgent records the directory agent whose authenticated
-	// company-bot identity authored this message in a thread. It is written only
-	// after bots.info-backed corroboration, and lets later untagged human replies
-	// derive ambient readers from the durable receipt ledger across restarts.
-	// Empty for root posts, humans, unknown bots, switchboard self-events, DMs,
-	// and company agents that are not declared members of the room.
+	// company-bot identity authored this message (as a thread root or in-thread
+	// reply). It is written only after bots.info-backed corroboration, and lets
+	// later untagged human replies derive ambient readers from the durable
+	// receipt ledger across restarts. Empty for humans, unknown bots,
+	// switchboard self-events, DMs, and company agents that are not declared
+	// members of the room.
 	ThreadParticipantAgent string                    `json:"thread_participant_agent,omitempty"`
 	Targets                map[string]TargetDelivery `json:"targets,omitempty"`
 	Reason                 string                    `json:"reason,omitempty"` // parked/no_delivery/failed detail

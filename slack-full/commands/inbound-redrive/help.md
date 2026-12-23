@@ -27,3 +27,8 @@ After verifying a line by hand:
 This appends acknowledgement history for every outstanding copy of that message
 and removes it from the counts and FIFO. It neither sends the line nor claims
 delivery, and never deletes history. A 200 response reports the acknowledged count.
+
+In a supervised city the command uses the private Slack service through
+`GC_API_SOCKET` or `GC_API_BASE_URL`. Explicit `GC_SERVICE_SOCKET` and
+`LISTEN_INTERNAL` overrides take precedence, in that order. Standalone
+adapters default to `127.0.0.1:8766`.

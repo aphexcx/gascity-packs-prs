@@ -1,0 +1,26 @@
+{
+  "value": [
+    {
+      "subscriptionId": "example-subscription-id",
+      "changeType": "created",
+      "clientState": "<<--SpecifiedClientState-->>",
+      "subscriptionExpirationDateTime": "2021-02-02T10:30:34.9097561-08:00",
+      "resource": "chats('19:example-member-a_example-member-b@unq.gbl.spaces')/messages('1612289765949')",
+      "resourceData": {
+        "id": "1612289765949",
+        "@odata.type": "#Microsoft.Graph.chatMessage",
+        "@odata.id": "chats('19:example-member-a_example-member-b@unq.gbl.spaces')/messages('1612289765949')"
+      },
+      "encryptedContent": {
+        "data": "<<--EncryptedContent-->",
+        "dataKey": "<<--EnryptedDataKeyUsedForEncryptingContent-->>",
+        "encryptionCertificateId": "<<--IdOfTheCertificateUsedForEncryptingDataKey-->>",
+        "encryptionCertificateThumbprint": "<<--ThumbprintOfTheCertificateUsedForEncryptingDataKey-->>"
+      },
+      "tenantId": "<<--TenantForWhichNotificationWasSent-->>"
+    }
+  ],
+  "validationTokens": [
+    "<<--ValidationTokens-->>"
+  ]
+}

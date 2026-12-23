@@ -9,10 +9,11 @@
 //     internal/extmsg/inbound.go:17-44, inbound_delivery.go:64-76)
 //   GET  /v0/city/{city}/extmsg/inbound/receipts/{id}      -> {receipt_id, state: pending|concluded|unknown, delivery?}
 //     (inbound_receipt_store.go:47-56; 200 in every state)
+//   GET  /v0/city/{city}/extmsg/inbound/receipts?...       -> same, plus session_ids even while pending
 //   GET  /v0/city/{city}/extmsg/transcript?...             -> {items: [ConversationTranscriptRecord], total}
 //     (after_sequence EXCLUSIVE, huma_types_extmsg.go:183; the record has no
 //     JSON tags, types.go:252-268: Sequence, ProviderMessageID, CreatedAt, Kind)
-//   GET  /v0/city/{city}/sessions                          -> {items: [{id, template, alias, state, running, ...}]}
+//   GET  /v0/city/{city}/session/{agent}                   -> {id, template, alias, state, running, ...}
 //   GET  /v0/city/{city}/session/{id}/transcript           -> {format: conversation|text, turns: [{role, text, timestamp?}]}
 //     (huma_handlers_sessions_query.go:255-286 log, 306-325 pane peek)
 //   POST /v0/city/{city}/extmsg/adapters                   (registration)
@@ -32,6 +33,13 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
     // expiry means the connection or gc, never the budget.
     postInbound: (message) => post('/extmsg/inbound', { message }, postTimeoutMs),
     receipt: (id) => get(`/extmsg/inbound/receipts/${encodeURIComponent(id)}`),
+    messageReceipt: (conversationId, providerMessageId, timeoutMs) => {
+      const q = new URLSearchParams({
+        ...conversationRef(city, conversationId),
+        provider_message_id: providerMessageId,
+      });
+      return get(`/extmsg/inbound/receipts?${q}`, timeoutMs);
+    },
     transcript: ({ scopeId, conversationId, after, limit, order = 'asc' }) => {
       const q = new URLSearchParams({
         scope_id: scopeId,
@@ -45,16 +53,9 @@ export function createGcClient({ base, city, postTimeoutMs = 30000, readTimeoutM
       if (limit !== undefined) q.set('limit', String(limit));
       return get(`/extmsg/transcript?${q}`);
     },
-    // ?state=active and the keyset cursor (SessionListInput and
-    // PaginationParam, huma_types_sessions.go:15-21, huma_types.go:142-145).
-    sessions: ({ state, cursor } = {}) => {
-      const q = new URLSearchParams();
-      if (state) q.set('state', state);
-      if (cursor) q.set('cursor', cursor);
-      const qs = q.toString();
-      return get(`/sessions${qs ? `?${qs}` : ''}`);
-    },
-    sessionTranscript: (id) => get(`/session/${encodeURIComponent(id)}/transcript`),
+    // Omit exact_id so gc resolves a configured name or alias.
+    session: (agent, timeoutMs) => get(`/session/${encodeURIComponent(agent)}`, timeoutMs),
+    sessionTranscript: (id, timeoutMs) => get(`/session/${encodeURIComponent(id)}/transcript`, timeoutMs),
     register: (body) => post('/extmsg/adapters', body),
     recordOutbound: (body) => post('/extmsg/outbound', body),
   };

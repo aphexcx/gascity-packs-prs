@@ -335,6 +335,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     posts: [], // every POST /extmsg/inbound {pmid, text, at, answered}
     pastes: [], // every paste into a session {pmid, text, session}
     receipts: new Map(),
+    messageReceipts: false,
     fanout: new Map(), // pmid -> {receiptId, status} (the fork head's dedup memory)
     // Off by default: the fake models gc at 92a7f383f (and the fork head once
     // its receipt store has forgotten the first fan-out: a restart or the
@@ -343,6 +344,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     nextReceipt: 1,
     policy: () => ({}), // (pmid, message, postIndex) -> {status, verdict, terminal, withhold, noMembers, paste}
     sessions: [{ id: 's-mayor', template: 'mayor', state: 'active', running: true }],
+    sessionListDelayMs: 0,
+    sessionErrors: [],
     sessionMode: new Map([['s-mayor', 'log']]), // log | pane | none | 500
     logs: new Map([['s-mayor', []]]),
     panes: new Map(),
@@ -446,7 +449,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       // The empty-membership arm: the same bytes as the suppression arm.
       receipt = newReceipt(pmid, { status: 'no_route', delivered_bytes: 0, expected_bytes: 0 }, 'concluded');
     } else {
-      const sessionId = 's-mayor';
+      const sessionId = plan.sessionId ?? 's-mayor';
       if (plan.paste !== false) f.pastes.push({ pmid, text: message.text, session: sessionId, at: now() });
       if (plan.logPaste) f.logPaste(sessionId, { conversationId, text: message.text, pmid, actor: message.actor?.display_name });
       if (plan.panePaste) f.panes.set(sessionId, pasteText({ conversationId, text: message.text, pmid,
@@ -460,6 +463,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       receipt = newReceipt(pmid, delivery, verdict === 'pending' && !plan.concludedPending ? 'pending' : 'concluded');
       if (f.dedupFanout) f.fanout.set(pmid, { receiptId: receipt.receipt_id, status: verdict });
     }
+    receipt.conversation = message.conversation;
     const answer = {
       Message: message,
       TranscriptEntry: record,
@@ -475,6 +479,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       });
       return undefined;
     }
+    if (plan.replyAfter) await plan.replyAfter;
     post.answered = true;
     // gc took it and the 2xx carries no usable body.
     if (plan.emptyBody) { res.writeHead(200).end(); return undefined; }
@@ -497,6 +502,17 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     if (req.method === 'POST' && p === '/extmsg/outbound') {
       f.outbound.push(body);
       return send(res, 200, f.recordOutbounds ? { TranscriptEntry: { id: f.outbound.length } } : { ok: true });
+    }
+    if (req.method === 'GET' && p === '/extmsg/inbound/receipts' && f.messageReceipts) {
+      const q = entry.query;
+      const r = [...f.receipts.values()].reverse().find((item) => item.pmid === q.provider_message_id
+        && ['provider', 'account_id', 'kind', 'scope_id', 'conversation_id'].every((k) => item.conversation[k] === q[k]));
+      if (!r) return send(res, 200, { state: 'unknown', receipt_id: '' });
+      return send(res, 200, {
+        receipt_id: r.receipt_id, state: r.state,
+        session_ids: r.session_ids ?? r.delivery?.members?.map((m) => m.session_id),
+        delivery: r.state === 'concluded' ? r.delivery : undefined,
+      });
     }
     const receipt = p.match(/^\/extmsg\/inbound\/receipts\/(.+)$/);
     if (req.method === 'GET' && receipt) {
@@ -521,10 +537,24 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       entry.returned = items.map((r) => r.ProviderMessageID);
       return send(res, 200, { items, total: items.length });
     }
-    if (req.method === 'GET' && p === '/sessions') return send(res, 200, { items: f.sessions, total: f.sessions.length });
+    if (req.method === 'GET' && p === '/sessions') {
+      if (f.sessionListDelayMs) await sleep(f.sessionListDelayMs);
+      return send(res, 200, { items: f.sessions, total: f.sessions.length });
+    }
+    const session = p.match(/^\/session\/([^/]+)$/);
+    if (req.method === 'GET' && session) {
+      if (f.sessionErrors.length) {
+        const error = f.sessionErrors.shift();
+        return send(res, error.status ?? error, { title: 'injected', code: error.code });
+      }
+      const agent = decodeURIComponent(session[1]);
+      const target = f.sessions.find((s) => s.alias === agent || s.template === agent || s.id === agent);
+      return target ? send(res, 200, target) : send(res, 404, { title: 'session not found' });
+    }
     const st = p.match(/^\/session\/([^/]+)\/transcript$/);
     if (req.method === 'GET' && st) {
-      const id = decodeURIComponent(st[1]);
+      const target = decodeURIComponent(st[1]);
+      const id = f.sessions.find((s) => s.alias === target || s.template === target)?.id ?? target;
       const mode = f.sessionMode.get(id);
       if (!mode) return send(res, 404, { title: 'session not found' });
       if (typeof mode === 'number') return send(res, mode, { title: 'injected' });

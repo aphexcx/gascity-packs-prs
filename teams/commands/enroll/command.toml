@@ -1,0 +1,2 @@
+description = "Enroll this box with the Teams ingress"
+run = "../enroll.sh"

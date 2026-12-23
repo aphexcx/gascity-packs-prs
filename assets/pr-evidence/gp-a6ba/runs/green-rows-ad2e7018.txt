@@ -1,0 +1,9 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.13, pytest-9.2.0, pluggy-1.7.0 -- <venv>/bin/python3
+rootdir: <clone clean>
+collecting ... collected 2 items
+
+tests/test_texting_rules.py::test_whatsapp_the_rule_on_the_update_template_is_the_templates PASSED [ 50%]
+tests/test_texting_rules.py::test_whatsapp_the_window_keeper_still_sends_its_nudges PASSED [100%]
+
+============================== 2 passed in 0.04s ===============================

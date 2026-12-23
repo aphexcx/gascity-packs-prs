@@ -1,0 +1,50 @@
+# teams-gateway: the Teams ingress. Microsoft Graph posts each box's change notifications here,
+# and the box fetches and acknowledges them (README.md, "The contract (v1)").
+#
+# This file names no account id, no database id and no route. The deployer's `wrangler login`
+# selects the account. At deploy the mayor's hand does two things, in the deploy checkout only
+# (README.md, "Deploy"):
+#   - creates the D1 and adds the database_id it prints to the [[d1_databases]] block below;
+#   - adds the custom-domain route for the host the mayor rules.
+# The host is the PUBLIC_URL var below; the proposed one is teams.dynasty.computer.
+# The one secret is set with `wrangler secret put` and never lives in a file.
+name = "teams-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "teams-gateway"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "CITY_WAKE"
+class_name = "CityWake"
+
+[[migrations]]
+tag = "city-wake-v1"
+new_sqlite_classes = ["CityWake"]
+
+# One daily maintenance run: notifications past the 72-hour hold, and aged enrollment codes.
+[triggers]
+crons = ["23 4 * * *"]
+
+[observability]
+enabled = true
+
+# The Worker's own log lines stay (event names and counts only). The platform's per-request
+# invocation logs are off: they record the request URL, and each city's notification address
+# carries its hook (a capability) and Graph's validation request carries its token in the query.
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[vars]
+WAKE = "on"
+# The origin the box names in its Graph subscription (GET /v1/addresses). Proposed; the mayor
+# rules the host at deploy. It must be https: Graph posts only to an HTTPS endpoint.
+PUBLIC_URL = "https://teams.dynasty.computer"
+
+# Secrets (wrangler secret put <NAME>; never in this file or the repo):
+#   ADMIN_TOKEN   the operator's bearer for /v1/admin/*

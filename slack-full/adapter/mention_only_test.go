@@ -703,11 +703,11 @@ func TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath(t *testing.T) 
 		ProviderMessageID: ts, Conversation: conversationRef{ConversationID: channel},
 		Text: "review these files " + secret, Attachments: attachments,
 	}, files, formatInboundFilesBlock(files, attachments))
-	delivered, failed := deliverMentionOnly(cfg, []mentionOnlyTarget{{
+	o := deliverMentionOnlyOutcomes(cfg, []mentionOnlyTarget{{
 		binding: mentionOnlyBinding{SessionID: "mayor-session"}, reason: mentionOnlyReasonBotMention,
-	}}, inbound)
-	if delivered != 1 || len(failed) != 0 {
-		t.Fatalf("delivered=%d failed=%d, want one delivered reminder", delivered, len(failed))
+	}}, inbound, mentionOnlyLaneFor(cfg, "mention-only:", nil))
+	if len(o.delivered) != 1 || len(o.failed) != 0 {
+		t.Fatalf("delivered=%d failed=%d, want one delivered reminder", len(o.delivered), len(o.failed))
 	}
 	_, injections := gc.snapshot()
 	if len(injections) != 1 {
@@ -744,8 +744,7 @@ func TestMentionOnly_BusyRecipientDoesNotDelayTheOthers(t *testing.T) {
 	inbound := externalInboundMessage{ProviderMessageID: "100.001600", Conversation: conversationRef{ConversationID: "C1"}, Text: "both of you"}
 	done := make(chan []mentionOnlyTarget, 1)
 	go func() {
-		delivered, _, _ := deliverMentionOnlyOutcomes(cfg, targets, inbound, mentionOnlyConfirmFor(cfg))
-		done <- delivered
+		done <- deliverMentionOnlyOutcomes(cfg, targets, inbound, mentionOnlyLaneFor(cfg, "mention-only:", nil)).delivered
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {

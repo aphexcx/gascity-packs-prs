@@ -57,7 +57,7 @@ jobs:
         run: python3 validate_registry.py --require-git
 
       - name: Run Python pack tests
-        run: python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests scripts/tests follow-through/tests marketplace/tests -q
+        run: python3 -m pytest tests contributing-to-gascity/tests gascity/tests discord/tests github/tests oversight-rig/tests slack-full/tests slack-channel/tests pr-pipeline/tests profiler/tests whatsapp/tests gchat/tests scripts/tests follow-through/tests marketplace/tests teams/tests -q
 
       - name: Run follow-through Node tests on Linux
         working-directory: follow-through/test
@@ -127,6 +127,12 @@ jobs:
       - name: Run Slack mini adapter tests
         working-directory: slack-mini/adapter
         run: go test ./...
+
+      - name: Run Teams adapter tests
+        working-directory: teams/adapter
+        run: |
+          go vet ./...
+          go test ./...
 
       - name: Run runtime-cloudflare module tests
         working-directory: runtime-cloudflare/runtime

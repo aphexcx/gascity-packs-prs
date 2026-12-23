@@ -28,7 +28,7 @@ import (
 type Space = googlechat.Space
 
 // chatMarkup is the markup syntax every message the client creates states.
-// The markdown package writes Chat markup (*bold*, <url|label>), and a tag
+// The markdown package writes Chat markup (*bold*, _italic_), and a tag
 // <users/ID> is a mention only in that syntax. A message that states none
 // takes the syntax its project's Chat app saved, or Markdown if none is saved,
 // and a newly created Chat app defaults to Markdown ("Format messages").
@@ -823,6 +823,25 @@ func classifyAt(err error, now time.Time) (kind string, retryAfter time.Duration
 			return "permanent", retryAfter
 		default:
 			return "transient", retryAfter
+		}
+	}
+	var memErr *MembershipError
+	if errors.As(err, &memErr) {
+		switch {
+		case memErr.HTTP == 429:
+			return "rate_limited", 0
+		case memErr.HTTP == 403 && memErr.notMember:
+			return "not_found", 0
+		case memErr.HTTP == 401 || memErr.HTTP == 403:
+			return "auth", 0
+		case memErr.HTTP == 404:
+			return "not_found", 0
+		case memErr.HTTP == 408 || memErr.HTTP == 409:
+			return "transient", 0
+		case memErr.HTTP >= 400 && memErr.HTTP < 500:
+			return "permanent", 0
+		default:
+			return "transient", 0
 		}
 	}
 	var local localError

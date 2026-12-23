@@ -32,14 +32,14 @@ func TestToChat(t *testing.T) {
 		{"star bullet", "* one\n* **two**", "* one\n* *two*"},
 		{"spaced thematic break", "- - -\n* * *", "- - -\n* * *"},
 		{"two markers are not a thematic break", "- -", "* -"},
-		{"link", "[text](https://example.com)", "<https://example.com|text>"},
-		{"link destination surrounding spaces", "[text]( https://example.com )", "<https://example.com|text>"},
-		{"link destination leading space", "[text]( https://example.com)", "<https://example.com|text>"},
-		{"link destination leading tabs and title", "[text](\t \thttps://example.com \"title\")", "<https://example.com|text>"},
-		{"angle link destination leading whitespace", "[text]( \t<u v> \"title\")", "<u v|text>"},
-		{"link destination pipe", "[t](https://example.com/a|b)", "<https://example.com/a%7Cb|t>"},
-		{"link destination angle", "[t](https://example.com/a>b)", "<https://example.com/a%3Eb|t>"},
-		{"link title", "[t](url \"title\")", "<url|t>"},
+		{"link", "[text](https://example.com)", "text: https://example.com"},
+		{"link destination surrounding spaces", "[text]( https://example.com )", "text: https://example.com"},
+		{"link destination leading space", "[text]( https://example.com)", "text: https://example.com"},
+		{"link destination leading tabs and title", "[text](\t \thttps://example.com \"title\")", "text: https://example.com"},
+		{"angle link destination leading whitespace", "[text]( \t<u v> \"title\")", "text: u%20v"},
+		{"link destination pipe", "[t](https://example.com/a|b)", "t: https://example.com/a|b"},
+		{"link destination angle", "[t](https://example.com/a>b)", "t: https://example.com/a%3Eb"},
+		{"link title", "[t](url \"title\")", "t: url"},
 
 		{"invalid plain link title", "[a](u xandy) **b**", "[a](u xandy) *b*"},
 		{"invalid link preserves label and destination", "[**a**](u **x**) **b**", "[**a**](u **x**) *b*"},
@@ -50,46 +50,46 @@ func TestToChat(t *testing.T) {
 		{"newline inside destination code", "[**x**](`0\n0`) **b**", "[**x**](`0\n0`) *b*"},
 		{"newline inside angle destination code", "[**x**](<`0\n0`>) **b**", "[**x**](<`0\n0`>) *b*"},
 		{"newline inside title code", "[**x**](u \"`0\n0`\") **b**", "[**x**](u \"`0\n0`\") *b*"},
-		{"single quoted link title", "[t](u 'title')", "<u|t>"},
-		{"parenthesized link title", "[t](u (title))", "<u|t>"},
-		{"escaped quote in link title", `[t](u "a\"b")`, "<u|t>"},
+		{"single quoted link title", "[t](u 'title')", "t: u"},
+		{"parenthesized link title", "[t](u (title))", "t: u"},
+		{"escaped quote in link title", `[t](u "a\"b")`, "t: u"},
 		{"unclosed link title", `[**t**](u "title) **b**`, `[**t**](u "title) *b*`},
 		{"extra text after link title", `[**t**](u "title" extra) **b**`, `[**t**](u "title" extra) *b*`},
 		{"multiple link titles", `[**t**](u "first" "second") **b**`, `[**t**](u "first" "second") *b*`},
 		// Angle-delimited destinations preserve spaces, without percent-encoding.
-		{"angle link destination", "[t](<u v>)", "<u v|t>"},
-		{"angle link destination with title", "[t](<u v> \"title\")", "<u v|t>"},
-		{"angle link destination with pipe", "[t](<a|b>)", "<a%7Cb|t>"},
+		{"angle link destination", "[t](<u v>)", "t: u%20v"},
+		{"angle link destination with title", "[t](<u v> \"title\")", "t: u%20v"},
+		{"angle link destination with pipe", "[t](<a|b>)", "t: a|b"},
 		{"angle link destination trailing text", "[t](<a>b>)", "[t](<a>b>)"},
-		{"angle link destination open angle", "[t](<a<b>)", "<a%3Cb|t>"},
-		{"plain link destination open angle", "[t](a<b)", "<a%3Cb|t>"},
+		{"angle link destination open angle", "[t](<a<b>)", "t: a%3Cb"},
+		{"plain link destination open angle", "[t](a<b)", "t: a%3Cb"},
 		{"unclosed angle destination", "[t](<u v)", "[t](<u v)"},
-		{"unclosed angle destination title", "[t](<u \"title\")", "<%3Cu|t>"},
-		{"unclosed angle destination escaped space", `[t](<u\ v "title")`, `<%3Cu\ v|t>`},
-		{"angle destination escaped closer", `[t](<a\>b>)`, `<a\%3Eb|t>`},
-		{"link escaped space", "[t](url\\ path \"title\")", "<url\\ path|t>"},
-		{"balanced link URL", "[text](https://example.com/a_(b))", "<https://example.com/a_(b)|text>"},
-		{"escaped link parentheses", `[text](a\(b\)) **after**`, `<a\(b\)|text> *after*`},
-		{"escaped link backslash", `[text](a\\) **after**`, `<a\\|text> *after*`},
+		{"unclosed angle destination title", "[t](<u \"title\")", "t: %3Cu"},
+		{"unclosed angle destination escaped space", `[t](<u\ v "title")`, `t: %3Cu\%20v`},
+		{"angle destination escaped closer", `[t](<a\>b>)`, `t: a\%3Eb`},
+		{"link escaped space", "[t](url\\ path \"title\")", "t: url\\%20path"},
+		{"balanced link URL", "[text](https://example.com/a_(b))", "text: https://example.com/a_(b)"},
+		{"escaped link parentheses", `[text](a\(b\)) **after**`, `text: a\(b\) *after*`},
+		{"escaped link backslash", `[text](a\\) **after**`, `text: a\\ *after*`},
 		{"unclosed nested destination", "[text](a(b) **after**", "[text](a(b) *after*"},
-		{"format link label", "[**text**](https://example.com)", "<https://example.com|*text*>"},
-		{"link label closing angle", "[a>b](u)", "[a>b](u)"},
-		{"formatted link label closing angle", "[**a>b**](u)", "[**a>b**](u)"},
-		{"code link label closing angle", "[`Vec<u8>`](https://example.com)", "[`Vec<u8>`](https://example.com)"},
-		{"breadcrumb link label", "[Settings > Billing](url)", "[Settings > Billing](url)"},
-		{"literal link preserves surrounding formatting", "**before** [**a>b**](u) **after**", "*before* [**a>b**](u) *after*"},
-		{"literal brackets before link", "array[0] then [text](url)", "array[0] then <url|text>"},
-		{"nested link label", "[a [nested] label](url)", "<url|a [nested] label>"},
-		{"links inside label stay literal", "[outer [inner](v) **bold**](u)", "<u|outer [inner](v) *bold*>"},
-		{"links inside emphasized label stay literal", "[*outer [inner](v)*](u)", "<u|_outer [inner](v)_>"},
-		{"image inside label stays literal", "[![**B**](x)](u)", "<u|![**B**](x)>"},
-		{"nested destination inside label stays literal", "[t [x](a*b*c)](u)", "<u|t [x](a*b*c)>"},
+		{"format link label", "[**text**](https://example.com)", "*text*: https://example.com"},
+		{"link label closing angle", "[a>b](u)", "a>b: u"},
+		{"formatted link label closing angle", "[**a>b**](u)", "*a>b*: u"},
+		{"code link label closing angle", "[`Vec<u8>`](https://example.com)", "`Vec<u8>`: https://example.com"},
+		{"breadcrumb link label", "[Settings > Billing](url)", "Settings > Billing: url"},
+		{"link label closing angle between formatting", "**before** [**a>b**](u) **after**", "*before* *a>b*: u *after*"},
+		{"literal brackets before link", "array[0] then [text](url)", "array[0] then text: url"},
+		{"nested link label", "[a [nested] label](url)", "a [nested] label: url"},
+		{"links inside label stay literal", "[outer [inner](v) **bold**](u)", "outer [inner](v) *bold*: u"},
+		{"links inside emphasized label stay literal", "[*outer [inner](v)*](u)", "_outer [inner](v)_: u"},
+		{"image inside label stays literal", "[![**B**](x)](u)", "![**B**](x): u"},
+		{"nested destination inside label stays literal", "[t [x](a*b*c)](u)", "t [x](a*b*c): u"},
 		{"image unchanged", "![**alt**](image.png) and **text**", "![**alt**](image.png) and *text*"},
-		{"escaped image marker becomes link", `\![a](u)`, `\!<u|a>`},
-		{"escaped image marker formats label", `\![**a**](u)`, `\!<u|*a*>`},
+		{"escaped image marker becomes link", `\![a](u)`, `\!a: u`},
+		{"escaped image marker formats label", `\![**a**](u)`, `\!*a*: u`},
 		{"escaped backslash before image", `\\![a](u)`, `\\![a](u)`},
-		{"escaped backslash and image marker", `\\\![a](u)`, `\\\!<u|a>`},
-		{"link with code bracket", "[`]` label](url)", "<url|`]` label>"},
+		{"escaped backslash and image marker", `\\\![a](u)`, `\\\!a: u`},
+		{"link with code bracket", "[`]` label](url)", "`]` label: url"},
 		{"heading", "# Title\n## Subtitle\n###### Small\n", "*Title*\n*Subtitle*\n*Small*\n"},
 		{"tabbed heading", "#\tTitle\n##\t**Subtitle** #\t", "*Title*\n*Subtitle*"},
 		{"heading trailing space", "# Title  ", "*Title*"},
@@ -115,17 +115,137 @@ func TestToChat(t *testing.T) {
 		{"nearest emphasis opener", "*a *b* c*", "*a _b_ c*"},
 		{"emphasis after bare URL", "https://x/a_b*c and *x*", "https://x/a_b*c and _x_"},
 		{"code in emphasis", "**bold `*code*`**", "*bold `*code*`*"},
-		{"emphasis around emphasized link label", "*see [*the*](u) now*", "_see <u|_the_> now_"},
-		{"bold around bold link label", "**see [**the**](u) now**", "*see <u|*the*> now*"},
-		{"emphasis skips destination markers", "*see [the](u*path) now*", "_see <u*path|the> now_"},
+		{"emphasis around emphasized link label", "*see [*the*](u) now*", "_see _the_: u now_"},
+		{"bold around bold link label", "**see [**the**](u) now**", "*see *the*: u now*"},
+		{"emphasis skips destination markers", "*see [the](u*path) now*", "_see the: u*path now_"},
 		{"emphasis skips malformed link markers", "*see [**a**](u *bad*) now*", "_see [**a**](u *bad*) now_"},
-		{"plain text", "日本語 👋\n> quote\n1. item\n+ item\n---\n", "日本語 👋\n> quote\n1. item\n+ item\n---\n"},
+		{"plain text", "日本語 👋\n> quote\n+ item\n---\n", "日本語 👋\n> quote\n+ item\n---\n"},
 		{"literal underscores", "snake_case_name and file__name__part", "snake_case_name and file__name__part"},
 		{"escaped markers", "\\**literal\\** and \\[text](url)", "\\**literal\\** and \\[text](url)"},
 		{"unmatched markers", "**open _open ~~open `open [open](url", "**open _open ~~open `open [open](url"},
 		{"whitespace", "  plain  \r\n\tend\n\n", "  plain  \r\n\tend\n\n"},
 		{"not headings", "#tag\n####### too many", "#tag\n####### too many"},
 		{"empty", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ToChat(tt.input); got != tt.want {
+				t.Fatalf("ToChat(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+		})
+	}
+}
+
+// The adapter sends as the city's Workspace user, and Chat shows the
+// <url|label> form as plain text in a message sent as a person; Chat's own
+// linking then took "url|label" up to the next space as the address. So a link
+// reads "label: address", or the bare address when the label is empty or is
+// the address, and the address is always followed by whitespace or the end of
+// its line: emphasis that would close right after it closes before it, and any
+// other character after it gets one space first.
+func TestToChatLinkReadsLabelAndAddress(t *testing.T) {
+	const a = "https://example.com/a"
+	tests := []struct {
+		name, input, want string
+		addresses         []string
+	}{
+		{"label and address", "[text](https://example.com/a?state=s1)", "text: https://example.com/a?state=s1", []string{"https://example.com/a?state=s1"}},
+		{"label is the address", "[https://example.com](https://example.com)", "https://example.com", []string{"https://example.com"}},
+		{"label is the address with a pipe", "[https://example.com/a|b](https://example.com/a|b)", "https://example.com/a|b", []string{"https://example.com/a|b"}},
+		{"label is the address with a space", "[https://example.com/a b](<https://example.com/a b>)", "https://example.com/a%20b", []string{"https://example.com/a%20b"}},
+		{"label is the address with a closing angle", "[https://example.com/a>b](https://example.com/a>b)", "https://example.com/a%3Eb", []string{"https://example.com/a%3Eb"}},
+		{"empty label", "[](https://example.com/a)", a, []string{a}},
+		{"blank label", "[ \t](https://example.com/a)", a, []string{a}},
+		{"label with a trailing space", "[the page ](https://example.com/a)", "the page: " + a, []string{a}},
+		{"inside a sentence", "Open [the page](https://example.com/a) and sign in.", "Open the page: " + a + " and sign in.", []string{a}},
+		{"period after the link", "Sign in at [the page](https://example.com/a).", "Sign in at the page: " + a + " .", []string{a}},
+		{"closing parenthesis after the link", "(see [the page](https://example.com/a))", "(see the page: " + a + " )", []string{a}},
+		{"comma after the link", "[the page](https://example.com/a), then sign in", "the page: " + a + " , then sign in", []string{a}},
+		{"two links on one line", "[one](https://example.com/1) or [two](https://example.com/2)", "one: https://example.com/1 or two: https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"two links side by side", "[one](https://example.com/1)[two](https://example.com/2)", "one: https://example.com/1 two: https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"two bare addresses side by side", "[https://example.com/1](https://example.com/1)[https://example.com/2](https://example.com/2)", "https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"links at line ends", "[one](https://example.com/1)\r\n[two](https://example.com/2)\nend", "one: https://example.com/1\r\ntwo: https://example.com/2\nend", []string{"https://example.com/1", "https://example.com/2"}},
+		{"code after the link", "[one](https://example.com/a)`code`", "one: " + a + " `code`", []string{a}},
+		{"emphasis after the link", "[one](https://example.com/a)**now**", "one: " + a + " *now*", []string{a}},
+		{"text after a bare address", "[https://example.com/a](https://example.com/a)?", a + " ?", []string{a}},
+		{"bold link", "**[the page](https://example.com/a)**", "*the page*: " + a, []string{a}},
+		{"bold link then a period", "**[the page](https://example.com/a)**.", "*the page*: " + a + " .", []string{a}},
+		{"italic sentence ending in a link", "*see [the page](https://example.com/a)*", "_see the page_: " + a, []string{a}},
+		{"bold italic link", "***[the page](https://example.com/a)***", "*_the page_*: " + a, []string{a}},
+		{"strike around a bold link", "~~**[old](https://example.com/a)**~~", "~*old*~: " + a, []string{a}},
+		{"bold bare address", "**[https://example.com/a](https://example.com/a)**", a, []string{a}},
+		{"bold sentence ending in a bare address", "**see [https://example.com/a](https://example.com/a)**", "*see* " + a, []string{a}},
+		{"italic around a bold bare address", "_**[https://example.com/a](https://example.com/a)**_", a, []string{a}},
+		{"heading ending in a link", "# Sign in at [the page](https://example.com/a)", "*Sign in at the page*: " + a, []string{a}},
+		// A bare address right after another link's address joins it: the
+		// closer goes before both.
+		{"bold around a link then a bare address", "**[a](https://example.com/1) [](https://example.com/2)**", "*a*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"bold around a link then its own address", "**[a](https://example.com/1)[https://example.com/2](https://example.com/2)**", "*a*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"bold around two bare addresses", "**[](https://example.com/1) [](https://example.com/2)**", "https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"strike around a link then a bare address", "~~[a](https://example.com/1) [](https://example.com/2)~~", "~a~: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"heading ending in a link then a bare address", "# See [guide](https://example.com/1) [](https://example.com/2)", "*See guide*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"bold around a link, a word and a bare address", "**[a](https://example.com/1) and [](https://example.com/2)**", "*a: https://example.com/1 and* https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		// A span that loses its markers can bring two addresses together.
+		{"heading of an address then a struck bare address", "# [](https://example.com/1)~~[](https://example.com/2)~~", "https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"heading of a link then an italic bare address", "# [l](https://example.com/1)___[](https://example.com/2)___", "*l*: https://example.com/1 https://example.com/2", []string{"https://example.com/1", "https://example.com/2"}},
+		{"label with a leading space that is the address", "[ https://example.com/a](https://example.com/a)", a, []string{a}},
+		{"heading of a bare address", "# [https://example.com/a](https://example.com/a)", a, []string{a}},
+		{"bullet with a link", "- [the page](https://example.com/a).", "* the page: " + a + " .", []string{a}},
+		{"label keeps its emphasis", "[**the page**](https://example.com/a)", "*the page*: " + a, []string{a}},
+		{"pipe written as is", "[t](https://example.com/a|b)", "t: https://example.com/a|b", []string{"https://example.com/a|b"}},
+		{"closing angle stays encoded", "[t](https://example.com/a>b)", "t: https://example.com/a%3Eb", []string{"https://example.com/a%3Eb"}},
+		{"space in an angle destination", "[t](<https://example.com/a b>)", "t: https://example.com/a%20b", []string{"https://example.com/a%20b"}},
+		{"tab in an angle destination", "[t](<https://example.com/a\tb>)", "t: https://example.com/a%09b", []string{"https://example.com/a%09b"}},
+		{"label holding a closing angle", "[Settings > Billing](https://example.com/b)", "Settings > Billing: https://example.com/b", []string{"https://example.com/b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ToChat(tt.input)
+			if got != tt.want {
+				t.Errorf("ToChat(%q) = %q, want %q", tt.input, got, tt.want)
+			}
+			if strings.Contains(got, "<http") {
+				t.Errorf("ToChat(%q) = %q holds the <url|label> form", tt.input, got)
+			}
+			// A linker that ends an address only at whitespace takes exactly
+			// the addresses the Markdown named.
+			var linked []string
+			for _, field := range strings.Fields(got) {
+				if i := strings.Index(field, "https://"); i >= 0 {
+					linked = append(linked, field[i:])
+				}
+			}
+			if !reflect.DeepEqual(linked, tt.addresses) {
+				t.Errorf("ToChat(%q) = %q: a linker would take %q, want %q", tt.input, got, linked, tt.addresses)
+			}
+		})
+	}
+}
+
+// Chat markup has no numbered list, so "1. first" is plain text there; read
+// as Markdown, the same line is a list item and its number leaves the text.
+// A no-break space after the marker keeps every reader from making a list of
+// it while the line reads the same.
+func TestToChatOrderedListMarkers(t *testing.T) {
+	tests := []struct{ name, input, want string }{
+		{"numbered lines", "1. first\n2. second", "1. first\n2. second"},
+		{"numbered lines after a paragraph", "Steps:\n1. first\n2. second\n", "Steps:\n1. first\n2. second\n"},
+		{"parenthesis marker", "1) first", "1) first"},
+		{"tab after the marker", "3.\tthird", "3. third"},
+		{"two spaces after the marker", "1.  first", "1.  first"},
+		{"nine digits", "123456789. x", "123456789. x"},
+		{"ten digits are not a marker", "1234567890. x", "1234567890. x"},
+		{"indented", "   1. sub", "   1. sub"},
+		{"nested under a bullet", "- a\n    1. sub", "* a\n    1. sub"},
+		{"emphasis in an item", "1. **first**", "1. *first*"},
+		{"link in an item", "1. [the page](https://example.com/a)", "1. the page: https://example.com/a"},
+		{"marker and a space", "1. ", "1. "},
+		{"no space after the marker", "1.first", "1.first"},
+		{"marker alone", "1.", "1."},
+		{"number mid-line", "step 1. first", "step 1. first"},
+		{"inside a fence", "```\n1. first\n```", "```\n1. first\n```"},
+		// A quoted list line is outside this change.
+		{"quoted", "> 1. first", "> 1. first"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -194,8 +314,13 @@ func TestToChatCodeSpanBlockBoundaries(t *testing.T) {
 		t.Run("list "+marker, func(t *testing.T) {
 			input := "before `open\n" + marker + "**item** `\n**after**"
 			wantMarker := marker
-			if marker == "- " {
+			switch marker {
+			case "- ":
 				wantMarker = "* "
+			case "1. ", "1) ":
+				// An ordered marker keeps its number; a no-break space
+				// follows it (TestToChatOrderedListMarkers).
+				wantMarker = marker[:2] + "\u00a0"
 			}
 			want := "before `open\n" + wantMarker + "*item* `\n*after*"
 			if got := ToChat(input); got != want {
@@ -269,7 +394,7 @@ func TestToChatUnclosedOpenersLinearTime(t *testing.T) {
 func TestToChatNestedLinksLinearTime(t *testing.T) {
 	const depth = 14000 // 70,001 bytes of nested link syntax.
 	input := strings.Repeat("[", depth) + "a" + strings.Repeat("](u)", depth)
-	want := "<u|" + strings.Repeat("[", depth-1) + "a" + strings.Repeat("](u)", depth-1) + ">"
+	want := strings.Repeat("[", depth-1) + "a" + strings.Repeat("](u)", depth-1) + ": u"
 	start := time.Now()
 	got := ToChat(input)
 	elapsed := time.Since(start)
@@ -549,8 +674,8 @@ func TestMentionFormPassesThrough(t *testing.T) {
 		{"before Markdown bold", id + " can you sign off **today**?", id + " can you sign off *today*?"},
 		{"inside Markdown bold", "**" + id + "**, can you sign off?", "*" + id + "*, can you sign off?"},
 		{"beside Markdown underscores", "__Approval__ " + id + "__ __now__", "*Approval* " + id + "__ *now*"},
-		{"before a Markdown link", id + " the plan is [here](https://example.com/plan).", id + " the plan is <https://example.com/plan|here>."},
-		{"after a Markdown link", "See [the plan](https://example.com/plan), " + id + ".", "See <https://example.com/plan|the plan>, " + id + "."},
+		{"before a Markdown link", id + " the plan is [here](https://example.com/plan).", id + " the plan is here: https://example.com/plan ."},
+		{"after a Markdown link", "See [the plan](https://example.com/plan), " + id + ".", "See the plan: https://example.com/plan , " + id + "."},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
