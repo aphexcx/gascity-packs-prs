@@ -452,10 +452,11 @@ func TestSeatClaimALaneThatWokeNobodyLeavesTheLineToTheSeat(t *testing.T) {
 // waits for that, and wakes the seat only if it did not.
 func TestSeatClaimWaitsForAHeldDelivery(t *testing.T) {
 	for _, tc := range []struct {
+		road int
 		end  string
 		want int
-	}{{"delivered", 1}, {"no_route", 2}} {
-		t.Run(tc.end, func(t *testing.T) {
+	}{{1, "delivered", 1}, {1, "no_route", 2}, {2, "delivered", 1}, {2, "no_route", 2}} {
+		t.Run(oldPathRoads[tc.road].name+", "+tc.end, func(t *testing.T) {
 			h, gc, _ := setupSeatChannel(t)
 			p := newOldPath(t, h, gc)
 			stub := &laneGCStub{
@@ -468,9 +469,9 @@ func TestSeatClaimWaitsForAHeldDelivery(t *testing.T) {
 			cfg.accountID, cfg.busyReaction = testTeamID, ""
 			cfg.bindingCheck, cfg.companyGateway, cfg.companySecretsDir = p.cfg.bindingCheck, h.gw, h.gw.secretsDir
 			p.cfg = cfg
-			oldPathRoads[1].arrange(t, p)
-			p.send(t, claimLineTS, "", oldPathRoads[1].text)
-			sendSeatEventLine(t, h, ollieAppID, seatLine(seatOpenChannel, claimLineTS, oldPathRoads[1].text))
+			oldPathRoads[tc.road].arrange(t, p)
+			p.send(t, claimLineTS, "", oldPathRoads[tc.road].text)
+			sendSeatEventLine(t, h, ollieAppID, seatLine(seatOpenChannel, claimLineTS, oldPathRoads[tc.road].text))
 			awaitLane(t, cfg)
 			h.wait()
 			if n := postsTo(stub, "ollie"); n != tc.want {
@@ -664,12 +665,14 @@ func TestSeatClaimWaitsForAHeldHandleAddress(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		polls      map[string][]gcReply
+		passes     int // of ten minutes; the hold loop gives up after thirty
 		posts      int
 		seatStatus string
 	}{
-		{"delivered in the end", concluded("delivered"), 1, ingressStatusNoDelivery},
-		{"lost, and the second try got through", concluded("failed"), 2, ingressStatusNoDelivery},
-		{"never concluded", map[string][]gcReply{"r1": {polledReceipt("r1", "pending", "")}}, 2, ingressStatusDelivered},
+		{"delivered in the end", concluded("delivered"), 1, 1, ingressStatusNoDelivery},
+		{"lost, and the second try got through", concluded("failed"), 2, 2, ingressStatusNoDelivery},
+		{"gc had no route in the end", concluded("no_route"), 1, 2, ingressStatusDelivered},
+		{"never concluded", map[string][]gcReply{"r1": {polledReceipt("r1", "pending", "")}}, 4, 2, ingressStatusDelivered},
 	} {
 		for _, again := range []bool{false, true} {
 			name := tc.name
@@ -693,10 +696,16 @@ func TestSeatClaimWaitsForAHeldHandleAddress(t *testing.T) {
 				if n, status := postsTo(stub, "ollie"), seatReceipt(t, h).Status; n != 1 || status != ingressStatusReceived {
 					t.Fatalf("before gc's answer is known: posts = %d, the seat's copy is %s; want 1 and %s", n, status, ingressStatusReceived)
 				}
-				for i := 0; i < 4; i++ {
+				for i := 0; i < tc.passes; i++ {
 					pass(10 * time.Minute)
 				}
-				h.wait()
+				ended := make(chan struct{})
+				go func() { h.wait(); close(ended) }()
+				select {
+				case <-ended:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the seat's copy still waits for a delivery that has ended")
+				}
 				if n, status := postsTo(stub, "ollie"), seatReceipt(t, h).Status; n != tc.posts || status != tc.seatStatus {
 					t.Fatalf("posts = %d, the seat's copy is %s; want %d and %s", n, status, tc.posts, tc.seatStatus)
 				}

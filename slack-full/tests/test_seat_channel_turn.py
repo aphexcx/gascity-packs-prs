@@ -361,14 +361,14 @@ def ordinary(city, monkeypatch):
     return state
 
 
-def upload_or_react(command: str, tmp_path: pathlib.Path) -> int:
+def upload_or_react(command: str, tmp_path: pathlib.Path, *argv: str) -> int:
     if command == "react":
         import slack_chat_react
-        return slack_chat_react.main([])
+        return slack_chat_react.main(list(argv))
     import slack_chat_upload
     report = tmp_path / "report.pdf"
     report.write_bytes(b"made up")
-    return slack_chat_upload.main(["--file", str(report), "--thread-current"])
+    return slack_chat_upload.main(["--file", str(report), "--thread-current", *argv])
 
 
 MENTION_ONLY_DELIVERY = {"session_id": "ollie-dm", "channel_id": OLD_CHANNEL, "ts": OLD_TS,
@@ -388,9 +388,28 @@ def test_a_newer_seat_channel_turn_is_never_answered_in_the_old_channel(
     with pytest.raises(SystemExit) as refused:
         upload_or_react(command, tmp_path)
     assert ordinary["sent"] == []
-    if (command, heard_by) != ("upload", "mention-only lane"):  # that refusal is older
-        for named in (CHANNEL, "1700000000.006000", OLD_CHANNEL, OLD_TS):
-            assert named in str(refused.value)
+    for named in (CHANNEL, "1700000000.006000", OLD_CHANNEL, OLD_TS):
+        assert named in str(refused.value)
+
+
+@pytest.mark.parametrize("command", ["upload", "react"])
+@pytest.mark.parametrize("heard_by", ["gc", "mention-only lane"])
+@pytest.mark.parametrize("caller", ["another session, for the seat", "the seat, without its name"])
+def test_the_newer_turn_counts_whoever_runs_the_command(
+        city, ordinary, monkeypatch, tmp_path, command, heard_by, caller) -> None:
+    write_turn(city, delivered_at="2026-12-22T12:00:05Z")
+    if heard_by != "gc":
+        ordinary.update(heard="", deliveries=[MENTION_ONLY_DELIVERY])
+    argv = []
+    if caller == "the seat, without its name":
+        monkeypatch.delenv("GC_SESSION_NAME")
+    else:
+        monkeypatch.setenv("GC_SESSION_NAME", "riley-room")
+        monkeypatch.setenv("GC_SESSION_ID", "ci-wisp-another")
+        argv = ["--session", "ci-wisp-made-up"]
+    with pytest.raises(SystemExit):
+        upload_or_react(command, tmp_path, *argv)
+    assert ordinary["sent"] == []
 
 
 @pytest.mark.parametrize("command", ["upload", "react"])
