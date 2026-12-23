@@ -148,11 +148,28 @@ function parseJSON(text) {
 }
 
 export function createListener({ inbound, publisher, keeper, ledger, gateway, health, notices }) {
+  // A delivered answer that names the message it answers settles that message
+  // on the inbound side. A send that failed answered nobody, and a reaction
+  // taken away is no answer. The caller's result never waits on it.
+  function settles(by, answer, raw) {
+    if (answer.status !== 200 || !answer.json?.delivered) return answer;
+    const body = parseJSON(raw) ?? {};
+    const messageId = by === 'reply' ? body.reply_to_message_id : body.emoji && body.message_id;
+    if (typeof messageId === 'string' && messageId) {
+      void inbound?.answered({
+        by,
+        messageId,
+        conversationId: String(body.conversation?.conversation_id).trim(),
+        sessionId: String(body.session_id || body.metadata?.source_session_id).trim(),
+      });
+    }
+    return answer;
+  }
   const routes = {
     'GET /healthz': async () => ({ status: 200, json: health() }),
-    'POST /publish': async (body) => publisher.handlePublish(body),
+    'POST /publish': async (body) => settles('reply', await publisher.handlePublish(body), body),
     'POST /publish-update': async (body) => publisher.handlePublishUpdate(body),
-    'POST /react': async (body) => publisher.handleReact(body),
+    'POST /react': async (body) => settles('reaction', await publisher.handleReact(body), body),
     'GET /status': async () => ({
       status: 200,
       json: { inbound: inbound.status(), keeper: keeper.status(), ledger: ledger.snapshot(), health: health(), never_silent: notices?.status() },

@@ -10,7 +10,8 @@
 // The order per delivery: received (full envelope) -> posted (lookup
 // boundary) -> POST /extmsg/inbound -> accepted (verdict, terminal,
 // sequence) -> on a delivered verdict the ack by id -> acknowledged. Pending
-// is read back on a schedule fixed by the accepted line; a terminal hold
+// is read back on a schedule fixed by the accepted line, and settled sooner by
+// a look at the session's log or by the mayor's own answer; a terminal hold
 // waits for the operator; no answer leaves the entry posted for the in-doubt
 // rule; every dead entry owes its ack until the gateway confirms it.
 
@@ -37,6 +38,12 @@ export const PENDING_DEADLINE_MS = 24 * 60 * 60 * 1000;
 export const REPOST_BOUND = 3;
 export const GRACE_MARGIN_MS = 10000;
 const ADMISSION_CHECK_MS = 2000;
+// The look at the log of a session with pending messages (lookAtLogs): not
+// before gc has had this long to conclude the receipt itself, then once a
+// minute, one read per session however many messages wait there. No message
+// waits on a look, so it gives a loaded gc the whole minute to answer.
+export const LOG_LOOK_AFTER_MS = 10000;
+export const LOG_LOOK_MS = 60000;
 export const ACK_BATCH = 100;
 // A delivery the gateway took this long before the journal's genesis may have
 // been posted by a lost journal (the margin absorbs clock skew between the
@@ -158,6 +165,7 @@ export function createInbound({
   const httpRefused = new Set();
   const inFlightPost = new Set();
   const readCounts = new Map();
+  const pendingMembers = new Map(); // rid -> the sessions gc named only when it read a pending receipt back
   const stats = { polls: 0, lastPollAt: null, lastPollError: '', acks: 0, lastWatermarkReadAt: null, lastCompactAt: null };
 
   let started = false;
@@ -174,6 +182,8 @@ export function createInbound({
   let watermarkChain = Promise.resolve();
   let watermarkRunning = false;
   let nextCompactAt = 0;
+  let looking = false;
+  let nextLookAt = 0;
   let stopped = false;
   let keeperBusy = false;
   // Polls are single-flight; an acknowledged rid is dropped by compaction
@@ -185,6 +195,14 @@ export function createInbound({
   const malformedSeen = new Set();
 
   const entries = () => journal.entries;
+  // Delivered (its ack owed or confirmed), dead, or compacted away since. A
+  // look at the log or the mayor's answer can settle an entry while another
+  // step waits on gc, so each step asks again before it writes or posts.
+  const settled = (rid) => {
+    const e = entries().get(rid);
+    return !e || ackOwed(e) || entryState(e) === 'acknowledged';
+  };
+  const sessionsOf = (e) => (e.members.length ? e.members : pendingMembers.get(e.rid) ?? []);
 
   // --- startup ---------------------------------------------------------------
 
@@ -589,6 +607,7 @@ export function createInbound({
   async function postEntry(rid, { marked, reposts }) {
     const e = entries().get(rid);
     const message = await renderMessage(e.received.envelope, { city, conversationId: e.conversationId, marked, media });
+    if (settled(rid)) return;
     killPoint('before-posted', rid);
     const posted = journal.append({
       t: 'posted',
@@ -638,6 +657,7 @@ export function createInbound({
   }
 
   async function onAnswer(rid, answer, via) {
+    if (settled(rid)) return;
     const e = entries().get(rid);
     const delivery = answer?.delivery;
     const { verdict, terminal } = verdictOf(delivery);
@@ -879,6 +899,10 @@ export function createInbound({
 
   // The paste probe under THE EVIDENCE RULE. A 404 or 409 is an answer (not
   // found); a 5xx or no answer throws so the caller retries on the ladder.
+  // gc answers with the log of the session's current run alone. A handoff
+  // starts a new one, and gc keeps no name for the log before it, so no call
+  // can ask for that: what only the old log shows is NOT FOUND here. That is
+  // why a pending entry is looked at while it waits (lookAtLogs).
   async function probe(rid, targets, timeoutMs) {
     const e = entries().get(rid);
     const pmid = pmidOfRid(rid);
@@ -907,7 +931,61 @@ export function createInbound({
     return false;
   }
 
+  // While gc says pending its receipt cannot tell a turn the mayor took from
+  // a paste nobody saw, and gc forgets the receipt an hour after the fan-out.
+  // Positive only: a turn that is not there, a terminal snapshot and a failed
+  // read change nothing and write nothing.
+  async function lookAtLogs(waiting) {
+    const bySession = new Map();
+    const failed = (what, err, count) => log(`look at the log of ${what} failed (${err.message}); ${count} pending message(s) wait for the next one`);
+    const unnamed = waiting.filter((e) => !sessionsOf(e).length);
+    let routed = []; // one route lookup for all entries whose sessions gc never named
+    if (unnamed.length) {
+      try { routed = await targetSessions([], LOG_LOOK_MS); } catch (err) { failed('the routed session', err, unnamed.length); }
+    }
+    for (const e of waiting) {
+      for (const id of unnamed.includes(e) ? routed : sessionsOf(e)) bySession.set(id, [...(bySession.get(id) ?? []), e]);
+    }
+    for (const [sessionId, list] of bySession) {
+      let answer;
+      try {
+        answer = await gc.sessionTranscript(sessionId, LOG_LOOK_MS);
+      } catch (err) {
+        failed(`session ${sessionId}`, err, list.length);
+        continue;
+      }
+      for (const e of list) {
+        if (entryState(e) !== 'accepted:pending' || !pasteFound(answer, e.conversationId, pmidOfRid(e.rid))) continue;
+        journal.append({ t: 'probe', rid: e.rid, session_id: sessionId, shape: 'log', found: true });
+        await markDelivered(e.rid, 'log');
+      }
+    }
+  }
+
+  // The mayor's delivered answer names the message it answers (a quoted
+  // reply, a reaction): the proof that it was read which a handoff cannot
+  // take away, and the only one for a message taken in the middle of a turn,
+  // which gc's transcript answer leaves out. It counts from a session the
+  // message was sent to. A terminal hold stays the operator's.
+  async function answered({ conversationId, messageId, sessionId, by }) {
+    const e = entries().get(ridFor(messageId));
+    if (!e || e.conversationId !== conversationId || !e.posts) return;
+    try {
+      const known = sessionsOf(e);
+      const sessions = known.length ? known : await targetSessions();
+      if (settled(e.rid) || entryState(e) === 'held') return;
+      if (!sessions.includes(sessionId)) {
+        log(`${ref(e.rid)}: a ${by} from session ${sessionId || '(unnamed)'}, which this message was not sent to; not settled by it`);
+        return;
+      }
+      await markDelivered(e.rid, by);
+    } catch (err) {
+      log(`${ref(e.rid)}: answered, and not settled by it (${err.message})`);
+    }
+  }
+
   async function markDelivered(rid, via) {
+    if (settled(rid)) return;
     journal.append({ t: 'accepted', rid, receipt_id: '', verdict: 'delivered', via, at: clock() });
     notices?.result(rid, 'delivered');
     log(`${ref(rid)}: delivered (${via})`);
@@ -915,6 +993,7 @@ export function createInbound({
   }
 
   async function redeliver(rid) {
+    if (settled(rid)) return undefined;
     const e = entries().get(rid);
     journal.append({ t: 'redelivered', rid });
     killPoint('after-redelivered', rid);
@@ -936,6 +1015,7 @@ export function createInbound({
   }
 
   async function deadLetter(rid, reason, { detail = '' } = {}) {
+    if (settled(rid)) return;
     const e = entries().get(rid);
     const reads = readCounts.get(rid);
     deadLetters.write(e.conversationId, {
@@ -970,6 +1050,7 @@ export function createInbound({
     const receiptId = e.accepted?.receipt_id;
     if (!receiptId) return resolveInDoubt(rid);
     const answer = await gc.receipt(receiptId);
+    if (settled(rid)) return undefined;
     const reads = readCounts.get(rid) ?? { count: 0, last: null };
     readCounts.set(rid, { count: reads.count + 1, last: clock() });
     const state = key(answer?.state);
@@ -987,7 +1068,10 @@ export function createInbound({
     observeDelivery(rid, answer.delivery, true);
     const { verdict, terminal } = verdictOf(answer.delivery);
     if (terminal) return afterVerdict(rid, verdict, terminal, answer.delivery);
-    if (verdict === 'pending') return schedule(); // gc's hold: stays on the schedule until gc forgets it
+    if (verdict === 'pending') { // gc's hold: stays on the schedule until gc forgets it
+      pendingMembers.set(rid, membersOf(answer.delivery));
+      return schedule();
+    }
     if (verdict === 'unsupported') {
       // A concluded receipt without a usable delivery is no verdict.
       log(`${ref(rid)}: concluded receipt without a usable delivery; the in-doubt rule`);
@@ -1059,6 +1143,7 @@ export function createInbound({
       // otherwise bring it back to the no-entry branch).
       const result = journal.compact((e) => lastCompletedPollSeq > (ackedAtPoll.get(e.rid) ?? 0));
       for (const rid of ackedAtPoll.keys()) if (!entries().has(rid)) ackedAtPoll.delete(rid);
+      for (const rid of pendingMembers.keys()) if (!entries().has(rid)) pendingMembers.delete(rid);
       stats.lastCompactAt = clock();
       log(`journal compacted (${reason}): ${result.droppedEntries} acknowledged entr(ies) dropped, ${result.lines} line(s) kept`);
     } catch (err) {
@@ -1110,6 +1195,16 @@ export function createInbound({
       if (entryState(e) !== 'accepted:pending' || ridBusy.has(e.rid)) continue;
       if ((nextAt.get(e.rid) ?? 0) > now) continue;
       runRid(e.rid, () => readBack(e.rid));
+    }
+
+    if (!looking && now >= nextLookAt) {
+      const waiting = [...entries().values()].filter((e) => entryState(e) === 'accepted:pending' && now - (e.accepted.at ?? 0) >= LOG_LOOK_AFTER_MS);
+      if (waiting.length) {
+        looking = true;
+        void lookAtLogs(waiting)
+          .catch((err) => log(`look at the session logs failed (${err.message})`))
+          .finally(() => { looking = false; nextLookAt = clock() + LOG_LOOK_MS; });
+      }
     }
 
     if (now >= nextCompactAt) compact('cadence');
@@ -1214,6 +1309,7 @@ export function createInbound({
 
   return {
     tick,
+    answered,
     resolve,
     clearGap,
     status,

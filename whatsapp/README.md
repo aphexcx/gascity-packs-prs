@@ -164,6 +164,23 @@ is read that way (tolerated, never rewritten).
   for 10 min, every 60 s to the hour, then every 5 min, with no cutoff but the
   **24-hour pending deadline** (dead letter `pending_deadline`, then the ack).
   The gateway holds the body until the ack.
+- **A pending message is settled while its proof can be read.** gc's receipt
+  cannot tell a turn the mayor took from a paste nobody saw, gc forgets a
+  concluded receipt after an hour, and after a handoff it answers with the new
+  session log alone. So two things settle a pending message as delivered:
+  - **the log**: 10 s after gc's answer, and then once a minute, the adapter
+    reads the log of each session with pending messages (one read for all of
+    them) under the evidence rule below. A turn that is not there, a terminal
+    snapshot and a failed read change nothing and write nothing;
+  - **the mayor's answer**: a delivered `gc whatsapp publish --reply-to <id>`
+    or a placed `gc whatsapp react` that names the message, from a session the
+    message was sent to. It settles only the message it names. A send that
+    failed, a reaction taken away and a terminal hold are left as they are.
+
+  **What stays open.** A message Claude Code takes in the middle of a turn is
+  not a user turn in its log, and gc leaves it out of the transcript answer:
+  only the mayor's answer settles it. Answered without `--reply-to` and
+  followed by a handoff, it still comes once more, marked.
 - **pending with terminal true** is a TERMINAL HOLD: never posted again, never
   read back; `gc whatsapp inbound resolve <rid> --delivered|--dead` is the only
   way out.
@@ -191,7 +208,9 @@ is read that way (tolerated, never rewritten).
   checks the transcript from the first posted line's boundary and again
   from zero on a miss, then probes the target session (only a user
   turn of the provider's own log holding the paste's header and its last
-  `Message id:` line counts; a terminal snapshot, `format: text`, never does);
+  `Message id:` line counts; a terminal snapshot, `format: text`, never does;
+  gc serves the log of the session's current run alone, and no call names the
+  one before a handoff);
   then one MARKED copy (`[redelivery <wamid>: a first copy may have reached
   you; if you already answered it, do nothing]`) or, in doubt again, the dead
   letter `in_doubt`. A plain repost happens only for an entry the journal
