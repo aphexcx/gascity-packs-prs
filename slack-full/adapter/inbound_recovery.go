@@ -828,20 +828,42 @@ func (r *inboundRecovery) holdAlias(msg externalInboundMessage, session, handle,
 }
 
 func (r *inboundRecovery) knownAlias(msg externalInboundMessage, session string) bool {
+	_, ok := r.aliasEntry(msg, session)
+	return ok
+}
+
+// aliasEntry is the hold on msg's handle address to session.
+func (r *inboundRecovery) aliasEntry(msg externalInboundMessage, session string) (inboundRecoveryEntry, bool) {
 	if r == nil {
-		return false
+		return inboundRecoveryEntry{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.state.Entries[recoveryKey(msg)+"|alias:"+session]
-	if !ok {
-		for _, e := range r.state.Entries {
-			if e.AliasSessionID == session && recoveryKey(e.Inbound) == recoveryKey(msg) {
-				return true
-			}
+	if e, ok := r.state.Entries[recoveryKey(msg)+"|alias:"+session]; ok {
+		return e, true
+	}
+	for _, e := range r.state.Entries {
+		if e.AliasSessionID == session && recoveryKey(e.Inbound) == recoveryKey(msg) {
+			return e, true
 		}
 	}
-	return ok
+	return inboundRecoveryEntry{}, false
+}
+
+// aliasSettled reports whether the hold on msg's handle address to session has
+// ended, and if so whether that session has the line. A dead letter is a line
+// nobody is known to have.
+func (r *inboundRecovery) aliasSettled(msg externalInboundMessage, session string) (ended, reached bool) {
+	e, ok := r.aliasEntry(msg, session)
+	switch {
+	case !ok:
+		return true, false
+	case !e.DeliveredAt.IsZero():
+		return true, e.AliasSessionID == session // the handle may name another by now
+	case !e.AcknowledgedAt.IsZero():
+		return true, true
+	}
+	return !e.DeadLetteredAt.IsZero() || e.ManualRecovery, false
 }
 
 // Unvouched riders belong to the submitted envelope too. Even on a write

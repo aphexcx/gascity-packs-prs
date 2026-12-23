@@ -509,7 +509,9 @@ seat's own post wake nobody.
 - **One line, one wake.** Where both apps sit, the switchboard's copy can also
   reach the seat's session: by a thread the seat posted in, a mention-only
   binding, a handle address, or a tag in a room whose row does not list it.
-  Whichever copy comes first wakes the seat and the other stands down. The one
+  Whichever copy comes first wakes the seat and the other stands down. Where
+  the switchboard's came first and gc has not delivered it yet, the seat's own
+  waits for the outcome, and wakes the seat if nobody got the line. The one
   road this cannot see is gc's own: do not also bind the seat's session to the
   channel with `bind-room`, or it gets each line twice.
 - **Directory rooms are unchanged.** In a room whose row lists the seat, the
@@ -526,7 +528,8 @@ seat's own post wake nobody.
   app and the receipt says so.) Author names are read with the switchboard's
   app: they are people, not the channel.
 - **The answer** goes through `gc slack reply-current --turn-ref …` into the
-  line's thread, and only from the session the seat is bound to. The direct
+  line's thread, and only from the session the seat is bound to, in the city
+  its binding names: a session of the same name elsewhere is refused. The direct
   messages of the same app stay as described above, allowlist included.
 - **By origin.** A line both apps heard has two receipts. `company-status
   --origin` lists both; `company-redrive` and `company-redact` ask for

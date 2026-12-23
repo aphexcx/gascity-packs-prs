@@ -540,6 +540,9 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			if !ok {
 				continue
 			}
+			if td.Session != pt.Session || td.City != pt.City {
+				td.BoundBy = "" // a current binding of the receipt's own registry names this one
+			}
 			if td.Session != pt.Session {
 				// The session changed — a newly re-resolved unbound target (Session
 				// was ""), or a bound target whose live binding now names a different

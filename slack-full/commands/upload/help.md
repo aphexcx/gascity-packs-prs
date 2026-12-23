@@ -71,7 +71,9 @@ gc slack upload --file ./evidence.jpg \
   conversation's newest inbound, not provably the message being
   answered: in a busy shared channel someone else's threaded message
   can arrive first and become the anchor. Pass `--thread-ts <ts>` when
-  the anchor has to be exact.
+  the anchor has to be exact. When the session's latest line is one its own
+  Slack app heard in a channel, nothing is uploaded: the message names both
+  lines, pass `--conversation-id` and `--thread-ts` for the one you mean.
 - `--idempotency-key KEY` — caller-supplied idempotency key for
   retries.
 - `--via {gc,adapter}` — routing path. `gc` (default) records the

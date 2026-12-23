@@ -42,7 +42,10 @@ type companyCurrentTurn struct {
 	OwnerAppID string `json:"owner_app_id,omitempty"`
 	// City is the target session's gc city when a city-qualified binding
 	// delivered this turn cross-city; empty = the adapter's own city.
-	City        string `json:"city,omitempty"`
+	City string `json:"city,omitempty"`
+	// BoundBy is TargetDelivery.BoundBy: the binding a room turn's reply is
+	// checked against when it is not the room's.
+	BoundBy     string `json:"bound_by,omitempty"`
 	DeliveredAt string `json:"delivered_at"`
 }
 
@@ -307,6 +310,7 @@ func companyPointerFromTarget(r *IngressReceipt, room *CompanyRoom, td TargetDel
 		TurnRef:       companyTurnReference(r.ID, td),
 		Session:       td.Session,
 		City:          td.City,
+		BoundBy:       td.BoundBy,
 		ReceiptID:     r.ID,
 		TeamID:        r.Origin.TeamID,
 		ChannelID:     r.Origin.ChannelID,

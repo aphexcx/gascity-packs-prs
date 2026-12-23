@@ -315,3 +315,254 @@ def test_download_falls_back_where_the_seats_app_may_not_fetch_files(city, slack
     monkeypatch.setattr(slack_chat_read, "_is_slack_file_url", lambda _url: True)
     assert read(monkeypatch, "ollie-dm", "--download", "--download-dir", str(tmp_path / "in")) == 0
     assert [p.read_bytes() for p in (tmp_path / "in").rglob("*a.txt")] == [b"bytes"]
+
+
+# --- the newest turn decides where an upload or a default reaction goes -------
+
+OLD_CHANNEL = "C0ORDINARY"
+OLD_TS = "1700000000.001000"
+
+
+@pytest.fixture
+def ordinary(city, monkeypatch):
+    """ollie-dm is also bound to an ordinary channel and last heard it at 12:00:00.
+
+    Everything that leaves for Slack lands in ``sent`` as (command, channel, ts).
+    """
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-dm")
+    monkeypatch.setenv("GC_SESSION_ID", "ci-wisp-made-up")
+    import slack_intake_common as common
+    state = {"heard": "2026-12-22T12:00:00Z", "deliveries": [], "sent": []}
+
+    def gc(method, url, body=None, **_k):
+        if "/events?" in url:
+            if not state["heard"]:
+                return {"items": [], "total": 0}
+            event = {"type": "extmsg.inbound", "ts": state["heard"], "payload": {
+                "provider": "slack", "conversation_id": OLD_CHANNEL, "target_session": "ollie-dm"}}
+            return {"items": [event], "total": 1}
+        if "/sessions" in url:
+            return {"items": [{"id": "ci-wisp-made-up", "session_name": "ollie-dm"}]}
+        if "/extmsg/transcript" in url:
+            return {"items": [{"Kind": "inbound", "ProviderMessageID": OLD_TS, "ReplyToMessageID": ""}]}
+        if "/mention-only/deliveries" in url:
+            return {"items": state["deliveries"]}
+        assert method == "POST", url
+        conv = body.get("conversation") or body
+        state["sent"].append(("upload", conv["conversation_id"], body.get("reply_to_message_id") or body.get("thread_ts")))
+        return {"delivered": True}
+
+    monkeypatch.setattr(common, "_request", gc)
+    monkeypatch.setattr(common, "look_up_binding", lambda _sid: {
+        "scope_id": "test-city", "provider": "slack", "account_id": "T0AAAAAAA",
+        "conversation_id": OLD_CHANNEL, "kind": "room"})
+    monkeypatch.setattr(common, "react_via_adapter", lambda **k: (
+        state["sent"].append(("react", k["conversation_id"], k["message_id"])), {"delivered": True})[1])
+    return state
+
+
+def upload_or_react(command: str, tmp_path: pathlib.Path) -> int:
+    if command == "react":
+        import slack_chat_react
+        return slack_chat_react.main([])
+    import slack_chat_upload
+    report = tmp_path / "report.pdf"
+    report.write_bytes(b"made up")
+    return slack_chat_upload.main(["--file", str(report), "--thread-current"])
+
+
+MENTION_ONLY_DELIVERY = {"session_id": "ollie-dm", "channel_id": OLD_CHANNEL, "ts": OLD_TS,
+                         "thread_ts": "", "reason": "mention", "received_at": "2026-12-22T12:00:00.4Z"}
+
+
+@pytest.mark.parametrize("command", ["upload", "react"])
+@pytest.mark.parametrize("heard_by", ["gc", "mention-only lane"])
+@pytest.mark.parametrize("delivered_at", ["2026-12-22T12:00:05Z", "2026-12-22T12:00:00Z"])
+def test_a_newer_seat_channel_turn_is_never_answered_in_the_old_channel(
+        city, ordinary, tmp_path, command, heard_by, delivered_at) -> None:
+    # The seat's own app brought the line, so the lane that would have recorded
+    # the new destination stood down. A turn of the same second counts as newer.
+    write_turn(city, delivered_at=delivered_at)
+    if heard_by != "gc":
+        ordinary.update(heard="", deliveries=[MENTION_ONLY_DELIVERY])
+    with pytest.raises(SystemExit) as refused:
+        upload_or_react(command, tmp_path)
+    assert ordinary["sent"] == []
+    if (command, heard_by) != ("upload", "mention-only lane"):  # that refusal is older
+        for named in (CHANNEL, "1700000000.006000", OLD_CHANNEL, OLD_TS):
+            assert named in str(refused.value)
+
+
+@pytest.mark.parametrize("command", ["upload", "react"])
+@pytest.mark.parametrize("heard_by", ["gc", "mention-only lane"])
+@pytest.mark.parametrize("turn", ["none", "older"])
+def test_without_a_newer_turn_upload_and_react_go_where_they_went(
+        city, ordinary, tmp_path, command, heard_by, turn) -> None:
+    if turn == "older":
+        write_turn(city, delivered_at="2026-12-22T11:59:59Z")
+    if heard_by != "gc":
+        ordinary.update(heard="", deliveries=[MENTION_ONLY_DELIVERY])
+    assert upload_or_react(command, tmp_path) == 0
+    assert ordinary["sent"] == [(command, OLD_CHANNEL, OLD_TS)]
+
+
+def test_a_reaction_to_a_delivery_gc_still_holds_goes_by_the_time_alone(city, ordinary, tmp_path) -> None:
+    write_turn(city, delivered_at="2026-12-22T11:59:59Z")
+    ordinary.update(heard="", deliveries=[{**MENTION_ONLY_DELIVERY, "provisional": True}])
+    assert upload_or_react("react", tmp_path) == 0
+    assert ordinary["sent"] == [("react", OLD_CHANNEL, OLD_TS)]
+
+
+@pytest.mark.parametrize("command", ["upload", "react"])
+def test_another_sessions_seat_turn_does_not_stop_this_one(city, ordinary, tmp_path, command) -> None:
+    write_turn(city, session="riley-room")
+    assert upload_or_react(command, tmp_path) == 0
+    assert ordinary["sent"] == [(command, OLD_CHANNEL, OLD_TS)]
+
+
+# --- a binding the directory no longer backs names no seat ---------------------
+
+def bind_rooms(tmp_path: pathlib.Path, *rows: dict) -> None:
+    (tmp_path / ".gc" / "slack" / "company_bindings.json").write_text(
+        json.dumps({"schema_version": 1, "bindings": list(rows)}))
+
+
+def reimport(tmp_path: pathlib.Path, *, without_room: str = "", without_agent: str = "") -> None:
+    """What `gc slack import-company-directory` leaves: a new directory, old bindings."""
+    path = tmp_path / ".gc" / "slack" / "company_directory.json"
+    directory = json.loads(path.read_text())
+    directory["rooms"] = [r for r in directory["rooms"] if r["name"] != without_room]
+    directory["agents"] = [a for a in directory["agents"] if a["name"] != without_agent]
+    path.write_text(json.dumps(directory))
+
+
+def test_read_by_the_session_of_a_removed_room_gets_no_seat_token(city, slack, monkeypatch, tmp_path) -> None:
+    slack.handlers["/conversations.history"] = lambda _q, _h: (200, HISTORY)
+    assert read(monkeypatch, "riley-room") == 0
+    assert readers(slack) == ["riley"]  # the room binding is what makes it a seat
+    reimport(tmp_path, without_room="team")
+    assert read(monkeypatch, "riley-room") == 0
+    assert readers(slack) == ["riley", "switchboard"]
+
+
+@pytest.mark.parametrize("leftover", ["room", "dm"])
+def test_a_removed_agents_leftover_row_does_not_make_a_seat_ambiguous(
+        city, slack, monkeypatch, tmp_path, leftover) -> None:
+    slack.handlers["/conversations.history"] = lambda _q, _h: (200, HISTORY)
+    if leftover == "room":
+        bind_rooms(tmp_path, {"room": "team", "agent": "riley", "session": "ollie-dm"})
+    else:
+        bind(tmp_path, [{"agent": "ollie", "session": "ollie-dm"}, {"agent": "riley", "session": "ollie-dm"}])
+    reimport(tmp_path, without_agent="riley")
+    assert read(monkeypatch, "ollie-dm") == 0
+    assert readers(slack) == ["ollie"]
+
+
+# --- the seat of one city is not its namesake in another -----------------------
+
+def in_city(monkeypatch, tmp_path: pathlib.Path, name: str, *, adapter_here: bool) -> None:
+    """The calling session's city, and whether the adapter's registries are its own.
+
+    A session of another city reads them where the adapter's city keeps them.
+    """
+    monkeypatch.setenv("GC_CITY_NAME", name)
+    if not adapter_here:
+        slackdir = tmp_path / ".gc" / "slack"
+        for var, leaf in (("DIRECTORY_PATH", "company_directory.json"), ("BINDINGS_PATH", "company_bindings.json"),
+                          ("DM_BINDINGS_PATH", "dm_bindings.json"), ("TURNS_DIR", "company-current-turn"),
+                          ("SECRETS_DIR", "secrets"), ("INTENTS_DIR", "company-delegation-intents"),
+                          ("DELEGATIONS_DIR", "company-delegations"), ("LOCKS_DIR", "locks"),
+                          ("INGRESS_DIR", "chat-ingress")):
+            monkeypatch.setenv(f"SLACK_COMPANY_{var}", str(slackdir / leaf))
+        other = tmp_path / "another-city"
+        other.mkdir()
+        monkeypatch.setenv("GC_CITY_PATH", str(other))
+
+
+# The adapter runs in test-city. "" is a turn or a binding that names no city:
+# the adapter's own.
+@pytest.mark.parametrize("caller,delivered_in,bound_in", [
+    ("test-city", "", "other-city"),          # the gate's sequence
+    ("test-city", "test-city", "other-city"),
+    ("other-city", "other-city", ""),         # the same, the other way round
+    ("other-city", "other-city", "test-city"),
+    ("other-city", "", "test-city"),          # a namesake that never had the turn
+])
+def test_a_namesake_in_another_city_cannot_answer_as_the_seat(
+        city, monkeypatch, tmp_path, caller, delivered_in, bound_in) -> None:
+    write_turn(city, **({"city": delivered_in} if delivered_in else {}))
+    bind(tmp_path, [{"agent": "ollie", "session": "ollie-dm", **({"city": bound_in} if bound_in else {})}])
+    in_city(monkeypatch, tmp_path, caller, adapter_here=caller == "test-city")
+    posts = record_posts(monkeypatch, city)
+    with pytest.raises(SystemExit, match="city") as refused:
+        reply(monkeypatch, "--turn-ref", TURN_REF, "--body", "x")
+    assert posts == []
+    assert "\n" not in str(refused.value)
+
+
+@pytest.mark.parametrize("caller,delivered_in,bound_in", [
+    ("test-city", "", ""),
+    ("", "", ""),                             # a binding without a city asks for none
+    ("test-city", "test-city", "test-city"),
+    ("test-city", "", "test-city"),           # the row was written again, with its city
+    ("test-city", "test-city", ""),
+    ("other-city", "other-city", "other-city"),
+])
+def test_the_seats_own_session_answers_whatever_its_city(
+        city, monkeypatch, tmp_path, caller, delivered_in, bound_in) -> None:
+    write_turn(city, **({"city": delivered_in} if delivered_in else {}))
+    bind(tmp_path, [{"agent": "ollie", "session": "ollie-dm", **({"city": bound_in} if bound_in else {})}])
+    in_city(monkeypatch, tmp_path, caller, adapter_here=caller != "other-city")
+    posts = record_posts(monkeypatch, city)
+    assert reply(monkeypatch, "--turn-ref", TURN_REF, "--body", "x") == 0
+    assert [p["token"] for p in posts] == [SEAT_TOKEN]
+
+
+# --- no value of a sender takes a download out of its folder -------------------
+
+HOSTILE = [
+    ("name", "../../../../victim.txt"),
+    ("name", "{outer}/victim.txt"),
+    ("name", ".."),
+    ("ts", "../../victim"),
+    ("ts", "{outer}/victim"),
+    ("conversation", "../elsewhere"),
+    ("conversation", "{outer}/elsewhere"),
+    ("conversation", ".."),
+]
+
+
+@pytest.mark.parametrize("attempt", ["first", "retry"])
+@pytest.mark.parametrize("field,value", HOSTILE)
+def test_a_download_changes_no_file_outside_its_store(city, slack, monkeypatch, tmp_path, attempt, field, value) -> None:
+    outer = tmp_path / "outer"
+    store = outer / "store"
+    victims = [outer / "victim.txt", outer / "victim-a.txt", outer / "elsewhere" / "1700000000.000001-a.txt",
+               outer / "1700000000.000001-a.txt"]
+    for victim in victims:
+        victim.parent.mkdir(parents=True, exist_ok=True)
+        victim.write_bytes(b"not yours")
+    sent = {"name": "a.txt", "ts": "1700000000.000001", "conversation": CHANNEL, field: value.format(outer=outer)}
+    shared = {**HISTORY["messages"][0], "ts": sent["ts"], "files": [
+        {"id": "F1", "name": sent["name"], "url_private": f"{slack.url}/files-pri/a"}]}
+    slack.handlers["/conversations.history"] = lambda _q, _h: (200, {"ok": True, "messages": [shared]})
+    asked = []
+
+    def download(_q, headers):
+        asked.append(headers["Authorization"])
+        return (200, b"bytes") if attempt == "first" or SWITCHBOARD_TOKEN in asked[-1] else (302, b"")
+
+    slack.handlers["/files-pri/a"] = download
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", urllib.request.build_opener().open)
+    monkeypatch.setenv("GC_SESSION_NAME", "ollie-dm")
+    import slack_chat_read
+    monkeypatch.setattr(slack_chat_read, "_is_slack_file_url", lambda _url: True)
+    before = {p: p.read_bytes() for p in outer.rglob("*") if p.is_file()}
+    assert slack_chat_read.main(["--conversation-id", sent["conversation"], "--no-names",
+                                 "--download", "--download-dir", str(store)]) == 0
+    assert len(asked) == (1 if attempt == "first" else 2)
+    after = {p: p.read_bytes() for p in outer.rglob("*") if p.is_file()}
+    written = [p for p in after if p.resolve().is_relative_to(store.resolve())]
+    assert [after.pop(p) for p in written] == [b"bytes"]
+    assert after == before
