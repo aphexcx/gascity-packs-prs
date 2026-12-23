@@ -44,8 +44,12 @@ const heard = (t: ReturnType<typeof setup>, wa: string) =>
 const attemptsOf = async (wa: string) =>
   (await env.DB.prepare("SELECT code_attempts FROM unknown_senders WHERE sender_key = ?").bind(userOf(wa)).first<{ code_attempts: number }>())
     ?.code_attempts ?? null;
-/** A six-digit code that is not this one, the i-th. */
-const notCode = (code: string, i = 0) => String((Number(code) + 1 + i) % 1_000_000).padStart(6, "0");
+/** The i-th six-digit code no city ever made: the tests share one D1, so a neighbour of a code can be another's. */
+const deadCode = async (i = 0) => {
+  const { results } = await env.DB.prepare("SELECT code FROM invite_codes").all<{ code: string }>();
+  const made = new Set(results.map((r) => r.code));
+  for (let n = 100_000; ; n++) if (!made.has(String(n)) && i-- === 0) return String(n);
+};
 
 describe("Meta side: the verify handshake", () => {
   it("echoes hub.challenge only for the verify token", async () => {
@@ -140,20 +144,20 @@ describe("Meta side: routing by phone", () => {
 
   it("a live invite code binds the phone, marks the code used, appends the joined entry and sends the welcome once", async () => {
     const t = setup();
-    const city = await t.enrollCity("Example City");
+    const city = await t.enrollCity("Example Works");
     const code = await t.invite(city);
     const wa = phone();
-    const { res, wamid } = await t.say(wa, ` ${code} `, { name: "Taylor" });
+    const { res, wamid } = await t.say(wa, ` ${code} `, { name: "Example Owner" });
     expect(res.status).toBe(200);
     const deliveries = (await t.inbox(city)).body.deliveries;
     expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]).toMatchObject({ kind: "joined", wa_id: wa, profile_name: "Taylor" });
+    expect(deliveries[0]).toMatchObject({ kind: "joined", wa_id: wa, profile_name: "Example Owner" });
     expect(deliveries[0].message.id).toBe(wamid);
     const used = await env.DB.prepare("SELECT used_at FROM invite_codes WHERE code = ?").bind(code).first<{ used_at: number }>();
     expect(used?.used_at).toBe(t.clock.now);
     const welcome = t.graph.sends();
     expect(welcome).toHaveLength(1);
-    expect(welcome[0]!.body).toMatchObject({ recipient: userOf(wa), type: "text", text: { body: welcomeTo("Example City") } });
+    expect(welcome[0]!.body).toMatchObject({ recipient: userOf(wa), type: "text", text: { body: welcomeTo("Example Works") } });
     // The code is spent: a second phone texting it hears that it did not work (gp-s0eb8), never a
     // welcome.
     const other = phone();
@@ -491,10 +495,15 @@ describe("Meta side: the invite code as people send it (gp-s0eb8)", () => {
     const t = setup();
     const city = await t.enrollCity("Example Works");
     const wa = phone();
-    const [a, b] = halves(await t.invite(city));
-    const { res } = await t.say(wa, as(a, b));
+    const code = await t.invite(city);
+    const [a, b] = halves(code);
+    const { res, wamid } = await t.say(wa, as(a, b));
     expect(res.status).toBe(200);
-    expect((await t.inbox(city)).body.deliveries.map((d: any) => d.kind)).toEqual(["joined"]);
+    const deliveries = (await t.inbox(city)).body.deliveries;
+    expect(deliveries).toHaveLength(1);
+    // The box finds the invite's own settings (consent, hours, zone) by the code in this text, so it
+    // is handed the bare six digits however they were written.
+    expect(deliveries[0]).toMatchObject({ kind: "joined", message: { id: wamid, type: "text", text: { body: code } } });
     expect(heard(t, wa)).toEqual([welcomeTo("Example Works")]);
   });
 
@@ -548,13 +557,13 @@ describe("Meta side: a code that did not join is answered (gp-s0eb8)", () => {
   it("a code nobody made, an expired one, a replaced one and a used one each hear that it did not work, at the user id, and no canned line with it", async () => {
     const t = setup();
     const city = await t.enrollCity();
-    const expired = await t.invite(city);
+    const expired = await t.invite(await t.enrollCity()); // a city of its own: a city's next code deletes this row
     t.clock.now += DAY;
     const replaced = await t.invite(city);
     const used = await t.invite(city);
     await t.say(phone(), used);
     const joined = (await t.held(city)).length;
-    for (const code of [notCode(used), expired, replaced, used]) {
+    for (const code of [await deadCode(), expired, replaced, used]) {
       const wa = phone();
       expect((await t.say(wa, `${code.slice(0, 3)} ${code.slice(3)}`)).res.status).toBe(200);
       expect(heard(t, wa)).toEqual([WRONG_CODE]);
@@ -566,21 +575,21 @@ describe("Meta side: a code that did not join is answered (gp-s0eb8)", () => {
 
   it("the canned line of minutes ago does not silence it, and a wrong code does not spend the canned line", async () => {
     const t = setup();
-    const code = await t.invite(await t.enrollCity());
+    const wrong = await deadCode();
     const wa = phone();
-    await t.say(wa, "hello?");
+    await t.say(wa, "example text 1");
     t.clock.now += 8 * 60;
-    await t.say(wa, notCode(code));
+    await t.say(wa, wrong);
     expect(heard(t, wa)).toEqual([CANNED, WRONG_CODE]);
     const other = phone();
-    await t.say(other, notCode(code));
-    await t.say(other, "what code?");
-    await t.say(other, "hello?");
+    await t.say(other, wrong);
+    await t.say(other, "example text 1");
+    await t.say(other, "example text 2");
     expect(heard(t, other)).toEqual([WRONG_CODE, CANNED]);
     // Nor do all five tries of a day: only the sixth ends what the gateway says that day.
     const fifth = phone();
-    for (let i = 0; i < 5; i++) await t.say(fifth, notCode(code, i));
-    await t.say(fifth, "hello?");
+    for (let i = 0; i < 5; i++) await t.say(fifth, await deadCode(i));
+    await t.say(fifth, "example text 1");
     expect(heard(t, fifth)).toEqual([...Array(5).fill(WRONG_CODE), CANNED]);
   });
 
@@ -589,33 +598,32 @@ describe("Meta side: a code that did not join is answered (gp-s0eb8)", () => {
     const city = await t.enrollCity();
     const code = await t.invite(city);
     const wa = phone();
-    for (let i = 0; i < 5; i++) await t.say(wa, notCode(code, i));
+    for (let i = 0; i < 5; i++) await t.say(wa, await deadCode(i));
     expect(heard(t, wa)).toEqual(Array(5).fill(WRONG_CODE));
     const sixth = await t.say(wa, code);
     const all = [...Array(5).fill(WRONG_CODE), TOO_MANY_CODES];
     expect(heard(t, wa)).toEqual(all);
     await t.say(wa, code, { wamid: sixth.wamid }); // Meta's redelivery of the sixth
     await t.say(wa, code);
-    await t.say(wa, notCode(code));
-    await t.say(wa, "is anyone there?"); // no canned line that day either, though none was ever sent
+    await t.say(wa, await deadCode());
+    await t.say(wa, "example text 1"); // no canned line that day either, though none was ever sent
     t.clock.now += DAY - 1;
-    await t.say(wa, "hello?");
+    await t.say(wa, "example text 2");
     expect(heard(t, wa)).toEqual(all);
     expect((await t.inbox(city)).body.deliveries).toEqual([]);
     // The day is over: an ordinary text hears the canned line, a wrong code its answer, a live one joins.
     t.clock.now += 1;
-    await t.say(wa, "hello?");
-    await t.say(wa, notCode(code));
+    await t.say(wa, "example text 3");
+    await t.say(wa, await deadCode());
     await t.say(wa, await t.invite(city));
     expect(heard(t, wa)).toEqual([...all, CANNED, WRONG_CODE, welcomeTo(city.name)]);
   });
 
   it("a wrong code Meta delivers again, in the same payload or later, is answered once", async () => {
     const t = setup();
-    const code = await t.invite(await t.enrollCity());
     const wa = phone();
     const wamid = `wamid.${uniq()}`;
-    const payload = textPayload(wa, notCode(code), { wamid, ts: t.clock.now });
+    const payload = textPayload(wa, await deadCode(), { wamid, ts: t.clock.now });
     const { messages } = payload.entry[0].changes[0].value;
     messages.push(JSON.parse(JSON.stringify(messages[0])));
     expect((await t.webhook(payload)).status).toBe(200);
@@ -648,58 +656,93 @@ describe("Meta side: a code that did not join is answered (gp-s0eb8)", () => {
     const code = await t.invite(city);
     const wa = phone();
     t.clock.now += 60;
-    const payload = textPayload(wa, notCode(code), { wamid: `wamid.${uniq()}`, ts: t.clock.now });
+    const payload = textPayload(wa, await deadCode(), { wamid: `wamid.${uniq()}`, ts: t.clock.now });
     const { messages } = payload.entry[0].changes[0].value;
     messages.push({ ...messages[0], id: `wamid.${uniq()}`, text: { body: code } });
     expect((await t.webhook(payload)).status).toBe(200);
     const answers = [WRONG_CODE, welcomeTo(city.name)];
     expect(heard(t, wa)).toEqual(answers);
-    await t.say(wa, notCode(code, 1), { ts: T0 });
+    await t.say(wa, await deadCode(1), { ts: T0 });
     expect(heard(t, wa)).toEqual(answers);
     expect((await t.held(city)).map((d) => d.kind)).toEqual(["joined"]);
   });
 
   it("an answer Meta refuses is counted and logged by name alone, never a 5xx to Meta, and is not tried again on a redelivery", async () => {
     const t = setup();
-    const code = await t.invite(await t.enrollCity());
     const wa = phone();
     const was = await t.stat("code_answer_failed");
     t.graph.failNext({ status: 500, body: { error: { code: 1, message: `An unknown error occurred for ${wa}` } } });
-    const wrong = notCode(code);
+    const wrong = await deadCode();
     const first = await t.say(wa, wrong);
     expect(first.res.status).toBe(200);
     expect((await t.say(wa, wrong, { wamid: first.wamid })).res.status).toBe(200);
     expect(heard(t, wa)).toEqual([WRONG_CODE]); // the one refused call
     expect(await t.stat("code_answer_failed")).toBe(was + 1);
     expect(t.logs).toContainEqual({ event: "code_answer_failed", meta_status: 500, meta_code: 1 });
-    await t.say(wa, notCode(code, 1));
+    await t.say(wa, await deadCode(1));
     expect(t.logs.filter((e) => e.event === "webhook").map((e) => e.code_answers)).toEqual([0, 0, 1]);
     for (const line of t.logs.map((e) => JSON.stringify(e))) for (const needle of [wa, userOf(wa), wrong]) expect(line).not.toContain(needle);
   });
 
-  it("a welcome whose city cannot be read after the join names neither a city nor a mayor", async () => {
+  it.each<[string, () => Promise<null>]>([
+    ["finds no row", async () => null],
+    ["fails", async () => { throw new Error("D1_ERROR: storage unavailable"); }],
+  ])("a welcome whose read after the join %s still goes, naming neither a city nor a mayor, and the payload's other texts are still answered", async (_name, first) => {
     const db = {
-      prepare: (q: string) =>
-        q.startsWith("SELECT c.name, p.user_id") ? { bind: () => ({ first: async () => null }) } : env.DB.prepare(q),
+      prepare: (q: string) => (q.startsWith("SELECT c.name, p.user_id") ? { bind: () => ({ first }) } : env.DB.prepare(q)),
       batch: (s: D1PreparedStatement[]) => env.DB.batch(s),
       exec: (q: string) => env.DB.exec(q),
     } as unknown as D1Database;
     const t = setup({ db });
-    const wa = phone();
-    await t.say(wa, await t.invite(await t.enrollCity()));
+    const [wa, other] = [phone(), phone()];
+    const payload = textPayload(wa, await t.invite(await t.enrollCity()), { wamid: `wamid.${uniq()}`, ts: t.clock.now });
+    const { messages } = payload.entry[0].changes[0].value;
+    messages.push({ ...messages[0], from: other, from_user_id: userOf(other), id: `wamid.${uniq()}`, text: { body: await deadCode() } });
+    expect((await t.webhook(payload)).status).toBe(200);
     expect(heard(t, wa)).toEqual(["You're connected to your AI super employee. Say hi."]);
+    expect(heard(t, other)).toEqual([WRONG_CODE]);
+  });
+
+  it("a refused sixth try stays refused: Meta's redelivery of it, once a new day has begun, neither joins nor is answered", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const code = await t.invite(city);
+    const wa = phone();
+    for (let i = 0; i < 5; i++) await t.say(wa, await deadCode(i));
+    const sixth = await t.say(wa, code);
+    t.clock.now += DAY;
+    await t.say(wa, await deadCode());
+    const answers = [...Array(5).fill(WRONG_CODE), TOO_MANY_CODES, WRONG_CODE];
+    expect(heard(t, wa)).toEqual(answers);
+    expect((await t.say(wa, code, { wamid: sixth.wamid, ts: T0 })).res.status).toBe(200); // live when Meta stamped it
+    expect(heard(t, wa)).toEqual(answers);
+    expect((await t.inbox(city)).body.deliveries).toEqual([]);
+    expect(await attemptsOf(wa)).toBe(1);
+  });
+
+  it("a wrong code delivered again after the cron let its sender's row go costs no try of the new day", async () => {
+    const t = setup();
+    const wa = phone();
+    const wrong = await deadCode();
+    const { wamid } = await t.say(wa, wrong);
+    t.clock.now += DAY;
+    await t.gateway.maintain();
+    expect(await attemptsOf(wa)).toBeNull();
+    expect((await t.say(wa, wrong, { wamid, ts: T0 })).res.status).toBe(200);
+    expect(await attemptsOf(wa)).toBeNull();
+    expect(heard(t, wa)).toEqual([WRONG_CODE]);
   });
 
   it("a wrong code whose write failed is not answered then; Meta's redelivery is, once", async () => {
     const flaky = flakyDb();
     const t = setup({ db: flaky.db });
-    const code = await t.invite(await t.enrollCity());
+    const wrong = await deadCode();
     const wa = phone();
     flaky.arm(0);
-    const first = await t.say(wa, notCode(code));
+    const first = await t.say(wa, wrong);
     expect(first.res.status).toBe(500);
     expect(heard(t, wa)).toEqual([]);
-    expect((await t.say(wa, notCode(code), { wamid: first.wamid })).res.status).toBe(200);
+    expect((await t.say(wa, wrong, { wamid: first.wamid })).res.status).toBe(200);
     expect(heard(t, wa)).toEqual([WRONG_CODE]);
   });
 
@@ -1612,7 +1655,7 @@ describe("Health, logs, the entry point", () => {
     await t.say(wa, code, { name: "Taylor Owner" });
     await t.say(wa, "the vault code is 4242");
     await t.say(stranger, "who is this");
-    const wrong = notCode(code);
+    const wrong = await deadCode();
     await t.say(stranger, wrong);
     t.graph.failNext({ status: 400, body: { error: { code: 131026, message: `Undeliverable to ${stranger}: ${wrong}` } } });
     await t.say(stranger, wrong);
