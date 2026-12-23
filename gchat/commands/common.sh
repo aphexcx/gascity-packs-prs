@@ -23,7 +23,11 @@ gchat_http() {
     gchat_body=${gchat_response%"$gchat_newline"*}
     case $gchat_code in
         2??) printf '%s\n' "$gchat_body" ;;
-        *) gchat_die "HTTP $gchat_code: $gchat_body" ;;
+        503 | [!5]??) gchat_die "HTTP $gchat_code: $gchat_body" ;;
+        *)
+            printf '%s\n' "gc gchat: HTTP $gchat_code: $gchat_body" >&2
+            exit "${gchat_broken_status:-1}"
+            ;;
     esac
 }
 gchat_get() { gchat_http "$1"; }
@@ -37,12 +41,26 @@ gchat_post_stream() {
         -H 'Content-Type: application/json' -H 'X-GC-Request: gc-gchat' \
         --data-binary @- "$gchat_service_url/$1"
 }
+# Every send ends in one of four outcomes, each with its own line and exit
+# code. "Not delivered" promises that nothing was posted, so what does not
+# prove that is unknown. gc holds the key of a send whose end it did not see
+# for 2 minutes, and answers a try in that time without sending.
+gchat_outcome() {
+    case $1 in
+        recorded) printf '%s\n' 'Delivered and recorded.' >&2; exit 0 ;;
+        unrecorded) printf '%s\n' 'Delivered, not recorded: do not send it again.' >&2; exit 3 ;;
+        refused) printf '%s\n' "Not delivered: safe to send again with --idempotency-key $2" >&2; exit 1 ;;
+        *)
+            printf '%s\n' "Unknown: look in the room first. The message may be there, or still arrive. If it is not there after 2 minutes, send it again with --idempotency-key $2" >&2
+            exit 4
+            ;;
+    esac
+}
 gchat_send_result() {
-    printf '%s\n' "$1" | jq .
-    if ! printf '%s' "$1" | jq -e '.delivered == true' >/dev/null; then
-        gchat_die 'delivery failed; keep the idempotency key and inspect reason, failure_kind and retry_after above'
-    fi
-    if ! printf '%s' "$1" | jq -e '.recorded == true' >/dev/null; then
-        printf '%s\n' 'Delivered, but not recorded in gc; retry recording with the same idempotency key.' >&2
-    fi
+    gchat_word=$(printf '%s' "$1" | jq -r '
+        if .delivered == true then (if .recorded == true then "recorded" else "unrecorded" end)
+        elif .delivered == false and ((.failure_kind // "unknown") | . != "" and . != "unknown") then "refused"
+        else "unknown" end') || gchat_word=unknown
+    printf '%s\n' "$1" | jq . || : # the outcome stands, also when nobody reads this
+    gchat_outcome "$gchat_word" "$2"
 }

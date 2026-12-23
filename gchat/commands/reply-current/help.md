@@ -8,4 +8,9 @@ The result names conversation_id, space_name when known, thread and in_reply_to.
 
 Use --help or -h to display this help.
 
+The last line on stderr and the exit code say the outcome:
+0 delivered and recorded; 3 delivered, not recorded: never send it again;
+1 not delivered: safe to send again; 4 unknown: look in the room first.
+A send may take 5 minutes when gc is slow; let the command run that long.
+
 Keep the printed idempotency key and pass --idempotency-key KEY when retrying. --body-file preserves newlines. Upload requires an absolute file path within the configured upload root.

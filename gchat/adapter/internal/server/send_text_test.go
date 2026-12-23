@@ -182,7 +182,8 @@ func TestSendInterruptedAtPartTwoResumesItsText(t *testing.T) {
 					t.Fatalf("%+v", r)
 				}
 			case "command":
-				if r := f.runCommand(t, "/commands/publish", textCommand("parts", longText)); r.Delivered || r.FailureKind != "rate_limited" {
+				// Part 1 is in the room, so the caller is not told "not delivered".
+				if r := f.runCommand(t, "/commands/publish", textCommand("parts", longText)); r.Delivered || r.FailureKind != "unknown" {
 					t.Fatalf("%+v", r)
 				}
 			case "sweep":

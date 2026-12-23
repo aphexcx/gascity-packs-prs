@@ -733,6 +733,18 @@ func (t refusedRedirectTransport) RoundTrip(req *http.Request) (*http.Response, 
 	return resp, nil
 }
 
+// notSentError marks a request that found no credential and was never sent.
+type notSentError struct{ error }
+
+func (e notSentError) Unwrap() error { return e.error }
+
+// NotSent reports whether a request failed for want of a credential, before
+// any of it left this machine.
+func NotSent(err error) bool {
+	var notSent notSentError
+	return errors.As(err, &notSent)
+}
+
 type tokenTransport struct {
 	token       func(context.Context) (*oauth2.Token, error)
 	base        http.RoundTripper
@@ -753,7 +765,7 @@ func (t *tokenTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if req.Body != nil {
 			req.Body.Close()
 		}
-		return nil, err
+		return nil, notSentError{err}
 	}
 	request := req.Clone(req.Context())
 	tok.SetAuthHeader(request)

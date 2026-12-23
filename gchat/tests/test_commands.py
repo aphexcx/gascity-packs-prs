@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -331,9 +332,113 @@ class ProxyCommandsTest(ProxyFixture):
         self.respond("/commands/publish", {"delivered": True, "recorded": False, "reason": "no active binding"})
         result = self.run_command("publish", "--conversation-id", "spaces/AAAA", "--body", "hello",
                                   "--idempotency-key", key)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("not recorded", result.stderr)
         self.assertIn("no active binding", result.stdout)
+
+    def test_each_send_outcome_has_its_own_word_and_exit_code(self):
+        recorded = "Delivered and recorded."
+        unrecorded = "Delivered, not recorded: do not send it again."
+        refused = "Not delivered: safe to send again"
+        unknown = "Unknown: look in the room first."
+        rows = [
+            ({"delivered": True, "recorded": True}, 200, 0, recorded),
+            ({"delivered": True, "recorded": False}, 200, 3, unrecorded),
+            # A refused record leaves the message delivered.
+            ({"delivered": True, "recorded": False, "failure_kind": "unknown"}, 200, 3, unrecorded),
+            ({"delivered": False, "recorded": False, "failure_kind": "rate_limited"}, 200, 1, refused),
+            ({"delivered": False, "recorded": False, "failure_kind": "unknown"}, 200, 4, unknown),
+            # Without a kind, or without an answer, nothing proves a refusal.
+            ({"delivered": False, "recorded": False}, 200, 4, unknown),
+            ({}, 200, 4, unknown),
+            # gc lost the adapter while it worked on the send.
+            ({"error": "service unavailable: EOF"}, 502, 4, unknown),
+        ]
+        file = self.root / "example.txt"
+        file.write_text("example")
+        verbs = (("publish", "publish", ["--conversation-id", "spaces/AAAA", "--body", "hello"]),
+                 ("reply-current", "publish", ["--to", "spaces/AAAA/messages/ID", "--body", "hello"]),
+                 ("upload", "upload", ["--conversation-id", "spaces/AAAA", "--file", str(file)]))
+        for answer, status, code, word in rows:
+            for verb, route, args in verbs:
+                with self.subTest(answer=answer, status=status, verb=verb):
+                    self.respond("/commands/" + route, answer, status)
+                    result = self.run_command(verb, *args, "--idempotency-key", "example-key")
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    last = result.stderr.splitlines()[-1]
+                    self.assertTrue(last.startswith(word), result.stderr)
+                    # Another try is only safe with the key of this one.
+                    self.assertEqual("--idempotency-key example-key" in last, code in (1, 4), result.stderr)
+                    if code == 4:
+                        self.assertNotIn("fail", result.stderr.lower())
+
+    def test_a_refusal_before_the_send_says_nothing_about_an_earlier_try(self):
+        """These answers prove that this try sent nothing. A key given by the
+        caller may belong to an earlier try, which can still be in the room."""
+        def answered(status):
+            self.respond("/commands/publish", {"error": "example"}, status)
+
+        def not_connected():
+            self.curl_shim("cat > /dev/null; exit 7")
+
+        for name, arrange in (("400", lambda: answered(400)), ("503", lambda: answered(503)), ("no connection", not_connected)):
+            for flags, code, word in (([], 1, "Not delivered: safe to send again"),
+                                      (["--idempotency-key", "example-key"], 4, "Unknown: look in the room first.")):
+                with self.subTest(answer=name, flags=flags):
+                    arrange()
+                    result = self.run_command("publish", "--conversation-id", "spaces/AAAA", "--body", "hello", *flags)
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertTrue(result.stderr.splitlines()[-1].startswith(word), result.stderr)
+
+    def test_a_closed_stdout_does_not_change_the_outcome(self):
+        self.respond("/commands/publish", {"delivered": True, "recorded": True})
+        result = subprocess.run(["sh", "-c", 'exec sh "$@" >&-', "sh", str(PACK / "commands/publish.sh"),
+                                 "--conversation-id", "spaces/AAAA", "--body", "hello"],
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.splitlines()[-1], "Delivered and recorded.")
+
+    def curl_shim(self, body):
+        """Put a curl in front that records its arguments, then runs body."""
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        args_file = self.root / "curl-args"
+        wrapper = bin_dir / "curl"
+        wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$GCHAT_CURL_ARGS"\n' + body + "\n")
+        wrapper.chmod(0o755)
+        self.env.update(GCHAT_REAL_CURL=shutil.which("curl"), GCHAT_CURL_ARGS=str(args_file),
+                        PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+        return lambda: args_file.read_text().splitlines()
+
+    def test_a_send_without_an_answer_is_unknown(self):
+        # curl's own codes: 28 time is up, 52 and 56 the connection closed
+        # under the request.
+        for curl in (28, 52, 56):
+            with self.subTest(curl=curl):
+                self.curl_shim(f"cat > /dev/null; exit {curl}")
+                result = self.run_command("publish", "--conversation-id", "spaces/AAAA", "--body", "hello")
+                self.assertEqual(result.returncode, 4, result.stderr)
+                self.assertTrue(result.stderr.splitlines()[-1].startswith("Unknown:"), result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_a_send_waits_longer_than_the_adapter_may_take(self):
+        source = (PACK / "adapter/internal/config/config.go").read_text()
+        longest = re.search(r"MaxSendBudget += (\d+) \* time\.Minute", source)
+        self.assertIsNotNone(longest)
+        args = self.curl_shim('exec "$GCHAT_REAL_CURL" "$@"')
+        self.respond("/commands/publish", {"delivered": True, "recorded": True})
+        for verb, flags in (("publish", ["--conversation-id", "spaces/AAAA"]),
+                            ("reply-current", ["--to", "spaces/AAAA/messages/ID"])):
+            result = self.run_command(verb, *flags, "--body", "hello")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            sent = args()
+            self.assertEqual(int(sent[sent.index("--max-time") + 1]), int(longest[1]) * 60 + 20)
+        # Every other command keeps its own shorter wait.
+        self.respond("/react", {})
+        result = self.run_command("react", "--message", "spaces/AAAA/messages/ID", "--emoji", "x")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        sent = args()
+        self.assertEqual(sent[sent.index("--max-time") + 1], "45")
 
     def test_reply_requires_reference_before_any_gc_request(self):
         self.env["GC_SESSION_NAME"] = "example-session"
@@ -354,7 +459,7 @@ class ProxyCommandsTest(ProxyFixture):
             self.assertNotIn("gchat_reply_target", text)
 
     def test_reply_explicit_target_needs_no_lookup(self):
-        self.respond("/commands/publish", {"delivered": True, "recorded": False})
+        self.respond("/commands/publish", {"delivered": True, "recorded": True})
         result = self.run_command("reply-current", "--to", "spaces/AAAA/messages/QUESTION", "--body", "hello")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.requests), 1)
@@ -374,19 +479,12 @@ class ProxyCommandsTest(ProxyFixture):
     def test_upload_curl_budget_scales_with_file_size(self):
         file = self.root / "large.bin"
         file.write_bytes(bytes(2 << 20))
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
-        args_file = self.root / "curl-args"
-        wrapper = bin_dir / "curl"
-        wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$GCHAT_CURL_ARGS"\nexec "$GCHAT_REAL_CURL" "$@"\n')
-        wrapper.chmod(0o755)
-        self.env.update(GCHAT_REAL_CURL=shutil.which("curl"), GCHAT_CURL_ARGS=str(args_file),
-                        PATH=str(bin_dir) + os.pathsep + self.env["PATH"])
+        args = self.curl_shim('exec "$GCHAT_REAL_CURL" "$@"')
         self.respond("/commands/upload", {"delivered": True, "recorded": True})
         result = self.run_command("upload", "--conversation-id", "spaces/AAAA", "--file", str(file))
         self.assertEqual(result.returncode, 0, result.stderr)
-        args = args_file.read_text().splitlines()
-        self.assertEqual(args[args.index("--max-time") + 1], "53")
+        sent = args()
+        self.assertEqual(sent[sent.index("--max-time") + 1], "628")
 
     def test_react_read_spaces_resolve_and_state_routes(self):
         backup = self.root / "backup file.json"

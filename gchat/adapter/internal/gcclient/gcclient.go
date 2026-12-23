@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -47,9 +48,10 @@ func (c *Client) SetConnectionRefusedHandler(fn func(error)) {
 	c.onRefused = fn
 }
 
-// New constructs a client for a gc API base URL and city. Registration,
-// receipt and outbound calls keep their 35-second ceiling, allowing gc's
-// 30-second publish callback deadline to expire before the client's timeout.
+// New constructs a client for a gc API base URL and city. Registration and
+// receipt calls keep their 35-second ceiling. An outbound call has only its
+// caller's deadline: gc reads and writes its store before and after its
+// 30-second publish callback, which takes minutes when the store is slow.
 // A redirect is a non-2xx error, not permission to replay a mutation or send it
 // to another endpoint.
 func New(base, city string) *Client {
@@ -134,6 +136,19 @@ func (e *HTTPError) Error() string {
 		summary = summary[:end] + "..."
 	}
 	return fmt.Sprintf("gc API: HTTP %d: %s", e.StatusCode, summary)
+}
+
+// unansweredError marks a request that gc may have taken although no answer to
+// it was read.
+type unansweredError struct{ error }
+
+func (e unansweredError) Unwrap() error { return e.error }
+
+// IsUnanswered reports whether err leaves open what gc did with the request.
+// An error status is an answer, and a refused connection carried no request.
+func IsUnanswered(err error) bool {
+	var unanswered unansweredError
+	return errors.As(err, &unanswered)
 }
 
 // Code returns the problem code, or an empty string when no problem was parsed.
@@ -286,13 +301,15 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 	}
 	endpoint := c.base + "/v0/city/" + url.PathEscape(c.city) + "/extmsg/" + path
 	client := c.http
+	if method == http.MethodPost && (path == "inbound" || path == "outbound") {
+		// Use the same transport and redirect policy. The shared client's
+		// shorter timeout would otherwise win over this request's deadline.
+		client = &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Jar: client.Jar}
+	}
 	if method == http.MethodPost && path == "inbound" {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.inboundTimeout)
 		defer cancel()
-		// Use the same transport and redirect policy. The shared client's
-		// shorter timeout would otherwise win over this request's deadline.
-		client = &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Jar: client.Jar}
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
@@ -316,7 +333,12 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 				fn(err)
 			}
 		}
-		return fmt.Errorf("gc %s %s: %w", method, path, err)
+		err = fmt.Errorf("gc %s %s: %w", method, path, err)
+		var op *net.OpError
+		if errors.As(err, &op) && op.Op == "dial" {
+			return err
+		}
+		return unansweredError{err}
 	}
 	defer resp.Body.Close()
 	var responseBody io.Reader = resp.Body
@@ -336,11 +358,11 @@ func (c *Client) call(ctx context.Context, method, path string, body, result any
 		return err
 	}
 	if readErr != nil {
-		return fmt.Errorf("gc %s %s: read response: %w", method, path, readErr)
+		return unansweredError{fmt.Errorf("gc %s %s: read response: %w", method, path, readErr)}
 	}
 	if result != nil {
 		if err := json.Unmarshal(data, result); err != nil {
-			return fmt.Errorf("gc %s %s: decode response: %w", method, path, err)
+			return unansweredError{fmt.Errorf("gc %s %s: decode response: %w", method, path, err)}
 		}
 	}
 	return nil

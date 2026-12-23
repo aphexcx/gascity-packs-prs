@@ -101,7 +101,7 @@ type PublishReceipt struct {
 	MessageID    string            `json:"message_id,omitempty"`
 	Conversation Conversation      `json:"conversation"`
 	Delivered    bool              `json:"delivered"`
-	FailureKind  string            `json:"failure_kind,omitempty"` // transient | rate_limited | auth | not_found | permanent
+	FailureKind  string            `json:"failure_kind,omitempty"` // transient | rate_limited | auth | not_found | permanent | unknown
 	RetryAfter   int64             `json:"retry_after,omitempty"`
 	Metadata     map[string]string `json:"metadata,omitempty"`
 }
