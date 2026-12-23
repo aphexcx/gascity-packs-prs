@@ -58,6 +58,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A listed bot of another company is heard in a shared room** (gp-t13tc).
+  `bots.info` does not know a bot whose app is installed only in the other
+  company's workspace, so its posts in a Slack Connect room were dropped
+  before `peer_bots.json` had its say. Such a post now reaches the session
+  when one entry names both the `app_id` and the `bot_id` (or `bot_user_id`)
+  that Slack's event declares; one id is not enough. The self-guard, the
+  contradiction checks and the check for a person posting through an app run
+  on the declared ids first. Every line of such a bot counts against
+  `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` (default 6 an hour), so two assistants
+  cannot answer each other without end. A bot this workspace knows is
+  admitted as before. See
+  [SETUP.md](adapter/SETUP.md#a-bot-of-another-company).
+- **No bot's line is dropped in silence** (gp-t13tc). Each reason logs one
+  line per bot an hour, with the bot's ids. Until now a bot `bots.info` did
+  not know, the adapter's own post and a post without text left no line, and
+  a second reason inside the hour was hidden by the first.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post

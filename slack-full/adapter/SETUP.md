@@ -352,6 +352,8 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
   `bot_user_id`. Unlisted bots do not originate inbounds, except for a native
   tag of this adapter's bot user (next item). This removes the previous
   unlisted-bot ambient buffer; it does not change registry entries.
+- A bot of another company in a room shared with it needs two ids in its
+  entry; see [A bot of another company](#a-bot-of-another-company).
 - A line from a bot outside the registry that natively tags this adapter's
   bot user (`<@U…>`) asks the session, as a person's tag does. It is delivered
   at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` times an hour per bot (default 6;
@@ -411,11 +413,16 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
 - Loop safety: every candidate is resolved through `bots.info` (per-
   bot TTL cache) and the adapter never delivers its own posts back to
   itself, even if misconfigured into the allowlist. An author that
-  cannot be definitively resolved is dropped, not delivered.
+  cannot be definitively resolved is dropped, not delivered. The one
+  exception is a listed bot of another company in a shared room, under the
+  rule below.
 - Same reload contract as the other registries: edit the file, then
   SIGHUP or restart the adapter.
-- Untagged lines from unlisted or contradicted bot identities log one info
-  line per bot id per hour, including channel, timestamp and bot/app/user ids. Successful peer
+- Every dropped line logs why: one `peer-bot: <reason> … — dropped` line per
+  bot id and reason an hour, with channel, timestamp and bot/app/user ids and
+  never the text. The adapter's own posts log `own post` the same way. A
+  `bots.info` failure, and an author that cannot be proven to be someone
+  else, log every time. Successful peer
   deliveries log the registry label. See the [upgrade note](../CHANGELOG.md#upgrade).
 
 Full thread context quotes humans, own-bot posts, peers and other bots under
@@ -442,6 +449,56 @@ the newest N messages (`--limit`, default 50), displayed chronologically.
 Thread reads follow cursors to the end while retaining only N messages in
 memory; a long thread can require multiple Slack API requests. `has_more`
 also reports older matching messages omitted by this newest-N window.
+
+### A bot of another company
+
+`bots.info` knows only the bots installed in your own workspace. In a room
+shared with another company (Slack Connect) it answers `bot_not_found` for
+that company's bot, so nothing but Slack's event says who wrote. The adapter
+then admits the post only when one entry holds both the `app_id` and the
+`bot_id` (or `bot_user_id`) that the event declares:
+
+```json
+{
+  "peers": [
+    {"label": "partner-assistant", "app_id": "A0XXXXXXXXX", "bot_id": "B0XXXXXXXXX", "bot_user_id": "U0XXXXXXXXX"}
+  ]
+}
+```
+
+1. Find the ids. After the bot's next post in the room, the adapter's log has
+   the line `peer-bot: unlisted bot of another company …` with its `bot_id`,
+   `app_id` and `bot_user_id`. Check with the other company that they are its
+   bot's.
+2. List all three. The app id and one of the other two are the least that
+   admits a post: one id never does, nor two ids from two entries. When an
+   event names a user that its `bot_profile` does not name, the entry must
+   name that user.
+3. Send the adapter a SIGHUP. The next post logs `peer-bot: delivered
+   immediate post` with the label, or the reason it was dropped. No line at
+   all means Slack sent no event: check that the app is in the room and
+   subscribes to its messages (`message.channels`, or `message.groups` for a
+   private room).
+
+The other company does the same on its side for your bot.
+
+- Still dropped, listed or not: a bot `bots.info` does not know in a room
+  that is not shared, ids that contradict each other or the entry, a person's
+  post that carries the bot's ids, the adapter's own app or bot user, a bot
+  deleted from your workspace, and any post while `bots.info` is failing.
+- An unlisted bot of another company is dropped even when it tags the bot
+  user. The tag logs its own line and alarms, as above.
+- Every line of such a bot, tag or not, takes one place of
+  `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` (default 6 an hour per bot, all rooms
+  together). Two assistants that hear each other's every line would otherwise
+  answer each other without end. Over the cap a line is held and rides the
+  channel's next delivery without a wake; a held tag also alarms. Raise the
+  setting when the two talk more than that. It raises the cap of unlisted
+  bots' tags too, and `0` means these lines never wake the session.
+- When the other company's app is installed in your workspace too,
+  `bots.info` knows it. It is then an ordinary peer: one id is enough and
+  there is no cap.
+- Company rooms do not use this list.
 
 ## Optional — inbound token efficiency (gp-729, gp-9e7)
 
