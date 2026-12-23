@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Add an emoji reaction to a Slack message.
 
-Default mode is `--current`: looks up the latest inbound transcript
-entry routed to this session and reacts on that message. This is what
+Default mode is `--current`: finds the newest turn of this session, a
+company turn or an inbound transcript entry, and reacts on that message. This is what
 agents use as a "got it, working on a reply" receipt.
 
 Explicit mode lets a caller name the channel + ts directly:
@@ -86,14 +86,21 @@ def main(argv: list[str]) -> int:
         conv_id = args.conversation_id
         msg_id = args.message_id
     else:
-        match = common.find_latest_inbound_message_id_for_session(session_id)
-        if match is None:
+        try:
+            company_turn = common.current_company_turn(session_id)
+            match = None if company_turn else common.find_latest_inbound_message_id_for_session(session_id)
+        except common.GCAPIError as exc:
+            raise SystemExit(f"--current: {exc}") from exc
+        if company_turn:
+            conv_id, msg_id = company_turn["channel_id"], company_turn["ts"]
+        elif match:
+            msg_id, conv = match
+            conv_id = conv["conversation_id"]
+        else:
             raise SystemExit(
                 "no recent inbound transcript entry for this session; "
                 "pass --conversation-id and --message-id explicitly"
             )
-        msg_id, conv = match
-        conv_id = conv["conversation_id"]
 
     try:
         result = common.react_via_adapter(

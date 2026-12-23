@@ -1006,6 +1006,60 @@ def _latest_mention_only_event(session_id: str) -> dict[str, Any] | None:
     return _mention_only_event(d, session_id) if d else None
 
 
+# --- the current turn (gp-dy9ee) --------------------------------------------
+#
+# A company turn moves a pointer file; a gc-bound or mention-only turn is an
+# inbound record. The "current" form of every command answers the newest turn
+# of any kind, so the two are compared here and nowhere else.
+
+
+class CurrentTurnUnclear(GCAPIError):
+    """A company turn and an inbound cannot be ordered by time."""
+
+
+def company_turn_is_current(session_id: str, turn: dict[str, Any]) -> bool:
+    """True when company ``turn`` is newer than the session's latest inbound.
+
+    Compared in whole seconds, the precision company turns are stamped at.
+    Equal or unreadable times raise CurrentTurnUnclear: a guess can put a
+    reply or a file in front of the wrong people. An inbound gc has not
+    concluded (provisional) was not seen by the session, so it never wins.
+    """
+    event = find_latest_inbound_for_session(session_id)
+    payload = (event or {}).get("payload") or {}
+    if event is None or not payload.get("conversation_id") or payload.get("provisional"):
+        return True
+    company_time = _event_time({"ts": turn.get("delivered_at") or ""})
+    inbound_time = _event_time(event)
+    if company_time is not None and inbound_time is not None:
+        company_time = company_time.replace(microsecond=0)
+        inbound_time = inbound_time.replace(microsecond=0)
+        if company_time != inbound_time:
+            return company_time > inbound_time
+    raise CurrentTurnUnclear(
+        f"cannot tell which turn is newer, the company turn in {turn['channel_id']} "
+        f"or the inbound in {payload['conversation_id']}; name the conversation and "
+        "message explicitly")
+
+
+def current_company_turn(session_id: str) -> dict[str, Any] | None:
+    """The session's company turn when it is the current turn, else None.
+
+    Pointers are read under the names of ``session_id`` itself, so
+    ``--session <other>`` never picks up the calling session's company turn.
+    """
+    import slack_company_outbound as outbound  # local: it imports this module
+
+    readers = {"room": outbound.read_current_turn, "dm": outbound.read_current_turn_dm,
+               "mpim": outbound.read_current_turn_mpim}
+    for name in sorted(session_identity_candidates(session_id)):
+        source = outbound.resolve_reply_pointer_source(name)
+        turn = readers[source](name) if source else None
+        if turn is not None:
+            return turn if company_turn_is_current(session_id, turn) else None
+    return None
+
+
 def _mention_only_conversation(conversation_id: str) -> dict[str, str]:
     return {
         "scope_id": gc_city_name(),

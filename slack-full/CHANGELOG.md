@@ -64,6 +64,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The "current" commands answer the newest turn of any kind** (gp-dy9ee). A
+  session can hold a company turn and also get turns from a gc-bound room.
+  `reply-current` always took the company turn, and `upload --thread-current`
+  and `react --current` never did, so each could reach a room other than the
+  one being answered. All three now compare the turns by time through one rule
+  and go to the newer one. When the times are equal to the second or cannot be
+  read, or gc does not answer, they refuse and send nothing. The same rule
+  covers mention-only rooms: `upload` now follows a newer company turn, where
+  it refused before, and `reply-current` refuses on a tie, where it took the
+  company turn.
+- **An upload goes to the room of the turn it answers** (gp-c1kg6). On a
+  session bound to two rooms, `gc slack upload --thread-current` found the
+  current turn's room and thread and then sent the file to the room bound
+  last. It now sends to the current turn's room. `gc slack reply-current`
+  guessed the same way when it found no recent inbound: with more than one
+  room bound it now refuses and asks for `--conversation-id`. With one room
+  bound it still replies there.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post

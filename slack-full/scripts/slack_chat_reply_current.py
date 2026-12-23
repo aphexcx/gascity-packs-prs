@@ -7,7 +7,8 @@ The lookup order:
 2. Otherwise, scan recent extmsg.inbound events for one targeting the
    current session, and reply to the same conversation.
 3. If neither yields a target, fall back to the session's saved
-   extmsg binding.
+   extmsg binding when it is bound to exactly one room. With more than
+   one, nothing says which room is meant, so the command refuses.
 
 Threading: when the latest inbound routed to this session was a thread
 reply, the reply inherits its thread_ts and lands in the same thread —
@@ -130,6 +131,18 @@ def _slack_kind_from_channel_id(cid: str, fallback: str = "dm") -> str:
     return fallback
 
 
+def _bound_rooms(session_id: str) -> set[str]:
+    """Rooms actively bound to this session, by its id or by its names."""
+    rooms: set[str] = set()
+    for identity in common.session_identity_candidates(session_id):
+        query = urllib.parse.urlencode({"session_id": identity})
+        for entry in common.gc_get(f"/extmsg/bindings?{query}").get("items") or []:
+            room = (entry.get("Conversation") or {}).get("conversation_id")
+            if entry.get("Status") == "active" and room:
+                rooms.add(room)
+    return rooms
+
+
 def _resolve_conversation(
     args: argparse.Namespace, session_id: str
 ) -> dict[str, str]:
@@ -169,6 +182,11 @@ def _resolve_conversation(
             return conv
     binding = common.look_up_binding(session_id)
     if binding:
+        rooms = _bound_rooms(session_id)
+        if len(rooms) > 1:
+            raise SystemExit(
+                f"no inbound event found and this session is bound to {len(rooms)} "
+                f"rooms ({', '.join(sorted(rooms))}); pass --conversation-id explicitly")
         return {
             "scope_id": binding.get("scope_id", common.gc_city_name()),
             "provider": binding.get("provider", "slack"),
@@ -409,8 +427,9 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
         post an ordinary reply into the room's thread root.
 
     Explicit targets outside that pointer use ordinary resolution when bound
-    to this session, and fail with both destinations otherwise. Implicit
-    replies retain the company/mention-only newest-turn selection.
+    to this session, and fail with both destinations otherwise. An
+    implicit reply answers the newest turn of any kind
+    (common.company_turn_is_current).
     """
     session_name = os.environ.get("GC_SESSION_NAME", "").strip()
     if not session_name:
@@ -436,10 +455,12 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
         if source is None:
             return None  # no company pointer — fall through to the legacy path
         superseding = None
-        if not (turn_ref or origin_ts or kind_override):
-            # An explicit company selector (--turn-ref / --origin-ts /
-            # --kind room|dm|mpim) pins the company turn. Otherwise a
-            # mention-only delivery newer than the pointer (or the one
+        # An explicit company selector (--turn-ref / --origin-ts /
+        # --kind room|dm|mpim) pins the company turn.
+        pinned = bool(turn_ref or origin_ts or kind_override)
+        explicit_target = any((args.conversation_id, args.reply_to, args.turn_ts))
+        if explicit_target and not pinned:
+            # A mention-only delivery newer than the pointer (or the one
             # --turn-ts names) is the inbound being answered: resolve
             # it BEFORE the company dispatch (jg-vobf70 round 4).
             superseding = _mention_only_delivery_superseding_company(
@@ -447,7 +468,7 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
         if (superseding is not None and (args.turn_ts or "").strip()
                 and not (args.conversation_id or "").strip()):
             args.conversation_id = superseding["channel_id"]
-        if any((args.conversation_id, args.reply_to, args.turn_ts)):
+        if explicit_target:
             turn = (outbound.read_turn_ref(session_name, turn_ref) if turn_ref else
                     getattr(outbound, _COMPANY_POINTER_READERS[source])(session_name))
             if turn is None:
@@ -470,14 +491,20 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
             # A later wake must not move a matching explicit target after the
             # comparison. Company verbs verify this timestamp before posting.
             origin_ts = origin_ts or turn["ts"]
-        elif superseding is not None:
-            print(
-                f"note: mention-only delivery {superseding['channel_id']}/"
-                f"{superseding['ts']} is newer than the company {source} "
-                "turn — resolving it instead of the company dispatch",
-                file=sys.stderr,
-            )
-            return None
+        elif not pinned:
+            turn = getattr(outbound, _COMPANY_POINTER_READERS[source])(session_name)
+            if turn is None:
+                raise SystemExit("company turn disappeared before it was answered; retry")
+            try:
+                session_id = (args.session or "").strip() or common.current_session_id()
+                if not common.company_turn_is_current(session_id, turn):
+                    print(f"note: a newer turn than the company {source} turn is "
+                          "being answered", file=sys.stderr)
+                    return None
+            except common.GCAPIError as exc:
+                raise SystemExit(f"reply-current: {exc}") from exc
+            # A later wake must not move the reply after the comparison.
+            origin_ts = turn["ts"]
         body = _load_body(args)
         if source == "dm":
             result = outbound.post_company_dm_reply(

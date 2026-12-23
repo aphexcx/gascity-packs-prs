@@ -842,7 +842,9 @@ def _fake_company_outbound(monkeypatch: pytest.MonkeyPatch, source: str | None, 
     fake.OutboundError = OutboundError
     fake.resolve_reply_pointer_source = lambda _name, **_kw: source
     for reader in ("read_current_turn", "read_current_turn_dm", "read_current_turn_mpim"):
-        setattr(fake, reader, lambda _name: {"delivered_at": delivered_at})
+        setattr(fake, reader, lambda _name: {
+            "kind": source, "channel_id": "D0COMPANY", "ts": "9.000",
+            "thread_root_ts": "8.000", "delivered_at": delivered_at})
     monkeypatch.setitem(sys.modules, "slack_company_outbound", fake)
     monkeypatch.setenv("GC_SESSION_NAME", "mayor")
 
@@ -877,11 +879,10 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
     f = tmp_path / "shot.png"
     f.write_bytes(b"\x89PNG")
 
-    with pytest.raises(SystemExit) as exc:
-        upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"])
-    assert "refusing to guess" in str(exc.value)
-    assert "C0B2Y13DRMK/1.000" in str(exc.value)
-    assert captured == {}, "the file went into the old public thread"
+    assert upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"]) == 0
+    assert captured["body"]["conversation"]["conversation_id"] == "D0COMPANY", \
+        "the file went into the old public thread"
+    assert captured["body"]["reply_to_message_id"] == "8.000"
 
 
 def test_upload_thread_current_confirmed_delivery_newer_than_company_turn_uploads(
@@ -922,9 +923,8 @@ def test_provisional_record_resolves_only_when_it_is_the_sessions_sole_inbound(
     assert captured["body"]["reply_to_message_id"] == "3.000"
     # Any company pointer — even an older one — outranks a provisional record.
     _fake_company_outbound(monkeypatch, "dm", "2026-09-10T07:00:00Z")
-    with pytest.raises(SystemExit) as exc:
-        upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"])
-    assert "refusing to guess" in str(exc.value)
+    assert upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"]) == 0
+    assert captured["body"]["conversation"]["conversation_id"] == "D0COMPANY"
     # A confirmed record, however old, is selected over it.
     older = _delivery("C0B2Y13DRMK", "1.000", received_at="2026-09-10T08:00:00Z")
     assert common.select_mention_only_delivery([pending, older]) is older

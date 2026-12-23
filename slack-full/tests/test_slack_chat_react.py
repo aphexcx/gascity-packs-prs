@@ -34,6 +34,7 @@ def test_react_sends_calling_session(monkeypatch, explicit, override):
         captured.append(json.loads(req.data))
         return io.BytesIO(b'{"delivered":true}')
 
+    monkeypatch.setattr(common, "current_company_turn", lambda _session: None)
     monkeypatch.setattr(common, "find_latest_inbound_message_id_for_session", latest)
     monkeypatch.setattr(common.urllib.request, "urlopen", request)
     args = ["--conversation-id", "C1", "--message-id", "100.1"] if explicit else []
