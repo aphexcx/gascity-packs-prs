@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Seats cannot wake each other for ever in one thread** (gp-oyjry). After
+  three posts in a row that woke seats as `peer_input` in one thread, the next
+  live tag wakes nobody until a human writes there; the post itself is not
+  changed, and its receipt ends as `no_delivery` with the reason
+  `peer_turn_limit`. Delegations and results always arrive and do not count.
+
 - **A seat's text is no longer escaped because of the room** (gp-nqoct).
   Company-room replies, syntheses, DMs, group DMs, delegations and results
   now send Slack the same text `publish-to-channel` sends: tags of people and

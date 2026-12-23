@@ -664,6 +664,31 @@ func (s *IngressReceiptStore) List() ([]*IngressReceipt, error) {
 	return out, nil
 }
 
+// ThreadReceipts returns the room receipts of one thread, terminal or not, in
+// no particular order. It takes no lock, so admission does not wait for it:
+// every write replaces a receipt file whole. An unreadable file is skipped; the
+// sweep quarantines it.
+func (s *IngressReceiptStore) ThreadReceipts(teamID, channelID, rootTS string) ([]*IngressReceipt, error) {
+	paths, err := s.receiptFiles()
+	if err != nil {
+		return nil, err
+	}
+	prefix := receiptRoomPrefix(teamID, channelID)
+	var out []*IngressReceipt
+	for _, p := range paths {
+		if !strings.HasPrefix(filepath.Base(p), prefix) {
+			continue
+		}
+		r, rerr := s.readReceiptFile(p)
+		if rerr != nil || r.Kind != "" || r.ThreadRootTS != rootTS ||
+			r.Origin.TeamID != teamID || r.Origin.ChannelID != channelID {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
 // Pending returns non-terminal receipts ordered by (ReceivedAt,
 // Origin.TS). A corrupt receipt file encountered during the scan is
 // quarantined (*.corrupt) and skipped — a single bad file never fails the
@@ -1558,11 +1583,13 @@ func isTerminalStatus(status string) bool {
 // two distinct origins can never collide even if their sanitized readable
 // forms would.
 func receiptID(o ReceiptOrigin) string {
-	readable := safeStorageID(o.TeamID, "team") + "-" +
-		safeStorageID(o.ChannelID, "chan") + "-" +
-		safeStorageID(o.TS, "ts")
 	sum := sha256.Sum256([]byte(o.TeamID + "\x00" + o.ChannelID + "\x00" + o.TS))
-	return "in-" + readable + "-" + hex.EncodeToString(sum[:])[:12]
+	return receiptRoomPrefix(o.TeamID, o.ChannelID) + safeStorageID(o.TS, "ts") + "-" + hex.EncodeToString(sum[:])[:12]
+}
+
+// receiptRoomPrefix is the start of every receipt id of one channel.
+func receiptRoomPrefix(teamID, channelID string) string {
+	return "in-" + safeStorageID(teamID, "team") + "-" + safeStorageID(channelID, "chan") + "-"
 }
 
 // isReceiptID reports whether id matches the exact shape receiptID produces:
