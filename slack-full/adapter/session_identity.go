@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -144,31 +146,36 @@ func (s *sessionIdentities) keep(rec gcSessionIdentityRecord) {
 	s.known[rec.ID] = knownSessionIdentity{rec: rec, at: time.Now()}
 }
 
+// askGCSessionIdentity asks for the session's stored record first. gc's session
+// endpoint reads its names from that same record and then adds live state, the
+// active ticket and transcript facts, which can take far longer than a post
+// waits. It alone knows names and aliases, so it is asked for whatever is not
+// a session's record. Both questions share the one timeout.
 func askGCSessionIdentity(cfg config, session string, timeout time.Duration) sessionIdentityAnswer {
-	target := fmt.Sprintf("%s/v0/city/%s/session/%s",
-		strings.TrimRight(cfg.gcAPIBase, "/"),
-		url.PathEscape(cfg.cityName),
-		url.PathEscape(session),
-	)
-	req, err := http.NewRequest(http.MethodGet, target, nil)
-	if err != nil {
-		return sessionIdentityAnswer{failed: true}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var bead struct {
+		ID       string            `json:"id"`
+		Type     string            `json:"issue_type"`
+		Labels   []string          `json:"labels"`
+		Metadata map[string]string `json:"metadata"`
 	}
-	req.Header.Set("X-GC-Request", "gc-slack-adapter-seat-resolve")
-	resp, err := (&http.Client{Timeout: timeout}).Do(req)
-	if err != nil {
-		return sessionIdentityAnswer{failed: true}
+	// gc takes a record without a type for a session's when it has the label.
+	if status, err := getGCIdentity(ctx, cfg, "bead", session, &bead); err == nil && status == http.StatusOK && bead.ID == session &&
+		(bead.Type == "session" || bead.Type == "" && slices.Contains(bead.Labels, "gc:session")) {
+		return sessionIdentityAnswer{found: true, rec: gcSessionIdentityRecord{
+			ID:    bead.ID,
+			Alias: strings.TrimSpace(bead.Metadata["alias"]),
+			Name:  strings.TrimSpace(bead.Metadata["session_name"]),
+		}}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
+
+	var rec gcSessionIdentityRecord
+	status, err := getGCIdentity(ctx, cfg, "session", session, &rec)
+	if err == nil && status == http.StatusNotFound {
 		return sessionIdentityAnswer{}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return sessionIdentityAnswer{failed: true}
-	}
-	var rec gcSessionIdentityRecord
-	if err := json.Unmarshal(body, &rec); err != nil {
+	if err != nil || status < 200 || status >= 300 {
 		return sessionIdentityAnswer{failed: true}
 	}
 	rec.ID = strings.TrimSpace(rec.ID)
@@ -178,4 +185,33 @@ func askGCSessionIdentity(cfg config, session string, timeout time.Duration) ses
 		return sessionIdentityAnswer{failed: true}
 	}
 	return sessionIdentityAnswer{rec: rec, found: true}
+}
+
+// getGCIdentity reads one record of gc's city API into out. A status outside
+// 2xx is returned without an error and leaves out untouched.
+func getGCIdentity(ctx context.Context, cfg config, kind, id string, out any) (int, error) {
+	target := fmt.Sprintf("%s/v0/city/%s/%s/%s",
+		strings.TrimRight(cfg.gcAPIBase, "/"),
+		url.PathEscape(cfg.cityName),
+		kind,
+		url.PathEscape(id),
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("X-GC-Request", "gc-slack-adapter-seat-resolve")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return resp.StatusCode, nil
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return resp.StatusCode, err
+	}
+	return resp.StatusCode, json.Unmarshal(body, out)
 }

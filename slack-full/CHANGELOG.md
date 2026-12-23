@@ -58,6 +58,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A session id is looked up by its stored record** (gp-h8b9v). The adapter
+  asked gc's session endpoint who was posting. That endpoint also gathers live
+  state and can take longer than the 3 seconds a post waits, so a seat's post
+  went out on the switchboard app and a thread reply did not reach it. The
+  adapter now asks for the session's record, which holds the same names. A
+  name or an alias, and whatever is not a session's record, still goes to the
+  session endpoint.
+- **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
+  adapter asked gc before every post which session was posting, and after 3
+  seconds took a seat for an ordinary session. It now remembers the answer by
+  session id and asks again in the background once it is 5 minutes old; an
+  answer slower than the wait serves the next post. Who is woken is still asked
+  of gc every time. A post or upload that still goes out on the switchboard app for want
+  of an answer says so: `own_app=session_lookup_failed` in the receipt and one
+  sentence on stderr.
+- **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
+  untagged reply in a thread a seat posted in was sent straight to the seat
+  even when gc already delivered the room to it through a binding to its
+  agent, so the seat got the reply twice. gc lists no such binding when
+  asked by session, so the adapter now also asks by room. If gc cannot
+  answer, or is too old to list bindings by room, the direct copy still goes
+  out.
+
+- **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
+  tag now gets a fresh alarm key when the previous send timed out. Retries
+  of the same alarm keep their key across restarts. After the first 1,000
+  outstanding tags, repeat reports of the most recent 1,000 overflow tags
+  count once. A session that already received held context skips it on the
+  next bot tag. A session-message timeout no longer triggers another post,
+  and a pending receipt or unconfirmed recovery leaves the destination
+  provisional until delivery is known.
+
 - **Acknowledged delivery: no route, posts gc accepts for later, and
   order** (gp-dqk1w; the three parts of the closed pull request 160, built
   on main's own drain). Only with `SLACK_ACKED_DELIVERY=on`; nothing changes
@@ -90,31 +122,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   while it waited. A line gc refuses for good (400, 413, 415, 422) stays owed
   without holding later lines back. A line left to the drain gives back the
   busy marks it displaced.
-
-- **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
-  adapter asked gc before every post which session was posting, and after 3
-  seconds took a seat for an ordinary session. It now remembers the answer by
-  session id and asks again in the background once it is 5 minutes old; an
-  answer slower than the wait serves the next post. Who is woken is still asked
-  of gc every time. A post or upload that still goes out on the switchboard app for want
-  of an answer says so: `own_app=session_lookup_failed` in the receipt and one
-  sentence on stderr.
-- **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
-  untagged reply in a thread a seat posted in was sent straight to the seat
-  even when gc already delivered the room to it through a binding to its
-  agent, so the seat got the reply twice. gc lists no such binding when
-  asked by session, so the adapter now also asks by room. If gc cannot
-  answer, or is too old to list bindings by room, the direct copy still goes
-  out.
-
-- **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
-  tag now gets a fresh alarm key when the previous send timed out. Retries
-  of the same alarm keep their key across restarts. After the first 1,000
-  outstanding tags, repeat reports of the most recent 1,000 overflow tags
-  count once. A session that already received held context skips it on the
-  next bot tag. A session-message timeout no longer triggers another post,
-  and a pending receipt or unconfirmed recovery leaves the destination
-  provisional until delivery is known.
 
 - **Acknowledged delivery** (gp-wok99). Startup now locks the ledger
   directory before removing temporary files. If another adapter is saving
