@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -292,15 +293,20 @@ func (c *Client) CreateMessageWithAttachmentsAndTime(ctx context.Context, space,
 		call.MessageReplyOption("REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")
 	}
 	var result *googlechat.Message
+	unconfirmed := false
 	err = c.retry(ctx, requestID != "", func(ctx context.Context) error {
 		if err := c.limits.WaitWrite(ctx, space); err != nil {
 			return err
 		}
 		var err error
 		result, err = call.Context(ctx).Do()
+		unconfirmed = unconfirmed || mayHavePosted(err)
 		return err
 	})
 	if err != nil {
+		if unconfirmed {
+			err = unconfirmedError{err}
+		}
 		return "", "", time.Time{}, err
 	}
 	if result.Thread != nil {
@@ -768,6 +774,28 @@ func (c *Client) DownloadMedia(ctx context.Context, resourceName, dest string, m
 		err = localError{errors.New("chat: media exceeds download byte limit")}
 	}
 	return n, err
+}
+
+// unconfirmedError marks a failed create that may have posted all the same.
+type unconfirmedError struct{ error }
+
+func (e unconfirmedError) Unwrap() error { return e.error }
+
+// Unconfirmed reports whether Google may hold the message of a failed create.
+func Unconfirmed(err error) bool {
+	var unconfirmed unconfirmedError
+	return errors.As(err, &unconfirmed)
+}
+
+// mayHavePosted tells a create without an answer, or with a server error, from
+// one that Google refused or that never left this machine.
+func mayHavePosted(err error) bool {
+	var op *net.OpError
+	if err == nil || token.NotSent(err) || (errors.As(err, &op) && op.Op == "dial") {
+		return false
+	}
+	kind, _ := Classify(err)
+	return kind == "transient"
 }
 
 type localError struct{ error }

@@ -282,6 +282,9 @@ type SendState struct {
 	RecordingFailureKind string `json:"recording_failure_kind,omitempty"`
 	// The digest of the request's text, set when a finished send dropped it.
 	TextSHA256 string `json:"text_sha256,omitempty"`
+	// An earlier try may have posted: its end was not seen. Kept apart from
+	// Receipt, which each new try writes over.
+	Open bool `json:"open,omitempty"`
 }
 
 type SendUpload struct {

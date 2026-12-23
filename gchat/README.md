@@ -551,9 +551,35 @@ returned, the adapter keeps only a digest of its text. A retry that still has
 something to post or record then takes the text from its own request; if that is
 another text, it is refused as `permanent`, with nothing posted or recorded. So
 is a text of several parts that an updated adapter would cut in another way.
-JSON output reports `delivered` and `recorded` separately. Delivery failure
-exits nonzero; delivery without transcript recording exits zero with a warning.
-Inspect `reason`, `failure_kind` and `retry_after` (nanoseconds) before retrying.
+JSON output reports `delivered` and `recorded` separately, and the last line on
+stderr says the outcome:
+
+| Exit | Last line | Meaning and next step |
+|---:|---|---|
+| 0 | `Delivered and recorded.` | Done. |
+| 3 | `Delivered, not recorded: do not send it again.` | The message is in the room, but gc did not confirm a transcript entry. Unless gc refused to record it, or the session has no binding for the room, the adapter keeps trying. |
+| 1 | `Not delivered: safe to send again ...` | Nothing was posted. Inspect `reason`, `failure_kind` and `retry_after` (nanoseconds), then retry with the printed key. |
+| 4 | `Unknown: look in the room first. ...` | Nothing proves that the message was not posted: gc or Google took the send and its end was not seen, the adapter stopped in the middle, or part of a long message is in the room. `failure_kind` is `unknown`. If the message is not there after two minutes, retry with the printed key. |
+
+The two minutes are gc's: it holds the key of a send whose end it did not see
+that long, and answers a retry with `unknown` without sending. An unknown
+outcome stays unknown until a later try with its key delivers; a try that is
+refused does not settle it. A try with the same key never posts a second
+message. One without it does.
+
+The root-level `send_budget` setting is how long one send may take, from its
+command to gc's record of it: a Go duration string from `"25s"` to `"10m"`,
+default `"5m"`. An upload gets its transfer time on top. gc needs minutes when
+the city's store is slow, so give the command that long: if a shell ends it
+sooner, the outcome is unknown. The send commands wait up to 20 seconds more
+than the longest budget. gc's own callback to the adapter keeps a bound of 25
+seconds, below the 30 after which gc hangs up. When the adapter must replace
+its clients (new credentials or settings, or a lost connection), it waits 25
+seconds for sends in flight, then ends the text sends, and the uploads waiting
+for gc, so that messages come in again. A settings change reloads the key.
+Remove it before rolling back to a version without it, whose settings loader
+refuses unknown keys.
+
 Every result also includes `conversation_id`, `space_name` (when known),
 `thread`, and `in_reply_to` (empty for a new topic). A delivered send writes
 one INFO line with its operation, destination ids, answered message, key,
@@ -1027,8 +1053,9 @@ Use unquoted fenced blocks and simple emphasis when exact presentation matters.
 | `subscription is SUSPENDED; expected ACTIVE` | Inspect status retry cause, API enablement, membership and Pub/Sub IAM; doctor stops until ACTIVE. |
 | `state restore/reset requires recovery-required health` | The live service is not in recovery mode; do not overwrite its ledger offline while it runs. |
 | `reply-current requires --to MESSAGE` | Use the Message id line or the `gchat:` item in the first line of the turn being answered. |
-| `delivery failed` | Inspect the JSON reason and retry hint; retry the same send with the printed key. |
-| `Delivered, but not recorded in gc` | Inspect binding/session and gc health; retry recording with the same key. |
+| `Not delivered: safe to send again` | Inspect the JSON reason and retry hint; retry the same send with the printed key. |
+| `Delivered, not recorded: do not send it again` | Inspect binding/session and gc health; the message is in the room. |
+| `Unknown: look in the room first` | Look in the room. If the message is not there after two minutes, retry the same send with the printed key; inspect gc health. |
 
 From the repository root, validate source changes with `gc lint gchat`, shellcheck and `bash -n`
 on every shell script, and the Python wrapper tests in `tests/`. From `adapter/`,

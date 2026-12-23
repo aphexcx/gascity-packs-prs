@@ -1875,7 +1875,7 @@ func TestCanceledCommandFailureIsCallerOwned(t *testing.T) {
 	defer cancel()
 	p := wire.PublishRequest{SessionID: "session", Conversation: conversation("spaces/room"), Text: "hello", IdempotencyKey: "canceled"}
 	result, err := f.s.command(ctx, p, nil)
-	if !errors.Is(err, context.DeadlineExceeded) || result.Delivered || result.FailureKind != "transient" {
+	if !errors.Is(err, context.DeadlineExceeded) || result.Delivered || result.FailureKind != "unknown" {
 		t.Fatalf("result=%+v error=%v", result, err)
 	}
 	f.s.SetClients(f.options.Chat, f.options.GC)
@@ -1892,8 +1892,11 @@ func TestExpiredDirectCommandFailureSurvivesRestart(t *testing.T) {
 	for _, mode := range []string{"upload", "unbound", "no-session"} {
 		t.Run(mode, func(t *testing.T) {
 			f := setup(t)
+			ctx, expire := context.WithCancel(t.Context())
+			defer expire()
 			client := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 				if r.Method == http.MethodPost {
+					expire()
 					<-r.Context().Done()
 					return nil, r.Context().Err()
 				}
@@ -1916,14 +1919,18 @@ func TestExpiredDirectCommandFailureSurvivesRestart(t *testing.T) {
 			} else if mode == "no-session" {
 				cmd["session_id"] = ""
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-			defer cancel()
 			raw, _ := json.Marshal(cmd)
 			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw)).WithContext(ctx)
 			w := httptest.NewRecorder()
 			f.s.ServeHTTP(w, req)
 			result := decode[CommandResult](t, w.Body.Bytes())
-			if w.Code != 200 || result.Delivered || result.FailureKind != "transient" || result.RetryAfter == 0 {
+			// The upload ended before its message was created; a create that
+			// Google did not answer may have posted.
+			want := "unknown"
+			if mode == "upload" {
+				want = "transient"
+			}
+			if w.Code != 200 || result.Delivered || result.FailureKind != want || result.RetryAfter == 0 {
 				t.Fatalf("deadline result: %d %+v", w.Code, result)
 			}
 			l, err := ledger.Load(f.options.LedgerPath, true)
@@ -1949,7 +1956,7 @@ func TestExpiredDirectCommandFailureSurvivesRestart(t *testing.T) {
 				}
 			}
 			v := l.Sends["expired"]
-			if f.count() != 0 || v.RecordPending || v.Receipt == nil || v.Receipt.Delivered || v.Receipt.FailureKind != "transient" || v.RecordingReason != result.Reason {
+			if f.count() != 0 || v.RecordPending || v.Receipt == nil || v.Receipt.Delivered || v.Receipt.FailureKind != want || v.RecordingReason != result.Reason {
 				t.Fatalf("expired failure not retained across restart: %+v sends=%d", v, f.count())
 			}
 		})
@@ -2078,7 +2085,12 @@ func TestCommandPreparationFailureSettlesExistingIntent(t *testing.T) {
 			}
 			result, err := f.s.command(ctx, p, nil)
 			release()
-			if err == nil || result.Delivered || result.FailureKind == "" {
+			// Two modes start from an interrupted send, which may have posted.
+			open, want := mode != "after-intent", "unknown"
+			if !open {
+				want = "transient"
+			}
+			if err == nil || result.Delivered || result.FailureKind != want {
 				t.Fatalf("preparation failure: %+v %v", result, err)
 			}
 			l, err := ledger.Load(f.options.LedgerPath, true)
@@ -2092,7 +2104,7 @@ func TestCommandPreparationFailureSettlesExistingIntent(t *testing.T) {
 			if err := f.s.RetryPending(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if v := f.l.Sends[p.IdempotencyKey]; v.RecordPending || v.Receipt == nil || v.Receipt.FailureKind != result.FailureKind || f.count() != 0 {
+			if v := f.l.Sends[p.IdempotencyKey]; v.RecordPending || v.Receipt == nil || v.Receipt.FailureKind != "transient" || v.Open != open || f.count() != 0 {
 				t.Fatalf("preparation failure retried: %+v sends=%d", v, f.count())
 			}
 		})
@@ -2703,7 +2715,7 @@ func TestCallerDirectRetryReportsBindingReason(t *testing.T) {
 			cmd["session_id"] = session
 			_, raw, _ := f.call(t, "/commands/publish", cmd)
 			first := decode[CommandResult](t, raw)
-			if first.Delivered || first.FailureKind != "transient" || !strings.Contains(first.Reason, "Google HTTP 503") {
+			if first.Delivered || first.FailureKind != "unknown" || !strings.Contains(first.Reason, "Google HTTP 503") {
 				t.Fatalf("first attempt: %+v", first)
 			}
 			f.restart(t) // Reload the caller-owned failure, then retry with healthy Chat.

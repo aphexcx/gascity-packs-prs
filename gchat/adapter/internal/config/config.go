@@ -108,6 +108,7 @@ type Settings struct {
 	FirstStartHistory *string    `toml:"first_start_history,omitempty"` // optional history window, at most one week
 	JoinReachback     string     `toml:"join_reachback,omitempty"`      // duration, default 5m, maximum 60m
 	CoalesceWindow    *string    `toml:"coalesce_window,omitempty"`
+	SendBudget        *string    `toml:"send_budget,omitempty"` // duration, default 5m
 }
 
 type Config struct {
@@ -366,6 +367,22 @@ func (c *Config) CoalesceWindow() time.Duration {
 	return d
 }
 
+// MaxSendBudget is the longest send_budget. The pack's send commands wait a
+// little longer than this, so they always hear the adapter's answer.
+const MaxSendBudget = 10 * time.Minute
+
+const minSendBudget = 25 * time.Second
+
+// SendBudget is how long one send may take, from its command to gc's record of
+// it. gc's outbound call takes minutes when the city's store is slow.
+func (c *Config) SendBudget() time.Duration {
+	if c.Settings.SendBudget == nil {
+		return 5 * time.Minute
+	}
+	d, _ := time.ParseDuration(*c.Settings.SendBudget) // validated at load
+	return d
+}
+
 // FirstStartWindow is used only when creating or moving a history floor.
 // Load validates the duration before a Config is used by the service or CLI.
 func (c *Config) FirstStartWindow() time.Duration {
@@ -464,6 +481,15 @@ func (c *Config) validateSettings(mediaMaxBytes int64, mediaMaxAttachments int, 
 		}
 		if d < 0 || d > time.Minute {
 			return fmt.Errorf("coalesce_window must be between 0s and 60s")
+		}
+	}
+	if c.Settings.SendBudget != nil {
+		d, err := time.ParseDuration(*c.Settings.SendBudget)
+		if err != nil {
+			return fmt.Errorf("send_budget must be a Go duration: %w", err)
+		}
+		if d < minSendBudget || d > MaxSendBudget {
+			return fmt.Errorf("send_budget must be between 25s and 10m")
 		}
 	}
 	return nil

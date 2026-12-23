@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,18 +40,29 @@ import (
 	"google.golang.org/api/googleapi"
 )
 
+// publishBudget bounds every request but a send command. For gc's callback it
+// must stay below 30 seconds: gc hangs up then, and could not hear the outcome.
 const publishBudget = 25 * time.Second
+
+// kindUnknown is gc's word for a send that may have been posted, or may still
+// be: nothing that would settle it was heard.
+const kindUnknown = "unknown"
 const maxFailureLogKeys = 1024
 
-// Allow 256 KiB/s for the configured upload maximum (Chat caps it at 200 MiB),
-// plus the normal command overhead. The shell uses the file size and 20 seconds
-// of extra response margin with the same transfer rate.
-func uploadBudget(maxBytes int64) time.Duration {
+// commandBudget bounds a send command and each attempt of the recovery sweep.
+// For an upload, allow 256 KiB/s for the configured maximum (Chat caps it at
+// 200 MiB) on top. The shell uses the file size and 20 seconds of extra
+// response margin with the same transfer rate.
+func (s *Server) commandBudget(upload bool) time.Duration {
+	cfg := s.configuration()
+	if !upload {
+		return cfg.SendBudget()
+	}
 	limit := int64(200 << 20)
-	if maxBytes > 0 && maxBytes < limit {
+	if maxBytes := cfg.Endpoints.MediaMaxBytes; maxBytes > 0 && maxBytes < limit {
 		limit = maxBytes
 	}
-	return publishBudget + time.Duration((limit+(256<<10)-1)/(256<<10))*time.Second
+	return cfg.SendBudget() + time.Duration((limit+(256<<10)-1)/(256<<10))*time.Second
 }
 
 type Health struct {
@@ -112,6 +124,9 @@ type Server struct {
 	pendingState    *stateRecoveryKey // protected by stateGate
 	keysMu          sync.Mutex
 	keys            map[string]*keyLock
+	waits           context.Context    // protected by mu; see untilDrained
+	endWaits        context.CancelFunc // protected by mu
+	drainPatience   time.Duration
 }
 
 type keyLock struct {
@@ -127,7 +142,8 @@ func New(opts Options) (*Server, error) {
 		opts.Logger = slog.Default()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Server{opts: opts, cfg: *opts.Config, health: Health{State: "initializing", Reason: "initialization in progress"}, chat: opts.Chat, gc: opts.GC, poll: opts.Poll, ctx: ctx, cancel: cancel, regGate: make(chan struct{}, 1), keys: map[string]*keyLock{}, publishFailures: map[string]time.Time{}, mux: http.NewServeMux()}
+	s := &Server{opts: opts, cfg: *opts.Config, health: Health{State: "initializing", Reason: "initialization in progress"}, chat: opts.Chat, gc: opts.GC, poll: opts.Poll, ctx: ctx, cancel: cancel, regGate: make(chan struct{}, 1), keys: map[string]*keyLock{}, publishFailures: map[string]time.Time{}, mux: http.NewServeMux(), drainPatience: publishBudget}
+	s.waits, s.endWaits = context.WithCancel(ctx)
 	s.cfg.Settings.Spaces = append([]config.Space(nil), opts.Config.Settings.Spaces...)
 	s.cfg.Settings.Identities = append([]config.Identity(nil), opts.Config.Settings.Identities...)
 	if s.gc != nil {
@@ -155,7 +171,20 @@ func (s *Server) SetHealth(h Health) { s.mu.Lock(); defer s.mu.Unlock(); s.healt
 // Drain waits for requests and an already-running recovery sweep to finish.
 // The app sets initializing health before calling it, so no new delivery starts.
 // Health and status remain reachable while credential clients are replaced.
+// Nothing comes in either until it returns, so it does not sit out the minutes
+// a send may take: after drainPatience it ends a text send, and an upload's wait
+// for gc. gc finishes a send it has, and its callback finds the new clients.
 func (s *Server) Drain(ctx context.Context) error {
+	s.mu.RLock()
+	patience := time.AfterFunc(s.drainPatience, s.endWaits)
+	s.mu.RUnlock()
+	defer func() {
+		if !patience.Stop() {
+			s.mu.Lock()
+			s.waits, s.endWaits = context.WithCancel(s.ctx)
+			s.mu.Unlock()
+		}
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -172,6 +201,27 @@ func (s *Server) Drain(ctx context.Context) error {
 		case <-t.C:
 		}
 	}
+}
+
+// sendContext bounds one send, a caller's or the sweep's, by its budget, and a
+// text send by Drain too.
+func (s *Server) sendContext(ctx context.Context, upload bool) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, s.commandBudget(upload))
+	if upload {
+		return ctx, cancel
+	}
+	ctx, done := s.untilDrained(ctx)
+	return ctx, func() { done(); cancel() }
+}
+
+// untilDrained is ctx, ended early by a Drain that ran out of patience.
+func (s *Server) untilDrained(ctx context.Context) (context.Context, context.CancelFunc) {
+	s.mu.RLock()
+	waits := s.waits
+	s.mu.RUnlock()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(waits, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // SetConfig publishes a validated config reload to future requests. The app
@@ -252,11 +302,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	budget := publishBudget
-	if r.URL.Path == "/commands/upload" {
-		budget = uploadBudget(s.configuration().Endpoints.MediaMaxBytes)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	switch r.URL.Path {
+	case "/commands/publish", "/commands/upload":
+		ctx, cancel = s.sendContext(r.Context(), r.URL.Path == "/commands/upload")
+	default:
+		ctx, cancel = context.WithTimeout(r.Context(), publishBudget)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
 	if r.URL.Path != "/state" && r.URL.Path != "/healthz" && r.URL.Path != "/status" {
 		if !s.stateGate.TryRLock() {
@@ -420,6 +473,12 @@ func (s *Server) lock(ctx context.Context, key string) (func(), error) {
 	}
 }
 
+func (s *Server) locked(key string) bool {
+	s.keysMu.Lock()
+	defer s.keysMu.Unlock()
+	return s.keys[key] != nil
+}
+
 func keyFor(p wire.PublishRequest) string {
 	if p.IdempotencyKey != "" {
 		return p.IdempotencyKey
@@ -479,6 +538,9 @@ func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
 	}
 	if kind == "transient" && delay == 0 {
 		delay = time.Second
+	}
+	if gcclient.IsUnanswered(err) || chat.Unconfirmed(err) {
+		kind = kindUnknown
 	}
 	receipt := wire.PublishReceipt{Conversation: p.Conversation, FailureKind: kind, RetryAfter: int64(delay)}
 	if !isGC {
@@ -589,7 +651,7 @@ func safeErrorReason(err error) string {
 // failure. Keep its durable intent until a sweep succeeds or definitely fails.
 // An absent classification is ambiguous, not evidence of a definite rejection.
 func retryAutomatically(automatic bool, receipt wire.PublishReceipt) bool {
-	return automatic && !receipt.Delivered && (receipt.FailureKind == "" || receipt.FailureKind == "transient" || receipt.FailureKind == "rate_limited")
+	return automatic && !receipt.Delivered && (receipt.FailureKind == "" || receipt.FailureKind == "transient" || receipt.FailureKind == "rate_limited" || receipt.FailureKind == kindUnknown)
 }
 
 // Log identifiers and classification only. Error strings and HTTP bodies may
@@ -804,6 +866,12 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 			return s.failure(p, err), err
 		}
 	}
+	// Google has the message, but the record does not say so.
+	unsaved := func(err error) (wire.PublishReceipt, error) {
+		receipt := s.failure(p, err)
+		receipt.FailureKind = kindUnknown
+		return receipt, err
+	}
 	for i, part := range send.Parts {
 		if part.MessageName != "" {
 			continue
@@ -842,7 +910,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 			m.Thread = thread
 			return nil
 		}); err != nil {
-			return s.failure(p, err), err
+			return unsaved(err)
 		}
 	}
 	receipt = wire.PublishReceipt{MessageID: send.Parts[0].MessageName, Conversation: p.Conversation, Delivered: true, Metadata: map[string]string{"thread": send.Thread, "parts": strconv.Itoa(len(send.Parts))}}
@@ -860,7 +928,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		settleText(v, p.Text)
 		return nil
 	}); err != nil {
-		return s.failure(p, err), err
+		return unsaved(err)
 	}
 	operation := "publish"
 	newDelivery = true
@@ -1007,7 +1075,7 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 	// stale space inventory as well as one with an explicit key.
 	l, err := s.snapshot(r.Context())
 	if err != nil {
-		respond(w, 200, CommandResult{Key: p.IdempotencyKey, Reason: err.Error()})
+		respond(w, 200, CommandResult{Key: p.IdempotencyKey, Reason: err.Error(), FailureKind: kindUnknown})
 		return
 	}
 	found := false
@@ -1021,7 +1089,7 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		if err := s.available(); err != nil {
-			respond(w, 200, CommandResult{Key: p.IdempotencyKey, Reason: err.Error()})
+			respond(w, 200, CommandResult{Key: p.IdempotencyKey, Reason: err.Error(), FailureKind: "transient"})
 			return
 		}
 		// A DM's gc binding is distinct from a room binding.
@@ -1092,22 +1160,36 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 	result = CommandResult{Key: p.IdempotencyKey}
 	unlock, err := s.lock(ctx, "command:"+p.IdempotencyKey)
 	if err != nil {
-		result.Reason = err.Error()
+		result.Reason, result.FailureKind = "another command with this key is still at work: "+err.Error(), kindUnknown
 		return result, err
 	}
 	defer unlock()
 	l, err := s.snapshot(ctx)
 	if err != nil {
-		result.Reason = err.Error()
+		result.Reason, result.FailureKind = err.Error(), kindUnknown
 		return result, err
 	}
 	send := l.Sends[p.IdempotencyKey]
-	if send != nil {
-		if send.Space != p.Conversation.ConversationID || (send.Request != nil && send.Request.SessionID != p.SessionID) {
-			err := errors.New("idempotency key belongs to another conversation or session")
-			result.Reason = err.Error()
+	if send != nil && (send.Space != p.Conversation.ConversationID || (send.Request != nil && send.Request.SessionID != p.SessionID)) {
+		err := errors.New("idempotency key belongs to another conversation or session")
+		result.FailureKind = "permanent"
+		if send.Space == p.Conversation.ConversationID && mayBePosted(send) {
+			// A session that took over from another retries its send.
+			err, result.FailureKind = errOpenSession, kindUnknown
+		}
+		result.Reason = err.Error()
+		return result, err
+	}
+	if send != nil && !send.Open && mayBePosted(send) && !(send.Receipt != nil && send.Receipt.Delivered) {
+		// Save this before the new try writes over the receipt that shows it.
+		if err := s.update(ctx, func(l *ledger.Ledger) error { l.Sends[p.IdempotencyKey].Open = true; return nil }); err != nil {
+			result.Reason, result.FailureKind = err.Error(), kindUnknown
 			return result, err
 		}
+		send.Open = true
+	}
+	defer s.judge(ctx, p.IdempotencyKey, &result)
+	if send != nil {
 		result = commandOutcome(send)
 		if err := validateSendAddress(send); err != nil {
 			return s.failPreparedCommand(ctx, p, err, automatic)
@@ -1129,6 +1211,9 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 			return result, nil
 		}
 		if p, err = savedRequest(send, p); err != nil {
+			if send.Open {
+				err = errOpenText
+			}
 			return refuseText(result, err)
 		}
 	}
@@ -1198,7 +1283,9 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		err = errors.New("gc client is initializing")
 	} else {
 		var out wire.OutboundResult
-		out, err = g.Outbound(ctx, wire.OutboundRequest{SessionID: p.SessionID, Conversation: p.Conversation, Text: p.Text, ReplyToMessageID: p.ReplyToMessageID, IdempotencyKey: p.IdempotencyKey})
+		wait, done := s.untilDrained(ctx)
+		out, err = g.Outbound(wait, wire.OutboundRequest{SessionID: p.SessionID, Conversation: p.Conversation, Text: p.Text, ReplyToMessageID: p.ReplyToMessageID, IdempotencyKey: p.IdempotencyKey})
+		done()
 		if err == nil {
 			outReceiptMeta = out.Receipt.Metadata
 			// Direct uploads are already delivered, even when gc's recording
@@ -1286,7 +1373,9 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		result.Reason = ""
 		if !result.Recorded {
 			if result.Delivered {
-				result.Reason = "delivered but gc did not record a transcript entry"
+				result.Reason = "delivered, but gc did not confirm a transcript entry"
+			} else if result.FailureKind == kindUnknown {
+				result.Reason = "gc does not know whether the message went out"
 			} else {
 				result.Reason = "gc did not deliver the message"
 			}
@@ -1311,6 +1400,45 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		result.Reason = err.Error()
 	}
 	return result, err
+}
+
+// mayBePosted reads a record for what "not delivered" must rule out: a part in
+// the room, a try whose end was not seen, and a sweep that will send it yet.
+func mayBePosted(v *ledger.SendState) bool {
+	r := v.Receipt
+	return v.Open || v.RecordPending || r == nil || r.Delivered || r.FailureKind == "" || r.FailureKind == kindUnknown ||
+		slices.ContainsFunc(v.Parts, func(part ledger.SendPart) bool { return part.MessageName != "" })
+}
+
+// judge runs last in every command and gives an undelivered send its kind. Any
+// kind but "unknown" promises that nothing was posted, so the saved record must
+// prove it.
+func (s *Server) judge(ctx context.Context, key string, result *CommandResult) {
+	if result.Delivered {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	l, err := s.snapshot(ctx)
+	if err != nil {
+		result.FailureKind = kindUnknown
+		return
+	}
+	kind := "transient" // without a record there was no attempt
+	if v := l.Sends[key]; v != nil {
+		if v.Receipt != nil && v.Receipt.Delivered { // gc's callback came meanwhile
+			*result = commandOutcome(v)
+			return
+		}
+		if mayBePosted(v) {
+			result.FailureKind = kindUnknown
+			return
+		}
+		kind = v.Receipt.FailureKind
+	}
+	if result.FailureKind == "" {
+		result.FailureKind = kind
+	}
 }
 
 // Preparation failures follow the same retry ownership rule as delivery errors,
@@ -1430,11 +1558,10 @@ func (s *Server) RetryPending(ctx context.Context) error {
 	sort.Strings(keys)
 	var failures []error
 	for _, key := range keys {
-		budget := publishBudget
-		if l.Sends[key].Upload != nil {
-			budget = uploadBudget(s.configuration().Endpoints.MediaMaxBytes)
+		if s.locked("command:" + key) {
+			continue // its caller is still at work, perhaps for minutes
 		}
-		ctx, cancel := context.WithTimeout(ctx, budget)
+		ctx, cancel := s.sendContext(ctx, l.Sends[key].Upload != nil)
 		_, err := s.runCommand(ctx, *l.Sends[key].Request, l.Sends[key].Upload, true)
 		cancel()
 		if err != nil {

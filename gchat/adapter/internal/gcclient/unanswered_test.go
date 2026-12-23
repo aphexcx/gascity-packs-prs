@@ -2,7 +2,9 @@ package gcclient
 
 import (
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,11 +14,15 @@ import (
 )
 
 func TestUnansweredPostRequestBounds(t *testing.T) {
+	const caller = 5 * time.Minute
 	for name, call := range clientCalls() {
 		t.Run(name, func(t *testing.T) {
 			want := 35 * time.Second
-			if name == "inbound" {
+			switch name {
+			case "inbound":
 				want = 120 * time.Second
+			case "outbound":
+				want = caller // a send has no bound but its caller's
 			}
 			c := New("http://gc.invalid", "examplecity")
 			c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -26,8 +32,39 @@ func TestUnansweredPostRequestBounds(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 			})
-			if err := call(t.Context(), c); err != nil {
+			ctx, cancel := context.WithTimeout(t.Context(), caller)
+			defer cancel()
+			if err := call(ctx, c); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestOnlyAnAnswerOrNoConnectionSettlesARequest(t *testing.T) {
+	ok := func(body string) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}
+	for name, row := range map[string]struct {
+		answer     func() (*http.Response, error)
+		unanswered bool
+	}{
+		"connection closed": {func() (*http.Response, error) { return nil, io.EOF }, true},
+		"time is up":        {func() (*http.Response, error) { return nil, context.DeadlineExceeded }, true},
+		"half an answer":    {func() (*http.Response, error) { return ok(`{"Receipt":`) }, true},
+		"no connection": {func() (*http.Response, error) {
+			return nil, &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+		}, false},
+		"error status": {func() (*http.Response, error) {
+			return &http.Response{StatusCode: 500, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := New("http://gc.invalid", "examplecity")
+			c.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return row.answer() })
+			_, err := c.Outbound(t.Context(), wire.OutboundRequest{})
+			if err == nil || IsUnanswered(err) != row.unanswered {
+				t.Fatalf("%v: unanswered=%v, want %v", err, IsUnanswered(err), row.unanswered)
 			}
 		})
 	}
