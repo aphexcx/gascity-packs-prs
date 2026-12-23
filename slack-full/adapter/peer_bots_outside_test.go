@@ -283,7 +283,7 @@ func TestPeerBot_OutsideCompanyBotTransientFailureStaysDropped(t *testing.T) {
 // wakes nobody.
 func TestPeerBot_OutsideCompanyBotLinesCountAgainstTheHourlyCap(t *testing.T) {
 	logs := captureLogs(t)
-	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll), 2)
+	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll+`, "lines_per_hour": 2`), defaultUnlistedBotTagsPerHour)
 	send := func(n int, text string) {
 		t.Helper()
 		newOutsidePost("message", fmt.Sprintf("100.%d", n), text).deliver(t, h.cfg, fmt.Sprintf("Ev%d", n))
@@ -324,12 +324,44 @@ func TestPeerBot_OutsideCompanyBotLinesCountAgainstTheHourlyCap(t *testing.T) {
 	}
 }
 
+// The two caps are apart: a listed bot of another company is heard as often
+// as its own entry says, whatever unlisted bots may do, and the other way
+// round.
+func TestPeerBot_OutsideCompanyBotCapIsItsOwnSetting(t *testing.T) {
+	outside := &stubAuthorResolver{outcome: botResolveUnknown}
+	known := &stubAuthorResolver{info: companyBotInfo{UserID: outsideTestUser, AppID: outsideTestApp}, outcome: botResolveOK}
+	for _, tc := range []struct {
+		name, list  string
+		author      companyAuthorResolver
+		unlistedCap int
+		want        int
+	}{
+		{"the default, unlisted tags off", outsideTestList(outsideTestIDsAll), outside, 0, defaultOutsideBotLinesPerHour},
+		{"the default, unlisted tags raised", outsideTestList(outsideTestIDsAll), outside, 50, defaultOutsideBotLinesPerHour},
+		{"raised for this bot", outsideTestList(outsideTestIDsAll + `, "lines_per_hour": 9`), outside, 6, 9},
+		{"none for this bot", outsideTestList(outsideTestIDsAll + `, "lines_per_hour": 0`), outside, 6, 0},
+		{"an unlisted bot beside a raised entry", `{"peers": [{"label": "else", "app_id": "A0ELSE0001", "bot_id": "B0ELSE0001", "lines_per_hour": 50}]}`, known, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			captureLogs(t)
+			h := newOutsideHarness(t, tc.list, tc.unlistedCap)
+			h.cfg.peerAuthors = tc.author
+			for i := 0; i < 12; i++ {
+				newOutsidePost("message", fmt.Sprintf("100.%02d", i), tagOfOurBot("hello")).deliver(t, h.cfg, fmt.Sprintf("Ev%d", i))
+			}
+			if n := len(h.capture.snapshot()); n != tc.want {
+				t.Fatalf("%d of 12 lines delivered, want %d", n, tc.want)
+			}
+		})
+	}
+}
+
 // Two of our apps receive one line. The copy that does not see the tag comes
 // first and is held over the cap; the tagged copy still leaves the tag's line
 // and alarm, and owes the room's mention-only sessions their copy.
 func TestPeerBot_OutsideCompanyBotTagHeldFromAnUntaggedCopyIsNotSilent(t *testing.T) {
 	logs := captureLogs(t)
-	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll), 0)
+	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll+`, "lines_per_hour": 0`), defaultUnlistedBotTagsPerHour)
 	reg, err := newMentionOnlyRegistry(filepath.Join(t.TempDir(), "mo.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +394,7 @@ func TestPeerBot_OutsideCompanyBotTagHeldFromAnUntaggedCopyIsNotSilent(t *testin
 
 // A bot this workspace knows is a listed peer as before: no cap.
 func TestPeerBot_KnownListedPeerIsNotCapped(t *testing.T) {
-	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll), 1)
+	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll+`, "lines_per_hour": 1`), 1)
 	h.cfg.peerAuthors = &stubAuthorResolver{info: companyBotInfo{UserID: outsideTestUser, AppID: outsideTestApp}, outcome: botResolveOK}
 	for i := 0; i < 3; i++ {
 		newOutsidePost("message", fmt.Sprintf("100.%d", i), "hello").deliver(t, h.cfg, fmt.Sprintf("Ev%d", i))
@@ -479,5 +511,42 @@ func TestPeerBot_AnotherReasonInsideTheHourIsLogged(t *testing.T) {
 	got := logs.String()
 	if countLines(got, "unlisted bot of another company") != 1 || countLines(got, "not matched by app_id and bot_id or bot_user_id") != 1 {
 		t.Fatalf("want one line for each reason:\n%s", got)
+	}
+}
+
+// Two bots whose posts carry no bot id are two bots in the log too.
+func TestPeerBot_DropsWithoutBotIDAreToldApart(t *testing.T) {
+	logs := captureLogs(t)
+	h := newOutsideHarness(t, `{"peers": []}`, defaultUnlistedBotTagsPerHour)
+	for i, app := range []string{"A0OUTSIDE1", "A0OUTSIDE2", "A0OUTSIDE1"} {
+		p := newOutsidePost("message", fmt.Sprintf("100.%d", i), "hello")
+		delete(p.event, "bot_id")
+		delete(p.event, "user")
+		p.event["subtype"], p.event["app_id"] = "bot_message", app
+		p.deliver(t, h.cfg, fmt.Sprintf("Ev%d", i))
+	}
+	got := logs.String()
+	if countLines(got, `app_id="A0OUTSIDE1"`) != 1 || countLines(got, `app_id="A0OUTSIDE2"`) != 1 {
+		t.Fatalf("want one line for each app:\n%s", got)
+	}
+}
+
+// The alarm mail's advice is right for a bot that is listed and over the cap.
+func TestPeerBot_OutsideCompanyBotAlarmNamesTheCap(t *testing.T) {
+	h := newOutsideHarness(t, outsideTestList(outsideTestIDsAll+`, "lines_per_hour": 0`), defaultUnlistedBotTagsPerHour)
+	newOutsidePost("message", "100.1", tagOfOurBot("hello")).deliver(t, h.cfg, "Ev1")
+	alarms := h.alarms.snapshot()
+	if len(alarms) != 1 {
+		t.Fatalf("%d alarms, want 1", len(alarms))
+	}
+	_, body := botTagAlarmText(alarms[0])
+	for _, want := range []string{
+		"held over the hourly cap",
+		"lines of this bot admitted under its hourly cap in the last hour: 0 of 0",
+		"It keeps a cap when listed: lines_per_hour in its entry",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the mail lacks %q:\n%s", want, body)
+		}
 	}
 }

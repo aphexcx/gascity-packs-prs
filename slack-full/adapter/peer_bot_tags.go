@@ -70,8 +70,8 @@ type botTagAlarm struct {
 	// delivered alarm, this one included; one tag (bot, channel, ts) counts
 	// once however many ways it failed (gp-00be item 5).
 	Held int `json:"held"`
-	// Admitted counts this bot's unlisted tags admitted in the last hour,
-	// against Cap.
+	// Admitted counts this bot's lines admitted under an hourly cap in the
+	// last hour, against Cap.
 	Admitted int `json:"admitted"`
 	Cap      int `json:"cap"`
 	// Key identifies this exact alarm across attempts and restarts. A
@@ -135,6 +135,7 @@ type peerBotTags struct {
 	perHour  int
 	now      func() time.Time
 	admitted map[string][]time.Time // bot id -> admissions inside the window
+	caps     map[string]int         // bot id -> the cap its last line was held to
 	// origins: bot|channel|ts of each admission inside the window, so a
 	// second copy of one tag (another app's) reuses its admission
 	// (gp-00be item 4).
@@ -162,7 +163,7 @@ type heldSessionTag struct {
 
 func newPeerBotTags(perHour int, send botTagAlarmSend) *peerBotTags {
 	return &peerBotTags{perHour: perHour, now: time.Now, send: send,
-		admitted: map[string][]time.Time{}, origins: map[string]time.Time{},
+		admitted: map[string][]time.Time{}, caps: map[string]int{}, origins: map[string]time.Time{},
 		heldForSessions: map[string][]heldSessionTag{}, bots: map[string]*botTagBotState{}}
 }
 
@@ -233,21 +234,31 @@ func (t *peerBotTags) resume() {
 	}
 }
 
-// admit records one more unlisted tag by botID, the line (channel, ts),
-// when it fits the hourly cap. A line already admitted is admitted again
-// without a second charge: another app's copy of one tag is the same tag.
+// unlistedPerHour is the hourly cap of an unlisted bot's tags. Nil-safe.
+func (t *peerBotTags) unlistedPerHour() int {
+	if t == nil {
+		return 0
+	}
+	return t.perHour
+}
+
+// admit records one more line by botID, the line (channel, ts), when it fits
+// the hourly cap perHour: an unlisted bot's tag, or any line of a listed bot
+// of another company. A line already admitted is admitted again without a
+// second charge: another app's copy of one line is the same line.
 // A nil guard admits nothing: the line is held, never delivered unbounded.
-func (t *peerBotTags) admit(botID, channel, ts string) bool {
+func (t *peerBotTags) admit(botID, channel, ts string, perHour int) bool {
 	if t == nil {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.caps[botID] = perHour
 	if t.admittedLocked(botID, channel, ts) {
 		return true
 	}
 	recent := t.recentLocked(botID)
-	if len(recent) >= t.perHour {
+	if len(recent) >= perHour {
 		return false
 	}
 	now := t.now()
@@ -362,8 +373,12 @@ func (t *peerBotTags) notDelivered(reason string, msg slackMessageEvent, botID, 
 	if origin != nil {
 		reasons = origin.Reasons
 	}
+	perHour, ok := t.caps[botID]
+	if !ok {
+		perHour = t.perHour
+	}
 	alarm := botTagAlarm{BotID: botID, Label: label, Reason: strings.Join(reasons, "; "), Channel: msg.Channel, TS: msg.TS,
-		Held: b.held(), Admitted: len(t.recentLocked(botID)), Cap: t.perHour}
+		Held: b.held(), Admitted: len(t.recentLocked(botID)), Cap: perHour}
 	if p := b.Pending; p != nil && p.Key != "" && p.Channel == alarm.Channel && p.TS == alarm.TS &&
 		p.Held == alarm.Held && p.Reason == alarm.Reason {
 		// Retry the saved payload, including its original label and hourly
@@ -526,9 +541,10 @@ func botTagAlarmText(a botTagAlarm) (subject, body string) {
 		fmt.Sprintf("bot_id=%s label=%q", a.BotID, a.Label),
 		fmt.Sprintf("latest: %s chan=%s ts=%s", a.Reason, a.Channel, a.TS),
 		fmt.Sprintf("tags of this bot not delivered at once since its last alarm: %d", a.Held),
-		fmt.Sprintf("tags of this bot admitted in the last hour (unlisted): %d of %d (SLACK_UNLISTED_BOT_TAGS_PER_HOUR)", a.Admitted, a.Cap),
+		fmt.Sprintf("lines of this bot admitted under its hourly cap in the last hour: %d of %d", a.Admitted, a.Cap),
 		"Held lines ride the channel's next delivery; a restart loses them. Every such line is in the adapter log.",
-		"To let this bot through, list it in peer_bots.json and SIGHUP the adapter.",
+		"To let an unlisted bot through, list it in peer_bots.json and SIGHUP the adapter. Until then SLACK_UNLISTED_BOT_TAGS_PER_HOUR caps its tags.",
+		"A bot of another company needs its app_id there and its bot_id or bot_user_id; the adapter log names them. It keeps a cap when listed: lines_per_hour in its entry.",
 	}, "\n")
 	return subject, body
 }
