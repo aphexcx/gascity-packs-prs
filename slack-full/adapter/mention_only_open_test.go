@@ -226,6 +226,24 @@ func TestMentionOnlyFirstPostThatLandsDuringALookIsFound(t *testing.T) {
 	}
 }
 
+// The mention copy of a message can post the line before the message copy has a
+// receipt: Slack brings that one again a minute later when it met a start. A
+// look after a restart still finds the line.
+func TestMentionOnlyCopyFromBeforeTheReceiptIsFound(t *testing.T) {
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	in := l.line("order twelve more")
+	l.clock.sleep(l.cfg, 5*time.Second)
+	l.gc.entries["mayor-session"] = []pasteEntry{{l.clock.now(), formatMentionOnlyReminder(l.cfg, in, "", "")}}
+	l.clock.sleep(l.cfg, time.Minute)
+	target := l.target("mayor-session")
+	target.replayed, target.cameIn = true, l.clock.now()
+	l.clock.sleep(l.cfg, time.Minute)
+	o := retryMentionOnlyFailed(l.cfg, l.lane, deliverMentionOnlyOutcomes(l.cfg, []mentionOnlyTarget{target}, in, l.lane), in)
+	if posts, _ := l.gc.counts(); posts != 0 || len(o.delivered) != 1 {
+		t.Fatalf("posts=%d delivered=%d, want 0 and 1: it stands in the session", posts, len(o.delivered))
+	}
+}
+
 // A line that an earlier run left keeps its age. Older than ten minutes, it is
 // still looked for as long as a new one before it is given up: a look proves
 // nothing for an idle session before gc is done with the last post, and nothing

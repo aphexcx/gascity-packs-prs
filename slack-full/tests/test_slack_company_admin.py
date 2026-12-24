@@ -445,7 +445,13 @@ def test_company_status_open_never_says_nothing_when_it_cannot_tell(monkeypatch,
     assert "error" in capsys.readouterr().err
     mod.outbound.ingress_dir().mkdir(parents=True)
     assert mod.main(["company-status", "--open"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"count": 0, "open": []}
+    folder = mod.outbound.ingress_dir()
+    empty = {"folder": str(folder), "count": 0, "open": [], "set_aside": 0}
+    assert json.loads(capsys.readouterr().out) == empty
+    # The adapter renames a receipt that it cannot read.
+    (folder / "in-w.json-0a1b2c.corrupt").write_text("{")
+    assert mod.main(["company-status", "--open"]) == 0
+    assert json.loads(capsys.readouterr().out) == {**empty, "set_aside": 1}
     (mod.outbound.ingress_dir() / "in-x.json").write_text("{")
     assert mod.main(["company-status", "--open"]) == 1
     assert "in-x.json" in capsys.readouterr().err

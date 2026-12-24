@@ -784,7 +784,8 @@ func formatRoomReminder(cfg config, msg externalInboundMessage, kind string) str
 	}
 	sender := msg.Actor.ID
 	if msg.Actor.DisplayName != "" && msg.Actor.DisplayName != msg.Actor.ID {
-		sender = msg.Actor.DisplayName + " (" + msg.Actor.ID + ")"
+		// On one line: a look goes by the end of this one (mentionOnlyMatch).
+		sender = strings.Join(strings.Fields(msg.Actor.DisplayName), " ") + " (" + msg.Actor.ID + ")"
 	}
 	replyThreadTS := msg.ProviderMessageID
 	if msg.ReplyToMessageID != "" && msg.ReplyToMessageID != msg.ProviderMessageID {
@@ -987,8 +988,11 @@ func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, 
 		return mentionOnlyPost{uncertain: true, request: &request, detail: detail}
 	default:
 		log.Printf("mention-only dispatch: session=%s async request %s did not conclude delivered: %s", sessionID, request.id, detail)
-		if companyRefusedBeforePaste.MatchString(detail) {
+		switch {
+		case companyRefusedBeforePaste.MatchString(detail):
 			return mentionOnlyPost{refused: true, detail: detail}
+		case gcCannotTakeIt.MatchString(detail):
+			return mentionOnlyPost{detail: detail}
 		}
 		return mentionOnlyPost{uncertain: true, inPane: gcPasted(detail), failed: !gcPasted(detail), detail: detail}
 	}
@@ -1257,7 +1261,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				ReceivedAt:  inbound.ReceivedAt,
 				Provisional: true,
 			})
-			openMentionOnly(&t, body)
+			openMentionOnly(&t, ts, body)
 		}
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)

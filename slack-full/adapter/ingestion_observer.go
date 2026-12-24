@@ -1145,7 +1145,7 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 		return nil, "", in.Conv
 	}
 	proven := false
-	for _, text := range in.Texts {
+	for _, text := range slices.Concat(in.Texts, in.Rendered) {
 		proven = proven || ingestionMatches(text, r) || ingestionMatchesQueued(text, r)
 	}
 	for _, text := range in.Hook {
@@ -1162,6 +1162,9 @@ type transcriptInput struct {
 	At                           time.Time
 	EntryID, Type, Subtype, Conv string
 	Texts                        []string
+	// Rendered holds Claude's own copy of a queued prompt, in a reminder of
+	// Claude's.
+	Rendered []string
 	// Hook holds a prompt hook's output, which proves ingestion only in gc's
 	// queued-reminder form; see ingestionMatchesHook.
 	Hook []string
@@ -1247,7 +1250,7 @@ func readTranscriptInput(raw json.RawMessage) (in transcriptInput, ok bool) {
 			}
 		}
 		for _, rendered := range entry.Rendered {
-			in.Texts = append(in.Texts, rendered.Content)
+			in.Rendered = append(in.Rendered, rendered.Content)
 		}
 	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" &&
 		ingestionQueueHook(entry.Attachment.HookEvent, entry.Attachment.HookName, entry.Attachment.ExitCode) {

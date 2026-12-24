@@ -83,7 +83,7 @@ func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) po
 	case result.errorCode == "timeout" || result.errorCode == "internal_error":
 		td.endUnknown(result.detail, now)
 		return postUnknown
-	case isPeerKind(td.Kind):
+	case isPeerKind(td.Kind) || gcCannotTakeIt.MatchString(result.detail):
 		return postDefinitive
 	case gcPasted(result.detail):
 		td.MayBeInPane = true
