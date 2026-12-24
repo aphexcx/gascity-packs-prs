@@ -29,9 +29,11 @@ const mentionOnlyMailTries = 20
 // mentionOnlyOpen is what the lane knows about a target it is not done with.
 type mentionOnlyOpen struct {
 	// since is when the line came in: the receipt's time where it has one, so
-	// that a restart does not begin again, and else when the lane took it. No
-	// copy of the line in the session is older.
-	since    time.Time
+	// that a restart does not begin again, and else when the lane took it.
+	since time.Time
+	// oldest is the earliest time a copy of the line can have in the session.
+	// The message's app_mention copy can be posted before the receipt is made.
+	oldest   time.Time
 	reminder string // as first rendered; names in it are looked up again elsewhere
 	// postedAt is the last post while its end is not known; lookFrom is the
 	// time to which the transcript must reach back to show that it is absent.
@@ -47,15 +49,19 @@ type mentionOnlyOpen struct {
 
 // openMentionOnly starts a target whose claim the lane just took. An earlier
 // run can have posted a replayed one at the latest before this start.
-func openMentionOnly(t *mentionOnlyTarget, reminder string) {
+func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 	now := mentionOnlyNow()
 	o := &mentionOnlyOpen{since: now, reminder: reminder}
 	if !t.cameIn.IsZero() && t.cameIn.Before(now) {
 		o.since = t.cameIn
 	}
+	o.oldest = o.since
+	if written, ok := ingestionPublishTime(ts); ok && written.Before(o.oldest) {
+		o.oldest = written
+	}
 	if t.open = o; t.replayed {
 		t.replayed = false
-		o.postedAt, o.lookFrom, o.replayed = now, o.since, true
+		o.postedAt, o.lookFrom, o.replayed = now, o.oldest, true
 		t.detail = "an earlier run of the adapter may have posted it"
 	}
 }
@@ -81,7 +87,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		}
 		idle, busy := settleTimes(o.postedAt, o.refusedAt)
 		where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
-			now: began, matchFrom: o.since, coverFrom: o.lookFrom, idle: idle, busy: busy,
+			now: began, matchFrom: o.oldest, coverFrom: o.lookFrom, idle: idle, busy: busy,
 			match: mentionOnlyMatch(inbound), maybe: mentionOnlyMaybe(inbound, o.replayed)})
 		if where == lineLanded {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true}

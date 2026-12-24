@@ -623,9 +623,8 @@ line:
   cannot be read or holds another text, other messages keep gc busy, gc is down
   or answers 409, 429 or 503). The line is posted again, at most 30 seconds
   apart, until it lands, for a day at most. Newer lines of the same session wait
-  behind it, also after a restart. Two answers with 409 end it at once, because
-  waiting does not help: the name fits several sessions, or the session is
-  closed.
+  behind it, also after a restart. Two answers end it at once, because waiting
+  does not help: the name fits several sessions, or the session is closed.
 - **gc refused it in words the adapter does not know**, or refused it after an
   earlier post with no known end. The adapter looks for the line first, half a
   minute after the refusal, and posts it again when it finds it nowhere.
@@ -644,10 +643,12 @@ the session has read its input since. An idle session has. A session at work
 shows it by going on after a tool result: half a minute or more after a refusal,
 eight minutes or more after a post with no known end. Otherwise the line waits.
 
-A look knows the line by the first lines of its own reminder. The same words in
-somebody's message do not count. gc's queued block drops the marks between its
-reminders, so there a message can read like a reminder of its own. When the block
-holds more of them than gc says, the look proves nothing.
+A look knows the line by the first lines of its own reminder, and only where a
+paste begins. The same words further down, in somebody's message, do not count.
+gc's queued block holds several reminders in one paste and says how many. When it
+seems to hold more, or was cut short, only the first one counts, and for the
+others the look proves nothing. Nor does it when the line stands behind other
+text in a paste, or behind another text without Claude Code's marks for a paste.
 
 Ten minutes after it came in, a line that is still looked for holds no newer
 line back. If gc never named the end of its post, or said that it pasted it, the

@@ -256,16 +256,18 @@ def _open_target_state(target: dict[str, Any]) -> str:
     return "not posted yet"
 
 
-def _open_lines() -> list[dict[str, Any]]:
+def _open_lines() -> dict[str, Any]:
     """The lines on record that the adapter is not done with, oldest first.
 
     Read from the receipts themselves, so that it also answers while the
     adapter is stopped. A receipt that cannot be read is an error: an empty list
-    has to mean that nothing is open.
+    has to mean that nothing is open. The answer names the folder, because the
+    adapter can have been given another one than this shell.
     """
     folder = outbound.ingress_dir()
     try:
-        names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
+        entries = os.listdir(folder)
+        names = sorted(name for name in entries if name.endswith(".json"))
     except OSError as exc:
         raise AdminError(f"company-status: cannot read the receipts in {folder}: {exc.strerror}") from exc
     now = outbound._now()
@@ -296,7 +298,9 @@ def _open_lines() -> list[dict[str, Any]]:
                 "refused or waiting, tried again" if entry.get("not_there") else "nobody knows whether it landed")
         if receipt.get("mention_only_lane"):
             add("mention-only", "", "no session chosen yet")
-    return sorted(found, key=lambda line: -line["age_minutes"])
+    return {"folder": str(folder), "count": len(found),
+            "open": sorted(found, key=lambda line: -line["age_minutes"]),
+            "set_aside": sum(".json-" in name and name.endswith(".corrupt") for name in entries)}
 
 
 def cmd_company_status(argv: list[str]) -> int:
@@ -311,8 +315,7 @@ def cmd_company_status(argv: list[str]) -> int:
     if args.open:
         if args.receipt or args.origin or args.root or args.status:
             parser.error("--open takes no filter: it answers for all lines of this adapter")
-        lines = _open_lines()
-        print(json.dumps({"count": len(lines), "open": lines}, indent=2))
+        print(json.dumps(_open_lines(), indent=2))
         return 0
 
     origin_filter = _parse_triple(args.origin, what="origin") if args.origin else None

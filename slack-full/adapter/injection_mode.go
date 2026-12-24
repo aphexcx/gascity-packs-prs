@@ -35,7 +35,8 @@ func contextReadPointer(channel, thread string) string {
 // minimalReminder is also the replay seam: callers supply the original body
 // and attachment description, never a previously decorated full reminder.
 func minimalReminder(cfg config, msg externalInboundMessage, body, files, anchor string) string {
-	sender := msg.Actor.DisplayName
+	// On one line: a look goes by the end of the header (mentionOnlyMatch).
+	sender := strings.Join(strings.Fields(msg.Actor.DisplayName), " ")
 	if sender == "" {
 		sender = msg.Actor.ID
 	}

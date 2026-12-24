@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,6 +39,12 @@ func TestFindLineInSession(t *testing.T) {
 	attachment := func(minute float64, a map[string]any) map[string]any {
 		return entry(minute, "attachment", map[string]any{"attachment": a})
 	}
+	// Claude's entry for a prompt it reads during a turn, with its own copy.
+	queued := func(minute float64, text string) map[string]any {
+		e := attachment(minute, map[string]any{"type": "queued_command", "prompt": text})
+		e["rendered"] = []map[string]any{{"content": "<system-reminder>\nThe user sent a new message while you were working:\n" + text + "\n\nAddress it as you continue this turn.\n</system-reminder>"}}
+		return e
+	}
 	early := []map[string]any{user(-60, "an earlier turn"), assistant(-59, "end_turn")}
 	busy := []map[string]any{user(-60, "a long job"), assistant(-1, "tool_use")}
 
@@ -68,7 +75,10 @@ func TestFindLineInSession(t *testing.T) {
 		"the session has no pane":       {early, "", lineUnproven},
 		"typed in":                      {append(early[:2:2], user(0.1, line)), "", lineLanded},
 		"folded with others":            {append(early[:2:2], user(3, folded)), "", lineLanded},
-		"read while a turn runs":        {append(early[:2:2], attachment(0.1, map[string]any{"type": "queued_command", "prompt": line})), "", lineLanded},
+		"read while a turn runs":        {append(early[:2:2], queued(0.1, pasted(line))), "", lineLanded},
+		"quoted while a turn runs":      {append(early[:2:2], queued(0.1, pasted(strings.Replace(line, id, "in-T1-C1-101.1-bbbb", 1)+"\n"+line)), assistant(1, "end_turn")), "", lineAbsent},
+		"behind another hook's text":    {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": "<system-reminder>\nYou have 1 unread message(s).\n</system-reminder>\n" + folded})), "", lineLanded},
+		"quoted by another hook":        {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": "<system-reminder>\nYou have 1 unread message(s).\nreceipt_id: " + id + "\n</system-reminder>"}), assistant(3.1, "end_turn")), "", lineAbsent},
 		"from gc's queue by the hook":   {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": folded})), "", lineLanded},
 		"not there, session idle":       {early, "", lineAbsent},
 		"a copy from before the post":   {append(early[:2:2], user(-30, line), assistant(-29, "end_turn")), "", lineAbsent},

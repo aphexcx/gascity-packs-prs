@@ -272,14 +272,12 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		if !ok || in.At.Before(matchFrom) {
 			continue
 		}
-		for _, text := range slices.Concat(in.Texts, in.Hook) {
-			stands, may := l.match.in(text)
-			if stands {
-				return lineLanded, nil
-			}
-			if hidden == nil && (may || (l.maybe != nil && l.maybe(text))) {
-				hidden = errors.New("a text in the session may be the line")
-			}
+		stands, may := l.match.inEntry(in)
+		if stands {
+			return lineLanded, nil
+		}
+		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook), l.maybe))) {
+			hidden = errors.New("a text in the session may be the line")
 		}
 	}
 	switch {
@@ -450,9 +448,11 @@ func neverSent(err error) bool {
 	return errors.As(err, &op) && op.Op == "dial"
 }
 
-// gcCannotTakeIt matches the two conflicts that waiting does not end: a name
-// that fits several sessions, and a closed session.
-var gcCannotTakeIt = regexp.MustCompile(`"detail":\s*"(?:ambiguous: |conflict: session is closed)`)
+// gcCannotTakeIt matches the two refusals that waiting does not end: a name
+// that fits several sessions, and a closed session. gc answers the first with a
+// 409. It accepts a line for a session that is closed already and says so as the
+// message's failure; the 409 is for one that closes just then.
+var gcCannotTakeIt = regexp.MustCompile(`"detail":\s*"(?:ambiguous: |conflict: session is closed)|^message_failed: (?:sending message to session: )?session is closed`)
 
 // gcTookNothing reports an HTTP answer after which the line is certainly not
 // in the session, and a later post may succeed. gc answers with an error only

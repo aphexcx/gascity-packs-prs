@@ -132,14 +132,19 @@ func TestMentionOnlyLinesKeepTheirOrderOverARestart(t *testing.T) {
 		pendingEntry(true)(r)
 		r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
 	}
+	cutOff := func(r *IngressReceipt) { r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID} }
+	const early, late = "before the start", "after the start"
 	for name, tc := range map[string]struct {
-		one  func(*IngressReceipt)
-		live bool
+		one, two func(*IngressReceipt)
+		live     string // when line three comes in, in place of line two
 	}{
-		"nobody knows whether the older one landed":  {one: pendingEntry(false)},
-		"gc refused both before the restart":         {one: pendingEntry(true)},
-		"the older one's selection was not finished": {one: unfinished},
-		"a new line comes in right after the start":  {one: pendingEntry(true), live: true},
+		"nobody knows whether the older one landed":     {one: pendingEntry(false), two: pendingEntry(true)},
+		"gc refused both before the restart":            {one: pendingEntry(true), two: pendingEntry(true)},
+		"the older one's selection was not finished":    {one: unfinished, two: pendingEntry(true)},
+		"the older one's lane was cut off at its start": {one: cutOff, two: pendingEntry(true)},
+		"both lanes were cut off at their start":        {one: cutOff, two: cutOff},
+		"a new line comes in right after the start":     {one: pendingEntry(true), live: late},
+		"a mention comes in before the start":           {one: pendingEntry(true), live: early},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var gc *pasteGC
@@ -148,14 +153,20 @@ func TestMentionOnlyLinesKeepTheirOrderOverARestart(t *testing.T) {
 			gc.onLook = func() { time.Sleep(200 * time.Millisecond) }
 			l.left(t, "<@"+companyMOBotUserID+"> line one", tc.one)
 			want := []string{"line one", "line two"}
-			if !tc.live {
-				l.left(t, "<@"+companyMOBotUserID+"> line two", pendingEntry(true))
+			if tc.live == "" {
+				l.left(t, "<@"+companyMOBotUserID+"> line two", tc.two)
+			} else {
+				want[1] = "line three"
+			}
+			l.clock.sleep(l.gw.cfg, time.Second)
+			three := humanMessage(slackTSFromTime(l.clock.now()), "<@"+companyMOBotUserID+"> line three")
+			if tc.live == early { // such a copy passes no barrier
+				admitCompanyRoomAppMention(t, l.companyHarness, three)
+				time.Sleep(50 * time.Millisecond)
 			}
 			l.start(t)
-			if tc.live {
-				want[1] = "line three"
-				l.clock.sleep(l.gw.cfg, time.Second)
-				admitCompanyRoomMessage(t, l.companyHarness, humanMessage(slackTSFromTime(l.clock.now()), "<@"+companyMOBotUserID+"> line three"))
+			if tc.live == late {
+				admitCompanyRoomMessage(t, l.companyHarness, three)
 			}
 			if got := l.landedLines(2); !slices.Equal(got, want) {
 				t.Fatalf("landed: %q, want %q", got, want)
@@ -189,6 +200,11 @@ func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
 			pendingEntry(true)(r)
 			r.MentionOnlyDelivered = []string{"outsider"}
 		},
+		"the session has it already, another one refuses it": func(r *IngressReceipt) {
+			pendingEntry(true)(r)
+			r.MentionOnlyPending = append(r.MentionOnlyPending, MentionOnlyPendingTarget{SessionID: "second-session", Reason: mentionOnlyReasonBotMention, NotThere: true, Run: "earlier"})
+			r.MentionOnlyDelivered = []string{"outsider"}
+		},
 		"the lane selects nobody this time": func(r *IngressReceipt) {
 			pendingEntry(true)(r)
 			r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
@@ -201,7 +217,15 @@ func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			l := newRestartedLane(t, func(int, string, string) string { return "" })
+			l := newRestartedLane(t, func(_ int, session, _ string) string {
+				if session == "second-session" {
+					return strings.ReplaceAll(refusedHooksRunning, "ollie-main", session)
+				}
+				return ""
+			})
+			if err := l.gw.cfg.mentionOnly.Set(testChannelID, mentionOnlyBinding{SessionID: "second-session", SessionName: "second", Handle: "second"}); err != nil {
+				t.Fatal(err)
+			}
 			l.gc.transcript = "unreadable"
 			l.left(t, "line one", one)
 			l.left(t, "<@"+companyMOBotUserID+"> line two", pendingEntry(true))

@@ -128,14 +128,21 @@ func TestLineRefusedForADayEnds(t *testing.T) {
 // A name that fits several sessions, or a closed session, does not get better
 // by waiting: the line ends at the first refusal, with the sign and the reply.
 func TestLineForASessionThatCannotTakeItEndsAtOnce(t *testing.T) {
-	for name, why := range map[string]string{
-		"ambiguous name": "ambiguous: ambiguous session identifier: \"ollie\" matches 2 sessions: a, b",
-		"closed session": "conflict: session is closed: ollie-main",
+	conflict := func(why string) func(gc *pasteGC) {
+		return func(gc *pasteGC) {
+			gc.conflict = `{"title":"Session State Conflict","status":409,"detail":` + quoteJSON(why) + `,"code":"session-conflict"}`
+			gc.status = func(int) int { return http.StatusConflict }
+		}
+	}
+	for name, arm := range map[string]func(gc *pasteGC){
+		"ambiguous name": conflict("ambiguous: ambiguous session identifier: \"ollie\" matches 2 sessions: a, b"),
+		// gc accepts the line for a session named by its id and looks afterwards.
+		"closed session":                     func(gc *pasteGC) { gc.refuse = func(int, string, string) string { return "session is closed: gc-1" } },
+		"closed while gc looks for a prompt": conflict("conflict: session is closed: gc-1"),
 	} {
-		problem := `{"title":"Session State Conflict","status":409,"detail":` + quoteJSON(why) + `,"code":"session-conflict"}`
 		t.Run(name, func(t *testing.T) {
 			gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
-			gc.conflict, gc.status = problem, func(int) int { return http.StatusConflict }
+			arm(gc)
 			h := newPersonRetryHarness(t, srv.URL, gc)
 			spy, acks := &noticeSpy{}, &ackSpy{}
 			h.watchNotices(spy, acks)
@@ -154,7 +161,7 @@ func TestLineForASessionThatCannotTakeItEndsAtOnce(t *testing.T) {
 		})
 		t.Run(name+", on the mention-only road", func(t *testing.T) {
 			l := newOpenLane(t, func(int, string, string) string { return "" })
-			l.gc.conflict, l.gc.status = problem, func(int) int { return http.StatusConflict }
+			arm(l.gc)
 			o := l.say("are you there?")
 			if posts, _ := l.gc.counts(); len(o.failed) != 1 || posts != 1+len(companyMentionOnlyRetryBackoff) {
 				t.Fatalf("failed=%d posts=%d, want 1 and the bounded retries", len(o.failed), posts)
