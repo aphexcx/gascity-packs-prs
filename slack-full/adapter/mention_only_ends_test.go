@@ -82,6 +82,38 @@ func TestMentionOnlyLineWithNoKnownEndHasAnEnd(t *testing.T) {
 	}
 }
 
+// The pause after a post late in the line's day does not put the end off.
+func TestMentionOnlyLatePostDoesNotPutOffTheEnd(t *testing.T) {
+	for _, late := range []time.Duration{20 * time.Hour, 23*time.Hour + 30*time.Minute, 23*time.Hour + 54*time.Minute} {
+		t.Run(late.String(), func(t *testing.T) {
+			l := newOpenLane(t, nil)
+			begun := l.clock.now()
+			l.gc.refuse = func(n int, _, _ string) string {
+				if n == 1 {
+					l.clock.sleep(l.cfg, late) // gc refuses it until then
+					return refusedHooksRunning
+				}
+				return "timeout|"
+			}
+			l.gc.gateway = func(n int) bool { return n > 1 }
+			var looks atomic.Int32
+			l.gc.onLook = func() { looks.Add(1) }
+			stopped := l.watchFor(48 * time.Hour)
+			o := l.say("order twelve more")
+			took, posts := l.clock.now().Sub(begun), l.lastPost(begun)
+			if stopped() || len(o.ended) != 1 || posts < late {
+				t.Fatalf("ended=%d after %s, the last post after %s", len(o.ended), took, posts)
+			}
+			if took < 24*time.Hour || took > 24*time.Hour+30*time.Minute {
+				t.Errorf("ended after %s, want it at the end of its day", took)
+			}
+			if n := looks.Load(); n > 40 {
+				t.Errorf("%d reads of the transcript, want a pause between two looks", n)
+			}
+		})
+	}
+}
+
 // The pause between two posts does not put off a line that can land.
 func TestMentionOnlyLineLandsWhenGCWorksAgain(t *testing.T) {
 	l := newOpenLane(t, nil)

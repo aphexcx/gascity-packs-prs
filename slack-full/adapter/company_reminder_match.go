@@ -107,11 +107,15 @@ var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 // inReminder looks at one reminder from behind its opening tag on. gc's queued
 // block is one that holds n others without their tags, so a message in it can
 // hold a line that reads like the start of one more. Then only the first is
-// certain. When the block was cut short, any line can stand behind the cut.
+// certain. When the block was cut short, nothing in it is: any line can stand
+// behind the cut, and the first one's text can go on there.
 func (m lineMatch) inReminder(text string) (stands, may bool) {
 	n, body, queued := ingestionQueuedPreamble(text)
 	if !queued {
 		return m.head(withoutLateMark(text)), false
+	}
+	if !strings.Contains(body, reminderClose) {
+		return false, true
 	}
 	starts := queuedReminderStart.FindAllStringIndex(body, -1)
 	if len(starts) == 0 || starts[0][0] != 0 {

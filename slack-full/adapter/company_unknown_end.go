@@ -102,13 +102,10 @@ func (td TargetDelivery) refusedForADay(r *IngressReceipt, now time.Time) bool {
 }
 
 // endRefusedLine gives up a line that is certainly not in the session, unless an
-// earlier copy may stand behind a cut.
+// earlier copy may stand behind a cut (finishTargets).
 func (g *companyGateway) endRefusedLine(r *IngressReceipt, td *TargetDelivery) {
 	log.Printf("company: gave up on a line that gc refused for a day receipt=%s session=%s refusals=%d detail=%q", r.ID, td.Session, td.Refusals, td.Detail)
 	td.Status, td.RetryAt = companyTargetFailed, time.Time{}
-	if td.BehindCut {
-		td.Detail = companyDetailUnknownPrefix + td.Detail
-	}
 	g.deliveryFailures.Add(1)
 }
 

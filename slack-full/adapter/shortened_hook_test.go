@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -42,7 +43,10 @@ func TestLookMindsAShortenedHookOutput(t *testing.T) {
 		"in gc's opening sentence":                {shortened(second, inOpening), second, lineHidden},
 		"in the item before the line's":           {shortened(second, "receipt_id: "+otherID), second, lineHidden},
 		"in the line's own head":                  {shortened(second, "receipt_id: "+id), second, lineHidden},
-		"in the line's text":                      {shortened(first, "Message text:"), first, lineLanded},
+		"in the line's text":                      {shortened(first, "Message text:"), first, lineHidden},
+		"in the line's text, it stands alone":     {shortened(unreadMail+queuedBlock(own), "Message text:"), unreadMail + queuedBlock(own), lineHidden},
+		"in the item behind the line's":           {shortened(first, "receipt_id: "+otherID), first, lineHidden},
+		"in a block behind the line's":            {shortened(queuedBlock(own)+"\n"+unreadMail, inMail), queuedBlock(own) + "\n" + unreadMail, lineLanded},
 		"and the line is not behind the cut":      {shortened(without, inMail), without, lineAbsent},
 		"and somebody quotes the line there":      {shortened(quoted, inMail), quoted, lineAbsent},
 		"and nothing says what is behind the cut": {shortened(without, inMail), "", lineHidden},
@@ -63,8 +67,14 @@ func TestLookMindsAShortenedHookOutput(t *testing.T) {
 }
 
 // A person's line is not lost for that doubt: it is posted again and says that it
-// may be a second copy.
+// may be a second copy. So is a line that the session was given without its text.
 func TestPersonLineBehindAShortenedHookOutputIsPostedAgain(t *testing.T) {
+	for name, mark := range map[string]string{"in the block before it": "- two", "before its text": "Message text:"} {
+		t.Run(name, func(t *testing.T) { personLineCutAt(t, mark) })
+	}
+}
+
+func personLineCutAt(t *testing.T, cutAt string) {
 	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
 		if n == 1 {
 			return "timeout|"
@@ -77,7 +87,7 @@ func TestPersonLineBehindAShortenedHookOutputIsPostedAgain(t *testing.T) {
 	origin := h.say(t, "order twelve more")
 	gc.mu.Lock()
 	whole := unreadMail + queuedBlock(gc.posts[0])
-	gc.hooks = []hookOutput{{h.now().Add(time.Second), shortened(whole, "- two"), whole}}
+	gc.hooks = []hookOutput{{h.now().Add(time.Second), shortened(whole, cutAt), whole}}
 	gc.mu.Unlock()
 	for i := 0; i < 7; i++ {
 		h.sweepAfter(time.Minute)
@@ -135,6 +145,63 @@ func TestPersonLineBehindAShortenedHookOutputThatIsRefusedEndsUnknown(t *testing
 	}
 }
 
+// However such a line ends, nobody says that it failed: not when its session is
+// closed at the second copy, and not when its twelve tries are over.
+func TestPersonLineBehindAShortenedHookOutputEndsUnknownInEveryWay(t *testing.T) {
+	for name, tc := range map[string]struct {
+		later string // how every later copy ends
+		posts int
+		known bool // nothing was cut, so the line certainly failed
+	}{
+		"its session is closed":                      {"session is closed: gc-1", 2, false},
+		"its tries are over":                         {"timeout|", companyMaxDeliveryAttempts, false},
+		"its session is closed, and nothing was cut": {"session is closed: gc-1", 2, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+				if n == 1 {
+					return "timeout|"
+				}
+				return tc.later
+			})
+			gc.drop = func(int) bool { return tc.later == "timeout|" }
+			h := newPersonRetryHarness(t, srv.URL, gc)
+			spy := &noticeSpy{}
+			h.watchNotices(spy, &ackSpy{})
+			origin := h.say(t, "order twelve more")
+			gc.mu.Lock()
+			whole := unreadMail + queuedBlock(gc.posts[0])
+			if !tc.known {
+				gc.hooks = []hookOutput{{h.now().Add(time.Second), shortened(whole, "- two"), whole}}
+			}
+			gc.mu.Unlock()
+			for i := 0; i < 60 && h.status(t, origin) != ingressStatusFailed; i++ {
+				h.sweepAfter(5 * time.Minute)
+			}
+			r, _ := h.receipts.Get(origin)
+			if posts, _ := gc.counts(); r.Status != ingressStatusFailed || posts != tc.posts {
+				t.Fatalf("receipt = %q after %d posts, want the end after %d", r.Status, posts, tc.posts)
+			}
+			want := 1
+			if tc.known {
+				want = 0
+			}
+			if endedUnknown(r) == tc.known {
+				t.Errorf("targets = %+v: the reply in Slack calls it a failure = %t, want %t", r.Targets, !tc.known, tc.known)
+			}
+			for _, td := range r.Targets {
+				if strings.Count(td.Detail, companyDetailUnknownPrefix) != want {
+					t.Errorf("detail = %q, want it to say unknown %d times", td.Detail, want)
+				}
+			}
+			sent := spy.all()
+			if len(sent) == 0 || strings.Contains(sent[len(sent)-1].Body, "Nobody can say whether it landed, so it is not posted again.") == tc.known {
+				t.Errorf("mails = %+v, want the last one to say that nobody knows: %t", sent, !tc.known)
+			}
+		})
+	}
+}
+
 // A company bot's line is not posted a second time. It ends as unknown, and here
 // somebody is told, once. Its message in Slack gets no warning sign.
 func TestPeerLineBehindAShortenedHookOutputEndsUnknown(t *testing.T) {
@@ -156,6 +223,12 @@ func TestPeerLineBehindAShortenedHookOutputEndsUnknown(t *testing.T) {
 		t.Fatalf("posts=%d receipt=%q, want one post and the end", posts, h.status(t, origin))
 	}
 	checkBotMails(t, spy, "ollie-main")
+	r, _ := h.receipts.Get(origin)
+	for _, td := range r.Targets {
+		if strings.Count(td.Detail, companyDetailUnknownPrefix) != 1 {
+			t.Errorf("detail = %q, want it to say unknown once", td.Detail)
+		}
+	}
 	if got := signs(acks); len(got) != 0 {
 		t.Errorf("signs = %v, want none on a bot's message", got)
 	}
@@ -264,6 +337,37 @@ func TestMentionOnlyLineBehindAShortenedHookOutputStaysInDoubt(t *testing.T) {
 	}
 	if !o.uncertain[0].behindCut() {
 		t.Error("the lane takes the line for one that is not in the session")
+	}
+}
+
+// Outside a company room a shutdown ends the line. When gc refused the last post,
+// an earlier copy may still stand behind a cut, and the mail says so.
+func TestMentionOnlyLineBehindAShortenedHookOutputEndsAsUnknownAtAShutdown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		last           string // how the last post ended
+		behind, unsure bool
+	}{
+		"refused, behind a cut": {refusedHooksRunning, true, true},
+		"refused":               {refusedHooksRunning, false, false},
+		"no known end":          {"timeout|", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newOpenLane(t, func(int, string, string) string { return tc.last })
+			in := l.line("order twelve more")
+			o := l.first(in)
+			open := append(o.failed, o.uncertain...)
+			if len(open) != 1 || open[0].open.postedAt.IsZero() != (tc.last == refusedHooksRunning) || l.lane.durable {
+				t.Fatalf("open=%d durable=%t, want one line whose last post ended with %q", len(open), l.lane.durable, tc.last)
+			}
+			open[0].open.behindCut = tc.behind
+			l.cfg.draining = &atomic.Bool{}
+			l.cfg.draining.Store(true)
+			retryMentionOnlyFailed(l.cfg, l.lane, o, in)
+			sent := l.mails.all()
+			if len(sent) == 0 || strings.Contains(sent[0].Body, "Nobody can say whether it landed") != tc.unsure {
+				t.Errorf("mails = %+v, want the doubt in it: %t", sent, tc.unsure)
+			}
+		})
 	}
 }
 

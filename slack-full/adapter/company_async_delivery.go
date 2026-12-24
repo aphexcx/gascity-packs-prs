@@ -322,8 +322,12 @@ func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, result
 	for k, td := range results {
 		if td.waiting() && !td.postUnanswered() && td.Detail != companyDetailBehindOlderLine && td.refusedForADay(r, now) {
 			g.endRefusedLine(r, &td)
-			results[k] = td
 		}
+		if td.Status == companyTargetFailed && td.BehindCut && !strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) {
+			// Whatever ended it, an earlier copy may stand behind a cut.
+			td.Detail = companyDetailUnknownPrefix + td.Detail
+		}
+		results[k] = td
 	}
 	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		if cur.Targets == nil {

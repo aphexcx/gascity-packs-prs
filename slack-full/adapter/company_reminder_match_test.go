@@ -78,7 +78,8 @@ func TestLookTakesOnlyTheLinesOwnReminder(t *testing.T) {
 		"queued with others":           {three, lineLanded},
 		"queued, its text has bullets": {queuedBlock(plain, strings.Replace(own, "order twelve more", "- [ ] one\n- [link](x) two", 1)), lineLanded},
 		"queued behind a checkbox":     {queuedBlock(other("- [ ] one", talk), own), lineLanded},
-		"cut short, it stands first":   {cut(queuedBlock(own, plain)), lineLanded},
+		"queued first of two":          {queuedBlock(own, plain), lineLanded},
+		"queued, a text behind it":     {pasted(queuedBlock(own) + "\nsee this"), lineLanded},
 
 		"its receipt in a message":           {pasted(other(receipt, talk)), lineAbsent},
 		"its receipt in an unmarked text":    {other(receipt, talk), lineAbsent},
@@ -97,6 +98,8 @@ func TestLookTakesOnlyTheLinesOwnReminder(t *testing.T) {
 
 		// Here nobody can tell a quote from the line, so nothing is proven.
 		"a queued item in a queued message": {pasted(queuedBlock(plain, other("- [session] \n"+own, talk))), lineUnproven},
+		"cut short, it stands first":        {cut(queuedBlock(own, plain)), lineUnproven},
+		"cut short in its text":             {cut(queuedBlock(own)), lineUnproven},
 		"cut short, it stands second":       {cut(queuedBlock(plain, own)), lineUnproven},
 		"cut short before it":               {cut(cut(queuedBlock(plain, own))), lineUnproven},
 		"cut short in its first line":       {strings.SplitAfter(queuedBlock(plain, own), "Slack company room")[0] + "\n\n- [session] \nSlack comp", lineUnproven},

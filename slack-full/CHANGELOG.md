@@ -98,7 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that fits several and an unknown name end a line there at the first answer. A
   line that waited behind an older one all day is tried before it is given up. A
   line behind the cut of a shortened hook output was posted again as if it were
-  nowhere: a person's line now says `You may have this already`, and a bot's ends
+  nowhere, and one whose text was cut off there counted as landed: a person's
+  line is now posted again and says `You may have this already`, and a bot's ends
   with a mail. After a restart a line that the mention copy may have posted is
   looked for first, and mentions that come in during the start no longer go ahead
   of older lines or of each other, however long the start takes.

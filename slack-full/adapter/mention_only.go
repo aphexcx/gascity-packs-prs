@@ -1131,7 +1131,7 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 			lane.lost(t) // the next start goes on with it
 			continue
 		}
-		lane.ended(cfg, t, inbound, t.detail, t.open != nil && !t.open.postedAt.IsZero())
+		lane.ended(cfg, t, inbound, t.detail, t.behindCut() || (t.open != nil && !t.open.postedAt.IsZero()))
 	}
 	return o
 }
