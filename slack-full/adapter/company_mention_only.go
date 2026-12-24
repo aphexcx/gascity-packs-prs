@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -308,18 +309,26 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 			}
 			return false
 		}
+		notThere := func(t mentionOnlyTarget) bool {
+			return waitForReceipt && (t.open == nil || t.open.postedAt.IsZero())
+		}
 		pending := cur.MentionOnlyPending[:0:0]
 		queued := make(map[string]bool)
 		for _, pt := range cur.MentionOnlyPending {
 			if !reachedAs(pt.SessionID) && !queued[pt.SessionID] {
 				queued[pt.SessionID] = true
+				for _, t := range failed {
+					if t.binding.matchesSession(pt.SessionID) {
+						pt.NotThere = notThere(t)
+					}
+				}
 				pending = append(pending, pt)
 			}
 		}
 		for _, t := range failed {
 			if !done[t.binding.SessionID] && !queued[t.binding.SessionID] {
 				queued[t.binding.SessionID] = true
-				pending = append(pending, MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason})
+				pending = append(pending, MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, NotThere: notThere(t)})
 			}
 		}
 		cur.MentionOnlyPending = pending
@@ -341,16 +350,20 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 // re-confirmed a bounded number of times here, and a wait still interrupted
 // after them is uncertain: the lane keeps the request and asks again on its
 // retry ladder, and never posts a second copy (gp-00be item 2).
-func (g *companyGateway) confirmMentionOnlyAsync(requestID, eventCursor string) (string, mentionOnlyConfirmOutcome) {
+func (g *companyGateway) confirmMentionOnlyAsync(requestID, eventCursor string, wait time.Duration) (string, mentionOnlyConfirmOutcome) {
+	if g.asyncResultTimeout > 0 {
+		wait = min(wait, g.asyncResultTimeout)
+	}
+	until := time.Now().Add(wait)
 	td := TargetDelivery{RequestID: requestID, EventCursor: eventCursor}
-	res := g.awaitCompanyMessageResult(td)
-	for attempt := 0; res.disposition == postRetryable && attempt < companyMentionOnlyConfirmRetries; attempt++ {
+	res := g.awaitCompanyMessageResult(td, wait)
+	for attempt := 0; res.disposition == postRetryable && attempt < companyMentionOnlyConfirmRetries && time.Now().Before(until); attempt++ {
 		if g.cfg.draining != nil && g.cfg.draining.Load() {
 			break
 		}
 		log.Printf("company: mention-only async request %s: confirmation interrupted (%s) — re-confirming, not re-posting (attempt %d/%d)",
 			requestID, res.detail, attempt+1, companyMentionOnlyConfirmRetries)
-		res = g.awaitCompanyMessageResult(td)
+		res = g.awaitCompanyMessageResult(td, time.Until(until))
 	}
 	switch res.disposition {
 	case postDelivered:
@@ -358,7 +371,7 @@ func (g *companyGateway) confirmMentionOnlyAsync(requestID, eventCursor string) 
 	case postRetryable:
 		return res.detail, mentionOnlyConfirmUncertain
 	default:
-		if res.errorCode == "timeout" {
+		if res.errorCode == "timeout" || res.errorCode == "internal_error" {
 			return res.detail, mentionOnlyConfirmUncertain
 		}
 		return res.detail, mentionOnlyConfirmFailed
@@ -434,7 +447,7 @@ func (g *companyGateway) replayMentionOnlyPending() {
 		for _, pt := range r.MentionOnlyPending {
 			for _, b := range bindings {
 				if b.matchesSession(pt.SessionID) && !isCompanyMemberBinding(b, members) {
-					targets = append(targets, mentionOnlyTarget{binding: b, reason: pt.Reason})
+					targets = append(targets, mentionOnlyTarget{binding: b, reason: pt.Reason, replayed: !pt.NotThere})
 					keep[pt.SessionID] = true
 					break
 				}
@@ -717,7 +730,7 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// settled = skipped on a committed claim: the app_mention twin (or a
 	// redelivery) delivered it. It is recorded as reached here too, because
 	// a twin that outran the message copy had no receipt to write to.
-	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync}
+	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g}
 	o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
 	// A failed injection released its claim; re-post the failed ones in
 	// place on a bounded backoff, and ask again about the ones gc accepted
@@ -733,7 +746,8 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// is left pending for the startup replay to post a second copy.
 	var reached []mentionOnlyTarget
 	reached = append(append(append(append(reached, o.delivered...), o.settled...), o.held...), o.ended...)
-	failed := o.failed
+	// One that shutdown cut off stays pending: the next start looks for it.
+	failed := append(slices.Clone(o.failed), o.uncertain...)
 	g.recordMentionOnlyOutcome(origin, reached, failed, true, selectionUnfinished)
 	if len(failed) > 0 {
 		log.Printf("company: mention-only lane chan=%s ts=%s UNDELIVERED %d injection(s) — message marked ⚠️, left pending on the receipt; the app_mention twin, a Slack redelivery or the next startup replay can still deliver them",

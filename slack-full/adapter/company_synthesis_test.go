@@ -417,7 +417,7 @@ func TestFrozenSynthesisByteIdentityAcrossRedrives(t *testing.T) {
 	gc := newFakeGC(t)
 	gc.respStatus = func(n int) int {
 		if n == 0 {
-			return http.StatusInternalServerError // retryable: target stays pending
+			return http.StatusServiceUnavailable // gc took nothing: target stays pending
 		}
 		return http.StatusOK
 	}

@@ -64,6 +64,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A person's line is tried until it lands, and lands once** (gp-57rt3). For
+  seats and mention-only sessions. gc could refuse a line because the session's
+  pane was busy for a moment, and the line was lost on that first answer. And
+  when a post got no answer in 15 seconds, the adapter posted it again up to
+  twelve times, although gc often delivered the first one, so sessions got one
+  line several times. Now a refused line is posted again until it lands, in the
+  order the lines were written. After a post with no known end the adapter
+  first looks for the line in the session's transcript, and posts again only
+  when it is certainly not there. A copy that lands late says when it was
+  written. After ten minutes a second reader is told by mail
+  (`SLACK_COMPANY_LATE_LINE_READERS`), and the message carries a warning sign.
+  The adapter's network code no longer sends a post a second time by itself
+  when a connection drops. See
+  [Lines for seats and mention-only sessions](README.md#lines-for-seats-and-mention-only-sessions).
+  A line with an unknown end now needs `--include-failed` in
+  `gc slack company-redrive`.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post

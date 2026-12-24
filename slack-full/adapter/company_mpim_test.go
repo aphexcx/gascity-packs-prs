@@ -923,7 +923,7 @@ func TestMpimProvenanceIgnoresBotExcerptAuthors(t *testing.T) {
 // ---- C4/m2: provenance frozen — retries render byte-identical bodies --------
 
 func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
-	// The first delivery POST is retryable (gc 500) so the target stays pending;
+	// gc does not take the first delivery POST (503) so the target stays pending;
 	// the DM allowlist is then WIDENED to include the previously-unlisted excerpt
 	// author before the retry. A per-attempt recomputation from the live directory
 	// would flip the retry's provenance line to verified — divergent bytes under
@@ -939,7 +939,7 @@ func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
 	gc.mu.Lock()
 	gc.respStatus = func(reqNum int) int {
 		if reqNum == 0 {
-			return http.StatusInternalServerError // retryable → target stays pending
+			return http.StatusServiceUnavailable // target stays pending
 		}
 		return http.StatusOK
 	}
@@ -964,6 +964,8 @@ func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
 	if err := h.dirStore.StageReload(h.dirPath); err != nil {
 		t.Fatalf("StageReload: %v", err)
 	}
+	first := h.gw.now()
+	h.gw.now = func() time.Time { return first.Add(time.Minute) } // its next try is due
 	h.gw.triggerDelivery(mpimOrigin(ts))
 	h.wait()
 
@@ -973,7 +975,7 @@ func TestMpimProvenanceFrozenAcrossAllowlistChange(t *testing.T) {
 	}
 	calls := gc.sessionCalls()
 	if len(calls) != 2 {
-		t.Fatalf("session POSTs = %d, want 2 (initial 500 + retry)", len(calls))
+		t.Fatalf("session POSTs = %d, want 2 (initial 503 + retry)", len(calls))
 	}
 	if calls[0].body != calls[1].body {
 		t.Errorf("reminder bytes diverged across allowlist change:\n#1 %q\n#2 %q", calls[0].body, calls[1].body)

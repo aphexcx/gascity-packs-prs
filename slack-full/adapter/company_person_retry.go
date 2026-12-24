@@ -12,13 +12,15 @@ import (
 // for a moment (gp-57rt3). gc looks at the pane before it pastes. When it
 // stops there, nothing of the line is in the session and another post is
 // safe, so the line waits and is posted again until it lands, in the order the
-// lines were written. Every other end of a post leaves the target as before.
+// lines were written. company_unknown_end.go holds the posts whose end nobody
+// knows.
 
-// companyRefusedBeforePaste matches gc's whole sentence, never a part of it.
+// companyRefusedBeforePaste matches gc's whole sentence, never a part of it,
+// or the failure to find the session, which comes before any look at a pane.
 // The same words also begin the sentence that says the text IS in the input
 // line and only its Enter is held; a second post would put the line there
 // twice.
-var companyRefusedBeforePaste = regexp.MustCompile(`^message_failed: (?:sending message to session: )?nudge: preserved draft deferred delivery` +
+var companyRefusedBeforePaste = regexp.MustCompile(`^resolve_failed: |^message_failed: (?:sending message to session: )?nudge: preserved draft deferred delivery` +
 	`(?:: the pane shows a prompt's UserPromptSubmit hooks running: target "[^"]*"` +
 	`|: target "[^"]*" composer is unreadable` +
 	`|\nnudge: draft has no matching paste provenance: target "[^"]*" holds a collapsed paste with a different or ambiguous shape)$`)
@@ -36,33 +38,53 @@ const (
 	companyLateCopyAge = 3 * time.Minute
 )
 
-// waiting reports a target whose text is known not to be in the session and
-// that waits for its next try.
+// waiting reports a target whose next step is planned: another post, or a look
+// for a line whose last post has no known end.
 func (td TargetDelivery) waiting() bool {
-	return td.Status == companyTargetPending && !td.RetryAt.IsZero()
+	return td.Status == companyTargetPending && (!td.RetryAt.IsZero() || td.postUnanswered())
 }
 
-// holdRefusedPersonLine keeps a person's line for another try when gc refused
-// it before the paste. An earlier post with an unknown end may have landed, so
-// every try so far must have been refused that way.
-func (td *TargetDelivery) holdRefusedPersonLine(detail string, now time.Time) bool {
-	if isPeerKind(td.Kind) || td.Attempts != td.Refusals+1 || !companyRefusedBeforePaste.MatchString(detail) {
-		return false
+// endOfPaste sorts gc's failure of an accepted message: nothing was pasted,
+// nobody knows, or the line may stand in the input line and is never posted
+// again. A company bot's line keeps the one try it had, unless gc ran out of
+// time.
+func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) postDisposition {
+	switch {
+	case result.errorCode == "timeout" || result.errorCode == "internal_error":
+		td.endUnknown(result.detail, now)
+		return postUnknown
+	case isPeerKind(td.Kind):
+		return postDefinitive
+	case !companyRefusedBeforePaste.MatchString(result.detail):
+		td.MayBeInPane = true
+		td.endUnknown(result.detail, now)
+		return postUnknown
+	case td.FirstPostAt.IsZero() && td.Attempts > td.Refusals+1:
+		// An older adapter posted this line before and did not record how
+		// that ended.
+		td.endUnknown(result.detail, now)
+		return postUnknown
 	}
-	pace := companyPersonRetryPace[min(td.Refusals, len(companyPersonRetryPace)-1)]
-	td.Refusals++
-	td.Status, td.Detail, td.RetryAt = companyTargetPending, detail, now.Add(pace)
-	return true
+	td.endNotTaken(result.detail, now)
+	return postRefused
 }
 
-// heldBackPersonLine decides, before a post, whether a person's line still
-// waits: for its own next try, or for an older line of the same session. When
-// it is due it drops the refused try's correlation, so the caller posts.
-func (g *companyGateway) heldBackPersonLine(r *IngressReceipt, td *TargetDelivery, now time.Time) bool {
-	if isPeerKind(td.Kind) || (td.RequestID != "" && !td.waiting()) || td.Attempts != td.Refusals {
-		return false
+// heldBack decides, before a post, whether a target still waits: for a look at
+// a post with no known end, for its own next try, or for an older line of the
+// same session. When it is due it drops the last try's correlation, so the
+// caller posts.
+func (g *companyGateway) heldBack(r *IngressReceipt, td *TargetDelivery, now time.Time) bool {
+	td.adoptOlderRecord()
+	if td.RequestID != "" && !td.waiting() {
+		return false // the caller waits for gc's result
 	}
-	if g.olderLineHeld(r, *td, now) {
+	if td.postUnanswered() {
+		if now.Before(td.RetryAt) || !g.resolveUnknownEnd(r, td, now) {
+			return true
+		}
+		td.RetryAt = now
+	}
+	if !isPeerKind(td.Kind) && g.olderLineHeld(r, *td, now) {
 		td.Detail, td.RetryAt = companyDetailBehindOlderLine, now.Add(companyPersonRetryPace[len(companyPersonRetryPace)-1])
 		return true
 	}
@@ -113,17 +135,31 @@ func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery, now
 		if other != nil && holdsNewerLines(other, session, now) {
 			return true
 		}
-		g.forgetHeldLine(session, receiptID(origin))
+		if other == nil || !waitsFor(other, session) {
+			g.forgetHeldLine(session, receiptID(origin))
+		}
 	}
 	return false
 }
 
+func waitsFor(r *IngressReceipt, session string) bool {
+	for _, td := range r.Targets {
+		if heldLineSession(td) == session && td.waiting() {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsNewerLines reports a person's line that is on its way to the session
+// and not known to be there. One that may stand in the input line is ahead of
+// the newer ones already.
 func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
 	for _, td := range r.Targets {
-		if heldLineSession(td) != session || td.Status != companyTargetPending {
+		if heldLineSession(td) != session || td.Status != companyTargetPending || isPeerKind(td.Kind) || td.MayBeInPane {
 			continue
 		}
-		if td.waiting() || (td.Refusals > 0 && td.RequestID != "" && now.Sub(td.UpdatedAt) < companyRetryAnswerWait) {
+		if td.waiting() || (td.Attempts > 1 && td.RequestID != "" && now.Sub(td.UpdatedAt) < companyRetryAnswerWait) {
 			return true
 		}
 	}
@@ -208,16 +244,23 @@ func (g *companyGateway) nextHeldLine(session string) (next ReceiptOrigin, found
 	return next, found
 }
 
-func logRefusedPersonLine(id string, td TargetDelivery) {
-	log.Printf("company: a person's line was refused before the paste receipt=%s session=%s refusals=%d retry_in=%s detail=%q",
-		id, td.Session, td.Refusals, td.RetryAt.Sub(td.UpdatedAt).Round(time.Second), td.Detail)
+func logHeldLine(surface, id string, td TargetDelivery) {
+	log.Printf("%s: a line waits receipt=%s session=%s attempts=%d refusals=%d unknown_end=%t next_in=%s detail=%q",
+		surface, id, td.Session, td.Attempts, td.Refusals, td.postUnanswered(), td.RetryAt.Sub(td.UpdatedAt).Round(time.Second), td.Detail)
 }
 
 // markWrittenAt puts, as the reminder's first line, when a person's line was
 // written, on every copy that did not land at once.
 func markWrittenAt(td TargetDelivery, ts, body string, now time.Time) string {
+	if isPeerKind(td.Kind) {
+		return body
+	}
+	return markLateCopy(ts, body, td.Refusals > 0 || td.Detail == companyDetailBehindOlderLine, now)
+}
+
+func markLateCopy(ts, body string, retried bool, now time.Time) string {
 	written, ok := ingestionPublishTime(ts)
-	if !ok || isPeerKind(td.Kind) {
+	if !ok {
 		return body
 	}
 	age := now.Sub(written)
@@ -226,7 +269,7 @@ func markWrittenAt(td TargetDelivery, ts, body string, now time.Time) string {
 	switch {
 	case age >= companyLateCopyAge:
 		mark = fmt.Sprintf("LATE COPY, not a new message. It was written at %s, %s ago. Check whether it still holds before you act on it.", at, ageInWords(age))
-	case td.Refusals > 0 || td.Detail == companyDetailBehindOlderLine:
+	case retried:
 		mark = fmt.Sprintf("This message was written at %s, %s ago. The session could not take it until now.", at, ageInWords(age))
 	default:
 		return body

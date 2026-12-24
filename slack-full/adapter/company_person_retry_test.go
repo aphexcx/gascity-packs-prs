@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,11 +31,31 @@ type pasteGC struct {
 	posts  []string
 	landed []string
 	failed map[string]string
+
+	// How the n-th post ends besides that: drop closes the connection without
+	// an answer, gateway answers 502 in gc's place, status answers with that
+	// HTTP status and takes nothing, and silent accepts and never says how it
+	// ended. nil or zero: as above.
+	drop    func(n int) bool
+	gateway func(n int) bool
+	status  func(n int) int
+	silent  func(n int) bool
+	// The sessions' transcripts: every landed text at the time it landed,
+	// after one entry of an hour before the clock's start.
+	now        func() time.Time
+	transcript string // "", "unreadable" or "starts later"
+	entries    map[string][]pasteEntry
+	start      time.Time
+}
+
+type pasteEntry struct {
+	at   time.Time
+	text string
 }
 
 func newPasteGC(t *testing.T, refuse func(n int, session, body string) string) (*pasteGC, *httptest.Server) {
 	t.Helper()
-	gc := &pasteGC{refuse: refuse, failed: map[string]string{}}
+	gc := &pasteGC{refuse: refuse, failed: map[string]string{}, now: time.Now, entries: map[string][]pasteEntry{}}
 	srv := httptest.NewServer(http.HandlerFunc(gc.serve))
 	t.Cleanup(srv.Close)
 	return gc, srv
@@ -52,31 +73,94 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		gc.posts = append(gc.posts, sent.Message)
 		n := len(gc.posts)
 		id := fmt.Sprintf("req-%d", n)
+		if gc.status != nil {
+			if code := gc.status(n); code != 0 {
+				gc.mu.Unlock()
+				http.Error(w, "pending_interaction: a prompt waits for its answer", code)
+				return
+			}
+		}
 		if why := gc.refuse(n, session, sent.Message); why != "" {
 			gc.failed[id] = why
 		} else {
 			gc.landed = append(gc.landed, sent.Message)
+			gc.entries[session] = append(gc.entries[session], pasteEntry{gc.now(), sent.Message})
 		}
+		dropped := gc.drop != nil && gc.drop(n)
+		gateway := gc.gateway != nil && gc.gateway(n)
 		gc.mu.Unlock()
+		if gateway {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		if dropped {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = fmt.Fprintf(w, `{"status":"accepted","request_id":%q,"event_cursor":"%d"}`, id, n)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/events/stream"):
 		id := "req-" + r.URL.Query().Get("after_seq")
+		n, _ := strconv.Atoi(r.URL.Query().Get("after_seq"))
 		gc.mu.Lock()
 		why, bad := gc.failed[id]
+		silent := gc.silent != nil && gc.silent(n)
 		gc.mu.Unlock()
+		if silent {
+			w.Header().Set("Content-Type", "text/event-stream")
+			return
+		}
 		event := map[string]any{"type": companyAsyncSuccessEvent, "payload": map[string]string{"request_id": id}}
 		if bad {
+			code := "message_failed"
+			if c, rest, ok := strings.Cut(why, "|"); ok { // "<error code>|<message>"
+				code, why = c, rest
+			}
 			event = map[string]any{"type": companyAsyncFailureEvent, "payload": map[string]string{
-				"request_id": id, "operation": companyAsyncMessageOperation, "error_code": "message_failed", "error_message": why}}
+				"request_id": id, "operation": companyAsyncMessageOperation, "error_code": code, "error_message": why}}
 		}
 		data, _ := json.Marshal(event)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
+	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/transcript"):
+		gc.serveTranscript(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(r.URL.Path, "/")
+	session := parts[len(parts)-2]
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	if gc.transcript == "unreadable" {
+		http.Error(w, "no transcript", http.StatusInternalServerError)
+		return
+	}
+	entry := func(i int, at time.Time, text string) map[string]any {
+		return map[string]any{"type": "user", "uuid": fmt.Sprintf("entry-%d", i), "timestamp": at.UTC().Format(time.RFC3339Nano),
+			"message": map[string]any{"role": "user", "content": text}}
+	}
+	answer := func(at time.Time) map[string]any {
+		return map[string]any{"type": "assistant", "uuid": "answer", "timestamp": at.UTC().Format(time.RFC3339Nano),
+			"message": map[string]any{"role": "assistant", "stop_reason": "end_turn"}}
+	}
+	first := gc.start.Add(-time.Hour)
+	if gc.transcript == "starts later" {
+		first = gc.now()
+	}
+	messages := []map[string]any{entry(0, first, "an earlier turn"), answer(first)}
+	for i, e := range gc.entries[session] {
+		if !e.at.Before(first) {
+			messages = append(messages, entry(i+1, e.at, e.text), answer(e.at))
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
 }
 
 func (gc *pasteGC) counts() (posts, landed int) {
@@ -92,11 +176,15 @@ type personRetryHarness struct {
 	clock time.Time
 }
 
-func newPersonRetryHarness(t *testing.T, url string) *personRetryHarness {
+func newPersonRetryHarness(t *testing.T, url string, gcs ...*pasteGC) *personRetryHarness {
 	t.Helper()
 	df, bf := baseDirectoryFile(), baseBindingsFile()
 	h := &personRetryHarness{companyHarness: newCompanyHarness(t, url, &df, &bf, 4), clock: time.Now().UTC().Truncate(time.Second)}
 	h.gw.now = h.now
+	h.gw.cfg.cityPath = t.TempDir()
+	for _, gc := range gcs {
+		gc.now, gc.start = h.now, h.clock
+	}
 	h.openBarrier()
 	return h
 }
@@ -155,7 +243,7 @@ func TestPersonLineRefusedBeforePasteIsTriedUntilItLands(t *testing.T) {
 				}
 				return ""
 			})
-			h := newPersonRetryHarness(t, srv.URL)
+			h := newPersonRetryHarness(t, srv.URL, gc)
 			origin := h.say(t, "please stop the rollout")
 			for i := 0; i < refusals; i++ {
 				if got := h.status(t, origin); got != ingressStatusRouting {
@@ -193,7 +281,7 @@ func TestPersonLineThatMayBeInThePaneIsNeverPostedAgain(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			gc, srv := newPasteGC(t, func(int, string, string) string { return why })
-			h := newPersonRetryHarness(t, srv.URL)
+			h := newPersonRetryHarness(t, srv.URL, gc)
 			origin := h.say(t, "order twelve more")
 			for i := 0; i < 5; i++ {
 				h.sweepAfter(6 * time.Minute)
@@ -212,7 +300,7 @@ func TestPersonLineThatMayBeInThePaneIsNeverPostedAgain(t *testing.T) {
 // waiting for the minute's sweep.
 func TestPersonLineRetryPace(t *testing.T) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
-	h := newPersonRetryHarness(t, srv.URL)
+	h := newPersonRetryHarness(t, srv.URL, gc)
 	var mu sync.Mutex
 	var delays []time.Duration
 	var fire func()
@@ -256,7 +344,7 @@ func TestPersonLinesLandInTheirOrder(t *testing.T) {
 		}
 		return ""
 	})
-	h := newPersonRetryHarness(t, srv.URL)
+	h := newPersonRetryHarness(t, srv.URL, gc)
 	first := h.say(t, "line one")
 	mu.Lock()
 	refusing = false // the pane would take the second line at once
@@ -289,7 +377,8 @@ func TestPersonLinesLandInTheirOrder(t *testing.T) {
 	}
 }
 
-// An older line that can never be posted again must not hold the newer ones.
+// An older line that may stand in the input line is never posted again. It does
+// not hold the newer ones, and it ends as unknown after ten minutes.
 func TestPersonLineBehindAnEndedLineIsReleased(t *testing.T) {
 	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
 		switch n {
@@ -300,18 +389,21 @@ func TestPersonLineBehindAnEndedLineIsReleased(t *testing.T) {
 		}
 		return ""
 	})
-	h := newPersonRetryHarness(t, srv.URL)
+	h := newPersonRetryHarness(t, srv.URL, gc)
 	older := h.say(t, "line one")
 	h.advance(time.Second)
 	newer := h.say(t, "line two")
 	h.sweepAfter(30 * time.Second)
 	h.sweepAfter(30 * time.Second)
-	if got := h.status(t, older); got != ingressStatusFailed {
-		t.Fatalf("older = %q, want failed", got)
-	}
 	if got := h.status(t, newer); got != ingressStatusDelivered {
 		posts, _ := gc.counts()
 		t.Fatalf("newer = %q after %d posts, want delivered", got, posts)
+	}
+	for i := 0; i < 12; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if got := h.status(t, older); got != ingressStatusFailed {
+		t.Fatalf("older = %q, want failed", got)
 	}
 }
 
@@ -327,7 +419,7 @@ func TestPersonLineRetrySurvivesRestart(t *testing.T) {
 		}
 		return ""
 	})
-	h := newPersonRetryHarness(t, srv.URL)
+	h := newPersonRetryHarness(t, srv.URL, gc)
 	h.say(t, "line one")
 	h.advance(time.Second)
 	h.say(t, "line two")
@@ -373,7 +465,7 @@ func TestPersonLineSaysWhenItWasWritten(t *testing.T) {
 				}
 				return ""
 			})
-			h := newPersonRetryHarness(t, srv.URL)
+			h := newPersonRetryHarness(t, srv.URL, gc)
 			written := h.now().Format(time.RFC3339)
 			h.say(t, "pause every agent")
 			for i := 0; i < tc.refusals; i++ {

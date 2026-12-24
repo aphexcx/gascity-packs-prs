@@ -541,6 +541,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			td.RequestID = ""
 			td.EventCursor = ""
 			td.Refusals, td.RetryAt = 0, time.Time{}
+			td.PostedAt, td.FirstPostAt, td.MayBeInPane = time.Time{}, time.Time{}, false
 			td.UpdatedAt = now
 			cur.Targets[key] = td
 		}
@@ -557,7 +558,8 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 
 // redriveSelectsTarget reports whether a redrive touches this BOUND target: only
 // a failed, session-bearing target is eligible here; --target restricts to the
-// listed sessions; an attempts_exhausted target requires include_failed. Failed-
+// listed sessions; a target whose line may have landed all the same
+// (attempts_exhausted, or an unknown end) requires include_failed. Failed-
 // unbound targets (Session=="") are handled separately in applyRedrive, which
 // re-resolves them against the current bindings.
 func redriveSelectsTarget(td TargetDelivery, targetFilter map[string]bool, includeFailed bool) bool {
@@ -567,7 +569,8 @@ func redriveSelectsTarget(td TargetDelivery, targetFilter map[string]bool, inclu
 	if len(targetFilter) > 0 && !targetFilter[td.Session] {
 		return false
 	}
-	if strings.HasPrefix(td.Detail, companyReasonAttemptsExhausted) && !includeFailed {
+	mayHaveLanded := strings.HasPrefix(td.Detail, companyReasonAttemptsExhausted) || strings.HasPrefix(td.Detail, companyDetailUnknownPrefix)
+	if mayHaveLanded && !includeFailed {
 		return false
 	}
 	return true

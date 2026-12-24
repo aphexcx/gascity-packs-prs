@@ -76,6 +76,10 @@ type companyGateway struct {
 	// held indexes, per session, the receipts whose line waits for it.
 	heldMu sync.Mutex
 	held   map[string]map[string]heldLine
+	// sendLateNotice mails about a line that has not landed; main sets it, nil
+	// sends nothing. lateNotices holds the receipts whose notice is under way.
+	sendLateNotice func(ctx context.Context, n lateNotice) error
+	lateNotices    sync.Map
 
 	// deliveryFailures counts failed target delivery attempts (retryable
 	// pending, definitive 4xx, and attempts-exhausted), surfaced on
@@ -83,6 +87,9 @@ type companyGateway struct {
 	deliveryFailures atomic.Uint64
 
 	deliverClient *http.Client
+	// postClient makes the session-message posts (companyPostClient); nil
+	// falls back to deliverClient.
+	postClient *http.Client
 	// eventClient has no overall HTTP timeout because an SSE body may remain
 	// open for the full asynchronous session.message window. The per-request
 	// context bounds that wait; ResponseHeaderTimeout still bounds connection
@@ -391,6 +398,7 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		bindStore:     bind,
 		ingressDir:    cfg.companyIngressDir,
 		deliverClient: &http.Client{Timeout: companyDeliverTimeout},
+		postClient:    companyPostClient(),
 		eventClient: &http.Client{Transport: &http.Transport{
 			ResponseHeaderTimeout: companyDeliverTimeout,
 		}},
@@ -1034,7 +1042,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
-		if g.heldBackPersonLine(r, &td, now) {
+		if g.heldBack(r, &td, now) {
 			results[key] = td
 			continue
 		}
@@ -1106,10 +1114,16 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			continue
 		}
 		body := renderCompanyReminder(room, companyReminderAuthorClass(td.Kind), td.Kind, msg.Text, origin.TS, threadRootTS, hydration, r.Synthesis, &ptr)
-		result := g.postCompanyMessage(td, markWrittenAt(td, origin.TS, body, now))
+		body = markWrittenAt(td, origin.TS, body, now)
+		if post, err := g.persistPost(r, key, &td); err != nil {
+			log.Printf("company: record the post receipt=%s session=%s: %v", id, td.Session, err)
+			return deliverError
+		} else if !post {
+			results[key] = td
+			continue
+		}
+		result := g.postCompanyMessage(td, body)
 		td.NoticeKind = result.noticeKind
-		td.Attempts++
-		td.UpdatedAt = now
 		if result.disposition == postAccepted {
 			if err := g.persistCompanyMessageAcceptance(r, key, &td, result); err != nil {
 				log.Printf("company: persist async acceptance receipt=%s session=%s request=%q: %v", id, td.Session, result.requestID, err)
@@ -1136,19 +1150,14 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				g.tryBoot(r, td)
 			}
 			results[key] = td
-		case postRetryable:
-			// Timeout / connection error / 5xx / 408 / 429: leave pending for
-			// the sweep to retry with the same key.
-			td.Status = companyTargetPending
-			td.Detail = result.detail
-			g.deliveryFailures.Add(1)
-			log.Printf("company: delivery pending receipt=%s session=%s attempts=%d: %s", id, td.Session, td.Attempts, result.detail)
+		case postRefused, postUnknown:
+			g.settlePost("company", id, &td, result)
 			results[key] = td
 		case postSessionMissing:
 			// 404: the bound session vanished between the guard check and the POST
 			// (or the guard is off). Keep it pending and self-heal — re-resolve a
 			// stale binding or materialize the cold session — never a failure.
-			td.Status = companyTargetPending
+			td.Status, td.PostedAt = companyTargetPending, time.Time{}
 			td.Detail = companyDetailSessionMissing
 			heal := g.healSessionMissing(r, room, key, td)
 			recordHeal(results, removeKeys, key, heal)
@@ -1179,8 +1188,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			}
 		case postRetryable:
 			log.Printf("company: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		case postRefused:
-			logRefusedPersonLine(id, td)
+		case postRefused, postUnknown:
+			logHeldLine("company", id, td)
 		default:
 			log.Printf("company: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
 		}
@@ -1205,6 +1214,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		return deliverError
 	}
 	g.settleHeldLines(r)
+	g.tellAboutLateLines(r)
 	if isTerminalStatus(r.Status) {
 		// delivered / failed / no_delivery: run the terminal visible-ack hook
 		// (👀→✅ / 👀→⚠️+threaded reply / removes-only), then advance the chain.
@@ -1614,10 +1624,11 @@ type postDisposition int
 const (
 	postDelivered      postDisposition = iota // synchronous gc 2xx, or matching async success event
 	postAccepted                              // gc accepted async work; persist correlation before waiting
-	postRetryable                             // transient POST or event-stream failure; retry/reconnect according to correlation state
+	postRetryable                             // the event stream gave no result yet; reconnect, never post again
+	postUnknown                               // nobody knows whether the line landed; look for it before another post
 	postSessionMissing                        // 404 — the bound session does not exist (self-heal path)
 	postDefinitive                            // any other definitive 4xx / unrecoverable construction error
-	postRefused                               // gc stopped before the paste; a person's line is tried again
+	postRefused                               // the line is certainly not in the session; another post is safe
 )
 
 // postCompanyMessage POSTs an already-rendered reminder body to the bound
@@ -1625,9 +1636,10 @@ const (
 //   - postAccepted for a valid asynchronous 202 response. The caller must
 //     durably persist its request_id/event_cursor before opening the event stream.
 //   - postDelivered only for a synchronous non-202 2xx response.
-//   - postRetryable for outcomes whose success is unknown or transient —
-//     timeout, connection error, 5xx, 408, 429 — which stay pending for the
-//     sweep to retry with the same key.
+//   - postRefused when gc certainly took nothing (gcTookNothing, neverSent).
+//   - postUnknown when the line may have landed all the same: no answer, an
+//     acceptance that cannot be read, 408, or an error of something in front
+//     of gc.
 //   - postSessionMissing for a 404: the bound session does not exist. The
 //     caller keeps the target pending and runs the self-heal pipeline
 //     (re-resolution / materialization) rather than failing it.
@@ -1660,27 +1672,34 @@ func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) comp
 	req.Header.Set("X-GC-Request", companyDeliverRequestTag)
 	req.Header.Set("Idempotency-Key", td.IdempotencyKey)
 
-	resp, err := g.deliverClient.Do(req)
+	client := g.postClient
+	if client == nil {
+		client = g.deliverClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		// Timeout / connection error: outcome unknown, retry.
-		return companyPostResult{disposition: postRetryable, detail: "POST: " + err.Error(), noticeKind: companyNoticeTransport(0, nil, err)}
+		disposition := postUnknown
+		if neverSent(err) {
+			disposition = postRefused
+		}
+		return companyPostResult{disposition: disposition, detail: "POST: " + err.Error(), noticeKind: companyNoticeTransport(0, nil, err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusAccepted {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, companyMaxAsyncResponseBodyBytes+1))
 		if readErr != nil {
-			return companyPostResult{disposition: postDefinitive, detail: "read async acceptance: " + readErr.Error()}
+			return companyPostResult{disposition: postUnknown, detail: "read async acceptance: " + readErr.Error()}
 		}
 		if len(body) > companyMaxAsyncResponseBodyBytes {
-			return companyPostResult{disposition: postDefinitive, detail: "async acceptance body too large"}
+			return companyPostResult{disposition: postUnknown, detail: "async acceptance body too large"}
 		}
 		var accepted companyAsyncAccepted
 		if err := json.Unmarshal(body, &accepted); err != nil {
-			return companyPostResult{disposition: postDefinitive, detail: "decode async acceptance: " + err.Error()}
+			return companyPostResult{disposition: postUnknown, detail: "decode async acceptance: " + err.Error()}
 		}
 		requestID, eventCursor, err := normalizeCompanyAsyncAcceptance(accepted)
 		if err != nil {
-			return companyPostResult{disposition: postDefinitive, detail: err.Error()}
+			return companyPostResult{disposition: postUnknown, detail: err.Error()}
 		}
 		return companyPostResult{
 			disposition: postAccepted,
@@ -1716,15 +1735,13 @@ func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) comp
 		// the target pending and runs the self-heal pipeline (re-resolve the
 		// stale binding, or materialize the cold session) rather than failing it.
 		return companyPostResult{disposition: postSessionMissing, detail: detail, noticeKind: noticeKind}
-	case resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests:
-		// 408 / 429: transient, retry.
-		return companyPostResult{disposition: postRetryable, detail: detail, noticeKind: noticeKind}
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
+	case gcTookNothing(resp, respBody):
+		return companyPostResult{disposition: postRefused, detail: detail, noticeKind: noticeKind}
+	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout:
 		// Definitive 4xx: rejected on its merits, do not retry.
 		return companyPostResult{disposition: postDefinitive, detail: detail, noticeKind: noticeKind}
 	default:
-		// 5xx and anything else non-2xx: retry.
-		return companyPostResult{disposition: postRetryable, detail: detail, noticeKind: noticeKind}
+		return companyPostResult{disposition: postUnknown, detail: detail, noticeKind: noticeKind}
 	}
 }
 
