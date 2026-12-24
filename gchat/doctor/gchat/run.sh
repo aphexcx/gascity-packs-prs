@@ -11,9 +11,8 @@ trap 'if [ "$?" -ne 0 ]; then exit 2; fi' 0
 # The pack gchat-2 asks for its own service; the account follows from it.
 if [ "${1:-}" = --service ]; then gchat_service=$2; fi
 gchat_asked=$gchat_service
-# shellcheck disable=SC2034 # read by gchat_line
 gchat_all=$(gchat_accounts '')
-account=$(gchat_names "$(gchat_line 1 "$gchat_asked")")
+if [ -n "$gchat_all" ]; then account=$(gchat_names "$(gchat_line 1 "$gchat_asked")"); fi
 if [ "$gchat_asked" != gchat ] && [ -z "$account" ]; then
     gchat_die "the service $gchat_asked has not started; see gc service list and its log"
 fi
