@@ -109,7 +109,7 @@ func TestAcceptance3TrustedDelegationWakesResponderOnce(t *testing.T) {
 	if !strings.Contains(calls[0].path, "/session/riley-main/") {
 		t.Errorf("delivered to %q, want riley-main", calls[0].path)
 	}
-	if !strings.Contains(calls[0].body, "peer_delegation delivery") || !strings.Contains(calls[0].body, "peer_authority: peer_only") {
+	if !strings.Contains(calls[0].body, "\n- ollie (agent, peer_delegation): ") {
 		t.Errorf("body missing peer markers: %q", calls[0].body)
 	}
 	ptr := readPointer(t, h, "riley-main")
@@ -127,9 +127,12 @@ func TestAcceptance3TrustedDelegationWakesResponderOnce(t *testing.T) {
 		t.Errorf("immutable turn record was not durable before delivery: %v", err)
 	}
 	for _, want := range []string{
-		"turn_ref: " + ptr.TurnRef,
-		"channel_id: " + testChannelID,
-		"thread_root_ts: " + humanRootTS,
+		// The same four facts, in the compact form: the channel in
+		// the header, the thread root on the Message id line, and the turn
+		// reference inside the bound Reply command.
+		"New message in shared conversation slack/" + testChannelID + ":",
+		"(in thread " + humanRootTS + ")",
+		"--turn-ref " + ptr.TurnRef + " ",
 		"gc slack reply-current --turn-ref " + ptr.TurnRef + " --body-file <file>",
 	} {
 		if !strings.Contains(calls[0].body, want) {
@@ -166,7 +169,7 @@ func TestAcceptance5ResultClaimAndClarifyAndReplay(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].path, "/session/ollie-main/") {
 		t.Fatalf("result woke %d sessions, want exactly ollie-main: %+v", len(calls), calls)
 	}
-	if !strings.Contains(calls[0].body, "peer_result delivery") {
+	if !strings.Contains(calls[0].body, " (agent, peer_result): ") {
 		t.Errorf("result body missing peer_result kind: %q", calls[0].body)
 	}
 	rec := readRecord(t, companyPeerEnv{delegationsDir: h.delegationsDir}, name)
@@ -190,7 +193,7 @@ func TestAcceptance5ResultClaimAndClarifyAndReplay(t *testing.T) {
 		t.Fatal("admit clarifying")
 	}
 	h2.wait()
-	if c := gc2.sessionCalls(); len(c) != 1 || !strings.Contains(c[0].body, "peer_input delivery") {
+	if c := gc2.sessionCalls(); len(c) != 1 || !strings.Contains(c[0].body, " (agent, peer_input): ") {
 		t.Errorf("clarifying delivered %+v, want one peer_input", c)
 	}
 	// The clarifying wake is uncorrelated: kind peer_input with NO delegation_key
@@ -249,7 +252,7 @@ func TestAcceptance7DormantAgentHydration(t *testing.T) {
 		t.Fatalf("woke %d, want exactly riley-main: %+v", len(calls), calls)
 	}
 	body := calls[0].body
-	for _, want := range []string{"human_root_verified", "kick off the review", "context_available", "earlier note", "targeted delivery"} {
+	for _, want := range []string{"kick off the review", "earlier note", " (human, targeted): "} {
 		if !strings.Contains(body, want) {
 			t.Errorf("hydrated body missing %q: %q", want, body)
 		}
@@ -601,7 +604,7 @@ func TestAcceptance5ClaimReplayThroughWorker(t *testing.T) {
 	if len(calls) != 1 || !strings.Contains(calls[0].path, "/session/ollie-main/") {
 		t.Fatalf("claim replay woke %d sessions, want exactly ollie-main: %+v", len(calls), calls)
 	}
-	if !strings.Contains(calls[0].body, "peer_result delivery") {
+	if !strings.Contains(calls[0].body, " (agent, peer_result): ") {
 		t.Errorf("body missing peer_result kind: %q", calls[0].body)
 	}
 	// The claim replay re-claimed nothing: record unchanged.
