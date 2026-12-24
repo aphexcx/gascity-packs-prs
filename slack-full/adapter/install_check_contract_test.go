@@ -649,14 +649,15 @@ func startICProcess(t *testing.T, gcURL, slackURL, mailBin string, extraEnv ...s
 			t.Error("adapter subprocess did not exit after kill")
 		}
 	})
-	// Wait for /healthz to answer 200.
+	// Wait for /healthz to say "ok": during the start it answers 200 as well,
+	// with "starting", and events are refused (gp-wsh60).
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(p.public + "/healthz")
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			health, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
+			if resp.StatusCode == http.StatusOK && strings.HasPrefix(string(health), "ok\n") {
 				return p
 			}
 		}
