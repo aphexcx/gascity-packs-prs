@@ -231,11 +231,14 @@ type TargetDelivery struct {
 	// line is never posted again (company_unknown_end.go).
 	// RefusedAt: gc named the end of that post, but not in words that prove
 	// that nothing was pasted. Unsure: an earlier post had no known end.
+	// BehindCut: a copy may stand in the part of a prompt hook's output that
+	// the session was not given (lineHidden).
 	PostedAt    time.Time `json:"posted_at,omitzero"`
 	FirstPostAt time.Time `json:"first_post_at,omitzero"`
 	RefusedAt   time.Time `json:"refused_at,omitzero"`
 	MayBeInPane bool      `json:"may_be_in_pane,omitempty"`
 	Unsure      bool      `json:"unsure,omitempty"`
+	BehindCut   bool      `json:"behind_cut,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.

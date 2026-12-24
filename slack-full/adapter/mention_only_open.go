@@ -45,6 +45,7 @@ type mentionOnlyOpen struct {
 	retried            bool
 	replayed           bool // an earlier run of the adapter may have posted it
 	unsure             bool // a post before the last one had no known end
+	behindCut          bool // see TargetDelivery.BehindCut
 	told               bool
 }
 
@@ -93,8 +94,9 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		if where == lineLanded {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true}
 		}
-		if where == lineUnproven || o.inPane {
-			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: %v", session, ts, err)
+		o.behindCut = o.behindCut || where == lineHidden
+		if where == lineUnproven || o.inPane || (where == lineHidden && !lane.person) {
+			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: behind_a_cut=%t %v", session, ts, where == lineHidden, err)
 			o.looked = began
 			if now := mentionOnlyNow(); now.Sub(o.since) >= companyLateLineAge {
 				o.nextLook = lateLookAt(began, now, idle, busy)
@@ -102,14 +104,18 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 			return still
 		}
 		if began.Sub(o.since) >= lane.triesFor() && o.triedEnough(lane, began) {
-			return mentionOnlyPost{over: true, detail: "not in the session, last answer: " + t.detail}
+			detail := "not in the session, last answer: " + t.detail
+			if o.behindCut {
+				detail = t.detail
+			}
+			return mentionOnlyPost{over: true, detail: detail}
 		}
 		if next := o.postedAt.Add(began.Sub(o.firstPostAt) / 4); o.refusedAt.IsZero() && !o.firstPostAt.IsZero() && began.Before(next) {
 			// Each post can hold gc for minutes: the older the line, the fewer.
 			o.nextLook = next
 			return still
 		}
-		o.unsure = o.unsure || o.refusedAt.IsZero()
+		o.unsure = o.unsure || o.refusedAt.IsZero() || o.behindCut
 		t.request, o.postedAt, o.refusedAt, o.replayed = nil, time.Time{}, time.Time{}, false
 	}
 	if lane.person && cfg.mentionOnlyOrder.olderOpen(session, ts) {
@@ -120,7 +126,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 	if o.firstPostAt.IsZero() {
 		o.firstPostAt = now
 	}
-	return postMentionOnlyInjection(cfg, session, markLateCopy(ts, o.reminder, o.retried, now), lane.confirm, inbound)
+	return postMentionOnlyInjection(cfg, session, markLateCopy(ts, o.reminder, o.retried, o.behindCut, now), lane.confirm, inbound)
 }
 
 // triesFor is how long the lane goes on posting a line that does not land: a
@@ -202,15 +208,20 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	return true
 }
 
-// mail tells about a person's line on the mention-only road.
+// mail tells about a line on the mention-only road.
 func (l mentionOnlyLane) mail(t mentionOnlyTarget, inbound externalInboundMessage, f lateLineFacts) bool {
+	f.behindCut, f.bot = t.behindCut(), !l.person
 	f.channel, f.ts, f.thread = inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ReplyToMessageID
 	f.id, f.sessions = f.channel+":"+f.ts, t.binding.identifiers()
 	return l.gateway.mailLateLine(f, mentionOnlyNow())
 }
 
+// behindCut reports a target whose line may stand behind a cut (lineHidden).
+func (t mentionOnlyTarget) behindCut() bool { return t.open != nil && t.open.behindCut }
+
 // ended says that the lane stopped working on a target without a delivery. A
-// mail that fails is tried again beside the lane.
+// mail that fails is tried again beside the lane. Of a bot's line nobody is told,
+// except when it may stand behind a cut.
 func (l mentionOnlyLane) ended(cfg config, t mentionOnlyTarget, inbound externalInboundMessage, detail string, unknown bool) {
 	l.lost(t)
 	l.tellEnded(cfg, t, inbound, detail, unknown)
@@ -218,7 +229,7 @@ func (l mentionOnlyLane) ended(cfg config, t mentionOnlyTarget, inbound external
 
 func (l mentionOnlyLane) tellEnded(cfg config, t mentionOnlyTarget, inbound externalInboundMessage, detail string, unknown bool) {
 	f := lateLineFacts{detail: detail, stopped: true, unknown: unknown, untilRestart: l.durable && t.open == nil && t.detail != ""}
-	if !l.person || l.gateway == nil || l.gateway.sendLateNotice == nil || l.mail(t, inbound, f) {
+	if (!l.person && !t.behindCut()) || l.gateway == nil || l.gateway.sendLateNotice == nil || l.mail(t, inbound, f) {
 		return
 	}
 	dispatchInflightWG.Add(1)

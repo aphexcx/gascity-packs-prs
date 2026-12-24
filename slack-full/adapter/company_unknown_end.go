@@ -101,10 +101,14 @@ func (td TargetDelivery) refusedForADay(r *IngressReceipt, now time.Time) bool {
 		now.Sub(r.ReceivedAt) >= companyLateNoticeMaxAge && now.Sub(td.FirstPostAt) >= companyLateLineAge
 }
 
-// endRefusedLine gives up a line that is certainly not in the session.
+// endRefusedLine gives up a line that is certainly not in the session, unless an
+// earlier copy may stand behind a cut.
 func (g *companyGateway) endRefusedLine(r *IngressReceipt, td *TargetDelivery) {
 	log.Printf("company: gave up on a line that gc refused for a day receipt=%s session=%s refusals=%d detail=%q", r.ID, td.Session, td.Refusals, td.Detail)
 	td.Status, td.RetryAt = companyTargetFailed, time.Time{}
+	if td.BehindCut {
+		td.Detail = companyDetailUnknownPrefix + td.Detail
+	}
 	g.deliveryFailures.Add(1)
 }
 
@@ -180,7 +184,9 @@ func (g *companyGateway) settlePost(r *IngressReceipt, key, surface string, td *
 }
 
 // resolveUnknownEnd looks for a line whose last post has no known end. It
-// reports true when the line was found nowhere and may be posted again.
+// reports true when the line was found nowhere and may be posted again. A
+// person's line that may stand behind a cut is posted again too, and says so:
+// the session did not read it there. A company bot's line is not.
 func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery) bool {
 	began := g.now()
 	where, err := g.findLine(r, *td)
@@ -191,15 +197,17 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 		limit = companyLateNoticeMaxAge // gc never said that it pasted the line
 	}
 	td.UpdatedAt = now
+	td.BehindCut = td.BehindCut || where == lineHidden
+	notSeen := !td.MayBeInPane && (where == lineAbsent || (where == lineHidden && !isPeerKind(td.Kind)))
 	switch {
 	case where == lineLanded:
 		log.Printf("company: a line with no known end stands in the session receipt=%s session=%s", r.ID, td.Session)
 		td.Status, td.Detail, td.NoticeKind, td.RetryAt = companyTargetDelivered, "", "delivered", time.Time{}
-	case where == lineAbsent && !td.MayBeInPane && !td.RefusedAt.IsZero() && td.refusedForADay(r, now):
+	case notSeen && !td.RefusedAt.IsZero() && td.refusedForADay(r, now):
 		g.endRefusedLine(r, td)
-	case where == lineAbsent && !td.MayBeInPane:
-		log.Printf("company: a line with no known end is not in the session, trying again receipt=%s session=%s", r.ID, td.Session)
-		td.Unsure = td.Unsure || td.RefusedAt.IsZero()
+	case notSeen:
+		log.Printf("company: a line with no known end is not seen in the session, trying again receipt=%s session=%s behind_a_cut=%t", r.ID, td.Session, where == lineHidden)
+		td.Unsure = td.Unsure || td.RefusedAt.IsZero() || where == lineHidden
 		td.PostedAt, td.RefusedAt = time.Time{}, time.Time{}
 		return true
 	case age >= limit && !began.Before(busy):
@@ -222,6 +230,10 @@ const (
 	lineUnproven lineWhere = iota // neither can be shown
 	lineLanded
 	lineAbsent
+	// lineHidden: it is nowhere in sight, but Claude Code gave the session only
+	// the beginning of a prompt hook's output, and the line may stand in the
+	// rest of it.
+	lineHidden
 )
 
 // findLine looks for a company line in its target session.
@@ -266,16 +278,17 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	pages, _, err := readTranscriptPages(ctx, l.apiBase, l.city, l.session, func(page []json.RawMessage) bool {
 		return transcriptReachesBack(page, matchFrom)
 	})
-	messages := flattenTranscriptPages(pages)
+	messages, behindCut := flattenTranscriptPages(pages), false
 	for _, raw := range messages {
 		in, ok := readTranscriptInput(raw)
 		if !ok || in.At.Before(matchFrom) {
 			continue
 		}
-		stands, may := l.match.inEntry(in)
+		stands, may, cut := l.match.inEntry(in)
 		if stands {
 			return lineLanded, nil
 		}
+		behindCut = behindCut || cut
 		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook), l.maybe))) {
 			hidden = errors.New("a text in the session may be the line")
 		}
@@ -289,6 +302,8 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return lineUnproven, errors.New("the transcript begins after the post")
 	case !sessionReadItsInput(messages, l.busy):
 		return lineUnproven, errors.New("the session may still have the line in its input queue")
+	case behindCut:
+		return lineHidden, nil
 	}
 	return lineAbsent, nil
 }

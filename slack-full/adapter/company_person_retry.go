@@ -304,25 +304,31 @@ func markWrittenAt(td TargetDelivery, ts, body string, now time.Time) string {
 	if isPeerKind(td.Kind) {
 		return body
 	}
-	return markLateCopy(ts, body, td.Refusals > 0 || td.Detail == companyDetailBehindOlderLine, now)
+	return markLateCopy(ts, body, td.Refusals > 0 || td.Detail == companyDetailBehindOlderLine, td.BehindCut, now)
 }
 
-func markLateCopy(ts, body string, retried bool, now time.Time) string {
+// markLateCopy marks a copy that is late or was tried before. twice says that the
+// session may have another one, behind a cut.
+func markLateCopy(ts, body string, retried, twice bool, now time.Time) string {
 	written, ok := ingestionPublishTime(ts)
 	if !ok {
 		return body
 	}
 	age := now.Sub(written)
 	at := written.Format(time.RFC3339)
-	var mark string
+	var mark, advice string
 	switch {
 	case age >= companyLateCopyAge:
-		mark = lateCopyMark + fmt.Sprintf(" It was written at %s, %s ago. Check whether it still holds before you act on it.", at, ageInWords(age))
-	case retried:
-		mark = triedAgainMark + fmt.Sprintf(" %s, %s ago. The session could not take it until now.", at, ageInWords(age))
+		mark, advice = lateCopyMark+" It was written at", "Check whether it still holds before you act on it."
+	case retried || twice:
+		mark, advice = triedAgainMark, "The session could not take it until now."
 	default:
 		return body
 	}
+	if twice {
+		advice = "You may have this already: look before you act on it."
+	}
+	mark += fmt.Sprintf(" %s, %s ago. %s", at, ageInWords(age), advice)
 	const open = "<system-reminder>\n"
 	if rest, ok := strings.CutPrefix(body, open); ok {
 		return open + mark + "\n" + rest

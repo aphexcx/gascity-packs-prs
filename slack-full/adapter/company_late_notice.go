@@ -14,7 +14,9 @@ import (
 // reader, who is woken, and by mail without a wake to the session itself,
 // because its pane is what did not take the line. A line told about while it
 // was still tried is told about once more if it ends without landing. The line
-// carries a warning sign in Slack until it lands.
+// carries a warning sign in Slack until it lands. A company bot's line is told
+// about in one case only, and gets no sign: it ended because it may stand in the
+// part of a prompt hook's output that the session was not given (gp-df84w).
 
 const (
 	// lateLineReader is the reader of a session without one of its own.
@@ -68,10 +70,11 @@ func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late b
 	age := now.Sub(r.ReceivedAt)
 	for _, td := range r.Targets {
 		ended := td.Status == companyTargetFailed
-		if isPeerKind(td.Kind) || td.Session == "" || (!ended && (td.Status != companyTargetPending || age < companyLateLineAge)) {
+		bot := isPeerKind(td.Kind)
+		if (bot && !(ended && td.BehindCut)) || td.Session == "" || (!ended && (td.Status != companyTargetPending || age < companyLateLineAge)) {
 			continue
 		}
-		late = true
+		late = late || !bot
 		told, behind := r.LateNoticed[td.Session], td.Detail == companyDetailBehindOlderLine
 		if told == lateToldEnded || (told == lateToldWaiting && !ended) {
 			continue
@@ -215,6 +218,8 @@ type lateLineFacts struct {
 	stopped             bool            // the adapter is done with it
 	untilRestart        bool            // its next start tries once more
 	unknown, inPane     bool
+	behindCut           bool   // see TargetDelivery.BehindCut
+	bot                 bool   // a company bot wrote it
 	again               string // the command that posts it again
 }
 
@@ -225,7 +230,8 @@ func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLi
 		channel: r.Origin.ChannelID, ts: r.Origin.TS, thread: r.ThreadRootTS,
 		detail: td.Detail, behind: g.linesBehind(r, td),
 		stopped: td.Status == companyTargetFailed, inPane: td.MayBeInPane,
-		unknown: strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) || td.postUnanswered(),
+		unknown:   strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) || td.postUnanswered(),
+		behindCut: td.BehindCut, bot: isPeerKind(td.Kind),
 	}
 	if f.stopped {
 		f.again = fmt.Sprintf("gc slack company-redrive --receipt %s --target %s --include-failed", r.ID, td.Session)
@@ -280,7 +286,11 @@ func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 
 func (f lateLineFacts) body(now time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "A person's Slack line for the session %s is not known to have reached it.\n\n", f.sessions[0])
+	whose := "A person's"
+	if f.bot {
+		whose = "A company bot's"
+	}
+	fmt.Fprintf(&b, "%s Slack line for the session %s is not known to have reached it.\n\n", whose, f.sessions[0])
 	if written, ok := ingestionPublishTime(f.ts); ok {
 		fmt.Fprintf(&b, "Written: %s, %s ago\n", written.Format(time.RFC3339), ageInWords(now.Sub(written)))
 	}
@@ -302,6 +312,9 @@ func (f lateLineFacts) body(now time.Time) string {
 		b.WriteString("Nobody can say yet whether it landed. The adapter looks for it in the session, and posts it again only when it finds it nowhere.")
 	default:
 		b.WriteString("The adapter goes on posting it until it lands.")
+	}
+	if f.behindCut {
+		b.WriteString(" A copy may stand in the output of a prompt hook that Claude Code shortened, in the part the session was not given.")
 	}
 	if len(f.behind) > 0 {
 		fmt.Fprintf(&b, " Newer lines that wait behind it: %d.", len(f.behind))

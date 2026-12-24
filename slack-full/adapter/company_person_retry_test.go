@@ -92,6 +92,14 @@ type pasteGC struct {
 	blocked    map[string]bool // sessions whose posts never get a result while the caller waits
 	sessions   []string        // of the posts
 	postedAt   []time.Time     // of the posts
+	hooks      []hookOutput    // what every session's prompt hooks put out
+}
+
+// hookOutput is a prompt hook's output: shown is what the session was given of
+// it, and whole all of it where the transcript keeps that too.
+type hookOutput struct {
+	at           time.Time
+	shown, whole string
 }
 
 const emptyInputLine = "an answer\n\x1b[38;5;244m────────────\x1b[39m\n❯ \n────────────\n\n  bypass permissions on"
@@ -233,6 +241,10 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		if !e.at.Before(first) {
 			messages = append(messages, entry(i+1, e.at, e.text), answer(e.at))
 		}
+	}
+	for i, h := range gc.hooks {
+		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
+			"attachment": map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "exitCode": 0, "content": h.shown, "stdout": h.whole}}, answer(h.at))
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
 }
