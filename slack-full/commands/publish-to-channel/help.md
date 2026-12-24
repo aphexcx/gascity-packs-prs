@@ -74,3 +74,20 @@ the failing layer supplied one (direct-chat failure receipts often
 carry only failure_kind). Pass
 --verbose to print the full result envelope (the raw receipt, including
 gc's transcript entry) instead.
+
+Own-app posting and thread follow-ups: a session that resolves to a seat
+(matched via `dm_bindings.json` or `company_bindings.json` to a loaded
+directory agent with a valid bot token) posts through that seat's own Slack
+app with no name or icon override; when Slack refuses with `ok: false` (for
+example `not_in_channel` or `channel_not_found`), the adapter posts once on
+the switchboard (mayor) app with the session's stored override, while
+non-seats post on the switchboard as before. The receipt metadata reports
+`posted_as` (the agent name or `switchboard`) and `posted_app_id`, plus
+`own_app` with Slack's error word on fallback (`session_lookup_failed` when gc
+did not say in time which session this is), alongside one plain sentence
+on stderr explaining the fallback without changing the exit code. Untagged
+human replies in a thread the seat started reach that seat, subject to two
+limits: in a company room, enrolment from an own-app root or reply lasts only
+as long as ingress receipts are retained (seven days), and a post that fell
+back to the switchboard enrols nobody (top-level file uploads also write no
+thread row).

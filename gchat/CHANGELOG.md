@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A finished send keeps no post text in the state file, only a SHA-256 digest of it. The text goes in the save that ends the send; a send still to be posted or recorded keeps it. Once it is gone, a retry with the same key must bring the same text to post or record what is left; another text is refused as `permanent`. Records finished before this change stay as they are.
 - A Markdown link in a message reads `label: address`, or the bare address
   when the label is empty or is the address. It was sent as Chat's
   `<url|label>`, which Chat was seen to show as plain text in a message
