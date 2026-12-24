@@ -6,17 +6,18 @@ import (
 )
 
 // A look into a session recognizes a line by the first lines of the line's own
-// reminder, and only at the beginning of a paste. Anybody in the room can write
-// a line's receipt id, or all of its reminder, into a message, and the reminder
-// of that message, or of a later one that quotes the room, then holds it
-// (gp-pxpqs). Claude Code puts each paste between marks with an id that nobody
-// outside the session knows.
+// reminder, and only at the beginning of a text the session was given. Anybody
+// in the room can write a line's receipt id, or all of its reminder, into a
+// message, and the reminder of that message, or of a later one that quotes the
+// room, then holds it (gp-pxpqs).
 
 const (
 	reminderOpen  = "<system-reminder>\n"
 	reminderClose = "</system-reminder>"
 )
 
+// pasteMark is what Claude Code puts before a paste; a mark with the same id ends
+// it.
 var pasteMark = regexp.MustCompile(`^<pasted_content id="([^"\n]+)">\n`)
 
 // lineMatch recognizes one line. head looks at the beginning of one reminder,
@@ -43,33 +44,23 @@ func (m lineMatch) inEntry(in transcriptInput) (stands, may bool) {
 	return stands, may
 }
 
-// in is inEntry for one text that somebody pasted or typed.
+// in is inEntry for one text that somebody pasted or typed. Several posts can
+// have become one text. Only the reminder at its beginning is certain.
 func (m lineMatch) in(text string) (stands, may bool) {
-	text = strings.TrimSpace(text)
+	text, rest := strings.TrimSpace(text), ""
 	mark := pasteMark.FindStringSubmatch(text)
+	if mark != nil {
+		text, rest, _ = strings.Cut(text[len(mark[0]):], "\n</pasted_content id=\""+mark[1]+"\">")
+	}
+	reminder, ok := strings.CutPrefix(text, reminderOpen)
+	if !ok {
+		return false, m.anywhere(text) || m.anywhere(rest)
+	}
 	if mark == nil {
-		reminder, ok := strings.CutPrefix(text, reminderOpen)
-		if !ok {
-			return false, m.anywhere(text)
-		}
-		// Several posts can have become one text: only the first is certain.
-		first, more, _ := strings.Cut(reminder, reminderOpen)
-		stands, may = m.inReminder(first)
-		return stands, may || m.anywhere(more)
+		reminder, rest, _ = strings.Cut(reminder, reminderOpen)
 	}
-	for mark != nil {
-		paste, after, _ := strings.Cut(text[len(mark[0]):], "\n</pasted_content id=\""+mark[1]+"\">")
-		s, maybe := false, false
-		if reminder, ok := strings.CutPrefix(paste, reminderOpen); ok {
-			s, maybe = m.inReminder(reminder)
-		} else {
-			maybe = m.anywhere(paste)
-		}
-		stands, may = stands || s, may || maybe
-		text = strings.TrimSpace(after)
-		mark = pasteMark.FindStringSubmatch(text)
-	}
-	return stands, may || m.anywhere(text)
+	stands, may = m.inReminder(reminder)
+	return stands, may || m.anywhere(rest)
 }
 
 // inHook is inEntry for the output of a prompt hook: gc's own blocks, one behind
@@ -92,8 +83,8 @@ var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 
 // inReminder looks at one reminder from behind its opening tag on. gc's queued
 // block is one that holds n others without their tags, so a message in it can
-// hold a line that reads like the start of one more. Then, and when the block
-// was cut short, only the first is certain.
+// hold a line that reads like the start of one more. Then only the first is
+// certain. When the block was cut short, any line can stand behind the cut.
 func (m lineMatch) inReminder(text string) (stands, may bool) {
 	n, body, queued := ingestionQueuedPreamble(text)
 	if !queued {
@@ -101,18 +92,15 @@ func (m lineMatch) inReminder(text string) (stands, may bool) {
 	}
 	starts := queuedReminderStart.FindAllStringIndex(body, -1)
 	if len(starts) == 0 || starts[0][0] != 0 {
-		return false, m.anywhere(body)
+		return false, true
 	}
 	if n == 1 {
 		starts = starts[:1]
 	}
-	certain := 1
-	if len(starts) == n && strings.HasSuffix(strings.TrimSpace(body), reminderClose) {
-		certain = n
-	}
+	cut := len(starts) < n || !strings.HasSuffix(strings.TrimSpace(body), reminderClose)
 	for i, s := range starts {
-		if i == certain {
-			return stands, m.anywhere(body[s[0]:])
+		if i > 0 && (cut || len(starts) > n) {
+			break
 		}
 		end := len(body)
 		if i+1 < len(starts) {
@@ -120,7 +108,7 @@ func (m lineMatch) inReminder(text string) (stands, may bool) {
 		}
 		stands = stands || m.head(withoutLateMark(body[s[1]:end]))
 	}
-	return stands, false
+	return stands, cut || (len(starts) > n && m.anywhere(body[starts[1][0]:]))
 }
 
 // withoutLateMark drops the line that markLateCopy put before a reminder's own.

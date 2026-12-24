@@ -205,6 +205,10 @@ func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
 			r.MentionOnlyPending = append(r.MentionOnlyPending, MentionOnlyPendingTarget{SessionID: "second-session", Reason: mentionOnlyReasonBotMention, NotThere: true, Run: "earlier"})
 			r.MentionOnlyDelivered = []string{"outsider"}
 		},
+		"the lane was cut off and chooses another session, which refuses it": func(r *IngressReceipt) {
+			r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
+			r.Event, _ = json.Marshal(humanMessage(r.Origin.TS, "@second: line one"))
+		},
 		"the lane selects nobody this time": func(r *IngressReceipt) {
 			pendingEntry(true)(r)
 			r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
