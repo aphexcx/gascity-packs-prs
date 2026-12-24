@@ -702,10 +702,10 @@ func TestRedactThenRedriveUsesFrozenRoot(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("deliveries = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "thread_root_ts: "+rootTS) {
+	if !strings.Contains(calls[0].body, "(in thread "+rootTS+")") {
 		t.Errorf("redrive lost the frozen root; body=%q", calls[0].body)
 	}
-	if strings.Contains(calls[0].body, "thread_root_ts: "+ts) {
+	if strings.Contains(calls[0].body, "(in thread "+ts+")") {
 		t.Errorf("redrive collapsed root to origin ts (C7 regression); body=%q", calls[0].body)
 	}
 	if calls[0].idemKey != frozenKey {
