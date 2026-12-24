@@ -12,6 +12,10 @@ const (
 	lateLineMark = "LATE COPY, not a new message. "
 )
 
+// lateLineSteps are the ages in minutes a mark names between three minutes and
+// an hour; see ageStep.
+var lateLineSteps = []int{5, 10, 20, 30, 45}
+
 // slackEpoch is older than any message on Slack. A ts before it, like a
 // made-up one, does not say when a line was written.
 var slackEpoch = time.Date(2013, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -58,7 +62,7 @@ func ageStep(age time.Duration) string {
 	case age >= time.Hour:
 		n, unit = int(age/time.Hour), "hour"
 	default:
-		for _, step := range []int{5, 10, 20, 30, 45} {
+		for _, step := range lateLineSteps {
 			if age >= time.Duration(step)*time.Minute {
 				n = step
 			}

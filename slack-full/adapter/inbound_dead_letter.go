@@ -25,6 +25,7 @@ type deadLetterAlerts struct {
 	inFlight map[string]*deadLetterMail
 	send     func(key, body string) (operatorMailReceipt, error)
 	alarm    *deadLetterAlarm
+	recovery *inboundRecovery // knows which lines were answered
 }
 
 type deadLetterMail struct {
@@ -82,14 +83,18 @@ func (a *deadLetterAlerts) notify(path string, inbound externalInboundMessage, r
 	if thread == "" {
 		thread = ts
 	}
-	mailKey := "dead-letter:" + filepath.Base(path) + ":" + ts
+	channel := inbound.Conversation.ConversationID
 	replies := deadLetterReplyRange(inbound, reason)
 	if replies.present {
-		rangeKey := ingestionDigest(replies.thread + "|" + replies.after + "|" + inbound.DedupKey)
-		key += "|range:" + rangeKey
-		mailKey += ":range:" + rangeKey
+		key += "|range:" + unreadReplyKey(inbound, replies)
+	} else if a.recovery.wasAnswered(channel, ts) {
+		log.Printf("operator mail not sent: chan=%s ts=%s was answered in Slack; reason=%q", channel, ts, reason)
+		return
 	}
-	channel := inbound.Conversation.ConversationID
+	mailKey := deadLetterMailKey(filepath.Base(path), inbound, replies)
+	if lossUnproven(reason) {
+		reason += "\nIt may have arrived: gc never said whether the session has it. Look there before you send it again."
+	}
 	body := fmt.Sprintf("File: %s\nReason: %s\nchannel: %s\nthread_ts: %s\nmessage_ts: %s\n%s", path, reason, channel, thread, ts, deadLetterRecoveryGuidance(channel, ts, replies))
 	a.mu.Lock()
 	if mail := a.inFlight[key]; mail != nil {

@@ -353,6 +353,7 @@ func TestInboundRecoveryNoticePolicyAfterRestart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			r.now = func() time.Time { return *now }
 			if tc.allowAfter {
 				r.noticeRooms = []string{"CROOM"}
 			}
@@ -460,7 +461,8 @@ func TestInboundRecoveryNoticeReportingFailureSurvivesSettlement(t *testing.T) {
 	}
 	r.updateNotices()
 	r.updateNotices()
-	if !reflect.DeepEqual(recorded, []string{"held", "outcome"}) {
+	// The hold itself is no news any more once its outcome is known.
+	if !reflect.DeepEqual(recorded, []string{"outcome"}) {
 		t.Fatalf("reports after storage recovery = %v", recorded)
 	}
 }

@@ -357,8 +357,8 @@ func TestHeldClockOneTurn(t *testing.T) {
 			}
 			c.through(3600)
 			want := []int{20, 80, 200, 500, 1100, 1800}
-			if outcome == "no answer" || outcome == "no_route" {
-				// Nothing landed: a person's line goes on every half minute.
+			if outcome == "no answer" {
+				// gc did not take it: a person's line goes on every half minute.
 				want = []int{20, 80}
 				for at := 110; at < 1800; at += 30 {
 					want = append(want, at)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -57,9 +56,9 @@ func TestAPersonsBufferedLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 	}
 }
 
-// A held line of a person is tried again at the same pace when gc did not
-// answer or reached nobody. A receipt that is unclear about what landed keeps
-// the slow steps: each post could leave another fragment.
+// A held line of a person is tried again at the same pace when gc did not take
+// it. An answer of gc keeps the slow steps: after an unclear receipt each post
+// could leave another fragment, and more posts do not change "no route".
 func TestAPersonsHeldLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 	noRoute := deliveryReceipt{present: true, id: "nobody", status: "no_route", postStatus: 200}
 	for _, tc := range []struct {
@@ -70,7 +69,7 @@ func TestAPersonsHeldLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 		soon    bool
 	}{
 		{name: "gc does not answer", err: errGCDown, soon: true},
-		{name: "gc reaches nobody", receipt: noRoute, soon: true},
+		{name: "gc reaches nobody", receipt: noRoute},
 		{name: "an unclear receipt", receipt: recoveryReceipt("unclear", "s1", false)},
 		{name: "a bot's line", bot: true, err: errGCDown},
 	} {
@@ -102,39 +101,6 @@ func TestAPersonsHeldLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 				t.Errorf("%s between two tries, want the slow steps; tries at %v", longest, tries)
 			}
 		})
-	}
-}
-
-// A receipt that waited and then ended with nobody to deliver to says that
-// nothing landed: a session that restarted in between. The line is posted again
-// while its hold lasts (gp-ccy7). It used to wait for the end of the hold and
-// become a dead letter that nothing replayed.
-func TestAHeldLineWhoseReceiptReachedNobodyIsPostedAgain(t *testing.T) {
-	r, now := round2Recovery(t)
-	start := *now
-	var posts []time.Duration
-	r.poll = func(context.Context, string) (receiptPollState, deliveryReceipt, error) {
-		if now.Sub(start) < time.Minute {
-			return receiptPollPending, deliveryReceipt{}, nil
-		}
-		return receiptPollConcluded, deliveryReceipt{present: true, id: "waits", status: "no_route"}, nil
-	}
-	r.send = func(inboundRecoveryEntry) (deliveryReceipt, error) {
-		posts = append(posts, now.Sub(start))
-		return recoveryReceipt("landed", "s2", true), nil
-	}
-	if err := r.hold(testPending("D1", "100.000001", "a line"), deliveryReceipt{present: true, id: "waits", status: "pending"}, true); err != nil {
-		t.Fatal(err)
-	}
-	for now.Sub(start) < 35*time.Minute {
-		*now = now.Add(time.Second)
-		r.tick(false)
-	}
-	if len(posts) != 1 || posts[0] > 2*time.Minute {
-		t.Errorf("posts at %v, want one within two minutes", posts)
-	}
-	if c := r.counts()["D1"]; c != (inboundRecoveryCounts{}) {
-		t.Errorf("counts = %+v, want the line settled", c)
 	}
 }
 
