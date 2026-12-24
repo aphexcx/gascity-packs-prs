@@ -106,9 +106,7 @@ func installInboundRecovery(cfg *config) error {
 	}
 	cfg.inboundRecovery, cfg.coalescer.recovery = r, r
 	r.coalescer = cfg.coalescer
-	if r.deadLetterAlerts = cfg.deadLetterAlerts; r.deadLetterAlerts != nil {
-		r.deadLetterAlerts.recovery = r
-	}
+	r.deadLetterAlerts = cfg.deadLetterAlerts
 	if cfg.slackBotToken != "" && cfg.busyReaction != "" {
 		r.busyMarks = cfg.busyMarks
 	}
@@ -152,9 +150,9 @@ func installInboundRecovery(cfg *config) error {
 		journal.onSessionAct = func(act ingestionSessionAct) {
 			r.settleBySessionAct(copyCfg, act, journal)
 		}
-		r.answered = journal.answeredLine
+		r.knownSessions, r.answered = journal.sessionsOf, journal.answeredBy
 		r.findPosted = func(e inboundRecoveryEntry) *ingestionEvidence {
-			return findPostedLine(copyCfg, func() time.Time { return r.now() }, e, journal.sessionsSince(e.Inbound))
+			return findPostedLine(copyCfg, func() time.Time { return r.now() }, e, journal.sessionsOf(e.Inbound.Conversation.ConversationID))
 		}
 	}
 	r.journal = func(e inboundRecoveryEntry, receipt deliveryReceipt) (inboundJournalRecord, error) {
@@ -410,6 +408,7 @@ type inboundRecoveryEntry struct {
 	Retiring                  bool                   `json:"retiring,omitempty"`
 	ReplayNotBefore           time.Time              `json:"replay_not_before,omitempty"`
 	Reason                    string                 `json:"reason,omitempty"`
+	Unanswered                bool                   `json:"unanswered,omitempty"` // gc did not take the last post
 	QueuedHandoff             *recoveryQueuedHandoff `json:"queued_handoff,omitempty"`
 }
 
@@ -618,22 +617,18 @@ type inboundRecovery struct {
 	poll               receiptPollFunc
 	verifyProof        func(context.Context, inboundRecoveryEntry) *ingestionEvidence
 	onConcludedHandoff func(inboundRecoveryEntry, deliveryReceipt)
-	// answered reports a line a session plainly answered in Slack, and
-	// findPosted looks for a line of unknown session; see loss_mail.go.
-	answered         func(channel, ts string) bool
-	findPosted       func(inboundRecoveryEntry) *ingestionEvidence
-	notice           func(channel, thread, ts, text string) (string, error)
-	noticeRooms      []string
-	recordNotice     func(channel string, report holdNoticeReport) error
-	journal          func(inboundRecoveryEntry, deliveryReceipt) (inboundJournalRecord, error)
-	reappend         func(inboundJournalRecord) error
-	finished         func(inboundRecoveryEntry)
-	resolveAlias     func(string) (string, bool)
-	forgetAliasRoute func(inboundRecoveryEntry)
-	counted          map[string]bool
-	missesPending    uint64
-	dirty            bool
-	stopping         func() bool
+	notice             func(channel, thread, ts, text string) (string, error)
+	noticeRooms        []string
+	recordNotice       func(channel string, report holdNoticeReport) error
+	journal            func(inboundRecoveryEntry, deliveryReceipt) (inboundJournalRecord, error)
+	reappend           func(inboundJournalRecord) error
+	finished           func(inboundRecoveryEntry)
+	resolveAlias       func(string) (string, bool)
+	forgetAliasRoute   func(inboundRecoveryEntry)
+	counted            map[string]bool
+	missesPending      uint64
+	dirty              bool
+	stopping           func() bool
 	// One worker owns retries and redrives. Success observations only enqueue
 	// session IDs; they never acquire a channel lock inside a delivery callback.
 	wake            chan struct{}
@@ -647,6 +642,11 @@ type inboundRecovery struct {
 	followQueued bool
 	readQueued   func() (queuedProofIndex, error)
 	queuedRead   map[string]bool
+	// The sessions of a channel, whether they all answered a line in Slack, and
+	// the look for a line whose posts named no session; see loss_mail.go.
+	knownSessions func(channel string) []string
+	answered      func(msg externalInboundMessage, sessions []string) bool
+	findPosted    func(inboundRecoveryEntry) *ingestionEvidence
 }
 
 func newInboundRecovery(path, deadDir string) (*inboundRecovery, error) {
@@ -914,6 +914,7 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 		e.OriginalReceiptID = receipt.id
 	}
 	e.TargetSessions = receiptSessions(receipt)
+	e.Unanswered = !receipt.present && receipt.postStatus == 0
 	if receipt.heldAnswer(r.gated, nil) {
 		e.LastHeldAnswerAt = now
 	}
@@ -1868,8 +1869,14 @@ func (r *inboundRecovery) tick(startup bool) {
 	// A follower's rung wakes the oldest entry sharing its destination.
 	pressure := map[string]bool{}
 	pollDue := map[string]bool{}
+	personWaits := map[string]bool{}
 	for _, key := range keys {
 		e := r.state.Entries[key]
+		if fromPerson(e.Inbound) && !e.inactive() && !e.Reaction && e.DeadLetteredAt.IsZero() {
+			for _, k := range recoveryOrderKeys(e) {
+				personWaits[k] = true
+			}
+		}
 		if e.PendingReceipt && !e.inactive() && (!now.Before(e.NextPollAt) || r.holdBoundReached(e, now)) {
 			pollDue[e.PendingReceiptID] = true
 		}
@@ -1980,7 +1987,8 @@ func (r *inboundRecovery) tick(startup bool) {
 		} else {
 			// Follower pressure advances the active HOLD ladder, never a
 			// history replay's persisted cooldown.
-			due = due || !now.Before(e.NextAttemptAt) || ((pushed || predecessorDone) && e.DeadLetteredAt.IsZero())
+			due = due || !now.Before(e.NextAttemptAt) || ((pushed || predecessorDone) && e.DeadLetteredAt.IsZero()) ||
+				e.dueForAPerson(now, slices.ContainsFunc(orderKeys, func(k string) bool { return personWaits[k] }))
 		}
 		if !due {
 			if e.DeadLetteredAt.IsZero() || !e.PendingReceipt || (!e.PendingSince.IsZero() && now.Sub(e.PendingSince) < r.bound) {
@@ -2038,6 +2046,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			e.Attempts++
 			e.RetryStep++
 			e.LastAttemptAt = now
+			e.Unanswered = err != nil && !errors.Is(err, errDeliveryUnvouched)
 			e.LastHeldAnswerAt = time.Time{}
 			if receipt.heldAnswer(r.gated, err) {
 				e.LastHeldAnswerAt = r.now()
@@ -2090,6 +2099,13 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		verdict := receipt.verdict(r.gated)
 		log.Printf("inbound HOLD attempt: chan=%s ts=%s alias=%s receipt=%s poll=%t outcome=%s error=%v", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, e.AliasSessionID, receiptLogID(receipt.id), wasPending, receipt.logField(verdict), err)
+		if sent && err == nil && verdict == receiptNoRoute && r.arrivedUnseen(key, e) {
+			// gc says "no route" of a line it already delivered, too.
+			for _, k := range orderKeys {
+				released[k] = true
+			}
+			continue
+		}
 		if err == nil || errors.Is(err, errRecoveryUncertain) || errors.Is(err, errDeliveryUnvouched) {
 			// gc answered with its queue: the observer follows the line
 			// from here, and its verdict ends it (gp-oq5a). A POST's answer
@@ -2227,7 +2243,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			continue
 		}
 		if e.DeadLetteredAt.IsZero() {
-			e.NextAttemptAt = now.Add(r.heldRetryDelay(e, receipt, err))
+			e.NextAttemptAt = now.Add(r.retryDelay(e.RetryStep, receipt, err))
 			if deadline := e.HeldAt.Add(r.bound); e.NextAttemptAt.After(deadline) {
 				e.NextAttemptAt = deadline
 			}
@@ -2304,7 +2320,9 @@ func (r *inboundRecovery) retire(key string, e inboundRecoveryEntry) {
 	r.retireMu.Unlock()
 	if !e.Retiring {
 		path := filepath.Join(r.deadDir, safePathComponent(e.Inbound.Conversation.ConversationID)+".jsonl")
-		r.deadLetterAlerts.notify(path, e.Inbound, deadLetterMailReason(e.Reason))
+		if !r.wasAnswered(e) {
+			r.deadLetterAlerts.notify(path, e.Inbound, deadLetterMailReason(e.Reason))
+		}
 		log.Printf("inbound HOLD: LOSS chan=%s ts=%s receipt=%s dead-lettered after %d attempt(s) over %s file=%s", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(e.OriginalReceiptID), e.Attempts, r.now().Sub(e.HeldAt), path)
 	}
 	if !e.Retiring && r.finished != nil {
@@ -3078,6 +3096,9 @@ func (r *inboundRecovery) outstandingLosses(now time.Time) map[string]alarmMessa
 	sort.Strings(slots)
 	for _, slot := range slots {
 		e := r.state.Entries[slot]
+		if !deadLetterReplyRange(e.Inbound, e.Reason).present && r.wasAnswered(e) {
+			continue
+		}
 		key := recoveryKey(e.Inbound)
 		m := lines[key]
 		row := e.DeadLetteredAt

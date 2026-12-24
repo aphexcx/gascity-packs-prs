@@ -72,18 +72,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A person's line is tried again within 30 seconds** (gp-57rt3, gp-1xi0) when
   gc did not take it. The pause grew to five minutes for a buffered line and to
   fifteen for a held one. The second failure in a row is mailed once, with the
-  channel and the number of lines.
-- **A start waits up to a minute for its port** (gp-57rt3). A new adapter whose
-  port was still held by the one it replaced quit and stayed down.
+  channel and the number of lines. An alias copy keeps the slow steps.
+- **A line that had arrived no longer holds up the next ones** (gp-57rt3). gc can
+  deliver a line after the post ran out of time, and then answers the next post
+  with `no_route`. The adapter tried for 30 minutes, held every newer line back
+  and called the line lost. It now looks into the session's transcript first.
+- **A start waits up to a minute for its port** (gp-57rt3) and reads no state
+  before it has it. A new adapter whose port was still held by the one it replaced
+  quit and stayed down.
 - **Fewer mails about lines that are over** (gp-57rt3). A hold notice that could
   not be sent is dropped once the line is two hours old, was answered in Slack,
   or its outcome is known. A lost line gives one mail: both senders use one key,
-  and the hold's outcome report no longer repeats it. A line that was answered
-  gives none, and one that is found in the session counts as delivered.
-- **The cap of 500 threads raises no false alarm and loses no reply**
-  (gp-57rt3). It dropped threads that were owed a read, said that their replies
-  were never read, and did not deliver one that was there. They now stay until
-  they are read.
+  and the hold's outcome report no longer repeats it. A line that its session
+  answered gives none.
+- **The cap of 500 threads raises fewer false alarms** (gp-57rt3). It dropped
+  threads that were owed a read, said that their replies were never read, and did
+  not deliver one that was there. They now stay until they are read or ten reads
+  failed. Past 1,000 threads the oldest still goes, with the alarm.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post

@@ -329,8 +329,8 @@ type inboundCoalescer struct {
 	// a mention stream during an outage logs once per backoff step.
 	urgentDeferredAt map[string]time.Duration
 	// stalled mails the operator that gc does not take a channel's lines, and
-	// stallTold holds the channels whose run of failures was told. nil means
-	// no mail. Called without mu held.
+	// stallTold holds the channels whose run of failures is told: false while
+	// the mail is on its way. nil means no mail. Called without mu held.
 	stalled   func(channel string, held int, oldest string) error
 	stallTold map[string]bool
 	// parkedDeadLetters holds entries the rejection ladder retired whose

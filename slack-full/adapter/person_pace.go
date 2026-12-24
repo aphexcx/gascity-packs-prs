@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -24,16 +23,18 @@ func (c *inboundCoalescer) hasPersonPendingLocked(channel string) bool {
 	return false
 }
 
-// heldRetryDelay is the pause before the next post of a held line. A person's
-// line is posted again soon when gc did not take it. An answer keeps the slow
-// steps: a receipt that is unclear about what landed because each post could
-// leave another fragment, and "no route" because more posts change nothing.
-func (r *inboundRecovery) heldRetryDelay(e inboundRecoveryEntry, receipt deliveryReceipt, err error) time.Duration {
-	delay := r.retryDelay(e.RetryStep, receipt, err)
-	if !e.Reaction && fromPerson(e.Inbound) && err != nil && !errors.Is(err, errDeliveryUnvouched) {
-		return min(delay, personRetryPause)
+// dueForAPerson makes a held line that gc did not take go out soon when a
+// person's line waits: this one, or one behind it. An answer of gc keeps the
+// slow steps: after a receipt that is unclear about what landed each post could
+// leave another fragment, and more posts do not change "no route". So does an
+// alias copy: gc does not know a repeated one, and a post that ran out of time
+// may have landed.
+func (e inboundRecoveryEntry) dueForAPerson(now time.Time, personWaits bool) bool {
+	last := e.LastAttemptAt
+	if last.IsZero() {
+		last = e.HeldAt
 	}
-	return delay
+	return personWaits && e.Unanswered && e.AliasSessionID == "" && e.DeadLetteredAt.IsZero() && now.Sub(last) >= personRetryPause
 }
 
 // stallNewsLocked returns the call that tells the operator, once for each run
@@ -41,7 +42,7 @@ func (r *inboundRecovery) heldRetryDelay(e inboundRecoveryEntry, receipt deliver
 // and after a mail that failed at the 4th, 8th, ... one. Caller holds c.mu.
 func (c *inboundCoalescer) stallNewsLocked(channel string) func() {
 	n := c.transientFailures[channel]
-	if c.stalled == nil || c.stallTold[channel] || n < 2 || n&(n-1) != 0 {
+	if _, told := c.stallTold[channel]; c.stalled == nil || told || n < 2 || n&(n-1) != 0 {
 		return nil
 	}
 	held, oldest := 0, ""
@@ -56,13 +57,16 @@ func (c *inboundCoalescer) stallNewsLocked(channel string) func() {
 	if held == 0 {
 		return nil
 	}
-	c.stallTold[channel] = true
+	c.stallTold[channel] = false // on its way
 	return func() {
-		if err := c.stalled(channel, held, oldest); err != nil {
+		err := c.stalled(channel, held, oldest)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if err != nil {
 			log.Printf("coalesce: chan=%s stall mail: %v", channel, err)
-			c.mu.Lock()
 			delete(c.stallTold, channel)
-			c.mu.Unlock()
+		} else if _, stalls := c.stallTold[channel]; stalls {
+			c.stallTold[channel] = true
 		}
 	}
 }

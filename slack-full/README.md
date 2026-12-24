@@ -504,7 +504,7 @@ checking enabled, it offers the oldest eligible line again within 60 seconds.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SLACK_INBOUND_HOLD_CEILING` | `15m` | Maximum interval between reposts. A person's line that gc did not take waits 30 seconds at most |
+| `SLACK_INBOUND_HOLD_CEILING` | `15m` | Maximum interval between reposts. A room or direct line that gc did not take waits 30 seconds at most while a person's line waits in its queue. Alias copies keep the slow steps: gc does not recognize a repeated one |
 | `SLACK_INBOUND_HOLD_BOUND` | `30m` | Hold bound, including a final send or receipt poll |
 | `SLACK_INBOUND_HOLD_NOTICE` | `on` | `off/0/false/no` disable; `on/1/true/yes` or empty enable; trimmed and case-insensitive; other values fail startup |
 | `SLACK_INBOUND_HOLD_NOTICE_ROOMS` | empty | Comma-separated conversation IDs allowed to receive hold notices alongside one-to-one DMs when room notices are enabled. |
@@ -514,9 +514,11 @@ checking enabled, it offers the oldest eligible line again within 60 seconds.
 line was written says so before the line's text: `LATE COPY, not a new message.
 It was written at <time>, more than 10 minutes ago. Check whether it still holds
 before you act on it.` This holds for direct messages, alias copies, buffered
-rooms (each line of a digest by itself) and held or replayed lines, in both
-reminder forms. The age is named in steps, so the text rarely changes between two
-tries: gc finishes its own stuck paste only when the next post has the same text.
+rooms (each line of a digest by itself), held or replayed lines and lines carried
+to a session's next conversation, in both reminder forms. The age is named in
+steps (3, 10 and 30 minutes, then hours and days), so the text rarely changes
+between two tries: gc finishes its own stuck paste only when the next post has the
+same text. The mark does not count when the adapter looks for a copy in a session.
 Reactions carry no mark.
 
 **Lines gc does not take.** When a post of buffered lines fails, the channel
@@ -525,6 +527,10 @@ person's line waits, it is 30 seconds at most. The second failure in a row is
 mailed to the local mayor once for each run of failures, without a wake, with the
 channel and the number of lines. At a restart these lines go to the spool file
 and are delivered by the next start.
+
+**A start** takes its port before it reads any state. While the adapter it
+replaces still holds the port, it tries again every second for a minute, and
+answers gc's health check with `starting`. Without the port it exits with status 1.
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
 receipts, targets and deadlines across restart. Active holds poll pending
@@ -630,7 +636,9 @@ bots, archived channels and permanent edit refusals end that incident's notice.
 
 For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and was written less than twelve hours ago (for unread replies of a thread, for a day after the row).
 
-A line that was answered in Slack raises neither mail: a session reacted to the line, or replied to the line itself. A post elsewhere in its thread is no answer, because that session may never have seen the line. The row stays in the status and in the history. Before the adapter gives up a line whose session it does not know, it reads the transcripts of up to three sessions that posted in the line's thread since. A line found there counts as delivered. When gc never said whether a lost line landed, the mail says that it may have arrived.
+A line that was answered in Slack raises neither mail: each session it was meant for reacted to the line, or replied to the line itself. A post elsewhere in its thread is no answer, because that session may never have seen the line. The row stays in the status and in the history. When gc never said whether a lost line landed, the mail says that it may have arrived.
+
+gc can deliver a line after the adapter's post ran out of time. It then answers the next post with `no_route`, or not at all, and names no session. The adapter looks for such a line in the transcripts of the sessions that the channel's last delivery reached: when gc says `no_route`, and before it gives the line up. If all of them have it, it counts as delivered and the lines behind it go out. With more than three sessions it does not look.
 
 The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
