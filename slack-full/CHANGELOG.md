@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed, and its receipt ends as `no_delivery` with the reason
   `peer_turn_limit`. Delegations and results always arrive and do not count.
 
+- **The install check says what it deletes and what its setting admits**
+  (gp-1t7nq). A run that deletes old record files now writes one log line with
+  how many, the oldest and the newest name. A `FOREIGN` mail that names
+  `SLACK_ENTERPRISE_ID` now also says that the setting admits every
+  installation of the app inside that org. Which files are deleted, which
+  events are refused and when a mail is sent are unchanged.
+
 - **A seat's text is no longer escaped because of the room** (gp-nqoct).
   Company-room replies, syntheses, DMs, group DMs, delegations and results
   now send Slack the same text `publish-to-channel` sends: tags of people and
