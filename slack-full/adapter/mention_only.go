@@ -1131,7 +1131,7 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 			lane.lost(t) // the next start goes on with it
 			continue
 		}
-		lane.ended(cfg, t, inbound, t.detail, t.behindCut() || (t.open != nil && !t.open.postedAt.IsZero()))
+		lane.ended(cfg, t, inbound, t.detail, t.open != nil && !t.open.postedAt.IsZero())
 	}
 	return o
 }
@@ -1270,9 +1270,11 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				ReceivedAt:  inbound.ReceivedAt,
 				Provisional: true,
 			})
+			t.cutBefore = t.cutBefore || mentionOnlyFailures.behindCut(channel, ts, t.binding.SessionID)
 			openMentionOnly(&t, ts, body)
 		}
 		p := stepMentionOnly(cfg, lane, &t, inbound)
+		body = t.open.copied // a repost, and a recovery copy after a hold, repeat it with its marks
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)
 		for attempt := 0; p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
 			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
@@ -1289,6 +1291,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			out.ended = append(out.ended, t)
 			continue
 		}
+		t.cutBefore = t.behindCut() // the next try and the end mind it
 		t.open, t.request, t.detail = nil, nil, p.detail
 		cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
 		ok, receipt := p.accepted, p.receipt
@@ -1305,6 +1308,9 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			// must follow the add), or the message keeps a false permanent
 			// warning (citadel gate r7 Minor).
 			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
+			if t.behindCut() {
+				mentionOnlyFailures.leaveDoubt(channel, ts, t.binding.SessionID) // the twin minds it too
+			}
 			cfg.channelClaims.forget(key)
 			log.Printf("mention-only: FAILED session=%s chan=%s ts=%s reason=%s — claim released for a twin/redelivery retry",
 				t.binding.SessionID, channel, ts, t.reason)
@@ -1479,7 +1485,7 @@ func clearMentionOnlyDispatchFailure(token, channelID, ts string) {
 // forgets the marks and leaves the ⚠️ standing, the conservative side.
 type mentionOnlyFailureMarks struct {
 	mu sync.Mutex
-	m  map[string]map[string]bool
+	m  map[string]map[string]bool // message, then missed session: a copy may stand behind a cut
 }
 
 const mentionOnlyFailureMarksMax = 2048
@@ -1499,8 +1505,26 @@ func (f *mentionOnlyFailureMarks) failed(channel, ts, sessionID string) (first b
 		set = make(map[string]bool)
 		f.m[key] = set
 	}
-	set[sessionID] = true
+	if _, missed := set[sessionID]; !missed {
+		set[sessionID] = false
+	}
 	return !ok
+}
+
+// leaveDoubt notes on a session's miss that a copy may stand behind a cut
+// (lineHidden), for the twin that takes the released claim; behindCut reads it.
+func (f *mentionOnlyFailureMarks) leaveDoubt(channel, ts, sessionID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if set := f.m[channel+"|"+ts]; set != nil {
+		set[sessionID] = true
+	}
+}
+
+func (f *mentionOnlyFailureMarks) behindCut(channel, ts, sessionID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.m[channel+"|"+ts][sessionID]
 }
 
 // recovered drops the session's miss; true when it was the last one the
@@ -1509,8 +1533,8 @@ func (f *mentionOnlyFailureMarks) recovered(channel, ts, sessionID string) (clea
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := channel + "|" + ts
-	set, ok := f.m[key]
-	if !ok || !set[sessionID] {
+	set := f.m[key]
+	if _, missed := set[sessionID]; !missed {
 		return false
 	}
 	delete(set, sessionID)

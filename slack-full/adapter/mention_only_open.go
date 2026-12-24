@@ -48,13 +48,14 @@ type mentionOnlyOpen struct {
 	unsure             bool // a post before the last one had no known end
 	behindCut          bool // see TargetDelivery.BehindCut
 	told               bool
+	copied             string // the last post with its marks: what a repost repeats
 }
 
 // openMentionOnly starts a target whose claim the lane just took. An earlier
 // run can have posted a replayed one at the latest before this start.
 func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 	now := mentionOnlyNow()
-	o := &mentionOnlyOpen{since: now, reminder: reminder, retried: t.retried, behindCut: t.cutBefore}
+	o := &mentionOnlyOpen{since: now, reminder: reminder, copied: reminder, retried: t.retried, behindCut: t.cutBefore}
 	if !t.cameIn.IsZero() && t.cameIn.Before(now) {
 		o.since = t.cameIn
 	}
@@ -131,7 +132,8 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 	if o.firstPostAt.IsZero() {
 		o.firstPostAt = now
 	}
-	return postMentionOnlyInjection(cfg, session, markLateCopy(ts, o.reminder, o.retried, o.behindCut, now), lane.confirm, inbound)
+	o.copied = markLateCopy(ts, o.reminder, o.retried, o.behindCut, now)
+	return postMentionOnlyInjection(cfg, session, o.copied, lane.confirm, inbound)
 }
 
 // triesFor is how long the lane goes on posting a line that does not land: a
@@ -222,19 +224,23 @@ func (l mentionOnlyLane) mail(t mentionOnlyTarget, inbound externalInboundMessag
 	return l.gateway.mailLateLine(f, mentionOnlyNow())
 }
 
-// behindCut reports a target whose line may stand behind a cut (lineHidden).
-func (t mentionOnlyTarget) behindCut() bool { return t.open != nil && t.open.behindCut }
+// behindCut reports a target whose line may stand behind a cut (lineHidden), as
+// this try saw or an earlier one.
+func (t mentionOnlyTarget) behindCut() bool {
+	return t.cutBefore || (t.open != nil && t.open.behindCut)
+}
 
 // ended says that the lane stopped working on a target without a delivery. A
 // mail that fails is tried again beside the lane. Of a bot's line nobody is told,
-// except when it may stand behind a cut.
+// except when it may stand behind a cut. Such a line's end is unknown, whatever
+// ended it.
 func (l mentionOnlyLane) ended(cfg config, t mentionOnlyTarget, inbound externalInboundMessage, detail string, unknown bool) {
 	l.lost(t)
 	l.tellEnded(cfg, t, inbound, detail, unknown)
 }
 
 func (l mentionOnlyLane) tellEnded(cfg config, t mentionOnlyTarget, inbound externalInboundMessage, detail string, unknown bool) {
-	f := lateLineFacts{detail: detail, stopped: true, unknown: unknown, untilRestart: l.durable && t.open == nil && t.detail != ""}
+	f := lateLineFacts{detail: detail, stopped: true, unknown: unknown || t.behindCut(), untilRestart: l.durable && t.open == nil && t.detail != ""}
 	if (!l.person && !t.behindCut()) || l.gateway == nil || l.gateway.sendLateNotice == nil || l.mail(t, inbound, f) {
 		return
 	}
