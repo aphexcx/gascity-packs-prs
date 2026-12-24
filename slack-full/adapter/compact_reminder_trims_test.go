@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -497,5 +498,98 @@ func TestRedriveMovingSeatToAnotherCityDropsView(t *testing.T) {
 	}
 	if !h.gw.turnRules.first("ollie-main") {
 		t.Error("the old city's turn-rules claim was not re-armed")
+	}
+}
+
+// TestRedriveMovingCityKeepsFailedAttemptsView — a redrive that moves a
+// failed target to another city clears the view it froze for the old one, but
+// the stored receipt keeps it with that city: what the failed attempt's body
+// counted, whether it carried the turn rules and which Reply line it had can
+// still be read. A second move adds its view and loses none, and a target
+// that never froze a view gets no entry.
+func TestRedriveMovingCityKeepsFailedAttemptsView(t *testing.T) {
+	gc := newFakeGC(t)
+	df := baseDirectoryFile()
+	bf := baseBindingsFile()
+	h := newCompanyHarness(t, gc.server.URL, &df, &bf, 4)
+	setFixedClock(h)
+	// Only team-c can be reached: a POST to team-b fails for good.
+	h.gw.cfg.companyCityAPIs = map[string]string{"team-c": gc.server.URL}
+
+	ollie, riley := companyBoundTargetKeyPrefix+"ollie-main", companyBoundTargetKeyPrefix+"riley-main"
+	first := &companyRenderView{
+		Delivered: []string{"1700000000.001010", "1700000000.001020"},
+		Rules:     true, FullReply: true, Mark: "mark-1", Record: "record-1",
+	}
+	failed := func(agent, session string, view *companyRenderView) TargetDelivery {
+		return TargetDelivery{
+			Kind: "ambient", Status: companyTargetFailed, Detail: "attempts_exhausted",
+			Agent: agent, Session: session, IdempotencyKey: "ingress:frozen:" + session, View: view,
+		}
+	}
+	r := admitTargetsReceipt(t, h, "1700000000.001050", map[string]TargetDelivery{
+		ollie: failed("ollie", "ollie-main", first),
+		riley: failed("riley", "riley-main", nil),
+	})
+
+	type pastView struct {
+		City string             `json:"city"`
+		View *companyRenderView `json:"view"`
+	}
+	type storedTarget struct {
+		City      string             `json:"city"`
+		Status    string             `json:"status"`
+		View      *companyRenderView `json:"view"`
+		PastViews []pastView         `json:"past_views"`
+	}
+	// redriveTo binds both seats to city, redrives the receipt through the
+	// handler, lets the delivery end and reads the receipt's file.
+	redriveTo := func(city string) map[string]storedTarget {
+		t.Helper()
+		for i := range bf.Bindings {
+			bf.Bindings[i].City = city
+		}
+		if err := os.WriteFile(h.bindPath, marshalBindings(t, bf), 0o600); err != nil {
+			t.Fatalf("write bindings: %v", err)
+		}
+		if err := h.bindStore.Load(h.bindPath, h.dirStore.Snapshot()); err != nil {
+			t.Fatalf("load bindings: %v", err)
+		}
+		if code, out := doRedrive(t, h, map[string]any{"receipt": r.ID, "include_failed": true}); code != http.StatusOK {
+			t.Fatalf("redrive to %s: HTTP %d, body=%+v", city, code, out)
+		}
+		h.wait()
+		data, err := os.ReadFile(h.receipts.pathForID(r.ID))
+		if err != nil {
+			t.Fatalf("read the stored receipt: %v", err)
+		}
+		var stored struct {
+			Targets map[string]storedTarget `json:"targets"`
+		}
+		if err := json.Unmarshal(data, &stored); err != nil {
+			t.Fatalf("decode the stored receipt: %v", err)
+		}
+		return stored.Targets
+	}
+
+	b := redriveTo("team-b")
+	if b[ollie].City != "team-b" || b[ollie].Status != companyTargetFailed || b[ollie].View == nil {
+		t.Fatalf("target after the first move = %+v, want failed in team-b with a view of its own", b[ollie])
+	}
+	want := []pastView{{City: "", View: first}}
+	if !reflect.DeepEqual(b[ollie].PastViews, want) {
+		t.Errorf("past views after the first move = %+v, want the failed attempt's view %+v", b[ollie].PastViews, *first)
+	}
+	if len(b[riley].PastViews) != 0 {
+		t.Errorf("a target that had no view got past views %+v", b[riley].PastViews)
+	}
+
+	c := redriveTo("team-c")
+	if c[ollie].City != "team-c" || c[ollie].Status != companyTargetDelivered {
+		t.Fatalf("target after the second move = %+v, want delivered in team-c", c[ollie])
+	}
+	want = append(want, pastView{City: "team-b", View: b[ollie].View})
+	if !reflect.DeepEqual(c[ollie].PastViews, want) {
+		t.Errorf("past views after the second move and its delivery = %+v, want both failed attempts' views", c[ollie].PastViews)
 	}
 }

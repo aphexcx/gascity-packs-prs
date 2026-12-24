@@ -233,6 +233,10 @@ type TargetDelivery struct {
 	// once-per-run turn rules. Persisted before the first POST so every
 	// redrive renders the same bytes under the same Idempotency-Key.
 	View *companyRenderView `json:"view,omitempty"`
+	// PastViews keeps, oldest first, each view an operator redrive cleared
+	// because the target's city moved. For a person who asks what a failed
+	// attempt's body held; no delivery reads it.
+	PastViews []companyPastView `json:"past_views,omitempty"`
 }
 
 // IngressReceipt is the durable ingress record. It retains the complete

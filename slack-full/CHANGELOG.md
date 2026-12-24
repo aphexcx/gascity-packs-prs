@@ -275,6 +275,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gc slack company-status` and the doctor check `reply-command`
   (`gc slack status --reply-check`). Transcript proofs of acked delivery read
   both envelopes. A gc that predates `envelope_format` keeps its long labels.
+  A `company-redrive` that moves a failed target to another city keeps the
+  failed attempt's frozen render state on that target in the receipt
+  (`past_views`), with the city it was frozen for.
 
 - **The main session's thread context follows its context**. The record the
   thread-context preamble counts against is now kept apart from the
