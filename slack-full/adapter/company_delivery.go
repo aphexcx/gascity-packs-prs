@@ -66,6 +66,10 @@ type companyGateway struct {
 	threadParticipants       map[threadParticipantKey][]threadParticipantEvent
 	threadParticipantsLoaded bool
 
+	// peerTurnsMu makes counting a thread's peer turns and committing one more
+	// a single step (company_peer_limit.go).
+	peerTurnsMu sync.Mutex
+
 	// deliveryFailures counts failed target delivery attempts (retryable
 	// pending, definitive 4xx, and attempts-exhausted), surfaced on
 	// /healthz so silent delivery loss is observable.
@@ -918,15 +922,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				// Admitted but nobody woken (bot author, empty ambient set,
 				// mentioned-but-ineligible with no live-member drift, …): terminal
 				// no_delivery carrying the machine-readable routing reason.
-				if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-					cur.Status = ingressStatusNoDelivery
-					cur.Reason = decision.Reason
-				}); err != nil {
-					log.Printf("company: finalize no_delivery %s: %v", id, err)
-					return deliverError
-				}
-				g.applyTerminalAck(r)
-				return deliverTerminal
+				return g.finalizeNoDelivery(r, decision.Reason)
 			}
 		}
 
@@ -939,6 +935,24 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		if park != "" {
 			g.parkWithReason(r, park)
 			return g.parkAdvanceOutcome(r)
+		}
+
+		// Seats may wake each other only so often in a thread before a human
+		// writes there. Held until the claim below has put this post on the count.
+		releaseTurns := g.holdPeerTurns(frozen)
+		defer releaseTurns()
+		frozen, withheld, err := g.limitPeerInput(dir, r, msg, frozen)
+		if err != nil {
+			log.Printf("company: count peer turns %s: %v", id, err)
+			return deliverError
+		}
+		if len(withheld) > 0 && len(frozen) == 0 {
+			releaseTurns() // a post that wakes nobody adds nothing to the count
+			outcome := g.finalizeNoDelivery(r, wakeReasonPeerTurnLimit)
+			if outcome == deliverTerminal {
+				logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
+			}
+			return outcome
 		}
 
 		// Freeze the synthesis snapshot for the peer_result leg (at most one per
@@ -981,6 +995,10 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}); err != nil {
 			log.Printf("company: claim routing %s: %v", id, err)
 			return deliverError
+		}
+		releaseTurns()
+		if len(withheld) > 0 {
+			logPeerTurnLimit(r, receiptRootTS(r, msg), authorAgent, withheld)
 		}
 	}
 
@@ -1211,6 +1229,21 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	return deliverPending
 }
 
+// finalizeNoDelivery ends a room receipt that wakes nobody: terminal
+// no_delivery with its machine-readable reason, and the terminal ack (which
+// only takes the 👀 off).
+func (g *companyGateway) finalizeNoDelivery(r *IngressReceipt, reason string) deliverOutcome {
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		cur.Status = ingressStatusNoDelivery
+		cur.Reason = reason
+	}); err != nil {
+		log.Printf("company: finalize no_delivery %s: %v", r.ID, err)
+		return deliverError
+	}
+	g.applyTerminalAck(r)
+	return deliverTerminal
+}
+
 // parkAdvanceOutcome classifies a freezeWakes-park exit: a correlation park
 // that terminalized under the S7 budget (correlation_recovery_exhausted) is a
 // committed terminal state; any other park is pre-claim. Both advance the chain,
@@ -1239,6 +1272,8 @@ type frozenWake struct {
 	// resolves its session via dm_bindings (failed_dm_unbound when absent) rather
 	// than the room-binding-only path.
 	RosterDriftOverlay bool
+	// AwaitsResult is peerWake.AwaitsResult.
+	AwaitsResult bool
 }
 
 // freezeWakes converts a RouteDecision into frozen wakes. Human decisions map
@@ -1289,7 +1324,7 @@ func (g *companyGateway) freezeWakes(dir *CompanyDirectory, room *CompanyRoom, m
 		return nil, park
 	}
 	for _, pw := range peerWakes {
-		frozen = append(frozen, frozenWake{Agent: pw.Agent, Kind: pw.Kind, DelegationKey: pw.DelegationKey, Snapshot: pw.Snapshot})
+		frozen = append(frozen, frozenWake{Agent: pw.Agent, Kind: pw.Kind, DelegationKey: pw.DelegationKey, Snapshot: pw.Snapshot, AwaitsResult: pw.AwaitsResult})
 	}
 	return frozen, ""
 }

@@ -999,7 +999,7 @@ def test_company_peer_delegation_posts_result(
     assert rc_code == 0
     assert len(captured) == 1
     p = captured[0]["payload"]
-    # Acting agent's own token, requester the only live mention, into the root.
+    # Acting agent's own token, the requester mentioned first, into the root.
     assert captured[0]["token"] == "xoxb-riley"
     assert p["text"].startswith("<@U0AAAAAA1> ")
     assert p["thread_ts"] == "1700000000.000100"
@@ -1008,11 +1008,8 @@ def test_company_peer_delegation_posts_result(
     assert p["metadata"]["event_payload"]["delegation_ts"] == "1700000000.000500"
 
 
-def test_company_peer_result_posts_synthesis_no_agent_mentions(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, reply_users) -> None:
-    import slack_company_admin as admin
-
-    monkeypatch.setattr(admin, "_internal_request", lambda *_: (200, {"bot_user_ids": ["U0AAAAAA2"]}))
+def test_company_peer_result_posts_synthesis_as_written(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, adapter_handles) -> None:
     rc, _common = _import_modules()
     outbound = _import_outbound()
     _setup_company(outbound, tmp_path)
@@ -1028,15 +1025,15 @@ def test_company_peer_result_posts_synthesis_no_agent_mentions(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", "<@U12345678> says <b>42</b> & <!here> <@U0AAAAAA2> <@UUNKNOWN>"])
+    body = "<@U12345678> says <b>42</b> & <!here> <@U0AAAAAA2> <@UUNKNOWN>"
+    rc_code = rc.main(["--body", body])
     assert rc_code == 0
     p = captured[0]["payload"]
     assert captured[0]["token"] == "xoxb-ollie"
     assert p["thread_ts"] == "1700000000.000100"
-    assert p["text"] == ("<@U12345678> says <b>42</b> & &lt;!here&gt; "
-                         "&lt;@U0AAAAAA2&gt; &lt;@UUNKNOWN&gt;")
-    # Synthesis is now durable-intent-backed: it carries a reconcile-only
-    # metadata nonce (inert to the router — no live mention wakes anyone).
+    assert p["text"] == body
+    # Synthesis is durable-intent-backed: it carries a reconcile-only metadata
+    # nonce, which the router does not read.
     assert p["metadata"]["event_type"] == "gc_delegation_synthesis"
     assert p["metadata"]["event_payload"]["nonce"].startswith("gcs-")
 
@@ -1109,10 +1106,10 @@ def test_no_company_pointer_falls_through_to_legacy(
     assert captured["url"].endswith("/extmsg/outbound")
 
 
-def test_company_peer_input_posts_root_reply_no_mentions(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+def test_company_peer_input_posts_root_reply_as_written(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path, adapter_handles) -> None:
     """P-A: a keyless peer_input wake replies into the thread root with the
-    acting token and no live mentions — no delegation record involved."""
+    acting token — no delegation record involved, no mention added."""
     rc, _common = _import_modules()
     outbound = _import_outbound()
     _setup_company(outbound, tmp_path)
@@ -1134,8 +1131,7 @@ def test_company_peer_input_posts_root_reply_no_mentions(
     p = captured[0]["payload"]
     assert captured[0]["token"] == "xoxb-riley"
     assert p["thread_ts"] == "1700000000.000100"
-    assert "<@" not in p["text"]  # no live agent mentions
-    assert "<b>" in p["text"] and "&" in p["text"]
+    assert p["text"] == "on it <b> & @here"
     assert "metadata" not in p  # ordinary reply carries no gc metadata
 
 

@@ -10,6 +10,7 @@ import { signatureHeader } from "../src/meta.js";
 import worker from "../src/index.js";
 import {
   bsuid,
+  changeAs,
   DAY,
   flakyDb,
   HOUR,
@@ -28,6 +29,28 @@ import {
 } from "./harness.js";
 
 const CLOSE = DAY - 120; // the window's length after the margin
+
+/** The gateway's own lines, as the person reads them. */
+const CANNED = "This is Dynasty Computer. To connect, send the six-digit code from your page: press Get my code there.";
+const WRONG_CODE =
+  "That code didn't work. Press Get my code on your page once more and send the six digits it shows. A new code replaces the old one, and each lasts a day.";
+const TOO_MANY_CODES =
+  "That was too many tries from this phone. Codes work again 24 hours after your first try. Until then, please ask the person who set this up for you.";
+const welcomeTo = (name: string) => `You're connected to ${name}'s AI super employee. Say hi.`;
+
+/** Every text the gateway sent this phone's user id, oldest first. */
+const heard = (t: ReturnType<typeof setup>, wa: string) =>
+  t.graph.sends().filter((c) => c.body?.recipient === userOf(wa)).map((c) => c.body?.text.body);
+/** The code attempts counted for this phone's user id (null: no row). */
+const attemptsOf = async (wa: string) =>
+  (await env.DB.prepare("SELECT code_attempts FROM unknown_senders WHERE sender_key = ?").bind(userOf(wa)).first<{ code_attempts: number }>())
+    ?.code_attempts ?? null;
+/** The i-th six-digit code no city ever made: the tests share one D1, so a neighbour of a code can be another's. */
+const deadCode = async (i = 0) => {
+  const { results } = await env.DB.prepare("SELECT code FROM invite_codes").all<{ code: string }>();
+  const made = new Set(results.map((r) => r.code));
+  for (let n = 100_000; ; n++) if (!made.has(String(n)) && i-- === 0) return String(n);
+};
 
 describe("Meta side: the verify handshake", () => {
   it("echoes hub.challenge only for the verify token", async () => {
@@ -122,28 +145,26 @@ describe("Meta side: routing by phone", () => {
 
   it("a live invite code binds the phone, marks the code used, appends the joined entry and sends the welcome once", async () => {
     const t = setup();
-    const city = await t.enrollCity("Example City");
+    const city = await t.enrollCity("Example Works");
     const code = await t.invite(city);
     const wa = phone();
-    const { res, wamid } = await t.say(wa, ` ${code} `, { name: "Taylor" });
+    const { res, wamid } = await t.say(wa, ` ${code} `, { name: "Example Owner" });
     expect(res.status).toBe(200);
     const deliveries = (await t.inbox(city)).body.deliveries;
     expect(deliveries).toHaveLength(1);
-    expect(deliveries[0]).toMatchObject({ kind: "joined", wa_id: wa, profile_name: "Taylor" });
+    expect(deliveries[0]).toMatchObject({ kind: "joined", wa_id: wa, profile_name: "Example Owner" });
     expect(deliveries[0].message.id).toBe(wamid);
     const used = await env.DB.prepare("SELECT used_at FROM invite_codes WHERE code = ?").bind(code).first<{ used_at: number }>();
     expect(used?.used_at).toBe(t.clock.now);
     const welcome = t.graph.sends();
     expect(welcome).toHaveLength(1);
-    expect(welcome[0]!.body).toMatchObject({ recipient: userOf(wa), type: "text", text: { body: "You're connected to Example City's mayor. Say hi." } });
-    // The code is spent: a second phone texting it is a stranger, who hears the canned line and
-    // never a welcome.
+    expect(welcome[0]!.body).toMatchObject({ recipient: userOf(wa), type: "text", text: { body: welcomeTo("Example Works") } });
+    // The code is spent: a second phone texting it hears that it did not work (gp-s0eb8), never a
+    // welcome.
     const other = phone();
     await t.say(other, code);
     expect((await t.inbox(city)).body.deliveries).toHaveLength(1);
-    expect(t.graph.sends().filter((c) => c.body?.recipient === userOf(other)).map((c) => c.body?.text.body)).toEqual([
-      "This number serves Dynasty cities. Ask your city for an invite code.",
-    ]);
+    expect(t.graph.sends().filter((c) => c.body?.recipient === userOf(other)).map((c) => c.body?.text.body)).toEqual([WRONG_CODE]);
   });
 
   it("a payload carrying the invite text twice binds once and welcomes once", async () => {
@@ -169,7 +190,7 @@ describe("Meta side: routing by phone", () => {
     await t.say(stranger, "still there?");
     const lines = t.graph.sends().filter((c) => c.body?.recipient === userOf(stranger));
     expect(lines).toHaveLength(1);
-    expect(lines[0]!.body?.text.body).toBe("This number serves Dynasty cities. Ask your city for an invite code.");
+    expect(lines[0]!.body?.text.body).toBe(CANNED);
     t.clock.now += DAY + 1;
     await t.say(stranger, "a week later");
     expect(t.graph.sends().filter((c) => c.body?.recipient === userOf(stranger))).toHaveLength(2);
@@ -454,6 +475,363 @@ describe("Meta side: invite-code edges", () => {
     t.clock.now = T0 + 8 * DAY;
     expect((await t.gateway.maintain()).code_wamids_deleted).toBeGreaterThanOrEqual(1);
     expect(await kept()).toBe(0);
+  });
+});
+
+describe("Meta side: the invite code as people send it (gp-s0eb8)", () => {
+  const halves = (code: string) => [code.slice(0, 3), code.slice(3)] as const;
+
+  it.each<[string, (a: string, b: string) => string]>([
+    ["a space", (a, b) => `${a} ${b}`],
+    ["a no-break space", (a, b) => `${a}\u00a0${b}`],
+    ["a narrow no-break space", (a, b) => `${a}\u202f${b}`],
+    ["a dash", (a, b) => `${a}-${b}`],
+    ["a no-break hyphen", (a, b) => `${a}\u2011${b}`],
+    ["an en dash", (a, b) => `${a}\u2013${b}`],
+    ["an em dash", (a, b) => `${a}\u2014${b}`],
+    ["nothing, with white space around it", (a, b) => `\n ${a}${b}\u00a0\n`],
+    ["nothing, inside a left-to-right mark and its pop", (a, b) => `\u202a${a}${b}\u202c`],
+    ["a space, with direction marks and white space around it", (a, b) => ` \u200e\u2066${a} ${b}\u2069\u200f \n`],
+  ])("a live code with %s between its halves joins the person", async (_name, as) => {
+    const t = setup();
+    const city = await t.enrollCity("Example Works");
+    const wa = phone();
+    const code = await t.invite(city);
+    const [a, b] = halves(code);
+    const { res, wamid } = await t.say(wa, as(a, b));
+    expect(res.status).toBe(200);
+    const deliveries = (await t.inbox(city)).body.deliveries;
+    expect(deliveries).toHaveLength(1);
+    // The box finds the invite's own settings (consent, hours, zone) by the code in this text, so it
+    // is handed the bare six digits however they were written.
+    expect(deliveries[0]).toMatchObject({ kind: "joined", message: { id: wamid, type: "text", text: { body: code } } });
+    expect(heard(t, wa)).toEqual([welcomeTo("Example Works")]);
+  });
+
+  it.each<[string, (code: string, other: string) => string]>([
+    ["seven digits", (code) => `${code}7`],
+    ["seven digits with a space", (code) => `${code.slice(0, 3)} ${code.slice(3)}7`],
+    ["seven digits with a dash", (code) => `7${code.slice(0, 3)}-${code.slice(3)}`],
+    ["two codes", (code, other) => `${code} ${other}`],
+    ["two codes on two lines", (code, other) => `${code}\n${other}`],
+    ["a code inside a sentence", (code) => `my code is ${code}`],
+    ["a code with a full stop", (code) => `${code}.`],
+    ["a space in another place", (code) => `${code.slice(0, 2)} ${code.slice(2)}`],
+    ["two spaces between the halves", (code) => `${code.slice(0, 3)}  ${code.slice(3)}`],
+    ["a dash with spaces beside it", (code) => `${code.slice(0, 3)} - ${code.slice(3)}`],
+    ["the halves on two lines", (code) => `${code.slice(0, 3)}\n${code.slice(3)}`],
+  ])("%s is an ordinary text: no attempt, no join, the canned line alone", async (_name, as) => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const other = await t.enrollCity();
+    const wa = phone();
+    await t.say(wa, as(await t.invite(city), await t.invite(other)));
+    expect((await t.inbox(city)).body.deliveries).toEqual([]);
+    expect((await t.inbox(other)).body.deliveries).toEqual([]);
+    expect(await attemptsOf(wa)).toBe(0);
+    expect(heard(t, wa)).toEqual([CANNED]);
+  });
+
+  it.each<[string, (code: string) => string]>([
+    ["six digits", (code) => code],
+    ["six digits with a space", (code) => `${code.slice(0, 3)} ${code.slice(3)}`],
+    ["six digits with a dash", (code) => `${code.slice(0, 3)}-${code.slice(3)}`],
+    ["a sentence with six digits in it", (code) => `the order number is ${code}, please check it`],
+  ])("an owner's own text of %s reaches their city as before, and hears nothing from the gateway", async (_name, as) => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const other = await t.enrollCity();
+    const wa = await t.join(city);
+    const before = heard(t, wa);
+    // A live code of another city, and digits that are no code at all.
+    for (const code of [await t.invite(other), "000000"]) {
+      const { res, wamid } = await t.say(wa, as(code));
+      expect(res.status).toBe(200);
+      expect((await t.inbox(city)).body.deliveries.find((d: any) => d.message?.id === wamid)).toMatchObject({ kind: "message", message: { text: { body: as(code) } } });
+    }
+    expect((await t.inbox(other)).body.deliveries).toEqual([]);
+    expect(heard(t, wa)).toEqual(before);
+  });
+});
+
+describe("Meta side: a code that did not join is answered (gp-s0eb8)", () => {
+  it("a code nobody made, an expired one, a replaced one and a used one each hear that it did not work, at the user id, and no canned line with it", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const expired = await t.invite(await t.enrollCity()); // a city of its own: a city's next code deletes this row
+    t.clock.now += DAY;
+    const replaced = await t.invite(city);
+    const used = await t.invite(city);
+    await t.say(phone(), used);
+    const joined = (await t.held(city)).length;
+    for (const code of [await deadCode(), expired, replaced, used]) {
+      const wa = phone();
+      expect((await t.say(wa, `${code.slice(0, 3)} ${code.slice(3)}`)).res.status).toBe(200);
+      expect(heard(t, wa)).toEqual([WRONG_CODE]);
+      expect(await attemptsOf(wa)).toBe(1);
+    }
+    expect((await t.held(city)).length).toBe(joined);
+    expect(t.graph.sends().at(-1)!.body).not.toHaveProperty("to");
+  });
+
+  it("the canned line of minutes ago does not silence it, and a wrong code does not spend the canned line", async () => {
+    const t = setup();
+    const wrong = await deadCode();
+    const wa = phone();
+    await t.say(wa, "example text 1");
+    t.clock.now += 8 * 60;
+    await t.say(wa, wrong);
+    expect(heard(t, wa)).toEqual([CANNED, WRONG_CODE]);
+    const other = phone();
+    await t.say(other, wrong);
+    await t.say(other, "example text 1");
+    await t.say(other, "example text 2");
+    expect(heard(t, other)).toEqual([WRONG_CODE, CANNED]);
+    // Nor do four tries of a day; the fifth ends it, since the canned line would ask for a sixth.
+    const [fourth, fifth] = [phone(), phone()];
+    for (let i = 0; i < 4; i++) for (const wa of [fourth, fifth]) await t.say(wa, await deadCode(i));
+    await t.say(fifth, await deadCode(4));
+    for (const wa of [fourth, fifth]) await t.say(wa, "example text 1");
+    expect(heard(t, fourth)).toEqual([...Array(4).fill(WRONG_CODE), CANNED]);
+    expect(heard(t, fifth)).toEqual([...Array(4).fill(WRONG_CODE), TOO_MANY_CODES]);
+  });
+
+  /** The five wrong tries that lock a phone, all at the clock's present moment. */
+  const lock = async (t: ReturnType<typeof setup>, wa: string) => {
+    for (let i = 0; i < 5; i++) await t.say(wa, await deadCode(i));
+  };
+  const LOCKED = [...Array(4).fill(WRONG_CODE), TOO_MANY_CODES];
+
+  it("the first four tries that do not join hear how to get a new code, the fifth that codes are locked, since a sixth is refused even when right; a right fifth joins", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const code = await t.invite(city);
+    const wa = phone();
+    await lock(t, wa);
+    expect(heard(t, wa)).toEqual(LOCKED);
+    await t.say(wa, code);
+    expect((await t.inbox(city)).body.deliveries).toEqual([]);
+    const other = phone();
+    for (let i = 0; i < 4; i++) await t.say(other, await deadCode(i));
+    await t.say(other, code);
+    expect(heard(t, other)).toEqual([...Array(4).fill(WRONG_CODE), welcomeTo(city.name)]);
+  });
+
+  it("locked in the evening, a good code the next morning, 13 hours after the first try, is told so and does not join; 24 hours after the first try one joins", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const wa = phone();
+    const evening = T0 + 12 * HOUR; // 20:00 UTC
+    for (let i = 0; i < 5; i++) {
+      t.clock.now = evening + i * 120;
+      await t.say(wa, await deadCode(i));
+    }
+    expect(heard(t, wa)).toEqual(LOCKED);
+    t.clock.now = evening + 13 * HOUR; // 09:00 the next morning
+    await t.say(wa, await t.invite(city));
+    expect(heard(t, wa)).toEqual([...LOCKED, TOO_MANY_CODES]);
+    expect((await t.inbox(city)).body.deliveries).toEqual([]);
+    t.clock.now = evening + DAY - 1;
+    await t.say(wa, await t.invite(city));
+    expect(heard(t, wa)).toEqual([...LOCKED, TOO_MANY_CODES, TOO_MANY_CODES]);
+    t.clock.now = evening + DAY; // from the first try, not from the fifth or the last
+    await t.say(wa, await t.invite(city));
+    expect(heard(t, wa)).toEqual([...LOCKED, TOO_MANY_CODES, TOO_MANY_CODES, welcomeTo(city.name)]);
+  });
+
+  it("while a phone is locked its codes hear the line at most once an hour, counted from the last time it was told and not from the last code; its other texts hear nothing", async () => {
+    const t = setup();
+    const wa = phone();
+    await lock(t, wa);
+    const told = () => heard(t, wa).length - LOCKED.length;
+    const sent: Array<[number, number]> = []; // minutes after the fifth try, times told since
+    for (const minute of [0, 40, 59, 60, 100, 119, 120, 121]) {
+      t.clock.now = T0 + minute * 60;
+      await t.say(wa, await deadCode());
+      await t.say(wa, `example text ${minute}`);
+      sent.push([minute, told()]);
+    }
+    expect(sent).toEqual([[0, 0], [40, 0], [59, 0], [60, 1], [100, 1], [119, 1], [120, 2], [121, 2]]);
+    expect(heard(t, wa).slice(LOCKED.length)).toEqual([TOO_MANY_CODES, TOO_MANY_CODES]);
+  });
+
+  it("a locked code Meta delivers again an hour later is not told a second time", async () => {
+    const t = setup();
+    const wa = phone();
+    for (let i = 0; i < 4; i++) await t.say(wa, await deadCode(i));
+    const wrong = await deadCode();
+    const { wamid } = await t.say(wa, wrong);
+    t.clock.now += HOUR;
+    await t.say(wa, wrong, { wamid, ts: T0 });
+    expect(heard(t, wa)).toEqual(LOCKED);
+  });
+
+  it("a phone the gateway before this one left locked hears the line on its next code", async () => {
+    const t = setup();
+    const wa = phone();
+    await env.DB.prepare("INSERT INTO unknown_senders (sender_key, last_replied_at, code_attempts, attempts_since) VALUES (?, ?, 6, ?)")
+      .bind(userOf(wa), T0 - HOUR, T0 - HOUR)
+      .run();
+    await t.say(wa, await deadCode());
+    await t.say(wa, await deadCode());
+    expect(heard(t, wa)).toEqual([TOO_MANY_CODES]);
+  });
+
+  it("the day over, a locked phone starts anew: an ordinary text hears the canned line, a wrong code how to get a new one, a live one joins", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const wa = phone();
+    await lock(t, wa);
+    t.clock.now += DAY - 1;
+    await t.say(wa, "example text 1");
+    expect(heard(t, wa)).toEqual(LOCKED);
+    t.clock.now += 1;
+    await t.say(wa, "example text 2");
+    await t.say(wa, await deadCode());
+    await t.say(wa, await t.invite(city));
+    expect(heard(t, wa)).toEqual([...LOCKED, CANNED, WRONG_CODE, welcomeTo(city.name)]);
+  });
+
+  it("a wrong code Meta delivers again, in the same payload or later, is answered once", async () => {
+    const t = setup();
+    const wa = phone();
+    const wamid = `wamid.${uniq()}`;
+    const payload = textPayload(wa, await deadCode(), { wamid, ts: t.clock.now });
+    const { messages } = payload.entry[0].changes[0].value;
+    messages.push(JSON.parse(JSON.stringify(messages[0])));
+    expect((await t.webhook(payload)).status).toBe(200);
+    expect((await t.webhook(payload)).status).toBe(200);
+    t.clock.now += 7 * DAY;
+    expect((await t.webhook(payload)).status).toBe(200);
+    expect(heard(t, wa)).toEqual([WRONG_CODE]);
+    expect(await attemptsOf(wa)).toBe(1);
+  });
+
+  it("a code that did join, delivered again by Meta, never hears that it did not work: not while its owner is bound, not after the operator's unbind", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const code = await t.invite(city);
+    const wa = phone();
+    const text = `${code.slice(0, 3)} ${code.slice(3)}`;
+    const { wamid } = await t.say(wa, text);
+    expect((await t.say(wa, text, { wamid, ts: T0 })).res.status).toBe(200);
+    t.clock.now += HOUR;
+    expect((await t.say(wa, text, { wamid, ts: T0 })).res.status).toBe(200);
+    await t.unbind(userOf(wa));
+    expect((await t.say(wa, text, { wamid, ts: T0 })).res.status).toBe(200);
+    expect(heard(t, wa)).toEqual([welcomeTo(city.name)]);
+    expect((await t.held(city)).map((d) => d.kind)).toEqual(["joined"]);
+  });
+
+  it("a wrong code and then the right one in one payload are answered in that order; an earlier wrong code Meta delivers only after the join hears nothing", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const code = await t.invite(city);
+    const wa = phone();
+    t.clock.now += 60;
+    const payload = textPayload(wa, await deadCode(), { wamid: `wamid.${uniq()}`, ts: t.clock.now });
+    const { messages } = payload.entry[0].changes[0].value;
+    messages.push({ ...messages[0], id: `wamid.${uniq()}`, text: { body: code } });
+    expect((await t.webhook(payload)).status).toBe(200);
+    const answers = [WRONG_CODE, welcomeTo(city.name)];
+    expect(heard(t, wa)).toEqual(answers);
+    await t.say(wa, await deadCode(1), { ts: T0 });
+    expect(heard(t, wa)).toEqual(answers);
+    expect((await t.held(city)).map((d) => d.kind)).toEqual(["joined"]);
+  });
+
+  it("an answer Meta refuses is counted and logged by name alone, never a 5xx to Meta, and is not tried again on a redelivery", async () => {
+    const t = setup();
+    const wa = phone();
+    const was = await t.stat("code_answer_failed");
+    t.graph.failNext({ status: 500, body: { error: { code: 1, message: `An unknown error occurred for ${wa}` } } });
+    const wrong = await deadCode();
+    const first = await t.say(wa, wrong);
+    expect(first.res.status).toBe(200);
+    expect((await t.say(wa, wrong, { wamid: first.wamid })).res.status).toBe(200);
+    expect(heard(t, wa)).toEqual([WRONG_CODE]); // the one refused call
+    expect(await t.stat("code_answer_failed")).toBe(was + 1);
+    expect(t.logs).toContainEqual({ event: "code_answer_failed", meta_status: 500, meta_code: 1 });
+    await t.say(wa, await deadCode(1));
+    expect(t.logs.filter((e) => e.event === "webhook").map((e) => e.code_answers)).toEqual([0, 0, 1]);
+    for (const line of t.logs.map((e) => JSON.stringify(e))) for (const needle of [wa, userOf(wa), wrong]) expect(line).not.toContain(needle);
+  });
+
+  it.each<[string, () => Promise<null>]>([
+    ["finds no row", async () => null],
+    ["fails", async () => { throw new Error("D1_ERROR: storage unavailable"); }],
+  ])("a welcome whose read after the join %s still goes, naming neither a city nor a mayor, and the payload's other texts are still answered", async (_name, first) => {
+    const db = {
+      prepare: (q: string) => (q.startsWith("SELECT c.name, p.user_id") ? { bind: () => ({ first }) } : env.DB.prepare(q)),
+      batch: (s: D1PreparedStatement[]) => env.DB.batch(s),
+      exec: (q: string) => env.DB.exec(q),
+    } as unknown as D1Database;
+    const t = setup({ db });
+    const [wa, other] = [phone(), phone()];
+    const payload = textPayload(wa, await t.invite(await t.enrollCity()), { wamid: `wamid.${uniq()}`, ts: t.clock.now });
+    const { messages } = payload.entry[0].changes[0].value;
+    messages.push({ ...messages[0], from: other, from_user_id: userOf(other), id: `wamid.${uniq()}`, text: { body: await deadCode() } });
+    expect((await t.webhook(payload)).status).toBe(200);
+    expect(heard(t, wa)).toEqual(["You're connected to your AI super employee. Say hi."]);
+    expect(heard(t, other)).toEqual([WRONG_CODE]);
+  });
+
+  it("a refused sixth try stays refused: Meta's redelivery of it, once a new day has begun, neither joins nor is answered", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const code = await t.invite(city);
+    const wa = phone();
+    await lock(t, wa);
+    const sixth = await t.say(wa, code);
+    t.clock.now += DAY;
+    await t.say(wa, await deadCode());
+    const answers = [...LOCKED, WRONG_CODE];
+    expect(heard(t, wa)).toEqual(answers);
+    expect((await t.say(wa, code, { wamid: sixth.wamid, ts: T0 })).res.status).toBe(200); // live when Meta stamped it
+    expect(heard(t, wa)).toEqual(answers);
+    expect((await t.inbox(city)).body.deliveries).toEqual([]);
+    expect(await attemptsOf(wa)).toBe(1);
+  });
+
+  it("a wrong code delivered again after the cron let its sender's row go costs no try of the new day", async () => {
+    const t = setup();
+    const wa = phone();
+    const wrong = await deadCode();
+    const { wamid } = await t.say(wa, wrong);
+    t.clock.now += DAY;
+    await t.gateway.maintain();
+    expect(await attemptsOf(wa)).toBeNull();
+    expect((await t.say(wa, wrong, { wamid, ts: T0 })).res.status).toBe(200);
+    expect(await attemptsOf(wa)).toBeNull();
+    expect(heard(t, wa)).toEqual([WRONG_CODE]);
+  });
+
+  it("a wrong code whose write failed is not answered then; Meta's redelivery is, once", async () => {
+    const flaky = flakyDb();
+    const t = setup({ db: flaky.db });
+    const wrong = await deadCode();
+    const wa = phone();
+    flaky.arm(0);
+    const first = await t.say(wa, wrong);
+    expect(first.res.status).toBe(500);
+    expect(heard(t, wa)).toEqual([]);
+    expect((await t.say(wa, wrong, { wamid: first.wamid })).res.status).toBe(200);
+    expect(heard(t, wa)).toEqual([WRONG_CODE]);
+  });
+
+  it("six digits an owner sent under the user id a number change replaced are the owner's text: delivered, no answer", async () => {
+    const t = setup();
+    const city = await t.enrollCity();
+    const wa = phone();
+    const [user, next] = [bsuid(), bsuid()];
+    await t.joinAs(city, { wa, user });
+    const calls = t.graph.sends().length;
+    t.clock.now += HOUR;
+    const change = changeAs("user_changed_number", { from: wa, previousUser: user, newUser: next, newWa: phone() }, { wamid: `wamid.${uniq()}`, ts: t.clock.now });
+    expect((await t.webhook(change)).status).toBe(200);
+    const late = await t.sayAs({ wa, user }, "000 000", { ts: t.clock.now - 60 });
+    expect((await t.inbox(city)).body.deliveries.find((d: any) => d.message?.id === late.wamid)).toMatchObject({ kind: "message", conversation_id: user });
+    expect(t.graph.sends()).toHaveLength(calls);
   });
 });
 
@@ -1350,6 +1728,10 @@ describe("Health, logs, the entry point", () => {
     await t.say(wa, code, { name: "Taylor Owner" });
     await t.say(wa, "the vault code is 4242");
     await t.say(stranger, "who is this");
+    const wrong = await deadCode();
+    await t.say(stranger, wrong);
+    t.graph.failNext({ status: 400, body: { error: { code: 131026, message: `Undeliverable to ${stranger}: ${wrong}` } } });
+    await t.say(stranger, wrong);
     t.graph.failNext({ status: 400, body: { error: { code: 131047, message: `Re-engagement message to ${wa}` } } });
     await t.send(city, { to: wa, idempotency_key: uniq(), type: "text", text: "a private reply" });
     await t.send(city, { to: wa, idempotency_key: uniq(), type: "text", text: "a private reply 2" });
@@ -1364,11 +1746,11 @@ describe("Health, logs, the entry point", () => {
     await t.gateway.maintain();
     const lines = [...t.logs, ...broken.logs].map((e) => JSON.stringify(e));
     const events = new Set([...t.logs, ...broken.logs].map((e) => e.event));
-    for (const e of ["webhook", "send", "send_failed", "send_refused", "webhook_refused", "webhook_store_failed", "invite_minted", "city_enrolled", "wake_failed"]) {
+    for (const e of ["webhook", "send", "send_failed", "send_refused", "webhook_refused", "webhook_store_failed", "invite_minted", "city_enrolled", "wake_failed", "code_answer_failed"]) {
       expect(events).toContain(e);
     }
     expect(lines.length).toBeGreaterThan(0);
-    for (const needle of [wa, wa.slice(2), stranger, "4242", "vault", "private reply", "Taylor", code, city.token, city.id, SECRETS.app, SECRETS.access, SECRETS.verify, SECRETS.admin]) {
+    for (const needle of [wa, wa.slice(2), stranger, "4242", "vault", "private reply", "Taylor", code, wrong, city.token, city.id, SECRETS.app, SECRETS.access, SECRETS.verify, SECRETS.admin]) {
       for (const line of lines) expect(line).not.toContain(needle);
     }
   });

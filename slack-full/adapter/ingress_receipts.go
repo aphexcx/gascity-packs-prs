@@ -295,11 +295,12 @@ type IngressReceipt struct {
 	ThreadRootTS string `json:"thread_root_ts,omitempty"`
 	NeverSilent  bool   `json:"never_silent,omitempty"` // enabled at fresh human admission; absent on historical receipts
 	// ThreadParticipantAgent records the directory agent whose authenticated
-	// company-bot identity authored this message in a thread. It is written only
-	// after bots.info-backed corroboration, and lets later untagged human replies
-	// derive ambient readers from the durable receipt ledger across restarts.
-	// Empty for root posts, humans, unknown bots, switchboard self-events, DMs,
-	// and company agents that are not declared members of the room.
+	// company-bot identity authored this message (as a thread root or in-thread
+	// reply). It is written only after bots.info-backed corroboration, and lets
+	// later untagged human replies derive ambient readers from the durable
+	// receipt ledger across restarts. Empty for humans, unknown bots,
+	// switchboard self-events, DMs, and company agents that are not declared
+	// members of the room.
 	ThreadParticipantAgent string                    `json:"thread_participant_agent,omitempty"`
 	Targets                map[string]TargetDelivery `json:"targets,omitempty"`
 	Reason                 string                    `json:"reason,omitempty"` // parked/no_delivery/failed detail
@@ -665,6 +666,31 @@ func (s *IngressReceiptStore) List() ([]*IngressReceipt, error) {
 		}
 		return out[i].Origin.TS < out[j].Origin.TS
 	})
+	return out, nil
+}
+
+// ThreadReceipts returns the room receipts of one thread, terminal or not, in
+// no particular order. It takes no lock, so admission does not wait for it:
+// every write replaces a receipt file whole. An unreadable file is skipped; the
+// sweep quarantines it.
+func (s *IngressReceiptStore) ThreadReceipts(teamID, channelID, rootTS string) ([]*IngressReceipt, error) {
+	paths, err := s.receiptFiles()
+	if err != nil {
+		return nil, err
+	}
+	prefix := receiptRoomPrefix(teamID, channelID)
+	var out []*IngressReceipt
+	for _, p := range paths {
+		if !strings.HasPrefix(filepath.Base(p), prefix) {
+			continue
+		}
+		r, rerr := s.readReceiptFile(p)
+		if rerr != nil || r.Kind != "" || r.ThreadRootTS != rootTS ||
+			r.Origin.TeamID != teamID || r.Origin.ChannelID != channelID {
+			continue
+		}
+		out = append(out, r)
+	}
 	return out, nil
 }
 
@@ -1562,11 +1588,13 @@ func isTerminalStatus(status string) bool {
 // two distinct origins can never collide even if their sanitized readable
 // forms would.
 func receiptID(o ReceiptOrigin) string {
-	readable := safeStorageID(o.TeamID, "team") + "-" +
-		safeStorageID(o.ChannelID, "chan") + "-" +
-		safeStorageID(o.TS, "ts")
 	sum := sha256.Sum256([]byte(o.TeamID + "\x00" + o.ChannelID + "\x00" + o.TS))
-	return "in-" + readable + "-" + hex.EncodeToString(sum[:])[:12]
+	return receiptRoomPrefix(o.TeamID, o.ChannelID) + safeStorageID(o.TS, "ts") + "-" + hex.EncodeToString(sum[:])[:12]
+}
+
+// receiptRoomPrefix is the start of every receipt id of one channel.
+func receiptRoomPrefix(teamID, channelID string) string {
+	return "in-" + safeStorageID(teamID, "team") + "-" + safeStorageID(channelID, "chan") + "-"
 }
 
 // isReceiptID reports whether id matches the exact shape receiptID produces:

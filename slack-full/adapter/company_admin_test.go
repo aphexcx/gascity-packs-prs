@@ -378,28 +378,6 @@ func TestRedrive409SingleFlightHeld(t *testing.T) {
 
 // TestCompanyReceiptsListingFilters — the receipts endpoint returns the
 // operator view and honors the origin / root / status filters.
-func TestCompanyReplyBotsUsesServingSnapshot(t *testing.T) {
-	g := &companyGateway{dirStore: &companyDirectoryStore{}}
-	get := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/internal/company/reply-bots", nil)
-		w := httptest.NewRecorder()
-		g.handleCompanyReplyBots(w, req)
-		return w
-	}
-	if w := get(); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("missing snapshot returned %d", w.Code)
-	}
-	for _, id := range []string{"U12345678", "U87654321"} {
-		g.dirStore.set(&CompanyDirectory{agents: []CompanyAgent{{BotUserID: id}}})
-		w := get()
-		var got map[string][]string
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
-			len(got) != 1 || len(got["bot_user_ids"]) != 1 || got["bot_user_ids"][0] != id {
-			t.Fatalf("wanted only current bot %s, got %d %s", id, w.Code, w.Body)
-		}
-	}
-}
-
 func TestCompanyReceiptsListingFilters(t *testing.T) {
 	gc := newFakeGC(t)
 	df := baseDirectoryFile()

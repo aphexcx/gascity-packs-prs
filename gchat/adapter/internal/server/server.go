@@ -29,7 +29,6 @@ import (
 	"gchat-adapter/internal/gcclient"
 	"gchat-adapter/internal/inbound"
 	"gchat-adapter/internal/ledger"
-	"gchat-adapter/internal/markdown"
 	"gchat-adapter/internal/neversilent"
 	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/provenance"
@@ -466,6 +465,9 @@ func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
 	if errors.Is(err, errSpaceNotInInventory) {
 		return wire.PublishReceipt{Conversation: p.Conversation, FailureKind: "not_found"}
 	}
+	if errors.Is(err, errOtherText) || errors.Is(err, errOtherParts) {
+		return permanent(p)
+	}
 	kind, delay := chat.Classify(err)
 	var gcErr *gcclient.HTTPError
 	isGC := errors.As(err, &gcErr)
@@ -684,13 +686,26 @@ func (s *Server) publishHTTP(w http.ResponseWriter, r *http.Request) {
 // prepare runs under the send lock. A receipt is durable only after update
 // succeeds; failed saves never make in-memory progress look committed.
 func (s *Server) prepare(ctx context.Context, p wire.PublishRequest, upload *ledger.SendUpload, record bool, reference ...string) error {
-	return s.update(ctx, func(l *ledger.Ledger) error {
+	_, err := s.prepareSend(ctx, p, upload, record, reference...)
+	return err
+}
+
+// prepareSend also returns the record with its text, for the attempt that
+// follows. The ledger may lack that text: a retry brings its own, and a command
+// can return a failure, and so finish the send, while gc's callback still posts.
+func (s *Server) prepareSend(ctx context.Context, p wire.PublishRequest, upload *ledger.SendUpload, record bool, reference ...string) (saved *ledger.SendState, err error) {
+	err = s.update(ctx, func(l *ledger.Ledger) error {
 		if old := l.Sends[p.IdempotencyKey]; old != nil {
 			if old.Space != p.Conversation.ConversationID {
 				return errors.New("idempotency key already belongs to another conversation")
 			}
 			if old.Request != nil && old.Request.SessionID != p.SessionID {
 				return errors.New("idempotency key already belongs to another session")
+			}
+			if old.Receipt == nil || !old.Receipt.Delivered {
+				if err := s.restoreText(old, p); err != nil {
+					return err
+				}
 			}
 			if record && !old.Recorded && (old.Receipt == nil || !old.Receipt.Delivered) {
 				// A command retry or recovery sweep re-arms an undelivered
@@ -702,28 +717,23 @@ func (s *Server) prepare(ctx context.Context, p wire.PublishRequest, upload *led
 					old.NotRecordable = false
 				}
 			}
+			saved = l.Clone().Sends[p.IdempotencyKey]
+			// A caller's retry has its text at hand; only a sweep needs it saved.
+			settleText(old, p.Text)
 			return nil
 		}
-		// gc's reply reminder leads with the agent's handle; the speaker in
-		// Chat is already the identity, so the prefix is dropped.
-		cfg := s.configuration()
-		parts := markdown.Split(markdown.ToChat(markdown.StripHandle(p.Text, cfg.Identity().Agent, p.SessionID)), 32000)
-		if len(parts) == 0 {
-			parts = []string{""}
-		}
-		send := &ledger.SendState{Key: p.IdempotencyKey, Space: p.Conversation.ConversationID, Thread: p.ReplyToMessageID, Created: time.Now().UTC(), Request: &p, Upload: upload, RecordPending: record}
+		send := &ledger.SendState{Key: p.IdempotencyKey, Space: p.Conversation.ConversationID, Thread: p.ReplyToMessageID, Created: time.Now().UTC(), Parts: s.sendParts(p.IdempotencyKey, p), Request: &p, Upload: upload, RecordPending: record}
 		if len(reference) != 0 {
 			send.InReplyTo = reference[0]
 		}
 		if space := l.Spaces[send.Space]; space != nil {
 			send.SpaceName = space.DisplayName
 		}
-		for i, text := range parts {
-			send.Parts = append(send.Parts, ledger.SendPart{RequestID: fmt.Sprintf("%s-%d", p.IdempotencyKey, i+1), Text: text})
-		}
 		l.Sends[send.Key] = send
+		saved = l.Clone().Sends[p.IdempotencyKey]
 		return nil
 	})
+	return saved, err
 }
 
 func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *ledger.SendUpload) (receipt wire.PublishReceipt, err error) {
@@ -760,14 +770,15 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 	if err = s.available(); err != nil {
 		return s.failure(p, err), err
 	}
-	if err = s.prepare(ctx, p, upload, false); err != nil {
-		return s.failure(p, err), err
-	}
-	l, err = s.snapshot(ctx)
+	send, err := s.prepareSend(ctx, p, upload, false)
 	if err != nil {
 		return s.failure(p, err), err
 	}
-	send := l.Sends[p.IdempotencyKey]
+	defer func() {
+		if err != nil {
+			s.endFailedSend(ctx, send.Key)
+		}
+	}()
 	if err := validateSendAddress(send); err != nil {
 		return permanent(p), err
 	}
@@ -846,6 +857,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		if v.NotRecordable || v.Recorded {
 			v.RecordPending = false
 		}
+		settleText(v, p.Text)
 		return nil
 	}); err != nil {
 		return s.failure(p, err), err
@@ -1104,7 +1116,9 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		// commit and the separate pending-flag clear.
 		if send.RecordPending && (send.Recorded || (result.Delivered && send.NotRecordable)) {
 			err := s.update(ctx, func(l *ledger.Ledger) error {
-				l.Sends[p.IdempotencyKey].RecordPending = false
+				v := l.Sends[p.IdempotencyKey]
+				v.RecordPending = false
+				settleText(v, p.Text)
 				return nil
 			})
 			return result, err
@@ -1114,8 +1128,8 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		if (automatic && !send.RecordPending) || send.Recorded || (result.Delivered && send.NotRecordable && send.RecordingFailureKind == "") {
 			return result, nil
 		}
-		if send.Request != nil {
-			p = *send.Request
+		if p, err = savedRequest(send, p); err != nil {
+			return refuseText(result, err)
 		}
 	}
 	if !result.Delivered {
@@ -1145,8 +1159,8 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		}
 		send = l.Sends[p.IdempotencyKey]
 		result = commandOutcome(send)
-		if send.Request != nil {
-			p = *send.Request
+		if p, err = savedRequest(send, p); err != nil {
+			return refuseText(result, err)
 		}
 	}
 	s.logOutcome("command_prepare", p, wire.PublishReceipt{Delivered: true}, nil)
@@ -1252,6 +1266,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 				v.RecordingReason = result.Reason
 				v.RecordingFailureKind = result.FailureKind
 			}
+			settleText(v, p.Text)
 			return nil
 		})
 		return result, errors.Join(err, settleErr)
@@ -1289,6 +1304,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		if !result.Delivered {
 			v.Receipt = &wire.PublishReceipt{Conversation: p.Conversation, FailureKind: result.FailureKind, RetryAfter: result.RetryAfter, Metadata: googleMetadataFromCommand(result)}
 		}
+		settleText(v, p.Text)
 		return nil
 	})
 	if err != nil {
@@ -1317,6 +1333,7 @@ func (s *Server) failPreparedCommand(ctx context.Context, p wire.PublishRequest,
 		v.Receipt = &receipt
 		v.RecordPending = false
 		v.RecordingReason = result.Reason
+		settleText(v, p.Text)
 		return nil
 	})
 	return result, errors.Join(cause, err)
@@ -1333,6 +1350,7 @@ func (s *Server) stopRetry(ctx context.Context, p wire.PublishRequest, receipt w
 			v.RecordPending = false
 		}
 		v.RecordingReason = reason
+		settleText(v, p.Text)
 		return nil
 	})
 }
@@ -1357,6 +1375,7 @@ func (s *Server) direct(ctx context.Context, p wire.PublishRequest, upload *ledg
 		v.RecordingFailureKind = ""
 		v.RecordPending = v.Receipt == nil || !v.Receipt.Delivered
 		v.RecordingReason = reason
+		settleText(v, p.Text)
 		return nil
 	}); err != nil {
 		result.Reason = err.Error()
