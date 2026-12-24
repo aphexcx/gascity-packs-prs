@@ -724,6 +724,49 @@ def test_adapter_env_that_is_not_plain_is_not_replaced_by_the_default_file(
     assert "SLACK_WORKSPACE_ID" not in os.environ
 
 
+def _run_loader_twice(env_file):
+    """Load as every command does, then again as ``_switchboard_token()`` does."""
+    env = {key: value for key, value in os.environ.items()
+           if key not in {"SLACK_WORKSPACE_ID", "SLACK_BOT_TOKEN",
+                          "SLACK_SIGNING_SECRET", "GC_API_BASE_URL"}}
+    env["GC_SLACK_ADAPTER_ENV"] = str(env_file)
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "import slack_company_directory as directory; directory._switchboard_token()"],
+        cwd=SCRIPTS_DIR, env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0
+    assert result.stdout == ""
+    return result.stderr
+
+
+@pytest.mark.parametrize("name", ["adapter-env", "adapter\nenv"], ids=["plain", "newline"])
+def test_adapter_env_that_is_not_plain_is_named_once_on_stderr(tmp_path, name):
+    env_file = tmp_path / name
+    env_file.write_text(
+        "SLACK_SIGNING_SECRET=made-up-plain\n"
+        "SLACK_BOT_TOKEN=$(printf made-up-shell)\n",
+        encoding="utf-8")
+
+    stderr = _run_loader_twice(env_file)
+
+    path = str(env_file).replace("\n", "\\n")
+    assert stderr.splitlines() == [
+        f"slack settings file '{path}' was not used: "
+        "it has a line that is not a comment or a plain NAME=value"]
+    for inside in ("made-up", "SLACK_SIGNING_SECRET", "SLACK_BOT_TOKEN", "printf"):
+        assert inside not in stderr
+
+
+@pytest.mark.parametrize("content", [None, "# comment\nexport SLACK_WORKSPACE_ID=T0PLAIN\n"],
+                         ids=["no-file", "plain-file"])
+def test_adapter_env_that_is_not_refused_is_not_mentioned(tmp_path, content):
+    env_file = tmp_path / "adapter-env"
+    if content is not None:
+        env_file.write_text(content, encoding="utf-8")
+
+    assert _run_loader_twice(env_file) == ""
+
+
 @pytest.mark.parametrize("char", ["\r", "\v", "\f", "\x1c", "\x85", "\u2028"])
 def test_adapter_env_comment_ends_only_at_a_newline(monkeypatch, tmp_path, char):
     """Bash runs a comment to the newline, so nothing after ``char`` is a setting."""

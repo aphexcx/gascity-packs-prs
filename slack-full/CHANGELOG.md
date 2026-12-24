@@ -85,8 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   commands no longer pick single lines out of an adapter env file that only
   a shell can read, so a message cannot go to an address from a branch that
   never runs. If any line is not a comment or a plain `NAME=value`, the
-  commands use nothing from the file. Before upgrading, replace `$NAME`,
-  `$(...)`, `~` and other shell code in that file with the values themselves.
+  commands use nothing from the file and name it in one line on stderr.
+  Before upgrading, replace `$NAME`, `$(...)`, `~` and other shell code in
+  that file with the values themselves.
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries

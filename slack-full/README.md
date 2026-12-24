@@ -1387,7 +1387,7 @@ Keep the file to comments and plain `NAME=value` lines, with or without
 characters. The adapter sources the file, but the `gc slack` commands only
 read it. If any line needs a shell (an `if`, a function, a second command,
 `$NAME`, `$(...)`, `~`), the commands use nothing from the file, as if it
-were missing.
+were missing, and say so in one line on stderr that names the file.
 
 ### Cutover sequence
 

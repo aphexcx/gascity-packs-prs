@@ -137,6 +137,23 @@ def _parse_adapter_env(text: str) -> dict[str, str] | None:
     return settings
 
 
+_refused_env_told = False
+
+
+def _tell_refused_env(path: pathlib.Path) -> None:
+    """Say once per process that the settings file was refused.
+
+    Names the path only: a line, name or value of the file may be a secret.
+    """
+    global _refused_env_told
+    if _refused_env_told or sys.stderr is None:  # print() would use stdout
+        return
+    _refused_env_told = True
+    print(f"slack settings file {str(path)!r} was not used: "
+          "it has a line that is not a comment or a plain NAME=value",
+          file=sys.stderr)
+
+
 def _maybe_load_adapter_env() -> bool:
     """Load SLACK_* keys from the adapter's env file if not in os.environ.
 
@@ -145,7 +162,8 @@ def _maybe_load_adapter_env() -> bool:
     that file, so opportunistically read it here.
 
     Returns False when the file was refused because it is not plain
-    NAME=value lines. None of it is used then, as if it were missing.
+    NAME=value lines. None of it is used then, as if it were missing, and
+    one line on stderr says so.
     """
     needed = {"SLACK_WORKSPACE_ID", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET",
               "GC_API_BASE_URL"}
@@ -162,6 +180,7 @@ def _maybe_load_adapter_env() -> bool:
         return True
     settings = _parse_adapter_env(text)
     if settings is None:
+        _tell_refused_env(env_path)
         return False
     for key, value in settings.items():
         if key not in os.environ:
