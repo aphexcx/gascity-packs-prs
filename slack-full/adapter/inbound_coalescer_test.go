@@ -1220,7 +1220,7 @@ func TestDeliverCoalescedBatchMultiMergesEnvelopeAndRecords(t *testing.T) {
 		t.Fatalf("messages must render in ts order:\n%s", got.Text)
 	}
 	for _, want := range []string{"first", "second", "peer says hi", "Context: gc slack read",
-		"full reply how-to", "gc slack reply-current --conversation-id C1"} {
+		replyHelpMarker, "gc slack reply-current --conversation-id C1"} {
 		if !strings.Contains(got.Text, want) {
 			t.Fatalf("delivered text missing %q:\n%s", want, got.Text)
 		}
@@ -1233,7 +1233,7 @@ func TestDeliverCoalescedBatchMultiMergesEnvelopeAndRecords(t *testing.T) {
 		t.Fatal("second deliver failed")
 	}
 	second := <-bodyCh
-	if strings.Contains(second.Text, "full reply how-to") {
+	if strings.Contains(second.Text, replyHelpMarker) {
 		t.Fatalf("help block must appear once per channel:\n%s", second.Text)
 	}
 }

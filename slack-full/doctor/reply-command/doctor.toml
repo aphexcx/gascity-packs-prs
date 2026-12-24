@@ -1,0 +1,2 @@
+description = 'every Slack-bound agent the adapter checked carries the slack-v0 reply command in its prompt'
+run = '../check-reply-command.sh'

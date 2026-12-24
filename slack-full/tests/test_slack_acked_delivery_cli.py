@@ -327,7 +327,7 @@ def test_context_reset_no_arguments_posts_the_calling_session(tmp_path: pathlib.
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(json.dumps({"ok": True, "session_id": "session-example", "company": 2}).encode("utf-8"))
+            self.wfile.write(json.dumps({"ok": True, "session_id": "session-example", "company": 2, "channel": 1}).encode("utf-8"))
 
         def log_message(self, *args: Any) -> None:
             return
@@ -346,7 +346,7 @@ def test_context_reset_no_arguments_posts_the_calling_session(tmp_path: pathlib.
             },
         )
         assert res.returncode == 0, res.stderr
-        assert res.stdout.strip() == "slack context-reset: ok session=session-example company=2"
+        assert res.stdout.strip() == "slack context-reset: ok session=session-example company=2 channel=1"
         assert received == [("/internal/session/context-reset", {"session_id": "session-example"})]
     finally:
         srv.shutdown()

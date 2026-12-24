@@ -661,6 +661,13 @@ type config struct {
 	// error or a 404/409 never terminalizes; it just leaves the target
 	// pending for the sweep. Sourced from SLACK_COMPANY_VERIFY_SESSIONS.
 	companyVerifySessions bool
+	// companyPromptCheckBin is the gc binary the gateway runs `gc prime
+	// <agent> --strict` with, once per bound agent per run, to learn whether
+	// the agent's prompt carries the slack-v0 reply command the short
+	// company Reply line relies on (prompt_reply_check.go). Always set from
+	// GC_BIN (else "gc") by loadConfig; empty in bare test configs, which
+	// then run no check.
+	companyPromptCheckBin string
 	// Phase 2 shared-state directories (secrets/intents/delegations/turns/
 	// locks). Resolved exactly like the Python side: env override >
 	// <GC_CITY_PATH>/.gc/slack/<leaf> > /tmp/gc-slack-adapter/<leaf>. The Go
@@ -838,6 +845,11 @@ type config struct {
 	// already received so thread-context preambles stop re-quoting
 	// them (item 2). Nil-safe: nil means never-seen → full quote.
 	deliveredIDs *deliveredIDs
+	// channelContext is the record the thread-context preamble collapses
+	// against, kept only while the receiving sessions keep their context
+	// (channel_context_reset.go); deliveredIDs stays the de-duplication
+	// record. Nil (bare test configs) keeps collapsing on deliveredIDs.
+	channelContext *channelContextTracker
 	// channelNames caches conversations.info name lookups backing the
 	// "#name (Cid)" rendering in pack-owned wrapper blocks (item 4).
 	// nil disables resolution — raw ids pass through, keeping
@@ -847,6 +859,11 @@ type config struct {
 	// how-to this adapter lifetime (item 3 — the per-message reminder
 	// carries only the registered one-line template). Nil-safe.
 	replyHelp *oncePerChannel
+	// channelReplyGuard checks the agent of each session a channel reminder
+	// reaches for the slack-v0 reply command, and falls back to the whole
+	// per-message Reply line when the compact one is registered and an agent
+	// lacks it (prompt_reply_check.go). Nil in bare test configs.
+	channelReplyGuard *channelReplyGuard
 	// postFailures remembers, per channel, the last coalesced-POST
 	// failure text logged, so an outage logs one line per distinct
 	// failure instead of one per attempt (gp-sgu7). Nil-safe: nil logs
@@ -1290,6 +1307,7 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	if v := strings.TrimSpace(getenv("SLACK_COMPANY_VERIFY_SESSIONS")); v != "" && v != "0" {
 		cfg.companyVerifySessions = true
 	}
+	cfg.companyPromptCheckBin = localMailBinary()
 
 	// Phase 2 shared-state directories. Same resolution precedence as the
 	// registries above, with the Python leaf names (secrets/,
@@ -1540,6 +1558,12 @@ type adapterRegisterRequest struct {
 	// ReplyInstructionsProvider, gp-729 item 3). {conversation_id} is
 	// substituted per reminder.
 	ReplyInstructions string `json:"reply_instructions,omitempty"`
+	// EnvelopeFormat "short" asks gc for its short reminder labels
+	// ("Slack <C>:" and "ts=<ts> (thread=<R>)") in place of "New message in
+	// shared conversation slack/<C>:" and "Message id: <ts> (in thread <R>)":
+	// the same fields in fewer characters on every reminder. Omitted for a gc
+	// that predates the field (registerAdapterOnStart).
+	EnvelopeFormat string `json:"envelope_format,omitempty"`
 }
 
 // Slack API types
@@ -2105,6 +2129,10 @@ func main() {
 		cfg.companyDirectoryPath, cfg.companyBindingsPath, cfg.companyDMBindingsPath, cfg.companyAgentAppsPath, cfg.companyIngressDir, cfg.companySelfBotUserID,
 		companyDirStore.Snapshot() != nil, companyBindStore.Snapshot() != nil,
 		companyGW.dmBindStore.Snapshot() != nil, companyGW.agentApps.Snapshot().Len(), cfg.companyVerifySessions, receipts != nil)
+	// One prompt check per bound agent, started now so each result (and the
+	// log line for an agent whose prompt lacks the reply command) lands
+	// before its first reminder where it can.
+	companyGW.promptCheck.checkAll(companyBindStore.Snapshot().boundAgents(cfg.cityName))
 
 	// Token-efficiency pass (gp-729): the per-channel delivery-policy
 	// registry, the burst coalescer, and the supporting caches must all
@@ -2123,6 +2151,12 @@ func main() {
 	cfg.channelNames = newChannelNameCache()
 	cfg.injectionParents = &injectionParents{}
 	cfg.replyHelp = newOncePerChannel()
+	contextClient := &http.Client{Timeout: companyDeliverTimeout}
+	contextAPIBase, contextCity := cfg.gcAPIBase, cfg.cityName
+	cfg.channelContext = newChannelContextTracker(func(session string) (companySessionContextRead, error) {
+		return readSessionContextMarks(contextClient, contextAPIBase, contextCity, session)
+	}, cfg.threadContextCache, cfg.replyHelp)
+	cfg.channelReplyGuard = newChannelReplyGuard(cfg)
 	cfg.postFailures = newRepeatedFailureLog()
 	cfg.bindingCheck = newBindingCheckCache()
 	cfg.coalescer = newInboundCoalescer(cfg.coalesceWindow, deliveryPolicy)
@@ -2236,6 +2270,7 @@ func main() {
 	internalMux.HandleFunc("/react", handleReact(cfg))
 	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
 	internalMux.HandleFunc("GET /never-silent/status", cfg.neverSilentStatus)
+	internalMux.HandleFunc("GET /reply-check", handleReplyCheck(cfg))
 	internalMux.HandleFunc("POST /identity", handleIdentity(identityReg))
 	internalMux.HandleFunc("DELETE /identity", handleIdentityDelete(identityReg))
 	internalMux.HandleFunc("POST /handle-alias", handleHandleAlias(aliasReg))
@@ -2641,7 +2676,7 @@ func listenUDS(path string) (net.Listener, error) {
 }
 
 func registerAdapter(cfg config) error {
-	return registerAdapterRequest(cfg, registrationReplyInstructions(cfg))
+	return registerAdapterRequestContext(context.Background(), cfg, registrationReplyInstructions(cfg), extmsgEnvelopeFormatShort)
 }
 
 func registrationReplyInstructions(cfg config) string {
@@ -2656,16 +2691,13 @@ func registrationReplyInstructions(cfg config) string {
 }
 
 // registerAdapterWithoutReplyInstructions is the compatibility retry for
-// a gc predating the reply_instructions registration field (hq-fh9).
+// a gc predating the reply_instructions registration field (hq-fh9). Such a
+// gc predates envelope_format too, so neither is sent.
 func registerAdapterWithoutReplyInstructions(cfg config) error {
-	return registerAdapterRequest(cfg, "")
+	return registerAdapterRequestContext(context.Background(), cfg, "", "")
 }
 
-func registerAdapterRequest(cfg config, replyInstructions string) error {
-	return registerAdapterRequestContext(context.Background(), cfg, replyInstructions)
-}
-
-func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstructions string) error {
+func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstructions, envelopeFormat string) error {
 	body, _ := json.Marshal(adapterRegisterRequest{
 		Provider:    cfg.provider,
 		AccountID:   cfg.accountID,
@@ -2677,6 +2709,7 @@ func registerAdapterRequestContext(ctx context.Context, cfg config, replyInstruc
 			MaxMessageLength:           slackMaxMessageLength,
 		},
 		ReplyInstructions: replyInstructions,
+		EnvelopeFormat:    envelopeFormat,
 	})
 	// PathEscape cityName so URL-significant characters cannot alter
 	// routing on the gc API side (sec-S-06). cityName is operator-supplied
@@ -3757,6 +3790,13 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	// A thread a session posted in is one the liveness probe reads after an
 	// outage, whatever its parent's age (gp-y1sa).
 	cfg.inboundLiveness.rememberPublished(conversationID, root, messageTS)
+	// The session wrote this post in its current context: a later preamble
+	// counts it as delivered instead of quoting it back, but only where the
+	// session is the channel's whole audience. A mention-only session in the
+	// room gets the channel's preamble without having seen the post.
+	if len(cfg.mentionOnly.ForChannel(conversationID)) == 0 {
+		cfg.channelContext.recordOwnPost(sessionID, conversationID, messageTS)
+	}
 }
 
 // clearBusyReaction consumes pending busy mark(s) for a delivered
@@ -4783,8 +4823,21 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// head of the delivery and gc's "Message id: … (in thread …)" line at
 	// its tail, and the alias copy names the thread itself, so the marker
 	// was a third copy of the same ts on every thread reply.
+	// The audience's context view (channel_context_reset.go): read before
+	// every channel delivery, so a reset re-arms the once-per-run lines and a
+	// top-level line is recorded under the context that got it.
+	ctxAlias := ""
+	if target != "" {
+		ctxAlias = aliasedSessionID
+	}
+	ctxView := channelContextView{target: target, channel: msg.Channel}
+	if !skipChannelPost {
+		ctxView = cfg.channelContext.observe(target, msg.Channel, ctxAlias)
+	}
+	// parentQuoted is set when the preamble quotes the thread's parent.
+	parentQuoted := false
 	if !skipChannelPost && isThreadReply && cfg.threadContextCache != nil && !cfg.minimalInjection() {
-		sinceTS := cfg.threadContextCache.lastDeliveredFor(target, msg.Channel, msg.ThreadTS)
+		sinceTS := cfg.channelContext.sinceTS(cfg, ctxView, msg.ThreadTS)
 		fetchCtx, cancel := context.WithTimeout(context.Background(), threadContextFetchTimeout)
 		replies, err := fetchThreadReplies(fetchCtx, cfg.slackBotToken, msg.Channel, msg.ThreadTS, cfg.slackThreadContextLimit, msg.TS)
 		cancel()
@@ -4807,7 +4860,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					if m.User != "" {
 						parentAuthor = resolveName(m.User)
 					}
-					parentFirstLine = rewriteSlackUserMentions(cfg, m.Text)
+					parentFirstLine = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, m.Text))
 					break
 				}
 			}
@@ -4821,8 +4874,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// same or an earlier delivery than this message (a parent
 			// still in the coalesce buffer must not be re-quoted in
 			// its own reply's preamble).
+			// The context record follows the receiving sessions' contexts
+			// (channel_context_reset.go): after a reset nothing counts.
 			alreadyDelivered := func(ts string) bool {
-				if cfg.deliveredIDs.seen(target, msg.Channel, ts) {
+				if cfg.channelContext.delivered(cfg, ctxView, ts) {
 					return true
 				}
 				return target == "" && cfg.coalescer.pendingContains(msg.Channel, ts)
@@ -4830,6 +4885,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// History includes all authors; classification changes provenance only.
 			botAuthor := newThreadBotClassifier(cfg, env).classify
 			preamble = formatThreadContextPreamble(replies, msg.ThreadTS, msg.TS, sinceTS, resolveName, alreadyDelivered, botAuthor, &contextWindow)
+			parentQuoted = preamble != "" && threadRootQuoted(replies, msg.ThreadTS, msg.TS, alreadyDelivered)
 			if err != nil {
 				preamble = threadContextIncompleteNotice + preamble
 			} else {
@@ -4850,6 +4906,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// contract, while the alias copy and the gc envelope keep the
 	// legacy preamble+body concatenation byte-for-byte.
 	text = rewriteSlackUserMentions(cfg, text)
+	// Slack's own link labels repeat the address; print it once
+	// (rewriteSlackAutoLinkLabels). A label a person chose stays.
+	text = rewriteSlackAutoLinkLabels(text)
 	if cfg.minimalInjection() {
 		if isThreadReply {
 			parentAuthor, parentFirstLine = cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
@@ -4858,7 +4917,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 	}
 	if preamble != "" {
-		preamble = rewriteSlackUserMentions(cfg, preamble)
+		preamble = rewriteSlackAutoLinkLabels(rewriteSlackUserMentions(cfg, preamble))
 	}
 	textWithPreamble := preamble + text
 	// Thread replies lead with a protected anchor naming the thread ts
@@ -4867,9 +4926,25 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// it carried went unread for ~50 minutes. Computed once here so the
 	// buffered copy carries the same anchor the immediate path renders.
 	anchor := ""
+	// parentAnchored is set when the anchor carries the parent line;
+	// anchorWithParent is the anchor to fall back to when the reminder
+	// budget drops the quoted parent.
+	parentAnchored := false
+	anchorWithParent := ""
 	if isThreadReply {
+		// The parent line rides the anchor once per thread per run of the
+		// audience's context, and never beside a quote of the parent.
+		if cfg.channelContext != nil && !cfg.minimalInjection() &&
+			(parentQuoted || cfg.channelContext.parentShown(ctxView, msg.ThreadTS)) {
+			if parentQuoted {
+				anchorWithParent = formatThreadReplyAnchor(msg.ThreadTS, parentAuthor, parentFirstLine)
+			}
+			parentAuthor, parentFirstLine = "", ""
+		}
 		anchor = formatThreadReplyAnchor(msg.ThreadTS, parentAuthor, parentFirstLine)
+		parentAnchored = firstLineClipped(parentFirstLine, threadAnchorParentLineRunes) != ""
 	}
+	ctxParent := ctxParentThread(msg.ThreadTS, parentQuoted, parentAnchored)
 
 	var attachments []externalAttachment
 	if len(msg.Files) > 0 {
@@ -5226,11 +5301,15 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// delivery re-composes under the head-protection contract
 		// exactly like the immediate path (gp-0qw).
 		cfg.coalescer.enqueue(msg.Channel, pendingChannelInbound{
-			inbound:      inboundForChannel,
-			threadAnchor: anchor,
-			preamble:     preamble,
-			body:         text,
-			files:        filesBlock,
+			inbound:        inboundForChannel,
+			threadAnchor:   anchor,
+			preamble:       preamble,
+			body:           text,
+			files:          filesBlock,
+			ctxView:        ctxView,
+			parentQuoted:     parentQuotedThread(msg.ThreadTS, parentQuoted),
+			parentAnchored:   parentQuotedThread(msg.ThreadTS, parentAnchored),
+			anchorWithParent: anchorWithParent,
 		})
 		return
 	}
@@ -5338,11 +5417,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// The alias copy can target a session outside this channel, so
 		// it does not carry these entries. Failed recovery restores FIFO.
 		peerItems, peerDropped := cfg.peerContext.flush(msg.Channel)
-		// Once-per-channel full reply how-to (gp-729 item 3): the
-		// per-message reminder carries only the registered one-line
-		// template, so the first delivery for a channel this adapter
-		// lifetime appends the long form (and the channel's name+id
-		// pairing, item 4).
+		// Once-per-channel reply command (gp-729 item 3): the first
+		// delivery for a channel this adapter lifetime appends the
+		// channel-bound command line (never in minimal injection), so a
+		// session whose prompt lacks the slack-v0 fragment has it once.
 		firstHelp := injectionReplyHelp(cfg, msg.Channel)
 		helpBlock := ""
 		if firstHelp {
@@ -5361,6 +5439,18 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			ts:        msg.TS,
 			channelID: msg.Channel,
 		}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+		if parentQuoted && anchorWithParent != "" && !rootQuoteKept(composed, preamble) {
+			// The budget dropped the quoted parent: the protected anchor
+			// carries its line instead, and the root is not recorded as
+			// shown.
+			anchor = anchorWithParent
+			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(channelReminderParts{
+				anchor: anchor, preamble: preamble, body: text, files: filesBlock, ts: msg.TS, channelID: msg.Channel,
+			}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+			// The context floor can let the root back in beside the anchor.
+			parentQuoted = rootQuoteKept(composed, preamble)
+			ctxParent = ctxParentThread(msg.ThreadTS, parentQuoted, true)
+		}
 		textForChannel = composed
 		if cfg.minimalInjection() {
 			textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)
@@ -5653,6 +5743,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		cfg.channelClaims.commit(claimKey)
 		if !channelHeld {
 			cfg.deliveredIDs.record("", msg.Channel, msg.TS)
+			cfg.channelReplyGuard.observe(receipt)
+			if target == "" || aliasSuppressed {
+				cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(msg.TS, parentQuotedThread(msg.ThreadTS, parentQuoted))...)
+			}
+			cfg.channelContext.settle(channelContextView{channel: msg.Channel}, receiptHandoffSessions(receipt), "")
 		}
 		if aliasSuppressed && !channelHeld {
 			cfg.deliveredIDs.record(target, msg.Channel, msg.TS)
@@ -5916,6 +6011,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 							}
 						}
 						cfg.deliveredIDs.record(target, inbound.Conversation.ConversationID, inbound.ProviderMessageID)
+						cfg.channelContext.settle(ctxView, nil, ctxParent, shownTSs(inbound.ProviderMessageID, parentQuotedThread(msg.ThreadTS, parentQuoted))...)
 					}
 					// HOLD restored these marks: their owners remain unanswered.
 					if !aliasHeld {
