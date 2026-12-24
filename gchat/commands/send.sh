@@ -60,7 +60,10 @@ if [ -n "$to" ]; then
         gchat_die '--to must name a Chat message: spaces/SPACE/messages/MESSAGE, or its gchat: item or adapter change id'
 fi
 session=${session:-${GC_SESSION_ID:-}}
-if [ -z "$key" ]; then key=gchat-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); fi
+# A key from the caller may be that of an earlier try, whose outcome a refusal
+# of this one does not tell.
+unsent=unknown
+if [ -z "$key" ]; then unsent=refused; key=gchat-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); fi
 # Print before sending: even a lost HTTP response leaves a key for a safe retry.
 printf 'Idempotency key: %s\n' "$key" >&2
 gchat_payload() {
@@ -69,16 +72,26 @@ gchat_payload() {
         '{session_id:$session, conversation_id:$conversation, thread:$thread, text:., path:$path, idempotency_key:$key, to:$to, top_level:$top_level}'
 }
 route=commands/publish
+# The adapter answers within its send_budget, 10 minutes at most; 20 seconds
+# more are for the proxy's response.
+gchat_http_timeout=620
 if [ "$mode" = upload ]; then
     route=commands/upload
-    # Match the server's 256 KiB/s transfer allowance, with 20 seconds beyond
-    # its 25-second command overhead for the proxy response.
+    # Match the server's 256 KiB/s transfer allowance.
     gchat_upload_bytes=$(wc -c < "$file")
-    gchat_http_timeout=$((45 + (gchat_upload_bytes + 262143) / 262144))
+    gchat_http_timeout=$((gchat_http_timeout + (gchat_upload_bytes + 262143) / 262144))
 fi
+# A 5xx other than 503 can come after the adapter took the send.
+gchat_broken_status=4
+gchat_status=0
 if [ -n "$body_file" ]; then
-    result=$(gchat_payload < "$body_file" | gchat_post_stream "$route")
+    result=$(gchat_payload < "$body_file" | gchat_post_stream "$route") || gchat_status=$?
 else
-    result=$(printf '%s' "$body" | gchat_payload | gchat_post_stream "$route")
+    result=$(printf '%s' "$body" | gchat_payload | gchat_post_stream "$route") || gchat_status=$?
 fi
-gchat_send_result "$result"
+case $gchat_status in
+    0) gchat_send_result "$result" "$key" ;;
+    # Refused before anything was sent, or, by curl's codes, never connected.
+    1 | 2 | 3 | 5 | 6 | 7) gchat_outcome "$unsent" "$key" ;;
+    *) gchat_outcome unknown "$key" ;;
+esac

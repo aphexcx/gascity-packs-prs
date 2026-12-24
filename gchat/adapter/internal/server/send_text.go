@@ -24,6 +24,13 @@ var (
 	errOtherParts = errors.New("this text no longer gives the parts first sent under this idempotency key, and some may be posted; send it with a new key")
 )
 
+// The same refusals when the first message may be in the room: a new key at
+// once could say it twice.
+var (
+	errOpenText    = errors.New("idempotency key already belongs to another text, which may be in the room; look there before you send this one with a new key")
+	errOpenSession = errors.New("idempotency key belongs to another session, whose message may be in the room; look there before you send this one with a new key")
+)
+
 func textDigest(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])

@@ -235,9 +235,22 @@ Publish and upload also accept `--to MESSAGE` to answer a message. Every send
 prints its destination as `conversation_id`, `space_name` when known,
 `thread`, and `in_reply_to`; check that it is the message you meant to answer.
 
-Every send prints an idempotency key on stderr before sending. If the
-command times out or fails with a retry hint, retry the same send with
-`--idempotency-key <key>`; a new invocation without it is a new message.
+Every send prints an idempotency key on stderr before sending, and its
+outcome on the last line:
+
+- `Delivered and recorded.` (exit 0): done.
+- `Delivered, not recorded` (exit 3): the message is in the room. Never send
+  it again.
+- `Not delivered` (exit 1): nothing was posted. Send it again with
+  `--idempotency-key <key>`.
+- `Unknown` (exit 4), or a command your shell ended early: look in the room
+  first (`gc gchat read --space spaces/<id>`). Only if the message is not
+  there after two minutes, send it again with `--idempotency-key <key>` and
+  the same text. Sooner, gc answers `Unknown` again without sending.
+
+A second try without the key is a new message, so people may read it twice.
+On a slow day a send takes minutes: give the command 6 minutes, or run it in
+the background and read its last line.
 
 React with the message id and the emoji character:
 

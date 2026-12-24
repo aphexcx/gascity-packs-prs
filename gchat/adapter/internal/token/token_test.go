@@ -487,7 +487,7 @@ func TestTokenFailureClosesRequestBody(t *testing.T) {
 		}),
 	}
 	res, err := transport.RoundTrip(req)
-	if res != nil || !errors.Is(err, ErrNeedsSignIn) || !body.closed {
+	if res != nil || !errors.Is(err, ErrNeedsSignIn) || !NotSent(err) || !body.closed {
 		t.Fatalf("token failure: response=%v err=%v bodyClosed=%v", res, err, body.closed)
 	}
 }
