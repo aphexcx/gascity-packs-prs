@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/catchup/queue"
 	"gchat-adapter/internal/chat"
@@ -37,7 +38,9 @@ import (
 )
 
 type Options struct {
-	Ack         *ack.Service
+	Ack *ack.Service
+	// Accounts knows the city's other Google Chat services; nil means none.
+	Accounts    *accounts.Book
 	NeverSilent *neversilent.Engine
 	Config      *config.Config
 	Ledger      *ledger.Ledger
@@ -242,10 +245,11 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 	if id == "" {
 		return nil
 	}
+	peers := p.opts.Accounts.Peers()
 	var deferred map[int]func()
 	for i, c := range ev.Changes {
 		m := c.Message
-		if c.Kind != "message.created" || m == nil || m.Sender == nil || m.Sender.Type == "BOT" || m.Sender.Name == id {
+		if c.Kind != "message.created" || m == nil || m.Sender == nil || m.Sender.Type == "BOT" || m.Sender.Name == id || accounts.Ours(peers, m.Sender.Name) {
 			continue
 		}
 		p.opts.LedgerMu.Lock()
@@ -298,7 +302,9 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 			}
 			p.opts.Ack.Observe(in)
 		}
-		if admitted {
+		// With a second account, only the one that tells the city of the
+		// message reacts to it, so the reaction waits for that decision.
+		if admitted && len(peers) == 0 {
 			go observe()
 		} else {
 			if deferred == nil {
@@ -533,6 +539,10 @@ const (
 	causeWithdrawn          = "withdrawn"
 	causeUnknown            = "unknown"
 )
+
+// causeOtherAccount is on a change recorded as local because another Google
+// Chat account of this city tells of it, or wrote it.
+const causeOtherAccount = "other_account"
 
 // earlier is the order of changes: by recorded time, then by ID.
 func earlier(a, b *ledger.ChangeState) bool {
@@ -965,6 +975,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	}
 	previous := l.Messages[m.Name]
 	base := l.Changes[m.Name]
+	peers := p.opts.Accounts.Peers()
 	revision := m.CreateTime
 	if m.LastUpdateTime != "" {
 		revision = m.LastUpdateTime
@@ -1004,7 +1015,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	if previous != nil && (previous.Deleted || (base != nil && c.Kind != "message.deleted" && (c.Kind == "message.created" || !updated.After(previous.Revision)))) {
 		return nil
 	}
-	if observe != nil {
+	if observe != nil && len(peers) == 0 {
 		go observe()
 	}
 	if c.Kind == "message.updated" {
@@ -1060,10 +1071,17 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		}
 	}
 	local := ""
+	cause := ""
 	if state.Mine {
 		local = "own"
+		if c.Kind != "message.deleted" {
+			posted, _ := time.Parse(time.RFC3339Nano, m.CreateTime)
+			p.opts.Accounts.Spoke(state.Thread, posted, peers)
+		}
 	} else if c.Kind == "message.deleted" && !forwarded {
 		local = "local"
+	} else if m.Sender != nil && accounts.Ours(peers, m.Sender.Name) {
+		local, cause = "local", causeOtherAccount
 	}
 	s, err := p.space(ctx, c.Space, m.Space)
 	if err != nil {
@@ -1133,6 +1151,17 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 			local = "wake_policy"
 		}
 	}
+	if local == "" {
+		told, err := p.opts.Accounts.Tell(ctx, accounts.Message{Name: m.Name, Thread: state.Thread, Tagged: tagged(m)}, p.identity(), peers)
+		if err != nil {
+			return err
+		}
+		if !told {
+			local, cause = "local", causeOtherAccount
+		} else if observe != nil && len(peers) != 0 {
+			go observe()
+		}
+	}
 	if local == "" && c.Kind != "message.deleted" {
 		w.Text, w.Attachments = NormalizeContent(ctx, p.opts.Chat, p.opts.Config.Endpoints, m, p.mediaStore())
 	}
@@ -1162,8 +1191,11 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		}
 		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, func(l *ledger.Ledger) {
 			claimEvent(l)
-			if c := l.Changes[id]; c != nil && threadReply {
-				c.ThreadLine = true
+			if c := l.Changes[id]; c != nil {
+				c.ThreadLine = c.ThreadLine || threadReply
+				if cause != "" {
+					c.Cause = cause
+				}
 			}
 		})
 	}); err != nil {
@@ -1243,7 +1275,7 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 		}
 	}
 	local := ""
-	if !state.Mine {
+	if !state.Mine || r.User != nil && accounts.Ours(p.opts.Accounts.Peers(), r.User.Name) {
 		local = "local"
 	}
 	if err := p.record(c, id, w, state, s, local, catchUp, ""); err != nil {
@@ -1858,13 +1890,17 @@ func wait(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func mentions(m *api.Message, id string) bool {
+func mentions(m *api.Message, id string) bool { return slices.Contains(tagged(m), id) }
+
+// tagged is everyone the message tags, as users/ID.
+func tagged(m *api.Message) []string {
+	var users []string
 	for _, a := range m.Annotations {
-		if a != nil && a.Type == "USER_MENTION" && a.UserMention != nil && a.UserMention.User != nil && a.UserMention.User.Name == id {
-			return true
+		if a != nil && a.Type == "USER_MENTION" && a.UserMention != nil && a.UserMention.User != nil {
+			users = append(users, a.UserMention.User.Name)
 		}
 	}
-	return false
+	return users
 }
 
 // ownThreadReply reports a person's message in a thread where the identity

@@ -1,0 +1,87 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"gchat-adapter/internal/accounts"
+)
+
+// self is what this service says of itself to the city's other Google Chat
+// services. A setting reload can change it, so it is read each time.
+func (a *application) self() accounts.Account {
+	cfg := a.s.Config()
+	self := accounts.Account{Name: cfg.Identity().Name, Subscription: cfg.Secrets.Subscription}
+	if c := a.chatClient.Load(); c != nil {
+		self.UserID = c.IdentityUserID()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if self.UserID == "" {
+		self.UserID = a.l.IdentityUserID
+	}
+	for space := range a.l.Spaces {
+		self.Spaces = append(self.Spaces, space)
+	}
+	return self
+}
+
+// meetAccounts runs before a service registers with gc or asks Google
+// anything. A second service gives the first one a moment to answer, because
+// two services with one account name would take each other's callback at gc.
+func (a *application) meetAccounts(ctx context.Context) error {
+	if err := a.clash(a.accounts.Announce(a.self())); err != nil || a.accounts.First() {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(a.cfg.City, ".gc", "services", accounts.DefaultService)); err != nil {
+		return nil // alone in this city
+	}
+	met := func() bool {
+		return slices.ContainsFunc(a.accounts.Peers(), func(p accounts.Account) bool { return p.Service == accounts.DefaultService })
+	}
+	for deadline := time.Now().Add(2 * a.accountsTick()); !met() && time.Now().Before(deadline); {
+		if sleep(ctx, 50*time.Millisecond) != nil {
+			return nil
+		}
+	}
+	return a.clash(a.accounts.Announce(a.self()))
+}
+
+// keepAnnounced lives as long as the service, also while it is not signed in.
+func (a *application) keepAnnounced(ctx context.Context, clash chan<- error) {
+	for sleep(ctx, a.accountsTick()) == nil {
+		if err := a.clash(a.accounts.Announce(a.self())); err != nil {
+			clash <- err
+			return
+		}
+	}
+}
+
+// clash stops a second service that shares what each needs for itself. The
+// first service goes on: it was there before, and the city depends on it. A
+// folder that cannot be written now stops nobody.
+func (a *application) clash(err error) error {
+	if err == nil {
+		a.clashWarned.Store(false)
+		return nil
+	}
+	var setting *accounts.SettingError
+	if errors.As(err, &setting) && !a.accounts.First() {
+		return err
+	}
+	if !a.clashWarned.Swap(true) {
+		a.log.Warn("the city's Google Chat accounts are not in order", "operation", "accounts", "error", err)
+	}
+	return nil
+}
+
+func (a *application) accountsTick() time.Duration {
+	if a.opts.accountsTick != 0 {
+		return a.opts.accountsTick
+	}
+	return 5 * time.Second
+}

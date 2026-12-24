@@ -179,6 +179,7 @@ func (a *application) notice(kind string, details ...string) {
 	} else if len(details) > 0 {
 		message = details[0] + ". " + message
 	}
+	message = a.cfg.Hint(message)
 	select {
 	case a.notices <- notification{kind: kind, message: message, agent: a.cfg.Identity().Agent, dedup: "gchat:" + a.cfg.Secrets.CityName + ":" + a.cfg.Identity().Name + ":" + key}:
 		a.notified[key] = true
@@ -246,6 +247,7 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 	mailCtx, cancelMail := context.WithTimeout(ctx, mailLimit)
 	defer cancelMail()
 	const subject = "gchat: delivery"
+	r.Body = a.cfg.Hint(r.Body)
 	if a.opts.Notify != nil {
 		return a.opts.Notify(mailCtx, subject, r.Body)
 	}
