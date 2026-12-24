@@ -168,7 +168,7 @@ func TestMentionOnlyMatch(t *testing.T) {
 		stands, may := mentionOnlyMatch(in).in(text)
 		return stands || may
 	}
-	if stood == now || !stands(in, "before\n"+markLateCopy(in.ProviderMessageID, stood, true, time.Now())) {
+	if stood == now || !stands(in, "before\n"+markLateCopy(in.ProviderMessageID, stood, true, false, time.Now())) {
 		t.Error("the same message under another name is not recognized")
 	}
 	for name, change := range map[string]func(*externalInboundMessage){

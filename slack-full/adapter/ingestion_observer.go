@@ -1168,6 +1168,9 @@ type transcriptInput struct {
 	// Hook holds a prompt hook's output, which proves ingestion only in gc's
 	// queued-reminder form; see ingestionMatchesHook.
 	Hook []string
+	// HookWhole is all of that output, where the entry keeps it. The session
+	// was given Hook, which can be only its beginning.
+	HookWhole string
 }
 
 // readTranscriptInput reads one entry. ok is false for an entry that cannot be
@@ -1261,10 +1264,11 @@ func readTranscriptInput(raw json.RawMessage) (in transcriptInput, ok bool) {
 		// other hook text (mail, clocks) can quote a line without
 		// delivering it, so it proves ingestion only in gc's queued form.
 		in.Subtype = "hook_success"
+		in.HookWhole = ingestionJSONString(entry.Attachment.Stdout)
 		if content := ingestionJSONString(entry.Attachment.Content); content != "" {
 			in.Hook = append(in.Hook, content)
-		} else if stdout := ingestionJSONString(entry.Attachment.Stdout); stdout != "" {
-			in.Hook = append(in.Hook, stdout)
+		} else if in.HookWhole != "" {
+			in.Hook = append(in.Hook, in.HookWhole)
 		}
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string

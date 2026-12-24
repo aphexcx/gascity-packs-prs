@@ -27,8 +27,9 @@ type lineMatch struct {
 }
 
 // inEntry reports whether the line stands in what a transcript entry gave the
-// session, or may.
-func (m lineMatch) inEntry(in transcriptInput) (stands, may bool) {
+// session, or may. cut says that it may stand in the part of a prompt hook's
+// output that the session was not given.
+func (m lineMatch) inEntry(in transcriptInput) (stands, may, cut bool) {
 	texts := in.Texts
 	if len(texts) == 0 {
 		texts = in.Rendered
@@ -38,10 +39,19 @@ func (m lineMatch) inEntry(in transcriptInput) (stands, may bool) {
 		stands, may = stands || s, may || maybe
 	}
 	for _, text := range in.Hook {
-		s, maybe := m.inHook(text)
+		s, maybe, short := m.inHook(text)
+		if short && !s {
+			// Where the entry keeps the whole output, it says what was cut off.
+			if maybe = false; in.HookWhole == "" {
+				cut = true
+			} else {
+				behind, mayBe, short := m.inHook(in.HookWhole)
+				cut = cut || behind || mayBe || short
+			}
+		}
 		stands, may = stands || s, may || maybe
 	}
-	return stands, may
+	return stands, may, cut
 }
 
 // in is inEntry for one text that somebody pasted or typed. Several posts can
@@ -63,20 +73,25 @@ func (m lineMatch) in(text string) (stands, may bool) {
 	return stands, may || m.anywhere(rest)
 }
 
+// shortenedHook begins what Claude Code gives a session of a long hook output.
+const shortenedHook = "<persisted-output>\n"
+
 // inHook is inEntry for the output of a prompt hook: gc's own blocks, one behind
-// the other. gc drops the tags in what it quotes there.
-func (m lineMatch) inHook(text string) (stands, may bool) {
+// the other. gc drops the tags in what it quotes there. short says that the text
+// is only the beginning of an output: it is marked so, or its last block is open.
+func (m lineMatch) inHook(text string) (stands, may, short bool) {
 	parts := strings.Split(text, reminderOpen)
-	may = m.anywhere(parts[0])
-	for _, part := range parts[1:] {
+	may, short = m.anywhere(parts[0]), strings.HasPrefix(text, shortenedHook)
+	for i, part := range parts[1:] {
 		reminder, after, closed := strings.Cut(part, reminderClose)
 		if closed {
 			reminder += reminderClose
 		}
 		s, maybe := m.inReminder(reminder)
 		stands, may = stands || s, may || maybe || m.anywhere(after)
+		short = short || (!closed && i == len(parts)-2)
 	}
-	return stands, may
+	return stands, may, short
 }
 
 var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)

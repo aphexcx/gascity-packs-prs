@@ -1361,7 +1361,7 @@ func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, in
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
 	cfg.channelClaims.commit(t.claimKey(channel, ts))
 	cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
-	notThere := p.refused || p.over
+	notThere := (p.refused || p.over) && !t.behindCut()
 	if notThere {
 		cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
 	}
