@@ -283,8 +283,14 @@ func TestMentionWaitsForTheStart(t *testing.T) {
 			if posts := l.outsiderPosts(); posts != 0 {
 				t.Fatalf("%d posts before the start is through, want none", posts)
 			}
-			if tc.nothingLeft && !l.gw.cfg.mentionOnlyOrder.olderOpen("outsider-session", three) {
-				t.Error("line two waits, and line three does not know of it")
+			l.gw.startMu.Lock()
+			waiting := map[string][]string{}
+			for _, line := range l.gw.startQueue {
+				waiting[line.ev.TS] = line.held
+			}
+			l.gw.startMu.Unlock()
+			if who := []string{"outsider-session"}; !slices.Equal(waiting[two], who) || !slices.Equal(waiting[three], who) {
+				t.Errorf("waiting for the start: %v, want both mentions for %v", waiting, who)
 			}
 			if tc.stops {
 				return
@@ -295,6 +301,71 @@ func TestMentionWaitsForTheStart(t *testing.T) {
 				t.Fatalf("landed: %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// The mentions that wait go on record when the start is through, in the same
+// moment, and not before.
+func TestStartQueueGoesOnRecordWithTheStart(t *testing.T) {
+	order := &mentionOnlyOrder{}
+	g := &companyGateway{cfg: config{mentionOnlyOrder: order}}
+	line := mentionOnlyReplay{ev: slackMessageEvent{TS: "100.000100"}, held: []string{"one", "two"}}
+	if !g.enterStartQueue(line) || order.olderOpen("one", "101.000100") {
+		t.Fatal("want the mention to wait, and nothing on record yet")
+	}
+	g.openBarrier()
+	if !g.barrier.Load() || !order.olderOpen("one", "101.000100") || !order.olderOpen("two", "101.000100") {
+		t.Error("the start is through and the mention is not on record for both sessions")
+	}
+	if g.enterStartQueue(line) {
+		t.Error("a mention still waits after the start")
+	}
+}
+
+// A start that does not get through holds no line of a channel that is no company
+// room: that road does not wait for it.
+func TestWaitingMentionHoldsNoOtherChannel(t *testing.T) {
+	l := newRestartedLane(t, func(int, string, string) string { return "" })
+	l.gw.receipts.Store(nil)
+	admitCompanyRoomAppMention(t, l.companyHarness, humanMessage(slackTSFromTime(l.clock.now()), "<@"+companyMOBotUserID+"> line one"))
+	l.clock.sleep(l.gw.cfg, 5*time.Second)
+	in := externalInboundMessage{ProviderMessageID: slackTSFromTime(l.clock.now()), Text: "line two", ReceivedAt: l.clock.now(),
+		Conversation: conversationRef{ConversationID: "C0PLAIN"}, Actor: externalActor{ID: "U1"}}
+	lane := mentionOnlyLaneFor(l.gw.cfg, "mention-only:", nil)
+	lane.person = true
+	o := deliverMentionOnlyOutcomes(l.gw.cfg, []mentionOnlyTarget{{binding: outsiderBinding(), reason: mentionOnlyReasonBotMention}}, in, lane)
+	if posts := l.outsiderPosts(); posts != 1 || len(o.delivered) != 1 {
+		t.Errorf("posts=%d delivered=%d, want line two at once", posts, len(o.delivered))
+	}
+	l.gw.cfg.draining.Store(true)
+	l.wait()
+}
+
+// A waiting mention holds no line for a session that has it already, although
+// another session refuses it.
+func TestWaitingMentionLetsASessionGoThatHasIt(t *testing.T) {
+	l := newRestartedLane(t, func(_ int, session, _ string) string {
+		if session == "second-session" {
+			return strings.ReplaceAll(refusedHooksRunning, "ollie-main", session)
+		}
+		return ""
+	})
+	if err := l.gw.cfg.mentionOnly.Set(testChannelID, mentionOnlyBinding{SessionID: "second-session", SessionName: "second", Handle: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	var one string
+	l.left(t, "<@"+companyMOBotUserID+"> line one", func(r *IngressReceipt) {
+		r.MentionOnlyPending = []MentionOnlyPendingTarget{{SessionID: "second-session", Reason: mentionOnlyReasonBotMention, NotThere: true, Run: "earlier"}}
+		r.MentionOnlyDelivered = []string{"outsider-session"}
+		one = r.Origin.TS
+	})
+	admitCompanyRoomAppMention(t, l.companyHarness, humanMessage(one, "<@"+companyMOBotUserID+"> line one"))
+	time.Sleep(50 * time.Millisecond)
+	l.start(t)
+	l.clock.sleep(l.gw.cfg, time.Second)
+	admitCompanyRoomMessage(t, l.companyHarness, humanMessage(slackTSFromTime(l.clock.now()), "<@"+companyMOBotUserID+"> line two"))
+	if got := l.landedLines(1); !slices.Equal(got, []string{"line two"}) {
+		t.Errorf("landed: %q, want line two", got)
 	}
 }
 

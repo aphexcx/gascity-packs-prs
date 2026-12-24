@@ -522,6 +522,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				// relocate to the bound key namespace under the new session.
 				td.Session = pt.Session
 				td.City = pt.City
+				td.BehindCut = false // the other session had the copy
 				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
 				delete(cur.Targets, key)
 				key = companyBoundTargetKeyPrefix + pt.Session

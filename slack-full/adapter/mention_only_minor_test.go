@@ -90,6 +90,32 @@ func TestDoubtAboutACutStaysOnRecord(t *testing.T) {
 	}
 }
 
+// A copy behind a cut stands in the session it was posted to. When the line goes to
+// another session, that one is not told that it may have it.
+func TestDoubtAboutACutStaysWithItsSession(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	origin := h.say(t, "are you there?")
+	r, _ := h.receipts.Get(origin)
+	old := TargetDelivery{Session: "ollie-old", Kind: wakeKindTargeted, Agent: "ollie", Status: companyTargetFailed, Detail: "unknown: x", Attempts: 3, BehindCut: true}
+	r.Targets, r.Status = map[string]TargetDelivery{companyBoundTargetKeyPrefix + "ollie-old": old}, ingressStatusFailed
+	if err := h.receipts.Update(r); err != nil {
+		t.Fatal(err)
+	}
+	room, _ := h.gw.dirStore.Snapshot().RoomByChannel(testTeamID, testChannelID)
+	if healed := h.gw.healSessionMissing(r, room, "x", old).td; healed.Session != "ollie-main" || healed.BehindCut {
+		t.Errorf("found by itself: %+v, want ollie-main without the doubt", healed)
+	}
+	if _, err := h.gw.applyRedrive(r, companyRedriveRequest{Receipt: r.ID, IncludeFailed: true}); err != nil {
+		t.Fatal(err)
+	}
+	r, _ = h.receipts.Get(origin)
+	if td := r.Targets[companyBoundTargetKeyPrefix+"ollie-main"]; td.Session != "ollie-main" || td.BehindCut {
+		t.Errorf("redriven: %+v, want ollie-main without the doubt", r.Targets)
+	}
+	h.wait()
+}
+
 // Tags of a bot that were held back ride on the next one. In the minimal form
 // the reminder still begins with the message it is about, so that a look
 // recognizes it (gp-df84w).
