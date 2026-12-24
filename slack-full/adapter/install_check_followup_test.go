@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,7 +21,8 @@ import (
 // reads of PR 177 parked. Like the contract tests, these use only settings,
 // HTTP, Socket Mode, the record folder and the checker's existing seams (now,
 // mailSend, armed), so the file compiles against the commit before the fix
-// and shows each point red there.
+// and shows each point red there. The gp-1t7nq tests came later: they need
+// that fix's retention, and are red at the commit before their own change.
 
 // ---- 5a: a network event cannot claim OWN-REPLAY ----
 
@@ -420,6 +422,96 @@ func TestInstallCheckRecordRetention(t *testing.T) {
 	})
 }
 
+// icRetentionLines returns the retention's own lines of a captured log.
+func icRetentionLines(out string) []string {
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, "slack install check: retention:") {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// A run that deletes record files says so in one line; a run that deletes
+// none is silent (gp-1t7nq). Which files go is TestInstallCheckRecordRetention's.
+func TestInstallCheckRetentionLogsWhatItDeleted(t *testing.T) {
+	// Seven days ending 2026-12-18 keep 20261212..20261218.
+	checker := func(dir string) *installChecker {
+		ic := newInstallChecker(config{accountID: icOwnTeam, installCheckDir: dir, installCheckRetentionDays: 7})
+		ic.now = func() time.Time { return time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC) }
+		return ic
+	}
+
+	t.Run("one_line_with_the_count_and_both_names", func(t *testing.T) {
+		dir := t.TempDir()
+		icWriteFiles(t, dir, "20261101.jsonl", "20261205.jsonl", "20261211.jsonl", "20261212.jsonl", "20261218.jsonl", "notes.txt")
+		readLog, restore := captureLog(t)
+		defer restore()
+		ic := checker(dir)
+		kept := "20261212.jsonl 20261218.jsonl notes.txt"
+		want := "slack install check: retention: deleted 3 record file(s), oldest 20261101.jsonl, newest 20261211.jsonl"
+		for _, run := range []string{"first", "second"} {
+			ic.pruneRecords(dir)
+			if got := strings.Join(icDirNames(t, dir), " "); got != kept {
+				t.Fatalf("record folder after the %s run = %q, want %q", run, got, kept)
+			}
+			// The second run deletes nothing, so the first run's line stays the only one.
+			if got := icRetentionLines(readLog()); len(got) != 1 || got[0] != want {
+				t.Fatalf("retention lines after the %s run = %q, want only %q", run, got, want)
+			}
+		}
+	})
+
+	t.Run("a_failed_delete_and_a_file_already_gone_are_not_counted", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root deletes from a read-only folder")
+		}
+		dir := t.TempDir()
+		icWriteFiles(t, dir, "20261101.jsonl", "20261102.jsonl", "20261103.jsonl", "20261104.jsonl", "20261218.jsonl")
+		readLog, restore := captureLog(t)
+		defer restore()
+		// The first delete fails on a read-only folder. Its log line opens the
+		// folder and takes the second and fourth files away before the run
+		// reaches them, so only the third is deleted by the run.
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		var once sync.Once
+		buf := log.Writer()
+		log.SetOutput(icWriterFunc(func(p []byte) (int, error) {
+			if strings.Contains(string(p), "retention: remove") {
+				once.Do(func() {
+					if err := os.Chmod(dir, 0o700); err != nil {
+						t.Error(err)
+					}
+					for _, gone := range []string{"20261102.jsonl", "20261104.jsonl"} {
+						if err := os.Remove(filepath.Join(dir, gone)); err != nil {
+							t.Error(err)
+						}
+					}
+				})
+			}
+			return buf.Write(p)
+		}))
+		checker(dir).pruneRecords(dir)
+		if got, want := strings.Join(icDirNames(t, dir), " "), "20261101.jsonl 20261218.jsonl"; got != want {
+			t.Fatalf("record folder = %q, want %q", got, want)
+		}
+		lines := icRetentionLines(readLog())
+		want := "slack install check: retention: deleted 1 record file(s), oldest 20261103.jsonl, newest 20261103.jsonl"
+		if len(lines) != 2 || !strings.Contains(lines[0], `retention: remove "20261101.jsonl"`) || lines[1] != want {
+			t.Fatalf("retention lines = %q, want the failed delete of 20261101.jsonl, then %q", lines, want)
+		}
+	})
+}
+
+// icWriterFunc is a log writer made of one function.
+type icWriterFunc func([]byte) (int, error)
+
+func (f icWriterFunc) Write(p []byte) (int, error) { return f(p) }
+
 // ---- 4: the operator mail's limits ----
 
 type icMailLog struct {
@@ -659,5 +751,44 @@ func TestInstallCheckForeignOrgInstallMailNamesTheSetting(t *testing.T) {
 	}
 	if strings.Contains(bodies[1], "SLACK_ENTERPRISE_ID") {
 		t.Fatalf("a plain foreign team's mail names SLACK_ENTERPRISE_ID:\n%s", bodies[1])
+	}
+}
+
+// The setting admits every installation of the app inside the org, so the
+// hint that names it says so (gp-1t7nq). When the hint is shown is unchanged.
+func TestInstallCheckForeignMailSaysWhatTheSettingAdmits(t *testing.T) {
+	hint := "\nif org " + icOtherOrg + " is this box's own Enterprise Grid org, set SLACK_ENTERPRISE_ID=" + icOtherOrg +
+		"\nset it only when every installation of this app inside that org is this adapter's: events for any of them are then admitted (OWN-ORG)"
+	for _, row := range []struct {
+		name       string
+		enterprise string
+		auth       slackEventAuthorization
+		want       string
+	}{
+		{"workspace_install_inside_another_org", "", slackEventAuthorization{TeamID: icOtherTeam, EnterpriseID: icOtherOrg}, hint},
+		{"plain_foreign_team", "", slackEventAuthorization{TeamID: icOtherTeam}, ""},
+		{"setting_already_names_an_org", icOwnOrg, slackEventAuthorization{TeamID: icOtherTeam, EnterpriseID: icOtherOrg}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg := config{accountID: icOwnTeam, slackEnterpriseID: row.enterprise, installCheckMode: installCheckEnforce, installCheckDir: t.TempDir(), cityName: "test-city"}
+			ic := newInstallChecker(cfg)
+			ic.now = func() time.Time { return time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC) }
+			ic.armed.Store(true)
+			mail := &icMailLog{}
+			ic.mailSend = mail.send
+			req := httptest.NewRequest(http.MethodPost, "/slack/events", nil)
+			if ic.check(cfg, req, icForeignEnv(t, "C0HNT003", row.auth, icOtherTeam), []byte(`{}`)) {
+				t.Fatal("foreign installation allowed, want refused")
+			}
+			ic.wait(5 * time.Second)
+			bodies, _ := mail.snapshot()
+			if len(bodies) != 1 {
+				t.Fatalf("mails = %d, want 1", len(bodies))
+			}
+			_, got, found := strings.Cut(bodies[0], "which this adapter does not serve")
+			if !found || got != row.want {
+				t.Fatalf("mail ends with %q, want %q:\n%s", got, row.want, bodies[0])
+			}
+		})
 	}
 }
