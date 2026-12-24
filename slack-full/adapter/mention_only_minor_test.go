@@ -106,7 +106,7 @@ func TestDoubtAboutACutStaysWithItsSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	room, _ := h.gw.dirStore.Snapshot().RoomByChannel(testTeamID, testChannelID)
-	if healed := h.gw.healSessionMissing(r, room, "x", old).td; healed.Session != "ollie-main" || healed.BehindCut {
+	if healed := h.gw.healSessionMissing(r, room, "x", old, false).td; healed.Session != "ollie-main" || healed.BehindCut {
 		t.Errorf("found by itself: %+v, want ollie-main without the doubt", healed)
 	}
 	if _, err := h.gw.applyRedrive(r, companyRedriveRequest{Receipt: r.ID, IncludeFailed: true}); err != nil {

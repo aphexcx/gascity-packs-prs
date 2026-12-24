@@ -384,6 +384,9 @@ type icHarnessOpts struct {
 	withRoomLaunch   bool
 	withBusyReaction bool
 	withCompanyGW    *companyGateway
+	// noArm leaves the check unarmed: the harness then builds the handler
+	// the way a caller that never ran startArming would (gp-331c item 6).
+	noArm bool
 }
 
 type icHarness struct {
@@ -513,6 +516,13 @@ func newICHarness(t *testing.T, opts icHarnessOpts) *icHarness {
 		cfg.companyGateway = newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	}
 
+	if !opts.noArm {
+		// Arm the way main() does, before any handler is built: the events
+		// handler itself never calls Slack (gp-331c item 6).
+		armCtx, cancelArm := context.WithCancel(context.Background())
+		t.Cleanup(cancelArm)
+		cfg.installCheck.startArming(armCtx)
+	}
 	events := handleSlackEvents(cfg, aliasReg, threadReg, roomLaunchReg, nil, nil)
 	runner := newSocketModeRunner(cfg, events, nil, cfg.inboundLiveness)
 	return &icHarness{
@@ -900,8 +910,10 @@ func TestInstallCheck_1_ForeignRefusedPerKind(t *testing.T) {
 					t.Errorf("logs leaked message text sentinel:\n%s", logs)
 				}
 
-				// Verify no event-id claim was taken by the refused foreign event.
-				if h.cfg.eventDedup.committed("EvForeign_" + kc.name + "_" + transport) {
+				// The refused event took no event-id claim at all, in flight or
+				// committed (gp-331c 5b: an unconcluded claim is never
+				// committed, so committed() could not see one).
+				if _, tracked := h.cfg.eventDedup.await("EvForeign_" + kc.name + "_" + transport); tracked {
 					t.Errorf("refused event took an event-id dedup claim")
 				}
 				// Verify FOREIGN raised 1 operator mail without leaking message text.
@@ -1523,11 +1535,30 @@ func TestInstallCheck_8_Position(t *testing.T) {
 				if msgs, _ := h.gc.snapshot(); len(msgs) != 0 {
 					t.Fatalf("foreign event delivered %d posts, want 0", len(msgs))
 				}
+				// gp-331c 5b: name the fault on its own line, before the own
+				// copy can park on a claim the refusal never concludes.
+				if _, tracked := h.cfg.eventDedup.await(sharedEventID); tracked {
+					t.Fatalf("the refused event left an event-id claim on %q", sharedEventID)
+				}
 
 				ownBody := icMarshalEnvelope(t, icShapeOwn, icBaseMsg(icShapeOwn, "message", "C0POS005", "channel", "own legitimate copy", "1797127805.000002"), sharedEventID)
-				st2, _, ack2 := h.send(transport, ownBody)
-				if st2 != http.StatusOK || !ack2 {
-					t.Fatalf("own status=%d acked=%v, want 200 acked", st2, ack2)
+				type sendResult struct {
+					status int
+					acked  bool
+				}
+				done := make(chan sendResult, 1)
+				go func() {
+					st, _, ack := h.send(transport, ownBody)
+					done <- sendResult{st, ack}
+				}()
+				var res sendResult
+				select {
+				case res = <-done:
+				case <-time.After(30 * time.Second):
+					t.Fatalf("the own event with the refused event's id did not finish in 30s: it waits on a claim the refusal took")
+				}
+				if res.status != http.StatusOK || !res.acked {
+					t.Fatalf("own status=%d acked=%v, want 200 acked", res.status, res.acked)
 				}
 				msgs, _ := h.gc.snapshot()
 				if len(msgs) != 1 || !strings.Contains(msgs[0].Text, "own legitimate copy") {
@@ -1574,6 +1605,40 @@ func TestInstallCheck_9_GridEnterpriseID(t *testing.T) {
 			shape: icShape{
 				name: "other-org", envTeam: icOwnTeam, authPresent: true,
 				authTeam: "", authEnterprise: icOtherOrg, enterpriseInstall: true, writer: icOtherWriter,
+			},
+			wantPosts: 0,
+		},
+		{
+			// gp-331c D2: SLACK_ENTERPRISE_ID admits every installation
+			// inside its org, a workspace-level one on a sibling too.
+			name:         "workspace_install_on_sibling_with_enterprise_id_delivered",
+			enterpriseID: icOwnOrg,
+			shape: icShape{
+				name: "grid-sibling-workspace", envTeam: icSiblingTeam, authPresent: true,
+				authTeam: icSiblingTeam, authEnterprise: icOwnOrg, enterpriseInstall: false,
+				eventTeam: icSiblingTeam, writer: icOtherWriter,
+			},
+			wantPosts: 1,
+		},
+		{
+			name:         "workspace_install_on_sibling_without_enterprise_id_refused",
+			enterpriseID: "",
+			shape: icShape{
+				name: "grid-sibling-workspace", envTeam: icSiblingTeam, authPresent: true,
+				authTeam: icSiblingTeam, authEnterprise: icOwnOrg, enterpriseInstall: false,
+				eventTeam: icSiblingTeam, writer: icOtherWriter,
+			},
+			wantPosts: 0,
+		},
+		{
+			// gp-331c D1: an org install naming an org and no team is another
+			// installation unless SLACK_ENTERPRISE_ID names that org, even
+			// when the envelope's team is this workspace.
+			name:         "org_install_no_team_own_envelope_without_enterprise_id_refused",
+			enterpriseID: "",
+			shape: icShape{
+				name: "org-no-team-own-envelope", envTeam: icOwnTeam, authPresent: true,
+				authTeam: "", authEnterprise: icOwnOrg, enterpriseInstall: true, writer: icOtherWriter,
 			},
 			wantPosts: 0,
 		},

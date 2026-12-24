@@ -102,7 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line is now posted again and says `You may have this already`, and a bot's ends
   with a mail. After a restart a line that the mention copy may have posted is
   looked for first, and mentions that come in during the start no longer go ahead
-  of older lines or of each other, however long the start takes.
+  of older lines or of each other, however long the start takes. The look into a
+  session knows a company line in the compact form, by its Reply command, and in
+  the form before it, by its receipt id. A reminder it cannot place proves
+  nothing; it no longer counts as a sign that the line is absent.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post
@@ -180,6 +183,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   So is a line the ledger records as posted to another incarnation, acked or not.
 
 ### Added
+
+- **Install check on the legacy path** (gp-zquq, gp-331c). Before a legacy
+  dispatch, the adapter checks which installation of the Slack app an event
+  was sent for. `SLACK_INSTALL_CHECK=observe` (the default) refuses nothing
+  and logs `WOULD REFUSE` lines. `enforce` refuses `FOREIGN` and `UNPROVEN`
+  events once `auth.test` proves the token's workspace. New settings:
+  `SLACK_INSTALL_CHECK`, `SLACK_ENTERPRISE_ID`, `SLACK_INSTALL_CHECK_DIR`,
+  `SLACK_INSTALL_CHECK_ARM_RETRY` and `SLACK_INSTALL_CHECK_RETENTION_DAYS`
+  (default 30 days of records). It adds an `install_check=…` line on
+  `/healthz` and an `install_check=not-armed` degraded reason. Fields-only
+  refusal records are kept under `.gc/slack/install-check/`. Operator mail
+  goes out one at a time, at most six an hour, and its limits and any mail
+  not yet sent are kept across restarts. An install field in a JSON type Slack does not document
+  is a verdict (`UNPROVEN`), never a 400. `SLACK_ENTERPRISE_ID` admits every
+  installation inside its org. An invalid mode, retry or retention value
+  stops the adapter at start. See README, "Install check".
 
 - **Slack group messages** (gp-3721). The mayor explains how to start a
   group with the app in **To**. With `mpim:write`, `gc slack open-group`
@@ -271,6 +290,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dead-letter alarms.** For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and less than a day old. Arrival closes the alarm. An ambiguous operator send ends its retry. Remote mail behavior (Q3) is UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
 ### Changed
+
+- **Compact company reminders**. A company turn (room, thread, tag,
+  DM, group DM or peer turn) now reaches its session in the same form as the
+  main session's Slack reminders: a header naming the conversation,
+  `- <name> (<human|agent>[, <wake kind>]): <text>`, the `Message id` line and
+  a `Reply:` line bound to the turn's `--turn-ref`. The context excerpt and the
+  thread root quote only the lines that session has not had yet, and a
+  top-level line is no longer printed twice. Five lines stay beyond that form,
+  each with its reason in docs/company-rooms.md and beside its code: the
+  turn-bound Reply command, the wake kind for non-ambient turns, the
+  peer_result synthesis fields, one line marking Slack text as data, and the
+  turn rules once per session per adapter run. Gone from every turn: the room
+  name, the receipt and team ids, the route lines, the provenance and
+  context-status lines, the three contract paragraphs and three constant
+  synthesis lines. A sample ambient line in a busy room went from 2,918 to
+  538 characters. Authors are named by display name through the
+  main path's users.info cache, frozen with the hydration; a failed lookup
+  keeps the user id. The slack-v0 fragment describes the new form.
+
+- **The company record follows the session's context**. Before a company
+  reminder's view freezes, the adapter reads the target session's
+  `session_key`, `continuation_epoch` and `continuation_reset_pending` from gc
+  (and its `context_pct`). When one moved, a reset is pending or the context
+  shrank, it drops what it recorded as delivered to that session, the
+  session's own posts included, so after a handoff, a reset or a compaction
+  the next reminder in each conversation quotes in full once and carries the
+  turn rules again. A failed read quotes. A retry of a reminder frozen for a
+  context that has since been replaced is re-keyed and rendered again. New
+  verb `gc slack context-reset` (`POST /internal/session/context-reset`)
+  drops the calling session's record. It needs no arguments and always exits
+  0, for a `SessionStart` hook with the matcher `compact|clear` in gc's
+  managed settings; this pack ships no hook line.
 
 - A bot outside `peer_bots.json` that natively tags this adapter's bot user is
   delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
@@ -364,6 +415,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   UNPROVEN P6 (a later offer can submit gc's own stalled paste).
 
 ### Upgrade
+
+Before taking the compact company reminder, a city must compose the
+`slack-v0` fragment into every company seat's prompt with the line in the
+README (Company seats compose slack-v0): `append_fragments = ["slack-v0"]`
+under `[agent_defaults]`, or `inject_fragments_append = ["slack-v0"]` in a
+`[[patches.agent]]` block per seat. The seat's prompt must be a
+`.template.md` template, or gc composes no fragment into it. The turn rules
+no longer ride every turn; without the fragment a seat has them only once per
+adapter run.
+
+Right before restarting the adapter onto it, check that no company target is
+pending a retry:
+
+```
+gc slack company-status --status routing | jq '[.receipts[] | select(any(.targets[]; .status == "pending" and .attempts > 0)) | .id]'
+```
+
+Restart only when it prints `[]`, and right after it: a retry that starts in
+between still slips through. A target first sent in the old form and retried
+in the new one renders new bytes under its old Idempotency-Key; gc answers
+422 (`idempotency_mismatch`) and the target fails visibly in
+`gc slack company-status`. A `company-redrive` to the same session keeps that
+key and cannot recover it; tell the people in the thread instead.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.

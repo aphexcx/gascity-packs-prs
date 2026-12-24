@@ -335,15 +335,18 @@ func TestReplayUnparseableClaimedAtDemotes(t *testing.T) {
 }
 
 // TestSynthesisEnvelopeRenders — the peer_result envelope renders the
-// ready / not-ready / unavailable shapes, adds peer_redelegation: forbidden,
-// and omits the synthesis block for non-peer_result kinds.
+// ready / not-ready / unavailable shapes with the K3 fields only (the
+// version and the two constant lines are gone, and so is the
+// peer_redelegation line the verbs enforce), and omits the synthesis block for
+// non-peer_result kinds.
 func TestSynthesisEnvelopeRenders(t *testing.T) {
-	dir := testDirectory(t)
-	room, _ := dir.RoomByChannel(testTeam, testChannel)
 	hy := companyHydration{RootProvenance: companyRootProvenanceUnverified, ContextStatus: companyContextUnavailable}
 
 	render := func(kind string, snap json.RawMessage) string {
-		return renderCompanyReminder(room, "company_bot", kind, "body", "1700000000.000900", humanRootTS, hy, snap, nil)
+		return renderCompanyReminder(companyReminderInput{
+			Kind: kind, AuthorID: botOllie, Text: "body", ChannelID: testChannel,
+			OriginTS: "1700000000.000900", ThreadRootTS: humanRootTS, Hydration: hy, Synthesis: snap,
+		})
 	}
 	marshalSnap := func(s companySynthesisSnapshot) json.RawMessage {
 		b, err := json.Marshal(s)
@@ -352,25 +355,31 @@ func TestSynthesisEnvelopeRenders(t *testing.T) {
 		}
 		return b
 	}
+	dropped := []string{
+		"peer_redelegation", "peer_authority", "synthesis_state_version",
+		"synthesis_ready_meaning", "synthesis_ready_is_local_delivery_success",
+	}
 
 	ready := render(wakeKindPeerResult, marshalSnap(companySynthesisSnapshot{
 		Version: 1, Available: true, Compatible: 2, Responded: 2, Pending: 0,
 		PendingIDs: []companyPendingDelegation{}, Ready: true, SnapshotAt: "2026-07-17T12:05:00Z",
 	}))
 	for _, want := range []string{
-		"peer_redelegation: forbidden",
-		"synthesis_state_version: 1",
-		"synthesis_state_available: true",
-		"compatible_delegation_count: 2",
-		"responded_delegation_count: 2",
-		"pending_delegation_count: 0",
-		"pending_delegations_json: []",
-		"synthesis_ready: true",
-		"synthesis_ready_meaning: all_currently_materialized_compatible_delegations_have_durably_claimed_slack_results",
-		"synthesis_ready_is_local_delivery_success: false",
+		"synthesis_state_available: true\n" +
+			"compatible_delegation_count: 2\n" +
+			"responded_delegation_count: 2\n" +
+			"pending_delegation_count: 0\n" +
+			"pending_delegations_json: []\n" +
+			"synthesis_ready: true\n" +
+			companyReminderTrustLine,
 	} {
 		if !strings.Contains(ready, want) {
 			t.Errorf("ready envelope missing %q\n%s", want, ready)
+		}
+	}
+	for _, gone := range dropped {
+		if strings.Contains(ready, gone) {
+			t.Errorf("ready envelope carries dropped %q\n%s", gone, ready)
 		}
 	}
 
@@ -389,7 +398,6 @@ func TestSynthesisEnvelopeRenders(t *testing.T) {
 	// A malformed / legacy blob renders the unavailable shape rather than failing.
 	unavailable := render(wakeKindPeerResult, json.RawMessage(`{"synthesis_state_version":9}`))
 	for _, want := range []string{
-		"synthesis_state_version: 0",
 		"synthesis_state_available: false",
 		"compatible_delegation_count: 0",
 		"pending_delegations_json: []",
@@ -400,13 +408,13 @@ func TestSynthesisEnvelopeRenders(t *testing.T) {
 		}
 	}
 
-	// A non-peer_result peer kind carries peer_redelegation but no synthesis block.
+	// A non-peer_result peer kind carries no synthesis block and none of the
+	// dropped peer lines.
 	deleg := render(wakeKindPeerDelegation, nil)
-	if !strings.Contains(deleg, "peer_redelegation: forbidden") {
-		t.Errorf("peer_delegation envelope missing peer_redelegation line:\n%s", deleg)
-	}
-	if strings.Contains(deleg, "synthesis_state_version") {
-		t.Errorf("peer_delegation envelope leaked a synthesis block:\n%s", deleg)
+	for _, gone := range append(dropped, "synthesis_") {
+		if strings.Contains(deleg, gone) {
+			t.Errorf("peer_delegation envelope carries %q:\n%s", gone, deleg)
+		}
 	}
 }
 

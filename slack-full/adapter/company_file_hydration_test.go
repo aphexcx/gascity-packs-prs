@@ -177,21 +177,22 @@ func TestRenderCompanyFilesSectionEmptyByteIdentical(t *testing.T) {
 		t.Errorf("empty files section wrote %d bytes, want 0: %q", b.Len(), b.String())
 	}
 
-	dir := testDirectory(t)
-	room, _ := dir.RoomByChannel(testTeam, testChannel)
 	hy := companyHydration{RootProvenance: companyRootProvenanceUnverified, ContextStatus: companyContextUnavailable}
-	got := renderCompanyReminder(room, "human", wakeKindAmbient, "hello", "1700000000.000500", "", hy, nil, nil)
+	got := renderCompanyReminder(companyReminderInput{
+		Kind: wakeKindAmbient, AuthorID: "Uhuman", Text: "hello", ChannelID: testChannel,
+		OriginTS: "1700000000.000500", Hydration: hy,
+	})
 	if strings.Contains(got, "Attached files") {
 		t.Errorf("file-free reminder leaked a files section:\n%s", got)
 	}
 }
 
 // TestRenderCompanyReminderInlinesFrozenFiles — the room reminder renders the
-// frozen files bundle, and re-rendering the same bundle is byte-identical
-// (frozen-hydration redrive property).
+// frozen files bundle inside the sender line's text slot, after the body and
+// before the Message id line, as the channel path places its file block; and
+// re-rendering the same bundle is byte-identical (frozen-hydration redrive
+// property).
 func TestRenderCompanyReminderInlinesFrozenFiles(t *testing.T) {
-	dir := testDirectory(t)
-	room, _ := dir.RoomByChannel(testTeam, testChannel)
 	hy := companyHydration{
 		RootProvenance: companyRootProvenanceUnverified,
 		ContextStatus:  companyContextUnavailable,
@@ -199,13 +200,26 @@ func TestRenderCompanyReminderInlinesFrozenFiles(t *testing.T) {
 			{Name: "main.go", Filetype: "go", Size: 20, Status: companyFileStatusIncluded, Content: "package main"},
 		},
 	}
-	a := renderCompanyReminder(room, "human", wakeKindAmbient, "", "1700000000.000500", "", hy, nil, nil)
-	b := renderCompanyReminder(room, "human", wakeKindAmbient, "", "1700000000.000500", "", hy, nil, nil)
+	in := companyReminderInput{
+		Kind: wakeKindAmbient, AuthorID: "Uhuman", Text: "see the file", ChannelID: testChannel,
+		OriginTS: "1700000000.000500", Hydration: hy,
+	}
+	a := renderCompanyReminder(in)
+	b := renderCompanyReminder(in)
 	if a != b {
 		t.Error("reminder with files not deterministic across renders")
 	}
 	if !strings.Contains(a, "package main") || !strings.Contains(a, "main.go (filetype: go, 20 bytes)") {
 		t.Errorf("room reminder missing inlined file content:\n%s", a)
+	}
+	body, files, messageID := strings.Index(a, "see the file"), strings.Index(a, "Attached files"), strings.Index(a, "\nMessage id: ")
+	if body < 0 || files < body || messageID < files {
+		t.Errorf("files section not between the body and the Message id line:\n%s", a)
+	}
+	// A file-only message (empty text) leads its slot with the files section.
+	in.Text = ""
+	if got := renderCompanyReminder(in); !strings.Contains(got, "- Uhuman (human): [room context unavailable — read the room for earlier messages]\n\nAttached files") {
+		t.Errorf("file-only reminder slot:\n%s", got)
 	}
 }
 

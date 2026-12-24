@@ -448,7 +448,7 @@ func TestPersonLinesLandInTheirOrder(t *testing.T) {
 		t.Fatalf("landed %d line(s), want 3", len(landed))
 	}
 	for i, want := range []string{"line one", "line two", "line three"} {
-		if !strings.Contains(landed[i], "Message text:\n"+want) {
+		if !strings.Contains(landed[i], want+"\n\nMessage id: ") {
 			t.Errorf("line %d to land is not %q", i+1, want)
 		}
 	}
@@ -502,6 +502,7 @@ func TestPersonLineRetrySurvivesRestart(t *testing.T) {
 		return ""
 	})
 	h := newPersonRetryHarness(t, srv.URL, gc)
+	h.gw.after = noTimer // the restart ends this adapter's timers with it
 	h.say(t, "line one")
 	h.advance(time.Second)
 	h.say(t, "line two")

@@ -5,11 +5,13 @@ import (
 	"strings"
 )
 
-// A look into a session recognizes a line by the first lines of the line's own
-// reminder, and only at the beginning of a text the session was given. Anybody
-// in the room can write a line's receipt id, or all of its reminder, into a
-// message, and the reminder of that message, or of a later one that quotes the
-// room, then holds it (gp-pxpqs).
+// A look into a session recognizes a line by what the adapter itself wrote into
+// the line's own reminder, and only in a reminder at the beginning of a text the
+// session was given. Anybody in the room can write a line's marks, or all of its
+// reminder, into a message, and the reminder of that message, or of a later one
+// that quotes the room, then holds them (gp-pxpqs). A line that is called absent
+// is posted again. So a text that can neither be told to be the line nor to be
+// another one makes the look prove nothing (gp-df84w).
 
 const (
 	reminderOpen  = "<system-reminder>\n"
@@ -20,10 +22,13 @@ const (
 // it.
 var pasteMark = regexp.MustCompile(`^<pasted_content id="([^"\n]+)">\n`)
 
-// lineMatch recognizes one line. head looks at the beginning of one reminder,
-// anywhere at a text in which nobody can tell a reminder from a quote.
+// lineMatch recognizes one line. own looks at one whole reminder: is it the
+// line's, or may it be? begins goes by a reminder's first lines alone, where
+// nobody can say how far it goes, and anywhere looks at a text in which nobody can
+// tell a reminder from a quote.
 type lineMatch struct {
-	head, anywhere func(text string) bool
+	own              func(reminder string) (is, may bool)
+	begins, anywhere func(text string) bool
 }
 
 // inEntry reports whether the line stands in what a transcript entry gave the
@@ -106,36 +111,36 @@ var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 
 // inReminder looks at one reminder from behind its opening tag on. gc's queued
 // block is one that holds n others without their tags, so a message in it can
-// hold a line that reads like the start of one more. Then only the first is
-// certain. When the block was cut short, nothing in it is: any line can stand
-// behind the cut, and the first one's text can go on there.
+// hold a line that reads like the start of one more. Then nobody can say where one
+// ends, and only the first lines of the first are certain. When the block was cut
+// short, nothing in it is: any line can stand behind the cut, and the first one's
+// text can go on there.
 func (m lineMatch) inReminder(text string) (stands, may bool) {
 	n, body, queued := ingestionQueuedPreamble(text)
 	if !queued {
-		return m.head(withoutLateMark(text)), false
+		return m.own(withoutLateMark(text))
 	}
-	if !strings.Contains(body, reminderClose) {
-		return false, true
-	}
+	body, behind, closed := strings.Cut(body, reminderClose)
 	starts := queuedReminderStart.FindAllStringIndex(body, -1)
-	if len(starts) == 0 || starts[0][0] != 0 {
+	if !closed || len(starts) == 0 || starts[0][0] != 0 {
 		return false, true
 	}
 	if n == 1 {
 		starts = starts[:1]
 	}
-	cut := len(starts) < n || !strings.HasSuffix(strings.TrimSpace(body), reminderClose)
+	if len(starts) != n {
+		return m.begins(withoutLateMark(body[starts[0][1]:])), len(starts) < n || m.anywhere(body) || m.anywhere(behind)
+	}
+	may = m.anywhere(behind)
 	for i, s := range starts {
-		if i > 0 && (cut || len(starts) > n) {
-			break
-		}
 		end := len(body)
 		if i+1 < len(starts) {
 			end = starts[i+1][0]
 		}
-		stands = stands || m.head(withoutLateMark(body[s[1]:end]))
+		is, maybe := m.own(withoutLateMark(body[s[1]:end]))
+		stands, may = stands || is, may || maybe
 	}
-	return stands, cut || (len(starts) > n && m.anywhere(body[starts[1][0]:]))
+	return stands, may
 }
 
 // withoutLateMark drops the line that markLateCopy put before a reminder's own.
@@ -148,13 +153,52 @@ func withoutLateMark(reminder string) string {
 	return reminder
 }
 
-// companyLineMatch recognizes a company line by the receipt in its reminder's
-// third line (renderCompanyTurnRoute), under the first line of a room, a direct
-// message or a group direct message.
-func companyLineMatch(id string) lineMatch {
-	receipt := "receipt_id: " + id + "\n"
-	head := regexp.MustCompile(`^Slack (?:company room|direct message to agent|group direct message to agent) [^\n]*\nturn_ref: [^\n]*\n` + regexp.QuoteMeta(receipt))
-	return lineMatch{head: head.MatchString, anywhere: func(s string) bool { return strings.Contains(s, receipt) }}
+// olderReminder begins a reminder of the forms that name what they are in their
+// first line: a company line's before the compact form, and the mention-only
+// road's. What else such a reminder holds is quoted.
+var olderReminder = regexp.MustCompile(`^Slack (?:company room|direct message to agent|group direct message to agent|mention-only room delivery:) `)
+
+// companyLineMatch recognizes a company line in both forms of its reminder.
+//
+// The compact form (renderCompanyCompactReminder) names the line only by the turn
+// reference in its Reply line, which is the same in every post of a line to one
+// session (companyTurnReference). That line stands behind the sender's text, so
+// the reminder's last one is its own, and where it stands the text was given too.
+// Without one the reminder is cut, and nobody can say whose it is. Nor when it
+// carries the same message under another reference.
+//
+// The older form has the receipt in its third line. Sessions still hold such
+// lines after an update, and the adapter before it can have posted this one.
+func companyLineMatch(r *IngressReceipt, td TargetDelivery) lineMatch {
+	receipt, reply := "receipt_id: "+r.ID+"\n", companyReplyLine(companyTurnReference(r.ID, td))
+	older := regexp.MustCompile(`^Slack (?:company room|direct message to agent|group direct message to agent) [^\n]*\nturn_ref: [^\n]*\n` + regexp.QuoteMeta(receipt))
+	compact, message := companyReminderHead(r.Origin.ChannelID), "\n"+companyMessageIDLine(r.Origin.TS)
+	anywhere := func(s string) bool {
+		return strings.Contains(s, receipt) || strings.Contains(s, strings.TrimSuffix(reply, "\n"))
+	}
+	own := func(reminder string) (is, may bool) {
+		reminder, behind, _ := strings.Cut(reminder, reminderClose)
+		may = anywhere(behind)
+		switch {
+		case older.MatchString(reminder):
+			return true, false
+		case olderReminder.MatchString(reminder):
+			return false, may
+		case !strings.HasPrefix(reminder, compact):
+			return false, may || anywhere(reminder)
+		}
+		at := strings.LastIndex(reminder, "\n"+companyReplyStart)
+		if at < 0 {
+			return false, true
+		}
+		if strings.HasPrefix(reminder[at+1:], reply) {
+			return true, false
+		}
+		id := strings.LastIndex(reminder[:at], "\n"+companyMessageIDStart)
+		same := id >= 0 && (strings.HasPrefix(reminder[id:], message+"\n") || strings.HasPrefix(reminder[id:], message+" "))
+		return false, may || same
+	}
+	return lineMatch{own: own, begins: older.MatchString, anywhere: anywhere}
 }
 
 // mentionOnlyMatch recognizes a line of the mention-only road by its message
@@ -166,7 +210,7 @@ func mentionOnlyMatch(inbound externalInboundMessage) lineMatch {
 	channel := regexp.QuoteMeta(neutralizeMarkupBoundaries(inbound.Conversation.ConversationID))
 	head := regexp.MustCompile(`^(?:Slack mention-only room delivery: [^\n]* in (?:[^\n]* \()?` + channel + `\)? \(ts=` + regexp.QuoteMeta(ts) + `; thread=[^\n;)]*\)` +
 		`|\[(?:[^\n;]* \()?` + channel + `\)?; [^\n]*; ts=` + regexp.QuoteMeta(ts) + `\])\n`)
-	return lineMatch{head: head.MatchString, anywhere: func(s string) bool {
+	return lineMatch{own: func(s string) (is, may bool) { return head.MatchString(s), false }, begins: head.MatchString, anywhere: func(s string) bool {
 		return strings.Contains(s, "ts="+ts+"; thread=") || strings.Contains(s, "; ts="+ts+"]")
 	}}
 }

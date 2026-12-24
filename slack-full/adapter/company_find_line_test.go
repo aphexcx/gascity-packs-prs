@@ -76,7 +76,7 @@ func TestFindLineInSession(t *testing.T) {
 		"typed in":                      {append(early[:2:2], user(0.1, line)), "", lineLanded},
 		"folded with others":            {append(early[:2:2], user(3, folded)), "", lineLanded},
 		"read while a turn runs":        {append(early[:2:2], queued(0.1, pasted(line))), "", lineLanded},
-		"quoted while a turn runs":      {append(early[:2:2], queued(0.1, pasted(strings.Replace(line, id, "in-T1-C1-101.1-bbbb", 1)+"\n"+line)), assistant(1, "end_turn")), "", lineAbsent},
+		"behind another in one paste":   {append(early[:2:2], queued(0.1, pasted(strings.Replace(line, id, "in-T1-C1-101.1-bbbb", 1)+"\n"+line)), assistant(1, "end_turn")), "", lineUnproven},
 		"behind another hook's text":    {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": "<system-reminder>\nYou have 1 unread message(s).\n</system-reminder>\n" + folded})), "", lineLanded},
 		"quoted by another hook":        {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": "<system-reminder>\nYou have 1 unread message(s).\nreceipt_id: " + id + "\n</system-reminder>"}), assistant(3.1, "end_turn")), "", lineAbsent},
 		"in a hook's own reminder":      {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": line}), assistant(3.1, "end_turn")), "", lineAbsent}, // only gc's queued block counts there

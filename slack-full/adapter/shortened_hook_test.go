@@ -26,15 +26,19 @@ const (
 )
 
 func TestLookMindsAShortenedHookOutput(t *testing.T) {
-	const id, otherID = "in-T1-C1-100.1-aaaa", "in-T1-C1-99.1-bbbb"
-	line := func(id, text string) string {
-		return "<system-reminder>\nSlack company room delivery\nturn_ref: turn-1\nreceipt_id: " + id + "\nteam_id: T1\n\nMessage text:\n" + text + "\n</system-reminder>"
+	for form, render := range map[string]companyForm{"older": olderForm, "compact": compactForm} {
+		t.Run(form, func(t *testing.T) { lookMindsAShortenedHookOutput(t, render) })
 	}
-	own, other := line(id, "hi"), line(otherID, "hello")
+}
+
+func lookMindsAShortenedHookOutput(t *testing.T, render companyForm) {
+	line, td, another := lookedFor()
+	talk := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable}
+	own, other := render(line, td, "order twelve more", talk), render(another, td, "hello there", talk)
 	second := unreadMail + queuedBlock(other, own)
 	first := unreadMail + queuedBlock(own, other)
-	without := unreadMail + queuedBlock(other, line(otherID+"-2", "bye"))
-	quoted := unreadMail + queuedBlock(line(otherID, "look:\nreceipt_id: "+id+"\n"))
+	without := unreadMail + queuedBlock(other, render(another, td, "bye", talk))
+	quoted := unreadMail + queuedBlock(render(another, td, "look:\nreceipt_id: "+line.ID+"\n"+companyReplyLine(companyTurnReference(line.ID, td))+"\n", talk))
 	const inMail, inOpening = "- two", "that w"
 	for name, tc := range map[string]struct {
 		shown, whole string
@@ -43,11 +47,11 @@ func TestLookMindsAShortenedHookOutput(t *testing.T) {
 		"in a block before gc's":                  {shortened(second, inMail), second, lineHidden},
 		"between two blocks":                      {shortened(second, "<system-reminder>\nYou have 2"), second, lineHidden},
 		"in gc's opening sentence":                {shortened(second, inOpening), second, lineHidden},
-		"in the item before the line's":           {shortened(second, "receipt_id: "+otherID), second, lineHidden},
-		"in the line's own head":                  {shortened(second, "receipt_id: "+id), second, lineHidden},
-		"in the line's text":                      {shortened(first, "Message text:"), first, lineHidden},
-		"in the line's text, it stands alone":     {shortened(unreadMail+queuedBlock(own), "Message text:"), unreadMail + queuedBlock(own), lineHidden},
-		"in the item behind the line's":           {shortened(first, "receipt_id: "+otherID), first, lineHidden},
+		"in the item before the line's":           {shortened(second, "hello there"), second, lineHidden},
+		"before the line's text":                  {shortened(second, "order twelve more"), second, lineHidden},
+		"in the line's text":                      {shortened(first, "twelve more"), first, lineHidden},
+		"in the line's text, it stands alone":     {shortened(unreadMail+queuedBlock(own), "twelve more"), unreadMail + queuedBlock(own), lineHidden},
+		"in the item behind the line's":           {shortened(first, "hello there"), first, lineHidden},
 		"in a block behind the line's":            {shortened(queuedBlock(own)+"\n"+unreadMail, inMail), queuedBlock(own) + "\n" + unreadMail, lineLanded},
 		"and the line is not behind the cut":      {shortened(without, inMail), without, lineAbsent},
 		"and somebody quotes the line there":      {shortened(quoted, inMail), quoted, lineAbsent},
@@ -60,7 +64,9 @@ func TestLookMindsAShortenedHookOutput(t *testing.T) {
 			gc.start, gc.now = noon, func() time.Time { return noon.Add(5 * time.Minute) }
 			gc.hooks = []hookOutput{{noon.Add(time.Second), tc.shown, tc.whole}}
 			g := &companyGateway{cfg: config{gcAPIBase: srv.URL, cityName: "test-city", cityPath: t.TempDir()}, now: gc.now}
-			got, err := g.findLine(&IngressReceipt{ID: id}, TargetDelivery{Session: "one", PostedAt: noon, FirstPostAt: noon})
+			posted := td
+			posted.PostedAt, posted.FirstPostAt = noon, noon
+			got, err := g.findLine(line, posted)
 			if got != tc.want {
 				t.Fatalf("got %d (%v), want %d; shown:\n%s", got, err, tc.want, tc.shown)
 			}
@@ -71,7 +77,7 @@ func TestLookMindsAShortenedHookOutput(t *testing.T) {
 // A person's line is not lost for that doubt: it is posted again and says that it
 // may be a second copy. So is a line that the session was given without its text.
 func TestPersonLineBehindAShortenedHookOutputIsPostedAgain(t *testing.T) {
-	for name, mark := range map[string]string{"in the block before it": "- two", "before its text": "Message text:"} {
+	for name, mark := range map[string]string{"in the block before it": "- two", "before its text": "order twelve more", "behind its text": "Message id: "} {
 		t.Run(name, func(t *testing.T) { personLineCutAt(t, mark) })
 	}
 }
@@ -100,7 +106,7 @@ func personLineCutAt(t *testing.T, cutAt string) {
 	if mark := strings.Split(gc.landed[0], "\n")[1]; !strings.HasPrefix(mark, lateCopyMark) || !strings.HasSuffix(mark, shownMark) {
 		t.Errorf("the second copy begins with %q, want it to say that it may be one", mark)
 	}
-	if stands, _ := companyLineMatch(receiptID(origin)).in(pasted(gc.landed[0])); !stands {
+	if stands, _ := h.lineMatchOf(t, origin).in(pasted(gc.landed[0])); !stands {
 		t.Error("a look does not know the second copy")
 	}
 	if sent := spy.all(); len(sent) != 0 {
@@ -213,7 +219,7 @@ func TestPeerLineBehindAShortenedHookOutputEndsUnknown(t *testing.T) {
 	spy, acks := &noticeSpy{}, &ackSpy{}
 	h.watchNotices(spy, acks)
 	origin := h.say(t, "the report is done")
-	h.makePeerLine(t, origin)
+	h.makePeerLine(t, origin, gc)
 	gc.mu.Lock()
 	whole := unreadMail + queuedBlock(gc.posts[0])
 	gc.hooks = []hookOutput{{h.now().Add(time.Second), shortened(whole, "- two"), whole}}
@@ -256,16 +262,29 @@ func checkBotMails(t *testing.T, spy *noticeSpy, session string) {
 	}
 }
 
-// makePeerLine turns the receipt's line into one of a company bot.
-func (h *personRetryHarness) makePeerLine(t *testing.T, origin ReceiptOrigin) {
+// makePeerLine turns the receipt's line into one of a company bot, also in what gc
+// was sent: a line's turn reference is made of its kind too.
+func (h *personRetryHarness) makePeerLine(t *testing.T, origin ReceiptOrigin, gc *pasteGC) {
 	t.Helper()
 	r, err := h.receipts.Get(origin)
 	if err != nil || r == nil {
 		t.Fatalf("receipt = %+v, %v", r, err)
 	}
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
 	for key, td := range r.Targets {
+		person := companyTurnReference(r.ID, td)
 		td.Kind, td.RetryAt = wakeKindPeerInput, time.Time{}
 		r.Targets[key] = td
+		bot := func(text string) string { return strings.ReplaceAll(text, person, companyTurnReference(r.ID, td)) }
+		for i := range gc.posts {
+			gc.posts[i] = bot(gc.posts[i])
+		}
+		for _, entries := range gc.entries {
+			for i := range entries {
+				entries[i].text = bot(entries[i].text)
+			}
+		}
 	}
 	if err := h.receipts.Update(r); err != nil {
 		t.Fatal(err)

@@ -92,7 +92,7 @@ func TestLateLineIsToldAboutOnce(t *testing.T) {
 	if strings.Contains(sent[0].Body, "stop the rollout") {
 		t.Error("the mail repeats the line's text")
 	}
-	if stands, may := companyLineMatch(receiptID(origin)).in("\n" + sent[0].Body + "\n"); stands || may {
+	if stands, may := h.lineMatchOf(t, origin).in("\n" + sent[0].Body + "\n"); stands || may {
 		t.Error("the mail in the session's prompt reads as the line itself")
 	}
 
