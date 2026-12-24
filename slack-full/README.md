@@ -624,7 +624,8 @@ line:
   or answers 409, 429 or 503). The line is posted again, at most 30 seconds
   apart, until it lands, for a day at most. Newer lines of the same session wait
   behind it, also after a restart. Two answers end it at once, because waiting
-  does not help: the name fits several sessions, or the session is closed.
+  does not help: the name fits several sessions, or the session is closed. On
+  the mention-only road so does a third: gc knows no session of that name.
 - **gc refused it in words the adapter does not know**, or refused it after an
   earlier post with no known end. The adapter looks for the line first, half a
   minute after the refusal, and posts it again when it finds it nowhere.
@@ -646,9 +647,16 @@ eight minutes or more after a post with no known end. Otherwise the line waits.
 A look knows the line by the first lines of its own reminder, and only at the
 beginning of a text the session was given. The same words further down, in
 somebody's message, do not count. gc's queued block holds several reminders and
-says how many. When it seems to hold more, or Claude Code cut it short, only the
-first one counts, and for the others the look proves nothing. Nor does it when
-the line stands behind another text.
+says how many. When it seems to hold more, only the first one counts, and for the
+others the look proves nothing. Nor does it when the line stands behind another
+text. In the output of a prompt hook only that queued block counts.
+
+Claude Code gives a session only the beginning of a prompt hook's long output,
+and gc's queued block comes in such an output. The transcript keeps the whole of
+it, so the look can tell whether the line stands behind the cut, where the
+session was not given it. A person's line is then posted again and says `You may
+have this already: look before you act on it`. A company bot's line is not: it
+ends as `unknown`, with a mail.
 
 Ten minutes after it came in, a line that is still looked for holds no newer
 line back. If gc never named the end of its post, or said that it pasted it, the
@@ -658,6 +666,16 @@ day. A restart does not begin these times again. For a session in another city,
 whose queue the adapter cannot read, and for a session that does not run Claude
 Code, whose input line and turns it cannot read, a look never shows that a line
 is absent.
+
+A line that no post brings into the session has an end too. In the company rooms
+and DMs that is after twelve posts whose end nobody knew. On the mention-only road
+a person's line is tried for a day and a bot's for ten minutes, with a pause
+between two posts of a quarter of the time since the first. A line that had to
+wait behind an older one until its day was over still gets ten minutes of tries.
+
+After a restart the adapter looks for every line of the last run that may have
+been posted before it posts it. A mention that comes in during the start waits
+until the start is through.
 
 A copy that did not land at once says first when the line was written. From
 three minutes on it begins with `LATE COPY, not a new message`.
@@ -685,14 +703,15 @@ Known limits:
 - On the mention-only road outside company rooms the waiting lines are kept in
   memory only. A restart ends them. An orderly one sets the warning sign and
   tries to send the mail; a crash does neither.
-- Claude Code shortens a prompt hook's long output. When it cuts the output
-  before the first item of gc's queued block, a look does not see that there was
-  one.
+- When Claude Code shortened a prompt hook's output and the transcript does not
+  hold the whole of it, a look takes every line that it does not find for one that
+  may stand behind the cut. The same goes for a line that stands in the part the
+  session was given, but not as the first one of gc's queued block.
 - A person's line that gc refuses for 24 hours is given up, with a mail. So is a
   line that was looked for that long.
 - A company bot's line follows the same rules for an unknown end, but gives up
-  after twelve tries, or after ten minutes on the mention-only road, and nobody
-  is mailed.
+  after twelve tries, or after ten minutes on the mention-only road. Nobody is
+  mailed, except when the line may stand behind the cut of a shortened hook output.
 
 **Going back to an adapter without these rules.** It posts a line whose end is
 not known again without looking, so the session can get it twice, and it can give
