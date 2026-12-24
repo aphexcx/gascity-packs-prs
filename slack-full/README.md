@@ -260,7 +260,8 @@ Implemented:
       or `$INBOUND_FILE_STORE/<channel>.adapter/<ts>-<file-index>-<file-id>-<filename>`
       for a redacted filename, scrubbed by an in-process retention janitor)
 - [x] `template-fragments/slack-v0.template.md` — composable prompt
-      fragment for any agent in a slack-bound session
+      fragment for any agent in a slack-bound session; every company seat
+      composes it (see Company seats compose slack-v0)
 - [x] Pack-owned intake service (`[[service]]` proxy_process). Phase A:
       adapter is the same Go binary, but gc supervises it via UDS for
       `/publish` while the public Slack webhook still terminates at
@@ -644,12 +645,20 @@ the session has read its input since. An idle session has. A session at work
 shows it by going on after a tool result: half a minute or more after a refusal,
 eight minutes or more after a post with no known end. Otherwise the line waits.
 
-A look knows the line by the first lines of its own reminder, and only at the
-beginning of a text the session was given. The same words further down, in
-somebody's message, do not count. gc's queued block holds several reminders and
-says how many. When it seems to hold more, only the first one counts, and for the
-others the look proves nothing. Nor does it when the line stands behind another
-text. In the output of a prompt hook only that queued block counts.
+A look knows a company line by the Reply command at the end of its own reminder:
+every post of a line to one session carries the same `--turn-ref`. A reminder of
+the form before the compact one is known by the receipt id in its third line, so
+lines that an older adapter posted are found too. A line of the mention-only road
+is known by its first line. All this counts only in a reminder at the beginning
+of a text the session was given. The same words in somebody's message do not.
+
+When a look can tell neither that the line is there nor that it is not, it proves
+nothing, and the line is not posted again for it. That is so when the line stands
+behind another text, when a reminder has no end, when it carries the same message
+under another reference, and when it has a form the adapter does not know. gc's
+queued block holds several reminders and says how many. When it seems to hold more
+or fewer, nobody can say where one ends, and only a first line proves anything. In
+the output of a prompt hook only that queued block counts.
 
 Claude Code gives a session only the beginning of a prompt hook's long output,
 and gc's queued block comes in such an output. The transcript keeps the whole of
@@ -904,7 +913,10 @@ probe skips origins already seen live, and a late live copy of a
 backfilled message is dropped. `/healthz` carries both surfaces:
 `socket_mode=connected|connecting|disconnected|disabled` with
 connection/ack counters, and `inbound_liveness=ok|stalled|watchdog_off`
-with probe/missed/backfill counters.
+with probe/missed/backfill counters. A further line reports the install
+check (see "Install check" below): `install_check=observe|enforce|not-armed
+install_check_refused_total=N install_check_would_refuse_total=N
+install_check_own_by_envelope_total=N`.
 
 **Threads a session took part in** (gp-y1sa): the probe's thread
 listing finds a thread by its parent's `latest_reply` on the history it
@@ -1005,7 +1017,9 @@ but the response carries advisory `X-GC-Health: degraded` +
 `X-GC-Health-Reason` headers whenever the watchdog has a confirmed
 stall or the socket transport has been down for over two minutes
 (including a never-connected start, e.g. a rejected `SLACK_APP_TOKEN`,
-or the app's Socket Mode toggle off while `SLACK_APP_TOKEN` is set). A
+or the app's Socket Mode toggle off while `SLACK_APP_TOKEN` is set), and
+while `SLACK_INSTALL_CHECK=enforce` is set but not armed (reason
+`install_check=not-armed (…)`, naming the `auth.test` failure or mismatch). A
 gc with proxy_process advisory-health support renders that as
 `State=degraded` on `gc service list` and the dashboard (the reason on
 `gc service show slack`), while `LocalState` stays `ready` and traffic
@@ -1013,6 +1027,116 @@ keeps flowing;
 older gc binaries ignore the headers. `state=ready` therefore now means
 the inbound stream is actually believed live, not merely that the
 process answers health checks.
+
+### Install check (legacy events)
+
+Before the adapter handles an event on the legacy (non-company) path, it
+checks which installation of the Slack app Slack sent the event for
+(gp-zquq, gp-331c). The check runs after signature verification,
+`url_verification`, redaction and the company gateway. It runs before the
+legacy 200, the event-id claim, the dispatch slot and the burst buffer, on
+both transports. It reads the envelope's `authorizations` against
+`SLACK_WORKSPACE_ID` and gives one verdict:
+
+| Verdict | When | Under armed enforce |
+|---|---|---|
+| `OWN` | an authorization's `team_id` is `SLACK_WORKSPACE_ID` | delivered |
+| `OWN-ORG` | `SLACK_ENTERPRISE_ID` is set and an authorization's `enterprise_id` equals it | delivered |
+| `OWN-REPLAY` | the backfill's own in-process replay (never anything a request carries) | delivered |
+| `OWN-BY-ENVELOPE` | no authorization names a team or an org install, and the envelope's `team_id` is `SLACK_WORKSPACE_ID` | delivered and counted |
+| `FOREIGN` | an authorization names another team, or an org install of an org `SLACK_ENTERPRISE_ID` does not name (even when the envelope's team is this workspace) | refused |
+| `UNPROVEN` | none of the above, or an authorization field in a JSON type Slack does not document | refused |
+
+**Modes.** `SLACK_INSTALL_CHECK=observe` is the default. Observe refuses
+nothing. An event that enforce would refuse logs a `slack install check:
+WOULD REFUSE …` line and is delivered as before. `SLACK_INSTALL_CHECK=enforce`
+refuses only once it is **armed**: at start the adapter calls `auth.test` with
+`SLACK_BOT_TOKEN` once and arms only when the answer's `team_id` is
+`SLACK_WORKSPACE_ID`. A failed call is retried from
+`SLACK_INSTALL_CHECK_ARM_RETRY` (default `5s`), doubling up to a minute. A
+different team is not retried until a restart. Until it is armed the adapter
+delivers everything, as in observe. **A value other than `observe` or `enforce`
+(`enforced`, for example), or an arm retry that is not a positive duration,
+stops the adapter at start** like any other invalid setting. Every Slack
+message then stops until the value is fixed.
+
+**What a refusal does.** The event is answered 200 with an empty body (acked
+over Socket Mode), so Slack does not retry it. It takes no event-id claim and
+no dispatch slot, and nothing is posted to gc. The refusal leaves four traces:
+
+- one fields-only log line, `slack install check: REFUSED verdict=… event_id=…
+  channel=… ts=… auth_team=… auth_enterprise=… enterprise_install=… team_id=…
+  …`, in full the first time per (verdict, authorization team, envelope team,
+  app) and then as at most one counting line a minute;
+- a counter on `/healthz` (above);
+- one record line in `<GC_CITY_PATH>/.gc/slack/install-check/YYYYMMDD.jsonl`
+  (`SLACK_INSTALL_CHECK_DIR` overrides the folder; `/tmp/gc-slack-adapter/install-check/`
+  without `GC_CITY_PATH`), 0600 in a 0700 folder. It holds the log line's
+  fields and the body's `payload_sha256`, never the message text. It is
+  written and synced before the 200. Files older than
+  `SLACK_INSTALL_CHECK_RETENTION_DAYS` UTC days (default 30) are deleted at
+  start and at each day's first record. Only files named `YYYYMMDD.jsonl` are
+  deleted;
+- operator mail to the city's mayor, and also to `NEVER_SILENT_OPERATOR_AGENT`
+  in `NEVER_SILENT_OPERATOR_CONTEXT` when that is set. `UNPROVEN` mails at
+  most once an hour per channel ("read channel C at ts T in Slack by hand").
+  `FOREIGN` mails at most once a day per authorization team. No more than six
+  install-check mails go out in any hour; the sixth says so. One mail is sent
+  at a time. The limits, and every mail decided but not yet sent, are kept in
+  `mail-limits.json` in the record folder. A restart neither mails a key again
+  inside its hour or day nor drops a mail still waiting; it sends those first.
+  A mail whose send was cut off can go twice, and the local road's `--dedup`
+  drops the copy.
+
+**Fields Slack does not document.** The check reads its five fields
+(`authorizations[].team_id`, `enterprise_id`, `is_enterprise_install`, and the
+envelope's `is_ext_shared_channel` and `context_team_id`) apart from the rest
+of the envelope. A field in a JSON type Slack does not document never fails
+the event. In an authorization it makes the verdict `UNPROVEN`. Elsewhere it
+reads as absent. The log line, the record and the mail name it as
+`malformed`.
+
+**Enterprise Grid.** Set `SLACK_ENTERPRISE_ID` to the org's `E…` id only when
+every installation of this app inside that org is this adapter's. With it
+set, an event for an org-wide install, or for a workspace-level install on
+any workspace of the org, is `OWN-ORG`. Without it, an authorization that
+names an org install, or another workspace of the org, is `FOREIGN`. The
+`FOREIGN` mail for such an authorization names the setting that would admit
+it.
+
+**Rollout.** Run in observe first and read the lines. Expect `OWN via
+authorization` lines (ext_shared=true) from Slack Connect rooms and no `WOULD
+REFUSE` for the city's own traffic. Set `enforce` only after that.
+
+## Company seats compose slack-v0
+
+A company seat is an agent bound in `company_bindings.json` or
+`dm_bindings.json`. Its turns arrive in the compact company reminder
+(docs/company-rooms.md, Reminder Form). That reminder no longer carries the
+turn rules (when to answer an ambient line, answer only through the turn's
+Reply command, no name prefix) on every turn. It carries them once per
+session per adapter run, and the `slack-v0` fragment carries them for good.
+Before a city takes that reminder, it composes the fragment into every
+company seat's prompt, for every agent:
+
+```toml
+[agent_defaults]
+append_fragments = ["slack-v0"]
+```
+
+or for one seat with a patch:
+
+```toml
+[[patches.agent]]
+name = "<seat>"
+inject_fragments_append = ["slack-v0"]
+```
+
+Keep any existing entries in that list. The seat's prompt must be a
+`.template.md` template so gc renders fragments: a plain `.md` prompt takes
+the line and composes nothing. A seat without the fragment has the rules only
+from the once-per-run copy and loses them at a context compaction until the
+next adapter start.
 
 ## Install
 
@@ -1394,6 +1518,11 @@ package docstring at the top of that file. Summary:
 | `SLACK_LIVENESS_ALERT_CHANNEL` | unset                                            | Channel id that receives a `chat.postMessage` alarm when a stall is confirmed (outbound is independent of the dead inbound path) and a note when a backfill replays recovered messages. Unset = log-only. |
 | `SLACK_LIVENESS_STATE_PATH`    | `<GC_CITY_PATH>/.gc/slack/inbound_liveness.json` (or `/tmp/gc-slack-adapter/inbound_liveness.json`) | Persists per-channel watermarks + last-inbound so a restart backfills the downtime gap. Set-but-empty (`SLACK_LIVENESS_STATE_PATH=`) disables persistence. |
 | `SLACK_BACKFILL_MAX_WINDOW`    | `1h`                                             | How far back a reconnect / restart / watchdog backfill reads channel history when replaying missed messages through the normal inbound pipeline. `0` disables replay (watchdog alarms only). |
+| `SLACK_INSTALL_CHECK`          | `observe`                                        | Install check on the legacy path (see "Install check"): `observe` logs and counts what it would refuse; `enforce` refuses `FOREIGN` and `UNPROVEN` events once `auth.test` arms it. Any other value stops the adapter at start. |
+| `SLACK_ENTERPRISE_ID`          | unset                                            | Enterprise Grid org id (`E…`). Set only when every installation of this app inside that org is this adapter's: events for any of them are then `OWN-ORG`. |
+| `SLACK_INSTALL_CHECK_DIR`      | `<GC_CITY_PATH>/.gc/slack/install-check` (or `/tmp/gc-slack-adapter/install-check`) | Folder of the refusal records (`YYYYMMDD.jsonl`, fields only) and `mail-limits.json`. |
+| `SLACK_INSTALL_CHECK_RETENTION_DAYS` | `30`                                       | UTC days of refusal records kept (1..365; anything else stops the adapter at start). |
+| `SLACK_INSTALL_CHECK_ARM_RETRY` | `5s`                                            | First wait before retrying a failed `auth.test` under `enforce`, doubling to one minute. Must be a positive duration; anything else stops the adapter at start. |
 | `SLACK_DELIVERY_RECEIPT_GATE` | `on` | Require complete delivery evidence before concluding a same-message claim. Channel, DM and alias failures use the durable hold policy above; mention-only sends retain their separate follow-up policy. Pending receipts are polled before any repost. Fresh traffic without receipts keeps legacy commit-on-2xx behavior; outstanding recovery holds without proof require a hand check. `off` disables receipt gating. |
 
 **Permissions:** `IDENTITY_STORE_PATH`, `HANDLE_ALIAS_STORE_PATH`, and

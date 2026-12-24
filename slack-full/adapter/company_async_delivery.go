@@ -316,7 +316,7 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 
 // finishTargets ends one delivery pass: it waits for the results of the
 // accepted posts, records every target and follows up on what was recorded.
-func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) deliverOutcome {
+func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) deliverOutcome {
 	g.awaitResults(r, surface, results, awaiting, sleeping)
 	now := g.now()
 	for k, td := range results {
@@ -345,6 +345,7 @@ func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, result
 		log.Printf("%s: finalize %s: %v", surface, r.ID, err)
 		return deliverError
 	}
+	g.settleCompanyRenderRecords(r, results, hydration)
 	g.settleHeldLines(r)
 	g.tellAboutLateLines(r)
 	if isTerminalStatus(r.Status) {

@@ -240,7 +240,7 @@ func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhe
 		return lineUnproven, err
 	}
 	look := lineLook{apiBase: apiBase, city: city, session: td.Session, now: g.now(), matchFrom: td.FirstPostAt, coverFrom: td.PostedAt,
-		match: companyLineMatch(r.ID)}
+		match: companyLineMatch(r, td)}
 	if look.matchFrom.IsZero() { // posted by an adapter that did not record it
 		if written, ok := ingestionPublishTime(r.Origin.TS); ok {
 			look.matchFrom, look.coverFrom = written, written

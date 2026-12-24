@@ -352,14 +352,7 @@ func TestPeerLineWithUnknownEnd(t *testing.T) {
 			gc.drop = func(n int) bool { return n == 1 }
 			h := newPersonRetryHarness(t, srv.URL, gc)
 			origin := h.say(t, "order twelve more")
-			r, _ := h.receipts.Get(origin)
-			for key, td := range r.Targets {
-				td.Kind, td.RetryAt = wakeKindPeerInput, time.Time{}
-				r.Targets[key] = td
-			}
-			if err := h.receipts.Update(r); err != nil {
-				t.Fatal(err)
-			}
+			h.makePeerLine(t, origin, gc)
 			for i := 0; i < 7; i++ {
 				h.sweepAfter(time.Minute)
 			}
