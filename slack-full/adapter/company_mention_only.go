@@ -203,7 +203,7 @@ func (g *companyGateway) switchboardBot(env slackEventEnvelope) (botUserID strin
 }
 
 // mentionOnlyAlreadyReached drops the targets the receipt durably records
-// as delivered. No store, no receipt yet (the app_mention twin can outrun
+// as delivered, and marks those another run of the adapter left pending. No store, no receipt yet (the app_mention twin can outrun
 // the message copy) or a read error all leave the in-memory claim as the
 // only guard — exactly the pre-round-6 behavior.
 func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets []mentionOnlyTarget) []mentionOnlyTarget {
@@ -212,7 +212,7 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 		return targets
 	}
 	r, err := store.Get(origin)
-	if err != nil || r == nil || len(r.MentionOnlyDelivered) == 0 {
+	if err != nil || r == nil {
 		return targets
 	}
 	// Matched across the binding's identifiers: a binding re-made under
@@ -232,6 +232,13 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 			log.Printf("company: mention-only lane session=%s chan=%s ts=%s already delivered per the durable receipt — skipped",
 				t.binding.SessionID, origin.ChannelID, origin.TS)
 			continue
+		}
+		// Every road back to a line that another run of the adapter left
+		// pending comes by here: it may have been posted already.
+		for _, pt := range r.MentionOnlyPending {
+			if t.binding.matchesSession(pt.SessionID) {
+				t.replayed = !pt.NotThere && pt.Run != adapterRun
+			}
 		}
 		out = append(out, t)
 	}
@@ -319,7 +326,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 				queued[pt.SessionID] = true
 				for _, t := range failed {
 					if t.binding.matchesSession(pt.SessionID) {
-						pt.NotThere = notThere(t)
+						pt.NotThere, pt.Run = notThere(t), adapterRun
 					}
 				}
 				pending = append(pending, pt)
@@ -328,7 +335,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 		for _, t := range failed {
 			if !done[t.binding.SessionID] && !queued[t.binding.SessionID] {
 				queued[t.binding.SessionID] = true
-				pending = append(pending, MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, NotThere: notThere(t)})
+				pending = append(pending, MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, NotThere: notThere(t), Run: adapterRun})
 			}
 		}
 		cur.MentionOnlyPending = pending
@@ -356,14 +363,14 @@ func (g *companyGateway) confirmMentionOnlyAsync(requestID, eventCursor string, 
 	}
 	until := time.Now().Add(wait)
 	td := TargetDelivery{RequestID: requestID, EventCursor: eventCursor}
-	res := g.awaitCompanyMessageResult(td, wait)
+	res := g.awaitCompanyMessageResult(context.Background(), td, wait)
 	for attempt := 0; res.disposition == postRetryable && attempt < companyMentionOnlyConfirmRetries && time.Now().Before(until); attempt++ {
 		if g.cfg.draining != nil && g.cfg.draining.Load() {
 			break
 		}
 		log.Printf("company: mention-only async request %s: confirmation interrupted (%s) — re-confirming, not re-posting (attempt %d/%d)",
 			requestID, res.detail, attempt+1, companyMentionOnlyConfirmRetries)
-		res = g.awaitCompanyMessageResult(td, time.Until(until))
+		res = g.awaitCompanyMessageResult(context.Background(), td, time.Until(until))
 	}
 	switch res.disposition {
 	case postDelivered:
@@ -447,7 +454,7 @@ func (g *companyGateway) replayMentionOnlyPending() {
 		for _, pt := range r.MentionOnlyPending {
 			for _, b := range bindings {
 				if b.matchesSession(pt.SessionID) && !isCompanyMemberBinding(b, members) {
-					targets = append(targets, mentionOnlyTarget{binding: b, reason: pt.Reason, replayed: !pt.NotThere})
+					targets = append(targets, mentionOnlyTarget{binding: b, reason: pt.Reason})
 					keep[pt.SessionID] = true
 					break
 				}
@@ -723,24 +730,19 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// Every selected target is written to the receipt as PENDING before the
 	// first POST (codex r6 re-gate P1): a process that exits mid-run — a
 	// slow gc can outlast shutdown's bounded join — leaves the work where
-	// the startup replay finds it. The outcome write below clears what was
-	// reached. Costs a possible second delivery when the exit falls between
-	// gc's accept and that write: at-least-once, never silently zero.
+	// the startup replay finds it, and looks for the line before it posts.
+	// The outcome write below clears what was reached.
 	g.recordMentionOnlyOutcome(origin, nil, targets, false, selectionUnfinished)
 	// settled = skipped on a committed claim: the app_mention twin (or a
 	// redelivery) delivered it. It is recorded as reached here too, because
 	// a twin that outran the message copy had no receipt to write to.
-	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g}
-	o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
-	// A failed injection released its claim; re-post the failed ones in
-	// place on a bounded backoff, and ask again about the ones gc accepted
-	// without a known result. The receipt is already admitted and acked, so
-	// nothing upstream retries for us; a twin or duplicate delivery
-	// arriving meanwhile takes the released claim itself, this loop then
-	// skips on its committed claim and that copy records it.
-	if len(o.failed)+len(o.uncertain) > 0 {
-		o = retryMentionOnlyFailed(cfg, lane, o, inbound)
-	}
+	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g, durable: true}
+	// The receipt is already admitted and acked, so nothing upstream retries
+	// for us: the lane goes on with a target until it is done with it. A twin
+	// or duplicate delivery arriving after a rejected attempt takes the
+	// released claim itself, the lane then skips on its committed claim and
+	// that copy records it.
+	o := runMentionOnlyLane(cfg, lane, targets, inbound, nil)
 	// Reached: everything this lane is done with. A held target's receipt
 	// follow-up owns it, and an ended one is never posted again, so neither
 	// is left pending for the startup replay to post a second copy.

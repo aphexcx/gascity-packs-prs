@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,8 +21,34 @@ import (
 const (
 	refusedHooksRunning = `sending message to session: nudge: preserved draft deferred delivery: the pane shows a prompt's UserPromptSubmit hooks running: target "ollie-main"`
 	refusedUnreadable   = `sending message to session: nudge: preserved draft deferred delivery: target "ollie-main" composer is unreadable`
+	refusedTypedText    = "sending message to session: nudge: preserved draft deferred delivery\nnudge: draft has no matching paste provenance: target \"ollie-main\" has no matching paste provenance"
 	refusedOtherPaste   = "sending message to session: nudge: preserved draft deferred delivery\nnudge: draft has no matching paste provenance: target \"ollie-main\" holds a collapsed paste with a different or ambiguous shape"
 )
+
+// Which of gc's failures say that nothing was pasted.
+func TestRefusedBeforePasteSentences(t *testing.T) {
+	const draft = "nudge: preserved draft deferred delivery"
+	const unowned = "\nnudge: draft has no matching paste provenance"
+	for sentence, want := range map[string]bool{
+		refusedHooksRunning: true,
+		refusedUnreadable:   true,
+		refusedOtherPaste:   true,
+		refusedTypedText:    true,
+		draft + unowned + unowned + `: target "s" has no matching paste provenance`:                                                 true,
+		draft + unowned + `: target "s" has no matching paste provenance and more`:                                                  false,
+		draft + `: composer changed after recovery`:                                                                                 false,
+		draft + `: draft belongs to another retry owner`:                                                                            false,
+		draft + `: target "s" is not confirmed detached for draft retry`:                                                            false,
+		draft + `: the pane shows a prompt's UserPromptSubmit hooks running: the paste is in the input line and its submit is held`: false,
+	} {
+		if got := companyRefusedBeforePaste.MatchString("message_failed: " + sentence); got != want {
+			t.Errorf("%q: %v, want %v", sentence, got, want)
+		}
+	}
+	if !companyRefusedBeforePaste.MatchString("resolve_failed: no store") {
+		t.Error("a session that could not be found took a paste")
+	}
+}
 
 // pasteGC accepts every session.message and settles it on the event stream.
 // refuse returns gc's error message for the n-th post (from 1), or "" when the
@@ -46,7 +74,14 @@ type pasteGC struct {
 	transcript string // "", "unreadable" or "starts later"
 	entries    map[string][]pasteEntry
 	start      time.Time
+	pane       string          // the end of every session's pane; "" is an empty input line
+	onLook     func()          // runs when a transcript is read
+	blocked    map[string]bool // sessions whose posts never get a result while the caller waits
+	sessions   []string        // of the posts
+	postedAt   []time.Time     // of the posts
 }
+
+const emptyInputLine = "an answer\n\x1b[38;5;244m────────────\x1b[39m\n❯ \n────────────\n\n  bypass permissions on"
 
 type pasteEntry struct {
 	at   time.Time
@@ -70,7 +105,7 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(r.URL.Path, "/")
 		session := parts[len(parts)-2]
 		gc.mu.Lock()
-		gc.posts = append(gc.posts, sent.Message)
+		gc.posts, gc.sessions, gc.postedAt = append(gc.posts, sent.Message), append(gc.sessions, session), append(gc.postedAt, gc.now())
 		n := len(gc.posts)
 		id := fmt.Sprintf("req-%d", n)
 		if gc.status != nil {
@@ -109,7 +144,14 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		gc.mu.Lock()
 		why, bad := gc.failed[id]
 		silent := gc.silent != nil && gc.silent(n)
+		blocked := n > 0 && n <= len(gc.sessions) && gc.blocked[gc.sessions[n-1]]
 		gc.mu.Unlock()
+		if blocked {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
 		if silent {
 			w.Header().Set("Content-Type", "text/event-stream")
 			return
@@ -127,7 +169,16 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", data)
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/transcript"):
+		if gc.onLook != nil {
+			gc.onLook()
+		}
 		gc.serveTranscript(w, r)
+	case r.Method == http.MethodGet && r.URL.Query().Get("peek") == "true":
+		pane := gc.pane
+		if pane == "" {
+			pane = emptyInputLine
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"last_output": pane})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -231,9 +282,8 @@ func (h *personRetryHarness) status(t *testing.T, origin ReceiptOrigin) string {
 // until it lands, however many times that takes, and lands once.
 func TestPersonLineRefusedBeforePasteIsTriedUntilItLands(t *testing.T) {
 	for name, why := range map[string]string{
-		"hooks running":            refusedHooksRunning,
-		"composer unreadable":      refusedUnreadable,
-		"another paste in the way": refusedOtherPaste,
+		"hooks running":         refusedHooksRunning,
+		"typed text in the way": refusedTypedText,
 	} {
 		t.Run(name, func(t *testing.T) {
 			const refusals = companyMaxDeliveryAttempts + 3 // more than the cap of other failures
@@ -498,8 +548,92 @@ func TestPeerLineRefusedBeforePasteKeepsOneTry(t *testing.T) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
 	gc.failed["req-1"] = refusedHooksRunning
 	g := &companyGateway{cfg: config{gcAPIBase: srv.URL, cityName: "test-city"}, now: time.Now}
-	g.settleCompanyAsyncTarget(&td)
+	g.settleCompanyAsyncTarget(context.Background(), &td)
 	if td.Status != companyTargetFailed {
 		t.Fatalf("status = %q, want failed", td.Status)
+	}
+}
+
+// One seat's slow answer does not hold up the next try for another seat of the
+// same message.
+func TestRefusedLineDoesNotWaitForAnotherSeat(t *testing.T) {
+	gc, srv := newPasteGC(t, func(n int, session, _ string) string {
+		if session == "ollie-main" && n <= 2 {
+			return refusedHooksRunning
+		}
+		return ""
+	})
+	gc.blocked = map[string]bool{"riley-main": true}
+	df, bf := baseDirectoryFile(), baseBindingsFile()
+	df.Rooms[0].AmbientWake = []string{"ollie", "riley"}
+	h := &personRetryHarness{companyHarness: newCompanyHarness(t, srv.URL, &df, &bf, 4), clock: time.Now().UTC().Truncate(time.Second)}
+	h.gw.now, h.gw.cfg.cityPath = h.now, t.TempDir()
+	h.gw.after = func(time.Duration, func()) func() bool { return func() bool { return true } }
+	gc.now, gc.start = h.now, h.clock
+	h.openBarrier()
+	began := time.Now()
+	origin := h.say(t, "please stop the rollout")
+	if waited := time.Since(began); waited > 45*time.Second {
+		t.Fatalf("the pass waited %s for the other seat", waited)
+	}
+	gc.mu.Lock()
+	gc.blocked = nil
+	gc.mu.Unlock()
+	h.sweepAfter(30 * time.Second)
+	r, _ := h.receipts.Get(origin)
+	if r.Status != ingressStatusDelivered || len(gc.landed) != 2 {
+		t.Fatalf("receipt = %q with %d landed, want both seats to have the line once: %+v", r.Status, len(gc.landed), r.Targets)
+	}
+}
+
+// A line can reach its end while it waits, without another post. The receipt
+// takes that end, or the line would be worked on for ever.
+func TestWaitingLineTakesItsEnd(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	origin := h.say(t, "are you there?")
+	r, _ := h.receipts.Get(origin)
+	for key, td := range r.Targets { // it used up its tries, the last with no known end
+		td.Attempts, td.Refusals = companyMaxDeliveryAttempts, 0
+		r.Targets[key] = td
+	}
+	if err := h.receipts.Update(r); err != nil {
+		t.Fatal(err)
+	}
+	h.sweepAfter(30 * time.Second)
+	if got := h.status(t, origin); got != ingressStatusFailed {
+		t.Fatalf("receipt = %q, want failed", got)
+	}
+}
+
+// A line whose receipt is parked is on its way nowhere, so it holds no newer
+// line, and somebody hears about it.
+func TestParkedLineHoldsNothingAndIsToldAbout(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy, acks := &noticeSpy{}, &ackSpy{}
+	h.watchNotices(spy, acks)
+	origin := h.say(t, "line one")
+	r, _ := h.receipts.Get(origin)
+	if !holdsNewerLines(r, "\x00ollie-main") {
+		t.Fatal("a refused line does not hold the newer ones")
+	}
+	empty := baseDirectoryFile()
+	empty.Rooms[0].ChannelID = "C0ELSEWHERE"
+	if err := os.WriteFile(h.dirPath, marshalDirectory(t, empty), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.dirStore.StageReload(h.dirPath); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	r, _ = h.receipts.Get(origin)
+	if r.Status != ingressStatusReceived || holdsNewerLines(r, "\x00ollie-main") {
+		t.Fatalf("status = %q, holds newer lines = %v, want parked and false", r.Status, holdsNewerLines(r, "\x00ollie-main"))
+	}
+	if n := len(spy.all()); n != 2 {
+		t.Fatalf("%d mails about the parked line, want 2", n)
 	}
 }

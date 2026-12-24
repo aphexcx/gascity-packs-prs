@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,6 +81,125 @@ func (l *openLane) first(in externalInboundMessage) mentionOnlyOutcomes {
 func (l *openLane) say(text string) mentionOnlyOutcomes {
 	in := l.line(text)
 	return retryMentionOnlyFailed(l.cfg, l.lane, l.first(in), in)
+}
+
+func (l *openLane) target(session string) mentionOnlyTarget {
+	return mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: session}, reason: mentionOnlyReasonBotMention}
+}
+
+// A post's age counts from the post, not from the look before it, which can
+// take a minute: gc's own limit runs from there.
+func TestMentionOnlySecondPostKeepsItsOwnAge(t *testing.T) {
+	l := newOpenLane(t, func(int, string, string) string { return "timeout|" })
+	l.gc.drop = func(int) bool { return true }
+	l.gc.onLook = func() { l.clock.sleep(l.cfg, 85*time.Second) }
+	in := l.line("order twelve more")
+	o := l.first(in)
+	for i := 0; i < 12 && len(o.uncertain) == 1; i++ {
+		if posts, _ := l.gc.counts(); posts == 2 {
+			break
+		}
+		l.clock.sleep(l.cfg, 30*time.Second)
+		o = deliverMentionOnlyOutcomes(l.cfg, o.uncertain, in, l.lane)
+	}
+	if posts, _ := l.gc.counts(); posts != 2 || len(o.uncertain) != 1 {
+		t.Fatalf("posts=%d open=%d, want a second post with no known end", posts, len(o.uncertain))
+	}
+	if got, want := o.uncertain[0].open.postedAt, l.gc.postedAt[1]; !got.Equal(want) {
+		t.Fatalf("the lane dates the second post %s, gc got it %s", got.Format(time.TimeOnly), want.Format(time.TimeOnly))
+	}
+}
+
+// Every end without a delivery is told about, also when gc rejects the line.
+func TestMentionOnlyRejectedLineIsToldAbout(t *testing.T) {
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.status = func(int) int { return http.StatusNotFound }
+	o := l.say("are you there?")
+	if posts, _ := l.gc.counts(); len(o.failed) != 1 || posts != 1+len(companyMentionOnlyRetryBackoff) {
+		t.Fatalf("failed=%d posts=%d, want 1 and the bounded retries", len(o.failed), posts)
+	}
+	if sent := l.mails.all(); len(sent) != 2 || !strings.Contains(sent[1].Body, "not posted again") {
+		t.Fatalf("mails = %+v, want the two that say it is not posted again", sent)
+	}
+}
+
+// One session's slow answer does not hold up the next try for another.
+func TestMentionOnlyTargetsGoAtTheirOwnPace(t *testing.T) {
+	refused := strings.ReplaceAll(refusedHooksRunning, "ollie-main", "one")
+	l := newOpenLane(t, func(_ int, session, _ string) string { return "" })
+	tries := 0
+	landed := make(chan struct{})
+	l.gc.refuse = func(_ int, session, _ string) string {
+		if session != "one" {
+			return ""
+		}
+		if tries++; tries <= 3 {
+			return refused
+		}
+		close(landed)
+		return ""
+	}
+	l.gc.blocked = map[string]bool{"two": true}
+	l.lane.confirm = (&companyGateway{cfg: l.cfg, asyncResultTimeout: 20 * time.Second}).confirmMentionOnlyAsync
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runMentionOnlyLane(l.cfg, l.lane, []mentionOnlyTarget{l.target("one"), l.target("two")}, l.line("line"), nil)
+	}()
+	select {
+	case <-landed:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the refused line waited for the other session's answer")
+	}
+	l.gc.mu.Lock()
+	l.gc.blocked = nil
+	l.gc.mu.Unlock()
+	<-done
+}
+
+// A line's reminder is recognized by its message, whatever names were looked
+// up when it was written.
+func TestMentionOnlyMatch(t *testing.T) {
+	in := externalInboundMessage{ProviderMessageID: "100.000100", Text: "hello", Conversation: conversationRef{ConversationID: "C1"}, Actor: externalActor{ID: "U1", DisplayName: "A Name"}}
+	stood := formatMentionOnlyReminder(config{}, in, "", "")
+	in.Actor.DisplayName = ""
+	now := formatMentionOnlyReminder(config{}, in, "", "")
+	if stood == now || !mentionOnlyMatch(config{}, in, now)("before\n"+markLateCopy(in.ProviderMessageID, stood, true, time.Now())) {
+		t.Error("the same message under another name is not recognized")
+	}
+	for name, change := range map[string]func(*externalInboundMessage){
+		"message": func(m *externalInboundMessage) { m.ProviderMessageID = "100.000101" },
+		"channel": func(m *externalInboundMessage) { m.Conversation.ConversationID = "C2" },
+	} {
+		other := in
+		change(&other)
+		if mentionOnlyMatch(config{}, other, now)(stood) {
+			t.Errorf("another %s passes for this one", name)
+		}
+	}
+}
+
+// A line that another run of the adapter left pending may have been posted.
+func TestMentionOnlyPendingOfAnotherRunIsLookedFor(t *testing.T) {
+	df, bf := baseDirectoryFile(), baseBindingsFile()
+	h := newCompanyHarness(t, "http://127.0.0.1:1", &df, &bf, 4)
+	origin := baseOrigin()
+	raw, _ := json.Marshal(humanMessage(origin.TS, "hi"))
+	r := &IngressReceipt{Origin: origin, Event: raw, Status: ingressStatusReceived, MentionOnlyPending: []MentionOnlyPendingTarget{
+		{SessionID: "older"}, {SessionID: "other-run", Run: "x"}, {SessionID: "this-run", Run: adapterRun}, {SessionID: "not-there", Run: "x", NotThere: true}}}
+	if created, _, err := h.receipts.Admit(r); err != nil || !created {
+		t.Fatalf("admit: %v %v", created, err)
+	}
+	var targets []mentionOnlyTarget
+	for _, s := range []string{"older", "other-run", "this-run", "not-there", "new"} {
+		targets = append(targets, mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: s}})
+	}
+	for _, target := range h.gw.mentionOnlyAlreadyReached(origin, targets) {
+		s := target.binding.SessionID
+		if want := s == "older" || s == "other-run"; target.replayed != want {
+			t.Errorf("%s: replayed = %v, want %v", s, target.replayed, want)
+		}
+	}
 }
 
 // The mention-only road keeps the rules of the company road: refused before

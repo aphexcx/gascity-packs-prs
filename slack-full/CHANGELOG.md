@@ -71,10 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   twelve times, although gc often delivered the first one, so sessions got one
   line several times. Now a refused line is posted again until it lands, in the
   order the lines were written. After a post with no known end the adapter
-  first looks for the line in the session's transcript, and posts again only
-  when it is certainly not there. A copy that lands late says when it was
-  written. After ten minutes a second reader is told by mail
-  (`SLACK_COMPANY_LATE_LINE_READERS`), and the message carries a warning sign.
+  first looks for the line in gc's queue, the session's input line and its
+  transcript, and posts again only when it is in none of them. A copy that
+  lands late says when it was written. After ten minutes a second reader is
+  told by mail (`SLACK_COMPANY_LATE_LINE_READERS`), and the message carries a
+  warning sign.
   The adapter's network code no longer sends a post a second time by itself
   when a connection drops. See
   [Lines for seats and mention-only sessions](README.md#lines-for-seats-and-mention-only-sessions).

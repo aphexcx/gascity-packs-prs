@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -108,7 +109,9 @@ func mergeCompanyTargetResult(targets map[string]TargetDelivery, key string, nex
 	if current.Status == companyTargetDelivered || current.Status == companyTargetFailed {
 		return
 	}
-	newerTry := current.waiting() && next.Attempts > current.Attempts // of a refused line
+	// Of a line that waited for its next step: a newer post, or an end it
+	// reached without one.
+	newerTry := current.waiting() && (next.Attempts > current.Attempts || (next.Attempts == current.Attempts && next.RequestID == ""))
 	if current.RequestID != "" && next.RequestID != current.RequestID && !newerTry {
 		return
 	}
@@ -152,7 +155,9 @@ func (g *companyGateway) persistCompanyMessageAcceptance(r *IngressReceipt, key 
 	})
 }
 
-func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPostResult {
+// settleCompanyAsyncTarget waits for the result of an accepted post. When ctx
+// ends the wait, the target stays accepted and pending as it was.
+func (g *companyGateway) settleCompanyAsyncTarget(ctx context.Context, td *TargetDelivery) companyPostResult {
 	if td.Status == companyTargetDelivered {
 		return companyPostResult{disposition: postDelivered}
 	}
@@ -166,7 +171,10 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 	if limit <= 0 {
 		limit = companyAsyncResultTimeout
 	}
-	result := g.awaitCompanyMessageResult(*td, resultWait(limit, td.PostedAt, g.now()))
+	result := g.awaitCompanyMessageResult(ctx, *td, resultWait(limit, td.PostedAt, g.now()))
+	if ctx.Err() != nil && result.disposition == postRetryable {
+		return result
+	}
 	td.NoticeKind = result.noticeKind
 	now := g.now().UTC()
 	td.UpdatedAt = now
@@ -197,7 +205,7 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 // the terminal result of one already-accepted session.message request. Stream
 // interruption is retryable and never causes another POST because RequestID
 // remains on the target.
-func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery, wait time.Duration) companyPostResult {
+func (g *companyGateway) awaitCompanyMessageResult(ctx context.Context, td TargetDelivery, wait time.Duration) companyPostResult {
 	if strings.TrimSpace(td.RequestID) == "" {
 		return companyPostResult{disposition: postDefinitive, detail: "missing async request_id"}
 	}
@@ -211,7 +219,7 @@ func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery, wait time.
 	}
 	target := fmt.Sprintf("%s/v0/city/%s/events/stream?after_seq=%s",
 		strings.TrimRight(apiBase, "/"), url.PathEscape(targetCity), url.QueryEscape(cursor))
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -303,5 +311,81 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 		return companyPostResult{disposition: postDefinitive, detail: boundCompanyAsyncDetail(detail), errorCode: strings.TrimSpace(payload.ErrorCode)}, true
 	default:
 		return companyPostResult{}, false
+	}
+}
+
+// finishTargets ends one delivery pass: it waits for the results of the
+// accepted posts, records every target and follows up on what was recorded.
+func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) deliverOutcome {
+	g.awaitResults(r, surface, results, awaiting, sleeping)
+	now := g.now()
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		if cur.Targets == nil {
+			cur.Targets = make(map[string]TargetDelivery, len(results))
+		}
+		for k := range removeKeys {
+			delete(cur.Targets, k)
+		}
+		for k, v := range results {
+			mergeCompanyTargetResult(cur.Targets, k, v)
+		}
+		cur.Status, cur.Reason = computeReceiptStatus(cur.Targets)
+		cur.NoticeDue = g.owesNotice(cur, now)
+	}); err != nil {
+		log.Printf("%s: finalize %s: %v", surface, r.ID, err)
+		return deliverError
+	}
+	g.settleHeldLines(r)
+	g.tellAboutLateLines(r)
+	if isTerminalStatus(r.Status) {
+		// delivered / failed: run the terminal visible-ack hook, then advance
+		// the chain.
+		g.applyTerminalAck(r)
+		return deliverTerminal
+	}
+	// A pending target remains: abort the chain remainder — the next pass
+	// rebuilds and resumes.
+	return deliverPending
+}
+
+// awaitResults waits for all accepted posts side by side. The first line that
+// has to be tried again ends the wait for the others, or its next try would
+// wait for them too. They stay accepted, and the next pass asks again.
+func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, results map[string]TargetDelivery, awaiting []string, sleeping map[string]bool) {
+	type settled struct {
+		key    string
+		td     TargetDelivery
+		result companyPostResult
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan settled, len(awaiting))
+	for _, key := range awaiting {
+		go func(td TargetDelivery) {
+			result := g.settleCompanyAsyncTarget(ctx, &td)
+			done <- settled{key, td, result}
+		}(results[key])
+	}
+	for range awaiting {
+		s := <-done
+		td := s.td
+		switch s.result.disposition {
+		case postDelivered:
+			if sleeping[s.key] && g.sessionAsleepNow(td.City, td.Session) {
+				// The event confirmed delivery, but the wake did not take and
+				// the session is still asleep: boot a runtime for it.
+				g.deliveredAsleep.Add(1)
+				log.Printf("%s: delivered to still-asleep session receipt=%s session=%s", surface, r.ID, td.Session)
+				g.tryBoot(r, td)
+			}
+		case postRetryable:
+			log.Printf("%s: async result pending receipt=%s session=%s request=%q detail=%q", surface, r.ID, td.Session, td.RequestID, s.result.detail)
+		case postRefused, postUnknown:
+			logHeldLine(surface, r.ID, td)
+			cancel()
+		default:
+			log.Printf("%s: async delivery failed receipt=%s session=%s request=%q detail=%q", surface, r.ID, td.Session, td.RequestID, s.result.detail)
+		}
+		results[s.key] = td
 	}
 }

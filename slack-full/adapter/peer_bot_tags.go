@@ -615,10 +615,7 @@ func deliverBotTagToSession(cfg config, target mentionOnlyTarget, in externalInb
 				cfg.peerBotTags.notDelivered("lost for a mention-only session", slackMessageEvent{Channel: h.item.Channel, TS: h.item.TS}, h.botID, h.item.Label)
 			}
 		})
-		o := deliverMentionOnlyOutcomes(cfg, []mentionOnlyTarget{target}, in, lane)
-		if len(o.failed)+len(o.uncertain) > 0 {
-			o = retryMentionOnlyFailed(cfg, lane, o, in)
-		}
+		o := runMentionOnlyLane(cfg, lane, []mentionOnlyTarget{target}, in, nil)
 		if len(held) > 0 && len(o.settled) > 0 {
 			// The other copy reached this session without the held tags.
 			for _, h := range held {

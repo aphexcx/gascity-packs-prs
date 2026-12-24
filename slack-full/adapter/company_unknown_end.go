@@ -9,8 +9,10 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,17 +21,22 @@ import (
 // A post can end without anyone knowing whether the line landed: gc gave no
 // answer, named no result, or ran into its own time limit. gc goes on with a
 // post its caller gave up on, so a second one often puts the line into the
-// session twice (gp-57rt3). Such a line is looked for in the session first.
-// Found, it is delivered. Proven absent once gc can no longer deliver that
-// post, it is posted again. When neither can be shown it is not posted again,
-// and ten minutes after it came in it ends as unknown.
+// session twice (gp-57rt3). Such a line is looked for first: in gc's queue, in
+// the session's input line and in its transcript. Found in the transcript, it
+// is delivered. In none of them after gc's own limit, it is posted again. When
+// neither can be shown it is not posted again, and ten minutes after it came in
+// it ends as unknown.
 
 const (
 	// companyPostAnswerWait bounds the wait for gc's answer to a post.
 	companyPostAnswerWait = time.Minute
-	// companyPostSettled is the age of a post from which gc no longer works on
-	// it: gc's own limit for one session message, and half a minute.
+	// companyPostSettled is the age of a post from which an idle session would
+	// have it: gc's own limit for one session message, and half a minute. gc
+	// can paste later still when other messages to a busy session stand before
+	// it, up to 30 seconds each, so a busy session proves nothing before
+	// companyBusySettled.
 	companyPostSettled = companyAsyncResultTimeout + 30*time.Second
+	companyBusySettled = 2 * companyAsyncResultTimeout
 	// companyLateLineAge is how long after it came in a person's line that has
 	// not landed is late.
 	companyLateLineAge = 10 * time.Minute
@@ -115,16 +122,17 @@ func (g *companyGateway) settlePost(surface, id string, td *TargetDelivery, resu
 }
 
 // resolveUnknownEnd looks for a line whose last post has no known end. It
-// reports true when the line is proven absent and may be posted again.
-func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery, now time.Time) bool {
+// reports true when the line was found nowhere and may be posted again.
+func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery) bool {
 	where, err := g.findLine(r, *td)
+	now := g.now().UTC() // the look can take a minute
 	settled := now.Sub(td.PostedAt) >= companyPostSettled
 	td.UpdatedAt = now
 	switch {
 	case where == lineLanded:
 		log.Printf("company: a line with no known end stands in the session receipt=%s session=%s", r.ID, td.Session)
 		td.Status, td.Detail, td.NoticeKind, td.RetryAt = companyTargetDelivered, "", "delivered", time.Time{}
-	case where == lineAbsent && settled && !td.MayBeInPane:
+	case where == lineAbsent && !td.MayBeInPane:
 		log.Printf("company: a line with no known end is not in the session, trying again receipt=%s session=%s", r.ID, td.Session)
 		td.PostedAt = time.Time{}
 		return true
@@ -154,7 +162,7 @@ func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhe
 	if err != nil {
 		return lineUnproven, err
 	}
-	look := lineLook{apiBase: apiBase, city: city, session: td.Session, postedAt: td.PostedAt,
+	look := lineLook{apiBase: apiBase, city: city, session: td.Session, now: g.now(), postedAt: td.PostedAt,
 		matchFrom: td.FirstPostAt, coverFrom: td.PostedAt,
 		match: func(text string) bool { return carriesReceipt(text, r.ID) }}
 	if look.matchFrom.IsZero() { // posted by an adapter that did not record it
@@ -169,28 +177,20 @@ func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhe
 // line's first post. A transcript that does not reach back to coverFrom cannot
 // show that the line is absent.
 type lineLook struct {
-	apiBase, city, session         string
-	postedAt, matchFrom, coverFrom time.Time
-	match                          func(text string) bool
+	apiBase, city, session              string
+	now, postedAt, matchFrom, coverFrom time.Time
+	match                               func(text string) bool
 }
 
 // findInSession looks for a line in what a session was given to read. The
 // error says why an unproven result could not be a better one.
 func findInSession(cfg config, l lineLook) (lineWhere, error) {
-	// gc's queue is read before the transcript: a line moves from the one into
-	// the other, never back.
-	var queued error
-	if l.city != cfg.cityName {
-		queued = fmt.Errorf("the queue of city %q cannot be read here", l.city)
-	} else if waits, err := lineInGCQueue(cfg.cityPath, l.match); err != nil {
-		queued = err
-	} else if waits {
-		queued = errors.New("the line waits in gc's queue")
-	}
-	matchFrom, coverFrom := l.matchFrom.Add(-companyLookSlack), l.coverFrom.Add(-companyLookSlack)
-
 	ctx, cancel := context.WithTimeout(context.Background(), companyLookTimeout)
 	defer cancel()
+	// A line moves from gc's queue into the input line and from there into the
+	// transcript, never back. Read in that order, it cannot slip by.
+	hidden := l.notWaiting(ctx, cfg)
+	matchFrom, coverFrom := l.matchFrom.Add(-companyLookSlack), l.coverFrom.Add(-companyLookSlack)
 	pages, _, err := readTranscriptPages(ctx, l.apiBase, l.city, l.session, func(page []json.RawMessage) bool {
 		return transcriptReachesBack(page, matchFrom)
 	})
@@ -205,16 +205,72 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		}
 	}
 	switch {
+	case hidden != nil:
+		return lineUnproven, hidden
 	case err != nil:
 		return lineUnproven, err
-	case queued != nil:
-		return lineUnproven, queued
 	case !transcriptReachesBack(messages, coverFrom):
 		return lineUnproven, errors.New("the transcript begins after the post")
-	case !sessionReadItsInput(messages, l.postedAt.Add(companyPostSettled)):
+	case !sessionReadItsInput(messages, l.postedAt.Add(companyBusySettled)):
 		return lineUnproven, errors.New("the session may still have the line in its input queue")
 	}
 	return lineAbsent, nil
+}
+
+// notWaiting says where the line may still wait to be read, or why that cannot
+// be told; nil when it waits nowhere.
+func (l lineLook) notWaiting(ctx context.Context, cfg config) error {
+	if l.now.Sub(l.postedAt) < companyPostSettled {
+		return errors.New("gc may still deliver the post")
+	}
+	if l.city != cfg.cityName {
+		return fmt.Errorf("the queue of city %q cannot be read here", l.city)
+	}
+	if waits, err := lineInGCQueue(cfg.cityPath, l.match); err != nil {
+		return err
+	} else if waits {
+		return errors.New("the line waits in gc's queue")
+	}
+	return inputLineClear(ctx, l.apiBase, l.city, l.session)
+}
+
+var terminalCodes = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
+
+// inputLineClear reads the end of the session's pane and reports why a pasted
+// text may stand in its input line; nil when none does. Claude Code draws the
+// input line between two rules, behind its prompt sign, and shows a longer
+// paste as "[Pasted text #1 +20 lines]".
+func inputLineClear(ctx context.Context, apiBase, city, session string) error {
+	b, err := ingestionRead(ctx, fmt.Sprintf("%s/v0/city/%s/session/%s?peek=true&peek_lines=60",
+		apiBase, url.PathEscape(city), url.PathEscape(session)), ingestionReadLimit)
+	if err != nil {
+		return fmt.Errorf("the session's pane: %w", err)
+	}
+	var record struct {
+		LastOutput string `json:"last_output"`
+	}
+	if err := json.Unmarshal(b, &record); err != nil {
+		return fmt.Errorf("the session's pane: %w", err)
+	}
+	lines := strings.Split(terminalCodes.ReplaceAllString(record.LastOutput, ""), "\n")
+	first := -1
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "❯") && i > 0 && strings.Contains(lines[i-1], "────") {
+			first = i
+		}
+	}
+	if first < 0 {
+		return errors.New("the session's input line is not in sight")
+	}
+	for _, line := range lines[first:] {
+		if strings.Contains(line, "────") {
+			return nil
+		}
+		if strings.Contains(line, "[Pasted text") || strings.Contains(line, "system-reminder>") {
+			return errors.New("a pasted text stands in the session's input line")
+		}
+	}
+	return errors.New("the end of the session's input line is not in sight")
 }
 
 // carriesReceipt finds the receipt line of a company reminder. gc can fold

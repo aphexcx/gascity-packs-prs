@@ -620,45 +620,57 @@ looks at the session's pane afterwards. The adapter goes by what happened to the
 line:
 
 - **gc put nothing into the session** (a prompt's hooks run there, the composer
-  cannot be read or holds another paste, a prompt waits for its answer, gc is
+  cannot be read or holds another text, a prompt waits for its answer, gc is
   down or answers 429 or 503). The line is posted again, at most 30 seconds
   apart, until it lands. Newer lines of the same session wait behind it, also
   after a restart.
 - **Nobody knows whether it landed** (no answer to the post, no result, gc's own
   limit of four minutes ran out). gc often delivers such a post later, so the
-  adapter does not post again on a guess. It looks for the line in the
-  session's transcript. Found, it is delivered. Certainly not there once gc is
-  done with the post, it is posted again.
+  adapter does not post again on a guess. It looks for the line first. Found in
+  the session's transcript, it is delivered. Found nowhere, it is posted again.
 - **gc says the text may stand in the input line.** It is never posted again,
   and holds no newer line back.
 
-"Certainly not there" needs three things: the transcript reaches back to before
-the post, the line is not in gc's own queue (`.gc/nudges/state.json`), and the
-session has read its input since, because it ended its turn or went on after a
-tool result. Without them the line waits. Ten minutes after it came in it ends
-as `unknown` and holds no newer line back. This is always so for a session in
-another city, whose queue the adapter cannot read, and for a Codex session,
-whose transcript does not show when a turn ends.
+"Found nowhere" means all of this, no earlier than four and a half minutes after
+the post: the line is not in gc's own queue (`.gc/nudges/state.json`), no pasted
+text stands in the session's input line, the line is not in the transcript, the
+transcript reaches back to before the post, and the session has read its input
+since. An idle session has; a session at work shows it by going on after a tool
+result eight minutes or more after the post. Otherwise the line waits. Ten
+minutes after it came in it ends as `unknown` and holds no newer line back. This
+is always so for a session in another city, whose queue the adapter cannot read,
+and for a session that does not run Claude Code, whose input line and turns the
+adapter cannot read.
 
 A copy that did not land at once says first when the line was written. From
 three minutes on it begins with `LATE COPY, not a new message`.
 
 When a person's line has not landed after ten minutes, or ended without landing,
-the adapter tells about it once: a mail with a wake to a second reader, and a
-mail without a wake to the session itself, because its pane is what did not take
-the line. The message in Slack carries a warning sign until the line lands.
-Lines that wait behind another share its mail.
+the adapter tells about it: a mail with a wake to a second reader, and a mail
+without a wake to the session itself, because its pane is what did not take the
+line. Each goes out once; a line that was still being tried is told about once
+more if it ends without landing. A mail that fails is sent again. The message in
+Slack carries a warning sign until the line lands. The mail counts the lines
+that wait behind the late one and speaks for them.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SLACK_COMPANY_LATE_LINE_READERS` | empty | `session=reader` pairs, separated by commas: who is mailed, and woken, when a line does not reach that session. `*=reader` names the reader of every other session; without it that is `mayor`. Name a reader for `mayor` too: a session's own pane is not woken. |
 
-Known limits: two lines written within the same moment are posted side by side,
-so the newer one can land while the older one is refused. On the mention-only
-road outside company rooms the waiting lines are kept in memory only; a restart
-drops them, with a warning sign on the message. A company bot's line follows the
-same rules for an unknown end, but gives up after twelve tries, or after ten
-minutes on the mention-only road, and nobody is mailed.
+Known limits:
+
+- The first posts of two lines run side by side, so the newer one can land while
+  the older one is refused.
+- gc can still paste a message it gave up on, when other messages to that
+  session stand before it. The waits above make a second copy unlikely, not
+  impossible.
+- On the mention-only road outside company rooms the waiting lines are kept in
+  memory only. A restart ends them, with a mail and a warning sign.
+- A person's line that gc refuses for 24 hours on the mention-only road is given
+  up, with a mail.
+- A company bot's line follows the same rules for an unknown end, but gives up
+  after twelve tries, or after ten minutes on the mention-only road, and nobody
+  is mailed.
 
 ### Messages in flight across a session handoff
 

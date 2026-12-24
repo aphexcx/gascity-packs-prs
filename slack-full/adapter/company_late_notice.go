@@ -12,11 +12,22 @@ import (
 // A person's line that has not landed ten minutes after it came in, or that
 // ended without landing, is told about once (gp-57rt3): by mail to a second
 // reader, who is woken, and by mail without a wake to the session itself,
-// because its pane is what did not take the line. The line carries a warning
-// sign in Slack until it lands.
+// because its pane is what did not take the line. A line told about while it
+// was still tried is told about once more if it ends without landing. The line
+// carries a warning sign in Slack until it lands.
 
-// lateLineReader is the reader of a session without one of its own.
-const lateLineReader = "mayor"
+const (
+	// lateLineReader is the reader of a session without one of its own.
+	lateLineReader = "mayor"
+	// lateFollowerGrace lets the mail about an older line, which names how
+	// many wait behind it, go out before a waiting line gets its own.
+	lateFollowerGrace = 2 * time.Minute
+	// companyLateNoticeMaxAge ends the tries to send a notice.
+	companyLateNoticeMaxAge = 24 * time.Hour
+
+	lateToldWaiting = "waiting"
+	lateToldEnded   = "ended"
+)
 
 type lateNotice struct {
 	To                 string
@@ -50,73 +61,135 @@ func parseLateLineReaders(raw string) (map[string]string, error) {
 	return readers, nil
 }
 
-// lateLine reports a person's line that somebody has to hear about.
-func lateLine(r *IngressReceipt, td TargetDelivery, now time.Time) bool {
-	if isPeerKind(td.Kind) || td.Session == "" {
-		return false
-	}
-	return td.Status == companyTargetFailed ||
-		(td.Status == companyTargetPending && now.Sub(r.ReceivedAt) >= companyLateLineAge)
-}
-
-// tellAboutLateLines runs after a delivery pass committed its results. Mail
-// and Slack can be slow, so they do not hold up the pass; the receipt records
-// what went out, and a mail that failed is sent again with the next pass.
-func (g *companyGateway) tellAboutLateLines(r *IngressReceipt) {
-	now := g.now().UTC()
-	warn := false
-	var due []TargetDelivery
+// lateTargets returns the targets somebody has to be told about now. late says
+// whether any person's line on the receipt is late, told about or not.
+func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late bool) {
+	age := now.Sub(r.ReceivedAt)
 	for _, td := range r.Targets {
-		if !lateLine(r, td, now) {
+		ended := td.Status == companyTargetFailed
+		if isPeerKind(td.Kind) || td.Session == "" || (!ended && (td.Status != companyTargetPending || age < companyLateLineAge)) {
 			continue
 		}
-		warn = true
-		// A line that waits behind an older one is told about with that one.
-		if td.Detail != companyDetailBehindOlderLine && !slices.Contains(r.LateNoticed, td.Session) {
-			due = append(due, td)
+		late = true
+		told := r.LateNoticed[td.Session]
+		if told == lateToldEnded || (told == lateToldWaiting && !ended) {
+			continue
 		}
+		if td.Detail == companyDetailBehindOlderLine && age < companyLateLineAge+lateFollowerGrace {
+			continue
+		}
+		due = append(due, td)
 	}
-	if len(due) == 0 && warn == r.LateWarned {
+	return due, late
+}
+
+// owesNotice reports a receipt with a mail or a warning sign left to do.
+func (g *companyGateway) owesNotice(r *IngressReceipt, now time.Time) bool {
+	due, late := lateTargets(r, now)
+	return (len(due) > 0 && g.sendLateNotice != nil) || (late != r.LateWarned && g.signToken(r) != "")
+}
+
+// tellAboutLateLines follows a recorded change of a receipt. Mail and Slack
+// can be slow, so they do not hold up the delivery. The receipt records what
+// went out; what did not is tried again with the next pass, or by the sweep
+// when the receipt is done.
+func (g *companyGateway) tellAboutLateLines(r *IngressReceipt) {
+	if !g.owesNotice(r, g.now()) {
 		return
 	}
-	id := receiptID(r.Origin)
+	origin, id := r.Origin, receiptID(r.Origin)
 	if _, busy := g.lateNotices.LoadOrStore(id, true); busy {
 		return
 	}
-	snapshot := *r
 	g.deliverWG.Add(1)
 	go func() {
 		defer g.deliverWG.Done()
 		defer g.lateNotices.Delete(id)
-		var told []string
-		for _, td := range due {
-			if g.mailLateLine(g.lateTarget(&snapshot, td), now) {
-				told = append(told, td.Session)
-			}
-		}
-		marked := warn != snapshot.LateWarned && g.markLateLine(&snapshot, warn)
-		if len(told) == 0 && !marked {
-			return
-		}
-		if err := g.commitReceipt(&snapshot, func(cur *IngressReceipt) {
-			for _, session := range told {
-				if !slices.Contains(cur.LateNoticed, session) {
-					cur.LateNoticed = append(cur.LateNoticed, session)
-				}
-			}
-			if marked {
-				cur.LateWarned = warn
-			}
-		}); err != nil {
-			log.Printf("company: record a late line's notice receipt=%s: %v", id, err)
+		// The line can land or end while the mail is under way. One more
+		// round then sets the sign right.
+		for i := 0; i < 2 && g.tellOnce(origin); i++ {
 		}
 	}()
 }
 
-// markLateLine puts the warning sign on a line, or takes it off again.
-func (g *companyGateway) markLateLine(r *IngressReceipt, warn bool) bool {
+// tellOnce does what one receipt owes and records it. It reports whether the
+// receipt still owes something that it did not owe before.
+func (g *companyGateway) tellOnce(origin ReceiptOrigin) (again bool) {
+	store := g.store()
+	if store == nil {
+		return false
+	}
+	r, err := store.Get(origin)
+	if err != nil || r == nil {
+		return false
+	}
+	now := g.now().UTC()
+	due, late := lateTargets(r, now)
+	signed := late != r.LateWarned && g.signLateLine(r, late)
+	told := map[string]string{}
+	for _, td := range due {
+		f := g.lateTarget(r, td)
+		if !g.mailLateLine(f, now) {
+			continue
+		}
+		if told[td.Session] = lateToldWaiting; f.stopped {
+			told[td.Session] = lateToldEnded
+		}
+		for _, follower := range f.behind {
+			g.noteTold(follower, td.Session)
+		}
+	}
+	if !signed && len(told) == 0 {
+		return false
+	}
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		for session, what := range told {
+			cur.noteTold(session, what)
+		}
+		if signed {
+			cur.LateWarned = late
+		}
+		cur.NoticeDue = g.owesNotice(cur, now)
+	}); err != nil {
+		log.Printf("company: record a late line's notice receipt=%s: %v", r.ID, err)
+		return false
+	}
+	return r.NoticeDue && len(told) == len(due)
+}
+
+func (r *IngressReceipt) noteTold(session, what string) {
+	if r.LateNoticed == nil {
+		r.LateNoticed = map[string]string{}
+	}
+	if r.LateNoticed[session] != lateToldEnded {
+		r.LateNoticed[session] = what
+	}
+}
+
+// noteTold records that a mail about an older line spoke for this one too.
+func (g *companyGateway) noteTold(origin ReceiptOrigin, session string) {
+	r, err := g.store().Get(origin)
+	if err != nil || r == nil {
+		return
+	}
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) { cur.noteTold(session, lateToldWaiting) }); err != nil {
+		log.Printf("company: record a waiting line's notice receipt=%s: %v", r.ID, err)
+	}
+}
+
+// signToken is the token that sets signs on a receipt's message, or "".
+func (g *companyGateway) signToken(r *IngressReceipt) string {
 	token, ok := g.ackActorToken(r)
-	if !ok || token == "" || !g.hasReactHook() {
+	if !ok || !g.hasReactHook() {
+		return ""
+	}
+	return token
+}
+
+// signLateLine puts the warning sign on a line, or takes it off again.
+func (g *companyGateway) signLateLine(r *IngressReceipt, warn bool) bool {
+	token := g.signToken(r)
+	if token == "" {
 		return false
 	}
 	method := "reactions.add"
@@ -133,9 +206,9 @@ type lateLineFacts struct {
 	sessions            []string
 	otherCity           bool // the session cannot be mailed from here
 	channel, ts, thread string
-	detail              string // what gc said last
-	newer               int    // lines that wait behind it
-	stopped             bool   // the adapter is done with it
+	detail              string          // what gc said last
+	behind              []ReceiptOrigin // the lines that wait behind it
+	stopped             bool            // the adapter is done with it
 	unknown, inPane     bool
 	again               string // the command that posts it again
 }
@@ -145,7 +218,7 @@ func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLi
 	f := lateLineFacts{
 		id: r.ID, sessions: []string{td.Session}, otherCity: td.City != "" && td.City != g.cfg.cityName,
 		channel: r.Origin.ChannelID, ts: r.Origin.TS, thread: r.ThreadRootTS,
-		detail: td.Detail, newer: g.newerLinesHeld(r, td),
+		detail: td.Detail, behind: g.linesBehind(r, td),
 		stopped: td.Status == companyTargetFailed, inPane: td.MayBeInPane,
 		unknown: strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) || td.postUnanswered(),
 	}
@@ -171,29 +244,28 @@ func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 	if reader == "" {
 		reader = lateLineReader
 	}
-	own := slices.Contains(f.sessions, reader) // its own pane is not woken
+	own := !f.otherCity && slices.Contains(f.sessions, reader) // its own pane is not woken
 	n := lateNotice{To: session, Key: "slack-late:" + f.id + ":" + session,
 		Subject: "Slack line has not reached " + session, Body: f.body(now)}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*operatorMailNotifyTimeout)
-	defer cancel()
-	told := false
-	if !f.otherCity {
-		err := g.sendLateNotice(ctx, n)
-		if err != nil {
-			log.Printf("company: late line, mail to its session failed line=%s session=%s: %v", f.id, session, err)
-		}
-		told = own && err == nil
+	if f.stopped {
+		n.Key += ":ended"
 	}
+	send := func(n lateNotice) bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*operatorMailNotifyTimeout)
+		defer cancel()
+		if err := g.sendLateNotice(ctx, n); err != nil {
+			log.Printf("company: late line, mail to %s failed line=%s session=%s: %v", n.To, f.id, session, err)
+			return false
+		}
+		log.Printf("company: late line, told %s line=%s session=%s wake=%t", n.To, f.id, session, n.Wake)
+		return true
+	}
+	told := !f.otherCity && send(n)
 	if own {
 		return told
 	}
 	n.To, n.Wake = reader, true
-	if err := g.sendLateNotice(ctx, n); err != nil {
-		log.Printf("company: late line, mail to %s failed line=%s session=%s: %v", reader, f.id, session, err)
-		return false
-	}
-	log.Printf("company: late line, told %s line=%s session=%s", reader, f.id, session)
-	return true
+	return send(n)
 }
 
 func (f lateLineFacts) body(now time.Time) string {
@@ -215,12 +287,12 @@ func (f lateLineFacts) body(now time.Time) string {
 	case f.inPane:
 		b.WriteString("Its text may stand in the session's input line without its Enter, so it is not posted again. It holds no newer line back.")
 	case f.unknown:
-		b.WriteString("Nobody can say yet whether it landed. The adapter looks for it in the session, and posts it again only when it is certainly not there.")
+		b.WriteString("Nobody can say yet whether it landed. The adapter looks for it in the session, and posts it again only when it finds it nowhere.")
 	default:
 		b.WriteString("The adapter goes on posting it until it lands.")
 	}
-	if f.newer > 0 {
-		fmt.Fprintf(&b, " Newer lines that wait behind it: %d.", f.newer)
+	if len(f.behind) > 0 {
+		fmt.Fprintf(&b, " Newer lines that wait behind it: %d.", len(f.behind))
 	}
 	fmt.Fprintf(&b, "\n\nLook at the session (gc session peek %s) and read the line in Slack before you act on it.\n", f.sessions[0])
 	if f.again != "" {
@@ -229,18 +301,17 @@ func (f lateLineFacts) body(now time.Time) string {
 	return b.String()
 }
 
-// newerLinesHeld counts the lines that wait behind this one.
-func (g *companyGateway) newerLinesHeld(r *IngressReceipt, td TargetDelivery) int {
+// linesBehind returns the lines that wait behind this one.
+func (g *companyGateway) linesBehind(r *IngressReceipt, td TargetDelivery) (behind []ReceiptOrigin) {
 	if td.Status != companyTargetPending || td.MayBeInPane {
-		return 0
+		return nil
 	}
 	g.heldMu.Lock()
 	defer g.heldMu.Unlock()
-	n := 0
 	for _, l := range g.held[heldLineSession(td)] {
 		if olderLine(r.Origin, l.origin) {
-			n++
+			behind = append(behind, l.origin)
 		}
 	}
-	return n
+	return behind
 }
