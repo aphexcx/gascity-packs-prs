@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"regexp"
 	"sort"
@@ -16,8 +17,8 @@ import (
 // userAliasMap is the read-mostly adapter-side view of the
 // slack-user-aliases.json file an operator curates. It maps a gc handle
 // (the bare token after the address prefix, e.g. "mayor") to the
-// fully-formed Slack mention that handlePublish substitutes when that
-// handle appears as an `@handle` token in an outbound message body.
+// fully-formed Slack mention that handlePublish and handleMentions substitute
+// when that handle appears as an `@handle` token in an outbound message body.
 //
 // This is the OUTBOUND inverse of subteamAliasMap: where subteamAliasMap
 // resolves an inbound Slack User Group ID -> handle, userAliasMap
@@ -155,6 +156,21 @@ func (m *userAliasMap) rewrite(text string) string {
 		}
 		return match
 	})
+}
+
+// handleMentions serves POST /internal/mentions: {"text"} in, the same text
+// with rewrite applied out. The company commands post to Slack with the seat's
+// own token instead of through /publish, so they ask here, and one map and one
+// rewrite decide for every post. It sends nothing.
+func (m *userAliasMap) handleMentions(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, fmt.Sprintf("decode: %v", err), http.StatusBadRequest)
+		return
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]string{"text": m.rewrite(req.Text)})
 }
 
 // handleForUserID is the inbound inverse of the outbound rewrite: given a
