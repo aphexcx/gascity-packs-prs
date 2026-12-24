@@ -38,6 +38,7 @@ type mentionOnlyOpen struct {
 	// postedAt is the last post while its end is not known; lookFrom is the
 	// time to which the transcript must reach back to show that it is absent.
 	postedAt, lookFrom time.Time
+	firstPostAt        time.Time // of this run
 	refusedAt          time.Time // see TargetDelivery.RefusedAt
 	looked, nextLook   time.Time // the last look that proved nothing, and the next
 	inPane             bool      // the text may stand in the input line
@@ -100,6 +101,14 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 			}
 			return still
 		}
+		if began.Sub(o.since) >= lane.triesFor() && o.triedEnough(lane, began) {
+			return mentionOnlyPost{over: true, detail: "not in the session, last answer: " + t.detail}
+		}
+		if next := o.postedAt.Add(began.Sub(o.firstPostAt) / 4); o.refusedAt.IsZero() && !o.firstPostAt.IsZero() && began.Before(next) {
+			// Each post can hold gc for minutes: the older the line, the fewer.
+			o.nextLook = next
+			return still
+		}
 		o.unsure = o.unsure || o.refusedAt.IsZero()
 		t.request, o.postedAt, o.refusedAt, o.replayed = nil, time.Time{}, time.Time{}, false
 	}
@@ -108,7 +117,29 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 	}
 	now := mentionOnlyNow() // the look can take a minute
 	o.postedAt, o.lookFrom = now, now
+	if o.firstPostAt.IsZero() {
+		o.firstPostAt = now
+	}
 	return postMentionOnlyInjection(cfg, session, markLateCopy(ts, o.reminder, o.retried, now), lane.confirm, inbound)
+}
+
+// triesFor is how long the lane goes on posting a line that does not land: a
+// person's for a day, a bot's for ten minutes.
+func (l mentionOnlyLane) triesFor() time.Duration {
+	if l.person {
+		return companyMentionOnlyReplayMaxAge
+	}
+	return companyLateLineAge
+}
+
+// triedEnough reports that a line whose time is up had its tries. A person's
+// line can have waited behind an older one all day: it gets ten minutes of them
+// from its first post on, as on the company road (refusedForADay).
+func (o *mentionOnlyOpen) triedEnough(lane mentionOnlyLane, now time.Time) bool {
+	if o.firstPostAt.IsZero() {
+		return false
+	}
+	return !lane.person || now.Sub(o.firstPostAt) >= companyLateLineAge
 }
 
 // mentionOnlyMaybe recognizes a text that may be the line as an earlier run of
@@ -147,10 +178,13 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 		o.refusedAt = now
 	}
 	_, busy := settleTimes(o.postedAt, o.refusedAt)
-	if lane.person && (p.refused || !o.refusedAt.IsZero()) {
-		limit = companyMentionOnlyReplayMaxAge
+	if p.refused || !o.refusedAt.IsZero() {
+		limit = lane.triesFor()
 	}
-	giveUp := age >= limit && (p.refused || p.failed || !o.looked.Before(busy))
+	giveUp := age >= limit && !o.looked.Before(busy)
+	if p.refused {
+		giveUp = age >= limit && o.triedEnough(lane, now)
+	}
 	if lane.person {
 		cfg.mentionOnlyOrder.set(session, ts, !giveUp && !o.inPane && (p.refused || age < companyLateLineAge))
 	}

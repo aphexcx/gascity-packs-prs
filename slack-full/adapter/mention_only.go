@@ -891,6 +891,9 @@ type mentionOnlyPost struct {
 	// failed, with uncertain: gc named the end of the post, but not in words
 	// that prove that nothing was pasted.
 	failed bool
+	// over: the line is not in the session and is not posted again, because gc
+	// will never take it, or because its time is up.
+	over   bool
 	detail string
 }
 
@@ -943,8 +946,10 @@ func postMentionOnlyInjection(cfg config, sessionID, body string, confirm mentio
 		log.Printf("mention-only dispatch: %s -> %s: %s", target, resp.Status, string(respBody))
 		detail := boundCompanyAsyncDetail(resp.Status + ": " + string(respBody))
 		switch {
-		case gcTookNothing(resp, respBody):
+		case gcTookNothing(resp, respBody) || gcCityIsDown.Match(respBody):
 			return mentionOnlyPost{refused: true, detail: detail}
+		case gcCannotTakeIt.Match(respBody) || gcKnowsNoSession.Match(respBody):
+			return mentionOnlyPost{over: true, detail: detail}
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout:
 			return mentionOnlyPost{uncertain: true, detail: detail}
 		}
@@ -992,7 +997,7 @@ func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, 
 		case companyRefusedBeforePaste.MatchString(detail):
 			return mentionOnlyPost{refused: true, detail: detail}
 		case gcCannotTakeIt.MatchString(detail):
-			return mentionOnlyPost{detail: detail}
+			return mentionOnlyPost{over: true, detail: detail}
 		}
 		return mentionOnlyPost{uncertain: true, inPane: gcPasted(detail), failed: !gcPasted(detail), detail: detail}
 	}
@@ -1271,8 +1276,8 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
 			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
 		}
-		if p.uncertain || p.refused {
-			if keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {
+		if p.uncertain || p.refused || p.over {
+			if !p.over && keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}
@@ -1355,13 +1360,15 @@ func markMentionOnlyMiss(cfg config, channel, ts, sessionID string) {
 func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, p mentionOnlyPost) {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
 	cfg.channelClaims.commit(t.claimKey(channel, ts))
-	if p.refused {
+	cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
+	notThere := p.refused || p.over
+	if notThere {
 		cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
 	}
 	markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 	log.Printf("mention-only: GAVE UP session=%s chan=%s ts=%s known_not_landed=%t — not re-posting, the message carries ⚠️ — %s",
-		t.binding.SessionID, channel, ts, p.refused, p.detail)
-	lane.ended(cfg, t, inbound, p.detail, !p.refused)
+		t.binding.SessionID, channel, ts, notThere, p.detail)
+	lane.ended(cfg, t, inbound, p.detail, !notThere)
 }
 
 // noteMentionOnlyHold hands a held injection to the receipt follow-up

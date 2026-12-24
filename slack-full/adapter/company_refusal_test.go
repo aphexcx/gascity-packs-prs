@@ -163,8 +163,8 @@ func TestLineForASessionThatCannotTakeItEndsAtOnce(t *testing.T) {
 			l := newOpenLane(t, func(int, string, string) string { return "" })
 			arm(l.gc)
 			o := l.say("are you there?")
-			if posts, _ := l.gc.counts(); len(o.failed) != 1 || posts != 1+len(companyMentionOnlyRetryBackoff) {
-				t.Fatalf("failed=%d posts=%d, want 1 and the bounded retries", len(o.failed), posts)
+			if posts, _ := l.gc.counts(); len(o.ended) != 1 || posts != 1 {
+				t.Fatalf("ended=%d posts=%d, want the end after one post", len(o.ended), posts)
 			}
 			if len(l.mails.all()) == 0 {
 				t.Fatal("nobody was told")

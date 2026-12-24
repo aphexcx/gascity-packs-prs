@@ -454,6 +454,14 @@ func neverSent(err error) bool {
 // message's failure; the 409 is for one that closes just then.
 var gcCannotTakeIt = regexp.MustCompile(`"detail":\s*"(?:ambiguous: |conflict: session is closed)|^message_failed: (?:sending message to session: )?session is closed`)
 
+// gc answers 404 for two things. It knows no session of that name and cannot
+// start one: waiting does not end that. Or the city does not run, as while gc
+// starts: it took nothing, and a later post may succeed.
+var (
+	gcKnowsNoSession = regexp.MustCompile(`"code":\s*"session-not-found"|not found and not a configured named session`)
+	gcCityIsDown     = regexp.MustCompile(`"detail":\s*"not_found: city not found or not running`)
+)
+
 // gcTookNothing reports an HTTP answer after which the line is certainly not
 // in the session, and a later post may succeed. gc answers with an error only
 // before it starts the paste; an error that is not in gc's format may come from
