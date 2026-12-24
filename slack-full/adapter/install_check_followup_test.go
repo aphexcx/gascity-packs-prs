@@ -21,7 +21,8 @@ import (
 // reads of PR 177 parked. Like the contract tests, these use only settings,
 // HTTP, Socket Mode, the record folder and the checker's existing seams (now,
 // mailSend, armed), so the file compiles against the commit before the fix
-// and shows each point red there.
+// and shows each point red there. The gp-1t7nq tests came later: they need
+// that fix's retention, and are red at the commit before their own change.
 
 // ---- 5a: a network event cannot claim OWN-REPLAY ----
 
@@ -467,11 +468,12 @@ func TestInstallCheckRetentionLogsWhatItDeleted(t *testing.T) {
 			t.Skip("root deletes from a read-only folder")
 		}
 		dir := t.TempDir()
-		icWriteFiles(t, dir, "20261101.jsonl", "20261102.jsonl", "20261103.jsonl", "20261218.jsonl")
+		icWriteFiles(t, dir, "20261101.jsonl", "20261102.jsonl", "20261103.jsonl", "20261104.jsonl", "20261218.jsonl")
 		readLog, restore := captureLog(t)
 		defer restore()
 		// The first delete fails on a read-only folder. Its log line opens the
-		// folder and takes the second file away before the run reaches it.
+		// folder and takes the second and fourth files away before the run
+		// reaches them, so only the third is deleted by the run.
 		if err := os.Chmod(dir, 0o500); err != nil {
 			t.Fatal(err)
 		}
@@ -484,8 +486,10 @@ func TestInstallCheckRetentionLogsWhatItDeleted(t *testing.T) {
 					if err := os.Chmod(dir, 0o700); err != nil {
 						t.Error(err)
 					}
-					if err := os.Remove(filepath.Join(dir, "20261102.jsonl")); err != nil {
-						t.Error(err)
+					for _, gone := range []string{"20261102.jsonl", "20261104.jsonl"} {
+						if err := os.Remove(filepath.Join(dir, gone)); err != nil {
+							t.Error(err)
+						}
 					}
 				})
 			}
