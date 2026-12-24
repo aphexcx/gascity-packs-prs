@@ -14,10 +14,13 @@ package accounts
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -95,7 +98,8 @@ type SettingError struct{ words string }
 
 func (e *SettingError) Error() string { return e.words }
 
-func settingError(format string, args ...any) error {
+// Refuse makes a SettingError.
+func Refuse(format string, args ...any) error {
 	return &SettingError{words: fmt.Sprintf(format, args...)}
 }
 
@@ -140,7 +144,7 @@ func (b *Book) Announce(self Account) error {
 		return nil
 	}
 	if !b.First() && !accountName.MatchString(self.Name) {
-		return settingError("the account name %q may hold letters, digits, dot, dash and underscore only", self.Name)
+		return Refuse("the account name %q may hold letters, digits, dot, dash and underscore only", self.Name)
 	}
 	self.Service = b.service
 	slices.Sort(self.Spaces)
@@ -155,7 +159,7 @@ func (b *Book) Announce(self Account) error {
 		if err := os.MkdirAll(b.dir, 0o700); err != nil {
 			return fmt.Errorf("accounts folder: %w", err)
 		}
-		if err := replace(filepath.Join(b.dir, b.service+".json"), data); err != nil {
+		if err := b.replace(b.service+".json", data); err != nil {
 			return fmt.Errorf("accounts folder: %w", err)
 		}
 		b.written, b.writtenT = data, now
@@ -173,11 +177,11 @@ func clash(self Account, peers []Account) error {
 	for _, peer := range peers {
 		switch {
 		case peer.Name == self.Name:
-			return settingError("service %s has the account name %q too; give each service its own identity name", peer.Service, self.Name)
+			return Refuse("service %s has the account name %q too; give each service its own identity name", peer.Service, self.Name)
 		case peer.Subscription != "" && peer.Subscription == self.Subscription:
-			return settingError("service %s reads the same Pub/Sub subscription; give each service its own topic and subscription", peer.Service)
+			return Refuse("service %s reads the same Pub/Sub subscription; give each service its own topic and subscription", peer.Service)
 		case peer.UserID != "" && peer.UserID == self.UserID:
-			return settingError("service %s is signed in as the same Google user; sign this service in as its own user", peer.Service)
+			return Refuse("service %s is signed in as the same Google user; sign this service in as its own user", peer.Service)
 		}
 	}
 	return nil
@@ -206,7 +210,7 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 	if len(peers) == 0 && b.First() || !ok {
 		return true, nil
 	}
-	path := filepath.Join(b.dir, "told", space, id)
+	path := "told/" + space + "/" + id
 	if teller := b.read(path); teller != "" {
 		return b.mine(teller, peers), nil
 	}
@@ -225,7 +229,7 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 		b.silent[meant.Service] = b.now()
 		b.mu.Unlock()
 	}
-	teller, err := claim(path, b.service)
+	teller, err := b.claim(path, b.service)
 	if err != nil {
 		b.warn("the shared accounts folder cannot be written; a message two accounts see can be told twice")
 		return true, nil
@@ -252,7 +256,7 @@ func (b *Book) meantFor(m Message, self string, peers []Account) *Account {
 	}
 	if tagged == 0 {
 		if space, thread, ok := split(m.Thread); ok {
-			speaker, _, _ := strings.Cut(b.read(filepath.Join(b.dir, "spoke", space, thread)), " ")
+			speaker, _, _ := strings.Cut(b.read("spoke/"+space+"/"+thread), " ")
 			for i := range peers {
 				if peers[i].Service == speaker {
 					tagged, peer = 1, &peers[i]
@@ -266,24 +270,26 @@ func (b *Book) meantFor(m Message, self string, peers []Account) *Account {
 	return peer
 }
 
-// Spoke records that this service's account wrote in a thread at a time.
-func (b *Book) Spoke(thread string, at time.Time, peers []Account) {
-	space, id, ok := split(thread)
-	if len(peers) == 0 && b.First() || !ok || at.IsZero() {
+// Wrote records a post of this service's own account: a command that names the
+// post goes out by this account, and an untagged answer in its thread is meant
+// for it.
+func (b *Book) Wrote(message, thread string, at time.Time, peers []Account) {
+	if len(peers) == 0 && b.First() {
 		return
 	}
-	path := filepath.Join(b.dir, "spoke", space, id)
-	if _, last, found := strings.Cut(b.read(path), " "); found {
-		if t, err := time.Parse(time.RFC3339Nano, last); err == nil && !at.After(t) {
-			return
+	var err error
+	if space, id, ok := split(message); ok {
+		_, err = b.claim("told/"+space+"/"+id, b.service)
+	}
+	if space, id, ok := split(thread); ok && !at.IsZero() {
+		path := "spoke/" + space + "/" + id
+		_, last, _ := strings.Cut(b.read(path), " ")
+		if t, e := time.Parse(time.RFC3339Nano, last); e != nil || at.After(t) {
+			err = errors.Join(err, b.replace(path, []byte(b.service+" "+at.UTC().Format(time.RFC3339Nano))))
 		}
 	}
-	err := os.MkdirAll(filepath.Dir(path), 0o700)
-	if err == nil {
-		err = replace(path, []byte(b.service+" "+at.UTC().Format(time.RFC3339Nano)))
-	}
 	if err != nil {
-		b.warn("the shared accounts folder cannot be written; an untagged answer can go to the other account")
+		b.warn("the shared accounts folder cannot be written; an answer can go out by the other account")
 	}
 }
 
@@ -294,20 +300,38 @@ func (b *Book) isSilent(service string) bool {
 	return ok && b.now().Sub(last) < quiet
 }
 
-func (b *Book) read(path string) string {
-	data, _ := os.ReadFile(path)
-	return string(data)
+// in opens the folder. os.Root keeps every path below it: no id and no link in
+// the folder leads out of it.
+func (b *Book) in(do func(*os.Root) error) error {
+	root, err := os.OpenRoot(b.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return do(root)
+}
+
+func (b *Book) read(path string) (text string) {
+	_ = b.in(func(root *os.Root) error {
+		data, err := root.ReadFile(path)
+		text = string(data)
+		return err
+	})
+	return text
 }
 
 func (b *Book) prune(before time.Time) {
-	for _, kind := range []string{"told", "spoke"} {
-		files, _ := filepath.Glob(filepath.Join(b.dir, kind, "*", "*"))
-		for _, file := range files {
-			if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() && info.ModTime().Before(before) {
-				_ = os.Remove(file)
+	_ = b.in(func(root *os.Root) error {
+		for _, kind := range []string{"told", "spoke"} {
+			files, _ := fs.Glob(root.FS(), kind+"/*/*")
+			for _, file := range files {
+				if info, err := root.Lstat(file); err == nil && info.Mode().IsRegular() && info.ModTime().Before(before) {
+					_ = root.Remove(file)
+				}
 			}
 		}
-	}
+		return nil
+	})
 }
 
 func split(name string) (space, id string, ok bool) {
@@ -320,45 +344,47 @@ func split(name string) (space, id string, ok bool) {
 
 // claim writes the service into a new file, whole or not at all, and returns
 // what the file holds: this service, or the one that was first.
-func claim(path, service string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
-	}
-	tmp, err := temporary(path, []byte(service))
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(tmp)
-	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", err
-	}
-	data, err := os.ReadFile(path)
-	return string(data), err
+func (b *Book) claim(path, service string) (holds string, err error) {
+	err = b.write(path, []byte(service), func(root *os.Root, tmp string) error {
+		defer func() { _ = root.Remove(tmp) }()
+		if err := root.Link(tmp, path); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		data, err := root.ReadFile(path)
+		holds = string(data)
+		return err
+	})
+	return holds, err
 }
 
-func replace(path string, data []byte) error {
-	tmp, err := temporary(path, data)
-	if err != nil {
+func (b *Book) replace(path string, data []byte) error {
+	return b.write(path, data, func(root *os.Root, tmp string) error {
+		err := root.Rename(tmp, path)
+		if err != nil {
+			_ = root.Remove(tmp)
+		}
 		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	})
 }
 
-// temporary is a private file beside path. Its name starts with a dot: no
-// account file, message or thread does.
-func temporary(path string, data []byte) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(path), ".new-*")
-	if err != nil {
-		return "", err
-	}
-	_, err = f.Write(data)
-	if err = errors.Join(err, f.Close()); err != nil {
-		_ = os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
+// write makes a private file beside path and hands it to place. Its name
+// starts with a dot: no account file, message or thread does.
+func (b *Book) write(name string, data []byte, place func(root *os.Root, tmp string) error) error {
+	return b.in(func(root *os.Root) error {
+		dir := path.Dir(name)
+		if err := root.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		tmp := path.Join(dir, ".new-"+rand.Text())
+		f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(data)
+		if err = errors.Join(err, f.Close()); err != nil {
+			_ = root.Remove(tmp)
+			return err
+		}
+		return place(root, tmp)
+	})
 }

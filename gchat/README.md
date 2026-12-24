@@ -317,8 +317,14 @@ this version took it and never served it).
    another `name` in `[[identity]]` (letters, digits, dot, dash, underscore) and
    a copy of the OAuth client file in the new `secrets` folder. A secret or
    state path that leads into the other service's folder is refused, in both
-   directions.
-4. `gc reload`, then `gc gchat auth --account NAME`, `gc gchat auth --account
+   directions. A default route in `city.toml` that names an `account_id` covers
+   that account only; the second one needs its own.
+4. If the `gchat` pack was updated in place, restart its adapter first: `gc
+   service restart gchat`. gc keeps a running service whose settings did not
+   change, and an adapter from before this version would tell every message
+   again. The second service does not start beside such an adapter; its log says
+   so. A `gc-gchat-adapter` found on `PATH` must be built from this version too.
+5. `gc reload`, then `gc gchat auth --account NAME`, `gc gchat auth --account
    NAME --check` and `gc doctor`.
 
 **Which account a command is for.** Every command takes `--account NAME`.
@@ -328,8 +334,8 @@ Without it:
   message;
 - a send goes out by the only account in the space; if both could be meant, or
   neither is known there, nothing is sent and the refusal gives both names;
-- `read`, `join`, `resolve` and `spaces --space` follow the same two rules, and
-  every other command means the first account. A command that falls back to the
+- `read`, `resolve` and `spaces --space` follow the same two rules, and every
+  other command, `join` too, means the first account. A command that falls back to the
   first account says so on stderr. `status` shows both, the first one first.
 
 The commands printed in the second account's turns and mails carry its name.

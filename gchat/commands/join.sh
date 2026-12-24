@@ -29,7 +29,7 @@ else
     case $space in spaces/*) id=${space#spaces/} ;; *) gchat_die 'supply one exact room id as spaces/ID' ;; esac
     case $id in ''|*[!A-Za-z0-9_-]*) gchat_die 'supply one exact room id as spaces/ID; lists and wildcards are not allowed' ;; esac
 fi
-gchat_init other '' "$space"
+gchat_init other
 case $action in
     check) payload='{"check":true}' ;;
     request) payload=$(jq -n --arg space "$space" '{space:$space,request:true}') ;;

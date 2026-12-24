@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"gchat-adapter/internal/accounts"
@@ -48,7 +50,25 @@ func (a *application) meetAccounts(ctx context.Context) error {
 			return nil
 		}
 	}
+	if !met() && runs(filepath.Join(a.cfg.City, ".gc", "services", accounts.DefaultService, "state.json.lock")) {
+		return accounts.Refuse("the service %s runs an adapter from before second accounts, and would tell every message again; restart it with gc service restart %s, and this service follows", accounts.DefaultService, accounts.DefaultService)
+	}
 	return a.clash(a.accounts.Announce(a.self()))
+}
+
+// runs reports whether an adapter answers on the socket its state lock names.
+func runs(lock string) bool {
+	data, err := os.ReadFile(lock)
+	socket := strings.TrimSpace(string(data))
+	if err != nil || socket == "" {
+		return false
+	}
+	c, err := net.DialTimeout("unix", socket, time.Second)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
 }
 
 // keepAnnounced lives as long as the service, also while it is not signed in.

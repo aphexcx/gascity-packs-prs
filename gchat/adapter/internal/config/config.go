@@ -295,6 +295,7 @@ func (c *Config) ownFilesOnly(envFile string) error {
 	for _, file := range []struct{ what, path string }{
 		{"the secrets file itself", envFile},
 		{"GCHAT_OAUTH_CLIENT_FILE", c.Secrets.OAuthClientFile},
+		{"GCHAT_KEYHOLDER_SOCKET", c.Secrets.KeyholderSocket},
 		{"the token file", c.Identity().TokenFile},
 		{"GCHAT_STATE_FILE", c.Endpoints.StateFile},
 	} {

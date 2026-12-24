@@ -80,6 +80,7 @@ func TestNoServiceReadsAnothersFiles(t *testing.T) {
 			"GCHAT_OAUTH_CLIENT_FILE": "GCHAT_OAUTH_CLIENT_FILE=" + otherSecrets + "/client.json\n",
 			"the token file":          "GCHAT_TOKEN_FILE=" + otherSecrets + "/token.json\n",
 			"GCHAT_STATE_FILE":        "GCHAT_STATE_FILE=" + filepath.Dir(otherSecrets) + "/state.json\n",
+			"GCHAT_KEYHOLDER_SOCKET":  "GCHAT_TOKEN_SOURCE=keyholder\nGCHAT_KEYHOLDER_SOCKET=" + otherSecrets + "/keyholder.sock\n",
 			"by a link":               "GCHAT_TOKEN_FILE=" + link + "/token.json\n",
 			"by a relative path":      "GCHAT_TOKEN_FILE=../../" + other + "/secrets/token.json\n",
 		} {
