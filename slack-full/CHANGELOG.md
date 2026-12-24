@@ -72,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line several times. Now a refused line is posted again until it lands, in the
   order the lines were written. After a post with no known end the adapter
   first looks for the line in gc's queue, the session's input line and its
-  transcript, and posts again only when it is in none of them. A copy that
+  transcript, and posts again only when it is in none of them. So it does after
+  a refusal in words it does not know, such as those of a later gc. A copy that
   lands late says when it was written. After ten minutes a second reader is
   told by mail (`SLACK_COMPANY_LATE_LINE_READERS`), and the message carries a
   warning sign.

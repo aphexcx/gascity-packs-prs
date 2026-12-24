@@ -41,8 +41,13 @@ const (
 	// not landed is late.
 	companyLateLineAge = 10 * time.Minute
 
+	// companyRefusedSettled is the same after gc named the end of a post: it is
+	// done with it, and the transcript needs a moment.
+	companyRefusedSettled = 30 * time.Second
+
 	companyFirstLook = 5 * time.Second
 	companyNextLook  = 30 * time.Second
+	companyLateLook  = 5 * time.Minute // from companyLateLineAge on
 	// companyLookTimeout is long because gc is slow just when posts end
 	// without an answer: one page took it a minute under load.
 	companyLookTimeout = 90 * time.Second
@@ -63,15 +68,39 @@ func (td *TargetDelivery) endUnknown(detail string, now time.Time) {
 	td.Status, td.Detail, td.RetryAt = companyTargetPending, detail, now.Add(companyFirstLook)
 }
 
-// endNotTaken records a post that certainly put nothing into the session. A
-// person's line is tried again until it lands; any other keeps the sweep's
-// pace and the cap on attempts.
-func (td *TargetDelivery) endNotTaken(detail string, now time.Time) {
-	td.Status, td.Detail, td.PostedAt, td.RetryAt = companyTargetPending, detail, time.Time{}, time.Time{}
-	if !isPeerKind(td.Kind) {
-		td.RetryAt = now.Add(companyPersonRetryPace[min(td.Refusals, len(companyPersonRetryPace)-1)])
-		td.Refusals++
+// endRefused records a post after which gc did not say that it pasted the line.
+// A person's line is posted again until it lands: at once when nothing can be
+// there, that is when the refusal is a known one and no earlier post of the
+// line had an unknown end, whose paste may be what stands in the way. In every
+// other case it is looked for first. Any other line keeps the sweep's pace and
+// the cap on attempts.
+func (td *TargetDelivery) endRefused(detail string, known bool, now time.Time) postDisposition {
+	td.Status, td.Detail, td.RetryAt = companyTargetPending, detail, time.Time{}
+	if isPeerKind(td.Kind) {
+		td.PostedAt = time.Time{}
+		return postRefused
 	}
+	if td.FirstPostAt.IsZero() && td.Attempts > td.Refusals+1 {
+		td.Unsure = true // an older adapter posted it before and did not record how that ended
+	}
+	pace := companyPersonRetryPace[min(td.Refusals, len(companyPersonRetryPace)-1)]
+	td.Refusals++
+	if known && !td.Unsure {
+		td.PostedAt, td.RetryAt = time.Time{}, now.Add(pace)
+		return postRefused
+	}
+	td.RefusedAt, td.RetryAt = now, now.Add(companyRefusedSettled)
+	return postUnknown
+}
+
+// settleTimes says from when on an idle and a busy session would have a post
+// that landed.
+func settleTimes(postedAt, refusedAt time.Time) (idle, busy time.Time) {
+	if !refusedAt.IsZero() {
+		at := refusedAt.Add(companyRefusedSettled)
+		return at, at
+	}
+	return postedAt.Add(companyPostSettled), postedAt.Add(companyBusySettled)
 }
 
 // adoptOlderRecord marks a post that an adapter which recorded no post times
@@ -95,7 +124,7 @@ func (g *companyGateway) persistPost(r *IngressReceipt, key string, td *TargetDe
 		}
 	}
 	td.Attempts++
-	td.PostedAt, td.UpdatedAt = now, now
+	td.PostedAt, td.RefusedAt, td.UpdatedAt = now, time.Time{}, now
 	next := *td
 	err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		if cur.Targets == nil {
@@ -107,22 +136,14 @@ func (g *companyGateway) persistPost(r *IngressReceipt, key string, td *TargetDe
 	return td.Status == companyTargetPending, err
 }
 
-// settlePost records the end of a post that gc did not accept, at once: the
-// rest of the pass can take minutes, and newer lines have to wait meanwhile.
+// settlePost records the end of a post that gc did not accept.
 func (g *companyGateway) settlePost(r *IngressReceipt, key, surface string, td *TargetDelivery, result companyPostResult) {
-	defer func() {
-		next := *td
-		if err := g.commitReceipt(r, func(cur *IngressReceipt) { mergeCompanyTargetResult(cur.Targets, key, next) }); err != nil {
-			log.Printf("%s: record the end of a post receipt=%s session=%s: %v", surface, r.ID, td.Session, err)
-			return
-		}
-		g.noteHeldLines(r, true)
-	}()
+	defer func() { g.recordHeld(r, key, *td) }()
 	id, now := r.ID, g.now().UTC()
 	td.UpdatedAt = now
 	g.deliveryFailures.Add(1)
 	if result.disposition == postRefused {
-		td.endNotTaken(result.detail, now)
+		td.endRefused(result.detail, true, now)
 		log.Printf("%s: gc did not take a line receipt=%s session=%s attempts=%d: %s", surface, id, td.Session, td.Attempts, result.detail)
 		return
 	}
@@ -135,7 +156,11 @@ func (g *companyGateway) settlePost(r *IngressReceipt, key, surface string, td *
 func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery) bool {
 	where, err := g.findLine(r, *td)
 	now := g.now().UTC() // the look can take a minute
-	settled := now.Sub(td.PostedAt) >= companyPostSettled
+	idle, _ := settleTimes(td.PostedAt, td.RefusedAt)
+	age, limit := now.Sub(r.ReceivedAt), companyLateLineAge
+	if !td.RefusedAt.IsZero() {
+		limit = companyLateNoticeMaxAge // gc never said that it pasted the line
+	}
 	td.UpdatedAt = now
 	switch {
 	case where == lineLanded:
@@ -143,13 +168,16 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 		td.Status, td.Detail, td.NoticeKind, td.RetryAt = companyTargetDelivered, "", "delivered", time.Time{}
 	case where == lineAbsent && !td.MayBeInPane:
 		log.Printf("company: a line with no known end is not in the session, trying again receipt=%s session=%s", r.ID, td.Session)
-		td.PostedAt = time.Time{}
+		td.Unsure = td.Unsure || td.RefusedAt.IsZero()
+		td.PostedAt, td.RefusedAt = time.Time{}, time.Time{}
 		return true
-	case settled && now.Sub(r.ReceivedAt) >= companyLateLineAge:
+	case age >= limit && !now.Before(idle):
 		log.Printf("company: gave up on a line with no known end receipt=%s session=%s look=%v detail=%q", r.ID, td.Session, err, td.Detail)
 		td.Status, td.RetryAt = companyTargetFailed, time.Time{}
 		td.Detail = companyDetailUnknownPrefix + td.Detail
 		g.deliveryFailures.Add(1)
+	case age >= companyLateLineAge:
+		td.RetryAt = now.Add(companyLateLook)
 	default:
 		td.RetryAt = now.Add(companyNextLook)
 	}
@@ -171,24 +199,25 @@ func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhe
 	if err != nil {
 		return lineUnproven, err
 	}
-	look := lineLook{apiBase: apiBase, city: city, session: td.Session, now: g.now(), postedAt: td.PostedAt,
-		matchFrom: td.FirstPostAt, coverFrom: td.PostedAt,
+	look := lineLook{apiBase: apiBase, city: city, session: td.Session, now: g.now(), matchFrom: td.FirstPostAt, coverFrom: td.PostedAt,
 		match: func(text string) bool { return carriesReceipt(text, r.ID) }}
 	if look.matchFrom.IsZero() { // posted by an adapter that did not record it
 		if written, ok := ingestionPublishTime(r.Origin.TS); ok {
 			look.matchFrom, look.coverFrom = written, written
 		}
 	}
+	look.idle, look.busy = settleTimes(td.PostedAt, td.RefusedAt)
 	return findInSession(g.cfg, look)
 }
 
 // lineLook says what to look for in a session. matchFrom is the time of the
 // line's first post. A transcript that does not reach back to coverFrom cannot
-// show that the line is absent.
+// show that the line is absent, nor can one read before idle, or before busy
+// when the session is at work (settleTimes).
 type lineLook struct {
-	apiBase, city, session              string
-	now, postedAt, matchFrom, coverFrom time.Time
-	match                               func(text string) bool
+	apiBase, city, session                string
+	now, matchFrom, coverFrom, idle, busy time.Time
+	match                                 func(text string) bool
 	// maybe, when set, recognizes a text that may be the line: with one, not
 	// finding the line proves nothing.
 	maybe func(text string) bool
@@ -226,7 +255,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return lineUnproven, err
 	case !transcriptReachesBack(messages, coverFrom):
 		return lineUnproven, errors.New("the transcript begins after the post")
-	case !sessionReadItsInput(messages, l.postedAt.Add(companyBusySettled)):
+	case !sessionReadItsInput(messages, l.busy):
 		return lineUnproven, errors.New("the session may still have the line in its input queue")
 	}
 	return lineAbsent, nil
@@ -235,7 +264,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 // notWaiting says where the line may still wait to be read, or why that cannot
 // be told; nil when it waits nowhere.
 func (l lineLook) notWaiting(ctx context.Context, cfg config) error {
-	if l.now.Sub(l.postedAt) < companyPostSettled {
+	if l.now.Before(l.idle) {
 		return errors.New("gc may still deliver the post")
 	}
 	if l.city != cfg.cityName {
@@ -397,14 +426,14 @@ func neverSent(err error) bool {
 // in the session, and a later post may succeed. gc answers with an error only
 // before it starts the paste; an error that is not in gc's format may come from
 // something in front of it.
-func gcTookNothing(resp *http.Response, body []byte) bool {
+func gcTookNothing(resp *http.Response) bool {
 	switch resp.StatusCode {
+	case http.StatusConflict: // the session's state stands against it, such as a prompt that waits for its answer
+		return true
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		return true
 	case http.StatusInternalServerError:
 		return strings.HasPrefix(resp.Header.Get("Content-Type"), "application/problem+json")
-	case http.StatusConflict: // a prompt in the pane waits for its answer
-		return strings.Contains(string(body), "pending_interaction")
 	}
 	return false
 }

@@ -33,6 +33,8 @@ type mentionOnlyOpen struct {
 	// postedAt is the last post while its end is not known; lookFrom is the
 	// time from which a copy in the session counts.
 	postedAt, lookFrom time.Time
+	refusedAt          time.Time // see TargetDelivery.RefusedAt
+	nextLook           time.Time
 	inPane             bool // the text may stand in the input line
 	retried            bool
 	replayed           bool // an earlier run of the adapter may have posted it
@@ -63,22 +65,31 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		if p.accepted {
 			cfg.inboundJournal.recordDirect(cfg, inbound, deliveryReceipt{status: "delivered"}, session, o.reminder, "concluded")
 		}
-		if !p.uncertain || p.inPane {
+		if !p.uncertain || p.inPane || p.failed {
 			return p
 		}
 	}
 	if !o.postedAt.IsZero() {
+		still := mentionOnlyPost{uncertain: true, request: t.request, detail: t.detail}
+		if mentionOnlyNow().Before(o.nextLook) {
+			return still
+		}
+		idle, busy := settleTimes(o.postedAt, o.refusedAt)
 		where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
-			now: mentionOnlyNow(), postedAt: o.postedAt, matchFrom: o.lookFrom, coverFrom: o.lookFrom,
+			now: mentionOnlyNow(), matchFrom: o.lookFrom, coverFrom: o.lookFrom, idle: idle, busy: busy,
 			match: mentionOnlyMatch(cfg, inbound, o.reminder), maybe: mentionOnlyMaybe(inbound, o.replayed)})
 		if where == lineLanded {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true}
 		}
 		if where == lineUnproven || o.inPane {
 			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: %v", session, ts, err)
-			return mentionOnlyPost{uncertain: true, request: t.request, detail: t.detail}
+			if now := mentionOnlyNow(); now.Sub(o.since) >= companyLateLineAge {
+				o.nextLook = now.Add(companyLateLook)
+			}
+			return still
 		}
-		t.request, o.postedAt, o.replayed, o.unsure = nil, time.Time{}, false, true
+		o.unsure = o.unsure || o.refusedAt.IsZero()
+		t.request, o.postedAt, o.refusedAt, o.replayed = nil, time.Time{}, time.Time{}, false
 	}
 	if lane.person && cfg.mentionOnlyOrder.olderOpen(session, ts) {
 		return mentionOnlyPost{refused: true, detail: companyDetailBehindOlderLine}
@@ -117,25 +128,32 @@ func mentionOnlyMaybe(inbound externalInboundMessage, replayed bool) func(string
 }
 
 // keepMentionOnlyOpen records a step that did not finish a target. It reports
-// false when the lane gives up.
-func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage, p mentionOnlyPost) bool {
+// false when the lane gives up: after a day, a bot's line after ten minutes,
+// and so a line when gc did not name the end of its post.
+func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage, p *mentionOnlyPost) bool {
 	o, session, ts, now := t.open, t.binding.SessionID, inbound.ProviderMessageID, mentionOnlyNow()
 	age := now.Sub(o.since)
 	t.request, t.detail = p.request, p.detail
-	giveUp := false
 	if p.refused && o.unsure && p.detail != companyDetailBehindOlderLine {
 		// What stood in the way may be this line's earlier paste: look again.
-		p.refused, o.retried = false, true
+		p.refused, p.uncertain, p.failed = false, true, true
+	}
+	limit := companyLateLineAge
+	if p.refused || p.failed {
+		o.retried = true
 	}
 	if p.refused {
-		o.postedAt, o.retried = time.Time{}, true
-		giveUp = age >= companyMentionOnlyReplayMaxAge || (age >= companyLateLineAge && !lane.person)
-	} else {
-		o.inPane = o.inPane || p.inPane
-		giveUp = age >= companyLateLineAge && now.Sub(o.postedAt) >= companyPostSettled
+		o.postedAt = time.Time{}
+	} else if o.inPane = o.inPane || p.inPane; p.failed {
+		o.refusedAt = now
 	}
+	idle, _ := settleTimes(o.postedAt, o.refusedAt)
+	if lane.person && (p.refused || !o.refusedAt.IsZero()) {
+		limit = companyMentionOnlyReplayMaxAge
+	}
+	giveUp := age >= limit && (p.refused || p.failed || !now.Before(idle))
 	if lane.person {
-		cfg.mentionOnlyOrder.set(session, ts, !giveUp && !o.inPane)
+		cfg.mentionOnlyOrder.set(session, ts, !giveUp && !o.inPane && (p.refused || age < companyLateLineAge))
 	}
 	if giveUp || !lane.person || o.told || age < companyLateLineAge {
 		return !giveUp

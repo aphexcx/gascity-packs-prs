@@ -620,28 +620,34 @@ looks at the session's pane afterwards. The adapter goes by what happened to the
 line:
 
 - **gc put nothing into the session** (a prompt's hooks run there, the composer
-  cannot be read or holds another text, other messages keep gc busy, a prompt
-  waits for its answer, gc is down or answers 429 or 503). The line is posted
-  again, at most 30 seconds apart, until it lands. Newer lines of the same
-  session wait behind it, also after a restart. A line that had an earlier post
-  with no known end is looked for first, as below.
+  cannot be read or holds another text, other messages keep gc busy, gc is down
+  or answers 409, 429 or 503). The line is posted again, at most 30 seconds
+  apart, until it lands. Newer lines of the same session wait behind it, also
+  after a restart.
+- **gc refused it in words the adapter does not know**, or refused it after an
+  earlier post with no known end. The adapter looks for the line first, half a
+  minute after the refusal, and posts it again when it finds it nowhere.
 - **Nobody knows whether it landed** (no answer to the post, no result, gc's own
   limit of four minutes ran out). gc often delivers such a post later, so the
-  adapter does not post again on a guess. It looks for the line first. Found in
-  the session's transcript, it is delivered. Found nowhere, it is posted again.
-- **gc says the text may stand in the input line.** It is never posted again,
-  and holds no newer line back.
+  adapter does not post again on a guess. It looks for the line first, from four
+  and a half minutes after the post on.
+- **gc says it pasted the text**, but not that it was submitted. It is never
+  posted again, and holds no newer line back.
 
-"Found nowhere" means all of this, no earlier than four and a half minutes after
-the post: the line is not in gc's own queue (`.gc/nudges/state.json`), no pasted
-text stands in the session's input line, the line is not in the transcript, the
-transcript reaches back to before the post, and the session has read its input
-since. An idle session has; a session at work shows it by going on after a tool
-result eight minutes or more after the post. Otherwise the line waits. Ten
-minutes after it came in it ends as `unknown` and holds no newer line back. This
-is always so for a session in another city, whose queue the adapter cannot read,
-and for a session that does not run Claude Code, whose input line and turns the
-adapter cannot read.
+A look reads gc's own queue (`.gc/nudges/state.json`), then the session's input
+line, then its transcript. Found in the transcript, the line is delivered. Found
+nowhere, it is posted again. "Nowhere" also needs that no pasted text stands in
+the input line, that the transcript reaches back to before the post, and that
+the session has read its input since. An idle session has. A session at work
+shows it by going on after a tool result: half a minute or more after a refusal,
+eight minutes or more after a post with no known end. Otherwise the line waits.
+
+Ten minutes after it came in, a line that is still looked for holds no newer
+line back. If gc never named the end of its post, or said that it pasted it, the
+line then ends as `unknown`. If gc refused it, the adapter goes on looking, every
+five minutes, for a day. For a session in another city, whose queue the adapter
+cannot read, and for a session that does not run Claude Code, whose input line
+and turns it cannot read, a look never shows that a line is absent.
 
 A copy that did not land at once says first when the line was written. From
 three minutes on it begins with `LATE COPY, not a new message`.
@@ -650,9 +656,10 @@ When a person's line has not landed after ten minutes, or ended without landing,
 the adapter tells about it: a mail with a wake to a second reader, and a mail
 without a wake to the session itself, because its pane is what did not take the
 line. Each goes out once; a line that was still being tried is told about once
-more if it ends without landing. A mail that fails is sent again. The message in
-Slack carries a warning sign until the line lands. The mail counts the lines
-that wait behind the late one and speaks for them.
+more if it ends without landing. If the reader's mail fails, it is sent again; the
+session's follows it and is tried once. The message in Slack carries a warning
+sign until the line lands. The mail counts the lines that wait behind the late
+one and speaks for them.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -669,7 +676,7 @@ Known limits:
   memory only. A restart ends them. An orderly one sets the warning sign and
   tries to send the mail; a crash does neither.
 - A person's line that gc refuses for 24 hours on the mention-only road is given
-  up, with a mail.
+  up, with a mail. So is a line on either road that was looked for that long.
 - A company bot's line follows the same rules for an unknown end, but gives up
   after twelve tries, or after ten minutes on the mention-only road, and nobody
   is mailed.
