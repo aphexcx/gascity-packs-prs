@@ -7,7 +7,8 @@
   the city's `CLAUDE.md` holds the line that begins
   `# BEGIN teale voice notes`; both are read at each note. When it gives no
   words, the message carries its reason and no second service gets the
-  recording. Any other city works as before, ElevenLabs included.
+  recording; the same when a file that cannot be read leaves it open whether
+  both hold. Any other city works as before, ElevenLabs included.
 - The skill sends a mayor whose note was not transcribed to the city's own
   rule for voice notes, where there is one.
 

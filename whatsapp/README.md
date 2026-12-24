@@ -133,9 +133,11 @@ Put the line in only after the owner knows that a service writes the notes
 out; taking it out switches back. Both are read at each note, so neither way
 needs a restart. The command gets the file's path and prints one JSON line with
 `text`, exit 0; any other exit prints `NOT TRANSCRIBED: <reason>`, and the
-message carries that reason. No second service is asked then. At
-`WHATSAPP_TRANSCRIBE_TIMEOUT_MS` it gets SIGTERM, five seconds later SIGKILL;
-until it ends, later messages of the same conversation wait.
+message carries that reason. No second service is asked then, nor when a file
+that cannot be read leaves it open whether the two things hold. At
+`WHATSAPP_TRANSCRIBE_TIMEOUT_MS` the command gets SIGTERM, five seconds later
+SIGKILL; until it ends, later messages of the same conversation wait. A program
+that it leaves behind holds nothing back.
 
 `WHATSAPP_TEST_CLOCK` and `WHATSAPP_TEST_KILL_AT` are test-only (the crash
 tests' clock file and SIGKILL failpoints) and unset in production.
