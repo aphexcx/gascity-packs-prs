@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -15,11 +16,25 @@ import (
 // lines were written. company_unknown_end.go holds the posts whose end nobody
 // knows.
 
-// companyRefusedBeforePaste matches gc's whole sentence, never a part of it,
-// or the failure to find the session, which comes before any look at a pane.
-// The same words also begin the sentence that says the text IS in the input
-// line and only its Enter is held; a second post would put the line there
-// twice.
+// gc's failures of an accepted message come in three kinds. companyPastedWords
+// say that the text was pasted: the line may stand in the input line, and a
+// second post would put it there twice. companyRefusedBeforePaste matches the
+// whole sentences known to come before the paste: another post is safe. Any
+// other sentence, also one of a later gc, is taken for a refusal too, but the
+// line is looked for before it is posted again.
+var companyPastedWords = []string{
+	"payload delivered to tmux",
+	"partial paste delivery",
+	"submit Enter delivered",
+	"draft ownership lost before acceptance",
+	"the paste is in the input line",
+	"paste not rendered, submit not attempted",
+}
+
+func gcPasted(detail string) bool {
+	return slices.ContainsFunc(companyPastedWords, func(words string) bool { return strings.Contains(detail, words) })
+}
+
 var companyRefusedBeforePaste = regexp.MustCompile(`^resolve_failed: |^message_failed: (?:sending message to session: )?(?:` + strings.Join([]string{
 	// other messages to the session kept gc's lock
 	`nudge lock timeout for session "[^"]*": previous nudge may be hung`,
@@ -29,6 +44,7 @@ var companyRefusedBeforePaste = regexp.MustCompile(`^resolve_failed: |^message_f
 	draftDeferred + `(?:\n` + draftUnowned + `){1,2}: target "[^"]*" (?:holds a collapsed paste with a different or ambiguous shape|has no matching paste provenance)`,
 	// an earlier paste of gc's own does
 	draftDeferred + `: own paste is younger than recovery age`,
+	draftDeferred + `: own paste remains held \([^()\n]*\)`,
 	draftDeferred + `: earlier paste has another or unknown retry owner`,
 	draftDeferred + `: ` + draftUnowned + `: earlier paste is not confirmed detached`,
 	draftDeferred + `: nudge: owned draft does not match the pending payload: nudge: earlier paste accepted but never shown: waiting for earlier paste to render`,
@@ -56,10 +72,8 @@ func (td TargetDelivery) waiting() bool {
 	return td.Status == companyTargetPending && (!td.RetryAt.IsZero() || td.postUnanswered())
 }
 
-// endOfPaste sorts gc's failure of an accepted message: nothing was pasted,
-// nobody knows, or the line may stand in the input line and is never posted
-// again. A company bot's line keeps the one try it had, unless gc ran out of
-// time.
+// endOfPaste sorts gc's failure of an accepted message. A company bot's line
+// keeps the one try it had, unless gc ran out of time.
 func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) postDisposition {
 	switch {
 	case result.errorCode == "timeout" || result.errorCode == "internal_error":
@@ -67,25 +81,19 @@ func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) po
 		return postUnknown
 	case isPeerKind(td.Kind):
 		return postDefinitive
-	case !companyRefusedBeforePaste.MatchString(result.detail):
+	case gcPasted(result.detail):
 		td.MayBeInPane = true
 		td.endUnknown(result.detail, now)
 		return postUnknown
-	case td.Attempts > td.Refusals+1:
-		// An earlier post of this line had no known end. The paste that stood
-		// in the way may be that one, so the line is looked for again.
-		td.endUnknown(result.detail, now)
-		return postUnknown
 	}
-	td.endNotTaken(result.detail, now)
-	return postRefused
+	return td.endRefused(result.detail, companyRefusedBeforePaste.MatchString(result.detail), now)
 }
 
 // heldBack decides, before a post, whether a target still waits: for a look at
 // a post with no known end, for its own next try, or for an older line of the
 // same session. When it is due it drops the last try's correlation, so the
 // caller posts.
-func (g *companyGateway) heldBack(r *IngressReceipt, td *TargetDelivery, now time.Time) bool {
+func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDelivery, now time.Time) bool {
 	td.adoptOlderRecord()
 	if td.RequestID != "" && !td.waiting() {
 		return false // the caller waits for gc's result
@@ -98,7 +106,11 @@ func (g *companyGateway) heldBack(r *IngressReceipt, td *TargetDelivery, now tim
 		td.RetryAt = now
 	}
 	if !isPeerKind(td.Kind) && g.olderLineHeld(r, *td) {
+		onRecord := td.waiting()
 		td.Detail, td.RetryAt = companyDetailBehindOlderLine, now.Add(companyPersonRetryPace[len(companyPersonRetryPace)-1])
+		if !onRecord {
+			g.recordHeld(r, key, *td)
+		}
 		return true
 	}
 	if td.waiting() && td.Detail != companyDetailBehindOlderLine && now.Before(td.RetryAt) {
@@ -106,6 +118,16 @@ func (g *companyGateway) heldBack(r *IngressReceipt, td *TargetDelivery, now tim
 	}
 	td.RetryAt, td.RequestID, td.EventCursor = time.Time{}, "", ""
 	return false
+}
+
+// recordHeld puts a line that has to wait on record at once: the rest of the
+// pass can take minutes, and newer lines have to find it meanwhile.
+func (g *companyGateway) recordHeld(r *IngressReceipt, key string, td TargetDelivery) {
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) { mergeCompanyTargetResult(cur.Targets, key, td) }); err != nil {
+		log.Printf("company: record a held line receipt=%s session=%s: %v", r.ID, td.Session, err)
+		return
+	}
+	g.noteHeldLines(r, true)
 }
 
 // heldLine is one receipt whose line waits for a session.
@@ -145,7 +167,7 @@ func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery) boo
 		if err != nil {
 			return true // unreadable for now: keep the order
 		}
-		if other != nil && holdsNewerLines(other, session) {
+		if other != nil && holdsNewerLines(other, session, g.now()) {
 			return true
 		}
 		if other == nil || !waitsFor(other, session) {
@@ -166,13 +188,15 @@ func waitsFor(r *IngressReceipt, session string) bool {
 
 // holdsNewerLines reports a person's line that is on its way to the session
 // and not known to be there. One that may stand in the input line is ahead of
-// the newer ones already. A parked receipt is on its way nowhere.
-func holdsNewerLines(r *IngressReceipt, session string) bool {
+// the newer ones already. One that is still looked for after ten minutes, and a
+// parked receipt, hold nothing.
+func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
 	if r.Status != ingressStatusRouting {
 		return false
 	}
 	for _, td := range r.Targets {
 		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane &&
+			!(td.postUnanswered() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
 			(td.waiting() || td.repeated()) {
 			return true
 		}

@@ -541,7 +541,8 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			td.RequestID = ""
 			td.EventCursor = ""
 			td.Refusals, td.RetryAt = 0, time.Time{}
-			td.PostedAt, td.FirstPostAt, td.MayBeInPane = time.Time{}, time.Time{}, false
+			td.PostedAt, td.FirstPostAt, td.RefusedAt = time.Time{}, time.Time{}, time.Time{}
+			td.MayBeInPane, td.Unsure = false, false
 			td.UpdatedAt = now
 			cur.Targets[key] = td
 		}

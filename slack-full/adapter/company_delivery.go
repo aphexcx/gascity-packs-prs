@@ -1042,7 +1042,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
-		if g.heldBack(r, &td, now) {
+		if g.heldBack(r, key, &td, now) {
 			results[key] = td
 			continue
 		}
@@ -1685,7 +1685,7 @@ func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) comp
 		// the target pending and runs the self-heal pipeline (re-resolve the
 		// stale binding, or materialize the cold session) rather than failing it.
 		return companyPostResult{disposition: postSessionMissing, detail: detail, noticeKind: noticeKind}
-	case gcTookNothing(resp, respBody):
+	case gcTookNothing(resp):
 		return companyPostResult{disposition: postRefused, detail: detail, noticeKind: noticeKind}
 	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout:
 		// Definitive 4xx: rejected on its merits, do not retry.

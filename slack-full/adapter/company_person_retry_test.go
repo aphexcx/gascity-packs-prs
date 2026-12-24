@@ -44,6 +44,7 @@ func TestRefusedBeforePasteSentences(t *testing.T) {
 		draft + `: nudge: owned draft does not match the pending payload: nudge: earlier paste accepted but never shown: waiting for earlier paste to render`: true,
 		`composer reserved by retry owner nudge-1a2b: ` + draft:                                                                                               true,
 		`nudge lock timeout for pane "s": previous nudge may be hung`:                                                                                         false,
+		draft + `: own paste remains held (busy-with-draft)`:                                                                                                  true,
 		draft + `: composer changed after recovery`:                                                                                                           false,
 		draft + `: draft belongs to another retry owner`:                                                                                                      false,
 		draft + `: target "s" is not confirmed detached for draft retry`:                                                                                      false,
@@ -82,6 +83,7 @@ type pasteGC struct {
 	transcript string // "", "unreadable" or "starts later"
 	entries    map[string][]pasteEntry
 	start      time.Time
+	conflict   string          // the body of a refused post; "" is a prompt that waits
 	pane       string          // the end of every session's pane; "" is an empty input line
 	onLook     func()          // runs when a transcript is read
 	blocked    map[string]bool // sessions whose posts never get a result while the caller waits
@@ -119,7 +121,11 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		if gc.status != nil {
 			if code := gc.status(n); code != 0 {
 				gc.mu.Unlock()
-				http.Error(w, "pending_interaction: a prompt waits for its answer", code)
+				why := gc.conflict
+				if why == "" {
+					why = "pending_interaction: a prompt waits for its answer"
+				}
+				http.Error(w, why, code)
 				return
 			}
 		}
@@ -325,16 +331,14 @@ func TestPersonLineRefusedBeforePasteIsTriedUntilItLands(t *testing.T) {
 	}
 }
 
-// When the text may already be in the pane, or gc does not say, a second post
-// could put the line there twice. One post, never another.
+// When gc says that it pasted the text, a second post could put the line there
+// twice. One post, never another.
 func TestPersonLineThatMayBeInThePaneIsNeverPostedAgain(t *testing.T) {
 	for name, why := range map[string]string{
 		"pasted, submit held for hooks": `sending message to session: nudge: preserved draft deferred delivery: the pane shows a prompt's UserPromptSubmit hooks running: the paste is in the input line and its submit is held`,
 		"still in the input line":       `nudge: payload delivered to tmux but submit not confirmed: the payload is still in the input line: session "ollie-main"`,
 		"entered, never seen busy":      `sending message to session: nudge: submit Enter delivered and composer drained but busy state was never observed: session "ollie-main"`,
-		"queue lock":                    `queueing deferred submit: locking nudge queue: timed out waiting 5s for lock`,
 		"refusal quoted inside another": `nudge: partial paste delivery after ` + refusedHooksRunning + `: 100 of 200 bytes`,
-		"words of a later gc":           `the pane was busy`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			gc, srv := newPasteGC(t, func(int, string, string) string { return why })
@@ -670,7 +674,7 @@ func TestParkedLineHoldsNothingAndIsToldAbout(t *testing.T) {
 	h.watchNotices(spy, acks)
 	origin := h.say(t, "line one")
 	r, _ := h.receipts.Get(origin)
-	if !holdsNewerLines(r, "\x00ollie-main") {
+	if !holdsNewerLines(r, "\x00ollie-main", h.now()) {
 		t.Fatal("a refused line does not hold the newer ones")
 	}
 	empty := baseDirectoryFile()
@@ -685,8 +689,8 @@ func TestParkedLineHoldsNothingAndIsToldAbout(t *testing.T) {
 		h.sweepAfter(time.Minute)
 	}
 	r, _ = h.receipts.Get(origin)
-	if r.Status != ingressStatusReceived || holdsNewerLines(r, "\x00ollie-main") {
-		t.Fatalf("status = %q, holds newer lines = %v, want parked and false", r.Status, holdsNewerLines(r, "\x00ollie-main"))
+	if r.Status != ingressStatusReceived || holdsNewerLines(r, "\x00ollie-main", h.now()) {
+		t.Fatalf("status = %q, holds newer lines = %v, want parked and false", r.Status, holdsNewerLines(r, "\x00ollie-main", h.now()))
 	}
 	if n := len(spy.all()); n != 2 {
 		t.Fatalf("%d mails about the parked line, want 2", n)

@@ -293,7 +293,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
-		if g.heldBack(r, &td, now) {
+		if g.heldBack(r, key, &td, now) {
 			results[key] = td
 			continue
 		}

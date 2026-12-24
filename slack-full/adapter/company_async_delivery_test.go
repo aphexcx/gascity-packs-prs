@@ -143,11 +143,11 @@ func TestCompanyAsyncMessageFailureDoesNotEmitDeliveredAck(t *testing.T) {
 	if receipt.Status != ingressStatusRouting {
 		t.Fatalf("receipt status = %q, want routing: gc's failure does not say that the text is not in the pane", receipt.Status)
 	}
-	h.gw.now = func() time.Time { return time.Now().Add(companyLateLineAge + time.Minute) }
+	h.gw.now = func() time.Time { return time.Now().Add(companyLateNoticeMaxAge + time.Minute) }
 	h.gw.sweepOnce()
 	h.wait()
 	if receipt, err = h.receipts.Get(origin); err != nil || receipt.Status != ingressStatusFailed {
-		t.Fatalf("receipt status = %q err=%v, want failed after ten minutes without proof", statusOf(receipt), err)
+		t.Fatalf("receipt status = %q err=%v, want failed after a day without proof", statusOf(receipt), err)
 	}
 	calls, replies := spy.snapshot()
 	warned := false

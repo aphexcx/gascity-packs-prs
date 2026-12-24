@@ -885,7 +885,10 @@ type mentionOnlyPost struct {
 	// line, so it is never posted again. detail is what gc said.
 	refused bool
 	inPane  bool
-	detail  string
+	// failed, with uncertain: gc named the end of the post, but not in words
+	// that prove that nothing was pasted.
+	failed bool
+	detail string
 }
 
 // postMentionOnlyInjection injects body into sessionID via gc's session-
@@ -937,7 +940,7 @@ func postMentionOnlyInjection(cfg config, sessionID, body string, confirm mentio
 		log.Printf("mention-only dispatch: %s -> %s: %s", target, resp.Status, string(respBody))
 		detail := boundCompanyAsyncDetail(resp.Status + ": " + string(respBody))
 		switch {
-		case gcTookNothing(resp, respBody):
+		case gcTookNothing(resp):
 			return mentionOnlyPost{refused: true, detail: detail}
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout:
 			return mentionOnlyPost{uncertain: true, detail: detail}
@@ -985,7 +988,7 @@ func awaitMentionOnlyRequest(sessionID string, confirm mentionOnlyAsyncConfirm, 
 		if companyRefusedBeforePaste.MatchString(detail) {
 			return mentionOnlyPost{refused: true, detail: detail}
 		}
-		return mentionOnlyPost{uncertain: true, inPane: true, detail: detail}
+		return mentionOnlyPost{uncertain: true, inPane: gcPasted(detail), failed: !gcPasted(detail), detail: detail}
 	}
 }
 
@@ -1263,7 +1266,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
 		}
 		if p.uncertain || p.refused {
-			if keepMentionOnlyOpen(cfg, lane, &t, inbound, p) {
+			if keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}
