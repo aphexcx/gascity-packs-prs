@@ -51,7 +51,7 @@ func (a *application) meetAccounts(ctx context.Context) error {
 		}
 	}
 	if !met() && runs(filepath.Join(a.cfg.City, ".gc", "services", accounts.DefaultService, "state.json.lock")) {
-		return accounts.Refuse("the service %s runs an adapter from before second accounts, and would tell every message again; restart it with gc service restart %s, and this service follows", accounts.DefaultService, accounts.DefaultService)
+		return accounts.Refuse("the service %s answers but does not say its account: it is still starting, or it runs an adapter from before second accounts, which would tell every message again. This service tries again; if this line stays, restart the first with gc service restart %s", accounts.DefaultService, accounts.DefaultService)
 	}
 	return a.clash(a.accounts.Announce(a.self()))
 }

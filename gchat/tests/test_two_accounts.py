@@ -157,6 +157,15 @@ class PickTest(TwoAccountsFixture):
         self.assertEqual(self.requests, [])
         self.assertEqual(self.went_to(self.run_command("spaces")), "gchat")
 
+    def test_a_stray_file_in_the_folder_hides_no_account(self):
+        self.two()
+        (self.shared / "a.json").write_text('{"service":')
+        (self.shared / "b.json").write_text("[]")
+        result = self.run_command("publish", "--conversation-id", "spaces/both", "--body", "x")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("any of these accounts: one, two", result.stderr)
+        self.assertEqual(self.went_to(self.run_command("publish", "--conversation-id", "spaces/only-two", "--body", "x")), "gchat-2")
+
     def test_a_message_id_cannot_lead_out_of_the_folder(self):
         self.two()
         (self.city / "secret").write_text("gchat-2")
@@ -272,6 +281,14 @@ class SecretsTest(TwoAccountsFixture):
         result = self.run_script(self.root / "packs/gchat-2/doctor/gchat-2/run.sh")
         self.assertEqual(result.returncode, 2)
         self.assertIn("this account, if the route names one", result.stderr)
+        # Nor does the first one's name have to be known yet, just after its start.
+        saved = (self.shared / "gchat.json").read_text()
+        (self.shared / "gchat.json").unlink()
+        self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat")
+        result = self.run_script(self.root / "packs/gchat/doctor/gchat/run.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.shared / "gchat.json").write_text(saved)
+        self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat-2")
         # A second service that never started is not reported by the first one's state.
         (self.shared / "gchat-2.json").unlink()
         self.requests.clear()
