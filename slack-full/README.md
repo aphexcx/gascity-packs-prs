@@ -963,10 +963,10 @@ no dispatch slot, and nothing is posted to gc. The refusal leaves four traces:
   (`SLACK_INSTALL_CHECK_DIR` overrides the folder; `/tmp/gc-slack-adapter/install-check/`
   without `GC_CITY_PATH`), 0600 in a 0700 folder. It holds the log line's
   fields and the body's `payload_sha256`, never the message text. It is
-  written and synced before the 200. Files older than
-  `SLACK_INSTALL_CHECK_RETENTION_DAYS` UTC days (default 30) are deleted at
-  start and at each day's first record. Only files named `YYYYMMDD.jsonl` are
-  deleted;
+  written and synced before the 200. Files older than the last
+  `SLACK_INSTALL_CHECK_RETENTION_DAYS` UTC days, today counted, are deleted at
+  start and at each day's first record (default 30: a file dated 30 days ago
+  is deleted). Only files named `YYYYMMDD.jsonl` are deleted;
 - operator mail to the city's mayor, and also to `NEVER_SILENT_OPERATOR_AGENT`
   in `NEVER_SILENT_OPERATOR_CONTEXT` when that is set. `UNPROVEN` mails at
   most once an hour per channel ("read channel C at ts T in Slack by hand").
