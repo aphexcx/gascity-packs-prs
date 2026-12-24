@@ -675,13 +675,15 @@ type mentionOnlyTarget struct {
 	// open is set while the lane holds the target's claim and is not done with
 	// it (mention_only_open.go). replayed marks a target that an earlier run of
 	// the adapter left pending, so it may have been posted already, and retried
-	// one that did not land then. cameIn is when the line's receipt was made;
-	// zero without one.
-	open     *mentionOnlyOpen
-	replayed bool
-	retried  bool
-	cameIn   time.Time
-	detail   string // what gc said last
+	// one that did not land then. cutBefore: a copy may stand behind a cut since
+	// then (lineHidden). cameIn is when the line's receipt was made; zero
+	// without one.
+	open      *mentionOnlyOpen
+	replayed  bool
+	retried   bool
+	cutBefore bool
+	cameIn    time.Time
+	detail    string // what gc said last
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {

@@ -90,20 +90,33 @@ func (g *companyGateway) mentionOnlyForCompanyRoom(env slackEventEnvelope, ev sl
 	if len(outsiders) == 0 {
 		return
 	}
+	// Several mentions can wait for the start. They go on record at once, so that
+	// they keep their order when it is through.
+	waits := mentionOnlyReplay{ev: ev}
+	var chosen func([]mentionOnlyTarget)
+	if !g.barrier.Load() {
+		for _, b := range outsiders {
+			waits.held = append(waits.held, b.SessionID)
+			g.cfg.mentionOnlyOrder.set(b.SessionID, ev.TS, true)
+		}
+		chosen = func(targets []mentionOnlyTarget) { g.letNewerLinesGo(waits, targets) }
+	}
 	g.goMentionOnly(func() {
 		if !g.waitForStart() {
 			log.Printf("company: mention-only lane chan=%s ts=%s the adapter stops before its start was through — not posted, Slack brings the message again", ev.Channel, ev.TS)
 			return
 		}
-		g.deliverMentionOnlyForCompanyRoom(env, ev, outsiders, nil)
+		defer g.letNewerLinesGo(waits, nil)
+		g.deliverMentionOnlyForCompanyRoom(env, ev, outsiders, chosen)
 	})
 }
 
 // waitForStart holds a line back until the start has read what the last run
 // left, however long that takes: an app_mention copy does not pass the admission
 // barrier, and would go ahead of older lines that are not on record yet. It
-// reports false when the adapter stops first. Nothing is lost then: the
-// message's own copy was answered with a 503, so Slack sends that one again.
+// reports false when the adapter stops first. The message's own copy was answered
+// with a 503 then, and Slack sends that one again: for about five minutes, and
+// for hours with the app's Delayed Events on, as docs/company-rooms.md asks.
 func (g *companyGateway) waitForStart() bool {
 	for !g.barrier.Load() {
 		if !sleepUnlessDraining(g.cfg, 20*time.Millisecond) {
@@ -188,9 +201,43 @@ func (g *companyGateway) adoptMentionOnlyIntent(env slackEventEnvelope, existing
 	return g.commitReceipt(existing, func(cur *IngressReceipt) {
 		// Settled meanwhile by a run that could recognize the mention: stays so.
 		if cur.MentionOnlyLane != nil {
-			cur.MentionOnlyLane = &MentionOnlyLaneIntent{AppID: env.APIAppID, BotUserID: env.botUserID(), Run: cur.MentionOnlyLane.Run}
+			intent := *cur.MentionOnlyLane
+			intent.AppID, intent.BotUserID = env.APIAppID, env.botUserID()
+			cur.MentionOnlyLane = &intent
 		}
 	})
+}
+
+// noteNothingPosted puts on the receipt that this run could not finish its
+// selection and has posted the line to none of the sessions it may still be for.
+// The next start then posts it without a look. Another copy of the message can
+// have the line in hand: then nothing is said. One that takes it later finds the
+// receipt and writes its choice there before it posts.
+func (g *companyGateway) noteNothingPosted(origin ReceiptOrigin, bindings []mentionOnlyBinding) {
+	store := g.store()
+	if store == nil {
+		return
+	}
+	r, err := store.Get(origin)
+	if err != nil || r == nil {
+		return
+	}
+	ours := func(r *IngressReceipt) bool { return r.MentionOnlyLane != nil && r.MentionOnlyLane.Run == adapterRun }
+	if !ours(r) || slices.ContainsFunc(bindings, func(b mentionOnlyBinding) bool {
+		_, taken := g.cfg.channelClaims.await(mentionOnlyDeliveryClaimKey(b.SessionID, origin.ChannelID, origin.TS))
+		return taken
+	}) {
+		return
+	}
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		if ours(cur) {
+			intent := *cur.MentionOnlyLane
+			intent.NothingPosted = true
+			cur.MentionOnlyLane = &intent
+		}
+	}); err != nil {
+		log.Printf("company: mention-only lane chan=%s ts=%s could not record that nothing was posted (%v) — the next start looks first", origin.ChannelID, origin.TS, err)
+	}
 }
 
 // settleMentionOnlyIntent clears the admission intent of a lane run that
@@ -265,11 +312,11 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 		// pending comes by here: it may have been posted already. So may one
 		// whose lane that run did not get to the end of its selection: the
 		// app_mention copy can post before there is a receipt to write to.
-		t.replayed = r.MentionOnlyLane != nil && r.MentionOnlyLane.Run != adapterRun
+		t.replayed = r.MentionOnlyLane != nil && r.MentionOnlyLane.Run != adapterRun && !r.MentionOnlyLane.NothingPosted
 		for _, pt := range r.MentionOnlyPending {
 			if t.binding.matchesSession(pt.SessionID) {
 				t.replayed = !pt.NotThere && pt.Run != adapterRun
-				t.retried = pt.NotThere
+				t.retried, t.cutBefore = pt.NotThere, pt.BehindCut
 			}
 		}
 		out = append(out, t)
@@ -358,7 +405,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 				queued[pt.SessionID] = true
 				for _, t := range failed {
 					if t.binding.matchesSession(pt.SessionID) {
-						pt.NotThere = notThere(t)
+						pt.NotThere, pt.BehindCut = notThere(t), pt.BehindCut || t.behindCut()
 						if waitForReceipt || !t.replayed {
 							pt.Run = adapterRun // until the look, it stays the earlier run's
 						}
@@ -370,7 +417,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 		for _, t := range failed {
 			if !done[t.binding.SessionID] && !queued[t.binding.SessionID] {
 				queued[t.binding.SessionID] = true
-				pt := MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, NotThere: notThere(t)}
+				pt := MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, NotThere: notThere(t), BehindCut: t.behindCut()}
 				if waitForReceipt || !t.replayed {
 					pt.Run = adapterRun
 				}
@@ -741,6 +788,7 @@ func (g *companyGateway) deliverMentionOnlyForCompanyRoom(env slackEventEnvelope
 		// redeliver (codex r8 P2). Sessions reached now are skipped then.
 		log.Printf("company: mention-only lane chan=%s ts=%s thread=%s selection unfinished (own-thread scan failed) — admission intent left for the startup replay",
 			ev.Channel, ev.TS, ev.ThreadTS)
+		g.noteNothingPosted(origin, bindings)
 		if len(targets) == 0 {
 			return
 		}

@@ -673,9 +673,9 @@ a person's line is tried for a day and a bot's for ten minutes, with a pause
 between two posts of a quarter of the time since the first. A line that had to
 wait behind an older one until its day was over still gets ten minutes of tries.
 
-After a restart the adapter looks for every line of the last run that may have
-been posted before it posts it. A mention that comes in during the start waits
-until the start is through.
+After a restart the adapter first looks for every line that the last run left on
+record and may have posted. Mentions that come in during the start wait until it
+is through, and keep their order.
 
 A copy that did not land at once says first when the line was written. From
 three minutes on it begins with `LATE COPY, not a new message`.
@@ -712,6 +712,14 @@ Known limits:
 - A company bot's line follows the same rules for an unknown end, but gives up
   after twelve tries, or after ten minutes on the mention-only road. Nobody is
   mailed, except when the line may stand behind the cut of a shortened hook output.
+  The alarm about a bot's tag that reached nobody is a mail of its own.
+- Two restarts in a row can still bring a mention twice, without a word: the
+  first one's mention copy was posted, and the message itself, refused while the
+  adapter started, comes again only after the second.
+- A person's line on the mention-only road whose day ends while the adapter is
+  stopped is dropped at the next start, without a mail.
+- A line that `company-redrive` posted again, and that ends again, is not told
+  about a second time.
 
 **Going back to an adapter without these rules.** It posts a line whose end is
 not known again without looking, so the session can get it twice, and it can give
