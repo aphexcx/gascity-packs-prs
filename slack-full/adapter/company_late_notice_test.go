@@ -191,6 +191,47 @@ func TestLinesBehindALateOneShareItsMail(t *testing.T) {
 	}
 }
 
+// So is the mail about a line that ended: nothing works on that receipt any
+// more, so the sweep sends it.
+func TestEndedLineMailIsRepeatedUntilItIsSent(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedForGood })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy, acks := &noticeSpy{fail: func(n int) bool { return n <= 4 }}, &ackSpy{}
+	h.watchNotices(spy, acks)
+	origin := h.say(t, "order twelve more")
+	for i := 0; i < 18; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if got := h.status(t, origin); got != ingressStatusFailed {
+		t.Fatalf("receipt = %q, want failed", got)
+	}
+	if sent := spy.all(); len(sent) != 6 || !strings.Contains(sent[5].Body, "gc slack company-redrive --receipt ") {
+		t.Fatalf("%d mails tried, want 6: two failed rounds, then the round that went out", len(sent))
+	}
+}
+
+// A line told about while it was tried is told about once more when it ends
+// without landing.
+func TestLateLineThatEndsIsToldAboutAgain(t *testing.T) {
+	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+		if n <= 12 {
+			return refusedHooksRunning
+		}
+		return refusedForGood
+	})
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy, acks := &noticeSpy{}, &ackSpy{}
+	h.watchNotices(spy, acks)
+	h.say(t, "order twelve more")
+	for i := 0; i < 24; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	sent := spy.all()
+	if len(sent) != 4 || !strings.Contains(sent[1].Body, "goes on posting it") || !strings.Contains(sent[3].Body, "not posted again") || sent[1].Key == sent[3].Key {
+		t.Fatalf("%d mails, want two while it is tried and two at its end, under another key", len(sent))
+	}
+}
+
 // A mail that failed is sent again; one that went out is not.
 func TestLateLineMailIsRepeatedUntilItIsSent(t *testing.T) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
@@ -263,6 +304,13 @@ func TestLateLineReader(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: mails to %v, want %v (! wakes)", session, got, want)
 		}
+	}
+	// A session of another city is another one, also under its reader's name.
+	spy := &noticeSpy{}
+	g := &companyGateway{cfg: config{cityName: "here", companyLateLineReaders: readers}, sendLateNotice: spy.send}
+	if !g.mailLateLine(g.lateTarget(&IngressReceipt{ID: "in-x"}, TargetDelivery{Session: "mayor", City: "far", Status: companyTargetFailed}), time.Now()) ||
+		len(spy.all()) != 1 || !spy.all()[0].Wake {
+		t.Errorf("a line for another city's session: mails %+v, want one to the reader here", spy.all())
 	}
 	for _, bad := range []string{"one", "one=", "=two", "one=--all", "one=a b"} {
 		if _, err := parseLateLineReaders(bad); err == nil {

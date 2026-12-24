@@ -1173,57 +1173,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 	}
 
-	// Every uncorrelated target has now been submitted (or classified without a
-	// POST). Only now open the per-request SSE waits. This preserves prompt
-	// fan-out even when the first accepted request takes minutes to settle.
-	for _, key := range awaiting {
-		td := results[key]
-		result := g.settleCompanyAsyncTarget(&td)
-		switch result.disposition {
-		case postDelivered:
-			if awaitingSleeping[key] && g.sessionAsleepNow(td.City, td.Session) {
-				g.deliveredAsleep.Add(1)
-				log.Printf("company: delivered to still-asleep session receipt=%s session=%s", id, td.Session)
-				g.tryBoot(r, td)
-			}
-		case postRetryable:
-			log.Printf("company: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		case postRefused, postUnknown:
-			logHeldLine("company", id, td)
-		default:
-			log.Printf("company: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		}
-		results[key] = td
-	}
-
-	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-		if cur.Targets == nil {
-			cur.Targets = make(map[string]TargetDelivery, len(results))
-		}
-		for k := range removeKeys {
-			delete(cur.Targets, k)
-		}
-		for k, v := range results {
-			mergeCompanyTargetResult(cur.Targets, k, v)
-		}
-		status, reason := computeReceiptStatus(cur.Targets)
-		cur.Status = status
-		cur.Reason = reason
-	}); err != nil {
-		log.Printf("company: finalize %s: %v", id, err)
-		return deliverError
-	}
-	g.settleHeldLines(r)
-	g.tellAboutLateLines(r)
-	if isTerminalStatus(r.Status) {
-		// delivered / failed / no_delivery: run the terminal visible-ack hook
-		// (👀→✅ / 👀→⚠️+threaded reply / removes-only), then advance the chain.
-		g.applyTerminalAck(r)
-		return deliverTerminal
-	}
-	// Still routing (a pending/retryable target remains): abort the chain
-	// remainder — the next sweep pass rebuilds and resumes.
-	return deliverPending
+	return g.finishTargets(r, "company", results, removeKeys, awaiting, awaitingSleeping)
 }
 
 // finalizeNoDelivery ends a room receipt that wakes nobody: terminal
@@ -2156,6 +2106,7 @@ func (g *companyGateway) parkWithReason(r *IngressReceipt, reason string) {
 		g.parkWithRecovery(r, reason)
 		return
 	}
+	defer g.tellAboutLateLines(r) // a line that already had a target is late like any other
 	if r.Status == ingressStatusReceived && r.Reason == reason {
 		return
 	}
@@ -2481,9 +2432,12 @@ func (g *companyGateway) sweepOnce() {
 	// retention. The heal set rides the same SweepAndPending scan (no second
 	// full-store pass); it is applied only when acks are enabled — the default
 	// (off) pays nothing.
-	if g.visibleAcks {
-		for _, r := range healNeeded {
+	for _, r := range healNeeded {
+		if g.visibleAcks {
 			g.applyTerminalAck(r)
+		}
+		if r.NoticeDue && now.Sub(r.ReceivedAt) < companyLateNoticeMaxAge {
+			g.tellAboutLateLines(r)
 		}
 	}
 	// Read-only scan of the intents dir for the /healthz operator signal:

@@ -5160,18 +5160,16 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			defer dispatchInflightWG.Done()
 			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
 			lane.person = true
-			o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
-			firstAttemptFailed <- len(o.failed) > 0
-			if len(o.failed)+len(o.uncertain) == 0 {
-				return
-			}
 			// Slack got its 200 before the lane ran and owes no
 			// redelivery, and an own-thread follow-up has no app_mention
 			// twin — the forgotten event id alone lost the message on one
-			// transient gc failure (codex r6 post-cap). Retry in place on
-			// the company lane's bounded backoff; a twin arriving meanwhile
-			// takes the released claim and the retry skips on it.
-			if o = retryMentionOnlyFailed(cfg, lane, o, inbound); len(o.failed) > 0 {
+			// transient gc failure (codex r6 post-cap). The lane retries in
+			// place; a twin arriving after a rejected attempt takes the
+			// released claim and the retry skips on it.
+			o := runMentionOnlyLane(cfg, lane, targets, inbound, func(first mentionOnlyOutcomes) {
+				firstAttemptFailed <- len(first.failed) > 0
+			})
+			if len(o.failed) > 0 {
 				log.Printf("mention-only: UNDELIVERED chan=%s ts=%s %d injection(s) after %d in-place retries — message marked ⚠️; only an app_mention twin can still deliver them",
 					inbound.Conversation.ConversationID, inbound.ProviderMessageID, len(o.failed), len(companyMentionOnlyRetryBackoff))
 			}

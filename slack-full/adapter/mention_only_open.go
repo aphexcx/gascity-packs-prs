@@ -2,6 +2,7 @@ package main
 
 import (
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,111 +20,190 @@ var (
 	mentionOnlySleep = sleepUnlessDraining
 )
 
+// adapterRun names this run of the adapter on the pending lines it records. A
+// line that another run left pending may have been posted by it.
+var adapterRun = strconv.FormatInt(time.Now().UnixNano(), 36)
+
+const mentionOnlyMailTries = 20
+
 // mentionOnlyOpen is what the lane knows about a target it is not done with.
 type mentionOnlyOpen struct {
-	since time.Time // the lane took it
+	since    time.Time // the lane took it
+	reminder string    // as first rendered; names in it are looked up again elsewhere
 	// postedAt is the last post while its end is not known; lookFrom is the
 	// time from which a copy in the session counts.
 	postedAt, lookFrom time.Time
 	inPane             bool // the text may stand in the input line
 	retried            bool
+	replayed           bool // an earlier run of the adapter may have posted it
 	told               bool
-	detail             string
 }
 
 // openMentionOnly starts a target whose claim the lane just took. An earlier
-// run of the adapter may have posted a replayed one, at the latest before this
-// start.
-func openMentionOnly(t *mentionOnlyTarget, ts string) {
+// run can have posted a replayed one at the latest before this start.
+func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 	now := mentionOnlyNow()
-	t.open = &mentionOnlyOpen{since: now}
+	t.open = &mentionOnlyOpen{since: now, reminder: reminder}
 	if t.replayed {
 		t.replayed = false
 		if written, ok := ingestionPublishTime(ts); ok {
-			t.open.postedAt, t.open.lookFrom = now, written
-			t.open.detail = "an earlier run of the adapter may have posted it"
+			t.open.postedAt, t.open.lookFrom, t.open.replayed = now, written, true
+			t.detail = "an earlier run of the adapter may have posted it"
 		}
 	}
 }
 
 // stepMentionOnly takes the next step for an open target: it asks gc about an
 // accepted request, looks for the line in the session, or posts it.
-func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage, reminder string) mentionOnlyPost {
+func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage) mentionOnlyPost {
 	session, ts, o := t.binding.SessionID, inbound.ProviderMessageID, t.open
 	if t.request != nil {
 		p := awaitMentionOnlyRequest(session, lane.confirm, *t.request, resultWait(companyAsyncResultTimeout, o.postedAt, mentionOnlyNow()), nil)
 		if p.accepted {
-			cfg.inboundJournal.recordDirect(cfg, inbound, deliveryReceipt{status: "delivered"}, session, reminder, "concluded")
+			cfg.inboundJournal.recordDirect(cfg, inbound, deliveryReceipt{status: "delivered"}, session, o.reminder, "concluded")
 		}
 		if !p.uncertain || p.inPane {
 			return p
 		}
 	}
-	now := mentionOnlyNow()
 	if !o.postedAt.IsZero() {
-		text := reminderText(reminder)
 		where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
-			postedAt: o.postedAt, matchFrom: o.lookFrom, coverFrom: o.lookFrom,
-			match: func(s string) bool { return strings.Contains(s, text) }})
+			now: mentionOnlyNow(), postedAt: o.postedAt, matchFrom: o.lookFrom, coverFrom: o.lookFrom,
+			match: mentionOnlyMatch(cfg, inbound, o.reminder)})
 		if where == lineLanded {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true}
 		}
-		if where == lineUnproven || o.inPane || now.Sub(o.postedAt) < companyPostSettled {
-			if err != nil {
-				log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: %v", session, ts, err)
-			}
-			return mentionOnlyPost{uncertain: true, request: t.request, detail: o.detail}
+		// A minimal reminder names no message. The earlier run may have
+		// written another name into it, so not finding it proves nothing.
+		if where == lineUnproven || o.inPane || (o.replayed && cfg.minimalInjection()) {
+			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: %v", session, ts, err)
+			return mentionOnlyPost{uncertain: true, request: t.request, detail: t.detail}
 		}
-		t.request, o.postedAt = nil, time.Time{} // certainly not there
+		t.request, o.postedAt, o.replayed = nil, time.Time{}, false
 	}
-	if cfg.mentionOnlyOrder.olderOpen(session, ts) {
+	if lane.person && cfg.mentionOnlyOrder.olderOpen(session, ts) {
 		return mentionOnlyPost{refused: true, detail: companyDetailBehindOlderLine}
 	}
+	now := mentionOnlyNow() // the look can take a minute
 	o.postedAt, o.lookFrom = now, now
-	return postMentionOnlyInjection(cfg, session, markLateCopy(ts, reminder, o.retried, now), lane.confirm, inbound)
+	return postMentionOnlyInjection(cfg, session, markLateCopy(ts, o.reminder, o.retried, now), lane.confirm, inbound)
 }
 
-// reminderText is a reminder without its tags, as it stands also in a text
-// into which gc folded several of them.
-func reminderText(reminder string) string {
-	s := strings.TrimPrefix(strings.TrimSpace(reminder), "<system-reminder>")
-	return strings.TrimSpace(strings.TrimSuffix(s, "</system-reminder>"))
+// mentionOnlyMatch recognizes a line's reminder in a text a session was given.
+// gc can fold several reminders into one text, without their tags.
+func mentionOnlyMatch(cfg config, inbound externalInboundMessage, reminder string) func(string) bool {
+	if cfg.minimalInjection() {
+		text := strings.TrimPrefix(strings.TrimSpace(reminder), "<system-reminder>")
+		text = strings.TrimSpace(strings.TrimSuffix(text, "</system-reminder>"))
+		return func(s string) bool { return strings.Contains(s, text) }
+	}
+	message := " (ts=" + neutralizeMarkupBoundaries(inbound.ProviderMessageID) + "; thread="
+	reply := "--conversation-id " + neutralizeMarkupBoundaries(inbound.Conversation.ConversationID) + " "
+	return func(s string) bool { return strings.Contains(s, message) && strings.Contains(s, reply) }
 }
 
 // keepMentionOnlyOpen records a step that did not finish a target. It reports
-// why the lane gives up, or "" while the target stays open.
-func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage, p mentionOnlyPost) (giveUp string) {
-	o, ts, now := t.open, inbound.ProviderMessageID, mentionOnlyNow()
+// false when the lane gives up.
+func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage, p mentionOnlyPost) bool {
+	o, session, ts, now := t.open, t.binding.SessionID, inbound.ProviderMessageID, mentionOnlyNow()
 	age := now.Sub(o.since)
-	t.request, o.detail = p.request, p.detail
+	t.request, t.detail = p.request, p.detail
+	giveUp := false
 	if p.refused {
 		o.postedAt, o.retried = time.Time{}, true
-		if age >= companyMentionOnlyReplayMaxAge || (age >= companyLateLineAge && !lane.person) {
-			giveUp = "gc did not take the injection: " + p.detail
-		}
+		giveUp = age >= companyMentionOnlyReplayMaxAge || (age >= companyLateLineAge && !lane.person)
 	} else {
 		o.inPane = o.inPane || p.inPane
-		if age >= companyLateLineAge && now.Sub(o.postedAt) >= companyPostSettled {
-			giveUp = "nobody can say whether it landed: " + p.detail
+		giveUp = age >= companyLateLineAge && now.Sub(o.postedAt) >= companyPostSettled
+	}
+	if lane.person {
+		cfg.mentionOnlyOrder.set(session, ts, !giveUp && !o.inPane)
+	}
+	if giveUp || !lane.person || o.told || age < companyLateLineAge {
+		return !giveUp
+	}
+	markMentionOnlyMiss(cfg, inbound.Conversation.ConversationID, ts, session)
+	if p.detail == companyDetailBehindOlderLine {
+		if o.told = cfg.mentionOnlyOrder.spokenFor(session, ts); o.told || age < companyLateLineAge+lateFollowerGrace {
+			return true
 		}
 	}
-	cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, giveUp == "" && !o.inPane)
-	if age < companyLateLineAge || !lane.person || o.told {
-		return giveUp
+	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, behind: cfg.mentionOnlyOrder.behind(session, ts)}
+	if o.told = lane.mail(*t, inbound, f); o.told {
+		cfg.mentionOnlyOrder.speakFor(session, f.behind)
 	}
-	markMentionOnlyMiss(cfg, inbound.Conversation.ConversationID, ts, t.binding.SessionID)
-	if p.detail != companyDetailBehindOlderLine || giveUp != "" {
-		o.told = lane.gateway.mailLateLine(lateLineFacts{
-			id: inbound.Conversation.ConversationID + ":" + ts, sessions: t.binding.identifiers(),
-			channel: inbound.Conversation.ConversationID, ts: ts, thread: inbound.ReplyToMessageID,
-			detail: p.detail, stopped: giveUp != "", unknown: !p.refused, inPane: o.inPane,
-		}, now)
-	}
-	return giveUp
+	return true
 }
 
-// mentionOnlyOrder holds, per session, the lines the lane is not done with, so
-// that a newer line waits for an older one.
+// mail tells about a person's line on the mention-only road.
+func (l mentionOnlyLane) mail(t mentionOnlyTarget, inbound externalInboundMessage, f lateLineFacts) bool {
+	f.channel, f.ts, f.thread = inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ReplyToMessageID
+	f.id, f.sessions = f.channel+":"+f.ts, t.binding.identifiers()
+	return l.gateway.mailLateLine(f, mentionOnlyNow())
+}
+
+// ended says that the lane stopped working on a target without a delivery. A
+// mail that fails is tried again beside the lane.
+func (l mentionOnlyLane) ended(cfg config, t mentionOnlyTarget, inbound externalInboundMessage, detail string, unknown bool) {
+	l.lost(t)
+	l.tellEnded(cfg, t, inbound, detail, unknown)
+}
+
+func (l mentionOnlyLane) tellEnded(cfg config, t mentionOnlyTarget, inbound externalInboundMessage, detail string, unknown bool) {
+	f := lateLineFacts{detail: detail, stopped: true, unknown: unknown}
+	if !l.person || l.gateway == nil || l.gateway.sendLateNotice == nil || l.mail(t, inbound, f) {
+		return
+	}
+	dispatchInflightWG.Add(1)
+	go func() {
+		defer dispatchInflightWG.Done()
+		for try := 1; try < mentionOnlyMailTries && mentionOnlySleep(cfg, time.Minute); try++ {
+			if l.mail(t, inbound, f) {
+				return
+			}
+		}
+		log.Printf("%s session=%s ts=%s nobody was told that the line ended: %s", l.name, t.binding.SessionID, inbound.ProviderMessageID, detail)
+	}()
+}
+
+// runMentionOnlyLane delivers a line to its targets, each at its own pace: one
+// session's slow answer does not hold up the next try for another. first, when
+// set, hears how the first attempts ended.
+func runMentionOnlyLane(cfg config, lane mentionOnlyLane, targets []mentionOnlyTarget, inbound externalInboundMessage, first func(mentionOnlyOutcomes)) mentionOnlyOutcomes {
+	begun, ended := make([]mentionOnlyOutcomes, len(targets)), make([]mentionOnlyOutcomes, len(targets))
+	var tried, done sync.WaitGroup
+	for i := range targets {
+		tried.Add(1)
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			begun[i] = deliverMentionOnlyEach(cfg, targets[i:i+1], inbound, lane)
+			tried.Done()
+			ended[i] = begun[i]
+			if len(begun[i].failed)+len(begun[i].uncertain) > 0 {
+				ended[i] = retryMentionOnlyFailed(cfg, lane, begun[i], inbound)
+			}
+		}()
+	}
+	var sum mentionOnlyOutcomes
+	if first != nil {
+		tried.Wait()
+		for _, o := range begun {
+			sum.add(o)
+		}
+		first(sum)
+	}
+	done.Wait()
+	sum = mentionOnlyOutcomes{}
+	for _, o := range ended {
+		sum.add(o)
+	}
+	return sum
+}
+
+// mentionOnlyOrder holds, per session, the persons' lines the lane is not done
+// with, so that a newer line waits for an older one. The value says that the
+// mail about an older line spoke for this one.
 type mentionOnlyOrder struct {
 	mu   sync.Mutex
 	open map[string]map[string]bool
@@ -148,7 +228,7 @@ func (m *mentionOnlyOrder) set(session, ts string, open bool) {
 	if m.open[session] == nil {
 		m.open[session] = map[string]bool{}
 	}
-	m.open[session][ts] = true
+	m.open[session][ts] = m.open[session][ts]
 }
 
 func (m *mentionOnlyOrder) olderOpen(session, ts string) bool {
@@ -163,4 +243,41 @@ func (m *mentionOnlyOrder) olderOpen(session, ts string) bool {
 		}
 	}
 	return false
+}
+
+// behind returns the open lines newer than ts.
+func (m *mentionOnlyOrder) behind(session, ts string) (out []ReceiptOrigin) {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for other := range m.open[session] {
+		if compareSlackTS(other, ts) > 0 {
+			out = append(out, ReceiptOrigin{TS: other})
+		}
+	}
+	return out
+}
+
+func (m *mentionOnlyOrder) speakFor(session string, lines []ReceiptOrigin) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, line := range lines {
+		if _, open := m.open[session][line.TS]; open {
+			m.open[session][line.TS] = true
+		}
+	}
+}
+
+func (m *mentionOnlyOrder) spokenFor(session, ts string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.open[session][ts]
 }

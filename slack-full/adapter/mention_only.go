@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -676,6 +677,7 @@ type mentionOnlyTarget struct {
 	// the adapter left pending, so it may have been posted already.
 	open     *mentionOnlyOpen
 	replayed bool
+	detail   string // what gc said last
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
@@ -841,8 +843,9 @@ func mentionOnlyInbound(inbound externalInboundMessage, files []slackFile, files
 type mentionOnlyConfirmOutcome int
 
 const (
-	// mentionOnlyConfirmFailed: gc concluded the request failed. Nothing
-	// of it can still land, so a new POST is safe.
+	// mentionOnlyConfirmFailed: gc concluded the request failed. A new POST
+	// is safe only when gc stopped before the paste; after any other failure
+	// the text may stand in the input line.
 	mentionOnlyConfirmFailed mentionOnlyConfirmOutcome = iota
 	// mentionOnlyConfirmDelivered: gc concluded the request delivered.
 	mentionOnlyConfirmDelivered
@@ -1014,6 +1017,8 @@ type mentionOnlyLane struct {
 	// and gateway mails about it when it is late.
 	person  bool
 	gateway *companyGateway
+	// durable: a receipt keeps the lines that a shutdown cuts off.
+	durable bool
 }
 
 func (l mentionOnlyLane) lost(t mentionOnlyTarget) {
@@ -1098,13 +1103,17 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 		o.uncertain = nil
 		o.add(deliverMentionOnlyOutcomes(cfg, again, inbound, lane))
 	}
+	stopped := cfg.draining != nil && cfg.draining.Load()
 	for _, t := range o.uncertain {
 		markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 		cfg.channelClaims.forget(t.claimKey(channel, ts)) // a waiting twin ends too
-		lane.lost(t)
 	}
-	for _, t := range o.failed {
-		lane.lost(t)
+	for _, t := range append(slices.Clone(o.failed), o.uncertain...) {
+		if stopped && lane.durable {
+			lane.lost(t) // the next start goes on with it
+			continue
+		}
+		lane.ended(cfg, t, inbound, t.detail, t.open != nil && !t.open.postedAt.IsZero())
 	}
 	return o
 }
@@ -1243,9 +1252,9 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				ReceivedAt:  inbound.ReceivedAt,
 				Provisional: true,
 			})
-			openMentionOnly(&t, ts)
+			openMentionOnly(&t, ts, body)
 		}
-		p := stepMentionOnly(cfg, lane, &t, inbound, body)
+		p := stepMentionOnly(cfg, lane, &t, inbound)
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)
 		for attempt := 0; p.accepted && verdict == receiptUnconfirmed && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
 			log.Printf("mention-only: session=%s chan=%s ts=%s gc did not vouch for the injection (%s) — re-dispatching in place (attempt %d/%d)",
@@ -1254,19 +1263,15 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
 		}
 		if p.uncertain || p.refused {
-			why := keepMentionOnlyOpen(cfg, lane, &t, inbound, p)
-			if why == "" {
+			if keepMentionOnlyOpen(cfg, lane, &t, inbound, p) {
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}
-			concludeMentionOnlyUnknown(cfg, lane, t, inbound, why)
-			if p.refused {
-				cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
-			}
+			giveUpMentionOnly(cfg, lane, t, inbound, p)
 			out.ended = append(out.ended, t)
 			continue
 		}
-		t.open, t.request = nil, nil
+		t.open, t.request, t.detail = nil, nil, p.detail
 		cfg.mentionOnlyOrder.set(t.binding.SessionID, ts, false)
 		ok, receipt := p.accepted, p.receipt
 		if ok && verdict == receiptUnconfirmed {
@@ -1298,7 +1303,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 			log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s gc had no route to the session — not re-posting — %s",
 				t.binding.SessionID, channel, ts, receipt.logField(verdict))
-			lane.lost(t)
+			lane.ended(cfg, t, inbound, "gc had no route to the session", false)
 			out.ended = append(out.ended, t)
 			continue
 		case receiptHeld:
@@ -1332,19 +1337,22 @@ func markMentionOnlyMiss(cfg config, channel, ts, sessionID string) {
 	}
 }
 
-// concludeMentionOnlyUnknown ends an injection the lane gives up without
-// knowing that it landed. It is never posted again (a second copy is
-// the duplicate gp-00be item 2 removes); the claim commits so a twin does
-// not post one either; the record stays provisional, which never outranks
-// the session's confirmed deliveries, gc inbounds or company pointers; the
-// ⚠️ and lane.onLost say the state is unknown.
-func concludeMentionOnlyUnknown(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, why string) {
+// giveUpMentionOnly ends an open injection without a delivery. It is never
+// posted again (a second copy is the duplicate gp-00be item 2 removes); the
+// claim commits so a twin does not post one either; the ⚠️, lane.onLost and
+// the mail say so. When nobody knows whether it landed the record stays
+// provisional, which never outranks the session's confirmed deliveries, gc
+// inbounds or company pointers; one gc never took leaves no record.
+func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, p mentionOnlyPost) {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
 	cfg.channelClaims.commit(t.claimKey(channel, ts))
+	if p.refused {
+		cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
+	}
 	markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
-	log.Printf("mention-only: UNVERIFIED session=%s chan=%s ts=%s %s — not re-posting; the record stays provisional and the message carries ⚠️",
-		t.binding.SessionID, channel, ts, why)
-	lane.lost(t)
+	log.Printf("mention-only: GAVE UP session=%s chan=%s ts=%s known_not_landed=%t — not re-posting, the message carries ⚠️ — %s",
+		t.binding.SessionID, channel, ts, p.refused, p.detail)
+	lane.ended(cfg, t, inbound, p.detail, !p.refused)
 }
 
 // noteMentionOnlyHold hands a held injection to the receipt follow-up
@@ -1393,9 +1401,10 @@ func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, 
 				cfg.mentionOnlyDeliveries.remove(t.binding, channel, ts)
 				markMentionOnlyMiss(cfg, channel, ts, session)
 				log.Printf("mention-only: UNDELIVERED session=%s chan=%s ts=%s the held injection did not land (%s) — record removed, message marked ⚠️", session, channel, ts, s)
-				lane.lost(t)
+				lane.ended(cfg, t, inbound, "gc held it, and it did not land", false)
 			default:
 				log.Printf("mention-only: session=%s chan=%s ts=%s gc could not say whether the held injection landed — the record stays provisional", session, channel, ts)
+				lane.tellEnded(cfg, t, inbound, "gc held it, and could not say whether it landed", true)
 			}
 		},
 	})

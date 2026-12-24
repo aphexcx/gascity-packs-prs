@@ -41,11 +41,31 @@ func TestFindLineInSession(t *testing.T) {
 	early := []map[string]any{user(-60, "an earlier turn"), assistant(-59, "end_turn")}
 	busy := []map[string]any{user(-60, "a long job"), assistant(-1, "tool_use")}
 
+	const rule = "\x1b[38;5;244m──────────────\x1b[39m\n"
+	at := func(minute float64) time.Time { return noon.Add(time.Duration(minute * float64(time.Minute))) }
+	panes := map[string]string{
+		"another text stands typed in": "text\n" + rule + "❯ half a sentence\n  and more\n" + rule,
+		"stands in the input line":     "text\n" + rule + "❯ [Pasted text #3 +20 lines]\n" + rule,
+		"stands there in full":         "text\n" + rule + "❯ <system-reminder>\n  LATE COPY\n" + rule,
+		"an old paste further up":      "❯ [Pasted text #2 +9 lines]\nanswer\n" + rule + "❯ \n" + rule,
+		"no input line in sight":       "a menu\n",
+		"input line without its end":   "text\n" + rule + "❯ \n",
+		"the session has no pane":      "none",
+	}
+	looks := map[string]float64{"gc may still deliver it": 4, "the turn went on after it": 9, "a tool ended too early": 9, "a tool ended, no answer yet": 9}
 	for name, tc := range map[string]struct {
 		messages []map[string]any
 		queue    string
 		want     lineWhere
 	}{
+		"gc may still deliver it":       {early, "", lineUnproven},
+		"another text stands typed in":  {early, "", lineAbsent},
+		"stands in the input line":      {early, "", lineUnproven},
+		"stands there in full":          {early, "", lineUnproven},
+		"an old paste further up":       {early, "", lineAbsent},
+		"no input line in sight":        {early, "", lineUnproven},
+		"input line without its end":    {early, "", lineUnproven},
+		"the session has no pane":       {early, "", lineUnproven},
 		"typed in":                      {append(early[:2:2], user(0.1, line)), "", lineLanded},
 		"folded with others":            {append(early[:2:2], user(3, folded)), "", lineLanded},
 		"read while a turn runs":        {append(early[:2:2], attachment(0.1, map[string]any{"type": "queued_command", "prompt": line})), "", lineLanded},
@@ -55,9 +75,9 @@ func TestFindLineInSession(t *testing.T) {
 		"quoted by a tool":              {append(early[:2:2], toolResult(1, line), assistant(1.1, "end_turn")), "", lineAbsent},
 		"another line of the same room": {append(early[:2:2], user(0.1, "\nreceipt_id: "+id+"-2\n"), assistant(1, "end_turn")), "", lineAbsent},
 		"a tool still runs":             {busy, "", lineUnproven},
-		"a tool ended too early":        {append(busy[:2:2], toolResult(2, "ok"), assistant(2.1, "tool_use")), "", lineUnproven},
-		"a tool ended, no answer yet":   {append(busy[:2:2], toolResult(5, "ok")), "", lineUnproven},
-		"the turn went on after it":     {append(busy[:2:2], toolResult(5, "ok"), assistant(5.1, "tool_use")), "", lineAbsent},
+		"a tool ended too early":        {append(busy[:2:2], toolResult(5, "ok"), assistant(5.1, "tool_use")), "", lineUnproven},
+		"a tool ended, no answer yet":   {append(busy[:2:2], toolResult(8.5, "ok")), "", lineUnproven},
+		"the turn went on after it":     {append(busy[:2:2], toolResult(8.5, "ok"), assistant(8.6, "tool_use")), "", lineAbsent},
 		"a new conversation":            {[]map[string]any{user(1, "hello"), assistant(2, "end_turn")}, "", lineUnproven},
 		"no turn at all":                {nil, "", lineUnproven},
 		"waits in gc's queue":           {early, `{"pending":[{"message":` + quoteJSON(line) + `}]}`, lineUnproven},
@@ -66,8 +86,18 @@ func TestFindLineInSession(t *testing.T) {
 		"gc's queue is unreadable":      {early, `{`, lineUnproven},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_ = json.NewEncoder(w).Encode(map[string]any{"id": "one", "format": "raw", "messages": tc.messages})
+			pane := panes[name]
+			if pane == "" {
+				pane = emptyInputLine
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("peek") != "true" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": "one", "format": "raw", "messages": tc.messages})
+				} else if pane == "none" {
+					_, _ = w.Write([]byte(`{"id":"one"}`))
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]string{"last_output": pane})
+				}
 			}))
 			defer srv.Close()
 			city := t.TempDir()
@@ -80,7 +110,11 @@ func TestFindLineInSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			g := &companyGateway{cfg: config{gcAPIBase: srv.URL, cityName: "test-city", cityPath: city}}
+			after := 5.0
+			if m := looks[name]; m > 0 {
+				after = m
+			}
+			g := &companyGateway{cfg: config{gcAPIBase: srv.URL, cityName: "test-city", cityPath: city}, now: func() time.Time { return at(after) }}
 			got, err := g.findLine(&IngressReceipt{ID: id}, TargetDelivery{Session: "one", PostedAt: noon, FirstPostAt: noon})
 			if got != tc.want {
 				t.Fatalf("got %d (%v), want %d", got, err, tc.want)
@@ -97,7 +131,7 @@ func TestFindLineInSession(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": "one", "format": "raw", "messages": early})
 	}))
 	defer srv.Close()
-	g := &companyGateway{cfg: config{cityName: "test-city", cityPath: t.TempDir(), companyCityAPIs: map[string]string{"far": srv.URL}}}
+	g := &companyGateway{cfg: config{cityName: "test-city", cityPath: t.TempDir(), companyCityAPIs: map[string]string{"far": srv.URL}}, now: func() time.Time { return at(5) }}
 	if got, _ := g.findLine(&IngressReceipt{ID: id}, TargetDelivery{Session: "one", City: "far", PostedAt: noon, FirstPostAt: noon}); got != lineUnproven {
 		t.Fatalf("another city: got %d, want unproven", got)
 	}

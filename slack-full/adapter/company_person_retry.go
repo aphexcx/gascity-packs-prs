@@ -23,7 +23,7 @@ import (
 var companyRefusedBeforePaste = regexp.MustCompile(`^resolve_failed: |^message_failed: (?:sending message to session: )?nudge: preserved draft deferred delivery` +
 	`(?:: the pane shows a prompt's UserPromptSubmit hooks running: target "[^"]*"` +
 	`|: target "[^"]*" composer is unreadable` +
-	`|\nnudge: draft has no matching paste provenance: target "[^"]*" holds a collapsed paste with a different or ambiguous shape)$`)
+	`|(?:\nnudge: draft has no matching paste provenance){1,2}: target "[^"]*" (?:holds a collapsed paste with a different or ambiguous shape|has no matching paste provenance))$`)
 
 // companyPersonRetryPace is the wait after the first, second, ... refusal; the
 // last value repeats. No two tries are more than 30 seconds apart.
@@ -31,9 +31,6 @@ var companyPersonRetryPace = []time.Duration{5 * time.Second, 10 * time.Second, 
 
 const (
 	companyDetailBehindOlderLine = "waiting_behind_an_older_line"
-	// companyRetryAnswerWait bounds how long a repeated post with no result
-	// yet holds back the newer lines of its session.
-	companyRetryAnswerWait = time.Minute
 	// companyLateCopyAge is the age from which a copy is called late.
 	companyLateCopyAge = 3 * time.Minute
 )
@@ -79,12 +76,13 @@ func (g *companyGateway) heldBack(r *IngressReceipt, td *TargetDelivery, now tim
 		return false // the caller waits for gc's result
 	}
 	if td.postUnanswered() {
-		if now.Before(td.RetryAt) || !g.resolveUnknownEnd(r, td, now) {
+		if now.Before(td.RetryAt) || !g.resolveUnknownEnd(r, td) {
 			return true
 		}
+		now = g.now()
 		td.RetryAt = now
 	}
-	if !isPeerKind(td.Kind) && g.olderLineHeld(r, *td, now) {
+	if !isPeerKind(td.Kind) && g.olderLineHeld(r, *td) {
 		td.Detail, td.RetryAt = companyDetailBehindOlderLine, now.Add(companyPersonRetryPace[len(companyPersonRetryPace)-1])
 		return true
 	}
@@ -113,7 +111,7 @@ func olderLine(a, b ReceiptOrigin) bool {
 // olderLineHeld reports whether an older line still holds this one back. The
 // receipt on disk decides; the index in memory only says where to look, and
 // loses an entry that no longer holds.
-func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery, now time.Time) bool {
+func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery) bool {
 	store := g.store()
 	if store == nil {
 		return false
@@ -132,7 +130,7 @@ func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery, now
 		if err != nil {
 			return true // unreadable for now: keep the order
 		}
-		if other != nil && holdsNewerLines(other, session, now) {
+		if other != nil && holdsNewerLines(other, session) {
 			return true
 		}
 		if other == nil || !waitsFor(other, session) {
@@ -153,17 +151,23 @@ func waitsFor(r *IngressReceipt, session string) bool {
 
 // holdsNewerLines reports a person's line that is on its way to the session
 // and not known to be there. One that may stand in the input line is ahead of
-// the newer ones already.
-func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
+// the newer ones already. A parked receipt is on its way nowhere.
+func holdsNewerLines(r *IngressReceipt, session string) bool {
+	if r.Status != ingressStatusRouting {
+		return false
+	}
 	for _, td := range r.Targets {
-		if heldLineSession(td) != session || td.Status != companyTargetPending || isPeerKind(td.Kind) || td.MayBeInPane {
-			continue
-		}
-		if td.waiting() || (td.Attempts > 1 && td.RequestID != "" && now.Sub(td.UpdatedAt) < companyRetryAnswerWait) {
+		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane &&
+			(td.waiting() || td.repeated()) {
 			return true
 		}
 	}
 	return false
+}
+
+// repeated reports a line posted again whose new post has no result yet.
+func (td TargetDelivery) repeated() bool {
+	return td.Status == companyTargetPending && td.Attempts > 1 && td.RequestID != "" && !td.waiting()
 }
 
 func (g *companyGateway) forgetHeldLine(session, id string) {
@@ -184,14 +188,14 @@ func (g *companyGateway) forgetHeldLine(session, id string) {
 func (g *companyGateway) noteHeldLines(r *IngressReceipt, plan bool) {
 	now := g.now()
 	for _, td := range r.Targets {
-		if !td.waiting() {
+		if !td.waiting() && (plan || !td.repeated()) {
 			continue
 		}
 		session, id, origin := heldLineSession(td), receiptID(r.Origin), r.Origin
 		g.forgetHeldLine(session, id)
 		l := heldLine{origin: origin}
 		if plan {
-			l.stop = g.after(max(td.RetryAt.Sub(now), time.Millisecond), func() {
+			l.stop = g.after(max(td.RetryAt.Sub(now), time.Second), func() {
 				if g.cfg.draining == nil || !g.cfg.draining.Load() {
 					g.triggerDelivery(origin)
 				}

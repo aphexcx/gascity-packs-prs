@@ -409,50 +409,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		}
 	}
 
-	for _, key := range awaiting {
-		td := results[key]
-		result := g.settleCompanyAsyncTarget(&td)
-		switch result.disposition {
-		case postDelivered:
-			if awaitingSleeping[key] && g.sessionAsleepNow(td.City, td.Session) {
-				g.deliveredAsleep.Add(1)
-				log.Printf("company dm: delivered to still-asleep session receipt=%s session=%s", id, td.Session)
-				g.tryBoot(r, td)
-			}
-		case postRetryable:
-			log.Printf("company dm: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		case postRefused, postUnknown:
-			logHeldLine("company dm", id, td)
-		default:
-			log.Printf("company dm: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		}
-		results[key] = td
-	}
-
-	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-		if cur.Targets == nil {
-			cur.Targets = make(map[string]TargetDelivery, len(results))
-		}
-		for k := range removeKeys {
-			delete(cur.Targets, k)
-		}
-		for k, v := range results {
-			mergeCompanyTargetResult(cur.Targets, k, v)
-		}
-		status, reason := computeReceiptStatus(cur.Targets)
-		cur.Status = status
-		cur.Reason = reason
-	}); err != nil {
-		log.Printf("company dm: finalize %s: %v", id, err)
-		return deliverError
-	}
-	g.settleHeldLines(r)
-	g.tellAboutLateLines(r)
-	if isTerminalStatus(r.Status) {
-		g.applyTerminalAck(r)
-		return deliverTerminal
-	}
-	return deliverPending
+	return g.finishTargets(r, "company dm", results, removeKeys, awaiting, awaitingSleeping)
 }
 
 // ownerTokenFor loads the owner agent's bot token from the company secrets dir,

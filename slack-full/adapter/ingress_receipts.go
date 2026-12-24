@@ -311,11 +311,13 @@ type IngressReceipt struct {
 	ThreadParticipantAgent string                    `json:"thread_participant_agent,omitempty"`
 	Targets                map[string]TargetDelivery `json:"targets,omitempty"`
 	Reason                 string                    `json:"reason,omitempty"` // parked/no_delivery/failed detail
-	// LateNoticed lists the sessions whose late line was told about, and
-	// LateWarned says that the message carries the warning sign for it
-	// (company_late_notice.go).
-	LateNoticed []string `json:"late_noticed,omitempty"`
-	LateWarned  bool     `json:"late_warned,omitempty"`
+	// LateNoticed says, by session, what was told about its late line:
+	// lateToldWaiting or lateToldEnded. LateWarned says that the message
+	// carries the warning sign, and NoticeDue that a mail or a sign is still
+	// owed, also on a receipt that is done (company_late_notice.go).
+	LateNoticed map[string]string `json:"late_noticed,omitempty"`
+	LateWarned  bool              `json:"late_warned,omitempty"`
+	NoticeDue   bool              `json:"notice_due,omitempty"`
 	// Hydration is the frozen context bundle (verified human root +
 	// bounded untrusted excerpt) fetched ONCE at first delivery so redrives
 	// re-render byte-identical reminders under the same Idempotency-Key
@@ -390,6 +392,9 @@ type MentionOnlyPendingTarget struct {
 	// NotThere: the last run ended knowing that the line is not in the
 	// session. Without it the next start looks before it posts.
 	NotThere bool `json:"not_there,omitempty"`
+	// Run is the run of the adapter that wrote the entry. A line of this run
+	// is still the lane's, so nobody has to look for it.
+	Run string `json:"run,omitempty"`
 }
 
 // NewIngressReceiptStore opens (creating if needed) the receipt directory
@@ -869,7 +874,7 @@ func (s *IngressReceiptStore) SweepAndPending(retention time.Duration) (pending,
 			// visible-ack cursor for in-pass healing (fold of the former
 			// TerminalAcksNeedingHeal second scan).
 			live[r.ID] = true
-			if r.AckState == ackStateEyes || r.AckState == ackStateWarned {
+			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.NoticeDue {
 				healNeeded = append(healNeeded, r)
 			}
 			dmCounts.tally(r)      // survives the sweep → counted on the gauge
