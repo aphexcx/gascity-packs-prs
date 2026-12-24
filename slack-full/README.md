@@ -686,7 +686,8 @@ Known limits:
   memory only. A restart ends them. An orderly one sets the warning sign and
   tries to send the mail; a crash does neither.
 - Claude Code shortens a prompt hook's long output. When it cuts the output
-  before gc's queued block begins, a look does not see that there was one.
+  before the first item of gc's queued block, a look does not see that there was
+  one.
 - A person's line that gc refuses for 24 hours is given up, with a mail. So is a
   line that was looked for that long.
 - A company bot's line follows the same rules for an unknown end, but gives up

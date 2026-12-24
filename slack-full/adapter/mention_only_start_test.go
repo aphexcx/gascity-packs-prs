@@ -23,7 +23,9 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 	gc, srv := newPasteGC(t, refuse)
 	clock := virtualLaneClock(t)
 	// Several lines wait side by side, so no wait moves the clock. It runs by
-	// itself, a second in a millisecond, and stands still while gc works.
+	// itself, a second in three milliseconds, and stands still while gc works.
+	// On a loaded machine a step of the lane still takes minutes of it, so the
+	// limits below are wide.
 	mentionOnlySleep = func(cfg config, d time.Duration) bool {
 		for wake := clock.now().Add(d); clock.now().Before(wake) && !cfg.draining.Load(); {
 			time.Sleep(time.Millisecond)
@@ -37,7 +39,7 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 			select {
 			case <-stop:
 				return
-			case <-time.After(time.Millisecond):
+			case <-time.After(3 * time.Millisecond):
 				if gc.open.Load() == 0 {
 					clock.sleep(config{}, time.Second)
 				}
@@ -188,7 +190,8 @@ func TestMentionOnlyLateLineKeepsItsAgeOverARestart(t *testing.T) {
 	for len(mails.all()) == 0 && l.clock.now().Sub(came) < 30*time.Minute {
 		time.Sleep(time.Millisecond)
 	}
-	if told := l.clock.now().Sub(came); told < companyLateLineAge || told > companyLateLineAge+2*time.Minute {
+	// Begun again at the start, they would end after nineteen.
+	if told := l.clock.now().Sub(came); told < companyLateLineAge || told > 18*time.Minute {
 		t.Fatalf("told after %s, want ten minutes", told)
 	}
 }
@@ -240,7 +243,8 @@ func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
 			}
 			l.gc.mu.Lock()
 			defer l.gc.mu.Unlock()
-			if waited := l.gc.entries["outsider-session"][0].at.Sub(began); waited > 2*time.Minute {
+			// Held back, it would wait for a day.
+			if waited := l.gc.entries["outsider-session"][0].at.Sub(began); waited > 30*time.Minute {
 				t.Fatalf("line two waited %s", waited)
 			}
 		})
