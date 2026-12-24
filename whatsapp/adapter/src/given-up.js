@@ -6,8 +6,9 @@
 // minute, five minutes at the most, so ten at once are one mail. What has
 // been told, and the mail under way, stand in <state dir>/given-up-mail.json;
 // a mail whose end nobody saw goes again with the same messages under the same
-// --dedup key, and gc keeps one. Without a file that can be read, the ones the
-// box holds at the start are taken as told.
+// --dedup key, and gc keeps one. A record that cannot be read counts as empty:
+// a second mail is better than none. Lines from before this rule carry no
+// last_step, and are not mailed.
 
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -58,10 +59,7 @@ export function createGivenUpMail({ stateDir, deadLetters, agent = 'mayor', gcBi
   const file = path.join(stateDir, 'given-up-mail.json');
   let state;
   try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (err) { if (err.code !== 'ENOENT') log(`given-up mail: ${file} cannot be read (${err.message})`); }
-  if (!Array.isArray(state?.told) || !(state.batch === null || Array.isArray(state.batch))) {
-    state = { told: deadLetters.entries().map((line) => line.rid), batch: null };
-    writeFileAtomic(file, JSON.stringify(state));
-  }
+  if (!Array.isArray(state?.told) || !(state.batch === null || Array.isArray(state.batch))) state = { told: [], batch: null };
   const save = (next) => { writeFileAtomic(file, JSON.stringify(next)); state = next; };
   send ??= ({ subject, body, key }) => exec(gcBin || 'gc', ['mail', 'send', agent, '--notify', '--dedup', key, '-s', subject, '-m', body], { timeout: 30000, maxBuffer: 65536 });
 
@@ -74,7 +72,7 @@ export function createGivenUpMail({ stateDir, deadLetters, agent = 'mayor', gcBi
     try {
       if (!state.batch) {
         const told = new Set(state.told);
-        const fresh = deadLetters.entries().filter((line) => !told.has(line.rid));
+        const fresh = deadLetters.entries().filter((line) => line.last_step && !told.has(line.rid));
         if (!fresh.length) return;
         const at = fresh.map((line) => line.at);
         if (now - Math.max(...at) < QUIET_MS && now - Math.min(...at) < LATEST_MS) return;

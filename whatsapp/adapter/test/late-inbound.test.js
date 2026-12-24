@@ -365,14 +365,15 @@ test('late inbound admission finds the turn without accepting or acking the in-f
   w.check(pair);
 });
 
-test('late inbound failed marked copy ends in one dead letter without a third post', async (t) => {
+// One that put nothing into the session is tried again: held.test.js.
+test('late inbound marked copy that landed in part ends in one dead letter without a third post', async (t) => {
   const w = await setup(t, { logPaste: false });
   const [id] = w.enqueue([first]);
   await w.until(() => w.gc.pastes.length, 'first paste');
   await w.expirePost();
-  w.gc.policy = () => ({ verdict: 'failed', paste: false });
+  w.gc.policy = () => ({ verdict: 'partial', deliveredBytes: 3, paste: false });
   const entry = w.journal.entries.get(rid(first));
-  await w.until(() => entry.accepted?.verdict === 'failed', 'failed marked copy');
+  await w.until(() => entry.accepted?.verdict === 'partial', 'marked copy that landed in part');
   assert.match(w.gc.posts[1].text, /^\[redelivery /);
   w.advance(1000);
   await w.until(() => w.gw.acked.has(id) || w.gc.posts.length > 2, 'dead letter ack');

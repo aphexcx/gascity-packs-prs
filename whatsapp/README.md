@@ -257,7 +257,8 @@ is read that way (tolerated, never rewritten).
   never arrived, with sender, time and `gc whatsapp inbound show <ref>`, and
   one line for those that may have arrived. It carries no message text, and
   the owner is told nothing. What has been told stands in
-  `given-up-mail.json`; dead letters from before that file are not mailed.
+  `given-up-mail.json`. Dead letters from before this rule, which carry no
+  `last_step`, are not mailed.
   While the input line is taken, the mail waits in the inbox as well.
 
 Each POST carries `provider_message_id`, `dedup_key` = the rid, the actor

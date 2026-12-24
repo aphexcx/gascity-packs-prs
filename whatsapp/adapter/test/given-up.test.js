@@ -86,8 +86,7 @@ test('told once, also over a restart; one given up later is a new mail', async (
 
 test('the ones a box holds from before this rule are not mailed', async (t) => {
   const w = setup(t);
-  w.giveUp('example-old');
-  fs.rmSync(path.join(w.stateDir, 'given-up-mail.json')); // a box that never ran this rule
+  w.giveUp('example-old', { last_step: undefined }); // as the adapter before this rule wrote it
   w.start();
   await w.pass(5 * MINUTE);
   assert.equal(w.mails.length, 0);
@@ -95,6 +94,26 @@ test('the ones a box holds from before this rule are not mailed', async (t) => {
   await w.pass(5 * MINUTE);
   assert.equal(w.mails.length, 1);
   assert.equal(w.mails[0].body.includes(ref(rid('example-old'))), false);
+});
+
+test('an adapter that gave nothing up writes nothing; one stopped before the mail still sends it', async (t) => {
+  const w = setup(t);
+  await w.pass(5 * MINUTE);
+  assert.deepEqual(fs.readdirSync(w.stateDir), ['inbound_dead_letter']);
+  w.giveUp('example-one');
+  w.start();
+  await w.pass(5 * MINUTE);
+  assert.equal(w.mails.length, 1);
+});
+
+test('a damaged record of what was told stops nothing: the adapter starts, and tells again rather than never', async (t) => {
+  const w = setup(t);
+  w.giveUp('example-one');
+  fs.writeFileSync(path.join(w.stateDir, 'given-up-mail.json'), '{"told":');
+  w.start();
+  await w.pass(5 * MINUTE);
+  assert.equal(w.mails.length, 1);
+  assert.ok(w.mails[0].body.includes(ref(rid('example-one'))));
 });
 
 test('a mail that fails, or whose end nobody saw, goes again under the same key and with the same messages', async (t) => {
@@ -114,17 +133,6 @@ test('a mail that fails, or whose end nobody saw, goes again under the same key 
   assert.equal(w.mails[3].body.includes(ref(rid('example-one'))), false);
 });
 
-test('a damaged record of what was told stops nothing: the adapter starts, and later ones are told', async (t) => {
-  const w = setup(t);
-  w.giveUp('example-old');
-  fs.writeFileSync(path.join(w.stateDir, 'given-up-mail.json'), '{"told":');
-  w.start();
-  w.giveUp('example-new');
-  await w.pass(5 * MINUTE);
-  assert.equal(w.mails.length, 1);
-  assert.equal(w.mails[0].body.includes(ref(rid('example-old'))), false);
-});
-
 test('fifty given up together are still a mail one can read', async (t) => {
   const w = setup(t);
   await w.pass(5000);
@@ -140,7 +148,6 @@ test('while the record cannot be written, nothing is sent, and it is tried once 
   await w.pass(5000);
   w.giveUp('example-one');
   const file = path.join(w.stateDir, 'given-up-mail.json');
-  fs.rmSync(file);
   fs.mkdirSync(file); // no file can take this name
   await w.pass(4 * MINUTE);
   assert.equal(w.mails.length, 0, 'a mail nobody can mark as sent would go again and again');
