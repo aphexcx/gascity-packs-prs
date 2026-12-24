@@ -108,7 +108,8 @@ func mergeCompanyTargetResult(targets map[string]TargetDelivery, key string, nex
 	if current.Status == companyTargetDelivered || current.Status == companyTargetFailed {
 		return
 	}
-	if current.RequestID != "" && (next.RequestID == "" || next.RequestID != current.RequestID) {
+	newerTry := current.waiting() && next.Attempts > current.Attempts // of a refused line
+	if current.RequestID != "" && next.RequestID != current.RequestID && !newerTry {
 		return
 	}
 	targets[key] = next
@@ -170,9 +171,13 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 		td.Detail = result.detail
 		g.deliveryFailures.Add(1)
 	default:
+		g.deliveryFailures.Add(1)
+		if td.holdRefusedPersonLine(result.detail, td.UpdatedAt) {
+			result.disposition = postRefused
+			return result
+		}
 		td.Status = companyTargetFailed
 		td.Detail = result.detail
-		g.deliveryFailures.Add(1)
 	}
 	return result
 }

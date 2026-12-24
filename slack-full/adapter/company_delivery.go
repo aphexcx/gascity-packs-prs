@@ -70,6 +70,13 @@ type companyGateway struct {
 	// a single step (company_peer_limit.go).
 	peerTurnsMu sync.Mutex
 
+	// after plans the next try of a waiting line (company_person_retry.go) and
+	// returns the function that cancels it. Tests replace it.
+	after func(d time.Duration, f func()) (stop func() bool)
+	// held indexes, per session, the receipts whose line waits for it.
+	heldMu sync.Mutex
+	held   map[string]map[string]heldLine
+
 	// deliveryFailures counts failed target delivery attempts (retryable
 	// pending, definitive 4xx, and attempts-exhausted), surfaced on
 	// /healthz so silent delivery loss is observable.
@@ -407,6 +414,7 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		staleWindow:         companyStaleReclaimWindow,
 		asyncResultTimeout:  companyAsyncResultTimeout,
 		now:                 time.Now,
+		after:               func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
 	}
 	// Phase 4 DM registries: loaded here (never-fatal) against the directory
 	// snapshot so a DM binding / agent-app join can be validated at load. An
@@ -1026,6 +1034,10 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
+		if g.heldBackPersonLine(r, &td, now) {
+			results[key] = td
+			continue
+		}
 		// A prior pass already crossed gc's asynchronous acceptance boundary.
 		// Queue only the correlated event wait: never rerun guards, pointers, or
 		// the POST, because session.message does not expose replay idempotency. The
@@ -1036,7 +1048,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			awaiting = append(awaiting, key)
 			continue
 		}
-		if td.Attempts >= companyMaxDeliveryAttempts {
+		if td.Attempts-td.Refusals >= companyMaxDeliveryAttempts {
 			// Bounded-attempts cap: a target that has failed this many times
 			// is a terminal, visible failure rather than an immortal redrive.
 			td.Status = companyTargetFailed
@@ -1094,7 +1106,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			continue
 		}
 		body := renderCompanyReminder(room, companyReminderAuthorClass(td.Kind), td.Kind, msg.Text, origin.TS, threadRootTS, hydration, r.Synthesis, &ptr)
-		result := g.postCompanyMessage(td, body)
+		result := g.postCompanyMessage(td, markWrittenAt(td, origin.TS, body, now))
 		td.NoticeKind = result.noticeKind
 		td.Attempts++
 		td.UpdatedAt = now
@@ -1167,6 +1179,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			}
 		case postRetryable:
 			log.Printf("company: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
+		case postRefused:
+			logRefusedPersonLine(id, td)
 		default:
 			log.Printf("company: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
 		}
@@ -1190,6 +1204,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		log.Printf("company: finalize %s: %v", id, err)
 		return deliverError
 	}
+	g.settleHeldLines(r)
 	if isTerminalStatus(r.Status) {
 		// delivered / failed / no_delivery: run the terminal visible-ack hook
 		// (👀→✅ / 👀→⚠️+threaded reply / removes-only), then advance the chain.
@@ -1602,6 +1617,7 @@ const (
 	postRetryable                             // transient POST or event-stream failure; retry/reconnect according to correlation state
 	postSessionMissing                        // 404 — the bound session does not exist (self-heal path)
 	postDefinitive                            // any other definitive 4xx / unrecoverable construction error
+	postRefused                               // gc stopped before the paste; a person's line is tried again
 )
 
 // postCompanyMessage POSTs an already-rendered reminder body to the bound
@@ -2354,6 +2370,9 @@ func (g *companyGateway) recoverPending() error {
 		}
 		eligible = append(eligible, rec)
 	}
+	for _, rec := range pending {
+		g.noteHeldLines(rec, false)
+	}
 	chains, rest := g.orderPendingForReplay(eligible)
 	for _, c := range chains {
 		g.triggerChain(c)
@@ -2523,6 +2542,13 @@ func sweepEligible(r *IngressReceipt, now time.Time, window time.Duration) bool 
 	if asyncResultPending(r) {
 		return true
 	}
+	// A waiting line is posted by its own timer. The sweep covers a timer that
+	// found no free slot, and one lost with the process.
+	for _, td := range r.Targets {
+		if td.waiting() && !now.Before(td.RetryAt) {
+			return true
+		}
+	}
 	if r.UpdatedAt.IsZero() {
 		return true
 	}
@@ -2531,7 +2557,7 @@ func sweepEligible(r *IngressReceipt, now time.Time, window time.Duration) bool 
 
 func asyncResultPending(r *IngressReceipt) bool {
 	for _, td := range r.Targets {
-		if td.Status == companyTargetPending && td.RequestID != "" {
+		if td.Status == companyTargetPending && td.RequestID != "" && !td.waiting() {
 			return true
 		}
 	}

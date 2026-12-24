@@ -220,6 +220,11 @@ type TargetDelivery struct {
 	// recovery watches the event stream and must never POST the message again.
 	RequestID   string `json:"request_id,omitempty"`
 	EventCursor string `json:"event_cursor,omitempty"`
+	// Refusals counts the tries gc refused before it pasted anything. RetryAt
+	// is set while the line waits for its next try; RequestID then names the
+	// refused one, whose result is known, and only a newer try replaces it.
+	Refusals int       `json:"refusals,omitempty"`
+	RetryAt  time.Time `json:"retry_at,omitzero"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.
