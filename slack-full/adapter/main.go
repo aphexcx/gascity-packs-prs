@@ -679,6 +679,12 @@ type config struct {
 	// "city=http://127.0.0.1:8377,other=http://127.0.0.1:8374". The
 	// adapter's own city never needs an entry.
 	companyCityAPIs map[string]string
+	// companyLateLineReaders maps a session to the one that is mailed, and
+	// woken, when a person's line does not reach it (company_late_notice.go).
+	companyLateLineReaders map[string]string
+	// mentionOnlyOrder keeps the lines of one session in their order on the
+	// mention-only road; nil keeps none (tests).
+	mentionOnlyOrder *mentionOnlyOrder
 
 	// companySelfBotUserID is the switchboard app's own bot user id,
 	// excluded from wake routing so the switchboard never wakes itself.
@@ -1255,6 +1261,11 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	cfg.companyAgentAppsPath = envOrFn("SLACK_COMPANY_AGENT_APPS_PATH", defaultCompanyAgentAppsPath)
 	cfg.companyIngressDir = envOrFn("SLACK_COMPANY_INGRESS_DIR", defaultCompanyIngressDir)
 	cfg.companySelfBotUserID = getenv("SLACK_SWITCHBOARD_BOT_USER_ID")
+	readers, err := parseLateLineReaders(getenv("SLACK_COMPANY_LATE_LINE_READERS"))
+	if err != nil {
+		return cfg, err
+	}
+	cfg.companyLateLineReaders = readers
 	if raw := getenv("SLACK_COMPANY_CITY_APIS"); raw != "" {
 		cfg.companyCityAPIs = make(map[string]string)
 		for _, pair := range strings.Split(raw, ",") {
@@ -2075,10 +2086,12 @@ func main() {
 	// gate switch and the drain flag, all set by now.
 	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
 	cfg.sessionIdentities = newSessionIdentities()
+	cfg.mentionOnlyOrder = &mentionOnlyOrder{}
 	companyGW := newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	if rerr != nil {
 		companyGW.setStoreError(rerr)
 	}
+	companyGW.sendLateNotice = lateNoticeMailer(cfg)
 	cfg.companyGateway = companyGW
 	companyHealthStatus.Store(companyGW)
 	log.Printf("company gateway: directory=%s bindings=%s dm_bindings=%s agent_apps=%s ingress=%s self_bot=%q dir_loaded=%v bindings_loaded=%v dm_bindings_loaded=%v registered_agent_apps=%d verify_sessions=%v store_ready=%v",
@@ -5146,6 +5159,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			}
 			defer dispatchInflightWG.Done()
 			lane := mentionOnlyLaneFor(cfg, "mention-only:", nil)
+			lane.person = true
 			o := deliverMentionOnlyOutcomes(cfg, targets, inbound, lane)
 			firstAttemptFailed <- len(o.failed) > 0
 			if len(o.failed)+len(o.uncertain) == 0 {

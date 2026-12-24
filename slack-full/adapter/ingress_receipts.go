@@ -225,6 +225,13 @@ type TargetDelivery struct {
 	// refused one, whose result is known, and only a newer try replaces it.
 	Refusals int       `json:"refusals,omitempty"`
 	RetryAt  time.Time `json:"retry_at,omitzero"`
+	// PostedAt is the time of the last post while its end is not known; it is
+	// on disk before the post is made. FirstPostAt is the time of the first
+	// one. MayBeInPane: gc said the text may stand in the input line, so the
+	// line is never posted again (company_unknown_end.go).
+	PostedAt    time.Time `json:"posted_at,omitzero"`
+	FirstPostAt time.Time `json:"first_post_at,omitzero"`
+	MayBeInPane bool      `json:"may_be_in_pane,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.
@@ -304,6 +311,11 @@ type IngressReceipt struct {
 	ThreadParticipantAgent string                    `json:"thread_participant_agent,omitempty"`
 	Targets                map[string]TargetDelivery `json:"targets,omitempty"`
 	Reason                 string                    `json:"reason,omitempty"` // parked/no_delivery/failed detail
+	// LateNoticed lists the sessions whose late line was told about, and
+	// LateWarned says that the message carries the warning sign for it
+	// (company_late_notice.go).
+	LateNoticed []string `json:"late_noticed,omitempty"`
+	LateWarned  bool     `json:"late_warned,omitempty"`
 	// Hydration is the frozen context bundle (verified human root +
 	// bounded untrusted excerpt) fetched ONCE at first delivery so redrives
 	// re-render byte-identical reminders under the same Idempotency-Key
@@ -375,6 +387,9 @@ type MentionOnlyLaneIntent struct {
 type MentionOnlyPendingTarget struct {
 	SessionID string `json:"session_id"`
 	Reason    string `json:"reason"`
+	// NotThere: the last run ended knowing that the line is not in the
+	// session. Without it the next start looks before it posts.
+	NotThere bool `json:"not_there,omitempty"`
 }
 
 // NewIngressReceiptStore opens (creating if needed) the receipt directory

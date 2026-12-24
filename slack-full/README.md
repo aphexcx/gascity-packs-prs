@@ -612,6 +612,54 @@ bots, archived channels and permanent edit refusals end that incident's notice.
 
 For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and less than a day old. The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
+### Lines for seats and mention-only sessions
+
+A person's line in an imported company room, a seat's DM or group DM, or on the
+mention-only road goes to gc as a session message. gc accepts it first and
+looks at the session's pane afterwards. The adapter goes by what happened to the
+line:
+
+- **gc put nothing into the session** (a prompt's hooks run there, the composer
+  cannot be read or holds another paste, a prompt waits for its answer, gc is
+  down or answers 429 or 503). The line is posted again, at most 30 seconds
+  apart, until it lands. Newer lines of the same session wait behind it, also
+  after a restart.
+- **Nobody knows whether it landed** (no answer to the post, no result, gc's own
+  limit of four minutes ran out). gc often delivers such a post later, so the
+  adapter does not post again on a guess. It looks for the line in the
+  session's transcript. Found, it is delivered. Certainly not there once gc is
+  done with the post, it is posted again.
+- **gc says the text may stand in the input line.** It is never posted again,
+  and holds no newer line back.
+
+"Certainly not there" needs three things: the transcript reaches back to before
+the post, the line is not in gc's own queue (`.gc/nudges/state.json`), and the
+session has read its input since, because it ended its turn or went on after a
+tool result. Without them the line waits. Ten minutes after it came in it ends
+as `unknown` and holds no newer line back. This is always so for a session in
+another city, whose queue the adapter cannot read, and for a Codex session,
+whose transcript does not show when a turn ends.
+
+A copy that did not land at once says first when the line was written. From
+three minutes on it begins with `LATE COPY, not a new message`.
+
+When a person's line has not landed after ten minutes, or ended without landing,
+the adapter tells about it once: a mail with a wake to a second reader, and a
+mail without a wake to the session itself, because its pane is what did not take
+the line. The message in Slack carries a warning sign until the line lands.
+Lines that wait behind another share its mail.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SLACK_COMPANY_LATE_LINE_READERS` | empty | `session=reader` pairs, separated by commas: who is mailed, and woken, when a line does not reach that session. `*=reader` names the reader of every other session; without it that is `mayor`. Name a reader for `mayor` too: a session's own pane is not woken. |
+
+Known limits: two lines written within the same moment are posted side by side,
+so the newer one can land while the older one is refused. On the mention-only
+road outside company rooms the waiting lines are kept in memory only; a restart
+drops them, with a warning sign on the message. A company bot's line follows the
+same rules for an unknown end, but gives up after twelve tries, or after ten
+minutes on the mention-only road, and nobody is mailed.
+
 ### Messages in flight across a session handoff
 
 When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
@@ -1114,8 +1162,9 @@ conclusion. A provisional delivery never outranks a confirmed one, a gc
 inbound or a company pointer (it is used only when the session has no other
 delivery), so a session answering another conversation cannot send a
 `--thread-current` upload into a room whose injection gc has not delivered. A `no_route` receipt, or a held injection gc
-concludes lost, removes the delivery and marks the message ⚠️; an accepted
-injection whose result the adapter never learns is not posted again and
+concludes lost, removes the delivery and marks the message ⚠️. An
+injection whose end the adapter does not know is looked for in the session
+([above](#lines-for-seats-and-mention-only-sessions)); given up, it
 stays provisional, with ⚠️ (gp-00be). The
 reminder itself prescribes the bindingless
 `gc slack publish-to-channel --conversation-id C… --thread-ts <root>`

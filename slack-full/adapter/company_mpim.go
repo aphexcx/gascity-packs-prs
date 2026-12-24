@@ -327,7 +327,7 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
-		if g.heldBackPersonLine(r, &td, now) {
+		if g.heldBack(r, &td, now) {
 			results[key] = td
 			continue
 		}
@@ -422,10 +422,16 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 			continue
 		}
 		body := renderCompanyMpimReminder(td.Agent, msg.Text, origin.TS, threadRootTS, hydration, &ptr)
-		result := g.postCompanyMessage(td, markWrittenAt(td, origin.TS, body, now))
+		body = markWrittenAt(td, origin.TS, body, now)
+		if post, err := g.persistPost(r, key, &td); err != nil {
+			log.Printf("company mpim: record the post receipt=%s session=%s: %v", id, td.Session, err)
+			return deliverError
+		} else if !post {
+			results[key] = td
+			continue
+		}
+		result := g.postCompanyMessage(td, body)
 		td.NoticeKind = result.noticeKind
-		td.Attempts++
-		td.UpdatedAt = now
 		if result.disposition == postAccepted {
 			if err := g.persistCompanyMessageAcceptance(r, key, &td, result); err != nil {
 				log.Printf("company mpim: persist async acceptance receipt=%s session=%s request=%q: %v", id, td.Session, result.requestID, err)
@@ -452,16 +458,13 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 				g.tryBoot(r, td)
 			}
 			results[key] = td
-		case postRetryable:
-			td.Status = companyTargetPending
-			td.Detail = result.detail
-			g.deliveryFailures.Add(1)
-			log.Printf("company mpim: delivery pending receipt=%s session=%s attempts=%d: %s", id, td.Session, td.Attempts, result.detail)
+		case postRefused, postUnknown:
+			g.settlePost("company mpim", id, &td, result)
 			results[key] = td
 		case postSessionMissing:
 			// 404: keep pending and self-heal (re-resolve stale dm_binding or
 			// materialize the cold session) rather than failing the target.
-			td.Status = companyTargetPending
+			td.Status, td.PostedAt = companyTargetPending, time.Time{}
 			td.Detail = companyDetailSessionMissing
 			heal := g.healSessionMissing(r, nil, key, td)
 			recordHeal(results, removeKeys, key, heal)
@@ -487,8 +490,8 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 			}
 		case postRetryable:
 			log.Printf("company mpim: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		case postRefused:
-			logRefusedPersonLine(id, td)
+		case postRefused, postUnknown:
+			logHeldLine("company mpim", id, td)
 		default:
 			log.Printf("company mpim: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
 		}
@@ -513,6 +516,7 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 		return deliverError
 	}
 	g.settleHeldLines(r)
+	g.tellAboutLateLines(r)
 	if isTerminalStatus(r.Status) {
 		g.applyTerminalAck(r)
 		return deliverTerminal

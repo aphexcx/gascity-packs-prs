@@ -159,9 +159,17 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 	if td.Status == companyTargetFailed {
 		return companyPostResult{disposition: postDefinitive, detail: td.Detail}
 	}
-	result := g.awaitCompanyMessageResult(*td)
+	if td.PostedAt.IsZero() { // accepted by an adapter that did not record it
+		td.PostedAt = td.UpdatedAt
+	}
+	limit := g.asyncResultTimeout
+	if limit <= 0 {
+		limit = companyAsyncResultTimeout
+	}
+	result := g.awaitCompanyMessageResult(*td, resultWait(limit, td.PostedAt, g.now()))
 	td.NoticeKind = result.noticeKind
-	td.UpdatedAt = g.now().UTC()
+	now := g.now().UTC()
+	td.UpdatedAt = now
 	switch result.disposition {
 	case postDelivered:
 		td.Status = companyTargetDelivered
@@ -170,10 +178,13 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 		td.Status = companyTargetPending
 		td.Detail = result.detail
 		g.deliveryFailures.Add(1)
+		if now.Sub(td.PostedAt) >= companyPostSettled {
+			result.disposition = postUnknown // gc will not name a result any more
+			td.endUnknown(result.detail, now)
+		}
 	default:
 		g.deliveryFailures.Add(1)
-		if td.holdRefusedPersonLine(result.detail, td.UpdatedAt) {
-			result.disposition = postRefused
+		if result.disposition = td.endOfPaste(result, now); result.disposition != postDefinitive {
 			return result
 		}
 		td.Status = companyTargetFailed
@@ -186,7 +197,7 @@ func (g *companyGateway) settleCompanyAsyncTarget(td *TargetDelivery) companyPos
 // the terminal result of one already-accepted session.message request. Stream
 // interruption is retryable and never causes another POST because RequestID
 // remains on the target.
-func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery) companyPostResult {
+func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery, wait time.Duration) companyPostResult {
 	if strings.TrimSpace(td.RequestID) == "" {
 		return companyPostResult{disposition: postDefinitive, detail: "missing async request_id"}
 	}
@@ -200,11 +211,7 @@ func (g *companyGateway) awaitCompanyMessageResult(td TargetDelivery) companyPos
 	}
 	target := fmt.Sprintf("%s/v0/city/%s/events/stream?after_seq=%s",
 		strings.TrimRight(apiBase, "/"), url.PathEscape(targetCity), url.QueryEscape(cursor))
-	timeout := g.asyncResultTimeout
-	if timeout <= 0 {
-		timeout = companyAsyncResultTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
