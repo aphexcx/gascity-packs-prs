@@ -177,6 +177,103 @@ func TestMentionOnlyLinesKeepTheirOrderOverARestart(t *testing.T) {
 	}
 }
 
+// outsiderPosts counts the posts to the mention-only session.
+func (l *restartedLane) outsiderPosts() (n int) {
+	l.gc.mu.Lock()
+	defer l.gc.mu.Unlock()
+	for _, session := range l.gc.sessions {
+		if session == "outsider-session" {
+			n++
+		}
+	}
+	return n
+}
+
+// The mention copy of a message can post the line before the message has a
+// receipt. When the adapter stops then, the receipt says only that the lane was
+// not finished. The next start looks for the line before it posts it (gp-df84w).
+func TestMentionOnlyLineOfAnUnfinishedLaneIsLookedFor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		landed, twin bool
+		posts        int
+	}{
+		"it landed":                      {landed: true},
+		"it did not land":                {posts: 1},
+		"it landed, a copy comes in too": {landed: true, twin: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newRestartedLane(t, func(int, string, string) string { return "" })
+			var ev slackMessageEvent
+			var origin ReceiptOrigin
+			l.left(t, "<@"+companyMOBotUserID+"> line one", func(r *IngressReceipt) {
+				r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID, Run: "earlier"}
+				_ = json.Unmarshal(r.Event, &ev)
+				origin = r.Origin
+			})
+			if tc.landed {
+				l.gc.mu.Lock()
+				l.gc.entries["outsider-session"] = []pasteEntry{{l.clock.now(), formatMentionOnlyReminder(l.gw.cfg, externalInboundMessage{ProviderMessageID: ev.TS, Text: "line one",
+					Conversation: conversationRef{ConversationID: testChannelID}, Actor: externalActor{ID: ev.User}}, mentionOnlyReasonBotMention, "")}}
+				l.gc.mu.Unlock()
+			}
+			l.clock.sleep(l.gw.cfg, time.Minute)
+			l.start(t)
+			if tc.twin {
+				admitCompanyRoomAppMention(t, l.companyHarness, ev)
+			}
+			var r *IngressReceipt
+			waitUntil(t, func() bool {
+				r, _ = l.receipts.Get(origin)
+				return r != nil && len(r.MentionOnlyDelivered) == 1
+			})
+			if posts := l.outsiderPosts(); posts != tc.posts || len(r.MentionOnlyPending) != 0 || r.MentionOnlyLane != nil {
+				t.Fatalf("posts=%d pending=%+v lane=%+v, want %d posts and nothing left", posts, r.MentionOnlyPending, r.MentionOnlyLane, tc.posts)
+			}
+		})
+	}
+}
+
+// A mention that comes in while the adapter starts is posted after the lines of
+// the last run, however long the start takes. When the adapter stops before that,
+// it is not posted at all: the message's own copy was refused, so Slack sends it
+// again (gp-df84w).
+func TestMentionWaitsForTheStart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		noStore, stops bool
+	}{
+		"the start takes long":                     {},
+		"the receipts cannot be read at first":     {noStore: true},
+		"the adapter stops first":                  {stops: true},
+		"the adapter stops first, no receipts yet": {stops: true, noStore: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newRestartedLane(t, func(int, string, string) string { return "" })
+			l.left(t, "<@"+companyMOBotUserID+"> line one", pendingEntry(true))
+			l.clock.sleep(l.gw.cfg, time.Second)
+			if tc.noStore {
+				l.gw.receipts.Store(nil)
+			}
+			admitCompanyRoomAppMention(t, l.companyHarness, humanMessage(slackTSFromTime(l.clock.now()), "<@"+companyMOBotUserID+"> line three"))
+			time.Sleep(300 * time.Millisecond)
+			if tc.stops {
+				l.gw.cfg.draining.Store(true)
+				l.wait()
+			}
+			if posts := l.outsiderPosts(); posts != 0 {
+				t.Fatalf("%d posts before the start is through, want none", posts)
+			}
+			if tc.stops {
+				return
+			}
+			l.gw.receipts.Store(l.receipts)
+			l.start(t)
+			if got := l.landedLines(2); !slices.Equal(got, []string{"line one", "line three"}) {
+				t.Fatalf("landed: %q, want line one before line three", got)
+			}
+		})
+	}
+}
+
 // The ten minutes after which somebody is told about a line run from the time it
 // came in. A restart does not begin them again.
 func TestMentionOnlyLateLineKeepsItsAgeOverARestart(t *testing.T) {

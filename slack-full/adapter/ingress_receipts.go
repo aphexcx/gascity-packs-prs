@@ -388,6 +388,10 @@ type IngressReceipt struct {
 type MentionOnlyLaneIntent struct {
 	AppID     string `json:"app_id,omitempty"`
 	BotUserID string `json:"bot_user_id,omitempty"`
+	// Run is the run of the adapter that admitted the message. A line of
+	// another run may have been posted: the message's app_mention copy does
+	// not wait for the receipt.
+	Run string `json:"run,omitempty"`
 }
 
 // MentionOnlyPendingTarget is one undelivered mention-only injection: the
