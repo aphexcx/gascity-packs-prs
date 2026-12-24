@@ -1685,7 +1685,7 @@ func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) comp
 		// the target pending and runs the self-heal pipeline (re-resolve the
 		// stale binding, or materialize the cold session) rather than failing it.
 		return companyPostResult{disposition: postSessionMissing, detail: detail, noticeKind: noticeKind}
-	case gcTookNothing(resp):
+	case gcTookNothing(resp, respBody):
 		return companyPostResult{disposition: postRefused, detail: detail, noticeKind: noticeKind}
 	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout:
 		// Definitive 4xx: rejected on its merits, do not retry.
@@ -2284,7 +2284,13 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 					continue
 				}
 			}
-			if err := g.recoverPending(); err != nil {
+			// Both roads put the lines that wait on record before the barrier
+			// opens, so that no newer one goes ahead of them.
+			replays, err := g.mentionOnlyReplays()
+			if err == nil {
+				err = g.recoverPending()
+			}
+			if err != nil {
 				log.Printf("company: startup recovery scan failed: %v; retrying in %s", err, companyRecoveryRetryInterval)
 				select {
 				case <-ctx.Done():
@@ -2295,7 +2301,7 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 			}
 			g.barrier.Store(true)
 			log.Printf("company: startup recovery complete; admission barrier open")
-			g.replayMentionOnlyPending()
+			g.replayMentionOnly(replays)
 			go g.runSweep(ctx)
 			return
 		}

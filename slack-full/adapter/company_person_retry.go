@@ -64,6 +64,10 @@ const (
 	companyDetailBehindOlderLine = "waiting_behind_an_older_line"
 	// companyLateCopyAge is the age from which a copy is called late.
 	companyLateCopyAge = 3 * time.Minute
+
+	// The beginnings of the line that markLateCopy puts before a reminder.
+	lateCopyMark   = "LATE COPY, not a new message."
+	triedAgainMark = "This message was written at"
 )
 
 // waiting reports a target whose next step is planned: another post, or a look
@@ -98,6 +102,9 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 	if td.RequestID != "" && !td.waiting() {
 		return false // the caller waits for gc's result
 	}
+	// A line that is looked for can hold no newer one (holdsNewerLines), so on
+	// record it does not wait yet. The look changes td, not the record.
+	onRecord := td.waiting() && !td.postUnanswered()
 	if td.postUnanswered() {
 		if now.Before(td.RetryAt) || !g.resolveUnknownEnd(r, td) {
 			return true
@@ -106,7 +113,6 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 		td.RetryAt = now
 	}
 	if !isPeerKind(td.Kind) && g.olderLineHeld(r, *td) {
-		onRecord := td.waiting()
 		td.Detail, td.RetryAt = companyDetailBehindOlderLine, now.Add(companyPersonRetryPace[len(companyPersonRetryPace)-1])
 		if !onRecord {
 			g.recordHeld(r, key, *td)
@@ -311,9 +317,9 @@ func markLateCopy(ts, body string, retried bool, now time.Time) string {
 	var mark string
 	switch {
 	case age >= companyLateCopyAge:
-		mark = fmt.Sprintf("LATE COPY, not a new message. It was written at %s, %s ago. Check whether it still holds before you act on it.", at, ageInWords(age))
+		mark = lateCopyMark + fmt.Sprintf(" It was written at %s, %s ago. Check whether it still holds before you act on it.", at, ageInWords(age))
 	case retried:
-		mark = fmt.Sprintf("This message was written at %s, %s ago. The session could not take it until now.", at, ageInWords(age))
+		mark = triedAgainMark + fmt.Sprintf(" %s, %s ago. The session could not take it until now.", at, ageInWords(age))
 	default:
 		return body
 	}

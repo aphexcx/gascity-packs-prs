@@ -28,14 +28,17 @@ const mentionOnlyMailTries = 20
 
 // mentionOnlyOpen is what the lane knows about a target it is not done with.
 type mentionOnlyOpen struct {
-	since    time.Time // the lane took it
-	reminder string    // as first rendered; names in it are looked up again elsewhere
+	// since is when the line came in: the receipt's time where it has one, so
+	// that a restart does not begin again, and else when the lane took it. No
+	// copy of the line in the session is older.
+	since    time.Time
+	reminder string // as first rendered; names in it are looked up again elsewhere
 	// postedAt is the last post while its end is not known; lookFrom is the
-	// time from which a copy in the session counts.
+	// time to which the transcript must reach back to show that it is absent.
 	postedAt, lookFrom time.Time
 	refusedAt          time.Time // see TargetDelivery.RefusedAt
-	nextLook           time.Time
-	inPane             bool // the text may stand in the input line
+	looked, nextLook   time.Time // the last look that proved nothing, and the next
+	inPane             bool      // the text may stand in the input line
 	retried            bool
 	replayed           bool // an earlier run of the adapter may have posted it
 	unsure             bool // a post before the last one had no known end
@@ -44,15 +47,16 @@ type mentionOnlyOpen struct {
 
 // openMentionOnly starts a target whose claim the lane just took. An earlier
 // run can have posted a replayed one at the latest before this start.
-func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
+func openMentionOnly(t *mentionOnlyTarget, reminder string) {
 	now := mentionOnlyNow()
-	t.open = &mentionOnlyOpen{since: now, reminder: reminder}
-	if t.replayed {
+	o := &mentionOnlyOpen{since: now, reminder: reminder}
+	if !t.cameIn.IsZero() && t.cameIn.Before(now) {
+		o.since = t.cameIn
+	}
+	if t.open = o; t.replayed {
 		t.replayed = false
-		if written, ok := ingestionPublishTime(ts); ok {
-			t.open.postedAt, t.open.lookFrom, t.open.replayed = now, written, true
-			t.detail = "an earlier run of the adapter may have posted it"
-		}
+		o.postedAt, o.lookFrom, o.replayed = now, o.since, true
+		t.detail = "an earlier run of the adapter may have posted it"
 	}
 }
 
@@ -71,20 +75,22 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 	}
 	if !o.postedAt.IsZero() {
 		still := mentionOnlyPost{uncertain: true, request: t.request, detail: t.detail}
-		if mentionOnlyNow().Before(o.nextLook) {
+		began := mentionOnlyNow()
+		if began.Before(o.nextLook) {
 			return still
 		}
 		idle, busy := settleTimes(o.postedAt, o.refusedAt)
 		where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
-			now: mentionOnlyNow(), matchFrom: o.lookFrom, coverFrom: o.lookFrom, idle: idle, busy: busy,
-			match: mentionOnlyMatch(cfg, inbound, o.reminder), maybe: mentionOnlyMaybe(inbound, o.replayed)})
+			now: began, matchFrom: o.since, coverFrom: o.lookFrom, idle: idle, busy: busy,
+			match: mentionOnlyMatch(inbound), maybe: mentionOnlyMaybe(inbound, o.replayed)})
 		if where == lineLanded {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true}
 		}
 		if where == lineUnproven || o.inPane {
 			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: %v", session, ts, err)
+			o.looked = began
 			if now := mentionOnlyNow(); now.Sub(o.since) >= companyLateLineAge {
-				o.nextLook = now.Add(companyLateLook)
+				o.nextLook = lateLookAt(began, now, idle, busy)
 			}
 			return still
 		}
@@ -97,19 +103,6 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 	now := mentionOnlyNow() // the look can take a minute
 	o.postedAt, o.lookFrom = now, now
 	return postMentionOnlyInjection(cfg, session, markLateCopy(ts, o.reminder, o.retried, now), lane.confirm, inbound)
-}
-
-// mentionOnlyMatch recognizes a line's reminder in a text a session was given.
-// gc can fold several reminders into one text, without their tags.
-func mentionOnlyMatch(cfg config, inbound externalInboundMessage, reminder string) func(string) bool {
-	if cfg.minimalInjection() {
-		text := strings.TrimPrefix(strings.TrimSpace(reminder), "<system-reminder>")
-		text = strings.TrimSpace(strings.TrimSuffix(text, "</system-reminder>"))
-		return func(s string) bool { return strings.Contains(s, text) }
-	}
-	message := " (ts=" + neutralizeMarkupBoundaries(inbound.ProviderMessageID) + "; thread="
-	reply := "--conversation-id " + neutralizeMarkupBoundaries(inbound.Conversation.ConversationID) + " "
-	return func(s string) bool { return strings.Contains(s, message) && strings.Contains(s, reply) }
 }
 
 // mentionOnlyMaybe recognizes a text that may be the line as an earlier run of
@@ -147,11 +140,11 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	} else if o.inPane = o.inPane || p.inPane; p.failed {
 		o.refusedAt = now
 	}
-	idle, _ := settleTimes(o.postedAt, o.refusedAt)
+	_, busy := settleTimes(o.postedAt, o.refusedAt)
 	if lane.person && (p.refused || !o.refusedAt.IsZero()) {
 		limit = companyMentionOnlyReplayMaxAge
 	}
-	giveUp := age >= limit && (p.refused || p.failed || !now.Before(idle))
+	giveUp := age >= limit && (p.refused || p.failed || !o.looked.Before(busy))
 	if lane.person {
 		cfg.mentionOnlyOrder.set(session, ts, !giveUp && !o.inPane && (p.refused || age < companyLateLineAge))
 	}

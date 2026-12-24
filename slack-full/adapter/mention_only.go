@@ -674,9 +674,11 @@ type mentionOnlyTarget struct {
 	request *mentionOnlyAcceptance
 	// open is set while the lane holds the target's claim and is not done with
 	// it (mention_only_open.go). replayed marks a target that an earlier run of
-	// the adapter left pending, so it may have been posted already.
+	// the adapter left pending, so it may have been posted already. cameIn is
+	// when the line's receipt was made; zero without one.
 	open     *mentionOnlyOpen
 	replayed bool
+	cameIn   time.Time
 	detail   string // what gc said last
 }
 
@@ -940,7 +942,7 @@ func postMentionOnlyInjection(cfg config, sessionID, body string, confirm mentio
 		log.Printf("mention-only dispatch: %s -> %s: %s", target, resp.Status, string(respBody))
 		detail := boundCompanyAsyncDetail(resp.Status + ": " + string(respBody))
 		switch {
-		case gcTookNothing(resp):
+		case gcTookNothing(resp, respBody):
 			return mentionOnlyPost{refused: true, detail: detail}
 		case resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout:
 			return mentionOnlyPost{uncertain: true, detail: detail}
@@ -1255,7 +1257,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				ReceivedAt:  inbound.ReceivedAt,
 				Provisional: true,
 			})
-			openMentionOnly(&t, ts, body)
+			openMentionOnly(&t, body)
 		}
 		p := stepMentionOnly(cfg, lane, &t, inbound)
 		verdict := p.receipt.verdict(cfg.deliveryReceiptGate)

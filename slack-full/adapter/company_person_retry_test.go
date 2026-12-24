@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -85,6 +86,8 @@ type pasteGC struct {
 	start      time.Time
 	conflict   string          // the body of a refused post; "" is a prompt that waits
 	pane       string          // the end of every session's pane; "" is an empty input line
+	working    bool            // the sessions are in the middle of a turn
+	open       atomic.Int32    // requests gc has not answered yet
 	onLook     func()          // runs when a transcript is read
 	blocked    map[string]bool // sessions whose posts never get a result while the caller waits
 	sessions   []string        // of the posts
@@ -107,6 +110,8 @@ func newPasteGC(t *testing.T, refuse func(n int, session, body string) string) (
 }
 
 func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
+	gc.open.Add(1)
+	defer gc.open.Add(-1)
 	switch {
 	case isDeliverPost(r):
 		raw, _ := io.ReadAll(r.Body)
@@ -211,9 +216,13 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		return map[string]any{"type": "user", "uuid": fmt.Sprintf("entry-%d", i), "timestamp": at.UTC().Format(time.RFC3339Nano),
 			"message": map[string]any{"role": "user", "content": text}}
 	}
+	stop := "end_turn"
+	if gc.working {
+		stop = "tool_use"
+	}
 	answer := func(at time.Time) map[string]any {
 		return map[string]any{"type": "assistant", "uuid": "answer", "timestamp": at.UTC().Format(time.RFC3339Nano),
-			"message": map[string]any{"role": "assistant", "stop_reason": "end_turn"}}
+			"message": map[string]any{"role": "assistant", "stop_reason": stop}}
 	}
 	first := gc.start.Add(-time.Hour)
 	if gc.transcript == "starts later" {
@@ -642,6 +651,41 @@ func TestRefusalAfterAnUnknownEndLeadsToALook(t *testing.T) {
 	}
 	if got := h.status(t, origin); got != ingressStatusDelivered {
 		t.Fatalf("receipt = %q, want delivered", got)
+	}
+}
+
+// A line of more than ten minutes holds no newer one while it is looked for.
+// Once the look found it nowhere and it waits behind an older line, it holds
+// them again, and the record says so at once: the rest of the pass can take
+// minutes (gp-pxpqs).
+func TestLineFoundNowhereIsOnRecordAsWaitingAtOnce(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	h.say(t, "line one")
+	h.advance(time.Second)
+	second := h.say(t, "line two")
+	h.advance(companyLateLineAge + time.Minute)
+	r, _ := h.receipts.Get(second)
+	for key, td := range r.Targets { // gc refused its last post in words nobody knows
+		td.Attempts, td.Refusals, td.Detail = 1, 1, "message_failed: something new"
+		td.FirstPostAt, td.PostedAt, td.RefusedAt = h.now().Add(-2*time.Minute), h.now().Add(-2*time.Minute), h.now().Add(-time.Minute)
+		td.RetryAt = h.now().Add(-time.Second)
+		r.Targets[key] = td
+	}
+	if err := h.receipts.Update(r); err != nil {
+		t.Fatal(err)
+	}
+	const session = "\x00ollie-main"
+	if holdsNewerLines(r, session, h.now()) {
+		t.Fatal("a line that is still looked for after ten minutes holds the newer ones")
+	}
+	for key, td := range r.Targets {
+		if !h.gw.heldBack(r, key, &td, h.now()) || td.Detail != companyDetailBehindOlderLine {
+			t.Fatalf("the line does not wait behind the older one: %+v", td)
+		}
+	}
+	if r, _ = h.receipts.Get(second); !holdsNewerLines(r, session, h.now()) {
+		t.Fatalf("on record it does not hold the newer lines: %+v", r.Targets)
 	}
 }
 

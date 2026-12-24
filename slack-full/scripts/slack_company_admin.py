@@ -233,13 +233,87 @@ def _collect_local_state(
     }
 
 
+# The adapter takes no mention-only line up again after a day
+# (companyMentionOnlyReplayMaxAge).
+_MENTION_ONLY_MAX_AGE_MINUTES = 24 * 60
+
+
+def _open_target_state(target: dict[str, Any]) -> str:
+    """What a pending target waits for. The adapter keeps it in these fields
+    (``TargetDelivery``)."""
+    if target.get("may_be_in_pane"):
+        return "may stand in the input line"
+    if target.get("posted_at"):
+        if target.get("refused_at"):
+            return "refused, looked for first"
+        if target.get("request_id") and not target.get("retry_at"):
+            return "accepted, no result yet"
+        return "nobody knows whether it landed"
+    if target.get("retry_at"):
+        if target.get("detail") == "waiting_behind_an_older_line":
+            return "waits behind an older line"
+        return "refused, tried again"
+    return "not posted yet"
+
+
+def _open_lines() -> list[dict[str, Any]]:
+    """The lines on record that the adapter is not done with, oldest first.
+
+    Read from the receipts themselves, so that it also answers while the
+    adapter is stopped. A receipt that cannot be read is an error: an empty list
+    has to mean that nothing is open.
+    """
+    folder = outbound.ingress_dir()
+    try:
+        names = sorted(name for name in os.listdir(folder) if name.endswith(".json"))
+    except OSError as exc:
+        raise AdminError(f"company-status: cannot read the receipts in {folder}: {exc.strerror}") from exc
+    now = outbound._now()
+    found: list[dict[str, Any]] = []
+    for name in names:
+        receipt = outbound._read_json(folder / name)
+        if receipt is None and not (folder / name).exists():
+            continue  # the adapter removed it meanwhile
+        received = outbound._parse_rfc3339((receipt or {}).get("received_at", ""))
+        if receipt is None or received is None:
+            raise AdminError(f"company-status: cannot read the receipt {folder / name}")
+        age = int((now - received).total_seconds() // 60)
+
+        def add(road: str, session: str, state: str) -> None:
+            found.append({"receipt": receipt.get("id", name[:-5]), "road": road,
+                          "session": session, "state": state, "age_minutes": age})
+
+        if receipt.get("status") in ("received", "routing"):
+            targets = [t for t in (receipt.get("targets") or {}).values() if t.get("status") == "pending"]
+            for target in sorted(targets, key=lambda t: t.get("session") or ""):
+                add("company", target.get("session") or "", _open_target_state(target))
+            if not receipt.get("targets"):
+                add("company", "", "no session chosen yet")
+        if age > _MENTION_ONLY_MAX_AGE_MINUTES:
+            continue
+        for entry in receipt.get("mention_only_pending") or []:
+            add("mention-only", entry.get("session_id") or "",
+                "refused or waiting, tried again" if entry.get("not_there") else "nobody knows whether it landed")
+        if receipt.get("mention_only_lane"):
+            add("mention-only", "", "no session chosen yet")
+    return sorted(found, key=lambda line: -line["age_minutes"])
+
+
 def cmd_company_status(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="slack company-status")
+    parser.add_argument("--open", action="store_true",
+                        help="List only the lines the adapter is not done with, without their text")
     parser.add_argument("--receipt", default="", help="Scope receipts to one receipt id")
     parser.add_argument("--origin", default="", help="<team>:<channel>:<ts>")
     parser.add_argument("--root", default="", help="<team>:<channel>:<root_ts>")
     parser.add_argument("--status", default="", help="Filter receipts by status")
     args = parser.parse_args(argv)
+    if args.open:
+        if args.receipt or args.origin or args.root or args.status:
+            parser.error("--open takes no filter: it answers for all lines of this adapter")
+        lines = _open_lines()
+        print(json.dumps({"count": len(lines), "open": lines}, indent=2))
+        return 0
 
     origin_filter = _parse_triple(args.origin, what="origin") if args.origin else None
     root_filter = _parse_triple(args.root, what="root") if args.root else None

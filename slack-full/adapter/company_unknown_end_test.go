@@ -125,6 +125,42 @@ func TestLineWithUnknownEndAndNoProofIsNotPostedAgain(t *testing.T) {
 	}
 }
 
+// A line that is late already gets the same looks after a post with no known end
+// as a new one: a session in the middle of a turn shows a typed line only when
+// the turn ends, so nothing is said about it before eight minutes.
+func TestLateLineIsLookedForInABusySession(t *testing.T) {
+	const refusals = 30 // a quarter of an hour
+	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+		if n <= refusals {
+			return refusedHooksRunning
+		}
+		return "timeout|"
+	})
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	origin := h.say(t, "order twelve more")
+	for i := 0; i < refusals; i++ {
+		h.sweepAfter(30 * time.Second)
+	}
+	posts, _ := gc.counts()
+	gc.mu.Lock()
+	gc.working = true
+	gc.mu.Unlock()
+	for i := 0; i < 14; i++ {
+		if i == 7 { // the turn ends, and the session reads the line
+			gc.mu.Lock()
+			gc.working, gc.entries["ollie-main"] = false, []pasteEntry{{h.now(), gc.posts[posts-1]}}
+			gc.mu.Unlock()
+		}
+		h.sweepAfter(time.Minute)
+	}
+	if again, _ := gc.counts(); posts != refusals+1 || again != posts {
+		t.Fatalf("posts=%d and then %d, want %d and no more", posts, again, refusals+1)
+	}
+	if got := h.status(t, origin); got != ingressStatusDelivered {
+		t.Fatalf("receipt = %q, want delivered", got)
+	}
+}
+
 // A newer line waits until the older one's place is known, so the session
 // reads them in order.
 func TestNewerLineWaitsForAnUnknownEnd(t *testing.T) {
