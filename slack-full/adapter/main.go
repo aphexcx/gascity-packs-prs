@@ -2158,6 +2158,7 @@ func main() {
 		log.Printf("inbound dead-letter dir %q could not be created at startup (%v) — writes will retry creating it", cfg.inboundDeadLetterDir, err)
 	}
 	cfg.coalescer.deadLetter = inboundDeadLetterSink(deliverCfg)
+	cfg.coalescer.stalled = stallMailer(cfg)
 	log.Printf("inbound coalescer: window=%s (0 disables) policy_channels=%d spool=%q dead_letter_dir=%q",
 		cfg.coalesceWindow, deliveryPolicy.Len(), cfg.coalesceSpoolPath, cfg.inboundDeadLetterDir)
 

@@ -328,6 +328,11 @@ type inboundCoalescer struct {
 	// which the last "urgent flush-ahead deferred" line was logged, so
 	// a mention stream during an outage logs once per backoff step.
 	urgentDeferredAt map[string]time.Duration
+	// stalled mails the operator that gc does not take a channel's lines, and
+	// stallTold holds the channels whose run of failures was told. nil means
+	// no mail. Called without mu held.
+	stalled   func(channel string, held int, oldest string) error
+	stallTold map[string]bool
 	// parkedDeadLetters holds entries the rejection ladder retired whose
 	// dead-letter write the hook did NOT confirm (gp-sgu7, codex r1
 	// finding 1): they sit OUT of the delivery path — never re-posted to
@@ -514,6 +519,7 @@ func newInboundCoalescer(window time.Duration, policy *deliveryPolicyRegistry) *
 		transientFailures: make(map[string]int),
 		retryNotBefore:    make(map[string]time.Time),
 		urgentDeferredAt:  make(map[string]time.Duration),
+		stallTold:         make(map[string]bool),
 		window:            window,
 		policy:            policy,
 
@@ -1205,7 +1211,8 @@ func (c *inboundCoalescer) inBackoffLocked(channel string) bool {
 // urgent twin returned after a failed mention — codex r8 finding 1:
 // every restore replaced the deadline with now+delay, so repeated
 // failed mentions postponed the buffer forever); now nothing else
-// touches it. Logs once per backoff STATE change (contract 3: the
+// moves it out, and scheduleLocked alone pulls it in for a person's
+// line. Logs once per backoff STATE change (contract 3: the
 // first failure, each doubling, once more at the cap), naming the
 // caller's `what`. Called before restore(), whose scheduleLocked then
 // places the retry at the new deadline. Returns the count.
@@ -1217,7 +1224,11 @@ func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, wha
 	c.retryNotBefore[channel] = time.Now().Add(delay)
 	c.mu.Unlock()
 	if worthy {
-		log.Printf("coalesce: chan=%s %s — transient failure #%d, retry in %s%s: %v", channel, what, n, delay, backoffCapSuffix(delay), cause)
+		sooner := ""
+		if delay > personRetryPause {
+			sooner = fmt.Sprintf(" (%s while a person's line waits)", personRetryPause)
+		}
+		log.Printf("coalesce: chan=%s %s — transient failure #%d, retry in %s%s%s: %v", channel, what, n, delay, sooner, backoffCapSuffix(delay), cause)
 	}
 	return n
 }
@@ -1240,6 +1251,7 @@ func (c *inboundCoalescer) deliveredOK(channel string) {
 	delete(c.transientFailures, channel)
 	delete(c.retryNotBefore, channel)
 	delete(c.urgentDeferredAt, channel)
+	delete(c.stallTold, channel)
 	c.scheduleLocked(channel, time.Now().Add(c.windowFor(channel)))
 }
 
@@ -1330,7 +1342,9 @@ func (c *inboundCoalescer) disarmLocked(channel string) bool {
 //     restore after a failure therefore lands on the deadline
 //     noteTransientFailure just set; a restore WITHOUT a new failure
 //     (an urgent twin handed back, reactions returned to their lane)
-//     keeps the deadline exactly where it is.
+//     keeps the deadline exactly where it is;
+//   - a person's line in the buffer pulls that deadline in to
+//     personRetryPause (gp-57rt3). It never moves out here.
 //
 // A target that already passed (the timer is about to fire, or a hand
 // of the clock) is not moved: the callback's own take is the delivery.
@@ -1354,6 +1368,10 @@ func (c *inboundCoalescer) scheduleLocked(channel string, at time.Time) (time.Ti
 	}
 	now := time.Now()
 	nb, backingOff := c.retryNotBefore[channel]
+	if soon := now.Add(personRetryPause); backingOff && nb.After(soon) && c.hasPersonPendingLocked(channel) {
+		nb, target = soon, soon
+		c.retryNotBefore[channel] = soon
+	}
 	if target.IsZero() {
 		if backingOff && nb.After(now) {
 			target = nb
@@ -2178,7 +2196,11 @@ func (c *inboundCoalescer) restore(channel string, batch []pendingChannelInbound
 			c.pending[channel] = append(msgs, c.pending[channel]...)
 		}
 		c.scheduleLocked(channel, time.Time{})
+		tell := c.stallNewsLocked(channel)
 		c.mu.Unlock()
+		if tell != nil {
+			go tell()
+		}
 	}
 	if c.spillOwned(channel, owed) {
 		for _, p := range owed {
