@@ -35,6 +35,9 @@ func TestRegistrationProcessHelper(t *testing.T) {
 	if base := os.Getenv("SLACK_TEST_API_BASE"); base != "" {
 		slackAPIBase = base
 	}
+	if wait, err := time.ParseDuration(os.Getenv("SLACK_TEST_PORT_WAIT")); err == nil {
+		portRetryPause, portWait = wait/10, wait
+	}
 	main()
 }
 
