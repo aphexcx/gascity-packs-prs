@@ -261,6 +261,22 @@ func (c *threadContextCache) evictLocked(now time.Time) {
 	}
 }
 
+// forgetAudience drops every thread cursor of the (target, channel)
+// audience, so its next preamble in each thread quotes the thread whole.
+func (c *threadContextCache) forgetAudience(target, channel string) {
+	if c == nil {
+		return
+	}
+	prefix := target + "|" + channel + "|"
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.lastDelivered {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.lastDelivered, k)
+		}
+	}
+}
+
 // threadCacheKey is the cache-map key shape for (target, channel,
 // thread). Exposed for direct manipulation in tests; "|" is
 // disallowed in Slack ids (channel, ts) and absent from typical
@@ -717,8 +733,11 @@ func formatContextPreamble(label string, replies []slackThreadMessage, threadTS,
 		b.WriteString(" already delivered.\n")
 	}
 	if len(quoted) == 0 {
-		b.WriteString("\n---\n\n")
-		return b.String()
+		// Every prior was delivered: the count alone tells the session
+		// nothing it can act on, so no line and no separator. The record
+		// it counts against follows the session's context
+		// (channel_context_reset.go), so a reset quotes again instead.
+		return ""
 	}
 	fmt.Fprintf(&b, "%s (%d earlier message", label, len(quoted))
 	if len(quoted) != 1 {

@@ -572,7 +572,7 @@ func TestCompanyAmbientRoutingEndToEnd(t *testing.T) {
 	if !strings.Contains(calls[0].body, "\n- Uhuman (human): ") {
 		t.Errorf("reminder body missing ambient kind: %q", calls[0].body)
 	}
-	if !strings.Contains(calls[0].body, "New message in shared conversation slack/"+testChannelID+":") {
+	if !strings.Contains(calls[0].body, "<system-reminder>\nSlack "+testChannelID+":\n\n") {
 		t.Errorf("reminder body missing the room's channel: %q", calls[0].body)
 	}
 	if !strings.Contains(calls[0].body, companyReminderTrustLine) {

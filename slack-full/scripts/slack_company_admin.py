@@ -271,10 +271,22 @@ def cmd_company_status(argv: list[str]) -> int:
     if args.receipt:
         receipts = [r for r in receipts if r.get("id") == args.receipt]
 
+    # Each bound seat's prompt check: a seat whose prompt lacks the slack-v0
+    # reply command gets the whole Reply command on every reminder.
+    reply_command: dict[str, Any] | None = None
+    try:
+        status, data = _internal_request("GET", "/reply-check")
+        if status == 200 and isinstance(data, dict):
+            reply_command = data.get("company") or {}
+    except AdminConnectionError:
+        pass
+
     out: dict[str, Any] = dict(local)
     out["receipts"] = receipts
     if receipts_error:
         out["receipts_error"] = receipts_error
+    if reply_command is not None:
+        out["reply_command"] = reply_command
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 
