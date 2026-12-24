@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -337,6 +339,81 @@ func TestMentionOnlyLineBehindAShortenedHookOutputStaysInDoubt(t *testing.T) {
 	}
 	if !o.uncertain[0].behindCut() {
 		t.Error("the lane takes the line for one that is not in the session")
+	}
+}
+
+// The doubt outlives an answer that rejects a later copy: each further one says
+// that it may be a second copy, and the mails and the receipt keep the doubt.
+func TestMentionOnlyLineBehindAShortenedHookOutputIsRejectedLater(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code   int
+		behind bool
+	}{
+		"400":                      {http.StatusBadRequest, true},
+		"404":                      {http.StatusNotFound, true},
+		"400, and nothing was cut": {http.StatusBadRequest, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newOpenLane(t, func(int, string, string) string { return "timeout|" })
+			l.gc.status = func(n int) int {
+				if n == 1 {
+					return 0
+				}
+				return tc.code
+			}
+			in := l.line("order twelve more")
+			o := l.first(in)
+			l.gc.mu.Lock()
+			whole := unreadMail + queuedBlock(l.gc.posts[0])
+			if tc.behind {
+				l.gc.hooks = []hookOutput{{l.clock.now().Add(time.Second), shortened(whole, "- two"), whole}}
+			}
+			l.gc.mu.Unlock()
+			for i := 0; i < 20 && len(o.uncertain) == 1; i++ {
+				l.clock.sleep(l.cfg, 30*time.Second)
+				o = deliverMentionOnlyOutcomes(l.cfg, o.uncertain, in, l.lane)
+			}
+			if posts, _ := l.gc.counts(); posts != 2 || len(o.failed) != 1 {
+				t.Fatalf("failed=%d after %d posts, want a second copy that gc rejects", len(o.failed), posts)
+			}
+			stopped := l.watchFor(48 * time.Hour)
+			o = retryMentionOnlyFailed(l.cfg, l.lane, o, in)
+			if posts, _ := l.gc.counts(); stopped() || len(o.failed) != 1 || posts != 2+len(companyMentionOnlyRetryBackoff) {
+				t.Fatalf("failed=%d after %d posts, want the bounded tries and their end", len(o.failed), posts)
+			}
+			for i, post := range l.gc.posts[1:] {
+				if strings.Contains(post, shownMark) != tc.behind {
+					t.Errorf("copy %d says that it may be a second one: %t, want %t", i+2, !tc.behind, tc.behind)
+				}
+			}
+			if o.failed[0].behindCut() != tc.behind {
+				t.Errorf("the receipt is told of the doubt: %t, want %t", !tc.behind, tc.behind)
+			}
+			sent := l.mails.all()
+			if len(sent) == 0 || strings.Contains(sent[len(sent)-1].Body, "Nobody can say whether it landed") != tc.behind {
+				t.Errorf("mails = %+v, want the doubt in the last: %t", sent, tc.behind)
+			}
+		})
+	}
+}
+
+// Every end of the mention-only road goes through ended or tellEnded. Neither
+// calls a line failed that may stand behind a cut, whatever its caller says.
+func TestMentionOnlyEndMindsTheDoubt(t *testing.T) {
+	for name, end := range map[string]func(mentionOnlyLane, config, mentionOnlyTarget, externalInboundMessage, string, bool){
+		"ended": mentionOnlyLane.ended, "tellEnded": mentionOnlyLane.tellEnded,
+	} {
+		for _, behind := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, behind a cut %t", name, behind), func(t *testing.T) {
+				l := newOpenLane(t, func(int, string, string) string { return "" })
+				target := l.target("mayor-session")
+				target.binding.SessionName, target.cutBefore = "mayor", behind
+				end(l.lane, l.cfg, target, l.line("x"), "why", false)
+				if sent := l.mails.all(); len(sent) == 0 || strings.Contains(sent[0].Body, "Nobody can say whether it landed") != behind {
+					t.Errorf("mails = %+v, want the doubt in it: %t", sent, behind)
+				}
+			})
+		}
 	}
 }
 

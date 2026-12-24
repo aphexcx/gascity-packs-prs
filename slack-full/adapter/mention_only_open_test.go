@@ -57,6 +57,10 @@ func newOpenLane(t *testing.T, refuse func(n int, session, body string) string) 
 	gc, srv := newPasteGC(t, refuse)
 	clock := virtualLaneClock(t)
 	gc.now, gc.start = clock.now, clock.now()
+	// Two lanes of one second write the same message, and a miss outlives its lane.
+	mentionOnlyFailures.mu.Lock()
+	mentionOnlyFailures.m = make(map[string]map[string]bool)
+	mentionOnlyFailures.mu.Unlock()
 	cfg := mentionOnlyTestConfig(t, srv.URL)
 	cfg.cityPath = t.TempDir()
 	cfg.mentionOnlyOrder = &mentionOnlyOrder{}
