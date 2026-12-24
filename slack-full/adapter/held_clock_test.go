@@ -557,7 +557,7 @@ func TestHeldClockOrder(t *testing.T) {
 	c.answer = func(e inboundRecoveryEntry) (deliveryReceipt, error) {
 		key := recoveryKey(e.Inbound)
 		if key == other || c.now.Sub(c.start) > 30*time.Minute {
-			if key == old && !strings.HasPrefix(e.Inbound.Text, "[delivered late: dead-lettered at ") {
+			if key == old && !strings.HasPrefix(e.Inbound.Text, lateLineMark) {
 				t.Error("missing late marker")
 			}
 			landed = append(landed, key)
@@ -643,7 +643,7 @@ func TestHeldClockRow(t *testing.T) {
 		t.Error("clock reported a replay trigger")
 	}
 	c.answer = func(e inboundRecoveryEntry) (deliveryReceipt, error) {
-		if !strings.HasPrefix(e.Inbound.Text, "[delivered late: dead-lettered at ") {
+		if !strings.HasPrefix(e.Inbound.Text, lateLineMark) {
 			t.Error("missing late marker")
 		}
 		return clockReceipt("delivered", "s1"), nil

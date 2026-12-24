@@ -1809,7 +1809,7 @@ func (r *inboundRecovery) tick(startup bool) {
 		if !e.DeadLetteredAt.IsZero() {
 			manualEligible := manual[e.Inbound.Conversation.ConversationID] && !e.PendingReceipt && !e.Retiring && !e.Reaction
 			eligible := startup || manualEligible || vouched
-			tooOld := !e.ReplayIncludeOlder && (r.replayMaxAge == 0 || now.Sub(e.DeadLetteredAt) > r.replayMaxAge)
+			tooOld := !e.ReplayIncludeOlder && r.pastReplayAge(e.Inbound.ProviderMessageID, e.DeadLetteredAt, now)
 			if tooOld && !e.PendingReceipt {
 				e.NextAttemptAt = time.Time{}
 				if eligible {
@@ -2659,7 +2659,7 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 	if inactive {
 		return deliveryReceipt{}, errRecoveryInactive, false
 	}
-	if !e.DeadLetteredAt.IsZero() && !e.ReplayIncludeOlder && (r.replayMaxAge == 0 || r.now().Sub(e.DeadLetteredAt) > r.replayMaxAge) {
+	if !e.DeadLetteredAt.IsZero() && !e.ReplayIncludeOlder && r.pastReplayAge(e.Inbound.ProviderMessageID, e.DeadLetteredAt, r.now()) {
 		return deliveryReceipt{}, errRecoveryExpired, true
 	}
 	if e.Reaction {
@@ -2669,18 +2669,7 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 		return deliveryReceipt{}, errRecoveryOrder, true
 	}
 	e.Inbound.originalReceiptID = e.OriginalReceiptID
-	if !e.DeadLetteredAt.IsZero() {
-		marker := "[delivered late: dead-lettered at " + e.DeadLetteredAt.UTC().Format(time.RFC3339) + "]\n"
-		e.Inbound.Text = marker + e.Inbound.Text
-		if e.Parts != nil && (e.pending().hasReminderParts() || e.Parts.ThreadAnchor != "") {
-			parts := *e.Parts
-			parts.Body = marker + parts.Body
-			e.Parts = &parts
-		}
-		if e.AliasBody != "" {
-			e.AliasBody = marker + e.AliasBody
-		}
-	}
+	e = e.markLate(r.now())
 	if err := r.saveBeforeOffer(key); err != nil {
 		return deliveryReceipt{}, err, false
 	}
@@ -3104,7 +3093,7 @@ func (r *inboundRecovery) deadLetterAlarmSet(now time.Time) map[string]alarmMess
 			continue
 		}
 		switch {
-		case m.class == 3 || r.replayMaxAge == 0 || age > r.replayMaxAge:
+		case m.class == 3 || r.pastReplayAge(m.ts, m.row, now):
 			m.state = "hand_check"
 		case m.marked:
 			m.state = "retrying"
@@ -3270,7 +3259,7 @@ func (r *inboundRecovery) handleRedrive(w http.ResponseWriter, req *http.Request
 		if e.Inbound.Conversation.ConversationID != body.ConversationID || e.inactive() || e.DeadLetteredAt.IsZero() || e.PendingReceipt || e.Retiring || e.Reaction {
 			continue
 		}
-		if !body.IncludeOlder && (r.replayMaxAge == 0 || r.now().Sub(e.DeadLetteredAt) > r.replayMaxAge) {
+		if !body.IncludeOlder && r.pastReplayAge(e.Inbound.ProviderMessageID, e.DeadLetteredAt, r.now()) {
 			skipped++
 			if oldest.IsZero() || e.DeadLetteredAt.Before(oldest) {
 				oldest = e.DeadLetteredAt

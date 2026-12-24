@@ -3280,6 +3280,13 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 	if len(batch) == 0 {
 		return nil
 	}
+	owned := batch
+	if !cfg.recoveryReplay { // the hold loop marks its own copies
+		batch = make([]pendingChannelInbound, 0, len(owned))
+		for _, p := range owned {
+			batch = append(batch, p.markLate(time.Now()))
+		}
+	}
 	env := batch[len(batch)-1].inbound
 	peerItems, peerDropped := cfg.peerContext.flush(channel)
 	firstHelp := injectionReplyHelp(cfg, channel)
@@ -3389,7 +3396,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		// Follow the hold up (gp-3yg). The batch envelope is re-posted
 		// as one unit with the same dedup key; the per-message entries
 		// are what a standing loss writes to the dead-letter file.
-		heldCfg, heldEnv, heldBatch := cfg, env, append([]pendingChannelInbound(nil), batch...)
+		heldCfg, heldEnv, heldBatch := cfg, env, append([]pendingChannelInbound(nil), owned...)
 		// A recovered peer is now owned by this held envelope. Preserve
 		// its whole original entry if follow-up and the repost both fail.
 		for _, item := range peerItems {
@@ -3452,7 +3459,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		}
 		// The ladder judges what was POSTed, not what was handed in
 		// (codex r5 finding 1): report the filtered batch with the cause.
-		return &submittedDeliveryError{submitted: batch, err: err}
+		return &submittedDeliveryError{submitted: owned, err: err}
 	}
 	for _, key := range ownedClaims {
 		cfg.channelClaims.commit(key)
