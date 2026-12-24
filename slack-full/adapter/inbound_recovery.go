@@ -106,7 +106,9 @@ func installInboundRecovery(cfg *config) error {
 	}
 	cfg.inboundRecovery, cfg.coalescer.recovery = r, r
 	r.coalescer = cfg.coalescer
-	r.deadLetterAlerts = cfg.deadLetterAlerts
+	if r.deadLetterAlerts = cfg.deadLetterAlerts; r.deadLetterAlerts != nil {
+		r.deadLetterAlerts.recovery = r
+	}
 	if cfg.slackBotToken != "" && cfg.busyReaction != "" {
 		r.busyMarks = cfg.busyMarks
 	}
@@ -149,6 +151,10 @@ func installInboundRecovery(cfg *config) error {
 		journal := cfg.inboundJournal
 		journal.onSessionAct = func(act ingestionSessionAct) {
 			r.settleBySessionAct(copyCfg, act, journal)
+		}
+		r.answered = journal.answeredLine
+		r.findPosted = func(e inboundRecoveryEntry) *ingestionEvidence {
+			return findPostedLine(copyCfg, func() time.Time { return r.now() }, e, journal.sessionsSince(e.Inbound))
 		}
 	}
 	r.journal = func(e inboundRecoveryEntry, receipt deliveryReceipt) (inboundJournalRecord, error) {
@@ -612,18 +618,22 @@ type inboundRecovery struct {
 	poll               receiptPollFunc
 	verifyProof        func(context.Context, inboundRecoveryEntry) *ingestionEvidence
 	onConcludedHandoff func(inboundRecoveryEntry, deliveryReceipt)
-	notice             func(channel, thread, ts, text string) (string, error)
-	noticeRooms        []string
-	recordNotice       func(channel string, report holdNoticeReport) error
-	journal            func(inboundRecoveryEntry, deliveryReceipt) (inboundJournalRecord, error)
-	reappend           func(inboundJournalRecord) error
-	finished           func(inboundRecoveryEntry)
-	resolveAlias       func(string) (string, bool)
-	forgetAliasRoute   func(inboundRecoveryEntry)
-	counted            map[string]bool
-	missesPending      uint64
-	dirty              bool
-	stopping           func() bool
+	// answered reports a line a session plainly answered in Slack, and
+	// findPosted looks for a line of unknown session; see loss_mail.go.
+	answered         func(channel, ts string) bool
+	findPosted       func(inboundRecoveryEntry) *ingestionEvidence
+	notice           func(channel, thread, ts, text string) (string, error)
+	noticeRooms      []string
+	recordNotice     func(channel string, report holdNoticeReport) error
+	journal          func(inboundRecoveryEntry, deliveryReceipt) (inboundJournalRecord, error)
+	reappend         func(inboundJournalRecord) error
+	finished         func(inboundRecoveryEntry)
+	resolveAlias     func(string) (string, bool)
+	forgetAliasRoute func(inboundRecoveryEntry)
+	counted          map[string]bool
+	missesPending    uint64
+	dirty            bool
+	stopping         func() bool
 	// One worker owns retries and redrives. Success observations only enqueue
 	// session IDs; they never acquire a channel lock inside a delivery callback.
 	wake            chan struct{}
@@ -2260,6 +2270,9 @@ func (r *inboundRecovery) tick(startup bool) {
 // are one step: a settle lands before the check (retire stands down) or after
 // the dead letter is saved (the settle then writes its completion row).
 func (r *inboundRecovery) retire(key string, e inboundRecoveryEntry) {
+	if r.arrivedUnseen(key, e) {
+		return
+	}
 	r.retireMu.Lock()
 	r.mu.Lock()
 	if cur, exists := r.state.Entries[key]; exists && !cur.DeliveredAt.IsZero() {
@@ -2640,11 +2653,9 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 			return receipt, errRecoveryUncertain, false
 		}
 		// An unknown ID cannot prove the original paste never happened.
-		if err != nil || state != receiptPollConcluded {
+		if err != nil || state != receiptPollConcluded || verdict == receiptNoRoute {
 			return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, err, false
 		}
-		// No route at the end of a wait: nobody was there and nothing landed,
-		// as when the session restarted. The next try posts the line again.
 		if verdict != receiptUnconfirmed {
 			return receipt, nil, false
 		}
@@ -2778,7 +2789,14 @@ func (n *inboundHoldNotice) queueReport(phase, text string) {
 }
 
 func (r *inboundRecovery) flushNoticeReports(channel string, n inboundHoldNotice, now time.Time) {
-	if r.recordNotice == nil || len(n.Reports) == 0 || now.Before(n.Reports[0].NextAttemptAt) {
+	if r.recordNotice == nil || len(n.Reports) == 0 {
+		return
+	}
+	if current := r.currentNotices(channel, n.Reports, now); len(current) < len(n.Reports) {
+		n.Reports = current
+		r.saveNotice(channel, n)
+	}
+	if len(n.Reports) == 0 || now.Before(n.Reports[0].NextAttemptAt) {
 		return
 	}
 	// The recovery tick is the sole notice writer. Work on a copy so the
@@ -2946,7 +2964,7 @@ func (r *inboundRecovery) updateNotices() {
 		if gateOff {
 			text = "Receipt checking is off; delivery remains unverified and the recorded line needs verification by hand."
 		}
-		if r.recordNotice != nil {
+		if r.recordNotice != nil && (!dead || r.deadLetterAlerts == nil) { // a loss has its own mail
 			n.restoreMessageTS(channel, entries)
 			n.queueReport("outcome", text)
 		}
@@ -3046,9 +3064,9 @@ func (r *inboundRecovery) canAttributeAlarmReceipt(inbound externalInboundMessag
 	return matched
 }
 
-// deadLetterAlarmSet copies only the coordinates, times and classifications
+// outstandingLosses copies only the coordinates, times and classifications
 // needed by mail. No mutable entry or payload escapes the recovery lock.
-func (r *inboundRecovery) deadLetterAlarmSet(now time.Time) map[string]alarmMessage {
+func (r *inboundRecovery) outstandingLosses(now time.Time) map[string]alarmMessage {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	lines := make(map[string]alarmMessage)
@@ -3077,6 +3095,7 @@ func (r *inboundRecovery) deadLetterAlarmSet(now time.Time) map[string]alarmMess
 			m.class = class
 			m.channel, m.ts, m.thread = e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, e.Inbound.ReplyToMessageID
 			m.replies = deadLetterReplyRange(e.Inbound, e.Reason)
+			m.mailKey = deadLetterMailKey(safePathComponent(m.channel)+".jsonl", e.Inbound, m.replies)
 			if m.thread == "" {
 				m.thread = m.ts
 			}

@@ -213,7 +213,7 @@ func TestTheReplayLimitCountsFromWhenTheLineWasWritten(t *testing.T) {
 		// Both were given up twenty hours ago, after hours in a buffer.
 		r.state.Entries[recoveryKey(p.inbound)] = inboundRecoveryEntry{Inbound: p.inbound, HeldAt: now.Add(-20 * time.Hour), DeadLetteredAt: now.Add(-20 * time.Hour)}
 	}
-	set := r.deadLetterAlarmSet(*now)
+	set := r.outstandingLosses(*now)
 	if got := set[originKey("C1", old)].state; got != "hand_check" {
 		t.Errorf("alarm state of the line past the limit = %q, want hand_check", got)
 	}

@@ -25,13 +25,12 @@ func (c *inboundCoalescer) hasPersonPendingLocked(channel string) bool {
 }
 
 // heldRetryDelay is the pause before the next post of a held line. A person's
-// line is posted again soon when gc did not answer or reached nobody. A receipt
-// that is unclear about what landed keeps the slow steps: each post could leave
-// another fragment.
+// line is posted again soon when gc did not take it. An answer keeps the slow
+// steps: a receipt that is unclear about what landed because each post could
+// leave another fragment, and "no route" because more posts change nothing.
 func (r *inboundRecovery) heldRetryDelay(e inboundRecoveryEntry, receipt deliveryReceipt, err error) time.Duration {
 	delay := r.retryDelay(e.RetryStep, receipt, err)
-	unanswered := err != nil && !errors.Is(err, errDeliveryUnvouched)
-	if !e.Reaction && fromPerson(e.Inbound) && (unanswered || receipt.verdict(r.gated) == receiptNoRoute) {
+	if !e.Reaction && fromPerson(e.Inbound) && err != nil && !errors.Is(err, errDeliveryUnvouched) {
 		return min(delay, personRetryPause)
 	}
 	return delay

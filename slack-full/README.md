@@ -504,11 +504,27 @@ checking enabled, it offers the oldest eligible line again within 60 seconds.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SLACK_INBOUND_HOLD_CEILING` | `15m` | Maximum interval between reposts |
+| `SLACK_INBOUND_HOLD_CEILING` | `15m` | Maximum interval between reposts. A person's line that gc did not take waits 30 seconds at most |
 | `SLACK_INBOUND_HOLD_BOUND` | `30m` | Hold bound, including a final send or receipt poll |
 | `SLACK_INBOUND_HOLD_NOTICE` | `on` | `off/0/false/no` disable; `on/1/true/yes` or empty enable; trimmed and case-insensitive; other values fail startup |
 | `SLACK_INBOUND_HOLD_NOTICE_ROOMS` | empty | Comma-separated conversation IDs allowed to receive hold notices alongside one-to-one DMs when room notices are enabled. |
-| `SLACK_INBOUND_REPLAY_MAX_AGE` | `24h` | Positive duration limiting automatic and bare-command replay; `0` or `off` disables those paths |
+| `SLACK_INBOUND_REPLAY_MAX_AGE` | `24h` | Positive duration limiting automatic and bare-command replay, counted from the time the line was written; `0` or `off` disables those paths |
+
+**Late lines.** A copy that reaches a session more than three minutes after the
+line was written says so before the line's text: `LATE COPY, not a new message.
+It was written at <time>, more than 10 minutes ago. Check whether it still holds
+before you act on it.` This holds for direct messages, alias copies, buffered
+rooms (each line of a digest by itself) and held or replayed lines, in both
+reminder forms. The age is named in steps, so the text rarely changes between two
+tries: gc finishes its own stuck paste only when the next post has the same text.
+Reactions carry no mark.
+
+**Lines gc does not take.** When a post of buffered lines fails, the channel
+tries again after its window, and the pause doubles up to five minutes. While a
+person's line waits, it is 30 seconds at most. The second failure in a row is
+mailed to the local mayor once for each run of failures, without a wake, with the
+channel and the number of lines. At a restart these lines go to the spool file
+and are delivered by the next start.
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
 receipts, targets and deadlines across restart. Active holds poll pending
@@ -597,6 +613,8 @@ and durable mirror become non-replayable; restart also classifies legacy refusal
 history before folding it into an existing mirror.
 
 After a minute, the adapter sends the hold notice and later its outcome to the operator inbox, with the channel, thread and message timestamps, saving each report under `hold-notices/` in the inbound dead-letter directory if mail is refused.
+A report that could not be sent waits only while it is news: it is dropped once the line is two hours old or was answered in Slack, and a hold notice also once the outcome is known.
+A hold that ends in a loss gets the loss mail below and no outcome report.
 With `SLACK_INBOUND_HOLD_NOTICE` enabled, one-to-one DMs and conversations in `SLACK_INBOUND_HOLD_NOTICE_ROOMS` also get the thread reply and its closing edit.
 Pending-only deliveries wait three minutes before a notice,
 which says it is checking the outstanding receipt. The outcome states
@@ -610,7 +628,11 @@ reactions or peer riders. Failed posts and edits use persisted ladder backoff
 and log each distinct error once. Missing threads/channels/messages, removed
 bots, archived channels and permanent edit refusals end that incident's notice.
 
-For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and less than a day old. The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
+For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and was written less than twelve hours ago (for unread replies of a thread, for a day after the row).
+
+A line that was answered in Slack raises neither mail: a session reacted to the line, or replied to the line itself. A post elsewhere in its thread is no answer, because that session may never have seen the line. The row stays in the status and in the history. Before the adapter gives up a line whose session it does not know, it reads the transcripts of up to three sessions that posted in the line's thread since. A line found there counts as delivered. When gc never said whether a lost line landed, the mail says that it may have arrived.
+
+The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
 ### Messages in flight across a session handoff
 
@@ -647,9 +669,8 @@ means the replay permission and deadline are durably queued, including when an
 earlier pending receipt delays the attempt. Preview and queue acceptance do not
 wait for recovery HTTP calls. A persisted request generation prevents an older
 in-flight attempt from overwriting newer age permission or its queued deadline.
-Replays preserve ordering and message-ID dedup, prepend
-`[delivered late: dead-lettered at <time>]`, and append a `replayed_at` history
-record on completion. Alias replay resolves the handle's current session,
+Replays preserve ordering and message-ID dedup, carry the mark of a late line,
+and append a `replayed_at` history record on completion. Alias replay resolves the handle's current session,
 logging both destinations and removing the departing destination's provisional
 routing record on every change. A pending alias first polls its saved
 receipt; after proven loss, it refreshes the destination and FIFO before any
@@ -799,8 +820,10 @@ the last seven days — with a cursor below which every reply was delivered,
 seen live, or is not for gc. At most 500 are kept, the least recently active forgotten
 first, each for seven days after the last message in it while it owes
 nothing (an owed thread is kept until it is read, or until ten failed reads
-end its debt, below); they ride the liveness state file (210 to 245 bytes
-each, about 120 KB at the cap). A session's own post or file post never
+end its debt, below, also when that takes the list past 500; past 1,000 the
+least recently active one is forgotten unread, and named in the notice and the
+dead letter); they ride the liveness state file (210 to 245 bytes
+each, about 120 KB at 500). A session's own post or file post never
 moves a thread's cursor: Slack accepting it proves that outbound works, not
 inbound.
 
