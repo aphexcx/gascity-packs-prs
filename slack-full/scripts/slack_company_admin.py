@@ -274,7 +274,7 @@ def _open_lines() -> dict[str, Any]:
     found: list[dict[str, Any]] = []
     for name in names:
         receipt = outbound._read_json(folder / name)
-        if receipt is None and not (folder / name).exists():
+        if receipt is None and not os.path.lexists(folder / name):
             continue  # the adapter removed it meanwhile
         received = outbound._parse_rfc3339((receipt or {}).get("received_at", ""))
         if receipt is None or received is None:

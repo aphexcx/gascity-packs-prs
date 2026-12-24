@@ -53,7 +53,7 @@ type mentionOnlyOpen struct {
 // run can have posted a replayed one at the latest before this start.
 func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 	now := mentionOnlyNow()
-	o := &mentionOnlyOpen{since: now, reminder: reminder}
+	o := &mentionOnlyOpen{since: now, reminder: reminder, retried: t.retried}
 	if !t.cameIn.IsZero() && t.cameIn.Before(now) {
 		o.since = t.cameIn
 	}

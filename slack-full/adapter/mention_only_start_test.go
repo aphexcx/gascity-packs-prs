@@ -222,10 +222,11 @@ func TestMentionOnlyLineOfAnUnfinishedLaneIsLookedFor(t *testing.T) {
 				admitCompanyRoomAppMention(t, l.companyHarness, ev)
 			}
 			var r *IngressReceipt
-			waitUntil(t, func() bool {
-				r, _ = l.receipts.Get(origin)
-				return r != nil && len(r.MentionOnlyDelivered) == 1
-			})
+			for deadline := time.Now().Add(20 * time.Second); r == nil || len(r.MentionOnlyDelivered) != 1; time.Sleep(10 * time.Millisecond) {
+				if r, _ = l.receipts.Get(origin); time.Now().After(deadline) {
+					t.Fatalf("not delivered: %+v", r)
+				}
+			}
 			if posts := l.outsiderPosts(); posts != tc.posts || len(r.MentionOnlyPending) != 0 || r.MentionOnlyLane != nil {
 				t.Fatalf("posts=%d pending=%+v lane=%+v, want %d posts and nothing left", posts, r.MentionOnlyPending, r.MentionOnlyLane, tc.posts)
 			}
@@ -331,6 +332,18 @@ func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 			l.gc.transcript = "unreadable"
+			// The clock stands still while gc works, so a look at line one lasts
+			// until line two has landed, however slow the machine is.
+			l.gc.onLook = func() {
+				for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+					l.gc.mu.Lock()
+					landed := len(l.gc.entries["outsider-session"]) > 0
+					l.gc.mu.Unlock()
+					if landed {
+						return
+					}
+				}
+			}
 			l.left(t, "line one", one)
 			l.left(t, "<@"+companyMOBotUserID+"> line two", pendingEntry(true))
 			began := l.clock.now()
@@ -340,8 +353,9 @@ func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
 			}
 			l.gc.mu.Lock()
 			defer l.gc.mu.Unlock()
-			// Held back, it would wait for a day.
-			if waited := l.gc.entries["outsider-session"][0].at.Sub(began); waited > 30*time.Minute {
+			// Held back, it would wait for a day, and in the last case for the
+			// eight minutes after which line one is given up.
+			if waited := l.gc.entries["outsider-session"][0].at.Sub(began); waited > 6*time.Minute {
 				t.Fatalf("line two waited %s", waited)
 			}
 		})

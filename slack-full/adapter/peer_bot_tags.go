@@ -596,7 +596,13 @@ func deliverBotTagToSession(cfg config, target mentionOnlyTarget, in externalInb
 			items = append(items, h.item)
 		}
 		attachRecoveredPeers(&in, items)
-		in.Text = formatPeerContextBlock(items, 0) + "\n\n" + in.Text
+		if in.injectionPrepared {
+			// The minimal form begins with the line that names its message,
+			// and a look goes by that line (mentionOnlyMatch).
+			in.Text += "\n\n" + formatPeerContextBlock(items, 0)
+		} else {
+			in.Text = formatPeerContextBlock(items, 0) + "\n\n" + in.Text
+		}
 		log.Printf("peer-bot: chan=%s ts=%s session=%s %d tag(s) held over the hourly cap ride this mention-only injection",
 			in.Conversation.ConversationID, in.ProviderMessageID, target.binding.SessionID, len(held))
 	}
