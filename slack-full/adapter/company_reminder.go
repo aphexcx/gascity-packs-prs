@@ -83,6 +83,13 @@ type companyRenderView struct {
 	Record string `json:"record,omitempty"`
 }
 
+// companyPastView is a view a target no longer renders from, with the city it
+// was frozen for (as TargetDelivery.City: empty is the adapter's own).
+type companyPastView struct {
+	City string             `json:"city,omitempty"`
+	View *companyRenderView `json:"view"`
+}
+
 func (v *companyRenderView) delivered(ts string) bool {
 	if v == nil {
 		return false
