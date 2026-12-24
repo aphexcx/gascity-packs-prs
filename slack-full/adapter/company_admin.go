@@ -540,6 +540,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			// the frozen message idempotency key and route.
 			td.RequestID = ""
 			td.EventCursor = ""
+			td.Refusals, td.RetryAt = 0, time.Time{}
 			td.UpdatedAt = now
 			cur.Targets[key] = td
 		}

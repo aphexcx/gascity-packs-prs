@@ -293,12 +293,16 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
+		if g.heldBackPersonLine(r, &td, now) {
+			results[key] = td
+			continue
+		}
 		if td.RequestID != "" {
 			results[key] = td
 			awaiting = append(awaiting, key)
 			continue
 		}
-		if td.Attempts >= companyMaxDeliveryAttempts {
+		if td.Attempts-td.Refusals >= companyMaxDeliveryAttempts {
 			td.Status = companyTargetFailed
 			td.Detail = fmt.Sprintf("%s after %d attempts: %s", companyReasonAttemptsExhausted, td.Attempts, td.Detail)
 			td.UpdatedAt = now
@@ -349,7 +353,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			continue
 		}
 		body := renderCompanyDMReminder(owner.Name, msg.Text, origin.TS, threadRootTS, hydration, &ptr)
-		result := g.postCompanyMessage(td, body)
+		result := g.postCompanyMessage(td, markWrittenAt(td, origin.TS, body, now))
 		td.NoticeKind = result.noticeKind
 		td.Attempts++
 		td.UpdatedAt = now
@@ -414,6 +418,8 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			}
 		case postRetryable:
 			log.Printf("company dm: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
+		case postRefused:
+			logRefusedPersonLine(id, td)
 		default:
 			log.Printf("company dm: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
 		}
@@ -437,6 +443,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		log.Printf("company dm: finalize %s: %v", id, err)
 		return deliverError
 	}
+	g.settleHeldLines(r)
 	if isTerminalStatus(r.Status) {
 		g.applyTerminalAck(r)
 		return deliverTerminal
