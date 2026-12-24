@@ -107,9 +107,18 @@ func (g *companyGateway) persistPost(r *IngressReceipt, key string, td *TargetDe
 	return td.Status == companyTargetPending, err
 }
 
-// settlePost records the end of a post that gc did not accept.
-func (g *companyGateway) settlePost(surface, id string, td *TargetDelivery, result companyPostResult) {
-	now := g.now().UTC()
+// settlePost records the end of a post that gc did not accept, at once: the
+// rest of the pass can take minutes, and newer lines have to wait meanwhile.
+func (g *companyGateway) settlePost(r *IngressReceipt, key, surface string, td *TargetDelivery, result companyPostResult) {
+	defer func() {
+		next := *td
+		if err := g.commitReceipt(r, func(cur *IngressReceipt) { mergeCompanyTargetResult(cur.Targets, key, next) }); err != nil {
+			log.Printf("%s: record the end of a post receipt=%s session=%s: %v", surface, r.ID, td.Session, err)
+			return
+		}
+		g.noteHeldLines(r, true)
+	}()
+	id, now := r.ID, g.now().UTC()
 	td.UpdatedAt = now
 	g.deliveryFailures.Add(1)
 	if result.disposition == postRefused {
@@ -180,6 +189,9 @@ type lineLook struct {
 	apiBase, city, session              string
 	now, postedAt, matchFrom, coverFrom time.Time
 	match                               func(text string) bool
+	// maybe, when set, recognizes a text that may be the line: with one, not
+	// finding the line proves nothing.
+	maybe func(text string) bool
 }
 
 // findInSession looks for a line in what a session was given to read. The
@@ -202,6 +214,9 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		}
 		if slices.ContainsFunc(in.Texts, l.match) || slices.ContainsFunc(in.Hook, l.match) {
 			return lineLanded, nil
+		}
+		if l.maybe != nil && hidden == nil && (slices.ContainsFunc(in.Texts, l.maybe) || slices.ContainsFunc(in.Hook, l.maybe)) {
+			hidden = errors.New("a text in the session may be the line")
 		}
 	}
 	switch {

@@ -34,12 +34,20 @@ func TestRefusedBeforePasteSentences(t *testing.T) {
 		refusedUnreadable:   true,
 		refusedOtherPaste:   true,
 		refusedTypedText:    true,
-		draft + unowned + unowned + `: target "s" has no matching paste provenance`:                                                 true,
-		draft + unowned + `: target "s" has no matching paste provenance and more`:                                                  false,
-		draft + `: composer changed after recovery`:                                                                                 false,
-		draft + `: draft belongs to another retry owner`:                                                                            false,
-		draft + `: target "s" is not confirmed detached for draft retry`:                                                            false,
-		draft + `: the pane shows a prompt's UserPromptSubmit hooks running: the paste is in the input line and its submit is held`: false,
+		draft + unowned + unowned + `: target "s" has no matching paste provenance`:                                                                           true,
+		draft + unowned + `: target "s" has no matching paste provenance and more`:                                                                            false,
+		`nudge lock timeout for session "s": previous nudge may be hung`:                                                                                      true,
+		`sending message to session: nudge lock timeout for session "s": previous nudge may be hung`:                                                          true,
+		draft + `: own paste is younger than recovery age`:                                                                                                    true,
+		draft + `: earlier paste has another or unknown retry owner`:                                                                                          true,
+		draft + `: nudge: draft has no matching paste provenance: earlier paste is not confirmed detached`:                                                    true,
+		draft + `: nudge: owned draft does not match the pending payload: nudge: earlier paste accepted but never shown: waiting for earlier paste to render`: true,
+		`composer reserved by retry owner nudge-1a2b: ` + draft:                                                                                               true,
+		`nudge lock timeout for pane "s": previous nudge may be hung`:                                                                                         false,
+		draft + `: composer changed after recovery`:                                                                                                           false,
+		draft + `: draft belongs to another retry owner`:                                                                                                      false,
+		draft + `: target "s" is not confirmed detached for draft retry`:                                                                                      false,
+		draft + `: the pane shows a prompt's UserPromptSubmit hooks running: the paste is in the input line and its submit is held`:                           false,
 	} {
 		if got := companyRefusedBeforePaste.MatchString("message_failed: " + sentence); got != want {
 			t.Errorf("%q: %v, want %v", sentence, got, want)
@@ -324,7 +332,6 @@ func TestPersonLineThatMayBeInThePaneIsNeverPostedAgain(t *testing.T) {
 		"pasted, submit held for hooks": `sending message to session: nudge: preserved draft deferred delivery: the pane shows a prompt's UserPromptSubmit hooks running: the paste is in the input line and its submit is held`,
 		"still in the input line":       `nudge: payload delivered to tmux but submit not confirmed: the payload is still in the input line: session "ollie-main"`,
 		"entered, never seen busy":      `sending message to session: nudge: submit Enter delivered and composer drained but busy state was never observed: session "ollie-main"`,
-		"earlier paste not shown":       `sending message to session: nudge: preserved draft deferred delivery: nudge: owned draft does not match the pending payload: nudge: earlier paste accepted but never shown: waiting for earlier paste to render`,
 		"queue lock":                    `queueing deferred submit: locking nudge queue: timed out waiting 5s for lock`,
 		"refusal quoted inside another": `nudge: partial paste delivery after ` + refusedHooksRunning + `: 100 of 200 bytes`,
 		"words of a later gc":           `the pane was busy`,
@@ -555,34 +562,82 @@ func TestPeerLineRefusedBeforePasteKeepsOneTry(t *testing.T) {
 }
 
 // One seat's slow answer does not hold up the next try for another seat of the
-// same message.
+// same message, whether gc refused that one at the post or afterwards.
 func TestRefusedLineDoesNotWaitForAnotherSeat(t *testing.T) {
-	gc, srv := newPasteGC(t, func(n int, session, _ string) string {
-		if session == "ollie-main" && n <= 2 {
-			return refusedHooksRunning
+	for name, atPost := range map[string]bool{"refused afterwards": false, "refused at the post": true} {
+		t.Run(name, func(t *testing.T) {
+			refusals := 0
+			gc, srv := newPasteGC(t, func(_ int, session, _ string) string {
+				if session == "ollie-main" && !atPost && refusals < 2 {
+					refusals++
+					return refusedHooksRunning
+				}
+				return ""
+			})
+			gc.status = func(n int) int {
+				if atPost && gc.sessions[n-1] == "ollie-main" && refusals < 2 {
+					refusals++
+					return http.StatusConflict
+				}
+				return 0
+			}
+			gc.blocked = map[string]bool{"riley-main": true}
+			df, bf := baseDirectoryFile(), baseBindingsFile()
+			df.Rooms[0].AmbientWake = []string{"ollie", "riley"}
+			h := &personRetryHarness{companyHarness: newCompanyHarness(t, srv.URL, &df, &bf, 4), clock: time.Now().UTC().Truncate(time.Second)}
+			h.gw.now, h.gw.cfg.cityPath = h.now, t.TempDir()
+			h.gw.after = func(time.Duration, func()) func() bool { return func() bool { return true } }
+			gc.now, gc.start = h.now, h.clock
+			h.openBarrier()
+			began := time.Now()
+			origin := h.say(t, "please stop the rollout")
+			if waited := time.Since(began); waited > 45*time.Second {
+				t.Fatalf("the pass waited %s for the other seat", waited)
+			}
+			h.sweepAfter(30 * time.Second)
+			gc.mu.Lock()
+			gc.blocked = nil
+			gc.mu.Unlock()
+			h.sweepAfter(30 * time.Second)
+			r, _ := h.receipts.Get(origin)
+			if r.Status != ingressStatusDelivered || len(gc.landed) != 2 {
+				t.Fatalf("receipt = %q with %d landed, want both seats to have the line once: %+v", r.Status, len(gc.landed), r.Targets)
+			}
+		})
+	}
+}
+
+// Once a post of the line had no known end, a later refusal can speak of that
+// very paste. The line is looked for before it is posted again.
+func TestRefusalAfterAnUnknownEndLeadsToALook(t *testing.T) {
+	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+		switch n {
+		case 1:
+			return "timeout|"
+		case 2:
+			return "nudge: preserved draft deferred delivery: own paste is younger than recovery age"
 		}
 		return ""
 	})
-	gc.blocked = map[string]bool{"riley-main": true}
-	df, bf := baseDirectoryFile(), baseBindingsFile()
-	df.Rooms[0].AmbientWake = []string{"ollie", "riley"}
-	h := &personRetryHarness{companyHarness: newCompanyHarness(t, srv.URL, &df, &bf, 4), clock: time.Now().UTC().Truncate(time.Second)}
-	h.gw.now, h.gw.cfg.cityPath = h.now, t.TempDir()
-	h.gw.after = func(time.Duration, func()) func() bool { return func() bool { return true } }
-	gc.now, gc.start = h.now, h.clock
-	h.openBarrier()
-	began := time.Now()
-	origin := h.say(t, "please stop the rollout")
-	if waited := time.Since(began); waited > 45*time.Second {
-		t.Fatalf("the pass waited %s for the other seat", waited)
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	origin := h.say(t, "order twelve more")
+	for i := 0; i < 12; i++ {
+		h.sweepAfter(time.Minute)
+		if posts, _ := gc.counts(); posts == 2 {
+			break
+		}
 	}
-	gc.mu.Lock()
-	gc.blocked = nil
+	gc.mu.Lock() // gc submits the first paste now
+	gc.entries["ollie-main"] = append(gc.entries["ollie-main"], pasteEntry{h.now(), gc.posts[0]})
 	gc.mu.Unlock()
-	h.sweepAfter(30 * time.Second)
-	r, _ := h.receipts.Get(origin)
-	if r.Status != ingressStatusDelivered || len(gc.landed) != 2 {
-		t.Fatalf("receipt = %q with %d landed, want both seats to have the line once: %+v", r.Status, len(gc.landed), r.Targets)
+	for i := 0; i < 8; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, _ := gc.counts(); posts != 2 {
+		t.Fatalf("posts = %d, want 2: the first one landed after all", posts)
+	}
+	if got := h.status(t, origin); got != ingressStatusDelivered {
+		t.Fatalf("receipt = %q, want delivered", got)
 	}
 }
 

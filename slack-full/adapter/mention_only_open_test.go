@@ -179,6 +179,44 @@ func TestMentionOnlyMatch(t *testing.T) {
 	}
 }
 
+// Once a post had no known end, a later refusal can speak of that very paste.
+func TestMentionOnlyRefusalAfterAnUnknownEndLeadsToALook(t *testing.T) {
+	l := newOpenLane(t, func(n int, _, _ string) string {
+		if n == 1 {
+			return "timeout|"
+		}
+		return "nudge: preserved draft deferred delivery: own paste is younger than recovery age"
+	})
+	in := l.line("order twelve more")
+	o := l.first(in)
+	for i := 0; i < 16 && len(o.uncertain) == 1; i++ {
+		l.clock.sleep(l.cfg, 30*time.Second)
+		o = deliverMentionOnlyOutcomes(l.cfg, o.uncertain, in, l.lane)
+		if posts, _ := l.gc.counts(); posts == 2 {
+			l.gc.entries["mayor-session"] = append(l.gc.entries["mayor-session"], pasteEntry{l.clock.now(), l.gc.posts[0]})
+		}
+	}
+	if posts, _ := l.gc.counts(); posts != 2 || len(o.delivered) != 1 {
+		t.Fatalf("posts=%d delivered=%d, want 2 and 1: the first paste was submitted after all", posts, len(o.delivered))
+	}
+}
+
+// An earlier run may have written the line in the minimal form, which names no
+// message. Then not finding it proves nothing.
+func TestMentionOnlyReplayMindsTheMinimalForm(t *testing.T) {
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	in := l.line("order twelve more")
+	in.ReplyToMessageID = "100.000001"
+	l.gc.entries["mayor-session"] = []pasteEntry{{l.clock.now(), "<system-reminder>\nsomebody: order twelve more\nreply-to 100.000001\n</system-reminder>"}}
+	l.clock.sleep(l.cfg, time.Minute)
+	target := l.target("mayor-session")
+	target.replayed = true
+	o := retryMentionOnlyFailed(l.cfg, l.lane, deliverMentionOnlyOutcomes(l.cfg, []mentionOnlyTarget{target}, in, l.lane), in)
+	if posts, _ := l.gc.counts(); posts != 0 || len(o.ended) != 1 {
+		t.Fatalf("posts=%d ended=%d, want 0 and 1", posts, len(o.ended))
+	}
+}
+
 // A line that another run of the adapter left pending may have been posted.
 func TestMentionOnlyPendingOfAnotherRunIsLookedFor(t *testing.T) {
 	df, bf := baseDirectoryFile(), baseBindingsFile()
@@ -198,6 +236,14 @@ func TestMentionOnlyPendingOfAnotherRunIsLookedFor(t *testing.T) {
 		s := target.binding.SessionID
 		if want := s == "older" || s == "other-run"; target.replayed != want {
 			t.Errorf("%s: replayed = %v, want %v", s, target.replayed, want)
+		}
+	}
+	// The write before the first post leaves the entry to the earlier run, so
+	// that a twin of the event that reads it meanwhile looks too.
+	h.gw.recordMentionOnlyOutcome(origin, nil, h.gw.mentionOnlyAlreadyReached(origin, targets), false, false)
+	for _, target := range h.gw.mentionOnlyAlreadyReached(origin, targets) {
+		if target.binding.SessionID == "other-run" && !target.replayed {
+			t.Error("a twin takes a line of the earlier run for one of this run")
 		}
 	}
 }
@@ -285,7 +331,7 @@ func TestMentionOnlyLineThatMayHaveLandedIsNotPostedAgain(t *testing.T) {
 				t.Fatalf("gave up after %s, want ten minutes", waited)
 			}
 			sent := l.mails.all()
-			if len(sent) != 2 || sent[0].To != "mayor-session" || sent[0].Wake || sent[1].To != "second-reader" || !sent[1].Wake {
+			if len(sent) != 2 || sent[1].To != "mayor-session" || sent[1].Wake || sent[0].To != "second-reader" || !sent[0].Wake {
 				t.Fatalf("mails = %+v, want one without a wake to the session and one with a wake to its reader", sent)
 			}
 		})

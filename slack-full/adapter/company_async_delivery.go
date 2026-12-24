@@ -348,9 +348,9 @@ func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, result
 	return deliverPending
 }
 
-// awaitResults waits for all accepted posts side by side. The first line that
-// has to be tried again ends the wait for the others, or its next try would
-// wait for them too. They stay accepted, and the next pass asks again.
+// awaitResults waits for all accepted posts side by side. It ends when a line
+// of this pass is due for its next step, or that step would wait for the
+// others too. They stay accepted, and the next pass asks again.
 func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, results map[string]TargetDelivery, awaiting []string, sleeping map[string]bool) {
 	type settled struct {
 		key    string
@@ -359,6 +359,13 @@ func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, results
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	for _, td := range results {
+		if td.waiting() {
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(ctx, td.RetryAt.Sub(g.now()))
+			defer stop()
+		}
+	}
 	done := make(chan settled, len(awaiting))
 	for _, key := range awaiting {
 		go func(td TargetDelivery) {

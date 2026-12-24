@@ -20,10 +20,25 @@ import (
 // The same words also begin the sentence that says the text IS in the input
 // line and only its Enter is held; a second post would put the line there
 // twice.
-var companyRefusedBeforePaste = regexp.MustCompile(`^resolve_failed: |^message_failed: (?:sending message to session: )?nudge: preserved draft deferred delivery` +
-	`(?:: the pane shows a prompt's UserPromptSubmit hooks running: target "[^"]*"` +
-	`|: target "[^"]*" composer is unreadable` +
-	`|(?:\nnudge: draft has no matching paste provenance){1,2}: target "[^"]*" (?:holds a collapsed paste with a different or ambiguous shape|has no matching paste provenance))$`)
+var companyRefusedBeforePaste = regexp.MustCompile(`^resolve_failed: |^message_failed: (?:sending message to session: )?(?:` + strings.Join([]string{
+	// other messages to the session kept gc's lock
+	`nudge lock timeout for session "[^"]*": previous nudge may be hung`,
+	draftDeferred + `: the pane shows a prompt's UserPromptSubmit hooks running: target "[^"]*"`,
+	draftDeferred + `: target "[^"]*" composer is unreadable`,
+	// another text stands in the input line
+	draftDeferred + `(?:\n` + draftUnowned + `){1,2}: target "[^"]*" (?:holds a collapsed paste with a different or ambiguous shape|has no matching paste provenance)`,
+	// an earlier paste of gc's own does
+	draftDeferred + `: own paste is younger than recovery age`,
+	draftDeferred + `: earlier paste has another or unknown retry owner`,
+	draftDeferred + `: ` + draftUnowned + `: earlier paste is not confirmed detached`,
+	draftDeferred + `: nudge: owned draft does not match the pending payload: nudge: earlier paste accepted but never shown: waiting for earlier paste to render`,
+	`composer reserved by retry owner [^:\n]*: ` + draftDeferred,
+}, "|") + `)$`)
+
+const (
+	draftDeferred = `nudge: preserved draft deferred delivery`
+	draftUnowned  = `nudge: draft has no matching paste provenance`
+)
 
 // companyPersonRetryPace is the wait after the first, second, ... refusal; the
 // last value repeats. No two tries are more than 30 seconds apart.
@@ -56,9 +71,9 @@ func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) po
 		td.MayBeInPane = true
 		td.endUnknown(result.detail, now)
 		return postUnknown
-	case td.FirstPostAt.IsZero() && td.Attempts > td.Refusals+1:
-		// An older adapter posted this line before and did not record how
-		// that ended.
+	case td.Attempts > td.Refusals+1:
+		// An earlier post of this line had no known end. The paste that stood
+		// in the way may be that one, so the line is looked for again.
 		td.endUnknown(result.detail, now)
 		return postUnknown
 	}

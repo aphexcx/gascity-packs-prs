@@ -1151,7 +1151,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			}
 			results[key] = td
 		case postRefused, postUnknown:
-			g.settlePost("company", id, &td, result)
+			g.settlePost(r, key, "company", &td, result)
 			results[key] = td
 		case postSessionMissing:
 			// 404: the bound session vanished between the guard check and the POST
@@ -2436,7 +2436,7 @@ func (g *companyGateway) sweepOnce() {
 		if g.visibleAcks {
 			g.applyTerminalAck(r)
 		}
-		if r.NoticeDue && now.Sub(r.ReceivedAt) < companyLateNoticeMaxAge {
+		if r.NoticeDue && now.Sub(r.UpdatedAt) < companyLateNoticeMaxAge {
 			g.tellAboutLateLines(r)
 		}
 	}

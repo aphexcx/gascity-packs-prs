@@ -620,10 +620,11 @@ looks at the session's pane afterwards. The adapter goes by what happened to the
 line:
 
 - **gc put nothing into the session** (a prompt's hooks run there, the composer
-  cannot be read or holds another text, a prompt waits for its answer, gc is
-  down or answers 429 or 503). The line is posted again, at most 30 seconds
-  apart, until it lands. Newer lines of the same session wait behind it, also
-  after a restart.
+  cannot be read or holds another text, other messages keep gc busy, a prompt
+  waits for its answer, gc is down or answers 429 or 503). The line is posted
+  again, at most 30 seconds apart, until it lands. Newer lines of the same
+  session wait behind it, also after a restart. A line that had an earlier post
+  with no known end is looked for first, as below.
 - **Nobody knows whether it landed** (no answer to the post, no result, gc's own
   limit of four minutes ran out). gc often delivers such a post later, so the
   adapter does not post again on a guess. It looks for the line first. Found in
@@ -665,7 +666,8 @@ Known limits:
   session stand before it. The waits above make a second copy unlikely, not
   impossible.
 - On the mention-only road outside company rooms the waiting lines are kept in
-  memory only. A restart ends them, with a mail and a warning sign.
+  memory only. A restart ends them. An orderly one sets the warning sign and
+  tries to send the mail; a crash does neither.
 - A person's line that gc refuses for 24 hours on the mention-only road is given
   up, with a mail.
 - A company bot's line follows the same rules for an unknown end, but gives up
