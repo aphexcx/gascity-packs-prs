@@ -654,8 +654,10 @@ text. In the output of a prompt hook only that queued block counts.
 Claude Code gives a session only the beginning of a prompt hook's long output,
 and gc's queued block comes in such an output. The transcript keeps the whole of
 it, so the look can tell whether the line stands behind the cut, where the
-session was not given it. A person's line is then posted again and says `You may
-have this already: look before you act on it`. A company bot's line is not: it
+session was not given it. When the cut is in gc's queued block, no line of that
+block counts as landed, not even one whose beginning the session was given: its
+text can stand behind the cut. A person's line is then posted again and says `You
+may have this already: look before you act on it`. A company bot's line is not: it
 ends as `unknown`, with a mail.
 
 Ten minutes after it came in, a line that is still looked for holds no newer
@@ -705,8 +707,8 @@ Known limits:
   tries to send the mail; a crash does neither.
 - When Claude Code shortened a prompt hook's output and the transcript does not
   hold the whole of it, a look takes every line that it does not find for one that
-  may stand behind the cut. The same goes for a line that stands in the part the
-  session was given, but not as the first one of gc's queued block.
+  may stand behind the cut. The same goes for a line that the session was given
+  whole, in front of a cut in the same queued block.
 - A person's line that gc refuses for 24 hours is given up, with a mail. So is a
   line that was looked for that long.
 - A company bot's line follows the same rules for an unknown end, but gives up

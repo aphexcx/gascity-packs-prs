@@ -81,6 +81,9 @@ func TestDoubtAboutACutStaysOnRecord(t *testing.T) {
 		{binding: mentionOnlyBinding{SessionID: "two"}, open: &mentionOnlyOpen{behindCut: true}}}
 	h.gw.recordMentionOnlyOutcome(origin, nil, targets, true, false)
 	// The next run writes its choice down before it posts.
+	prev := adapterRun
+	adapterRun = "the next run"
+	t.Cleanup(func() { adapterRun = prev })
 	fresh := []mentionOnlyTarget{{binding: mentionOnlyBinding{SessionID: "one"}}, {binding: mentionOnlyBinding{SessionID: "two"}}}
 	h.gw.recordMentionOnlyOutcome(origin, nil, h.gw.mentionOnlyAlreadyReached(origin, fresh), false, false)
 	for _, target := range h.gw.mentionOnlyAlreadyReached(origin, fresh) {

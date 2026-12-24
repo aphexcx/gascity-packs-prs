@@ -113,6 +113,10 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		}
 		if next := o.postedAt.Add(began.Sub(o.firstPostAt) / 4); o.refusedAt.IsZero() && !o.firstPostAt.IsZero() && began.Before(next) {
 			// Each post can hold gc for minutes: the older the line, the fewer.
+			// The pause does not go beyond the line's time.
+			if end := o.since.Add(lane.triesFor()); next.After(end) {
+				next = end
+			}
 			o.nextLook, o.notSeen = next, true
 			return still
 		}
