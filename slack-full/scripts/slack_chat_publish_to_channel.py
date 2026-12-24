@@ -114,6 +114,7 @@ def main(argv: list[str]) -> int:
             thread_ts=args.thread_ts,
         ), indent=2))
 
+    common.emit_own_app_fallback_notice(result, conversation_id=args.conversation_id)
     return common.publish_receipt_exit_code(result)
 
 

@@ -45,6 +45,24 @@ func TestParseAndExtractGoogleError(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy_reason_fallback", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, fields, want string
+		}{
+			{"unrelated_detail", `"details":[{"@type":"type.googleapis.com/google.rpc.DebugInfo","reason":"OTHER"}]`, ""},
+			{"missing_errorinfo_reason", `"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo"}],"errors":[{"reason":"forbidden"}]`, "forbidden"},
+			{"unsafe_legacy_reason", `"errors":[{"reason":"ghp_example"}]`, ""},
+			{"errorinfo_preferred", `"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"POLICY"}],"errors":[{"reason":"forbidden"}]`, "POLICY"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				body := `{"error":{` + tc.fields + `}}`
+				if got := ParseGoogleError(403, []byte(body)).Reason; got != tc.want {
+					t.Fatalf("reason = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+
 	t.Run("secret_in_reason_is_dropped", func(t *testing.T) {
 		for _, bad := range []string{"AIzaSySecretKey1234567890", "ya29.secret_oauth_token", "secret-response-token", "0123456789abcdef0123456789abcdef", "not a code with spaces"} {
 			body := `{"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"` + bad + `"}]}}`

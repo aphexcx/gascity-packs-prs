@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"gchat-adapter/internal/wire"
@@ -279,6 +280,8 @@ type SendState struct {
 	RecordingReason string               `json:"recording_reason,omitempty"`
 	// Separate from Receipt: a recording refusal must not downgrade delivery.
 	RecordingFailureKind string `json:"recording_failure_kind,omitempty"`
+	// The digest of the request's text, set when a finished send dropped it.
+	TextSHA256 string `json:"text_sha256,omitempty"`
 }
 
 type SendUpload struct {
@@ -292,6 +295,14 @@ type SendPart struct {
 	Text        string    `json:"text"`
 	MessageName string    `json:"message_name"`
 	SentAt      time.Time `json:"sent_at,omitzero"`
+	// The digest of the words Text held, set when a finished send dropped
+	// them. A file sent without words has none.
+	TextSHA256 string `json:"text_sha256,omitempty"`
+}
+
+// HasWords tells a part sent with words, kept or dropped, from a bare file.
+func (p SendPart) HasWords() bool {
+	return p.TextSHA256 != "" || strings.TrimSpace(p.Text) != ""
 }
 
 type QuarantinedEvent struct {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/pubsub/v2"
+	"gchat-adapter/internal/catchup/queue"
 	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/inbound"
@@ -47,7 +48,7 @@ type Runner struct {
 // progress is JSON in SpaceState.PageToken: the API's opaque token needs its
 // stream, frozen query bounds and enumeration phase to be resumable. Backlog
 // holds JSON queuedChanges, including payloads not yet handed to inbound.
-// No other ledger consumer should interpret these two opaque fields.
+// Only the queue package also interprets the backlog, at own-message commit.
 type progress struct {
 	Version      int       `json:"version"`
 	Phase        string    `json:"phase"`
@@ -69,14 +70,7 @@ func (p progress) unavailableHeld() bool {
 	return p.Unavailable != "" && !p.RetryUnavailable
 }
 
-type queuedChange struct {
-	Change  puller.Change `json:"change"`
-	At      time.Time     `json:"at"`
-	Handled bool          `json:"handled,omitempty"`
-	// Malformed history is retained as an unresolved record, just like a
-	// quarantined live change, rather than blocking the space forever.
-	Malformed string `json:"malformed,omitempty"`
-}
+type queuedChange = queue.Item
 
 var eventTypes = []string{
 	"google.workspace.chat.message.v1.updated",
@@ -153,8 +147,7 @@ func (r *Runner) FreezeFrom(ctx context.Context, now time.Time, foundBy string) 
 			return ErrIdentityUnavailable
 		}
 		member, err := r.opts.Chat.GetMembership(ctx, space.Name, identity)
-		var apiErr *googleapi.Error
-		if err != nil && errors.As(err, &apiErr) && apiErr.Code == http.StatusForbidden && r.opts.Logger != nil {
+		if err != nil && r.opts.Logger != nil {
 			if ge, ok := chat.ExtractGoogleError(err); ok {
 				kind, _ := chat.Classify(err)
 				attrs := []any{"operation", "membership_read", "space", space.Name, "cause_kind", kind, "failure_kind", kind, "http_status", ge.HTTPStatus, "google_http_status", ge.HTTPStatus}
@@ -164,9 +157,15 @@ func (r *Runner) FreezeFrom(ctx context.Context, now time.Time, foundBy string) 
 				if ge.Reason != "" {
 					attrs = append(attrs, "google_reason", ge.Reason)
 				}
-				r.opts.Logger.Warn("membership read failed", attrs...)
+				log := r.opts.Logger.Warn
+				if ge.HTTPStatus == http.StatusNotFound {
+					// A new space can legitimately lack a membership at discovery.
+					log = r.opts.Logger.Info
+				}
+				log("membership read failed", attrs...)
 			}
 		}
+		var apiErr *googleapi.Error
 		if err != nil && !(errors.As(err, &apiErr) && (apiErr.Code == 403 || apiErr.Code == 404)) {
 			return fmt.Errorf("catchup: read membership for %s: %w", space.Name, err)
 		}
@@ -673,7 +672,9 @@ func (r *Runner) drain(ctx context.Context, name string, budget *int) (delivered
 			}
 			if terminal {
 				s.Backlog = append(s.Backlog[:index], s.Backlog[index+1:]...)
-			} else {
+			} else if s.Backlog[index] == before.Spaces[name].Backlog[index] {
+				// An own commit may already have replaced this row while a
+				// related revision still holds the cursor. Keep that replacement.
 				s.Backlog[index] = encode(item)
 			}
 			return nil
@@ -948,10 +949,7 @@ func unavailableID(item queuedChange) string {
 	}
 	// The released key used the envelope time. At may now be the resource's
 	// time for ordering, while old queued rows still have only At.
-	at := item.Change.EventTime
-	if at.IsZero() {
-		at = item.At
-	}
+	at := item.EventTime()
 	key := encode([]string{item.Change.Kind, resource, at.UTC().Format(time.RFC3339Nano)})
 	return fmt.Sprintf("catchup:unavailable:%x", sha256.Sum256([]byte(key)))
 }
