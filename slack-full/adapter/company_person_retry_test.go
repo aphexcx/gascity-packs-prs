@@ -527,6 +527,56 @@ func TestPersonLineRetrySurvivesRestart(t *testing.T) {
 	}
 }
 
+// The session gets a new context between a refusal and the next try, as after a
+// handoff. The line is rendered again for it and goes on in its place: the refusal
+// left gc's request on record, and that request is over.
+func TestPersonLineKeepsItsPlaceOverANewContext(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a new context %t", moved), func(t *testing.T) {
+			gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+				if n == 1 {
+					return refusedHooksRunning
+				}
+				return ""
+			})
+			h := newPersonRetryHarness(t, srv.URL, gc)
+			h.gw.after = noTimer
+			var epoch atomic.Int32
+			h.gw.contextRead = func(TargetDelivery) (companySessionContextRead, error) {
+				return companySessionContextRead{ID: "gc-1", SessionKey: "k", Epoch: fmt.Sprint(epoch.Load())}, nil
+			}
+			origin := h.say(t, "line one")
+			h.advance(time.Second)
+			h.say(t, "line two")
+			key := func() (string, TargetDelivery) {
+				r, _ := h.receipts.Get(origin)
+				for _, td := range r.Targets {
+					return td.IdempotencyKey, td
+				}
+				return "", TargetDelivery{}
+			}
+			before, td := key()
+			if posts, _ := gc.counts(); posts != 1 || td.RequestID == "" || !td.waiting() {
+				t.Fatalf("posts=%d target=%+v, want line one refused with gc's request on record, and line two behind it", posts, td)
+			}
+			if moved {
+				epoch.Store(1)
+			}
+			for i := 0; i < 2; i++ {
+				h.sweepAfter(30 * time.Second)
+			}
+			gc.mu.Lock()
+			defer gc.mu.Unlock()
+			if len(gc.landed) != 2 || !strings.Contains(gc.landed[0], "line one") || !strings.Contains(gc.landed[1], "line two") {
+				t.Fatalf("landed %d line(s) after a minute, want line one, then line two", len(gc.landed))
+			}
+			if after, _ := key(); (after != before) != moved {
+				t.Errorf("the key went from %q to %q, want a new one: %t", before, after, moved)
+			}
+		})
+	}
+}
+
 // A copy that lands late says when it was written, before anything else, and
 // that it is not a new message. A line that lands at once says nothing.
 func TestPersonLineSaysWhenItWasWritten(t *testing.T) {

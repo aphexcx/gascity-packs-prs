@@ -248,6 +248,31 @@ func TestCompanyFrozenViewRekeyedAcrossContextChange(t *testing.T) {
 	}
 }
 
+// TestCompanyViewStaysWithARequestInFlight — another pass had gc accept the line
+// meanwhile. Its view and key are what gc has, so a pass that still holds the line
+// without that request neither changes them nor posts.
+func TestCompanyViewStaysWithARequestInFlight(t *testing.T) {
+	h, _ := companyContextHarness(t, nil)
+	origin := roomOrigin("1700000000.000700")
+	key := companyBoundTargetKeyPrefix + "ollie-main"
+	held := TargetDelivery{Session: "ollie-main", Agent: "ollie", Kind: wakeKindAmbient, Status: companyTargetPending, Attempts: 1,
+		IdempotencyKey: "first", View: &companyRenderView{Mark: "an older context"}}
+	accepted := held
+	accepted.RequestID, accepted.PostedAt = "req-1", h.gw.now()
+	raw, _ := json.Marshal(humanMessage(origin.TS, "one"))
+	r := &IngressReceipt{Origin: origin, Event: raw, Status: ingressStatusRouting, Targets: map[string]TargetDelivery{key: accepted}}
+	if created, _, err := h.receipts.Admit(r); err != nil || !created {
+		t.Fatalf("admit: %v %v", created, err)
+	}
+	if _, err := h.gw.freezeCompanyTargetView(r, key, held, h.gw.dirStore.Snapshot(), companyHydration{}); err == nil {
+		t.Error("the pass may post although gc has the line")
+	}
+	r, _ = h.receipts.Get(origin)
+	if got := r.Targets[key]; got.IdempotencyKey != "first" || got.View == nil || got.View.Mark != "an older context" {
+		t.Errorf("the target on record changed: %+v", got)
+	}
+}
+
 // TestCompanyContextRekeyNeverReusesAKey — a mark that comes back (a reset
 // flag set, then cleared without a new epoch) re-keys again with a key never
 // used before: gc may hold a body under an earlier key and answer 422 to new
