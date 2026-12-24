@@ -92,6 +92,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mail. A name that fits several sessions, and a closed session, end a line at
   once. `gc slack company-status --open` lists the lines that are not done, to be
   read before going back to an older adapter.
+- **The open ends of that change** (gp-df84w). On the mention-only road a line
+  whose posts all ended unknown was posted for ever; it now ends after a day, a
+  bot's after ten minutes, and somebody is told once. A closed session, a name
+  that fits several and an unknown name end a line there at the first answer. A
+  line that waited behind an older one all day is tried before it is given up. A
+  line behind the cut of a shortened hook output was posted again as if it were
+  nowhere: a person's line now says `You may have this already`, and a bot's ends
+  with a mail. After a restart a line that the mention copy may have posted is
+  looked for first, and a mention that comes in during the start no longer goes
+  ahead of older lines, however long the start takes.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post
