@@ -1,0 +1,81 @@
+#!/bin/sh
+# Which Google Chat account a command is for. A city can run a second account
+# as a second service (the pack gchat-2); the running services then describe
+# themselves in <city>/.gc/gchat-accounts, by name and id, never with a secret.
+# A city with one account has no such folder, and every command goes to gchat.
+set -eu
+
+gchat_service=gchat
+gchat_accounts_dir=${GC_CITY_PATH:+$GC_CITY_PATH/.gc/gchat-accounts}
+
+gchat_no_account() { printf '%s\n' "gc gchat: $*" >&2; exit 1; }
+
+# One line for each account: its service, a tab, its name; the first account
+# (the service gchat) sorts first. $1 is a space it must be in, or empty.
+gchat_accounts() {
+    [ -n "$gchat_accounts_dir" ] && [ -d "$gchat_accounts_dir" ] || return 0
+    gchat_read_accounts "$1" | LC_ALL=C sort
+}
+gchat_read_accounts() {
+    for gchat_file in "$gchat_accounts_dir"/*.json; do
+        [ -f "$gchat_file" ] || continue
+        jq -r --arg file "$(basename "$gchat_file" .json)" --arg space "$1" '
+            select(.service == $file and (.service | test("^[A-Za-z0-9][A-Za-z0-9_-]*$"))) |
+            select($space == "" or ((.spaces // []) | index($space))) |
+            [.service, .account] | @tsv' "$gchat_file" 2>/dev/null || :
+    done
+    # The first service writes its file within seconds of its start. Until
+    # then it counts as one that can be meant, under its service's name.
+    if [ -d "$GC_CITY_PATH/.gc/services/gchat" ] && [ ! -f "$gchat_accounts_dir/gchat.json" ]; then
+        printf 'gchat\tgchat\n'
+    fi
+}
+gchat_count() { printf '%s\n' "$1" | grep -c . || :; }
+gchat_names() { printf '%s\n' "$1" | cut -f2 | paste -sd, - | sed 's/,/, /g'; }
+gchat_line() { printf '%s\n' "$gchat_all" | awk -F '\t' -v column="$1" -v value="$2" '$column == value'; }
+
+# The account that told the city of message $1, or nothing.
+gchat_teller() {
+    case $1 in *..*) return 0 ;; spaces/*/messages/*) ;; *) return 0 ;; esac
+    gchat_told=${1%%/messages/*}
+    gchat_told=$gchat_accounts_dir/told/${gchat_told#spaces/}/${1##*/messages/}
+    if [ -f "$gchat_told" ]; then gchat_line 1 "$(cat "$gchat_told")"; fi
+}
+
+# gchat_pick send|other ACCOUNT MESSAGE SPACE sets gchat_service. The account
+# given wins; then the one that told the city of the message; then the only
+# one in the space. A send that could still mean two is refused. Every other
+# command then means the first account, as when the city had one, and says so.
+gchat_pick() {
+    gchat_all=$(gchat_accounts '')
+    if [ -z "$gchat_all" ]; then
+        [ -z "$2" ] || gchat_no_account "--account $2: this city runs one Google Chat account, or its services have not started; leave --account out"
+        return 0
+    fi
+    gchat_message=${3#gchat:}
+    gchat_message=${gchat_message%%#*}
+    gchat_message=${gchat_message%%/reactions/*}
+    gchat_space=$4
+    case $gchat_message in spaces/*/messages/*) gchat_space=${gchat_message%%/messages/*} ;; esac
+    if [ -n "$2" ]; then
+        gchat_found=$(gchat_line 2 "$2")
+        [ -n "$gchat_found" ] || gchat_no_account "no Google Chat account is called $2 here; the accounts are: $(gchat_names "$gchat_all")"
+    elif [ "$(gchat_count "$gchat_all")" -eq 1 ]; then
+        gchat_found=$gchat_all
+    else
+        gchat_found=$(gchat_teller "$gchat_message")
+        if [ -z "$gchat_found" ] && [ -n "$gchat_space" ]; then
+            gchat_found=$(gchat_accounts "$gchat_space")
+            [ "$(gchat_count "$gchat_found")" -eq 1 ] || gchat_found=
+        fi
+        if [ -z "$gchat_found" ]; then
+            [ "$1" != send ] || gchat_no_account "this could go out as any of these accounts: $(gchat_names "$gchat_all"). Nothing was sent; add --account NAME"
+            gchat_found=$(gchat_line 1 gchat)
+            [ -n "$gchat_found" ] || gchat_no_account "add --account NAME, one of: $(gchat_names "$gchat_all")"
+            printf '%s\n' "gc gchat: this is about the account $(gchat_names "$gchat_found"); for another add --account NAME ($(gchat_names "$gchat_all"))" >&2
+        fi
+    fi
+    [ "$(gchat_count "$gchat_found")" -eq 1 ] || gchat_no_account "two services use this account name; give each its own"
+    # shellcheck disable=SC2034 # read by the script that sources this file
+    gchat_service=$(printf '%s\n' "$gchat_found" | cut -f1)
+}

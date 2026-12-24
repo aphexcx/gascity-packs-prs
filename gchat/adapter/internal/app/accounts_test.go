@@ -1,0 +1,127 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gchat-adapter/internal/accounts"
+	"gchat-adapter/internal/config"
+)
+
+// inCity makes a fixture one service of a city, with an account of its own.
+func inCity(t *testing.T, city, service, account string) *fixture {
+	t.Helper()
+	f := newFixture(t, true)
+	f.cfg.City, f.cfg.Service = city, service
+	f.cfg.Secrets.Subscription = "projects/example/subscriptions/chat"
+	f.cfg.Settings.Identities = []config.Identity{{Name: account, Agent: "mayor", TokenFile: f.cfg.Secrets.TokenFile}}
+	if err := os.MkdirAll(filepath.Join(city, ".gc/services", service), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func (f *fixture) registered() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Contains(strings.Join(f.requests, "\n"), "/extmsg/adapters")
+}
+
+func shared(city string) string { return filepath.Join(city, ".gc/gchat-accounts") }
+
+func TestTheOnlyAccountMakesNoSharedFolder(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, accounts.DefaultService, "one")
+	f.startOptions(t, Options{accountsTick: 10 * time.Millisecond})
+	f.health(t, "ready", 10*time.Second)
+	time.Sleep(100 * time.Millisecond) // ten looks for another account
+	if _, err := os.Stat(shared(city)); !os.IsNotExist(err) {
+		t.Fatalf("a city with one account got the folder: %v", err)
+	}
+}
+
+func TestTheFirstAccountAnswersOnceASecondIsThere(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, accounts.DefaultService, "one")
+	f.replaceIdentityToken(t, "users/1")
+	f.startOptions(t, Options{accountsTick: 10 * time.Millisecond})
+	f.health(t, "ready", 10*time.Second)
+	second := accounts.Open(city, "gchat-2", nil)
+	if err := second.Announce(accounts.Account{Name: "two", UserID: "users/2", Subscription: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	var peers []accounts.Account
+	for deadline := time.Now().Add(5 * time.Second); len(peers) == 0 && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		peers = second.Peers()
+	}
+	if len(peers) != 1 || peers[0].Name != "one" || peers[0].UserID != "users/1" || peers[0].Subscription != f.cfg.Secrets.Subscription {
+		t.Fatalf("the first service says %+v", peers)
+	}
+}
+
+func TestASecondServiceThatSharesASettingStopsBeforeItReachesGC(t *testing.T) {
+	for name, tc := range map[string]struct{ account, subscription, want string }{
+		"account name": {"one", "projects/example/subscriptions/two", "the account name"},
+		"subscription": {"two", "projects/example/subscriptions/chat", "the same Pub/Sub subscription"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			city := t.TempDir()
+			f := inCity(t, city, "gchat-2", tc.account)
+			f.cfg.Secrets.Subscription = tc.subscription
+			if err := os.MkdirAll(filepath.Join(city, ".gc/services/gchat"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// The first service answers a moment after the second one's start.
+			go func() {
+				first := accounts.Open(city, accounts.DefaultService, nil)
+				for range 200 {
+					time.Sleep(20 * time.Millisecond)
+					_ = first.Announce(accounts.Account{Name: "one", Subscription: "projects/example/subscriptions/chat"})
+				}
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err := RunWithOptions(ctx, f.cfg, Options{Logger: quiet(), accountsTick: time.Second, Notify: func(context.Context, string, string) error { return nil }})
+			var setting *accounts.SettingError
+			if !errors.As(err, &setting) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the second service ended with %v", err)
+			}
+			if f.registered() {
+				t.Fatal("it registered at gc first, over the first service")
+			}
+		})
+	}
+}
+
+func TestASecondServiceRunsWhileTheFirstIsDownAndNamesItsAccount(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, "gchat-2", "two")
+	if err := os.Remove(f.cfg.Secrets.TokenFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(city, ".gc/services/gchat"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mails := make(chan string, 8)
+	f.startOptions(t, Options{accountsTick: 20 * time.Millisecond, Notify: func(_ context.Context, _, body string) error { mails <- body; return nil }})
+	if h := f.health(t, "needs-sign-in", 10*time.Second); !strings.Contains(h.Reason, "run gc gchat auth --account two") {
+		t.Fatalf("health %+v", h)
+	}
+	select {
+	case body := <-mails:
+		if !strings.Contains(body, "run gc gchat auth --account two.") {
+			t.Fatalf("mail %q", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no mail")
+	}
+}

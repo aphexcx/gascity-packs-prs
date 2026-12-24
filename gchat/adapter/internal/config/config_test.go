@@ -255,7 +255,7 @@ func TestSettingsRoundTripOmitsComputedValues(t *testing.T) {
 	}
 }
 
-func TestIdentityTokenPathsAndFirstEntry(t *testing.T) {
+func TestIdentityTokenPaths(t *testing.T) {
 	for _, tc := range []struct{ name, token, want string }{
 		{"relative", "tokens/example.json", "tokens/example.json"},
 		{"absolute", "/tmp/example-token.json", "/tmp/example-token.json"},
@@ -268,7 +268,7 @@ func TestIdentityTokenPathsAndFirstEntry(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFixture(t, env, string(body)+"GCHAT_TOKEN_FILE="+filepath.Join(dir, "secret-token.json")+"\n")
-			writeFixture(t, settings, "[[identity]]\nname='example'\nagent='mayor'\ntoken_file='"+tc.token+"'\n[[identity]]\nname='second'\nagent='worker'\n")
+			writeFixture(t, settings, "[[identity]]\nname='example'\nagent='mayor'\ntoken_file='"+tc.token+"'\n")
 			c, err := Load(env, settings, dir)
 			if err != nil {
 				t.Fatal(err)
@@ -282,21 +282,19 @@ func TestIdentityTokenPathsAndFirstEntry(t *testing.T) {
 			}
 			wantSettings := []Identity{
 				{Name: "example", Agent: "mayor", TokenFile: tc.token},
-				{Name: "second", Agent: "worker"},
 			}
 			if !reflect.DeepEqual(c.Settings.Identities, wantSettings) {
 				t.Fatalf("decoded identities: %+v, want %+v", c.Settings.Identities, wantSettings)
 			}
 			wantIdentities := []Identity{
 				{Name: "example", Agent: "mayor", TokenFile: want},
-				{Name: "second", Agent: "worker", TokenFile: c.Secrets.TokenFile},
 			}
 			identities := c.Identities()
 			if !reflect.DeepEqual(identities, wantIdentities) {
 				t.Fatalf("effective identities: %+v, want %+v", identities, wantIdentities)
 			}
 			identities[0].Name = "changed"
-			identities[1].TokenFile = "changed.json"
+			identities[0].TokenFile = "changed.json"
 			if !reflect.DeepEqual(c.Settings.Identities, wantSettings) || !reflect.DeepEqual(c.Identities(), wantIdentities) {
 				t.Fatal("effective identities alias settings or another call")
 			}

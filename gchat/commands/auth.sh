@@ -4,6 +4,18 @@ set -eu
 : "${GC_PACK_DIR:?gc gchat auth: missing Gas City pack context}"
 # shellcheck source-path=SCRIPTDIR source=runtime.sh
 . "$GC_PACK_DIR/commands/runtime.sh"
+# shellcheck source-path=SCRIPTDIR source=accounts.sh
+. "$GC_PACK_DIR/commands/accounts.sh"
+account=
+if [ "${1:-}" = --account ]; then
+    [ -n "${2:-}" ] || gchat_no_account '--account requires a value'
+    account=$2
+    shift 2
+fi
+# A secrets file given by the environment says by itself whose sign-in it is.
+if [ -n "$account" ] || [ -z "${GC_GCHAT_ADAPTER_ENV:-}${GC_SERVICE_SECRETS_DIR:-}" ]; then
+    gchat_pick other "$account" '' ''
+fi
 gchat_load_env
 # With a key holder (GCHAT_TOKEN_SOURCE=keyholder) there is nothing to sign in
 # to here: enrollment belongs to the box. boxboxbox-google enroll prints what

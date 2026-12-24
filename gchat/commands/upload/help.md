@@ -1,4 +1,4 @@
-Usage: gc gchat upload --file PATH [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]
+Usage: gc gchat upload [--account NAME] --file PATH [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]
 Answer with the command printed by the turn: reply-current requires --to MESSAGE.
 Find MESSAGE on its Message id line or in the gchat: item of its first line.
 The adapter takes the space and thread from the message. Edit, deletion and reaction ids also work.
@@ -14,3 +14,5 @@ Standard ZIP-based Word (.docx), Excel (.xlsx), and PowerPoint (.pptx) files kee
 Uploads allow one second per 256 KiB plus command overhead. The server budgets
 against the configured maximum (up to Chat's 200 MiB cap); the command budgets
 against the file size and adds 20 seconds for the proxy response.
+
+In a city with two Google Chat accounts --account NAME picks one; see "A second account" in the pack's README.

@@ -1,4 +1,4 @@
-Usage: gc gchat publish [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]
+Usage: gc gchat publish [--account NAME] [--to MESSAGE] [--top-level] [--session ID] [--conversation-id spaces/ID] [--thread spaces/ID/threads/ID] [--body TEXT | --body-file PATH] [--idempotency-key KEY]
 Answer with the command printed by the turn: reply-current requires --to MESSAGE.
 Find MESSAGE on its Message id line or in the gchat: item of its first line.
 The adapter takes the space and thread from the message. Edit, deletion and reaction ids also work.
@@ -9,3 +9,5 @@ The result names conversation_id, space_name when known, thread and in_reply_to.
 Use --help or -h to display this help.
 
 Keep the printed idempotency key and pass --idempotency-key KEY when retrying. --body-file preserves newlines. Upload requires an absolute file path within the configured upload root.
+
+In a city with two Google Chat accounts --account NAME picks one; see "A second account" in the pack's README.

@@ -3,12 +3,30 @@ set -eu
 : "${GC_PACK_DIR:?missing Gas City pack context}"
 # shellcheck source-path=SCRIPTDIR source=common.sh
 . "$GC_PACK_DIR/commands/common.sh"
+if [ "${1:-}" = --account ]; then
+    gchat_value "$@"
+    account=$2
+    shift 2
+fi
 case ${1:-} in
     '') ;;
-    --json) [ "$#" -eq 1 ] || gchat_die 'usage: status [--json]' ;;
-    -h|--help) printf '%s\n' 'Usage: gc gchat status [--json]'; exit 0 ;;
-    *) gchat_die 'usage: status [--json]' ;;
+    --json) [ "$#" -eq 1 ] || gchat_die 'usage: status [--account NAME] [--json]' ;;
+    -h|--help) printf '%s\n' 'Usage: gc gchat status [--account NAME] [--json]' 'With two accounts and no --account it shows both; with --json then the first.'; exit 0 ;;
+    *) gchat_die 'usage: status [--account NAME] [--json]' ;;
 esac
+if [ -z "$account" ] && [ -z "${1:-}" ]; then
+    gchat_all=$(gchat_accounts '')
+    if [ "$(gchat_count "$gchat_all")" -gt 1 ]; then
+        # The first account first: its lines stand where they always stood.
+        gchat_failed=0
+        gchat_first=$(gchat_line 1 gchat)
+        for gchat_name in $(gchat_names "$gchat_first") $(printf '%s\n' "$gchat_all" | awk -F '\t' '$1 != "gchat" {print $2}'); do
+            sh "$GC_PACK_DIR/commands/status.sh" --account "$gchat_name" || gchat_failed=1
+            printf '%s\n\n' "(This was the account $gchat_name.)"
+        done
+        exit "$gchat_failed"
+    fi
+fi
 gchat_init
 result=$(gchat_get "$gchat_service_url/status")
 if [ "${1:-}" = --json ]; then printf '%s\n' "$result" | jq .; exit; fi

@@ -8,6 +8,15 @@ trap 'if [ "$?" -ne 0 ]; then exit 2; fi' 0
 # shellcheck source-path=SCRIPTDIR source=../../commands/common.sh
 . "$GC_PACK_DIR/commands/common.sh"
 
+# The pack gchat-2 asks for its own service; the account follows from it.
+if [ "${1:-}" = --service ]; then gchat_service=$2; fi
+gchat_asked=$gchat_service
+gchat_all=$(gchat_accounts '')
+if [ -n "$gchat_all" ]; then
+    account=$(gchat_names "$(gchat_line 1 "$gchat_asked")")
+elif [ "$gchat_asked" != gchat ]; then
+    gchat_die "the service $gchat_asked has not started; see gc service list"
+fi
 gchat_load_env
 credential=GCHAT_OAUTH_CLIENT_FILE
 [ "${GCHAT_TOKEN_SOURCE:-oauth}" = keyholder ] && credential=GCHAT_KEYHOLDER_SOCKET
@@ -36,4 +45,4 @@ if ! printf '%s' "$configuration" | jq -e '
      select((.Agent // .agent // "") != "")] | length > 0' >/dev/null; then
     gchat_die 'missing provider = "gchat" with an agent under extmsg.default_route; paste city-fragment.toml into city.toml'
 fi
-printf '%s\n' 'gchat: secrets valid, token ready, subscription ACTIVE, default route configured'
+printf '%s\n' "$gchat_asked: secrets valid, token ready, subscription ACTIVE, default route configured"

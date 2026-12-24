@@ -1,6 +1,7 @@
 #!/bin/sh
 # Shared by the service, auth and doctor. Other commands never load credentials.
 set -eu
+gchat_service=${gchat_service:-gchat}
 
 # Preserve only settings that the Go loader also accepts from the process.
 # Authentication mode and credential keys belong to the env file instead.
@@ -31,10 +32,17 @@ GC_GCHAT_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GC_CITY_PATH GC_SERVICE_SOCKET GC_SE
 }
 
 gchat_load_env() {
+    # The second account's files are named by its service alone: a path this
+    # shell inherited is the first one's.
+    if [ "$gchat_service" != gchat ]; then
+        unset GC_GCHAT_ADAPTER_ENV GCHAT_STATE_FILE GCHAT_MEDIA_DIR
+        GC_SERVICE_SECRETS_DIR=${GC_CITY_PATH:?gc gchat: a second account needs GC_CITY_PATH; run through gc gchat}/.gc/services/$gchat_service/secrets
+        export GC_SERVICE_SECRETS_DIR
+    fi
     # Pack commands get GC_CITY_PATH, while a supervised service gets its
     # secrets directory directly. Resolve both to the same per-city file.
     if [ -z "${GC_GCHAT_ADAPTER_ENV:-}" ] && [ -z "${GC_SERVICE_SECRETS_DIR:-}" ] && [ -n "${GC_CITY_PATH:-}" ]; then
-        GC_SERVICE_SECRETS_DIR=$GC_CITY_PATH/.gc/services/gchat/secrets
+        GC_SERVICE_SECRETS_DIR=$GC_CITY_PATH/.gc/services/$gchat_service/secrets
         export GC_SERVICE_SECRETS_DIR
     fi
     if [ -n "${GC_GCHAT_ADAPTER_ENV:-}" ]; then

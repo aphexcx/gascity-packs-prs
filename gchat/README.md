@@ -91,8 +91,9 @@ per-space `mentions` option. A `mentions` space delivers a tag of the identity
 and a person's untagged reply in a thread where the identity posted earlier.
 Unbound conversations route to the configured default agent; `gc extmsg bind`
 can route individual conversations elsewhere. Every agent uses the same
-visible identity, without a name prefix. Cards, dialogs, slash commands and
-multiple identities are outside this version.
+visible identity, without a name prefix. A second identity runs as a second
+service (see A second account). Cards, dialogs and slash commands are outside
+this version.
 
 ## Google-side setup
 
@@ -290,6 +291,75 @@ event near the moving retention boundary between pages. Compare the
 Explicitly verify DM threading: this version sends `thread.name` without the
 named-space reply option, and the live test must confirm Google's behavior.
 
+## A second account
+
+A city can speak in Google Chat as a second Workspace user beside the first,
+also one of another company. Each account is a service of its own: its own
+sign-in, state, topic, subscription and spaces. One config file still holds one
+`[[identity]]`; a second block in it is refused at the start (an adapter before
+this version took it and never served it).
+
+1. Do the Google-side setup for the new user: a topic and a subscription of its
+   own, and the subscriber grant. The same OAuth client can serve both users. A
+   user outside the client's Workspace needs a consent screen of type External;
+   Google can then warn that the app is not verified, and that user's admin can
+   have to mark the app as trusted.
+2. Import the pack `gchat-2` from the same commit as `gchat`:
+
+   ```toml
+   [imports.gchat-2]
+   source = "./packs/gchat-2"
+   ```
+
+   It runs the adapter of the `gchat` folder beside it.
+3. Write `<city>/.gc/services/gchat-2/secrets/env` and
+   `<city>/.gc/services/gchat-2/config.toml` as for the first account, with
+   another `name` in `[[identity]]` (letters, digits, dot, dash, underscore) and
+   a copy of the OAuth client file in the new `secrets` folder. A secret or
+   state path that leads into the other service's folder is refused, in both
+   directions.
+4. `gc reload`, then `gc gchat auth --account NAME`, `gc gchat auth --account
+   NAME --check` and `gc doctor`.
+
+**Which account a command is for.** Every command takes `--account NAME`.
+Without it:
+
+- an answer or a reaction goes out by the account that told the city of the
+  message;
+- a send goes out by the only account in the space; if both could be meant, or
+  neither is known there, nothing is sent and the refusal gives both names;
+- `read`, `join`, `resolve` and `spaces --space` follow the same two rules, and
+  every other command means the first account. A command that falls back to the
+  first account says so on stderr. `status` shows both, the first one first.
+
+The commands printed in the second account's turns and mails carry its name.
+
+**A message both accounts see** reaches the city once, and its edits and
+deletions go the same way. The account it is meant for tells it: the one it
+tags, or else the one that last wrote in its thread. Otherwise the first to see
+it does. If the account it is meant for is down, the other tells it after three
+seconds. What one account writes or reacts is not told by the other. A space set
+to `mentions` for one account leaves its other messages to the other account.
+
+**What the two share** is the folder `<city>/.gc/gchat-accounts`: the services'
+names, account names, Chat user ids, subscriptions and space ids, and for
+thirty days which service told a message and which one last wrote in a thread.
+It holds no secret, no text and no address, and does not exist in a city with
+one account. Uploads come from the one `upload_root`; received files go to
+`.gc/gchat-2-media`. Two services with the same account name, subscription or
+Google user do not both run: the second one stops, and its log says why.
+
+**A sign-in that lapses.** The session control described under Google-side setup
+is set by the admin of the user's own Workspace, so the second account can have
+another limit than the first. Google's cures are the same: that admin marks the
+OAuth client as trusted and ticks "Exempt Trusted apps", or a key holder mints
+the tokens.
+
+**To take it out**, remove the import and reload, then delete
+`.gc/gchat-accounts/gchat-2.json`. The first account then tells every message
+again. Its own folder keeps the sign-in until you revoke it at Google; the two
+accounts can share one OAuth client, so revoke as the second user only.
+
 ## Secrets and settings
 
 Secrets at `<city>/.gc/services/gchat/secrets/env`:
@@ -396,7 +466,7 @@ max_attachments = 20
 max_total_bytes = 2147483648
 ```
 
-Configure one identity. Its name is gc's `account_id`; omit `token_file` to use
+Configure one identity; a second block is refused (see A second account). Its name is gc's `account_id`; omit `token_file` to use
 `GCHAT_TOKEN_FILE`. If the identity section is absent, the account ID defaults
 to `default` and the agent to `mayor`. Settings reload on change after validation.
 Media defaults to the city paths shown above; uploads must be inside
@@ -582,6 +652,7 @@ All network commands use `/v0/city/$GC_CITY_NAME/svc/gchat/<route>` at
 `GC_API_BASE_URL`; mutations include `X-GC-Request: gc-gchat`. Publish and reply
 use `/commands/publish`, upload uses `/commands/upload`; `/publish` is gc's
 callback. Wrappers never connect directly to the service socket. Auth is local.
+A second account's commands use `/svc/gchat-2/<route>`.
 
 ## Operating
 
