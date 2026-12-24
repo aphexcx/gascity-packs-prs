@@ -19,7 +19,7 @@ import (
 // immediate_channels — while the adapter's own posts always drop.
 
 const (
-	peerTestOwnBotUserID  = "U_SELF_BOT"
+	peerTestOwnBotUserID  = "U0SELFBOT" // Slack-shaped, so <@…> tags of it match
 	peerTestPeerBotID     = "B0BGYLTM8NT"
 	peerTestPeerAppID     = "A_CITADEL"
 	peerTestPeerBotUserID = "U_CITADEL_BOT"
@@ -658,8 +658,12 @@ func TestPeerBot_AppMentionDuplicateIgnored(t *testing.T) {
 	cfg := peerTestConfig(gcStub.URL, newTestPeerBotsRegistry(t, peerTestAllowlist), citadelResolver())
 	// Same ts delivered as message AND app_mention (distinct event ids);
 	// only the message delivery may buffer.
-	envMsg := peerBotEnvelope(t, "message", "Ev1", "C1", "100.1", "", "ping <@U_SELF_BOT>", peerTestPeerBotID, "")
-	envAM := peerBotEnvelope(t, "app_mention", "Ev2", "C1", "100.1", "", "ping <@U_SELF_BOT>", peerTestPeerBotID, "")
+	text := "ping <@" + peerTestOwnBotUserID + ">"
+	if !slackTextMentionsUser(text, peerTestOwnBotUserID) {
+		t.Fatal("fixture text does not tag our bot user")
+	}
+	envMsg := peerBotEnvelope(t, "message", "Ev1", "C1", "100.1", "", text, peerTestPeerBotID, "")
+	envAM := peerBotEnvelope(t, "app_mention", "Ev2", "C1", "100.1", "", text, peerTestPeerBotID, "")
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, envMsg, func() {})
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, envAM, func() {})
 
@@ -678,7 +682,11 @@ func TestPeerBot_MentionOfOurBotAddsNoBusyMark(t *testing.T) {
 	cfg.slackBotToken = "xoxb-fake"
 	cfg.busyReaction = busyReactionDefault
 	cfg.busyMarks = newBusyReactionRegistry()
-	env := peerBotEnvelope(t, "message", "Ev1", "C1", "100.1", "", "<@U_SELF_BOT> fyi", peerTestPeerBotID, "")
+	text := "<@" + peerTestOwnBotUserID + "> fyi"
+	if !slackTextMentionsUser(text, peerTestOwnBotUserID) {
+		t.Fatal("fixture text does not tag our bot user")
+	}
+	env := peerBotEnvelope(t, "message", "Ev1", "C1", "100.1", "", text, peerTestPeerBotID, "")
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
 
 	if _, ok := cfg.busyMarks.pending("C1", "100.1"); ok {

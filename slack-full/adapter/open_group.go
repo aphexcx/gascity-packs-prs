@@ -30,6 +30,7 @@ type openGroupResult struct {
 }
 
 const groupIntro = "> asked me to join you here. I can't see the messages from your earlier group, so send me here anything from it you want me to know."
+const groupLinkUnavailable = "I introduced myself in the group but couldn't get the link from Slack."
 
 // Older installations can lack read permissions as well as mpim:write.
 // Keep the same actionable refusal whichever Slack method discovers it.
@@ -52,6 +53,7 @@ var groupMessageTS = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
 
 type groupOpener struct {
 	cfg config
+	now func() time.Time // Optional clock for checking the introduction hold.
 	// Serialize binding and the history-check/post pair. Keep only recent
 	// timestamps to bridge Slack's read-after-write delay, never message text.
 	mu     sync.Mutex
@@ -59,7 +61,7 @@ type groupOpener struct {
 }
 
 type groupPost struct {
-	ts string
+	ts string // Empty when Slack may have accepted the post but we lack a timestamp.
 	at time.Time
 }
 
@@ -133,12 +135,11 @@ func (g *groupOpener) checkUser(ctx context.Context, id, team string, asker bool
 }
 
 func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupResult {
-	// Mirror tryHandleMpimEvent's routing boundary without changing ingress.
-	// In company mode the main app's copy never reaches a gc room binding.
-	gw := g.cfg.companyGateway
-	if gw.agentAppsSnapshot().Len() != 0 || (gw != nil && gw.dirStore != nil && gw.dirStore.Snapshot() != nil) {
-		return openGroupResult{Message: "Please start a new group message in Slack with the same people and me in the To line."}
-	}
+	// The group holds the asker, the people named and this app's bot, every
+	// one a verified workspace human but the bot, so no agent identity app is
+	// in it. tryHandleMpimEvent therefore hands this app's copy of its lines
+	// to the legacy room path and the binding below, company mode or not
+	// (gp-va02).
 	asker, problem := g.asker(ctx, req)
 	if problem != "" {
 		return openGroupResult{Message: problem}
@@ -215,7 +216,10 @@ func (g *groupOpener) open(ctx context.Context, req openGroupRequest) openGroupR
 	}
 	q := url.Values{"channel": {id}, "message_ts": {ts}}
 	if !g.slack(ctx, "chat.getPermalink?"+q.Encode(), nil, &link) || !link.OK || link.Permalink == "" {
-		res.Message = groupRefusal(link.Error, "I introduced myself in the group but couldn't get the link from Slack.")
+		res.Message = groupLinkUnavailable
+		if advice := groupRefusal(link.Error, ""); advice != "" {
+			res.Message += " " + advice
+		}
 		return res
 	}
 	res.OK, res.Permalink = true, link.Permalink
@@ -229,13 +233,18 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 	if !ok {
 		return "", false, "I couldn't connect the group to this session, so I didn't post anything."
 	}
+	now := g.now
+	if now == nil {
+		now = time.Now
+	}
 	for key, post := range g.recent {
-		if time.Since(post.at) > time.Minute {
+		if now().Sub(post.at) > time.Minute {
 			delete(g.recent, key)
 		}
 	}
-	if post, ok := g.recent[id]; ok {
-		return post.ts, true, ""
+	last, recent := g.recent[id]
+	if recent && last.ts != "" {
+		return last.ts, true, ""
 	}
 
 	// Slack can return the same group without saying it's a repeat. Recover
@@ -254,6 +263,14 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		existing = existing || len(page.Messages) > 0
 		for _, m := range page.Messages {
 			if m.User == bot && strings.HasPrefix(m.Text, "<@") && strings.HasSuffix(m.Text, groupIntro) {
+				// Remember a match even if the link lookup fails. A missing
+				// timestamp must not extend an existing retry window.
+				if !recent || m.TS != "" {
+					g.recent[id] = groupPost{ts: m.TS, at: time.Now()}
+				}
+				if m.TS == "" {
+					return "", true, groupLinkUnavailable
+				}
 				return m.TS, true, ""
 			}
 		}
@@ -269,16 +286,29 @@ func (g *groupOpener) introduce(ctx context.Context, agent, session, id, bot, as
 		}
 		q.Set("latest", oldest)
 	}
+	const unconfirmed = "I couldn't confirm my introduction in that group."
+	const held = unconfirmed + " Ask me again in a minute."
+	// An empty history can lag a successful write. Recheck on each retry
+	// without extending the original one-minute window.
+	if recent {
+		return "", existing, held
+	}
 	if ctx.Err() != nil {
 		return "", existing, "I couldn't finish opening the group."
 	}
 	post, err := postMessageWithClient(slackAPIClient, g.cfg.slackBotToken, slackPostMessageReq{Channel: id, Text: "<@" + asker + groupIntro})
-	const unconfirmed = "I couldn't confirm my introduction in that group."
-	if err != nil {
-		return "", existing, unconfirmed
+	if err == nil && !post.OK {
+		switch post.Error {
+		case "", "fatal_error", "internal_error":
+			// No definite refusal. Slack documents that part of the
+			// operation may have succeeded for both server errors.
+		default:
+			return "", existing, groupRefusal(post.Error, unconfirmed)
+		}
 	}
-	if !post.OK || post.TS == "" {
-		return "", existing, groupRefusal(post.Error, unconfirmed)
+	if err != nil || !post.OK || post.TS == "" {
+		g.recent[id] = groupPost{at: time.Now()}
+		return "", existing, held
 	}
 	g.recent[id] = groupPost{ts: post.TS, at: time.Now()}
 	return post.TS, existing, ""

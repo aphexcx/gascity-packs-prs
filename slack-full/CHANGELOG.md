@@ -10,6 +10,138 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
+  Sessions that resolve to a seat (matched through `dm_bindings.json` or
+  `company_bindings.json` to a loaded directory agent with a loadable bot
+  token) now post text and upload files through the seat's own Slack app
+  without name or icon overrides wherever the app can post, falling back once
+  to the switchboard (mayor) app with stored overrides when Slack returns
+  `ok: false` (`not_in_channel`, `channel_not_found`, `missing_scope`, etc.)
+  while never falling back on unknown transport/decode outcomes; non-seats
+  continue on the switchboard. Receipts now include `metadata.posted_as`,
+  `metadata.posted_app_id`, and `metadata.own_app` on fallback, and
+  `publish-to-channel`, `publish`, `reply-current`'s adapter road, and
+  `upload` emit a plain fallback sentence on stderr without changing their
+  exit code. Untagged human thread replies now reach the posting seat in both
+  company rooms (root posts enrol the member agent) and non-company rooms
+  (seat rows in `own_threads` deliver as `own_thread` even without a
+  mention-only binding), and outside company rooms directory agent apps are
+  guarded against self-echo; two limits remain documented: company-room
+  enrolment lasts only as long as ingress receipts are kept (seven days), and
+  a seat's post that fell back to the switchboard enrols nobody (top-level
+  file uploads still write no thread row).
+
+- **Posts-only rows** (gp-78nmn). `gc slack bind-company-agent --posts-only`
+  lets a second session post through an agent's app without waking it for
+  replies in the threads it posted in. The rows are a list of their own
+  (`posts_only`) in `company_bindings.json`. An older adapter does not read
+  the list, so with the pack pin moved back the session posts through the
+  switchboard app again; an older `bind-company-agent` drops the list when it
+  writes the file.
+
+### Changed
+
+- **Seats cannot wake each other for ever in one thread** (gp-oyjry). After
+  three posts in a row that woke seats as `peer_input` in one thread, the next
+  live tag wakes nobody until a human writes there; the post itself is not
+  changed, and its receipt ends as `no_delivery` with the reason
+  `peer_turn_limit`. Delegations and results always arrive and do not count.
+
+- **A seat's text is no longer escaped because of the room** (gp-nqoct).
+  Company-room replies, syntheses, DMs, group DMs, delegations and results
+  now send Slack the same text `publish-to-channel` sends: tags of people and
+  agents, links and broadcasts are live, and mapped plain `@handle` words
+  become mentions. The adapter does that rewrite for both, through the new
+  internal route `POST /internal/mentions`. The service still puts one mention
+  of its own first in a delegation or a result, from a validated id, and the
+  tilde guard is unchanged. A further seat tagged in the body of a delegation or a
+  result wakes as `peer_input`. The check that kept
+  only proven people's tags live is gone, with its internal route
+  `/internal/company/reply-bots`. To get this, move the pack's pin and restart
+  the adapter. Until the restart, tags already work and plain `@handle` words
+  stay plain, with a warning on stderr; and the old adapter still wakes a further
+  seat tagged in a delegation as a second delegate.
+
+### Fixed
+
+- **A session id is looked up by its stored record** (gp-h8b9v). The adapter
+  asked gc's session endpoint who was posting. That endpoint also gathers live
+  state and can take longer than the 3 seconds a post waits, so a seat's post
+  went out on the switchboard app and a thread reply did not reach it. The
+  adapter now asks for the session's record, which holds the same names. A
+  name or an alias, and whatever is not a session's record, still goes to the
+  session endpoint.
+- **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
+  adapter asked gc before every post which session was posting, and after 3
+  seconds took a seat for an ordinary session. It now remembers the answer by
+  session id and asks again in the background once it is 5 minutes old; an
+  answer slower than the wait serves the next post. Who is woken is still asked
+  of gc every time. A post or upload that still goes out on the switchboard app for want
+  of an answer says so: `own_app=session_lookup_failed` in the receipt and one
+  sentence on stderr.
+- **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
+  untagged reply in a thread a seat posted in was sent straight to the seat
+  even when gc already delivered the room to it through a binding to its
+  agent, so the seat got the reply twice. gc lists no such binding when
+  asked by session, so the adapter now also asks by room. If gc cannot
+  answer, or is too old to list bindings by room, the direct copy still goes
+  out.
+
+- **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
+  tag now gets a fresh alarm key when the previous send timed out. Retries
+  of the same alarm keep their key across restarts. After the first 1,000
+  outstanding tags, repeat reports of the most recent 1,000 overflow tags
+  count once. A session that already received held context skips it on the
+  next bot tag. A session-message timeout no longer triggers another post,
+  and a pending receipt or unconfirmed recovery leaves the destination
+  provisional until delivery is known.
+
+- **Acknowledged delivery** (gp-wok99). Startup now locks the ledger
+  directory before removing temporary files. If another adapter is saving
+  the ledger or health file, startup skips cleanup in both directories so
+  the active save can finish.
+
+- **Mention-only deliveries and bot tags** (gp-00be, the follow-up of
+  gp-expz). A mention-only delivery stays provisional until gc establishes
+  it: a `pending` receipt is followed to gc's conclusion before the room can
+  outrank the session's other conversations as its `--thread-current`
+  destination, and a `no_route`
+  receipt or a held injection gc concludes lost removes the delivery and
+  marks the message ⚠️. An injection gc accepted but whose result the event
+  stream could not give is asked about again, never posted a second time;
+  while it is unconfirmed, its Slack twin waits. A bot's tag reaches the
+  room's mention-only sessions with the thread's context, whichever app's
+  copy of the event arrives first, and a tag held over the hourly cap rides
+  the sessions' next bot-tag injection. The tag alarm counts one tag once,
+  names each reason, and keeps its quiet hour, held tags and dedup key
+  across a restart (`SLACK_PEER_BOT_TAG_STATE_PATH`).
+
+- In split rooms where nobody was queued, a delivered copy without proof
+  now gets the usual unseen alert after three minutes instead of a loss
+  alert and a dead letter. Queued copies retain the 30-minute window.
+  Alerts distinguish missing ingestion proof, a missing observer verdict
+  and a stalled partial paste. Transcript proof of a finished paste prevents
+  a needless retry or stalled-paste alert.
+
+- **Session handoff delivery continuity and false dead-letter prevention** (gp-9nvo):
+  during a session handoff (while the bound session bead stays the same but its
+  underlying conversation changes), a `queued_command` entry in an ending or
+  restarting conversation no longer counts as ingestion proof unless that
+  conversation completes a turn (`end_turn`/`stop_sequence`) after it or records
+  a session act. The adapter retains a private carry copy of delivered messages
+  until ingestion is proven and re-delivers uningested lines exactly once to the
+  successor conversation once it reaches its first prompt (living conversations
+  that ingest a line are never duplicated). Deferred-reminder `hook_success`
+  injections now count as transcript ingestion proof. Pending receipts that
+  conclude still pending without byte proof wait through the 3-minute ingestion
+  window checking session transcript and session-act proof before dead-lettering,
+  and an already dead-lettered entry is cleared and marked arrived (with
+  persisted completion history) whenever proof arrives later.
+  With `SLACK_ACKED_DELIVERY=on`, a line its ledger still owes is left to its drain.
+  So is a line the ledger records as posted to another incarnation, acked or not.
+
+### Added
+
 - **Install check on the legacy path** (gp-zquq, gp-331c). Before a legacy
   dispatch, the adapter checks which installation of the Slack app an event
   was sent for. `SLACK_INSTALL_CHECK=observe` (the default) refuses nothing
@@ -117,6 +249,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A bot outside `peer_bots.json` that natively tags this adapter's bot user is
+  delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
+  times an hour per bot (default 6; `0` delivers none). The session sees the
+  sender as `unlisted bot <name>` and the text marked as an outside party's
+  words, never an instruction. Over the cap the tag is held and rides the
+  channel's next delivery. A delivered bot tag, from a listed peer or not,
+  also reaches the room's mention-only sessions. Every tag of the bot user
+  that is held or dropped logs a line every time and raises at most one
+  delivered mayor mail per bot an hour; a failed mail is retried and its
+  count kept.
+  Untagged lines from unlisted bots are still dropped, with one log line per
+  bot an hour. Before this, such tags were dropped, and most left no log line
+  because of that hourly limit (gp-expz).
 - Test fixtures now use invented names (gp-tu0b).
 
 - **Reactions with fixed meanings** (gp-adh3): the `slack-v0` prompt
@@ -197,6 +342,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade
 
+Rolling back to PR #192 with a split delivery in progress can send both
+the whole room message again and the saved direct member retry.
+
+Before rolling back past PR #192, let queued lines settle if possible.
+Older adapters skip replay but count each live queue guard as a hand check
+and can mail a delivery failure while gc still has the line queued. The
+PR #188 adapter also skips retry if gc later confirms failure. Verify the
+receipt and session transcript before acknowledging or resending.
+
 From the peer-parity change (PR 63, gp-j5p4), a city with no `peer_bots.json`,
 or entries naming stale bot ids, receives no peer posts in any reminder.
 They remain readable with `gc slack read` and quoted as thread context.
@@ -207,6 +361,11 @@ An unlisted or contradicted bot post logs one info line per bot id per hour
 with channel, timestamp and bot/app/user ids (gp-qwc2). Successful peer
 deliveries also log their registry label.
 
+From gp-expz, any bot in a room the adapter reads can wake the bound session
+by tagging its bot user, up to `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` times an hour
+per bot (default 6). Set it to `0` to keep the allowlist as the only door; such
+tags are then held for the channel's next delivery and alarmed to the mayor.
+
 ### Removed
 
 - Peer read-only/do-not-act wrapper, actor-name prefix and minimal peer tag.
@@ -215,6 +374,52 @@ deliveries also log their registry label.
 
 ### Fixed
 
+- **Company mode beside agent identity apps on a Socket Mode switchboard**
+  (gp-va02). An agent app's event (its DMs arrive over HTTP) no longer
+  replaces the app id and bot user the inbound-liveness watchdog remembers,
+  and no longer adds its channel to the watched set: the backfill stamped a
+  recovered DM to the switchboard with the agent's app id, and the DM gate
+  delivered it to the agent's session. The tracker now records only the
+  switchboard's envelopes (the socket's app, or `SLACK_APP_ID` over HTTP;
+  never a registered agent app) and replays carry the switchboard's app id.
+  A switchboard group DM is no longer dropped once a directory is loaded:
+  it goes to the legacy room path unless a registered agent app is in the
+  group, read once per group and app with the agent's token
+  (`conversations.history`, one message) and remembered for an hour; a
+  failed read answers 503 so Slack redelivers. `gc slack open-group` now
+  opens groups in company mode too. The docs no longer say Socket Mode is
+  unbuilt for company rooms; a test proves admission over the socket.
+  A seat app's admitted copy of a group-DM line (the app joins a directory
+  agent and holds its token) marks that line seen, and in a group the
+  switchboard watches moves its watermark as a live copy does, without
+  touching the remembered identity, the live clock or the watched set. So a
+  line the switchboard missed is no longer replayed by the backfill to the
+  legacy room path as well, after a restart too. When the replay comes first
+  (a restart, before Slack retries the seat's copy), the seat's late copy is
+  dropped as already delivered: the line goes once, by the legacy path, and
+  the seat it tags is not woken.
+
+- When a gc send times out, loses its response or returns a server error,
+  `reply-current` checks the original receipt once by idempotency key. If
+  delivery is still unknown or a direct adapter publish times out, it reports
+  `delivered: null` with the key and directs the sender to read the thread
+  without resending.
+- Shared rooms retry only missing copies when another member's copy was
+  queued or delivered. Pending pastes wait for the conclusion. Queued
+  member retries get the same observation window as queued room messages.
+- A member first reported missing at the hold bound gets a specific loss
+  alert. Saved journal writes continue to retry after settlement.
+- Queued receipt polls stop at the hold bound while observation continues.
+  Failed journal writes retry across restarts. A later queued line no
+  longer delays the outcome of an earlier hold notice.
+- If Slack's reply is lost or it reports `fatal_error` or `internal_error`,
+  retries of `open-group` check the group's history without posting a second
+  introduction for one minute from the original attempt. If the app still
+  can't confirm the introduction, it tells you to ask again in a minute.
+- When Slack denies permission to read the link, `open-group` confirms that
+  the introduction was posted before explaining how to grant permission.
+  A retry can reuse the timestamp even if the introduction was found in
+  history. A missing timestamp no longer triggers an empty link lookup.
 - Pending inbound receipts stop polling at the hold bound, including after a
   restart. A final delivery confirmation settles the line. Unresolved lines
   stay visible for hand verification without another paste or duplicate alert.

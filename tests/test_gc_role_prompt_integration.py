@@ -214,6 +214,14 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert "CLAIMED_CONTINUATION_GROUP" in prompt
     assert 'gc bd update "$CLAIMED_BEAD_ID"' in prompt
     assert "An absent key is an empty value, never a failed claim." in prompt
+    # Keep the guard-tested commands intact when the worker role is rendered.
+    for block, after, before in (
+        (RENDERED_BOUNDARY, "Prove the lane before you write", "After the claim, compare the bead's"),
+        (RENDERED_CAPTURE, "On `action=work`, read", "While you hold the bead"),
+    ):
+        fenced_block = "```bash\n" + block + "```"
+        assert prompt.count(fenced_block) == 1, block
+        assert prompt.index(after) < prompt.index(fenced_block) < prompt.index(before), block
     assert prompt.count("BOUNDED WAIT") == 1
     # The guard-block fragment (gp-ghtr) renders once, through gc-role-worker,
     # in one paragraph with the role's redaction sentence, just before the
@@ -771,6 +779,17 @@ GUARD_BLOCK_REDACT = (
     "write any secret or private message text in the blocked command (a token, "
     "a key, a password, a signed URL, the words of a message) as a placeholder."
 )
+RENDERED_BOUNDARY = r"""printf '%s\n' "$GC_DIR" "$GC_RIG_ROOT"
+pwd -P
+git -C /work/lane rev-parse --show-toplevel
+git -C /work/lane rev-parse --git-common-dir
+git -C /work/lane branch --show-current
+"""
+RENDERED_CAPTURE = """mkdir -p /abs/literal
+gc bd show ID --json | dcg create-new /abs/literal/claim.json
+jq -er '.[0] | select(.id == "ID") | .description' /abs/literal/claim.json
+"""
+
 # The postmortem note's lines at the end of the blocked or abandoned bullet
 # (gp-kdqx), byte for byte, with the two phrases the mayor's ruling changed
 # and the RULE head that names a check first (gp-rhgs);

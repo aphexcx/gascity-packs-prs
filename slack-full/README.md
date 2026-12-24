@@ -458,6 +458,33 @@ bot identity. System/bot status notifications that intentionally post as the bot
 go through `gc slack post-message` (direct to Slack `chat.postMessage`),
 which bypasses `/publish` entirely and is unaffected by this guard.
 
+When a `/publish` or `/publish-file` session resolves to a seat (matched via
+`dm_bindings.json` or `company_bindings.json` to a loaded directory agent
+with a loadable bot token), the adapter posts or uploads through that seat's
+own Slack app with no name or icon override; if Slack refuses with `ok: false`
+(such as `not_in_channel`, `channel_not_found`, or `missing_scope`), it falls
+back once to the switchboard (mayor) app with the session's stored override,
+while non-seats post on the switchboard as before and unknown transport or
+decode outcomes never fall back. Receipts report `metadata.posted_as` (the
+agent name or `switchboard`), `metadata.posted_app_id`, and on fallback
+`metadata.own_app` with Slack's error word, and `publish-to-channel`,
+`publish`, `reply-current`'s adapter road, and `upload` print one plain
+fallback sentence on stderr without changing their exit code. A post carries a
+session id and the bindings carry names, so the adapter asks gc and remembers
+the answer. Once it is 5 minutes old, or when it had no alias, a post uses it
+and asks again in the background, so a live session whose alias has changed
+posts as before until gc's next answer. The first post waits 3 seconds; a
+slower answer serves the next post, and this one goes out on the switchboard
+app with `own_app=session_lookup_failed`. Untagged human
+replies in a thread a seat started reach that seat in both company and
+non-company rooms, with two limits: in a company room thread enrolment lasts
+only as long as ingress receipts are kept (seven days), and a seat's post
+that fell back to the switchboard enrols nobody (top-level file uploads also
+write no thread row). A seat that already gets the room through gc, by a
+binding to its session or to its agent, or as a group participant, gets the
+reply that way alone. A session bound with `gc slack bind-company-agent
+--posts-only` posts through the agent's app, and its threads do not wake it.
+
 ### Held inbound deliveries and dead-letter replay
 
 An accepted channel, DM, peer-bot message or alias injection whose receipt does
@@ -488,8 +515,39 @@ receipts, targets and deadlines across restart. Active holds poll pending
 receipts every five seconds. Lines in one batch share a receipt check during
 each recovery pass. Polls do not consume repost rungs. At the hold bound,
 including on startup, the adapter checks a pending receipt one last time.
-Proof of delivery or a complete paste settles the line. Otherwise the line
-needs verification by hand. The adapter records a dead letter and alerts the
+For a line gc queued for a session, the ingestion observer keeps watching
+for proof for up to 30 minutes even if the hold bound ends sooner. With
+a shorter bound, a failure after the last poll can go unreported until
+that observation window ends. If the final journal write fails, the
+adapter saves the conclusion and retries the write across restarts without
+polling gc again. After settlement, repeated failures slow to one retry per
+minute. A line that went straight into gc's queue does not delay an earlier
+hold notice in the room.
+
+When gc queues or delivers one room member's copy and reports a failed,
+held or incomplete copy for another member, the adapter retries only the
+missing copies through direct session messages. If two selectors name the
+same session, a complete or queued copy takes precedence over a failed one.
+A replacement session can receive a guaranteed message directly when its
+predecessor received the paste but did not acknowledge it.
+
+When nobody was queued, the observer sends an unseen alert after three
+minutes without proof of a delivered copy. It keeps looking for late proof
+without recording a dead letter. A queued copy, including a queued direct
+retry, has a 30-minute window.
+
+A response that lists members is already gc's conclusion. For a partial
+paste, the adapter normally reads those same counts at the first five-second
+poll and retries that member directly. If the session has already shown the
+whole line, the adapter skips the retry. If lookup stays unavailable, the
+observer keeps checking the session transcript. A paste still unproven
+after 40 minutes is reported for manual verification. If the last poll at
+the hold bound first identifies a missed member, the adapter records a dead
+letter and sends an alert for that member without another send.
+
+For other pending receipts, proof of delivery or a complete paste settles
+the line. Otherwise the line needs verification by hand. The adapter records
+a dead letter and alerts the
 mayor once, then stops polling and blocks replay. An unknown receipt ID alone
 never authorizes another paste.
 
@@ -553,6 +611,12 @@ and log each distinct error once. Missing threads/channels/messages, removed
 bots, archived channels and permanent edit refusals end that incident's notice.
 
 For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and less than a day old. The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
+
+### Messages in flight across a session handoff
+
+When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
+
+With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger still owes (held and not yet acked): that line's own drain posts it to the new incarnation when the session starts, so the successor receives it once, not twice. It also stands down, acked since or not, for a line the ledger records as posted to an incarnation other than the one the carried post went to: the drain has already given that line to the later incarnation. Any other line acknowledged delivery has acked, which its drain never posts again, stays with the carry. One order is left open: acknowledged delivery's poll acks a line off an ending conversation's queued command by its plain per-line proof. There, if the ledger recorded no attempt for the live post (an unconfirmed receipt), the successor can receive the line twice; if the drained paste is acked off a first conversation of the new incarnation that also ends, the next conversation receives it from neither road, and the observer's ingestion alert fires. It closes when that poll takes the observer's transcript-level proof (pull request 164).
 
 These posts use `chat.postMessage`/`chat.update` outside the session act
 journal. They cannot count as session acknowledgement or own-thread evidence.
@@ -637,7 +701,9 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 
 | Location | Added fields | Meaning and zero default |
 | --- | --- | --- |
-| Entry and history | `replay_blocked_reason` | Empty permits existing eligibility; nonempty requires a hand check and prevents replay/FIFO blocking |
+| Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
+| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Absent for ordinary holds. |
+| Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
 | Entry and history | `reaction_receipt_generation` | Zero is the initial/legacy receipt; increases when a buffered reaction acquires a new receipt so older history writes cannot replace it |
@@ -1126,7 +1192,16 @@ injection. `gc slack reply-current --thread-current`, `gc slack react`,
 and `gc slack upload --thread-current` resolve mention-only deliveries
 through the adapter's delivery log (`GET
 …/svc/slack/mention-only/deliveries?session_id=…`) and publish via the
-adapter, because the session holds no gc binding for the room; the
+adapter, because the session holds no gc binding for the room. A delivery
+stays *provisional* in that log until gc establishes it: a confirmed
+delivered result, or a `pending` receipt the adapter follows to gc's
+conclusion. A provisional delivery never outranks a confirmed one, a gc
+inbound or a company pointer (it is used only when the session has no other
+delivery), so a session answering another conversation cannot send a
+`--thread-current` upload into a room whose injection gc has not delivered. A `no_route` receipt, or a held injection gc
+concludes lost, removes the delivery and marks the message ⚠️; an accepted
+injection whose result the adapter never learns is not posted again and
+stays provisional, with ⚠️ (gp-00be). The
 reminder itself prescribes the bindingless
 `gc slack publish-to-channel --conversation-id C… --thread-ts <root>`
 form, which no company-room pointer can divert. `reply-current` consults
@@ -1270,11 +1345,13 @@ package docstring at the top of that file. Summary:
 | `SLACK_MENTION_ONLY_BINDINGS_FILE` | `<GC_CITY_PATH>/.gc/slack/mention_only_bindings.json` (or `/tmp/gc-slack-adapter/mention_only_bindings.json`) | JSON registry of mention-only room bindings written by `gc slack bind-room --mentions-only` (`POST`/`DELETE …/mention-only`): channel id → sessions woken only by bot @mentions, handle addresses, and replies in threads they posted in (jg-vobf70). Persisted; survives restarts. |
 | `SLACK_OWN_THREADS_FILE`       | `<GC_CITY_PATH>/.gc/slack/own_threads.json` (or `/tmp/gc-slack-adapter/own_threads.json`) | JSON registry of (channel, thread root) → sessions that posted there via `/publish` / `/publish-file`; read by the mention-only lane for thread follow-ups. Bounded (oldest-updated evicted); a miss falls back to scanning the thread for the bot's own user. |
 | `SLACK_SUBTEAM_ALIAS_FILE`     | `<GC_CITY_PATH>/.gc/slack/subteam-aliases.json` (or `/tmp/gc-slack-adapter/subteam-aliases.json`) | JSON map of Slack User Group ("subteam") IDs → gc handles, hand-edited or written by `gc slack sync-subteam-aliases`. Required to route the unlabeled `<!subteam^Sxxx>` mention shape; the labeled `<!subteam^Sxxx\|@handle>` / `<!subteam^Sxxx\|handle>` shape is gated by `HANDLE_ALIAS_STORE_PATH` instead. Read-only at runtime; SIGHUP or restart to reload. |
-| `SLACK_USER_ALIAS_FILE`        | `<GC_CITY_PATH>/.gc/slack/slack-user-aliases.json` (or `/tmp/gc-slack-adapter/slack-user-aliases.json`) | JSON map of bare gc handle → raw Slack target ID — a user (`Uxxxx`/`Wxxxx`) or User Group (`Sxxxx`). The **outbound** inverse of `SLACK_SUBTEAM_ALIAS_FILE`: `/publish` rewrites `@handle` body tokens to Slack mention syntax (`<@Uxxxx>` / `<!subteam^Sxxxx>`) so they render as clickable, notifying mentions instead of literal text. Only handles present in the map are rewritten — unmapped handles stay literal (fail-safe, no surprise pings). The `@` is only treated as a mention at a left word boundary, so email-like `user@host` strings are left intact. Hand-edited (operator-curated allowlist); read-only at runtime, SIGHUP or restart to reload. |
+| `SLACK_USER_ALIAS_FILE`        | `<GC_CITY_PATH>/.gc/slack/slack-user-aliases.json` (or `/tmp/gc-slack-adapter/slack-user-aliases.json`) | JSON map of bare gc handle → raw Slack target ID — a user (`Uxxxx`/`Wxxxx`) or User Group (`Sxxxx`). The **outbound** inverse of `SLACK_SUBTEAM_ALIAS_FILE`: `/publish` and the company-room commands rewrite `@handle` body tokens to Slack mention syntax (`<@Uxxxx>` / `<!subteam^Sxxxx>`) so they render as clickable, notifying mentions instead of literal text. Only handles present in the map are rewritten — unmapped handles stay literal (fail-safe, no surprise pings). The `@` is only treated as a mention at a left word boundary, so email-like `user@host` strings are left intact. Hand-edited (operator-curated allowlist); read-only at runtime, SIGHUP or restart to reload. |
 | `INBOUND_FILE_STORE`           | `/tmp/gc-slack-adapter/inbound`                  | Directory for downloaded inbound Slack file attachments.                        |
 | `INBOUND_FILE_TTL`             | `168h` (7 days)                                  | Janitor retention. `0` disables sweeping.                                       |
 | `INBOUND_FILE_SWEEP_INTERVAL`  | `1h`                                             | Janitor scan period. `0` disables sweeping.                                     |
 | `SLACK_DISPATCH_CONCURRENCY`   | `50`                                             | Cap on in-flight inbound-dispatch goroutines (slash-command, slack-event, alias-resolved). On saturation the adapter drops the dispatch with a `dispatch queue full` log line; the inbound POST itself is not affected. Must be a positive integer; 0/negative/non-numeric values fail at startup. (sec-S-04) |
+| `SLACK_UNLISTED_BOT_TAGS_PER_HOUR` | `6`                                          | How many native tags of the adapter's bot user one bot outside `peer_bots.json` may deliver an hour, marked as an outside party's words. Over it, tags are held for the channel's next delivery and alarmed to the mayor. `0` delivers none. Negative or non-numeric values fail at startup. See [Peer posts](adapter/SETUP.md#peer-posts). (gp-expz) |
+| `SLACK_PEER_BOT_TAG_STATE_PATH` | `<GC_CITY_PATH>/.gc/slack/peer_bot_tag_alarms.json` | Where each bot's tag-alarm quiet hour, held tags and outstanding alarm key survive a restart, so a restart neither alarms again inside the hour nor sends one alarm twice. Set but empty keeps them in memory only. (gp-00be) |
 | `SLACK_APP_TOKEN`              | unset                                            | `xapp-…` app-level token (`connections:write`). Enables the **Socket Mode** inbound transport: the adapter dials out to Slack over a WebSocket and receives events/slash-commands/interactions with no public Request URL (gp-3og). Unset = HTTP Events API only. |
 | `SLACK_SOCKET_MODE`            | `auto`                                           | Socket Mode policy: `auto` (connect iff `SLACK_APP_TOKEN` is set), `on` (require the token; fail startup without it), `off` (never connect — rollback lever). |
 | `SLACK_LIVENESS_STALL_AFTER`   | `10m`                                            | Inbound-liveness watchdog: with zero inbound events for this long, probe watched channels' history (`conversations.history` via the bot token) for human messages the adapter never received, and **alarm** if any exist. `0` disables the watchdog. |
@@ -1360,6 +1437,16 @@ callback re-stages instead of rolling the in-memory view back to the
 pre-callback state; if the log shows `apps registry commit skipped`,
 re-send the SIGHUP.
 
+**Reserved state filenames**
+
+Acknowledged delivery reserves names beginning with `.acked-` in both
+`<city>/.gc/slack/acked-delivery/` and `<city>/.gc/slack/`. At startup
+the adapter treats every regular file named `.acked-<suffix>` as an
+interrupted save and removes it, even if another tool created it. It skips
+both directories if it cannot lock the ledger directory exclusively.
+Choose a different prefix for other files in these directories, including
+any custom `SLACK_PEER_BOT_TAG_STATE_PATH`.
+
 **Consumer-specific** (referenced by deployment scripts and prompts in
 sibling tooling, not by the adapter binary): variables consumed by
 `deliver-rollup.sh`, `resolve_rig_channel.py`, etc., live with the
@@ -1429,7 +1516,23 @@ curl -s -X POST -H "Content-Type: application/json" -H "X-GC-Request: cutover" \
 gc events --city "${GC_CITY_NAME:-<city>}" --type extmsg.inbound --since 2m
 ```
 
-Rollback: remove (or comment out) the `[[service]]` block in
+**Rolling back the adapter binary**
+
+> after a rollback, a 'did not reach the session' mail for a line queued before it is expected: read the room before acting on it
+
+Rolling back to PR #192 while a split room delivery is active can repost
+the whole room and also send the saved direct retry, causing duplicates.
+
+Before switching to a version from
+before PR #192, check for live `queued_handoff` entries. If possible, let
+them settle first. Older adapters honor the no-replay guard but count each
+such line as a hand check. Their dead-letter alarm can mail “a message did
+not reach the session” while gc still has the line queued. The version from
+PR #188 also leaves the line blocked if gc later reports failure. Check the
+session transcript and receipt before acknowledging a delivered line or
+recovering a confirmed loss. The alarm alone is no reason to resend.
+
+To roll back the service configuration, remove (or comment out) the `[[service]]` block in
 `pack.toml`, `gc reload`, then restart the manual adapter via the
 legacy script:
 

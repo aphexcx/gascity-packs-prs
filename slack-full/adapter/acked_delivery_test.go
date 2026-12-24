@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,14 +24,18 @@ import (
 	"time"
 )
 
-// TestAckedDeliveryHelperProcess launches either a real gc-slack-adapter child
-// process (for SIGKILL / restart durability tests) or a real session stand-in
-// child process (for SIGKILL mid-delivery tests). Inert during normal `go test`.
+// TestAckedDeliveryHelperProcess runs manager startup, the real adapter
+// or a session stand-in in a child process. Inert during normal `go test`.
 func TestAckedDeliveryHelperProcess(t *testing.T) {
 	mode := os.Getenv("GO_WANT_ACKED_HELPER_PROCESS")
 	switch mode {
 	case "":
 		return
+	case "startup":
+		// The parent sets the working directory to its temporary city.
+		if _, err := newAckedDeliveryManager(config{cityPath: "."}); err != nil {
+			t.Fatal(err)
+		}
 	case "adapter":
 		if base := os.Getenv("TEST_SLACK_API_BASE"); base != "" {
 			slackAPIBase = base
@@ -87,6 +92,7 @@ type mockAckedGC struct {
 	drainStartedCh     chan struct{}
 	deliveries         []ackedDeliveredItem
 	transcript         []json.RawMessage
+	transcriptPolls    int
 	sessionPolls       int
 	beadPolls          int
 	server             *httptest.Server
@@ -259,6 +265,7 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.Contains(path, "/session/") && strings.HasSuffix(path, "/transcript"):
 		m.mu.Lock()
+		m.transcriptPolls++
 		sid := m.sessionID
 		msgs := append([]json.RawMessage(nil), m.transcript...)
 		m.mu.Unlock()
@@ -655,7 +662,7 @@ func spawnRealSessionChild(t *testing.T, dir string) *exec.Cmd {
 			_, _ = cmd.Process.Wait()
 		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(max(5*time.Second, ackedWaitFloor))
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(ready); err == nil {
 			return cmd
@@ -683,8 +690,13 @@ func writeGuaranteedPolicy(t *testing.T, cityDir string, policy map[string]any) 
 	return path
 }
 
+// Race builds can take much longer to start the real child processes
+// under load. Keep polling the actual state and return as soon as it changes.
+var ackedWaitFloor time.Duration
+
 func waitAckedUntil(t *testing.T, timeout time.Duration, desc string, cond func() bool) {
 	t.Helper()
+	timeout = max(timeout, ackedWaitFloor)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if cond() {
@@ -784,15 +796,18 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 	ts4 := fmt.Sprintf("%d.000104", nowSec)
 	markers := []string{"SECRET_MARKER_S1_ONE", "SECRET_MARKER_S1_TWO", "SECRET_MARKER_S1_THREE", "SECRET_MARKER_S1_FOUR"}
 
-	adapter.sendSignedEvent(t, "EvS1-1", slackMessageEvent{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts1, Text: markers[0]})
-	time.Sleep(100 * time.Millisecond)
-	adapter.sendSignedEvent(t, "EvS1-2", slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts2, Text: markers[1]})
-	time.Sleep(100 * time.Millisecond)
-	adapter.sendSignedEvent(t, "EvS1-3", slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts3, Text: markers[2]})
-
-	waitAckedUntil(t, 6*time.Second, "3 founder lines in_flight in ledger.json", func() bool {
-		return ledgerEntriesByState(readLedgerMap(t, cityDir))["in_flight"] == 3
-	})
+	// Slack event admission is asynchronous. Drain order follows the
+	// ledger sequence, so establish each admission before sending the next.
+	for i, event := range []slackMessageEvent{
+		{Type: "message", ChannelType: "im", Channel: "D0EXAMPLE1", User: "U0EXAMPLE1", TS: ts1, Text: markers[0]},
+		{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts2, Text: markers[1]},
+		{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts3, Text: markers[2]},
+	} {
+		adapter.sendSignedEvent(t, fmt.Sprintf("EvS1-%d", i+1), event)
+		waitAckedUntil(t, 30*time.Second, fmt.Sprintf("%d lines in flight", i+1), func() bool {
+			return ledgerEntriesByState(readLedgerMap(t, cityDir))["in_flight"] == i+1
+		})
+	}
 
 	// Literally kill session child process 1 with SIGKILL mid-delivery.
 	if err := session1.Process.Kill(); err != nil {
@@ -800,8 +815,15 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 	}
 	_, _ = session1.Process.Wait()
 
-	// Verify queue-operation enqueue never acked any of the 3 rows.
-	time.Sleep(600 * time.Millisecond)
+	// Wait through a full transcript check against the queue-only rows.
+	gcMock.mu.Lock()
+	before := gcMock.transcriptPolls
+	gcMock.mu.Unlock()
+	waitAckedUntil(t, 30*time.Second, "queue-only transcript checked", func() bool {
+		gcMock.mu.Lock()
+		defer gcMock.mu.Unlock()
+		return gcMock.transcriptPolls >= before+2
+	})
 	if got := ledgerEntriesByState(readLedgerMap(t, cityDir)); got["in_flight"] != 3 || got["acked"] != 0 {
 		t.Fatalf("after SIGKILL expected 3 in_flight, 0 acked; got %v", got)
 	}
@@ -840,7 +862,9 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 
 	// Post 4th live founder message while drain gate holds live traffic.
 	adapter.sendSignedEvent(t, "EvS1-4", slackMessageEvent{Type: "message", ChannelType: "channel", Channel: "C0EXAMPLE1", User: "U0EXAMPLE1", TS: ts4, Text: markers[3]})
-	time.Sleep(250 * time.Millisecond)
+	waitAckedUntil(t, 30*time.Second, "fourth line admitted behind the drain", func() bool {
+		return ledgerEntriesByState(readLedgerMap(t, cityDir))["pending"] == 1
+	})
 
 	// Release drain hold so messages 1, 2, 3 complete ahead of message 4.
 	gcMock.mu.Lock()
@@ -862,8 +886,9 @@ func TestAckedDeliveryScenario1KillMidDelivery(t *testing.T) {
 		counts := ledgerEntriesByState(readLedgerMap(t, cityDir))
 		return counts["acked"] == 4 && counts["in_flight"] == 0 && counts["pending"] == 0
 	})
+	// Keep counting through three more 200 ms poll intervals. A duplicate
+	// can arrive after the ledger already shows all four acknowledgements.
 	time.Sleep(600 * time.Millisecond)
-
 	got := gcMock.deliveriesFor("tok-incarnation-2")
 	wantOrder := []string{ts1, ts2, ts3, ts4}
 	if len(got) != len(wantOrder) {
@@ -1055,6 +1080,25 @@ func TestAckedDeliveryScenario4AdapterSIGKILLRestart(t *testing.T) {
 	// Literally SIGKILL adapter 1!
 	adapter1.killSIGKILL(t)
 
+	// The kill can land inside a ledger save, between ackedAtomicSave's
+	// CreateTemp and its Rename. Where it lands depends on the scheduler, so
+	// make that case certain: leave the temp file such a kill leaves, holding
+	// the ledger as it was being written. Both rows are owed, so by design the
+	// ledger carries their text for the replay; recovery must not keep it.
+	ledgerBytes, err := os.ReadFile(filepath.Join(cityDir, ".gc", "slack", "acked-delivery", "ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range markers {
+		if !strings.Contains(string(ledgerBytes), marker) {
+			t.Fatalf("an owed row's ledger copy must carry its text for the replay; %q is missing", marker)
+		}
+	}
+	orphan := filepath.Join(cityDir, ".gc", "slack", "acked-delivery", ".acked-1492655768")
+	if err := os.WriteFile(orphan, ledgerBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// Start fresh adapter 2 and fresh session incarnation 2.
 	gcMock.mu.Lock()
 	gcMock.running = true
@@ -1072,13 +1116,155 @@ func TestAckedDeliveryScenario4AdapterSIGKILLRestart(t *testing.T) {
 		counts := ledgerEntriesByState(readLedgerMap(t, cityDir))
 		return counts["acked"] == 2 && counts["pending"] == 0 && counts["in_flight"] == 0
 	})
-	time.Sleep(500 * time.Millisecond)
+	// Here only acked delivery's poll pass replays these rows (inbound
+	// recovery holds no line the ledger owns, and nothing calls the session
+	// start hook). Each pass probes the session before it drains, and passes
+	// run one at a time, so two more probes mean a whole pass has run after
+	// both acks were saved.
+	gcMock.mu.Lock()
+	probes := gcMock.sessionPolls
+	gcMock.mu.Unlock()
+	waitAckedUntil(t, 8*time.Second, "a whole poll pass after both acks", func() bool {
+		gcMock.mu.Lock()
+		defer gcMock.mu.Unlock()
+		return gcMock.sessionPolls >= probes+2
+	})
 
 	got := gcMock.deliveriesFor("tok-after-adapter-kill")
 	if len(got) != 2 || got[0].MessageTS != ts1 || got[1].MessageTS != ts2 {
 		t.Fatalf("after adapter SIGKILL restart expected [%s, %s] once; got %+v", ts1, ts2, got)
 	}
 	assertZeroMessageText(t, cityDir, markers)
+}
+
+// The parent holds the ledger directory lock across a second process's
+// startup. Both a save (shared lock) and a sweep (exclusive lock) must
+// prevent the newcomer from removing either directory's temp files.
+func TestAckedDeliveryStartupSkipsBusySaveTemps(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		lock int
+	}{
+		{"save", syscall.LOCK_SH},
+		{"sweep", syscall.LOCK_EX},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cityDir := t.TempDir()
+			writeGuaranteedPolicy(t, cityDir, map[string]any{"target_session": "session-example"})
+			slackDir := filepath.Join(cityDir, ".gc", "slack")
+			ledgerDir := filepath.Join(slackDir, "acked-delivery")
+			if err := os.MkdirAll(ledgerDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := os.Open(ledgerDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), tc.lock|syscall.LOCK_NB); err != nil {
+				t.Fatal(err)
+			}
+			temps := []string{filepath.Join(ledgerDir, ".acked-123"), filepath.Join(slackDir, ".acked-456")}
+			for _, path := range temps {
+				if err := os.WriteFile(path, []byte("saving"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAckedDeliveryHelperProcess$")
+			cmd.Dir = cityDir
+			cmd.Env = append(os.Environ(), "GO_WANT_ACKED_HELPER_PROCESS=startup")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("startup under lock: %v (%v)\n%s", err, ctx.Err(), out)
+			}
+			for _, path := range temps {
+				if got, err := os.ReadFile(path); err != nil || string(got) != "saving" {
+					t.Errorf("startup changed %s under lock: %v", path, err)
+				}
+			}
+			if bytes.Count(out, []byte("skipping save temp sweep")) != 1 {
+				t.Errorf("want one log line for the skipped sweep, got %s", out)
+			}
+			// Startup also exercises a real save. It can publish health
+			// alongside another save, but never during an exclusive sweep.
+			_, err = os.Stat(filepath.Join(slackDir, "never-silent-health.json"))
+			if tc.lock == syscall.LOCK_SH && err != nil {
+				t.Errorf("concurrent health save failed: %v", err)
+			}
+			if tc.lock == syscall.LOCK_EX && !os.IsNotExist(err) {
+				t.Errorf("health save must respect the sweep lock, stat err=%v", err)
+			}
+		})
+	}
+}
+
+// A kill between ackedAtomicSave's CreateTemp and its Rename leaves a
+// ".acked-<n>" file holding what that save was writing: for the ledger, the
+// owed rows with their message text. Start-up removes these, in the ledger's
+// directory and in the health file's, before the ledger loads. The committed
+// files and other writers' temp files stay.
+func TestAckedDeliveryStartupRemovesTempFilesAKilledSaveLeft(t *testing.T) {
+	cityDir := t.TempDir()
+	writeGuaranteedPolicy(t, cityDir, map[string]any{"target_session": "session-example"})
+	slackDir := filepath.Join(cityDir, ".gc", "slack")
+	ledgerDir := filepath.Join(slackDir, "acked-delivery")
+	if err := os.MkdirAll(ledgerDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := "SECRET_MARKER_KILLED_SAVE"
+	owed := ackedDeliveryState{NextSeq: 1, Entries: map[string]*ackedDeliveryEntry{
+		"ad-example": {
+			DeliveryID: "ad-example", Channel: "C0EXAMPLE1", MessageTS: "1700000000.000100",
+			TargetSession: "session-example", State: "pending", CreatedAt: time.Now().UTC(),
+			ReplayInbound: &externalInboundMessage{ProviderMessageID: "1700000000.000100", Text: marker},
+			ReplayParts:   &recoveryParts{Body: marker},
+		},
+	}}
+	ledgerBytes, err := json.MarshalIndent(owed, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, b []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Left by the kill: a ledger save and a health save, each cut short.
+	ledgerTemp := filepath.Join(ledgerDir, ".acked-1492655768")
+	healthTemp := filepath.Join(slackDir, ".acked-937266969")
+	write(ledgerTemp, ledgerBytes)
+	write(healthTemp, []byte(`{"state":"ok","overdue_count":0}`))
+	// Kept: the committed ledger (its owed row is the replay's source), the
+	// event log and another writer's temp file.
+	kept := map[string][]byte{
+		filepath.Join(ledgerDir, "ledger.json"):             ledgerBytes,
+		filepath.Join(ledgerDir, "events-2026-12-20.jsonl"): []byte(`{"event":"admitted","delivery_id":"ad-example"}` + "\n"),
+		filepath.Join(slackDir, ".turn-1.tmp"):              []byte("another writer's temp file"),
+	}
+	for path, b := range kept {
+		write(path, b)
+	}
+
+	m, err := newAckedDeliveryManager(config{cityPath: cityDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{ledgerTemp, healthTemp} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("start-up must remove %s, a killed save's temp file: stat err=%v", filepath.Base(path), err)
+		}
+	}
+	for path, want := range kept {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("start-up must keep %s unchanged: err=%v", filepath.Base(path), err)
+		}
+	}
+	if e := m.state.Entries["ad-example"]; e == nil || e.ReplayInbound == nil || e.ReplayInbound.Text != marker {
+		t.Fatalf("the owed row must still load from the committed ledger for its replay: %+v", e)
+	}
 }
 
 // Scenario 5: Overdue health-file alert and recovery at a short test bound.
@@ -1101,11 +1287,11 @@ func TestAckedDeliveryScenario5OverdueAndClear(t *testing.T) {
 	gcMock.mu.Unlock()
 	slackMock := newMockAckedSlack(t)
 	adapter := startRealAdapter(t, cityDir, gcMock, slackMock, map[string]string{
-		"NEVER_SILENT":                  "on",
-		"NEVER_SILENT_OPERATOR_CONTEXT": "ops-example",
-		"NEVER_SILENT_OPERATOR_AGENT":   "mayor",
-		"GC_BIN":                        gcBin,
-		"SLACK_ACKED_DELIVERY_BOUND":    "2s",
+		"NEVER_SILENT":                       "on",
+		"NEVER_SILENT_OPERATOR_CONTEXT":      "ops-example",
+		"NEVER_SILENT_OPERATOR_AGENT":        "mayor",
+		"GC_BIN":                             gcBin,
+		"SLACK_ACKED_DELIVERY_BOUND":         "2s",
 		"SLACK_ACKED_DELIVERY_POLL_INTERVAL": "250ms",
 	})
 

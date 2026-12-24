@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gchat-adapter/internal/ack"
+	"gchat-adapter/internal/catchup/queue"
 	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/gcclient"
@@ -1287,9 +1288,15 @@ func (p *Processor) recordWith(c puller.Change, id string, w wire.InboundMessage
 	if catchUp {
 		w.Text = "[catch-up]\n" + w.Text
 	}
-	data, err := json.Marshal(w)
-	if err != nil {
-		return errors.New("inbound: encode turn failed")
+	// Own messages are terminal here. No session will need a replayable turn.
+	own := local == "own" && c.Message != nil
+	var data []byte
+	if !own {
+		var err error
+		data, err = json.Marshal(w)
+		if err != nil {
+			return errors.New("inbound: encode turn failed")
+		}
 	}
 	name := ""
 	if c.Message != nil {
@@ -1300,13 +1307,16 @@ func (p *Processor) recordWith(c puller.Change, id string, w wire.InboundMessage
 	}
 	unavailable := strings.HasPrefix(local, "space unavailable") || strings.HasPrefix(local, "parent unavailable")
 	refreshed := false
-	err = p.update(func(l *ledger.Ledger) {
+	err := p.update(func(l *ledger.Ledger) {
 		status := "intent"
 		if local != "" {
 			status = "committed"
 		}
 		l.Changes[id] = &ledger.ChangeState{ID: id, Space: c.Space, Message: name, Kind: c.Kind, Status: status, Created: p.opts.Now().UTC(), Event: string(data), Reason: local, CatchUp: catchUp}
-		l.Changes[id].ProvenanceFramed = w.ProviderMessageID != ""
+		l.Changes[id].ProvenanceFramed = !own && w.ProviderMessageID != ""
+		if own && catchUp && l.Spaces[c.Space] != nil {
+			queue.CommitOwn(l.Spaces[c.Space].Backlog, c)
+		}
 		p.hold(l, c, id, w)
 		extra(l)
 		if learnedDomain != "" {

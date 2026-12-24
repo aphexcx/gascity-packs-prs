@@ -203,16 +203,17 @@ def test_a_connection_reset_mid_response_raises_gcapierror(listener) -> None:
         common._request("GET", lis.url, csrf=False, timeout=5)
 
 
-def test_a_refused_connection_still_raises_gcapierror() -> None:
+def test_a_refused_connection_still_raises_gcapierror(monkeypatch) -> None:
     """The case that already worked, kept so a fix cannot regress it:
     connection refused arrives as URLError and must keep converting."""
     common = _import_common()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    with pytest.raises(common.GCAPIError):
-        common._request("GET", f"http://127.0.0.1:{port}/v0/city/test-city/events",
+    # A released ephemeral port might already belong to another process.
+    def refuse(*args, **kwargs):
+        raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    with pytest.raises(common.GCAPIError, match="connection refused"):
+        common._request("GET", "http://127.0.0.1/v0/city/test-city/events",
                         csrf=False, timeout=5)
 
 
