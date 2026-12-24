@@ -2264,26 +2264,7 @@ func main() {
 	// Serve health before registration: gc starts proxy_process services
 	// before publishing the city API route. Normal requests stay gated
 	// until registration and startup recovery finish below.
-	errCh := make(chan error, 2)
-	go func() {
-		log.Printf("public listener serving on %s (Slack events)", cfg.publicListen)
-		errCh <- publicSrv.ListenAndServe()
-	}()
-	go func() {
-		if cfg.serviceSocket != "" {
-			log.Printf("internal listener serving on UDS %s (gc proxy_process)", cfg.serviceSocket)
-			lis, err := listenUDS(cfg.serviceSocket)
-			if err != nil {
-				errCh <- fmt.Errorf("listen unix %s: %w", cfg.serviceSocket, err)
-				return
-			}
-			errCh <- internalSrv.Serve(lis)
-		} else {
-			internalSrv.Addr = cfg.internalListen
-			log.Printf("internal listener serving on %s (gc publish only)", cfg.internalListen)
-			errCh <- internalSrv.ListenAndServe()
-		}
-	}()
+	errCh := startListeners(cfg, publicSrv, internalSrv)
 
 	if cfg.registerOnStart {
 		registerCtx, stopRegister := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -5332,17 +5313,18 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// — see reminder_budget.go for the contract. Optional blocks the
 		// composer withheld unwind their side effects here so they ride
 		// a later delivery instead of being lost.
+		lateText := markLateLine(msg.TS, text, time.Now())
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(channelReminderParts{
 			anchor:    anchor,
 			preamble:  preamble,
-			body:      text,
+			body:      lateText,
 			files:     filesBlock,
 			ts:        msg.TS,
 			channelID: msg.Channel,
 		}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
 		textForChannel = composed
 		if cfg.minimalInjection() {
-			textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)
+			textForChannel = minimalReminder(cfg, inbound, lateText, filesBlock, anchor)
 		}
 		if firstHelp && !usedHelp {
 			cfg.replyHelp.unmark(msg.Channel)
@@ -5833,7 +5815,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				recordAliasDeliveryForMentionOnly(cfg, mentionOnlyBindings, aliasedSessionID, inbound, true)
 				// Rendered ONCE: the in-place re-dispatch and the
 				// follow-up's recovery copy re-send these exact bytes.
-				aliasBody := renderAliasDispatch(cfg, inbound, target)
+				aliasBody := markLateLine(msg.TS, renderAliasDispatch(cfg, inbound, target), time.Now())
 				aliasReceipt, aliasOK := sendAliasDispatch(cfg, aliasedSessionID, target, aliasBody, inbound)
 				aliasVerdict := aliasReceipt.verdict(cfg.deliveryReceiptGate)
 				for attempt := 0; aliasOK && aliasVerdict == receiptUnconfirmed && cfg.inboundRecovery == nil && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {

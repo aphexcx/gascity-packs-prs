@@ -1,0 +1,232 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const (
+	lateLineText = "please restart the example service"
+	lateLineLead = "LATE COPY, not a new message. It was written at "
+)
+
+// lateLineRoads are the roads by which a line that waited reaches a session,
+// except the company rooms and the mention-only lane. Each posts one line
+// written at ts and returns the text the session got.
+var lateLineRoads = map[string]func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string{
+	"a direct message": func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string {
+		raw, err := json.Marshal(slackMessageEvent{Type: "message", Channel: "D1", ChannelType: "im", User: "U1", TS: ts, Text: lateLineText})
+		if err != nil {
+			t.Fatal(err)
+		}
+		processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, slackEventEnvelope{Type: "event_callback", EventID: "Ev1", Event: raw}, func() {})
+		return onlyInbound(t, gc)
+	},
+	"an alias leg": func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string {
+		aliases := newTestHandleAliasRegistry(t)
+		if err := aliases.Set("mayor", "session-1"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(slackMessageEvent{Type: "message", Channel: "C1", User: "U1", TS: ts, Text: "@mayor " + lateLineText})
+		if err != nil {
+			t.Fatal(err)
+		}
+		processSlackEvent(cfg, aliases, nil, nil, nil, nil, slackEventEnvelope{Type: "event_callback", EventID: "Ev1", Event: raw}, func() {})
+		waitFor(t, "the alias copy", func() bool { return len(gc.snapshotSessionMessages()) == 1 })
+		return gc.snapshotSessionMessages()[0]
+	},
+	"a buffered line": func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string {
+		p := testPending("C1", ts, lateLineText)
+		p.body = lateLineText
+		if err := deliverCoalescedBatch(cfg, "C1", []pendingChannelInbound{p}); err != nil {
+			t.Fatal(err)
+		}
+		return onlyInbound(t, gc)
+	},
+	"a line of an older spool": func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string {
+		if err := deliverCoalescedBatch(cfg, "C1", []pendingChannelInbound{testPending("C1", ts, lateLineText)}); err != nil {
+			t.Fatal(err)
+		}
+		return onlyInbound(t, gc)
+	},
+	"a held line": func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string {
+		p := testPending("C1", ts, lateLineText)
+		p.body = lateLineText
+		return sendHeld(t, cfg, gc, func(r *inboundRecovery) error { return r.hold(p, deliveryReceipt{}, false) })
+	},
+	"a held rendered line": func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string {
+		return sendHeld(t, cfg, gc, func(r *inboundRecovery) error {
+			return r.hold(testPending("C1", ts, lateLineText), deliveryReceipt{}, true)
+		})
+	},
+	"a held alias copy": func(t *testing.T, cfg config, gc *gcRouterStub, ts string) string {
+		sendHeld(t, cfg, gc, func(r *inboundRecovery) error {
+			msg := testPending("C1", ts, lateLineText).inbound
+			return r.holdAlias(msg, "session-1", "", renderAliasDispatch(cfg, msg, "mayor"), deliveryReceipt{})
+		})
+		if got := gc.snapshotSessionMessages(); len(got) == 1 {
+			return got[0]
+		}
+		t.Fatalf("copies to the session = %q, want one", gc.snapshotSessionMessages())
+		return ""
+	},
+}
+
+func onlyInbound(t *testing.T, gc *gcRouterStub) string {
+	t.Helper()
+	got := gc.snapshotInbounds()
+	if len(got) != 1 {
+		t.Fatalf("copies to the channel = %+v, want one", got)
+	}
+	return got[0].Text
+}
+
+// sendHeld holds a line and makes the hold loop post it once.
+func sendHeld(t *testing.T, cfg config, gc *gcRouterStub, hold func(*inboundRecovery) error) string {
+	t.Helper()
+	r := cfg.inboundRecovery
+	now := time.Now()
+	r.now = func() time.Time { return now }
+	if err := hold(r); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(20 * time.Second)
+	r.tick(false)
+	if got := gc.snapshotInbounds(); len(got) == 1 {
+		return got[0].Text
+	}
+	return ""
+}
+
+func lateLineConfig(t *testing.T, mode string) (config, *gcRouterStub) {
+	t.Helper()
+	gc := &gcRouterStub{}
+	srv := httptest.NewServer(gc.handler())
+	t.Cleanup(srv.Close)
+	cfg := recoveryTestConfig(t, srv.URL)
+	cfg.injectionMode = mode
+	cfg.reminderTextBudget = defaultReminderTextBudget
+	if err := installInboundRecovery(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, gc
+}
+
+// An order that waited must not pass for a new one (gp-57rt3): before its text
+// a late copy says when it was written, how long ago that is, and that it is
+// not new. A line that arrives at once carries nothing.
+func TestALateLineSaysWhenItWasWritten(t *testing.T) {
+	for road, post := range lateLineRoads {
+		for _, mode := range []string{"full", "minimal"} {
+			t.Run(road+"/"+mode, func(t *testing.T) {
+				written := time.Now().Add(-26 * time.Minute).UTC().Truncate(time.Microsecond)
+				cfg, gc := lateLineConfig(t, mode)
+				got := post(t, cfg, gc, slackTSFromTime(written))
+				mark := lateLineLead + written.Format(time.RFC3339) + ", more than 20 minutes ago. Check whether it still holds before you act on it.\n"
+				if strings.Count(got, lateLineLead) != 1 || !strings.Contains(got, mark) {
+					t.Errorf("late copy = %q, want the mark %q once", got, mark)
+				} else if strings.Index(got, mark) > strings.Index(got, lateLineText) {
+					t.Errorf("late copy = %q, want the mark before the line's text", got)
+				}
+				cfg, gc = lateLineConfig(t, mode)
+				if got := post(t, cfg, gc, slackTSFromTime(time.Now().Add(-time.Minute))); strings.Contains(got, lateLineLead) || !strings.Contains(got, lateLineText) {
+					t.Errorf("copy a minute old = %q, want it unmarked", got)
+				}
+			})
+		}
+	}
+}
+
+// In a digest each late line carries its own mark, and a line that is new does
+// not. A reaction is no line: it waits for the next real one by design.
+func TestADigestMarksEachLateLine(t *testing.T) {
+	for _, mode := range []string{"full", "minimal"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, gc := lateLineConfig(t, mode)
+			late := testPending("C1", slackTSFromTime(time.Now().Add(-26*time.Minute)), "the late line")
+			reaction := testPending("C1", slackTSFromTime(time.Now().Add(-25*time.Minute)), "an old reaction")
+			reaction.reaction = true
+			fresh := testPending("C1", slackTSFromTime(time.Now()), "the new line")
+			batch := []pendingChannelInbound{late, reaction, fresh}
+			if err := deliverCoalescedBatch(cfg, "C1", batch); err != nil {
+				t.Fatal(err)
+			}
+			got := onlyInbound(t, gc)
+			mark := strings.Index(got, lateLineLead)
+			if strings.Count(got, lateLineLead) != 1 || mark > strings.Index(got, "the late line") {
+				t.Fatalf("digest = %q, want one mark, before the late line", got)
+			}
+			if batch[0].inbound.Text != "the late line" {
+				t.Fatalf("the buffered line became %q: a later try would mark it twice", batch[0].inbound.Text)
+			}
+		})
+	}
+}
+
+// gc finishes its own stuck paste only when the next post has the same text.
+// So the mark of a line that is posted every half minute changes rarely, and
+// each of its words is still true when that copy lands later.
+func TestTheLateMarkRarelyChangesBetweenTries(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	texts := map[string]bool{}
+	for age := time.Duration(0); age <= 30*time.Minute; age += 30 * time.Second {
+		texts[markLateLine(slackTSFromTime(written), lateLineText, written.Add(age))] = true
+	}
+	if len(texts) != 6 {
+		t.Fatalf("%d texts in half an hour, want 6: no mark, then 3, 5, 10, 20 and 30 minutes", len(texts))
+	}
+	for age, want := range map[time.Duration]string{
+		3*time.Minute - time.Second: "",
+		3 * time.Minute:             "3 minutes",
+		59 * time.Minute:            "45 minutes",
+		time.Hour:                   "1 hour",
+		47 * time.Hour:              "47 hours",
+		50 * time.Hour:              "2 days",
+	} {
+		got := markLateLine(slackTSFromTime(written), lateLineText, written.Add(age))
+		if want == "" && got != lateLineText || want != "" && !strings.Contains(got, ", more than "+want+" ago. ") {
+			t.Errorf("after %s: %q, want %q", age, got, want)
+		}
+	}
+	twice := markLateLine(slackTSFromTime(written), markLateLine(slackTSFromTime(written), lateLineText, written.Add(4*time.Minute)), written.Add(2*time.Hour))
+	if twice != markLateLine(slackTSFromTime(written), lateLineText, written.Add(2*time.Hour)) {
+		t.Errorf("a marked line marked again = %q, want the old mark replaced", twice)
+	}
+}
+
+// The replay age limit counts from the time a line was written, on every road
+// that asks for it: the start of the adapter, the redrive command and the
+// state the alarm mail names.
+func TestTheReplayLimitCountsFromWhenTheLineWasWritten(t *testing.T) {
+	r, now := round2Recovery(t)
+	var posted []string
+	r.send = func(e inboundRecoveryEntry) (deliveryReceipt, error) {
+		posted = append(posted, e.Inbound.ProviderMessageID)
+		return recoveryReceipt("landed", "s1", true), nil
+	}
+	old, recent := slackTSFromTime(now.Add(-25*time.Hour)), slackTSFromTime(now.Add(-23*time.Hour))
+	for _, ts := range []string{old, recent} {
+		p := testPending("C1", ts, lateLineText)
+		// Both were given up twenty hours ago, after hours in a buffer.
+		r.state.Entries[recoveryKey(p.inbound)] = inboundRecoveryEntry{Inbound: p.inbound, HeldAt: now.Add(-20 * time.Hour), DeadLetteredAt: now.Add(-20 * time.Hour)}
+	}
+	set := r.deadLetterAlarmSet(*now)
+	if got := set[originKey("C1", old)].state; got != "hand_check" {
+		t.Errorf("alarm state of the line past the limit = %q, want hand_check", got)
+	}
+	if got := set[originKey("C1", recent)].state; got != "waiting" {
+		t.Errorf("alarm state of the line within the limit = %q, want waiting", got)
+	}
+	rec := httptest.NewRecorder()
+	r.handleRedrive(rec, httptest.NewRequest("POST", "/", strings.NewReader(`{"conversation_id":"C1","preview":true}`)))
+	if got := rec.Body.String(); !strings.Contains(got, `"replay_count":1`) || !strings.Contains(got, `"skipped_for_age":1`) {
+		t.Errorf("redrive preview = %s, want one line and one skipped for its age", got)
+	}
+	r.tick(true)
+	if len(posted) != 1 || posted[0] != recent {
+		t.Errorf("replayed at the start: %q, want only %q", posted, recent)
+	}
+}
