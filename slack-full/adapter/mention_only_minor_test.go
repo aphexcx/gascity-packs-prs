@@ -38,6 +38,58 @@ func TestReceiptKeepsTheRunThatMayHavePosted(t *testing.T) {
 	}
 }
 
+// A run that does not finish its selection says that it posted nothing, but not
+// when another copy of the message has the line in hand.
+func TestUnfinishedSelectionDoesNotSpeakForAnotherCopy(t *testing.T) {
+	for name, posting := range map[string]bool{"nobody has it": false, "the mention copy posts it": true} {
+		t.Run(name, func(t *testing.T) {
+			df, bf := baseDirectoryFile(), baseBindingsFile()
+			h := newCompanyHarness(t, "http://127.0.0.1:1", &df, &bf, 4)
+			h.gw.cfg.channelClaims = newEventDedupCache(time.Minute)
+			origin, one := baseOrigin(), mentionOnlyBinding{SessionID: "one"}
+			raw, _ := json.Marshal(humanMessage(origin.TS, "hi"))
+			r := &IngressReceipt{Origin: origin, Event: raw, Status: ingressStatusReceived, MentionOnlyLane: &MentionOnlyLaneIntent{Run: adapterRun}}
+			if created, _, err := h.receipts.Admit(r); err != nil || !created {
+				t.Fatalf("admit: %v %v", created, err)
+			}
+			if posting {
+				h.gw.cfg.channelClaims.begin(mentionOnlyDeliveryClaimKey("one", origin.ChannelID, origin.TS))
+			}
+			h.gw.noteNothingPosted(origin, []mentionOnlyBinding{one, {SessionID: "two"}})
+			prev := adapterRun
+			adapterRun = "the next run"
+			t.Cleanup(func() { adapterRun = prev })
+			if got := h.gw.mentionOnlyAlreadyReached(origin, []mentionOnlyTarget{{binding: one}}); len(got) != 1 || got[0].replayed != posting {
+				t.Errorf("the next run looks first = %v, want %v", got[0].replayed, posting)
+			}
+		})
+	}
+}
+
+// The doubt about a copy behind a cut stays on record over a restart, also when gc
+// certainly refused the last post.
+func TestDoubtAboutACutStaysOnRecord(t *testing.T) {
+	df, bf := baseDirectoryFile(), baseBindingsFile()
+	h := newCompanyHarness(t, "http://127.0.0.1:1", &df, &bf, 4)
+	origin := baseOrigin()
+	raw, _ := json.Marshal(humanMessage(origin.TS, "hi"))
+	r := &IngressReceipt{Origin: origin, Event: raw, Status: ingressStatusReceived, MentionOnlyPending: []MentionOnlyPendingTarget{{SessionID: "one", Run: adapterRun}}}
+	if created, _, err := h.receipts.Admit(r); err != nil || !created {
+		t.Fatalf("admit: %v %v", created, err)
+	}
+	targets := []mentionOnlyTarget{{binding: mentionOnlyBinding{SessionID: "one"}, open: &mentionOnlyOpen{behindCut: true}},
+		{binding: mentionOnlyBinding{SessionID: "two"}, open: &mentionOnlyOpen{behindCut: true}}}
+	h.gw.recordMentionOnlyOutcome(origin, nil, targets, true, false)
+	// The next run writes its choice down before it posts.
+	fresh := []mentionOnlyTarget{{binding: mentionOnlyBinding{SessionID: "one"}}, {binding: mentionOnlyBinding{SessionID: "two"}}}
+	h.gw.recordMentionOnlyOutcome(origin, nil, h.gw.mentionOnlyAlreadyReached(origin, fresh), false, false)
+	for _, target := range h.gw.mentionOnlyAlreadyReached(origin, fresh) {
+		if openMentionOnly(&target, origin.TS, "x"); target.replayed || !target.open.behindCut {
+			t.Errorf("%s: replayed=%v open=%+v, want the doubt and no look", target.binding.SessionID, target.replayed, target.open)
+		}
+	}
+}
+
 // Tags of a bot that were held back ride on the next one. In the minimal form
 // the reminder still begins with the message it is about, so that a look
 // recognizes it (gp-df84w).

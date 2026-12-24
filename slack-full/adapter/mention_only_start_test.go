@@ -23,13 +23,20 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 	gc, srv := newPasteGC(t, refuse)
 	clock := virtualLaneClock(t)
 	// Several lines wait side by side, so no wait moves the clock. It runs by
-	// itself, a second in three milliseconds, and stands still while gc works.
-	// On a loaded machine a step of the lane still takes minutes of it, so the
-	// limits below are wide.
+	// itself, a second in three milliseconds, and stands still while gc works and
+	// while a line that woke up takes its next step: until it waits again, or for
+	// a quarter of a second when that step was its last one.
+	var awake atomic.Int32
+	var woke atomic.Int64
 	mentionOnlySleep = func(cfg config, d time.Duration) bool {
+		if awake.Add(-1) < 0 {
+			awake.Store(0)
+		}
 		for wake := clock.now().Add(d); clock.now().Before(wake) && !cfg.draining.Load(); {
 			time.Sleep(time.Millisecond)
 		}
+		woke.Store(time.Now().UnixNano())
+		awake.Add(1)
 		return !cfg.draining.Load()
 	}
 	stop := make(chan struct{})
@@ -40,7 +47,10 @@ func newRestartedLane(t *testing.T, refuse func(n int, session, body string) str
 			case <-stop:
 				return
 			case <-time.After(3 * time.Millisecond):
-				if gc.open.Load() == 0 {
+				if awake.Load() > 0 && time.Since(time.Unix(0, woke.Load())) > 250*time.Millisecond {
+					awake.Store(0)
+				}
+				if gc.open.Load() == 0 && awake.Load() == 0 {
 					clock.sleep(config{}, time.Second)
 				}
 			}
@@ -234,27 +244,37 @@ func TestMentionOnlyLineOfAnUnfinishedLaneIsLookedFor(t *testing.T) {
 	}
 }
 
-// A mention that comes in while the adapter starts is posted after the lines of
-// the last run, however long the start takes. When the adapter stops before that,
-// it is not posted at all: the message's own copy was refused, so Slack sends it
-// again (gp-df84w).
+// Mentions that come in while the adapter starts are posted after the lines of the
+// last run, however long the start takes, and in the order they were written. When
+// the adapter stops before that, they are not posted at all: the message's own
+// copy was refused, so Slack sends it again (gp-df84w).
 func TestMentionWaitsForTheStart(t *testing.T) {
 	for name, tc := range map[string]struct {
-		noStore, stops bool
+		noStore, stops, nothingLeft bool
 	}{
 		"the start takes long":                     {},
+		"the last run left nothing":                {nothingLeft: true},
 		"the receipts cannot be read at first":     {noStore: true},
 		"the adapter stops first":                  {stops: true},
 		"the adapter stops first, no receipts yet": {stops: true, noStore: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newRestartedLane(t, func(int, string, string) string { return "" })
-			l.left(t, "<@"+companyMOBotUserID+"> line one", pendingEntry(true))
+			want := []string{"line two", "line three"}
+			if !tc.nothingLeft {
+				l.left(t, "<@"+companyMOBotUserID+"> line one", pendingEntry(true))
+				want = slices.Insert(want, 0, "line one")
+			}
 			l.clock.sleep(l.gw.cfg, time.Second)
 			if tc.noStore {
 				l.gw.receipts.Store(nil)
 			}
-			admitCompanyRoomAppMention(t, l.companyHarness, humanMessage(slackTSFromTime(l.clock.now()), "<@"+companyMOBotUserID+"> line three"))
+			two, three := slackTSFromTime(l.clock.now()), slackTSFromTime(l.clock.now().Add(time.Second))
+			l.clock.sleep(l.gw.cfg, 2*time.Second)
+			// Slack brings the newer one first.
+			admitCompanyRoomAppMention(t, l.companyHarness, humanMessage(three, "<@"+companyMOBotUserID+"> line three"))
+			time.Sleep(33 * time.Millisecond)
+			admitCompanyRoomAppMention(t, l.companyHarness, humanMessage(two, "<@"+companyMOBotUserID+"> line two"))
 			time.Sleep(300 * time.Millisecond)
 			if tc.stops {
 				l.gw.cfg.draining.Store(true)
@@ -263,13 +283,16 @@ func TestMentionWaitsForTheStart(t *testing.T) {
 			if posts := l.outsiderPosts(); posts != 0 {
 				t.Fatalf("%d posts before the start is through, want none", posts)
 			}
+			if tc.nothingLeft && !l.gw.cfg.mentionOnlyOrder.olderOpen("outsider-session", three) {
+				t.Error("line two waits, and line three does not know of it")
+			}
 			if tc.stops {
 				return
 			}
 			l.gw.receipts.Store(l.receipts)
 			l.start(t)
-			if got := l.landedLines(2); !slices.Equal(got, []string{"line one", "line three"}) {
-				t.Fatalf("landed: %q, want line one before line three", got)
+			if got := l.landedLines(len(want)); !slices.Equal(got, want) {
+				t.Fatalf("landed: %q, want %q", got, want)
 			}
 		})
 	}

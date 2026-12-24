@@ -392,6 +392,9 @@ type MentionOnlyLaneIntent struct {
 	// another run may have been posted: the message's app_mention copy does
 	// not wait for the receipt.
 	Run string `json:"run,omitempty"`
+	// NothingPosted: that run could not finish its selection, and has posted
+	// the line to nobody who is not in MentionOnlyPending.
+	NothingPosted bool `json:"nothing_posted,omitempty"`
 }
 
 // MentionOnlyPendingTarget is one undelivered mention-only injection: the
@@ -403,6 +406,8 @@ type MentionOnlyPendingTarget struct {
 	// NotThere: the last run ended knowing that the line is not in the
 	// session. Without it the next start looks before it posts.
 	NotThere bool `json:"not_there,omitempty"`
+	// BehindCut: see TargetDelivery.BehindCut.
+	BehindCut bool `json:"behind_cut,omitempty"`
 	// Run is the run of the adapter that wrote the entry. A line of this run
 	// is still the lane's, so nobody has to look for it.
 	Run string `json:"run,omitempty"`

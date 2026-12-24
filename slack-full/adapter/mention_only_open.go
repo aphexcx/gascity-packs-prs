@@ -41,6 +41,7 @@ type mentionOnlyOpen struct {
 	firstPostAt        time.Time // of this run
 	refusedAt          time.Time // see TargetDelivery.RefusedAt
 	looked, nextLook   time.Time // the last look that proved nothing, and the next
+	notSeen            bool      // a look found the last post nowhere; another post follows
 	inPane             bool      // the text may stand in the input line
 	retried            bool
 	replayed           bool // an earlier run of the adapter may have posted it
@@ -53,7 +54,7 @@ type mentionOnlyOpen struct {
 // run can have posted a replayed one at the latest before this start.
 func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 	now := mentionOnlyNow()
-	o := &mentionOnlyOpen{since: now, reminder: reminder, retried: t.retried}
+	o := &mentionOnlyOpen{since: now, reminder: reminder, retried: t.retried, behindCut: t.cutBefore}
 	if !t.cameIn.IsZero() && t.cameIn.Before(now) {
 		o.since = t.cameIn
 	}
@@ -112,17 +113,17 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		}
 		if next := o.postedAt.Add(began.Sub(o.firstPostAt) / 4); o.refusedAt.IsZero() && !o.firstPostAt.IsZero() && began.Before(next) {
 			// Each post can hold gc for minutes: the older the line, the fewer.
-			o.nextLook = next
+			o.nextLook, o.notSeen = next, true
 			return still
 		}
-		o.unsure = o.unsure || o.refusedAt.IsZero() || o.behindCut
+		o.unsure = o.unsure || o.refusedAt.IsZero()
 		t.request, o.postedAt, o.refusedAt, o.replayed = nil, time.Time{}, time.Time{}, false
 	}
 	if lane.person && cfg.mentionOnlyOrder.olderOpen(session, ts) {
 		return mentionOnlyPost{refused: true, detail: companyDetailBehindOlderLine}
 	}
 	now := mentionOnlyNow() // the look can take a minute
-	o.postedAt, o.lookFrom = now, now
+	o.postedAt, o.lookFrom, o.notSeen = now, now, false
 	if o.firstPostAt.IsZero() {
 		o.firstPostAt = now
 	}
@@ -165,7 +166,8 @@ func mentionOnlyMaybe(inbound externalInboundMessage, replayed bool) func(string
 
 // keepMentionOnlyOpen records a step that did not finish a target. It reports
 // false when the lane gives up: after a day, a bot's line after ten minutes,
-// and so a line when gc did not name the end of its post.
+// and so a line when gc did not name the end of its post and no look since could
+// show that it is not in the session.
 func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage, p *mentionOnlyPost) bool {
 	o, session, ts, now := t.open, t.binding.SessionID, inbound.ProviderMessageID, mentionOnlyNow()
 	age := now.Sub(o.since)
@@ -184,7 +186,7 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 		o.refusedAt = now
 	}
 	_, busy := settleTimes(o.postedAt, o.refusedAt)
-	if p.refused || !o.refusedAt.IsZero() {
+	if p.refused || !o.refusedAt.IsZero() || o.notSeen {
 		limit = lane.triesFor()
 	}
 	giveUp := age >= limit && !o.looked.Before(busy)

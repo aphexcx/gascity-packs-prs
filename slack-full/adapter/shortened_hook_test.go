@@ -237,9 +237,8 @@ func TestMentionOnlyLineBehindAShortenedHookOutput(t *testing.T) {
 	}
 }
 
-// As long as a copy may stand behind a cut the lane does not take the line for one
-// that is not there, whatever gc says about a later post. The next start goes by
-// that: it looks for the line again and marks it.
+// The lane remembers that a copy may stand behind a cut, whatever gc says about a
+// later post. The receipt goes by that (TestDoubtAboutACutStaysOnRecord).
 func TestMentionOnlyLineBehindAShortenedHookOutputStaysInDoubt(t *testing.T) {
 	l := newOpenLane(t, func(n int, _, _ string) string {
 		if n == 1 {
@@ -263,7 +262,7 @@ func TestMentionOnlyLineBehindAShortenedHookOutputStaysInDoubt(t *testing.T) {
 	if posts, _ := l.gc.counts(); posts != 2 || len(o.uncertain) != 1 {
 		t.Fatalf("posts=%d open=%d, want a second copy that gc refused", posts, len(o.uncertain))
 	}
-	if o.uncertain[0].open.postedAt.IsZero() {
+	if !o.uncertain[0].behindCut() {
 		t.Error("the lane takes the line for one that is not in the session")
 	}
 }

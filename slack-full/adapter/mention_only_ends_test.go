@@ -104,6 +104,36 @@ func TestMentionOnlyLineLandsWhenGCWorksAgain(t *testing.T) {
 	}
 }
 
+// A look that shows nothing, in the pause before the next post, does not end a
+// line that an earlier look found nowhere: its day is not over.
+func TestMentionOnlyLineSurvivesALookThatShowsNothing(t *testing.T) {
+	l := newOpenLane(t, nil)
+	begun := l.clock.now()
+	since := func() time.Duration { return l.clock.now().Sub(begun) }
+	down := func() bool { return since() < 3*time.Hour }
+	l.gc.refuse = func(int, string, string) string {
+		if down() {
+			return "timeout|"
+		}
+		return ""
+	}
+	l.gc.gateway = func(int) bool { return down() }
+	blind := 0
+	l.gc.onLook = func() {
+		l.gc.mu.Lock()
+		defer l.gc.mu.Unlock()
+		if l.gc.transcript = ""; since() > time.Hour && since() < 90*time.Minute {
+			l.gc.transcript = "unreadable"
+			blind++
+		}
+	}
+	stopped := l.watchFor(48 * time.Hour)
+	o := l.say("order twelve more")
+	if _, landed := l.gc.counts(); stopped() || blind == 0 || landed != 1 || len(o.delivered) != 1 {
+		t.Fatalf("after %s and %d looks that show nothing: landed=%d delivered=%d ended=%d, want the line once", since(), blind, landed, len(o.delivered), len(o.ended))
+	}
+}
+
 // gc can say that it will never take a line for a session: it is closed, its
 // name fits several, or there is none of that name. The line ends there and
 // somebody is told once. No copy of the event posts it again (gp-df84w).

@@ -1146,8 +1146,16 @@ func TestCompanyRoomMentionOnlyFailedThreadScanKeepsAdmissionIntent(t *testing.T
 		t.Fatalf("admission intent was settled on a failed own-thread scan — the follow-up is lost for good")
 	}
 
-	// Next startup: the scan succeeds, the follow-up reaches the outsider.
+	// Next startup: the scan succeeds, the follow-up reaches the outsider. The
+	// run before posted nothing to it and said so, so nobody has to look for the
+	// line first, which takes minutes (gp-df84w).
+	prev := adapterRun
+	adapterRun = "the next run"
+	t.Cleanup(func() { adapterRun = prev })
 	h.gw.cfg.channelClaims = newEventDedupCache(time.Minute)
+	if got := h.gw.mentionOnlyAlreadyReached(origin, []mentionOnlyTarget{{binding: outsiderBinding()}}); len(got) != 1 || got[0].replayed {
+		t.Fatalf("the next run takes the line for one that may have been posted: %+v", got)
+	}
 	h.gw.replayMentionOnlyPending()
 	h.wait()
 	if got := outsiderPostCount(gc); got != 1 {
