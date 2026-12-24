@@ -37,7 +37,7 @@ type inboundJournal struct {
 	coverageDays        map[string]string  // latest self-contained source for each message/target pair
 	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
 	onSessionAct        func(ingestionSessionAct)
-	channelSessions     map[string][]string // the sessions a channel's last delivery reached
+	channelDeliveries   map[string]channelDelivery // the last delivery of each channel
 }
 
 type inboundJournalRecord struct {

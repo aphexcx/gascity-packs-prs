@@ -123,22 +123,36 @@ func findPostedLine(cfg config, now func() time.Time, e inboundRecoveryEntry, se
 	return proof
 }
 
+// channelDelivery is what the journal knows of a channel's last delivery.
+type channelDelivery struct {
+	at        time.Time // when its row was written
+	messageTS string
+	sessions  []string
+}
+
 // noteChannelSessionsLocked remembers which sessions a channel's last delivery
-// reached. Caller holds j.mu.
+// was for, also the ones it missed. Only a row of the delivery itself counts:
+// the ingestion observer appends further ones, each for one session. The
+// conclusion of an older line does not outdo a newer delivery, nor does an old
+// row that is read again from the files. Caller holds j.mu.
 func (j *inboundJournal) noteChannelSessionsLocked(r inboundJournalRecord) {
-	if r.SessionAct != nil || r.AlertBatch != nil || r.ProofKind != "extmsg" || len(r.HandoffSessions) == 0 {
+	if r.ProofKind != "extmsg" || r.Phase != "accepted" && r.Phase != "concluded" || len(r.TargetSessions) == 0 {
 		return
 	}
-	if j.channelSessions == nil {
-		j.channelSessions = map[string][]string{}
+	last, known := j.channelDeliveries[r.Channel]
+	if known && (r.TS.Before(last.at) || r.Phase == "concluded" && compareSlackTS(r.MessageTS, last.messageTS) < 0) {
+		return
 	}
-	j.channelSessions[r.Channel] = r.HandoffSessions
+	if j.channelDeliveries == nil {
+		j.channelDeliveries = map[string]channelDelivery{}
+	}
+	j.channelDeliveries[r.Channel] = channelDelivery{at: r.TS, messageTS: r.MessageTS, sessions: r.TargetSessions}
 }
 
 func (j *inboundJournal) sessionsOf(channel string) []string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.channelSessions[channel]
+	return j.channelDeliveries[channel].sessions
 }
 
 // answeredBy reports a line that each of the sessions reacted to or replied to.

@@ -77,9 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deliver a line after the post ran out of time, and then answers the next post
   with `no_route`. The adapter tried for 30 minutes, held every newer line back
   and called the line lost. It now looks into the session's transcript first.
-- **A start waits up to a minute for its port** (gp-57rt3) and reads no state
-  before it has it. A new adapter whose port was still held by the one it replaced
-  quit and stayed down.
+- **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
+  for its port and as long for the lock file beside the spool, and reads no state
+  before it has both. A new adapter whose port was still held quit and stayed
+  down. The port alone does not say that the old one is gone: it comes free
+  before the last lines are in the spool. An older version takes no such lock, so
+  the first start after this update can still come too early for them.
 - **Fewer mails about lines that are over** (gp-57rt3). A hold notice that could
   not be sent is dropped once the line is two hours old, was answered in Slack,
   or its outcome is known. A lost line gives one mail: both senders use one key,
