@@ -31,7 +31,10 @@ function writeCommand(file, body) {
 // out with null.
 function box(t, { command = HEARD, rule = RULE, ...options } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-voice-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => {
+    for (const p of [b.claude, path.dirname(b.voiceText)]) if (fs.existsSync(p)) fs.chmodSync(p, 0o755);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const b = {
     dir,
     voiceText: path.join(dir, 'home', '.local', 'bin', 'voice-text'),
@@ -115,6 +118,33 @@ test('the switch is read at each note: on and off again with no restart', async 
   assert.equal(b.scribeCalls, 2);
 });
 
+// A file that cannot be read says nothing about the switch, so no service gets
+// the recording.
+for (const [name, target] of [
+  ['the city\'s CLAUDE.md cannot be read', (b) => b.claude],
+  ['the command cannot be looked at', (b) => path.dirname(b.voiceText)],
+]) {
+  test(`switched on and ${name}: a note not transcribed, and no second service is asked`, async (t) => {
+    const b = box(t);
+    fs.chmodSync(target(b), 0o000);
+    const r = await b.note();
+    assert.equal(r.ok, true, 'the note itself is saved');
+    assert.equal(b.scribeCalls, 0);
+    assert.equal(r.transcript, undefined);
+    assert.match(describeAttachments([r]), /not transcribed: the city's switch for voice notes could not be read\]$/);
+    assert.ok(b.lines.some((l) => /not transcribed \(voice-text switch EACCES\)/.test(l)), b.lines.join('\n'));
+    assert.ok(b.lines.every((l) => !l.includes(b.dir)), 'no path is logged');
+    fs.chmodSync(target(b), 0o755);
+    assert.equal((await b.note()).transcript, 'bom dia, são 15 caixas', 'the same note again, once the file can be read');
+  });
+}
+
+test('the command cannot be looked at and the line is not there: all is as before', async (t) => {
+  const b = box(t, { rule: '# The city\n' });
+  fs.chmodSync(path.dirname(b.voiceText), 0o000);
+  assert.equal((await b.note()).transcript, 'words from the other service');
+});
+
 for (const [code, reason] of [
   [2, 'no speech in it'],
   [3, NO_ANSWER],
@@ -172,6 +202,31 @@ test('a voice-text that does not stop when told is ended, so later messages are 
   const b = box(t, { command: 'trap "" TERM\nwhile :; do sleep 0.05; done', transcribeTimeoutMs: 300, voiceTextGraceMs: 300 });
   const r = await b.note();
   assert.match(describeAttachments([r]), /not transcribed: voice-text gave no answer that can be used\]$/);
+});
+
+// The program a wrapper runs is its child and holds the same output pipe. The
+// stop reaches the wrapper alone.
+for (const [name, command, transcribeTimeoutMs, voiceTextGraceMs] of [
+  ['a wrapper that ends at the stop', 'sleep 20', 300, 300],
+  ['a wrapper with more time', '/bin/sleep 20', 2500, 500],
+  ['a wrapper that has to be killed', 'trap "" TERM\nsleep 20\nsleep 20', 300, 300],
+]) {
+  test(`${name}, and its program lives on with the pipe: the note is given up all the same`, { timeout: 60000 }, async (t) => {
+    const b = box(t, { command, transcribeTimeoutMs, voiceTextGraceMs });
+    const started = Date.now();
+    const r = await b.note();
+    const ms = Date.now() - started;
+    assert.ok(ms >= transcribeTimeoutMs && ms < 12000, `the note waited ${ms} ms`);
+    assert.match(describeAttachments([r]), /not transcribed: voice-text gave no answer that can be used\]$/);
+    assert.equal(b.scribeCalls, 0);
+  });
+}
+
+test('voice-text ends with the words and leaves a program behind that holds the pipe: the words arrive', { timeout: 60000 }, async (t) => {
+  const b = box(t, { command: `sleep 20 &\n${HEARD}` });
+  const started = Date.now();
+  assert.equal((await b.note()).transcript, 'bom dia, são 15 caixas');
+  assert.ok(Date.now() - started < 12000, 'not held until that program ends');
 });
 
 test('nothing of a note is logged: not its words, its path, nor what voice-text printed', async (t) => {

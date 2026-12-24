@@ -36,7 +36,9 @@
 // recording. Switched on means that the command is there AND that the city's
 // CLAUDE.md holds a line that begins "# BEGIN teale voice notes". The command
 // is placed before the owner has been told that a service writes the notes
-// out, the line only after. Both are read at each note.
+// out, the line only after. Both are read at each note. When one of the two
+// cannot be read and the other does not say "off", the note is not
+// transcribed: a file fault never sends a recording to the other service.
 //
 // Everywhere else audio, a voice note included, goes through ElevenLabs
 // Scribe (model scribe_v1, multipart, header xi-api-key) with the key from
@@ -303,20 +305,35 @@ export async function transcribeWithScribe(buffer, filename, { apiKey, url, time
 
 // --- voice-text ----------------------------------------------------------------
 
+// True or false, or throws when the switch cannot be read. A file that is not
+// there is a clear "off", and one "off" is enough.
 function voiceNotesOn(command, cityDir) {
   if (!command || !cityDir) return false;
-  try {
-    return fs.statSync(command).isFile()
-      && /^# BEGIN teale voice notes/m.test(fs.readFileSync(path.join(cityDir, 'CLAUDE.md'), 'utf8'));
-  } catch {
-    return false;
+  let fault;
+  for (const on of [
+    () => fs.statSync(command).isFile(),
+    () => /^# BEGIN teale voice notes/m.test(fs.readFileSync(path.join(cityDir, 'CLAUDE.md'), 'utf8')),
+  ]) {
+    try {
+      if (!on()) return false;
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+      fault = err;
+    }
   }
+  if (!fault) return true;
+  throw Object.assign(new Error('the city\'s switch for voice notes could not be read'), { logged: `voice-text switch ${fault.code ?? 'error'}` });
 }
+
+const VOICE_TEXT_DRAIN_MS = 1000;
 
 // The words of one saved file. Exit 0 prints one JSON line with them; every
 // other end prints "NOT TRANSCRIBED: <reason>". At the limit SIGTERM: the
 // command ends its own call and says so. SIGKILL only when it does not, since
-// a note still waiting holds back the later messages of its conversation.
+// a note still waiting holds back the later messages of its conversation. For
+// the same reason the wait is for the command's own end (`exit`): a program
+// that it started can live on and hold the output pipe, and then `close` does
+// not come. What the command printed gets a second more to be read.
 function transcribeWithVoiceText(file, { command, timeoutMs, graceMs }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, [file], { stdio: ['ignore', 'pipe', 'ignore'] });
@@ -331,13 +348,19 @@ function transcribeWithVoiceText(file, { command, timeoutMs, graceMs }) {
       reject(Object.assign(new Error(reason), { logged: `voice-text ${how}` }));
     };
     child.on('error', (err) => fail(err.code ?? 'did not start'));
-    child.on('close', (code, signal) => {
+    const ended = (code, signal) => {
+      child.stdout.destroy();
       if (code !== 0) return fail(`exit ${code ?? signal}`, /^NOT TRANSCRIBED: (.+)$/m.exec(out)?.[1]);
       let text;
       try { text = JSON.parse(out).text; } catch { /* not the one JSON line */ }
       if (typeof text !== 'string') return fail('exit 0');
       timers.forEach(clearTimeout);
       return resolve(text.trim());
+    };
+    child.on('close', ended);
+    // setImmediate: a loop that was held up reads the pipe before it gives up.
+    child.on('exit', (code, signal) => {
+      timers.push(setTimeout(() => setImmediate(ended, code, signal), VOICE_TEXT_DRAIN_MS));
     });
   });
 }
