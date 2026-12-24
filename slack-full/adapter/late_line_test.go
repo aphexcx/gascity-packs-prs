@@ -125,7 +125,7 @@ func TestALateLineSaysWhenItWasWritten(t *testing.T) {
 				written := time.Now().Add(-26 * time.Minute).UTC().Truncate(time.Microsecond)
 				cfg, gc := lateLineConfig(t, mode)
 				got := post(t, cfg, gc, slackTSFromTime(written))
-				mark := lateLineLead + written.Format(time.RFC3339) + ", more than 20 minutes ago. Check whether it still holds before you act on it.\n"
+				mark := lateLineLead + written.Format(time.RFC3339) + ", more than 10 minutes ago. Check whether it still holds before you act on it.\n"
 				if strings.Count(got, lateLineLead) != 1 || !strings.Contains(got, mark) {
 					t.Errorf("late copy = %q, want the mark %q once", got, mark)
 				} else if strings.Index(got, mark) > strings.Index(got, lateLineText) {
@@ -175,13 +175,14 @@ func TestTheLateMarkRarelyChangesBetweenTries(t *testing.T) {
 	for age := time.Duration(0); age <= 30*time.Minute; age += 30 * time.Second {
 		texts[markLateLine(slackTSFromTime(written), lateLineText, written.Add(age))] = true
 	}
-	if len(texts) != 6 {
-		t.Fatalf("%d texts in half an hour, want 6: no mark, then 3, 5, 10, 20 and 30 minutes", len(texts))
+	if len(texts) != 4 {
+		t.Fatalf("%d texts in half an hour, want 4: no mark, then 3, 10 and 30 minutes", len(texts))
 	}
 	for age, want := range map[time.Duration]string{
 		3*time.Minute - time.Second: "",
 		3 * time.Minute:             "3 minutes",
-		59 * time.Minute:            "45 minutes",
+		29 * time.Minute:            "10 minutes",
+		59 * time.Minute:            "30 minutes",
 		time.Hour:                   "1 hour",
 		47 * time.Hour:              "47 hours",
 		50 * time.Hour:              "2 days",
@@ -194,6 +195,67 @@ func TestTheLateMarkRarelyChangesBetweenTries(t *testing.T) {
 	twice := markLateLine(slackTSFromTime(written), markLateLine(slackTSFromTime(written), lateLineText, written.Add(4*time.Minute)), written.Add(2*time.Hour))
 	if twice != markLateLine(slackTSFromTime(written), lateLineText, written.Add(2*time.Hour)) {
 		t.Errorf("a marked line marked again = %q, want the old mark replaced", twice)
+	}
+}
+
+// The adapter knows a line in a session by its text. A copy that landed is still
+// that line when a later try carried another mark, or none (gp-57rt3): else the
+// adapter calls it lost and posts it again.
+func TestACopyWithAnotherMarkIsTheSameLine(t *testing.T) {
+	written := time.Now().Add(-40 * time.Minute).UTC().Truncate(time.Second)
+	ts := slackTSFromTime(written)
+	marked := func(text string, age time.Duration) string { return markLateLine(ts, text, written.Add(age)) }
+	msg := testPending("C1", ts, lateLineText).inbound
+	alias := renderAliasDispatch(config{}, msg, "mayor")
+	entry := func(body, reminder string) []json.RawMessage {
+		text := body
+		if reminder == "channel" {
+			text = "<system-reminder>\nNew message in shared conversation slack/C1:\n\n- Example (human): " + body + "\n\nMessage id: " + ts + "\n\nReply here\n</system-reminder>"
+		}
+		raw, err := json.Marshal(map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1", "timestamp": written.Add(time.Minute),
+			"message": map[string]any{"role": "user", "content": text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []json.RawMessage{raw}
+	}
+	for _, landed := range []time.Duration{0, 5 * time.Minute, 35 * time.Minute} {
+		for _, posted := range []time.Duration{0, 5 * time.Minute, 35 * time.Minute} {
+			last := msg
+			last.Text = marked(lateLineText, posted)
+			room := inboundRecoveryEntry{Inbound: msg, HeldAt: written, TargetSessions: []string{"s1"}, Submission: captureRecoverySubmission(last)}
+			if ingestionTranscriptProof(entry(marked(lateLineText, landed), "channel"), recoveryIngestionProbe(config{}, room)) == nil {
+				t.Errorf("channel: the copy marked after %s is not found once a copy marked after %s was posted", landed, posted)
+			}
+			held := inboundRecoveryEntry{Inbound: msg, HeldAt: written, AliasSessionID: "s1", AliasBody: marked(alias, posted)}
+			if ingestionTranscriptProof(entry(marked(alias, landed), "alias"), recoveryIngestionProbe(config{}, held)) == nil {
+				t.Errorf("alias: the copy marked after %s is not found once a copy marked after %s was posted", landed, posted)
+			}
+		}
+	}
+	other := msg
+	other.Text = "another line"
+	if ingestionTranscriptProof(entry(lateLineText, "channel"), recoveryIngestionProbe(config{}, inboundRecoveryEntry{Inbound: other, HeldAt: written, TargetSessions: []string{"s1"}})) != nil {
+		t.Error("another text was taken for the line")
+	}
+}
+
+// A session that hands off gets its unread lines again in its next
+// conversation, for up to two hours. That is a late road as well.
+func TestALineCarriedToTheNextConversationIsMarked(t *testing.T) {
+	written := time.Now().Add(-40 * time.Minute).UTC().Truncate(time.Second)
+	msg := testPending("C1", slackTSFromTime(written), lateLineText).inbound
+	for name, carry := range map[string]inboundHandoffCarry{
+		"channel": {Channel: "C1", MessageTS: msg.ProviderMessageID, Inbound: msg, ProofKind: "extmsg"},
+		"alias":   {Channel: "C1", MessageTS: msg.ProviderMessageID, Inbound: msg, ProofKind: "session", DirectBody: renderAliasDispatch(config{}, msg, "mayor")},
+	} {
+		got := renderHandoffCarryBody(config{}, carry, time.Now())
+		if mark := strings.Index(got, lateLineLead); mark < 0 || mark > strings.Index(got, lateLineText) {
+			t.Errorf("%s: carried copy = %q, want the mark before the line", name, got)
+		}
+		if got := renderHandoffCarryBody(config{}, carry, written.Add(time.Minute)); strings.Contains(got, lateLineLead) {
+			t.Errorf("%s: a copy a minute old = %q, want it unmarked", name, got)
+		}
 	}
 }
 

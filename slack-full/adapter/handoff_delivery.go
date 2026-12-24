@@ -405,7 +405,7 @@ func ingestionMatchesDeferred(text string, r inboundJournalRecord) bool {
 							break
 						}
 						actorEnd := from + n + len(separator)
-						if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+						if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
 							return true
 						}
 						from = actorEnd
@@ -442,7 +442,7 @@ func ingestionMatchesDeferredSessionBlock(block, wantSHA string) bool {
 			if c == "" {
 				continue
 			}
-			if ingestionDigest(c) == wantSHA || ingestionDigest("<system-reminder>\n"+c+"\n</system-reminder>") == wantSHA {
+			if lineDigest(c) == wantSHA || lineDigest("<system-reminder>\n"+c+"\n</system-reminder>") == wantSHA {
 				return true
 			}
 		}
@@ -524,7 +524,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			payload = cleanMsg.Text
 		}
 	}
-	sha := ingestionDigest(payload)
+	sha := lineDigest(payload)
 	now := r.now()
 	origReceipt := msg.originalReceiptID
 	if origReceipt == "" {
@@ -681,9 +681,9 @@ func (r *inboundRecovery) pruneHandoffCarry(now time.Time) {
 	}
 }
 
-func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
+func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time) string {
 	if carry.ProofKind == "session" && carry.DirectBody != "" {
-		return carry.DirectBody
+		return markLateLine(carry.MessageTS, carry.DirectBody, now)
 	}
 	provider := carry.Provider
 	if provider == "" {
@@ -704,7 +704,7 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
 		actor = "unknown"
 	}
 	actor = strings.ReplaceAll(strings.ReplaceAll(ingestionSanitize(actor), "\r", " "), "\n", " ")
-	body := ingestionSanitize(redactInboundMessage(carry.Inbound).Text)
+	body := markLateLine(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
 	footer := "\n\nMessage id: " + carry.MessageTS
 	if carry.ThreadTS != "" {
 		footer += " (in thread " + carry.ThreadTS + ")"
@@ -825,7 +825,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	if (!convChanged && !startedAfterDelivery) || carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries {
 		return
 	}
-	body := renderHandoffCarryBody(o.cfg, carry)
+	body := renderHandoffCarryBody(o.cfg, carry, o.currentTime())
 	receipt, err := postHandoffCarry(ctx, o.cfg, session, body, carry)
 	if err != nil {
 		log.Printf("ingestion observer: handoff redeliver chan=%s ts=%s session=%s failed: %v",
@@ -908,7 +908,7 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 		MessageTS:      msg.ProviderMessageID,
 		ReceiptID:      e.OriginalReceiptID,
 		ProofKind:      proofKind,
-		PayloadSHA256:  ingestionDigest(payload),
+		PayloadSHA256:  lineDigest(payload),
 		Windows:        windows,
 		StartedAt:      startedAt,
 		DeliveredAt:    deliveredAt,

@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -51,7 +52,9 @@ func TestAHoldNoticeThatWaitedTooLongIsNotSent(t *testing.T) {
 				phases = append(phases, report.Phase)
 				return nil
 			}
-			r.answered = func(channel, line string) bool { return tc.answered && channel == "C1" && line == ts }
+			r.answered = func(msg externalInboundMessage, sessions []string) bool {
+				return tc.answered && msg.ProviderMessageID == ts && reflect.DeepEqual(sessions, []string{"s1"})
+			}
 			*now = now.Add(tc.mailWorksIn)
 			r.updateNotices()
 			r.updateNotices()
@@ -117,44 +120,54 @@ func TestBothSendersOfALossMailUseOneKey(t *testing.T) {
 	}
 }
 
-// A line that was plainly answered in Slack raises no loss mail: a session
-// reacted to it or replied to it. A post elsewhere in its thread says nothing
-// about it, because the session may never have seen the line.
+// A line that its session plainly answered in Slack raises no loss mail: the
+// session reacted to it or replied to it. A post elsewhere in its thread says
+// nothing about it, because the session may never have seen the line. Another
+// session's answer does not speak for the one that lost its copy.
 func TestAnAnsweredLineRaisesNoLossMail(t *testing.T) {
 	const line, root = "1799000100.000100", "1799000000.000100"
-	reply := func(channel, thread, ts string) ingestionSessionAct {
-		return ingestionSessionAct{Kind: "reply", Source: "session_publish", Channel: channel, ThreadTS: thread, MessageTS: ts, SessionID: "s1"}
+	reply := func(session, channel, thread string) *ingestionSessionAct {
+		return &ingestionSessionAct{Kind: "reply", Source: "session_publish", Channel: channel, ThreadTS: thread, MessageTS: "1799000200.000100", SessionID: session}
 	}
-	reaction := func(ts string) ingestionSessionAct {
-		return ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: ts, SessionID: "s1", Emoji: "eyes"}
+	reaction := func(session, ts string) *ingestionSessionAct {
+		return &ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: ts, SessionID: session, Emoji: "eyes"}
 	}
 	for _, tc := range []struct {
 		name   string
 		act    *ingestionSessionAct
+		alias  string   // the lost copy was for this session alone
+		known  []string // the channel's sessions
 		silent bool
 	}{
-		{name: "nothing"},
-		{name: "a reaction to it", act: ptrTo(reaction(line)), silent: true},
-		{name: "a reaction to another line", act: ptrTo(reaction(root))},
-		{name: "a reply to it", act: ptrTo(reply("C1", line, "1799000200.000100")), silent: true},
-		{name: "a reply in another channel", act: ptrTo(reply("C2", line, "1799000200.000100"))},
-		{name: "a post in its thread", act: ptrTo(reply("C1", root, "1799000200.000100"))},
+		{name: "nothing", known: []string{"s1"}},
+		{name: "a reaction to it", act: reaction("s1", line), known: []string{"s1"}, silent: true},
+		{name: "a reaction to another line", act: reaction("s1", root), known: []string{"s1"}},
+		{name: "a reply to it", act: reply("s1", "C1", line), known: []string{"s1"}, silent: true},
+		{name: "a reply in another channel", act: reply("s1", "C2", line), known: []string{"s1"}},
+		{name: "a post in its thread", act: reply("s1", "C1", root), known: []string{"s1"}},
+		{name: "another session's reaction", act: reaction("s1", line), known: []string{"s2"}},
+		{name: "a reaction of one of two sessions", act: reaction("s1", line), known: []string{"s1", "s2"}},
+		{name: "a reaction while no session is known", act: reaction("s1", line)},
+		{name: "the room's reaction to a lost alias copy", act: reaction("s1", line), known: []string{"s1"}, alias: "s2"},
+		{name: "its own reaction to a lost alias copy", act: reaction("s2", line), known: []string{"s1"}, alias: "s2", silent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := recoveryTestConfig(t, "http://unused.invalid")
+			r := cfg.inboundRecovery
+			knowSessions(t, cfg, "C1", tc.known...)
 			if tc.act != nil {
 				cfg.inboundJournal.recordSessionAct(*tc.act)
 			}
-			r := cfg.inboundRecovery
+			r.findPosted = nil
 			now := time.Unix(1799000300, 0)
 			r.now = func() time.Time { return now }
 			alerts, mails := pendingHoldAlerts(t, line)
-			alerts.recovery = r
+			r.deadLetterAlerts = alerts
 			p := testPending("C1", line, "a line")
 			p.inbound.ReplyToMessageID = root
-			alerts.notify("dead/C1.jsonl", p.inbound, "gc refused it")
+			e := inboundRecoveryEntry{Inbound: p.inbound, HeldAt: now, AliasSessionID: tc.alias, Reason: "unvouched delivery held for 30m0s"}
+			r.retire("line", e)
 			alerts.wait()
-			r.state.Entries[recoveryKey(p.inbound)] = inboundRecoveryEntry{Inbound: p.inbound, HeldAt: now, DeadLetteredAt: now}
 			alarmed := len(r.deadLetterAlarmSet(now))
 			if want := map[bool]int{true: 0, false: 1}[tc.silent]; int(mails.Load()) != want || alarmed != want {
 				t.Errorf("%d loss mails and %d alarms, want %d each", mails.Load(), alarmed, want)
@@ -166,7 +179,17 @@ func TestAnAnsweredLineRaisesNoLossMail(t *testing.T) {
 	}
 }
 
-func ptrTo[T any](v T) *T { return &v }
+// knowSessions records an earlier delivery of a channel, which names its
+// sessions.
+func knowSessions(t *testing.T, cfg config, channel string, sessions ...string) {
+	t.Helper()
+	if len(sessions) == 0 {
+		return
+	}
+	if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Channel: channel, MessageTS: "1798999000.000100", ProofKind: "extmsg", HandoffSessions: sessions}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // The alarm goes on trying to mail a loss until the line is twelve hours old.
 // Unread replies of a thread have no time of their own, so their alarm keeps
@@ -194,65 +217,83 @@ func TestTheLossAlarmEndsWithTheLinesAge(t *testing.T) {
 	}
 }
 
-// gc can deliver a line after the adapter's post ran out of time. The adapter
-// then does not know the session, and it used to call the line lost, also when
-// the session had answered in its thread. Before it gives such a line up, it
-// looks into the transcript of every session that posted there since.
+// gc can deliver a line after the adapter's post ran out of time. It then
+// answers the next post with "no route", or not at all, and names no session.
+// The adapter used to try for half an hour, hold every newer line back and call
+// the line lost. Now it looks into the transcripts of the channel's sessions:
+// when gc says "no route", and before it gives the line up. All of them must
+// have the line, or one session's copy would hide another one's loss.
 func TestALineTheSessionHasIsNotGivenUp(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		landed, wrote bool
-		copyAge       time.Duration // a later try landed, with its mark
-		lost          bool
+		name    string
+		known   []string
+		has     string        // the session whose transcript shows the line
+		copyAge time.Duration // the copy that landed was a later try, with its mark
+		noRoute bool
+		settled time.Duration // 0 = lost
 	}{
-		{name: "the session has it and wrote in the thread", landed: true, wrote: true},
-		{name: "the session has a late copy", landed: true, wrote: true, copyAge: 12 * time.Minute},
-		{name: "the session wrote but does not have it", wrote: true, lost: true},
-		{name: "nobody wrote", landed: true, lost: true},
+		{name: "no route, and the session has it", known: []string{"s1"}, has: "s1", noRoute: true, settled: time.Minute},
+		{name: "no answer, and the session has it", known: []string{"s1"}, has: "s1", settled: 31 * time.Minute},
+		{name: "the session has a late copy", known: []string{"s1"}, has: "s1", copyAge: 12 * time.Minute, settled: 31 * time.Minute},
+		{name: "no route, and the session does not have it", known: []string{"s1"}, noRoute: true},
+		{name: "one of two sessions has it", known: []string{"s1", "s2"}, has: "s2", noRoute: true},
+		{name: "no session is known", has: "s1", noRoute: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Second)
-			root, line := slackTSFromTime(start.Add(-time.Hour)), slackTSFromTime(start)
-			var looks atomic.Int32
+			root, line, newer := slackTSFromTime(start.Add(-time.Hour)), slackTSFromTime(start), slackTSFromTime(start.Add(time.Second))
+			now := start.Add(20 * time.Second)
+			var newerAt time.Duration
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if !strings.HasSuffix(req.URL.Path, "/session/s1/transcript") {
-					http.Error(w, "too slow", http.StatusGatewayTimeout)
+				if session, ok := strings.CutSuffix(req.URL.Path, "/transcript"); ok {
+					session = path.Base(session)
+					messages := []any{}
+					if session == tc.has && now.Sub(start) > tc.copyAge {
+						text := "<system-reminder>\nNew message in shared conversation slack/D1:\n\n- Example (human): " + markLateLine(line, "a line", start.Add(tc.copyAge)) + "\n\nMessage id: " + line + " (in thread " + root + ")\n\nReply here\n</system-reminder>"
+						messages = append(messages, map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1",
+							"timestamp": start.Add(tc.copyAge + 5*time.Second), "message": map[string]any{"role": "user", "content": text}})
+					}
+					json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
 					return
 				}
-				looks.Add(1)
-				messages := []any{}
-				if tc.landed {
-					text := "<system-reminder>\nNew message in shared conversation slack/D1:\n\n- Example (human): " + markLateLine(line, "a line", start.Add(tc.copyAge)) + "\n\nMessage id: " + line + " (in thread " + root + ")\n\nReply here\n</system-reminder>"
-					messages = append(messages, map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1",
-						"timestamp": start.Add(tc.copyAge + 5*time.Second), "message": map[string]any{"role": "user", "content": text}})
+				body, _ := io.ReadAll(req.Body)
+				switch {
+				case strings.Contains(string(body), newer):
+					if newerAt == 0 {
+						newerAt = now.Sub(start)
+					}
+					fmt.Fprint(w, `{"delivery":{"receipt_id":"r9","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}}`)
+				case tc.noRoute:
+					fmt.Fprint(w, `{"delivery":{"receipt_id":"r1","status":"no_route"}}`)
+				default:
+					http.Error(w, "too slow", http.StatusGatewayTimeout)
 				}
-				json.NewEncoder(w).Encode(map[string]any{"id": "s1", "format": "raw", "messages": messages})
 			}))
 			defer srv.Close()
 			cfg := recoveryTestConfig(t, srv.URL)
+			knowSessions(t, cfg, "D1", tc.known...)
 			r := cfg.inboundRecovery
-			now := start.Add(20 * time.Second)
 			r.now = func() time.Time { return now }
 			alerts, mails := pendingHoldAlerts(t, line)
 			r.deadLetterAlerts = alerts
-			p := testPending("D1", line, "a line")
-			p.inbound.ReplyToMessageID = root
-			if err := r.hold(p, deliveryReceipt{}, true); err != nil {
-				t.Fatal(err)
+			for _, ts := range []string{line, newer} {
+				p := testPending("D1", ts, "a line")
+				p.inbound.ReplyToMessageID = root
+				if err := r.hold(p, deliveryReceipt{}, true); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if tc.wrote {
-				cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reply", Source: "session_publish", Channel: "D1",
-					ThreadTS: root, MessageTS: slackTSFromTime(start.Add(2 * time.Minute)), SessionID: "s1", Timestamp: start.Add(2 * time.Minute)})
+			for now.Sub(start) < 32*time.Minute {
+				now = now.Add(5 * time.Second)
+				r.tick(false)
 			}
-			now = start.Add(31 * time.Minute)
-			r.tick(false)
 			alerts.wait()
-			c := r.counts()["D1"]
-			if tc.lost && (c.Dead != 1 || mails.Load() != 1) || !tc.lost && (c != (inboundRecoveryCounts{}) || mails.Load() != 0) {
-				t.Errorf("counts = %+v with %d loss mails, want lost=%t", c, mails.Load(), tc.lost)
+			e := r.state.Entries["D1|"+line]
+			if lost := tc.settled == 0; lost != e.DeliveredAt.IsZero() || lost != (mails.Load() == 1) {
+				t.Errorf("delivered=%t with %d loss mails, want lost=%t", !e.DeliveredAt.IsZero(), mails.Load(), lost)
 			}
-			if want := map[bool]int32{true: 1, false: 0}[tc.wrote]; looks.Load() != want {
-				t.Errorf("%d looks into the transcript, want %d", looks.Load(), want)
+			if want := max(tc.settled, map[bool]time.Duration{true: 31 * time.Minute}[tc.settled == 0]); newerAt == 0 || newerAt > want {
+				t.Errorf("the newer line went out after %s, want within %s", newerAt, want)
 			}
 		})
 	}

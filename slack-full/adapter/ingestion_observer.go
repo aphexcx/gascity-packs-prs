@@ -265,6 +265,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 				j.cacheSessionActLocked(*r.SessionAct)
 				continue
 			}
+			j.noteChannelSessionsLocked(r)
 			if r.AlertBatch != nil {
 				batch := *r.AlertBatch
 				if r.Phase == "ingestion_batch" {
@@ -1322,7 +1323,7 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 			continue
 		}
 		block := text[i : offset+end+len(close)]
-		if r.ProofKind == "session" && ingestionDigest(block) == r.PayloadSHA256 {
+		if r.ProofKind == "session" && lineDigest(block) == r.PayloadSHA256 {
 			return true
 		}
 		if r.ProofKind != "extmsg" {
@@ -1377,7 +1378,7 @@ func ingestionPayloadBefore(body string, last int, r inboundJournalRecord) bool 
 				break
 			}
 			actorEnd := from + n + len(separator)
-			if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+			if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
 				return true
 			}
 			from = actorEnd

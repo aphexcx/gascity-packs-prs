@@ -25,7 +25,6 @@ type deadLetterAlerts struct {
 	inFlight map[string]*deadLetterMail
 	send     func(key, body string) (operatorMailReceipt, error)
 	alarm    *deadLetterAlarm
-	recovery *inboundRecovery // knows which lines were answered
 }
 
 type deadLetterMail struct {
@@ -87,9 +86,6 @@ func (a *deadLetterAlerts) notify(path string, inbound externalInboundMessage, r
 	replies := deadLetterReplyRange(inbound, reason)
 	if replies.present {
 		key += "|range:" + unreadReplyKey(inbound, replies)
-	} else if a.recovery.wasAnswered(channel, ts) {
-		log.Printf("operator mail not sent: chan=%s ts=%s was answered in Slack; reason=%q", channel, ts, reason)
-		return
 	}
 	mailKey := deadLetterMailKey(filepath.Base(path), inbound, replies)
 	if lossUnproven(reason) {

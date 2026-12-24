@@ -14,7 +14,7 @@ const (
 
 // lateLineSteps are the ages in minutes a mark names between three minutes and
 // an hour; see ageStep.
-var lateLineSteps = []int{5, 10, 20, 30, 45}
+var lateLineSteps = []int{10, 30}
 
 // slackEpoch is older than any message on Slack. A ts before it, like a
 // made-up one, does not say when a line was written.
@@ -40,6 +40,19 @@ func markLateLine(ts, text string, now time.Time) string {
 		return text[:i] + mark + "\n" + rest
 	}
 	return prefixReminder(text, mark)
+}
+
+// lineDigest identifies a line's text in a session. Two copies of a line differ
+// in their marks only, so the marks do not count.
+func lineDigest(text string) string {
+	for {
+		before, rest, found := strings.Cut(text, lateLineMark)
+		if !found {
+			return ingestionDigest(text)
+		}
+		_, rest, _ = strings.Cut(rest, "\n")
+		text = before + rest
+	}
 }
 
 // prefixReminder puts a line first in a text, inside its reminder tag.

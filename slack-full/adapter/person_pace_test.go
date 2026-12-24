@@ -58,12 +58,16 @@ func TestAPersonsBufferedLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 
 // A held line of a person is tried again at the same pace when gc did not take
 // it. An answer of gc keeps the slow steps: after an unclear receipt each post
-// could leave another fragment, and more posts do not change "no route".
+// could leave another fragment, and more posts do not change "no route". An
+// alias copy keeps them too, because gc does not know a repeated one. A bot's
+// line goes at a person's pace while a person's line waits behind it.
 func TestAPersonsHeldLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 	noRoute := deliveryReceipt{present: true, id: "nobody", status: "no_route", postStatus: 200}
 	for _, tc := range []struct {
 		name    string
 		bot     bool
+		behind  bool // a person's line waits behind this one
+		alias   bool
 		receipt deliveryReceipt
 		err     error
 		soon    bool
@@ -72,6 +76,8 @@ func TestAPersonsHeldLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 		{name: "gc reaches nobody", receipt: noRoute},
 		{name: "an unclear receipt", receipt: recoveryReceipt("unclear", "s1", false)},
 		{name: "a bot's line", bot: true, err: errGCDown},
+		{name: "a bot's line ahead of a person's", bot: true, behind: true, err: errGCDown, soon: true},
+		{name: "an alias copy", alias: true, err: errGCDown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, now := round2Recovery(t)
@@ -83,7 +89,15 @@ func TestAPersonsHeldLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 			}
 			p := testPending("D1", "100.000001", "a line")
 			p.inbound.Actor.IsBot = tc.bot
-			if err := r.hold(p, deliveryReceipt{}, true); err != nil {
+			err := r.hold(p, deliveryReceipt{}, true)
+			if tc.alias {
+				delete(r.state.Entries, recoveryKey(p.inbound))
+				err = r.holdAlias(p.inbound, "s1", "", "a line", deliveryReceipt{})
+			}
+			if tc.behind {
+				err = r.hold(testPending("D1", "100.000002", "a person's line"), deliveryReceipt{}, true)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			for now.Sub(start) < 25*time.Minute {
