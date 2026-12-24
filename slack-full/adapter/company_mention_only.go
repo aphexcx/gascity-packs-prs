@@ -203,9 +203,10 @@ func (g *companyGateway) switchboardBot(env slackEventEnvelope) (botUserID strin
 }
 
 // mentionOnlyAlreadyReached drops the targets the receipt durably records
-// as delivered, and marks those another run of the adapter left pending. No store, no receipt yet (the app_mention twin can outrun
-// the message copy) or a read error all leave the in-memory claim as the
-// only guard — exactly the pre-round-6 behavior.
+// as delivered, and marks those another run of the adapter left pending. No
+// store, no receipt yet (the app_mention twin can outrun the message copy) or
+// a read error all leave the in-memory claim as the only guard — exactly the
+// pre-round-6 behavior.
 func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets []mentionOnlyTarget) []mentionOnlyTarget {
 	store := g.store()
 	if store == nil {
@@ -326,7 +327,10 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 				queued[pt.SessionID] = true
 				for _, t := range failed {
 					if t.binding.matchesSession(pt.SessionID) {
-						pt.NotThere, pt.Run = notThere(t), adapterRun
+						pt.NotThere = notThere(t)
+						if waitForReceipt || !t.replayed {
+							pt.Run = adapterRun // until the look, it stays the earlier run's
+						}
 					}
 				}
 				pending = append(pending, pt)

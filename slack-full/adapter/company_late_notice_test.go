@@ -81,7 +81,7 @@ func TestLateLineIsToldAboutOnce(t *testing.T) {
 		h.sweepAfter(time.Minute)
 	}
 	sent := spy.all()
-	if len(sent) != 2 || sent[0].To != "ollie-main" || sent[0].Wake || sent[1].To != "second-reader" || !sent[1].Wake {
+	if len(sent) != 2 || sent[1].To != "ollie-main" || sent[1].Wake || sent[0].To != "second-reader" || !sent[0].Wake {
 		t.Fatalf("mails = %+v, want one without a wake to the session and one with a wake to its reader", sent)
 	}
 	for _, want := range []string{"ollie-main", origin.ChannelID, origin.TS, "minutes ago", "goes on posting it until it lands"} {
@@ -206,7 +206,7 @@ func TestEndedLineMailIsRepeatedUntilItIsSent(t *testing.T) {
 		t.Fatalf("receipt = %q, want failed", got)
 	}
 	if sent := spy.all(); len(sent) != 6 || !strings.Contains(sent[5].Body, "gc slack company-redrive --receipt ") {
-		t.Fatalf("%d mails tried, want 6: two failed rounds, then the round that went out", len(sent))
+		t.Fatalf("%d mails tried, want 6: four that failed, then the reader's and the session's", len(sent))
 	}
 }
 
@@ -232,6 +232,49 @@ func TestLateLineThatEndsIsToldAboutAgain(t *testing.T) {
 	}
 }
 
+// The mail about an older line speaks for a newer one only while that waits
+// behind it.
+func TestLineLeftAloneByTheOlderOneGetsItsOwnMail(t *testing.T) {
+	var mu sync.Mutex
+	olderLands := false
+	gc, srv := newPasteGC(t, func(_ int, _, body string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if olderLands && strings.Contains(body, "line one") {
+			return ""
+		}
+		return refusedHooksRunning
+	})
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy, acks := &noticeSpy{}, &ackSpy{}
+	h.watchNotices(spy, acks)
+	h.say(t, "line one")
+	h.advance(2 * time.Minute)
+	newer := h.say(t, "line two")
+	for i := 0; i < 10; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if sent := spy.all(); len(sent) != 2 || !strings.Contains(sent[0].Body, "wait behind it: 1.") {
+		t.Fatalf("%d mails, want the two about line one, which count line two", len(sent))
+	}
+	mu.Lock()
+	olderLands = true
+	mu.Unlock()
+	for i := 0; i < 6; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if sent := spy.all(); len(sent) != 4 || !strings.Contains(sent[2].Body, newer.TS) {
+		t.Fatalf("%d mails, want two more about line two, which is refused by itself now", len(sent))
+	}
+}
+
+func TestNoticeOfALineTheNextStartTriesAgain(t *testing.T) {
+	f := lateLineFacts{sessions: []string{"one"}, ts: "100.1", stopped: true, untilRestart: true}
+	if body := f.body(time.Now()); !strings.Contains(body, "not posted again before the adapter's next start") {
+		t.Errorf("the mail does not say that the next start tries again:\n%s", body)
+	}
+}
+
 // A mail that failed is sent again; one that went out is not.
 func TestLateLineMailIsRepeatedUntilItIsSent(t *testing.T) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
@@ -243,7 +286,7 @@ func TestLateLineMailIsRepeatedUntilItIsSent(t *testing.T) {
 		h.sweepAfter(time.Minute)
 	}
 	sent := spy.all()
-	if len(sent) != 6 { // two failed rounds, then the round that went out
+	if len(sent) != 6 { // four that failed, then the reader's and the session's
 		t.Fatalf("%d mails tried, want 6", len(sent))
 	}
 	for _, n := range sent {
@@ -285,7 +328,7 @@ func TestLateLineReader(t *testing.T) {
 		t.Fatal(err)
 	}
 	for session, want := range map[string][]string{
-		"one": {"one", "two!"}, "two": {"two", "one!"}, "other": {"other", "mayor!"},
+		"one": {"two!", "one"}, "two": {"one!", "two"}, "other": {"mayor!", "other"},
 		"mayor": {"mayor"}, // no second reader is named for it, and its own pane is not woken
 	} {
 		spy := &noticeSpy{}

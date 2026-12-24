@@ -36,6 +36,7 @@ type mentionOnlyOpen struct {
 	inPane             bool // the text may stand in the input line
 	retried            bool
 	replayed           bool // an earlier run of the adapter may have posted it
+	unsure             bool // a post before the last one had no known end
 	told               bool
 }
 
@@ -69,17 +70,15 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 	if !o.postedAt.IsZero() {
 		where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
 			now: mentionOnlyNow(), postedAt: o.postedAt, matchFrom: o.lookFrom, coverFrom: o.lookFrom,
-			match: mentionOnlyMatch(cfg, inbound, o.reminder)})
+			match: mentionOnlyMatch(cfg, inbound, o.reminder), maybe: mentionOnlyMaybe(inbound, o.replayed)})
 		if where == lineLanded {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true}
 		}
-		// A minimal reminder names no message. The earlier run may have
-		// written another name into it, so not finding it proves nothing.
-		if where == lineUnproven || o.inPane || (o.replayed && cfg.minimalInjection()) {
+		if where == lineUnproven || o.inPane {
 			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: %v", session, ts, err)
 			return mentionOnlyPost{uncertain: true, request: t.request, detail: t.detail}
 		}
-		t.request, o.postedAt, o.replayed = nil, time.Time{}, false
+		t.request, o.postedAt, o.replayed, o.unsure = nil, time.Time{}, false, true
 	}
 	if lane.person && cfg.mentionOnlyOrder.olderOpen(session, ts) {
 		return mentionOnlyPost{refused: true, detail: companyDetailBehindOlderLine}
@@ -102,6 +101,21 @@ func mentionOnlyMatch(cfg config, inbound externalInboundMessage, reminder strin
 	return func(s string) bool { return strings.Contains(s, message) && strings.Contains(s, reply) }
 }
 
+// mentionOnlyMaybe recognizes a text that may be the line as an earlier run of
+// the adapter wrote it. A minimal reminder names no message, only the thread to
+// answer in, and that run may have looked up other names for it.
+func mentionOnlyMaybe(inbound externalInboundMessage, replayed bool) func(string) bool {
+	if !replayed {
+		return nil
+	}
+	thread := inbound.ReplyToMessageID
+	if thread == "" {
+		thread = inbound.ProviderMessageID
+	}
+	line := "\nreply-to " + neutralizeMarkupBoundaries(thread)
+	return func(s string) bool { return strings.Contains(s+"\n", line+"\n") }
+}
+
 // keepMentionOnlyOpen records a step that did not finish a target. It reports
 // false when the lane gives up.
 func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inbound externalInboundMessage, p mentionOnlyPost) bool {
@@ -109,6 +123,10 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 	age := now.Sub(o.since)
 	t.request, t.detail = p.request, p.detail
 	giveUp := false
+	if p.refused && o.unsure && p.detail != companyDetailBehindOlderLine {
+		// What stood in the way may be this line's earlier paste: look again.
+		p.refused, o.retried = false, true
+	}
 	if p.refused {
 		o.postedAt, o.retried = time.Time{}, true
 		giveUp = age >= companyMentionOnlyReplayMaxAge || (age >= companyLateLineAge && !lane.person)
@@ -123,10 +141,8 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 		return !giveUp
 	}
 	markMentionOnlyMiss(cfg, inbound.Conversation.ConversationID, ts, session)
-	if p.detail == companyDetailBehindOlderLine {
-		if o.told = cfg.mentionOnlyOrder.spokenFor(session, ts); o.told || age < companyLateLineAge+lateFollowerGrace {
-			return true
-		}
+	if p.detail == companyDetailBehindOlderLine && (cfg.mentionOnlyOrder.spokenFor(session, ts) || age < companyLateLineAge+lateFollowerGrace) {
+		return true // the mail about the older line speaks for it
 	}
 	f := lateLineFacts{detail: p.detail, unknown: !p.refused, inPane: o.inPane, behind: cfg.mentionOnlyOrder.behind(session, ts)}
 	if o.told = lane.mail(*t, inbound, f); o.told {
@@ -150,7 +166,7 @@ func (l mentionOnlyLane) ended(cfg config, t mentionOnlyTarget, inbound external
 }
 
 func (l mentionOnlyLane) tellEnded(cfg config, t mentionOnlyTarget, inbound externalInboundMessage, detail string, unknown bool) {
-	f := lateLineFacts{detail: detail, stopped: true, unknown: unknown}
+	f := lateLineFacts{detail: detail, stopped: true, unknown: unknown, untilRestart: l.durable && t.open == nil && t.detail != ""}
 	if !l.person || l.gateway == nil || l.gateway.sendLateNotice == nil || l.mail(t, inbound, f) {
 		return
 	}

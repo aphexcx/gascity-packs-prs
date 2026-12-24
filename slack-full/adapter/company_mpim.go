@@ -459,7 +459,7 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 			}
 			results[key] = td
 		case postRefused, postUnknown:
-			g.settlePost("company mpim", id, &td, result)
+			g.settlePost(r, key, "company mpim", &td, result)
 			results[key] = td
 		case postSessionMissing:
 			// 404: keep pending and self-heal (re-resolve stale dm_binding or

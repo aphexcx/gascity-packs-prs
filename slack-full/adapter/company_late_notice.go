@@ -25,6 +25,7 @@ const (
 	// companyLateNoticeMaxAge ends the tries to send a notice.
 	companyLateNoticeMaxAge = 24 * time.Hour
 
+	lateToldBehind  = "behind" // the mail about an older line counted it
 	lateToldWaiting = "waiting"
 	lateToldEnded   = "ended"
 )
@@ -71,11 +72,11 @@ func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late b
 			continue
 		}
 		late = true
-		told := r.LateNoticed[td.Session]
+		told, behind := r.LateNoticed[td.Session], td.Detail == companyDetailBehindOlderLine
 		if told == lateToldEnded || (told == lateToldWaiting && !ended) {
 			continue
 		}
-		if td.Detail == companyDetailBehindOlderLine && age < companyLateLineAge+lateFollowerGrace {
+		if behind && !ended && (told == lateToldBehind || age < companyLateLineAge+lateFollowerGrace) {
 			continue
 		}
 		due = append(due, td)
@@ -136,15 +137,20 @@ func (g *companyGateway) tellOnce(origin ReceiptOrigin) (again bool) {
 			told[td.Session] = lateToldEnded
 		}
 		for _, follower := range f.behind {
-			g.noteTold(follower, td.Session)
+			g.noteBehind(follower, td.Session)
 		}
 	}
 	if !signed && len(told) == 0 {
 		return false
 	}
 	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		if cur.LateNoticed == nil {
+			cur.LateNoticed = map[string]string{}
+		}
 		for session, what := range told {
-			cur.noteTold(session, what)
+			if cur.LateNoticed[session] != lateToldEnded {
+				cur.LateNoticed[session] = what
+			}
 		}
 		if signed {
 			cur.LateWarned = late
@@ -157,22 +163,20 @@ func (g *companyGateway) tellOnce(origin ReceiptOrigin) (again bool) {
 	return r.NoticeDue && len(told) == len(due)
 }
 
-func (r *IngressReceipt) noteTold(session, what string) {
-	if r.LateNoticed == nil {
-		r.LateNoticed = map[string]string{}
-	}
-	if r.LateNoticed[session] != lateToldEnded {
-		r.LateNoticed[session] = what
-	}
-}
-
-// noteTold records that a mail about an older line spoke for this one too.
-func (g *companyGateway) noteTold(origin ReceiptOrigin, session string) {
+// noteBehind records that the mail about an older line counted this one.
+func (g *companyGateway) noteBehind(origin ReceiptOrigin, session string) {
 	r, err := g.store().Get(origin)
 	if err != nil || r == nil {
 		return
 	}
-	if err := g.commitReceipt(r, func(cur *IngressReceipt) { cur.noteTold(session, lateToldWaiting) }); err != nil {
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		if cur.LateNoticed == nil {
+			cur.LateNoticed = map[string]string{}
+		}
+		if cur.LateNoticed[session] == "" {
+			cur.LateNoticed[session] = lateToldBehind
+		}
+	}); err != nil {
 		log.Printf("company: record a waiting line's notice receipt=%s: %v", r.ID, err)
 	}
 }
@@ -209,6 +213,7 @@ type lateLineFacts struct {
 	detail              string          // what gc said last
 	behind              []ReceiptOrigin // the lines that wait behind it
 	stopped             bool            // the adapter is done with it
+	untilRestart        bool            // its next start tries once more
 	unknown, inPane     bool
 	again               string // the command that posts it again
 }
@@ -229,8 +234,9 @@ func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLi
 }
 
 // mailLateLine sends the two mails about one line and reports whether somebody
-// is told: the reader who is woken, or the session itself when no other reader
-// is named for it.
+// is told: the reader, who is woken, or the session itself when no other
+// reader is named for it. The session's mail follows the reader's, so a reader
+// who cannot be mailed does not fill the session's mailbox.
 func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 	if g == nil || g.sendLateNotice == nil {
 		return false
@@ -245,7 +251,7 @@ func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 		reader = lateLineReader
 	}
 	own := !f.otherCity && slices.Contains(f.sessions, reader) // its own pane is not woken
-	n := lateNotice{To: session, Key: "slack-late:" + f.id + ":" + session,
+	n := lateNotice{To: reader, Wake: true, Key: "slack-late:" + f.id + ":" + session,
 		Subject: "Slack line has not reached " + session, Body: f.body(now)}
 	if f.stopped {
 		n.Key += ":ended"
@@ -260,12 +266,16 @@ func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 		log.Printf("company: late line, told %s line=%s session=%s wake=%t", n.To, f.id, session, n.Wake)
 		return true
 	}
-	told := !f.otherCity && send(n)
-	if own {
-		return told
+	if !own && !send(n) {
+		return false
 	}
-	n.To, n.Wake = reader, true
-	return send(n)
+	if n.To, n.Wake = session, false; own {
+		return send(n)
+	}
+	if !f.otherCity {
+		send(n) // once: the reader knows
+	}
+	return true
 }
 
 func (f lateLineFacts) body(now time.Time) string {
@@ -282,6 +292,8 @@ func (f lateLineFacts) body(now time.Time) string {
 	switch {
 	case f.stopped && f.unknown:
 		b.WriteString("Nobody can say whether it landed, so it is not posted again. It holds no newer line back.")
+	case f.stopped && f.untilRestart:
+		b.WriteString("It is not posted again before the adapter's next start.")
 	case f.stopped:
 		b.WriteString("It is not posted again.")
 	case f.inPane:
