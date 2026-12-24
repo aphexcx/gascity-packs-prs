@@ -240,6 +240,68 @@ func TestACopyWithAnotherMarkIsTheSameLine(t *testing.T) {
 	}
 }
 
+// The journal, the carry to the next conversation and the delivery ledger each
+// keep a digest of a line. None of them counts the mark, or a copy that landed
+// with another one would not settle them.
+func TestEveryRecordOfALineIgnoresItsMark(t *testing.T) {
+	written := time.Now().Add(-40 * time.Minute).UTC().Truncate(time.Second)
+	ts := slackTSFromTime(written)
+	msg := testPending("C1", ts, markLateLine(ts, lateLineText, written.Add(5*time.Minute))).inbound
+	cfg := recoveryTestConfig(t, "http://unused.invalid")
+	receipt := recoveryReceipt("r1", "s1", true)
+
+	row, err := cfg.inboundJournal.record(cfg, msg, receipt.withDirectMember("s1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.PayloadSHA256 != ingestionDigest(lateLineText) {
+		t.Error("the journal counts the mark")
+	}
+	r := cfg.inboundRecovery
+	r.rememberHandoffCarry(cfg, msg, receipt, "", "")
+	if len(r.state.HandoffCarry) != 1 {
+		t.Fatalf("carries = %d, want 1", len(r.state.HandoffCarry))
+	}
+	for _, carry := range r.state.HandoffCarry {
+		if carry.PayloadSHA256 != ingestionDigest(lateLineText) {
+			t.Error("the carry counts the mark")
+		}
+	}
+	m, err := newAckedDeliveryManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, _, err := m.Admit(msg, nil, "U1", "dm", "s1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.state.Entries[id].PayloadSHA256 != ingestionDigest(appendAckedDeliveryTag(lateLineText, id)) {
+		t.Error("the delivery ledger counts the mark")
+	}
+}
+
+// gc hands a line it queued to the session in a block of deferred reminders. A
+// marked copy in such a block is still the line.
+func TestAMarkedCopyInADeferredBlockIsTheSameLine(t *testing.T) {
+	written := time.Now().Add(-40 * time.Minute).UTC().Truncate(time.Second)
+	ts := slackTSFromTime(written)
+	marked := func(text string) string { return markLateLine(ts, text, written.Add(5*time.Minute)) }
+	alias := renderAliasDispatch(config{}, testPending("C1", ts, lateLineText).inbound, "mayor")
+	for _, tc := range []struct{ kind, block, line string }{
+		{"extmsg", gcDeferredBlock(fakeExtmsgReminder("C1", "Afik", marked(lateLineText), ts, "")), lateLineText},
+		{"session", gcDeferredBlock(marked(alias)), alias},
+	} {
+		row := inboundJournalRecord{ProofKind: tc.kind, Channel: "C1", MessageTS: ts, PayloadSHA256: lineDigest(tc.line)}
+		if !ingestionMatchesDeferred(tc.block, row) {
+			t.Errorf("%s: the marked copy is not found in %q", tc.kind, tc.block)
+		}
+		row.PayloadSHA256 = lineDigest("another line")
+		if ingestionMatchesDeferred(tc.block, row) {
+			t.Errorf("%s: another line is found in %q", tc.kind, tc.block)
+		}
+	}
+}
+
 // A session that hands off gets its unread lines again in its next
 // conversation, for up to two hours. That is a late road as well.
 func TestALineCarriedToTheNextConversationIsMarked(t *testing.T) {

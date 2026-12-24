@@ -1838,14 +1838,17 @@ func main() {
 	publicMux, internalMux := http.NewServeMux(), http.NewServeMux()
 	publicSrv := &http.Server{Handler: startup.wrap(publicMux), ReadHeaderTimeout: 10 * time.Second}
 	internalSrv := &http.Server{Handler: startup.wrap(internalMux), ReadHeaderTimeout: 10 * time.Second}
-	// Take the ports before any state is read: until they are free, the
-	// adapter this one replaces may still write it. Health is served at once,
-	// because gc starts proxy_process services before publishing the city API
-	// route. Normal requests stay gated until registration and startup recovery
-	// finish below.
+	// Take the ports and the spool before any state is read: until both are
+	// free, the adapter this one replaces may still write it. Health is served
+	// at once, because gc starts proxy_process services before publishing the
+	// city API route. Normal requests stay gated until registration and startup
+	// recovery finish below.
 	errCh, err := startListeners(cfg, publicSrv, internalSrv)
 	if err != nil {
 		log.Fatalf("listener: %v", err)
+	}
+	if spoolLock, err = lockSpool(cfg.coalesceSpoolPath, handoverPause, handoverWait); err != nil {
+		log.Fatalf("inbound spool: %v", err)
 	}
 	if err := startArrival(&cfg); err != nil {
 		log.Fatalf("stopwatch initialization failed: %v", err)
@@ -1883,7 +1886,7 @@ func main() {
 
 	// Tighten any pre-existing /tmp/gc-slack-adapter/* state from
 	// pre-fix installs to 0o700 dirs / 0o600 files. Must run BEFORE
-	// the public listener binds and BEFORE concurrent writers
+	// the startup gate lets requests in and BEFORE concurrent writers
 	// (registries on first save, janitor goroutine) start, so there's
 	// no race with other writers in this process. gc-ywe.6.
 	tightenStorePermissions(cfg)

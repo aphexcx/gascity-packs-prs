@@ -186,7 +186,7 @@ func knowSessions(t *testing.T, cfg config, channel string, sessions ...string) 
 	if len(sessions) == 0 {
 		return
 	}
-	if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Channel: channel, MessageTS: "1798999000.000100", ProofKind: "extmsg", HandoffSessions: sessions}); err != nil {
+	if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Channel: channel, MessageTS: "1798999000.000100", ProofKind: "extmsg", TargetSessions: sessions}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -230,8 +230,10 @@ func TestALineTheSessionHasIsNotGivenUp(t *testing.T) {
 		has     string        // the session whose transcript shows the line
 		copyAge time.Duration // the copy that landed was a later try, with its mark
 		noRoute bool
+		newerGC bool          // it answers with the receipt of the post that landed
 		settled time.Duration // 0 = lost
 	}{
+		{name: "gc says that the first post landed", known: []string{"s1"}, has: "s1", newerGC: true, settled: time.Minute},
 		{name: "no route, and the session has it", known: []string{"s1"}, has: "s1", noRoute: true, settled: time.Minute},
 		{name: "no answer, and the session has it", known: []string{"s1"}, has: "s1", settled: 31 * time.Minute},
 		{name: "the session has a late copy", known: []string{"s1"}, has: "s1", copyAge: 12 * time.Minute, settled: 31 * time.Minute},
@@ -265,6 +267,8 @@ func TestALineTheSessionHasIsNotGivenUp(t *testing.T) {
 					fmt.Fprint(w, `{"delivery":{"receipt_id":"r9","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}}`)
 				case tc.noRoute:
 					fmt.Fprint(w, `{"delivery":{"receipt_id":"r1","status":"no_route"}}`)
+				case tc.newerGC:
+					fmt.Fprint(w, `{"delivery":{"receipt_id":"r0","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}}`)
 				default:
 					http.Error(w, "too slow", http.StatusGatewayTimeout)
 				}

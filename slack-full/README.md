@@ -528,9 +528,12 @@ mailed to the local mayor once for each run of failures, without a wake, with th
 channel and the number of lines. At a restart these lines go to the spool file
 and are delivered by the next start.
 
-**A start** takes its port before it reads any state. While the adapter it
-replaces still holds the port, it tries again every second for a minute, and
-answers gc's health check with `starting`. Without the port it exits with status 1.
+**A start** takes its port, and then the lock file beside the spool
+(`inbound_spool.jsonl.lock`), before it reads any state. The adapter it replaces
+gives its port back when it begins to shut down, and the lock only when its
+process is gone, after its last lines are in the spool. For each of the two the
+new one tries again every second for three minutes, and answers gc's health check
+with `starting`. Without them it exits with status 1.
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
 receipts, targets and deadlines across restart. Active holds poll pending
@@ -638,7 +641,7 @@ For each message that gets a dead-letter row, one mail in the local mayor's mail
 
 A line that was answered in Slack raises neither mail: each session it was meant for reacted to the line, or replied to the line itself. A post elsewhere in its thread is no answer, because that session may never have seen the line. The row stays in the status and in the history. When gc never said whether a lost line landed, the mail says that it may have arrived.
 
-gc can deliver a line after the adapter's post ran out of time. It then answers the next post with `no_route`, or not at all, and names no session. The adapter looks for such a line in the transcripts of the sessions that the channel's last delivery reached: when gc says `no_route`, and before it gives the line up. If all of them have it, it counts as delivered and the lines behind it go out. With more than three sessions it does not look.
+gc can deliver a line after the adapter's post ran out of time. It then answers the next post with `no_route`, or not at all, and names no session. The adapter looks for such a line in the transcripts of the sessions that the channel's last delivery was for, also one that it missed: when gc says `no_route`, and before it gives the line up. If all of them have it, it counts as delivered and the lines behind it go out. With more than three sessions it does not look.
 
 The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 

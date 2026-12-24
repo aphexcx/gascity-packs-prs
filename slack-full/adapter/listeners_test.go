@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,22 +88,143 @@ func TestAStartWaitsForTheAdapterItReplaces(t *testing.T) {
 	}
 }
 
-// When the wait ends without the port, the start fails as it did before: with
-// an exit status that says so.
-func TestAStartThatNeverGetsItsPortFails(t *testing.T) {
-	p, _ := startBesideAnother(t, takenPort(t), "SLACK_TEST_PORT_WAIT=300ms")
-	select {
-	case err := <-p.done:
-		p.done <- err // for the cleanup
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-			t.Errorf("exit = %v, want status 1", err)
+// An adapter that shuts down gives its port back first and writes the lines it
+// could not deliver to the spool last. A new one that read the spool in between
+// found it empty, and the line lay there until the start after that, without a
+// mail (gp-57rt3). Both adapters here are real processes on one city.
+func TestAStartWaitsUntilTheOldAdapterIsGone(t *testing.T) {
+	var takes atomic.Bool
+	var landed atomic.Int32
+	posted, release := make(chan struct{}, 1), make(chan struct{})
+	gc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/extmsg/inbound") {
+			return
 		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("the start still waits")
+		io.Copy(io.Discard, r.Body)
+		if takes.Load() {
+			landed.Add(1)
+			w.Write([]byte(`{"delivery":{"receipt_id":"r1","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}}`))
+			return
+		}
+		select {
+		case posted <- struct{}{}:
+		default:
+		}
+		select { // the old adapter's drain waits for this answer
+		case <-release:
+		case <-r.Context().Done():
+		}
+		http.Error(w, "gc is busy", http.StatusServiceUnavailable)
+	}))
+	defer gc.Close()
+	slack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"ok":true}`)) }))
+	defer slack.Close()
+
+	city := t.TempDir()
+	spool := filepath.Join(city, ".gc", "slack", "inbound_spool.jsonl")
+	row, err := json.Marshal(spooledInbound{Channel: "D1", Inbound: testPending("D1", slackTSFromTime(time.Now()), "a line the old adapter held last").inbound})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if log := readFileString(t, p.log); !strings.Contains(log, "still taken after 300ms") {
-		t.Errorf("log = %q, want how long the start waited", log)
+	if err := os.MkdirAll(filepath.Dir(spool), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spool, append(row, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"GC_CITY_PATH=" + city, "LISTEN_PUBLIC=" + registrationUnusedAddress(t), "SLACK_TEST_API_BASE=" + slack.URL, "SLACK_COALESCE_WINDOW=100ms"}
+	old := startRegistrationProcess(t, gc.URL, env...)
+	old.waitHealth(t, "ok", 15*time.Second)
+	select {
+	case <-posted:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the old adapter never posted the line")
+	}
+	next := startRegistrationProcess(t, gc.URL, env...)
+	next.waitHealth(t, "starting", 15*time.Second)
+	old.cmd.Process.Signal(syscall.SIGTERM)
+	waitFor(t, "the old adapter's port", func() bool { return strings.Contains(readFileString(t, next.log), "came free") })
+
+	// The old one still drains. The new one answers gc and goes no further.
+	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		if log := readFileString(t, next.log); strings.Contains(log, "registered with gc") {
+			t.Fatalf("the new adapter started while the old one still drained; its log:\n%s", log)
+		}
+	}
+	next.waitHealth(t, "starting", 5*time.Second)
+	close(release)
+	select {
+	case err := <-old.done:
+		old.done <- err // for the cleanup
+	case <-time.After(60 * time.Second):
+		t.Fatal("the old adapter still drains")
+	}
+	if left := readFileString(t, spool); !strings.Contains(left, "a line the old adapter held last") {
+		t.Fatalf("spool = %q, want the line the old adapter could not deliver", left)
+	}
+	takes.Store(true)
+	next.waitHealth(t, "ok", 20*time.Second)
+	for deadline := time.Now().Add(20 * time.Second); landed.Load() == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the line the old adapter spooled last was never posted")
+		}
+	}
+}
+
+// When the wait ends without the port, or while another adapter still holds the
+// city's spool, the start fails as it did before: with an exit status that says
+// so.
+func TestAStartThatNeverTakesOverFails(t *testing.T) {
+	for _, held := range []string{"port", "spool"} {
+		t.Run(held, func(t *testing.T) {
+			port, city := takenPort(t), t.TempDir()
+			if held == "spool" {
+				port.Close()
+				spool := filepath.Join(city, ".gc", "slack", "inbound_spool.jsonl")
+				if err := os.MkdirAll(filepath.Dir(spool), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				lock, err := os.OpenFile(spool+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, posts := startBesideAnother(t, port, "SLACK_TEST_HANDOVER_WAIT=300ms", "GC_CITY_PATH="+city)
+			select {
+			case err := <-p.done:
+				p.done <- err // for the cleanup
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+					t.Errorf("exit = %v, want status 1", err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatalf("the start did not end; its log:\n%s", readFileString(t, p.log))
+			}
+			if log := readFileString(t, p.log); !strings.Contains(log, "still taken after 300ms") {
+				t.Errorf("log = %q, want how long the start waited", log)
+			}
+			if posts.Load() != 0 {
+				t.Errorf("%d posts by an adapter that never started", posts.Load())
+			}
+		})
+	}
+}
+
+// A spool that is off needs no lock, and a folder that takes no lock file does
+// not keep the adapter down.
+func TestAStartGoesOnWithoutALock(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, spool := range map[string]string{"the spool is off": "", "no folder for the lock": filepath.Join(file, "inbound_spool.jsonl")} {
+		if lock, err := lockSpool(spool, time.Millisecond, time.Second); lock != nil || err != nil {
+			t.Errorf("%s: lock = %v, error = %v, want neither", name, lock, err)
+		}
 	}
 }
 
