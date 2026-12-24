@@ -63,7 +63,10 @@ func roomOrigin(ts string) ReceiptOrigin {
 // isGuardGET reports a session-existence guard probe (GET /session/{s}, not the
 // /messages POST).
 func isGuardGET(r *http.Request) bool {
-	return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/session/") && !strings.HasSuffix(r.URL.Path, "/messages")
+	// The context-mark read (company_context_reset.go) GETs the same path
+	// under its own tag; it is not the existence guard.
+	return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/session/") && !strings.HasSuffix(r.URL.Path, "/messages") &&
+		r.Header.Get("X-GC-Request") != companyContextRequestTag
 }
 
 // ---- item: stale-frozen-target re-resolution (petra, end-to-end) -----------
@@ -322,7 +325,7 @@ func TestCompanyColdNamedSessionWakesThenDelivers(t *testing.T) {
 }
 
 // TestCompanyExactSessionMissingUsesSafeWakeWithoutTemplateOrphan reproduces
-// the Tessa outage: an exact session_name binding has vanished. Self-heal may
+// an outage: an exact session_name binding has vanished. Self-heal may
 // probe the safe named-session wake endpoint (which returns 404 here), but it
 // must never POST the former template to /sessions and create an orphan.
 func TestCompanyExactSessionMissingUsesSafeWakeWithoutTemplateOrphan(t *testing.T) {

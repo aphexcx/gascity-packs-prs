@@ -249,6 +249,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Compact company reminders**. A company turn (room, thread, tag,
+  DM, group DM or peer turn) now reaches its session in the same form as the
+  main session's Slack reminders: a header naming the conversation,
+  `- <name> (<human|agent>[, <wake kind>]): <text>`, the `Message id` line and
+  a `Reply:` line bound to the turn's `--turn-ref`. The context excerpt and the
+  thread root quote only the lines that session has not had yet, and a
+  top-level line is no longer printed twice. Five lines stay beyond that form,
+  each with its reason in docs/company-rooms.md and beside its code: the
+  turn-bound Reply command, the wake kind for non-ambient turns, the
+  peer_result synthesis fields, one line marking Slack text as data, and the
+  turn rules once per session per adapter run. Gone from every turn: the room
+  name, the receipt and team ids, the route lines, the provenance and
+  context-status lines, the three contract paragraphs and three constant
+  synthesis lines. A sample ambient line in a busy room went from 2,918 to
+  538 characters. Authors are named by display name through the
+  main path's users.info cache, frozen with the hydration; a failed lookup
+  keeps the user id. The slack-v0 fragment describes the new form.
+
+- **The company record follows the session's context**. Before a company
+  reminder's view freezes, the adapter reads the target session's
+  `session_key`, `continuation_epoch` and `continuation_reset_pending` from gc
+  (and its `context_pct`). When one moved, a reset is pending or the context
+  shrank, it drops what it recorded as delivered to that session, the
+  session's own posts included, so after a handoff, a reset or a compaction
+  the next reminder in each conversation quotes in full once and carries the
+  turn rules again. A failed read quotes. A retry of a reminder frozen for a
+  context that has since been replaced is re-keyed and rendered again. New
+  verb `gc slack context-reset` (`POST /internal/session/context-reset`)
+  drops the calling session's record. It needs no arguments and always exits
+  0, for a `SessionStart` hook with the matcher `compact|clear` in gc's
+  managed settings; this pack ships no hook line.
+
 - A bot outside `peer_bots.json` that natively tags this adapter's bot user is
   delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
   times an hour per bot (default 6; `0` delivers none). The session sees the
@@ -341,6 +373,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   UNPROVEN P6 (a later offer can submit gc's own stalled paste).
 
 ### Upgrade
+
+Before taking the compact company reminder, a city must compose the
+`slack-v0` fragment into every company seat's prompt with the line in the
+README (Company seats compose slack-v0): `append_fragments = ["slack-v0"]`
+under `[agent_defaults]`, or `inject_fragments_append = ["slack-v0"]` in a
+`[[patches.agent]]` block per seat. The seat's prompt must be a
+`.template.md` template, or gc composes no fragment into it. The turn rules
+no longer ride every turn; without the fragment a seat has them only once per
+adapter run.
+
+Right before restarting the adapter onto it, check that no company target is
+pending a retry:
+
+```
+gc slack company-status --status routing | jq '[.receipts[] | select(any(.targets[]; .status == "pending" and .attempts > 0)) | .id]'
+```
+
+Restart only when it prints `[]`, and right after it: a retry that starts in
+between still slips through. A target first sent in the old form and retried
+in the new one renders new bytes under its old Idempotency-Key; gc answers
+422 (`idempotency_mismatch`) and the target fails visibly in
+`gc slack company-status`. A `company-redrive` to the same session keeps that
+key and cannot recover it; tell the people in the thread instead.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.

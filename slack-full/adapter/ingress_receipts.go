@@ -228,6 +228,11 @@ type TargetDelivery struct {
 	// correlates to (set for peer_delegation / peer_result legs only; empty
 	// for peer_input and the human ambient/targeted legs).
 	DelegationKey string `json:"delegation_key,omitempty"`
+	// View is the target's frozen render state: which context
+	// lines its session already had and whether this delivery carries the
+	// once-per-run turn rules. Persisted before the first POST so every
+	// redrive renders the same bytes under the same Idempotency-Key.
+	View *companyRenderView `json:"view,omitempty"`
 }
 
 // IngressReceipt is the durable ingress record. It retains the complete
