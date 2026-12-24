@@ -643,12 +643,12 @@ the session has read its input since. An idle session has. A session at work
 shows it by going on after a tool result: half a minute or more after a refusal,
 eight minutes or more after a post with no known end. Otherwise the line waits.
 
-A look knows the line by the first lines of its own reminder, and only where a
-paste begins. The same words further down, in somebody's message, do not count.
-gc's queued block holds several reminders in one paste and says how many. When it
-seems to hold more, or was cut short, only the first one counts, and for the
-others the look proves nothing. Nor does it when the line stands behind other
-text in a paste, or behind another text without Claude Code's marks for a paste.
+A look knows the line by the first lines of its own reminder, and only at the
+beginning of a text the session was given. The same words further down, in
+somebody's message, do not count. gc's queued block holds several reminders and
+says how many. When it seems to hold more, or Claude Code cut it short, only the
+first one counts, and for the others the look proves nothing. Nor does it when
+the line stands behind another text.
 
 Ten minutes after it came in, a line that is still looked for holds no newer
 line back. If gc never named the end of its post, or said that it pasted it, the
@@ -685,6 +685,8 @@ Known limits:
 - On the mention-only road outside company rooms the waiting lines are kept in
   memory only. A restart ends them. An orderly one sets the warning sign and
   tries to send the mail; a crash does neither.
+- Claude Code shortens a prompt hook's long output. When it cuts the output
+  before gc's queued block begins, a look does not see that there was one.
 - A person's line that gc refuses for 24 hours is given up, with a mail. So is a
   line that was looked for that long.
 - A company bot's line follows the same rules for an unknown end, but gives up

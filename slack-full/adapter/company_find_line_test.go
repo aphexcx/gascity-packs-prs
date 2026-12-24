@@ -79,6 +79,7 @@ func TestFindLineInSession(t *testing.T) {
 		"quoted while a turn runs":      {append(early[:2:2], queued(0.1, pasted(strings.Replace(line, id, "in-T1-C1-101.1-bbbb", 1)+"\n"+line)), assistant(1, "end_turn")), "", lineAbsent},
 		"behind another hook's text":    {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": "<system-reminder>\nYou have 1 unread message(s).\n</system-reminder>\n" + folded})), "", lineLanded},
 		"quoted by another hook":        {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": "<system-reminder>\nYou have 1 unread message(s).\nreceipt_id: " + id + "\n</system-reminder>"}), assistant(3.1, "end_turn")), "", lineAbsent},
+		"by the hook, cut short":        {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": "<persisted-output>\nOutput too large. Preview:\n" + folded[:strings.Index(folded, "receipt_id")] + "\n...\n</persisted-output>"}), assistant(3.1, "end_turn")), "", lineUnproven},
 		"from gc's queue by the hook":   {append(early[:2:2], attachment(3, map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "content": folded})), "", lineLanded},
 		"not there, session idle":       {early, "", lineAbsent},
 		"a copy from before the post":   {append(early[:2:2], user(-30, line), assistant(-29, "end_turn")), "", lineAbsent},
