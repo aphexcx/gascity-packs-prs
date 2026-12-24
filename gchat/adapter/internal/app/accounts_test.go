@@ -147,7 +147,7 @@ func TestASecondServiceDoesNotStartBesideAnOlderAdapter(t *testing.T) {
 		defer cancel()
 		return RunWithOptions(ctx, f.cfg, Options{Logger: quiet(), accountsTick: 50 * time.Millisecond, Notify: func(context.Context, string, string) error { return nil }})
 	}
-	if err := run(); err == nil || !strings.Contains(err.Error(), "restart it with gc service restart gchat") {
+	if err := run(); err == nil || !strings.Contains(err.Error(), "restart the first with gc service restart gchat") {
 		t.Fatalf("it ended with %v", err)
 	}
 	if f.registered() {

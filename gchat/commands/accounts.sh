@@ -16,13 +16,23 @@ gchat_accounts() {
     [ -n "$gchat_accounts_dir" ] && [ -d "$gchat_accounts_dir" ] || return 0
     gchat_read_accounts "$1" | LC_ALL=C sort
 }
+gchat_account_lines() {
+    jq -r --arg space "$gchat_space_asked" '
+        . as $a | select(($a.service | test("^[A-Za-z0-9][A-Za-z0-9_-]*$")) and (input_filename | endswith("/" + $a.service + ".json"))) |
+        select($space == "" or ((.spaces // []) | index($space))) |
+        [.service, .account] | @tsv' "$@" 2>/dev/null
+}
 gchat_read_accounts() {
     gchat_space_asked=$1
     set -- "$gchat_accounts_dir"/*.json
-    [ ! -f "$1" ] || jq -r --arg space "$gchat_space_asked" '
-        . as $a | select(($a.service | test("^[A-Za-z0-9][A-Za-z0-9_-]*$")) and (input_filename | endswith("/" + $a.service + ".json"))) |
-        select($space == "" or ((.spaces // []) | index($space))) |
-        [.service, .account] | @tsv' "$@" 2>/dev/null || :
+    if [ ! -f "$1" ]; then
+        :
+    elif gchat_lines=$(gchat_account_lines "$@"); then
+        [ -z "$gchat_lines" ] || printf '%s\n' "$gchat_lines"
+    else
+        # A stray file that is no account ends the one call: read each alone.
+        for gchat_file do gchat_account_lines "$gchat_file" || :; done
+    fi
     # The first service writes its file within seconds of its start. Until
     # then it counts as one that can be meant, under its service's name.
     if [ -d "$GC_CITY_PATH/.gc/services/gchat" ] && [ ! -f "$gchat_accounts_dir/gchat.json" ]; then
