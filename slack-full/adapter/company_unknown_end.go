@@ -207,7 +207,7 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 		g.endRefusedLine(r, td)
 	case notSeen:
 		log.Printf("company: a line with no known end is not seen in the session, trying again receipt=%s session=%s behind_a_cut=%t", r.ID, td.Session, where == lineHidden)
-		td.Unsure = td.Unsure || td.RefusedAt.IsZero() || where == lineHidden
+		td.Unsure = td.Unsure || td.RefusedAt.IsZero()
 		td.PostedAt, td.RefusedAt = time.Time{}, time.Time{}
 		return true
 	case age >= limit && !began.Before(busy):

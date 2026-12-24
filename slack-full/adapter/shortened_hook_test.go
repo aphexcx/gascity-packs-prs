@@ -38,6 +38,7 @@ func TestLookMindsAShortenedHookOutput(t *testing.T) {
 		want         lineWhere
 	}{
 		"in a block before gc's":                  {shortened(second, inMail), second, lineHidden},
+		"between two blocks":                      {shortened(second, "<system-reminder>\nYou have 2"), second, lineHidden},
 		"in gc's opening sentence":                {shortened(second, inOpening), second, lineHidden},
 		"in the item before the line's":           {shortened(second, "receipt_id: "+otherID), second, lineHidden},
 		"in the line's own head":                  {shortened(second, "receipt_id: "+id), second, lineHidden},
@@ -92,6 +93,45 @@ func TestPersonLineBehindAShortenedHookOutputIsPostedAgain(t *testing.T) {
 	}
 	if sent := spy.all(); len(sent) != 0 {
 		t.Errorf("mails = %+v, want none: it landed in time", sent)
+	}
+}
+
+// When gc then refuses it for the rest of the day, the line ends, and nobody says
+// that it is not in the session.
+func TestPersonLineBehindAShortenedHookOutputThatIsRefusedEndsUnknown(t *testing.T) {
+	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+		if n == 1 {
+			return "timeout|"
+		}
+		return refusedHooksRunning
+	})
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy := &noticeSpy{}
+	h.watchNotices(spy, &ackSpy{})
+	origin := h.say(t, "order twelve more")
+	gc.mu.Lock()
+	whole := unreadMail + queuedBlock(gc.posts[0])
+	gc.hooks = []hookOutput{{h.now().Add(time.Second), shortened(whole, "- two"), whole}}
+	gc.mu.Unlock()
+	for i := 0; i < 7; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	h.advance(24 * time.Hour)
+	for i := 0; i < 12 && h.status(t, origin) != ingressStatusFailed; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	r, _ := h.receipts.Get(origin)
+	if posts, _ := gc.counts(); r.Status != ingressStatusFailed || posts < 2 {
+		t.Fatalf("receipt = %q after %d posts, want a second copy and the end", r.Status, posts)
+	}
+	for _, td := range r.Targets {
+		if !strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) {
+			t.Errorf("detail = %q, want it to say unknown", td.Detail)
+		}
+	}
+	sent := spy.all()
+	if len(sent) == 0 || !strings.Contains(sent[len(sent)-1].Body, "Nobody can say whether it landed, so it is not posted again.") {
+		t.Errorf("mails = %+v, want the last one to say that nobody knows", sent)
 	}
 }
 
@@ -194,6 +234,37 @@ func TestMentionOnlyLineBehindAShortenedHookOutput(t *testing.T) {
 				t.Errorf("mails = %+v, want none: it landed in time", sent)
 			}
 		})
+	}
+}
+
+// As long as a copy may stand behind a cut the lane does not take the line for one
+// that is not there, whatever gc says about a later post. The next start goes by
+// that: it looks for the line again and marks it.
+func TestMentionOnlyLineBehindAShortenedHookOutputStaysInDoubt(t *testing.T) {
+	l := newOpenLane(t, func(n int, _, _ string) string {
+		if n == 1 {
+			return refusedByANewWord
+		}
+		return strings.ReplaceAll(refusedHooksRunning, "ollie-main", "mayor-session")
+	})
+	in := l.line("order twelve more")
+	o := l.first(in)
+	l.gc.mu.Lock()
+	whole := unreadMail + queuedBlock(l.gc.posts[0])
+	l.gc.hooks = []hookOutput{{l.clock.now().Add(time.Second), shortened(whole, "- two"), whole}}
+	l.gc.mu.Unlock()
+	for i := 0; i < 20 && len(o.uncertain) == 1; i++ {
+		if posts, _ := l.gc.counts(); posts == 2 {
+			break
+		}
+		l.clock.sleep(l.cfg, 30*time.Second)
+		o = deliverMentionOnlyOutcomes(l.cfg, o.uncertain, in, l.lane)
+	}
+	if posts, _ := l.gc.counts(); posts != 2 || len(o.uncertain) != 1 {
+		t.Fatalf("posts=%d open=%d, want a second copy that gc refused", posts, len(o.uncertain))
+	}
+	if o.uncertain[0].open.postedAt.IsZero() {
+		t.Error("the lane takes the line for one that is not in the session")
 	}
 }
 
