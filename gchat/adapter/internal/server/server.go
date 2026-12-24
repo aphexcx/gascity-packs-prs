@@ -796,7 +796,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 	if send.Upload != nil && send.Parts[0].MessageName == "" && send.Upload.ResourceName == "" && send.Upload.UploadToken == "" {
 		ref, e := c.UploadAttachment(ctx, send.Space, send.Upload.Path)
 		if e != nil {
-			return s.failure(p, e), e
+			return s.refused(ctx, p, e), e
 		}
 		send.Upload.ResourceName = ref.ResourceName
 		send.Upload.UploadToken = ref.AttachmentUploadToken
@@ -814,7 +814,7 @@ func (s *Server) publish(ctx context.Context, p wire.PublishRequest, upload *led
 		}
 		name, thread, sentAt, e := c.CreateMessageWithAttachmentsAndTime(ctx, send.Space, part.Text, send.Thread, part.RequestID, named, attachments)
 		if e != nil {
-			return s.failure(p, e), e
+			return s.refused(ctx, p, e), e
 		}
 		send.Parts[i].MessageName = name
 		send.Thread = thread
@@ -976,12 +976,13 @@ func (s *Server) commandHTTP(w http.ResponseWriter, r *http.Request) {
 		var lookupErr referenceLookupError
 		if errors.As(err, &lookupErr) {
 			_ = errors.As(err, &apiErr)
-			receipt := s.failure(wire.PublishRequest{}, err)
+			_, space, _ := parseMessageReference(cmd.To)
+			receipt := s.refused(r.Context(), wire.PublishRequest{Conversation: wire.Conversation{ConversationID: space}}, err)
 			reason := "could not read the --to message"
 			if apiErr != nil && (apiErr.Code == http.StatusNotFound || apiErr.Code == http.StatusForbidden) {
 				reason = "--to message does not exist or cannot be read"
 			}
-			res := CommandResult{Key: cmd.IdempotencyKey, Reason: reason, FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
+			res := CommandResult{Key: cmd.IdempotencyKey, Reason: refusalReason(receipt.Metadata, reason), FailureKind: receipt.FailureKind, RetryAfter: receipt.RetryAfter}
 			applyGoogleMetadata(&res, receipt.Metadata)
 			respond(w, 200, res)
 		} else {
@@ -1184,7 +1185,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 		}
 		if e != nil || !r.Delivered {
 			if e != nil {
-				result.Reason = safeErrorReason(e)
+				result.Reason = refusalReason(r.Metadata, safeErrorReason(e))
 			}
 			if retryAutomatically(automatic, r) {
 				return result, e
@@ -1288,7 +1289,7 @@ func (s *Server) runCommand(ctx context.Context, p wire.PublishRequest, upload *
 			if result.Delivered {
 				result.Reason = "delivered but gc did not record a transcript entry"
 			} else {
-				result.Reason = "gc did not deliver the message"
+				result.Reason = refusalReason(outReceiptMeta, "gc did not deliver the message")
 			}
 		}
 		if retryAutomatically(automatic, wire.PublishReceipt{Delivered: result.Delivered, FailureKind: result.FailureKind}) {
@@ -1398,7 +1399,7 @@ func (s *Server) direct(ctx context.Context, p wire.PublishRequest, upload *ledg
 		applyGoogleMetadata(&result, r.Metadata)
 	}
 	if err != nil {
-		result.Reason = safeErrorReason(err)
+		result.Reason = refusalReason(r.Metadata, safeErrorReason(err))
 	}
 	if !retryAutomatically(automatic, r) {
 		err = errors.Join(err, s.stopRetry(ctx, p, r, result.Reason))
@@ -1593,7 +1594,7 @@ func (s *Server) react(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		s.reactProblem(w, v.Message, v.Remove, err)
+		s.reactProblem(r.Context(), w, v.Message, v.Remove, err)
 		return
 	}
 	if !v.Remove {
@@ -1619,7 +1620,7 @@ type reactionProblem struct {
 	GoogleReason     string `json:"google_reason,omitempty"`
 }
 
-func (s *Server) reactProblem(w http.ResponseWriter, message string, remove bool, err error) {
+func (s *Server) reactProblem(ctx context.Context, w http.ResponseWriter, message string, remove bool, err error) {
 	space, _, _ := strings.Cut(message, "/messages/")
 	if !validSpace(space) {
 		space = ""
@@ -1629,6 +1630,9 @@ func (s *Server) reactProblem(w http.ResponseWriter, message string, remove bool
 		Error:       safeErrorReason(err),
 		FailureKind: kind,
 		RetryAfter:  int64(delay),
+	}
+	if s.refusedForAccept(ctx, space, err) {
+		resp.Error = acceptText
 	}
 	attrs := []any{"operation", "react", "space", space, "remove", remove, "cause_kind", kind, "failure_kind", kind}
 	if ge, ok := chat.ExtractGoogleError(err); ok {
