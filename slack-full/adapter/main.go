@@ -7347,7 +7347,8 @@ func renderAliasDispatch(cfg config, msg externalInboundMessage, handle string) 
 	// (Actor.DisplayName then equals the id or is empty). hq-uxln9.
 	sender := msg.Actor.ID
 	if msg.Actor.DisplayName != "" && msg.Actor.DisplayName != msg.Actor.ID {
-		sender = msg.Actor.DisplayName + " (" + msg.Actor.ID + ")"
+		// On one line, as in formatRoomReminder.
+		sender = strings.Join(strings.Fields(msg.Actor.DisplayName), " ") + " (" + msg.Actor.ID + ")"
 	}
 	// A thread reply names its thread alongside its own ts (gp-0qw
 	// item 2) so the addressed session can place the message without

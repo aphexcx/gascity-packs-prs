@@ -2284,12 +2284,7 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 					continue
 				}
 			}
-			// Both roads put the lines that wait on record before the barrier
-			// opens, so that no newer one goes ahead of them.
-			replays, err := g.mentionOnlyReplays()
-			if err == nil {
-				err = g.recoverPending()
-			}
+			replays, err := g.readLastRun(g.recoverPending)
 			if err != nil {
 				log.Printf("company: startup recovery scan failed: %v; retrying in %s", err, companyRecoveryRetryInterval)
 				select {
@@ -2306,6 +2301,24 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 			return
 		}
 	}()
+}
+
+// readLastRun puts the lines that wait on both roads on record, before the
+// barrier opens, so that no newer one goes ahead of them. company does it for the
+// company road. When that fails the start tries both again, and a line can be too
+// old by then to be read once more: it must not stay on record.
+func (g *companyGateway) readLastRun(company func() error) ([]mentionOnlyReplay, error) {
+	replays, err := g.mentionOnlyReplays()
+	if err != nil {
+		return nil, err
+	}
+	if err := company(); err != nil {
+		for _, p := range replays {
+			g.letNewerLinesGo(p, nil)
+		}
+		return nil, err
+	}
+	return replays, nil
 }
 
 // recoverPending runs one synchronous Pending() scan and enqueues every

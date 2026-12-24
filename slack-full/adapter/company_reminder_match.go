@@ -58,15 +58,15 @@ func (m lineMatch) inEntry(in transcriptInput) (stands, may, cut bool) {
 // have become one text. Only the reminder at its beginning is certain.
 func (m lineMatch) in(text string) (stands, may bool) {
 	text, rest := strings.TrimSpace(text), ""
-	mark := pasteMark.FindStringSubmatch(text)
+	mark, ends := pasteMark.FindStringSubmatch(text), false
 	if mark != nil {
-		text, rest, _ = strings.Cut(text[len(mark[0]):], "\n</pasted_content id=\""+mark[1]+"\">")
+		text, rest, ends = strings.Cut(text[len(mark[0]):], "\n</pasted_content id=\""+mark[1]+"\">")
 	}
 	reminder, ok := strings.CutPrefix(text, reminderOpen)
 	if !ok {
 		return false, m.anywhere(text) || m.anywhere(rest)
 	}
-	if mark == nil {
+	if !ends { // no mark says how far the first text goes
 		reminder, rest, _ = strings.Cut(reminder, reminderOpen)
 	}
 	stands, may = m.inReminder(reminder)
@@ -77,8 +77,10 @@ func (m lineMatch) in(text string) (stands, may bool) {
 const shortenedHook = "<persisted-output>\n"
 
 // inHook is inEntry for the output of a prompt hook: gc's own blocks, one behind
-// the other. gc drops the tags in what it quotes there. short says that the text
-// is only the beginning of an output: it is marked so, or its last block is open.
+// the other. gc drops the tags in what it quotes there. Only its queued block
+// hands a line over; the others are mail, a clock and the like. short says that
+// the text is only the beginning of an output: it is marked so, or its last
+// block is open.
 func (m lineMatch) inHook(text string) (stands, may, short bool) {
 	parts := strings.Split(text, reminderOpen)
 	may, short = m.anywhere(parts[0]), strings.HasPrefix(text, shortenedHook)
@@ -87,13 +89,19 @@ func (m lineMatch) inHook(text string) (stands, may, short bool) {
 		if closed {
 			reminder += reminderClose
 		}
-		s, maybe := m.inReminder(reminder)
-		stands, may = stands || s, may || maybe || m.anywhere(after)
+		if _, _, queued := ingestionQueuedPreamble(reminder); queued {
+			s, maybe := m.inReminder(reminder)
+			stands, may = stands || s, may || maybe
+		}
+		may = may || m.anywhere(after)
 		short = short || (!closed && i == len(parts)-2)
 	}
 	return stands, may, short
 }
 
+// queuedReminderStart matches the start of an item in gc's queued block. gc names
+// an item's source with one word: mail, order, queue, session, sling or wait. A
+// company reminder's own list of earlier messages has two words there.
 var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 
 // inReminder looks at one reminder from behind its opening tag on. gc's queued
@@ -137,10 +145,11 @@ func withoutLateMark(reminder string) string {
 }
 
 // companyLineMatch recognizes a company line by the receipt in its reminder's
-// third line (renderCompanyTurnRoute).
+// third line (renderCompanyTurnRoute), under the first line of a room, a direct
+// message or a group direct message.
 func companyLineMatch(id string) lineMatch {
 	receipt := "receipt_id: " + id + "\n"
-	head := regexp.MustCompile(`^Slack [^\n]*\nturn_ref: [^\n]*\n` + regexp.QuoteMeta(receipt))
+	head := regexp.MustCompile(`^Slack (?:company room|direct message to agent|group direct message to agent) [^\n]*\nturn_ref: [^\n]*\n` + regexp.QuoteMeta(receipt))
 	return lineMatch{head: head.MatchString, anywhere: func(s string) bool { return strings.Contains(s, receipt) }}
 }
 

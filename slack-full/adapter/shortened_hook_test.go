@@ -202,7 +202,9 @@ func TestMentionOnlyLineBehindAShortenedHookOutput(t *testing.T) {
 func TestMentionOnlyLineBehindAShortenedHookOutputEndsAsUnknown(t *testing.T) {
 	l := newOpenLane(t, func(int, string, string) string { return "timeout|" })
 	in := l.line("order twelve more")
-	o := l.first(in)
+	target := l.target("mayor-session")
+	target.binding.SessionName, target.cameIn = "mayor", l.clock.now().Add(-24*time.Hour) // its day is nearly over
+	o := deliverMentionOnlyOutcomes(l.cfg, []mentionOnlyTarget{target}, in, l.lane)
 	l.gc.mu.Lock()
 	whole := unreadMail + queuedBlock(l.gc.posts[0])
 	l.gc.hooks = []hookOutput{{l.clock.now().Add(time.Second), shortened(whole, "- two"), whole}}

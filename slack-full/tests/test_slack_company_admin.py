@@ -455,6 +455,11 @@ def test_company_status_open_never_says_nothing_when_it_cannot_tell(monkeypatch,
     (mod.outbound.ingress_dir() / "in-x.json").write_text("{")
     assert mod.main(["company-status", "--open"]) == 1
     assert "in-x.json" in capsys.readouterr().err
+    # A link to nothing is there, and its receipt cannot be read.
+    (folder / "in-x.json").unlink()
+    (folder / "in-y.json").symlink_to(folder / "gone")
+    assert mod.main(["company-status", "--open"]) == 1
+    assert "in-y.json" in capsys.readouterr().err
 
 
 def test_company_status_scopes_receipt_query_with_origin(monkeypatch, capsys) -> None:

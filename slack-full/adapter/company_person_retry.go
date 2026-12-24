@@ -304,7 +304,7 @@ func markWrittenAt(td TargetDelivery, ts, body string, now time.Time) string {
 	if isPeerKind(td.Kind) {
 		return body
 	}
-	return markLateCopy(ts, body, td.Refusals > 0 || td.Detail == companyDetailBehindOlderLine, td.BehindCut, now)
+	return markLateCopy(ts, body, td.Attempts > 0 || td.Detail == companyDetailBehindOlderLine, td.BehindCut, now)
 }
 
 // markLateCopy marks a copy that is late or was tried before. twice says that the

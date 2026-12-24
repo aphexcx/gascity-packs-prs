@@ -269,6 +269,7 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 		for _, pt := range r.MentionOnlyPending {
 			if t.binding.matchesSession(pt.SessionID) {
 				t.replayed = !pt.NotThere && pt.Run != adapterRun
+				t.retried = pt.NotThere
 			}
 		}
 		out = append(out, t)
