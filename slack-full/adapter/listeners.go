@@ -11,38 +11,40 @@ import (
 )
 
 // A start waits this long for a port the adapter it replaces still holds.
-const (
+var (
 	portRetryPause = time.Second
 	portWait       = time.Minute
 )
 
-// startListeners serves both listeners and reports the error that ends one.
-func startListeners(cfg config, publicSrv, internalSrv *http.Server) <-chan error {
+// startListeners serves both listeners once their ports are free. gc's private
+// socket is new for each process and is served first, so that health answers
+// during the wait. The channel reports an error that ends a listener later.
+func startListeners(cfg config, publicSrv, internalSrv *http.Server) (<-chan error, error) {
 	errCh := make(chan error, 2)
-	serve := func(srv *http.Server, addr, name, use string) {
-		lis, err := listenWhenFree(addr, portRetryPause, portWait)
-		if err != nil {
-			errCh <- err
-			return
-		}
-		log.Printf("%s listener serving on %s (%s)", name, addr, use)
-		errCh <- srv.Serve(lis)
-	}
-	go serve(publicSrv, cfg.publicListen, "public", "Slack events")
-	if cfg.serviceSocket == "" {
-		go serve(internalSrv, cfg.internalListen, "internal", "gc publish only")
-		return errCh
-	}
-	go func() {
-		log.Printf("internal listener serving on UDS %s (gc proxy_process)", cfg.serviceSocket)
+	serve := func(srv *http.Server, lis net.Listener) { errCh <- srv.Serve(lis) }
+	if cfg.serviceSocket != "" {
 		lis, err := listenUDS(cfg.serviceSocket)
 		if err != nil {
-			errCh <- fmt.Errorf("listen unix %s: %w", cfg.serviceSocket, err)
-			return
+			return nil, err
 		}
-		errCh <- internalSrv.Serve(lis)
-	}()
-	return errCh
+		log.Printf("internal listener serving on UDS %s (gc proxy_process)", cfg.serviceSocket)
+		go serve(internalSrv, lis)
+	}
+	lis, err := listenWhenFree(cfg.publicListen, portRetryPause, portWait)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("public listener serving on %s (Slack events)", cfg.publicListen)
+	go serve(publicSrv, lis)
+	if cfg.serviceSocket == "" {
+		lis, err := listenWhenFree(cfg.internalListen, portRetryPause, portWait)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("internal listener serving on %s (gc publish only)", cfg.internalListen)
+		go serve(internalSrv, lis)
+	}
+	return errCh, nil
 }
 
 // listenWhenFree listens on a TCP address. While another process holds the

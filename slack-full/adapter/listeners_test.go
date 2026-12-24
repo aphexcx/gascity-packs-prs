@@ -1,10 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -22,58 +28,84 @@ func takenPort(t *testing.T) net.Listener {
 	return lis
 }
 
-// Both listeners of a new adapter wait for the one it replaces (gp-57rt3). It
-// used to quit, and nothing started it again.
-func TestBothListenersWaitForTheAdapterTheyReplace(t *testing.T) {
-	for _, taken := range []string{"public", "internal"} {
-		t.Run(taken, func(t *testing.T) {
-			old, other := takenPort(t), takenPort(t)
-			held, free := old.Addr().String(), other.Addr().String()
-			other.Close()
-			cfg := config{publicListen: held, internalListen: free}
-			if taken == "internal" {
-				cfg = config{publicListen: free, internalListen: held}
-			}
-			answer := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-			public, internal := &http.Server{Handler: answer}, &http.Server{Handler: answer}
-			t.Cleanup(func() { public.Close(); internal.Close() })
-			errCh := startListeners(cfg, public, internal)
-			time.AfterFunc(300*time.Millisecond, func() { old.Close() })
-			client := &http.Client{Timeout: time.Second}
-			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-				select {
-				case err := <-errCh:
-					t.Fatalf("the start ended while the old adapter was closing: %v", err)
-				default:
-				}
-				if resp, err := client.Get("http://" + held); err == nil {
-					resp.Body.Close()
-					return
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("nothing serves the port that came free")
-				}
-			}
-		})
-	}
+// startBesideAnother starts the adapter's own main while port is taken.
+func startBesideAnother(t *testing.T, port net.Listener, extraEnv ...string) (p *registrationProcess, posts *atomic.Int32) {
+	t.Helper()
+	posts = new(atomic.Int32)
+	gc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/extmsg/inbound") {
+			posts.Add(1)
+			w.Write([]byte(`{"delivery":{"receipt_id":"r1","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}}`))
+		}
+	}))
+	t.Cleanup(gc.Close)
+	slack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"ok":true}`)) }))
+	t.Cleanup(slack.Close)
+	env := append([]string{"LISTEN_PUBLIC=" + port.Addr().String(), "SLACK_TEST_API_BASE=" + slack.URL}, extraEnv...)
+	return startRegistrationProcess(t, gc.URL, env...), posts
 }
 
-func TestAWaitForThePortIsLoggedOnce(t *testing.T) {
+// A new adapter that starts while the old one still holds the port waits for it
+// (gp-57rt3). It answers gc's health check meanwhile, because gc gives a service
+// five seconds, and reads no state before the old one is gone: a line the old
+// one held last is taken over, not overwritten.
+func TestAStartWaitsForTheAdapterItReplaces(t *testing.T) {
 	old := takenPort(t)
-	read, restore := captureLog(t)
-	defer restore()
-	time.AfterFunc(150*time.Millisecond, func() { old.Close() })
-	lis, err := listenWhenFree(old.Addr().String(), 20*time.Millisecond, 10*time.Second)
+	p, posts := startBesideAnother(t, old)
+	p.waitHealth(t, "starting", 5*time.Second)
+
+	now := time.Now()
+	line := testPending("D1", slackTSFromTime(now), "a line the old adapter held last")
+	state := inboundRecoveryState{Notices: map[string]inboundHoldNotice{}, Entries: map[string]inboundRecoveryEntry{
+		recoveryKey(line.inbound): {Inbound: line.inbound, Rendered: true, HeldAt: now, NextAttemptAt: now},
+	}}
+	data, err := json.Marshal(state)
 	if err != nil {
-		t.Fatalf("the port came free, but the start failed: %v", err)
+		t.Fatal(err)
 	}
-	lis.Close()
-	if got := read(); strings.Count(got, "is taken") != 1 || strings.Count(got, "came free") != 1 {
-		t.Fatalf("log = %q, want one line at the start of the wait and one at its end", got)
+	dir := filepath.Join(filepath.Dir(p.log), ".gc", "slack", "inbound-holds")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	p.waitHealth(t, "ok", 15*time.Second)
+	for deadline := time.Now().Add(10 * time.Second); posts.Load() == 0; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the line the old adapter held last was never posted")
+		}
+	}
+	if resp, err := (&http.Client{Timeout: time.Second}).Get(p.public + "/"); err == nil {
+		resp.Body.Close()
+	}
+	log := readFileString(t, p.log)
+	if strings.Count(log, "is taken") != 1 || strings.Count(log, "came free") != 1 {
+		t.Errorf("log = %q, want one line at the start of the wait and one at its end", log)
 	}
 }
 
-// The wait ends, and then the start fails as it did before.
+// When the wait ends without the port, the start fails as it did before: with
+// an exit status that says so.
+func TestAStartThatNeverGetsItsPortFails(t *testing.T) {
+	p, _ := startBesideAnother(t, takenPort(t), "SLACK_TEST_PORT_WAIT=300ms")
+	select {
+	case err := <-p.done:
+		p.done <- err // for the cleanup
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Errorf("exit = %v, want status 1", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the start still waits")
+	}
+	if log := readFileString(t, p.log); !strings.Contains(log, "still taken after 300ms") {
+		t.Errorf("log = %q, want how long the start waited", log)
+	}
+}
+
 func TestAStartGivesUpOnATakenPort(t *testing.T) {
 	old := takenPort(t)
 	begun := time.Now()
@@ -82,8 +114,8 @@ func TestAStartGivesUpOnATakenPort(t *testing.T) {
 		lis.Close()
 		t.Fatal("listens on a taken port")
 	}
-	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "200ms") {
-		t.Errorf("error = %v, want the taken port and how long the start waited", err)
+	if !errors.Is(err, syscall.EADDRINUSE) {
+		t.Errorf("error = %v, want the taken port", err)
 	}
 	if took := time.Since(begun); took < 150*time.Millisecond {
 		t.Errorf("gave up after %s, want 200ms", took)

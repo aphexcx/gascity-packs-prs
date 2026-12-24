@@ -1834,6 +1834,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	startup := &startupGate{}
+	publicMux, internalMux := http.NewServeMux(), http.NewServeMux()
+	publicSrv := &http.Server{Handler: startup.wrap(publicMux), ReadHeaderTimeout: 10 * time.Second}
+	internalSrv := &http.Server{Handler: startup.wrap(internalMux), ReadHeaderTimeout: 10 * time.Second}
+	// Take the ports before any state is read: until they are free, the
+	// adapter this one replaces may still write it. Health is served at once,
+	// because gc starts proxy_process services before publishing the city API
+	// route. Normal requests stay gated until registration and startup recovery
+	// finish below.
+	errCh, err := startListeners(cfg, publicSrv, internalSrv)
+	if err != nil {
+		log.Fatalf("listener: %v", err)
+	}
 	if err := startArrival(&cfg); err != nil {
 		log.Fatalf("stopwatch initialization failed: %v", err)
 	}
@@ -2179,7 +2192,6 @@ func main() {
 	// Public mux: only /slack/events + /slack/interactions
 	// (HMAC-verified) and /healthz. Bound to 0.0.0.0 by default so
 	// Tailscale Funnel can reach it.
-	publicMux := http.NewServeMux()
 	eventsHandler := handleSlackEvents(cfg, aliasReg, threadReg, roomLaunchReg, subteamAliases, threadHandleSticky)
 	interactionsHandler := handleSlackInteractions(cfg, channelMapReg, rigMapReg)
 	publicMux.HandleFunc("/slack/events", eventsHandler)
@@ -2209,7 +2221,6 @@ func main() {
 		}
 		cfg.ackedDelivery.mu.Unlock()
 	}
-	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/publish", handlePublish(cfg, identityReg, userAliases, newPublishDedupCache(publishDedupTTL)))
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
 	internalMux.HandleFunc("POST /internal/mentions", userAliases.handleMentions)
@@ -2242,7 +2253,6 @@ func main() {
 	internalMux.HandleFunc("POST /internal/inbound/session-start", cfg.ackedDelivery.handleSessionStart)
 	internalMux.HandleFunc("GET /internal/inbound/unacked", cfg.ackedDelivery.handleUnacked)
 
-	startup := &startupGate{}
 	// A saved outage must be reported even while gc refuses registration.
 	// New work and spool replay still wait at the existing registration barrier.
 	noticeCtx, stopNotices := context.WithCancel(context.Background())
@@ -2251,23 +2261,6 @@ func main() {
 
 	if cfg.registerOnStart {
 		startup.attempt.Store(1)
-	}
-	publicSrv := &http.Server{
-		Addr:              cfg.publicListen,
-		Handler:           startup.wrap(publicMux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	internalSrv := &http.Server{
-		Handler:           startup.wrap(internalMux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	// Serve health before registration: gc starts proxy_process services
-	// before publishing the city API route. Normal requests stay gated
-	// until registration and startup recovery finish below.
-	errCh := startListeners(cfg, publicSrv, internalSrv)
-
-	if cfg.registerOnStart {
 		registerCtx, stopRegister := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		registered := make(chan error, 1)
 		go func() {
