@@ -11,6 +11,7 @@ import (
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/config"
+	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/wire"
 
 	api "google.golang.org/api/chat/v1"
@@ -130,6 +131,16 @@ func TestWhatOneAccountWritesIsNotToldByTheOther(t *testing.T) {
 	if c := first.l.Changes[m.Name]; c.Reason != "local" || c.Cause != causeOtherAccount {
 		t.Fatalf("recorded as %+v", c)
 	}
+	// The post itself is held for the account that wrote it.
+	if first.opts.Accounts.Peers()[0].Name != "second" {
+		t.Fatal("wrong fixture")
+	}
+	for _, f := range []*fixture{first, second} {
+		told, err := f.opts.Accounts.Tell(t.Context(), accounts.Message{Name: m.Name}, f.opts.IdentityUserID, f.opts.Accounts.Peers())
+		if err != nil || told != (f == second) {
+			t.Fatalf("held for the wrong account: %v %v", told, err)
+		}
+	}
 	// Nor its reaction on a message of the first.
 	mine := message()
 	mine.Name, mine.Sender = space+"/messages/mine", &api.User{Name: identity}
@@ -151,6 +162,13 @@ func TestWhatOneAccountWritesIsNotToldByTheOther(t *testing.T) {
 }
 
 func TestOnlyTheAccountThatTellsAMessageReactsToIt(t *testing.T) {
+	for name, known := range map[string]bool{"a new room": false, "a known room": true} {
+		t.Run(name, func(t *testing.T) { onlyTheTellerReacts(t, known) })
+	}
+}
+
+func onlyTheTellerReacts(t *testing.T, known bool) {
+	t.Helper()
 	first, second := pair(t)
 	reactions := make(chan string, 8)
 	for _, f := range []*fixture{first, second} {
@@ -165,6 +183,11 @@ func TestOnlyTheAccountThatTellsAMessageReactsToIt(t *testing.T) {
 		}}
 		if f.p, err = New(f.opts); err != nil {
 			t.Fatal(err)
+		}
+	}
+	if known { // a room with history reacts on a road of its own
+		for _, f := range []*fixture{first, second} {
+			f.l.Spaces[space] = &ledger.SpaceState{Kind: "room", Wake: "all", JoinedAt: time.Now().Add(-time.Hour)}
 		}
 	}
 	m := message()

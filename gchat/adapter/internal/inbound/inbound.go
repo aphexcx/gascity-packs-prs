@@ -1076,7 +1076,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		local = "own"
 		if c.Kind != "message.deleted" {
 			posted, _ := time.Parse(time.RFC3339Nano, m.CreateTime)
-			p.opts.Accounts.Spoke(state.Thread, posted, peers)
+			p.opts.Accounts.Wrote(m.Name, state.Thread, posted, peers)
 		}
 	} else if c.Kind == "message.deleted" && !forwarded {
 		local = "local"

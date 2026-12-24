@@ -11,11 +11,11 @@ trap 'if [ "$?" -ne 0 ]; then exit 2; fi' 0
 # The pack gchat-2 asks for its own service; the account follows from it.
 if [ "${1:-}" = --service ]; then gchat_service=$2; fi
 gchat_asked=$gchat_service
+# shellcheck disable=SC2034 # read by gchat_line
 gchat_all=$(gchat_accounts '')
-if [ -n "$gchat_all" ]; then
-    account=$(gchat_names "$(gchat_line 1 "$gchat_asked")")
-elif [ "$gchat_asked" != gchat ]; then
-    gchat_die "the service $gchat_asked has not started; see gc service list"
+account=$(gchat_names "$(gchat_line 1 "$gchat_asked")")
+if [ "$gchat_asked" != gchat ] && [ -z "$account" ]; then
+    gchat_die "the service $gchat_asked has not started; see gc service list and its log"
 fi
 gchat_load_env
 credential=GCHAT_OAUTH_CLIENT_FILE
@@ -38,11 +38,12 @@ state=$(printf '%s' "$status" | jq -r '.subscription.state // "unknown"')
 [ "$state" = ACTIVE ] || gchat_die "subscription is $state; expected ACTIVE (see gc gchat status)"
 if [ -n "${GC_CITY_PATH:-}" ]; then cd "$GC_CITY_PATH"; fi
 configuration=$("${GC_BIN:-gc}" config show --json) || gchat_die 'gc config show failed'
-if ! printf '%s' "$configuration" | jq -e '
+if ! printf '%s' "$configuration" | jq -e --arg account "$account" '
     (.config // .) |
     [(.ExtMsg.DefaultRoutes // .extmsg.default_route // [])[] |
      select(((.Provider // .provider // "") | ascii_downcase) == "gchat") |
+     select((.AccountID // .account_id // "") | . == "" or $account == "" or . == $account) |
      select((.Agent // .agent // "") != "")] | length > 0' >/dev/null; then
-    gchat_die 'missing provider = "gchat" with an agent under extmsg.default_route; paste city-fragment.toml into city.toml'
+    gchat_die 'missing provider = "gchat" with an agent (and this account, if the route names one) under extmsg.default_route; paste city-fragment.toml into city.toml'
 fi
 printf '%s\n' "$gchat_asked: secrets valid, token ready, subscription ACTIVE, default route configured"

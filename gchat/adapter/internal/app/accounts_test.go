@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,5 +124,42 @@ func TestASecondServiceRunsWhileTheFirstIsDownAndNamesItsAccount(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no mail")
+	}
+}
+
+func TestASecondServiceDoesNotStartBesideAnOlderAdapter(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, "gchat-2", "two")
+	lock := filepath.Join(city, ".gc/services/gchat/state.json.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The older adapter: it holds its lock, answers on its socket, and says
+	// nothing in the shared folder.
+	socket := f.cfg.Secrets.ServiceSocket + ".old"
+	older, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, lock, socket+"\n")
+	run := func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		return RunWithOptions(ctx, f.cfg, Options{Logger: quiet(), accountsTick: 50 * time.Millisecond, Notify: func(context.Context, string, string) error { return nil }})
+	}
+	if err := run(); err == nil || !strings.Contains(err.Error(), "restart it with gc service restart gchat") {
+		t.Fatalf("it ended with %v", err)
+	}
+	if f.registered() {
+		t.Fatal("it registered at gc")
+	}
+	if err := older.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err != nil { // stopped, not older: the second one runs alone
+		t.Fatal(err)
+	}
+	if !f.registered() {
+		t.Fatal("it did not start while the first one is down")
 	}
 }

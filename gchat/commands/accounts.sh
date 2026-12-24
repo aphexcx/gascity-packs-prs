@@ -17,13 +17,12 @@ gchat_accounts() {
     gchat_read_accounts "$1" | LC_ALL=C sort
 }
 gchat_read_accounts() {
-    for gchat_file in "$gchat_accounts_dir"/*.json; do
-        [ -f "$gchat_file" ] || continue
-        jq -r --arg file "$(basename "$gchat_file" .json)" --arg space "$1" '
-            select(.service == $file and (.service | test("^[A-Za-z0-9][A-Za-z0-9_-]*$"))) |
-            select($space == "" or ((.spaces // []) | index($space))) |
-            [.service, .account] | @tsv' "$gchat_file" 2>/dev/null || :
-    done
+    gchat_space_asked=$1
+    set -- "$gchat_accounts_dir"/*.json
+    [ ! -f "$1" ] || jq -r --arg space "$gchat_space_asked" '
+        . as $a | select(($a.service | test("^[A-Za-z0-9][A-Za-z0-9_-]*$")) and (input_filename | endswith("/" + $a.service + ".json"))) |
+        select($space == "" or ((.spaces // []) | index($space))) |
+        [.service, .account] | @tsv' "$@" 2>/dev/null || :
     # The first service writes its file within seconds of its start. Until
     # then it counts as one that can be meant, under its service's name.
     if [ -d "$GC_CITY_PATH/.gc/services/gchat" ] && [ ! -f "$gchat_accounts_dir/gchat.json" ]; then

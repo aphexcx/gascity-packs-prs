@@ -120,6 +120,20 @@ class PickTest(TwoAccountsFixture):
         self.assertEqual(self.went_to(self.run_command("read", "--space", "spaces/only-two")), "gchat-2")
         self.assertEqual(self.went_to(self.run_command("resolve", TOLD_BY_TWO, "--accept")), "gchat-2")
 
+    def test_a_name_with_a_space_and_a_join_where_one_account_is_already(self):
+        self.two()
+        self.announce("gchat", "my bot", ["spaces/both", "spaces/only-one"])
+        for service in ("gchat", "gchat-2"):
+            self.responses[f"{self.prefix}/svc/{service}/status"] = (200, {"health": {"state": "ready"}})
+        result = self.run_command("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("Health: ready"), 2)
+        self.assertLess(result.stdout.index("(This was the account my bot.)"), result.stdout.index("(This was the account two.)"))
+        self.requests.clear()
+        result = self.run_command("join", "--space", "spaces/only-two")
+        self.assertEqual(self.went_to(result), "gchat")
+        self.assertIn("this is about the account my bot", result.stderr)
+
     def test_status_shows_both_the_first_one_first(self):
         self.two()
         for service, state in (("gchat", "ready"), ("gchat-2", "needs-sign-in")):
@@ -211,6 +225,20 @@ class SecretsTest(TwoAccountsFixture):
         self.assertIn("project=project-of-gchat\n", result.stdout)
         self.assertIn("this is about the account one", result.stderr)
 
+    def test_the_second_service_ignores_paths_the_supervisor_inherited(self):
+        run = self.pack / "adapter/run.sh"
+        run.parent.mkdir()
+        shutil.copyfile(PACK / "adapter/run.sh", run)
+        inherited = {"PATH": os.environ["PATH"], "GC_GCHAT_ADAPTER_ENV": str(self.secrets("gchat") / "env"),
+                     "GCHAT_STATE_FILE": str(self.secrets("gchat").parent / "state.json")}
+        for service, project, state in (("gchat-2", "project-of-gchat-2", ""), ("gchat", "project-of-gchat", inherited["GCHAT_STATE_FILE"])):
+            with self.subTest(service=service):
+                env = self.env | inherited | {"GC_SERVICE_NAME": service, "GC_SERVICE_SECRETS_DIR": str(self.secrets(service))}
+                result = subprocess.run(["bash", str(run)], env=env, text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"project={project}\n", result.stdout)
+                self.assertIn(f"state={state}\n", result.stdout)
+
     def test_stopwatch_reads_the_account_it_names(self):
         self.two()
         self.env["PATH"] = os.environ["PATH"]
@@ -236,6 +264,21 @@ class SecretsTest(TwoAccountsFixture):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.went_to(result), service)
                 self.assertTrue(result.stdout.startswith(service + ": secrets valid"), result.stdout)
+        # A route for the first account alone is none for the second.
+        gc.write_text(gc.read_text().replace('"Provider":"gchat"', '"Provider":"gchat","AccountID":"one"'))
+        self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat")
+        self.assertEqual(self.run_script(self.root / "packs/gchat/doctor/gchat/run.sh").returncode, 0)
+        self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat-2")
+        result = self.run_script(self.root / "packs/gchat-2/doctor/gchat-2/run.sh")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("this account, if the route names one", result.stderr)
+        # A second service that never started is not reported by the first one's state.
+        (self.shared / "gchat-2.json").unlink()
+        self.requests.clear()
+        result = self.run_script(self.root / "packs/gchat-2/doctor/gchat-2/run.sh")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("the service gchat-2 has not started", result.stderr)
+        self.assertEqual(self.requests, [])
         shutil.rmtree(self.root / "packs/gchat")
         result = self.run_script(self.root / "packs/gchat-2/doctor/gchat-2/run.sh")
         self.assertEqual(result.returncode, 2)

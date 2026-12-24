@@ -17,10 +17,11 @@ esac
 if [ -z "$account" ] && [ -z "${1:-}" ]; then
     gchat_all=$(gchat_accounts '')
     if [ "$(gchat_count "$gchat_all")" -gt 1 ]; then
-        # The first account first: its lines stand where they always stood.
+        # The first account sorts first: its lines stand where they always stood.
         gchat_failed=0
-        gchat_first=$(gchat_line 1 gchat)
-        for gchat_name in $(gchat_names "$gchat_first") $(printf '%s\n' "$gchat_all" | awk -F '\t' '$1 != "gchat" {print $2}'); do
+        IFS='
+'
+        for gchat_name in $(printf '%s\n' "$gchat_all" | cut -f2); do
             sh "$GC_PACK_DIR/commands/status.sh" --account "$gchat_name" || gchat_failed=1
             printf '%s\n\n' "(This was the account $gchat_name.)"
         done

@@ -50,7 +50,7 @@ func TestACityWithOneAccountHasNoFolder(t *testing.T) {
 	if err := b.Announce(account("one", "users/1")); err != nil {
 		t.Fatal(err)
 	}
-	b.Spoke(thread, time.Now(), b.Peers())
+	b.Wrote("", thread, time.Now(), b.Peers())
 	if !tell(t, b, "users/1", Message{Name: message, Thread: thread}) {
 		t.Fatal("the only account did not tell its message")
 	}
@@ -99,9 +99,9 @@ func TestTheAccountItIsMeantForTellsIt(t *testing.T) {
 			t.Parallel()
 			first, second := two(t)
 			if tc.spoke {
-				first.Spoke(thread, time.Unix(100, 0), first.Peers())
-				second.Spoke(thread, time.Unix(200, 0), second.Peers())
-				first.Spoke(thread, time.Unix(150, 0), first.Peers()) // seen late, written before
+				first.Wrote("", thread, time.Unix(100, 0), first.Peers())
+				second.Wrote("", thread, time.Unix(200, 0), second.Peers())
+				first.Wrote("", thread, time.Unix(150, 0), first.Peers()) // seen late, written before
 			}
 			m := Message{Name: message, Thread: thread, Tagged: tc.tagged}
 			answer := make(chan bool, 1)
@@ -173,6 +173,19 @@ func TestAMessageIsNotLostWhenTheOtherAccountIsDown(t *testing.T) {
 			t.Fatal("an edit of a message the removed account told reaches nobody")
 		}
 	})
+	t.Run("the first one taken out", func(t *testing.T) {
+		t.Parallel()
+		first, second := two(t)
+		if !tell(t, first, "users/1", m(1)) || tell(t, second, "users/2", m(1)) {
+			t.Fatal("the first did not tell it alone")
+		}
+		if err := os.Remove(filepath.Join(first.dir, "gchat.json")); err != nil {
+			t.Fatal(err)
+		}
+		if !tell(t, second, "users/2", m(1)) {
+			t.Fatal("an edit of a message the removed account told reaches nobody")
+		}
+	})
 	t.Run("the folder cannot be written", func(t *testing.T) {
 		t.Parallel()
 		first, _ := two(t)
@@ -226,7 +239,7 @@ func TestOnlyPrivateFilesAndOldOnesGo(t *testing.T) {
 		}
 	}
 	first.now = func() time.Time { return now.Add(25 * time.Hour) }
-	second.Spoke(thread, now, second.Peers())
+	second.Wrote("", thread, now, second.Peers())
 	var files []string
 	announce := func() {
 		if err := first.Announce(account("one", "users/1")); err != nil {
@@ -264,5 +277,60 @@ func TestANameThatIsNoFileNameIsToldAndNotWritten(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(first.dir, "told")); !os.IsNotExist(err) {
 		t.Fatal("something was written for them")
+	}
+}
+
+func TestAnAccountsOwnPostIsItsOwnToAnswerBy(t *testing.T) {
+	first, second := two(t)
+	first.Wrote(message, thread, time.Now(), first.Peers())
+	if got := first.read("told/room/one.two"); got != "gchat" {
+		t.Fatalf("the post is held for %q", got)
+	}
+	if tell(t, second, "users/2", Message{Name: message}) {
+		t.Fatal("the other account tells it")
+	}
+}
+
+func TestNoNameAndNoLinkLeadsOutOfTheFolder(t *testing.T) {
+	first, _ := two(t)
+	old := time.Now().Add(-2 * keep)
+	outside := t.TempDir()
+	victim := filepath.Join(outside, "topic")
+	if err := os.WriteFile(victim, []byte("theirs"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(victim, old, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"told", "spoke"} {
+		if err := os.MkdirAll(filepath.Join(first.dir, kind), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(first.dir, kind, "linked")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warned := 0
+	first.warn = func(string) { warned++ }
+	first.Wrote("spaces/linked/messages/topic", "spaces/linked/threads/topic", time.Now(), first.Peers())
+	if warned != 1 {
+		t.Fatal("a write that the folder refused was not reported")
+	}
+	for _, name := range []string{"spaces/../threads/topic", "spaces/room/threads/..", "spaces/room/threads/a/../../../x", "spaces/" + outside + "/threads/topic"} {
+		first.Wrote(name, name, time.Now(), first.Peers())
+	}
+	first.prune(time.Now().Add(-keep))
+	info, err := os.Stat(victim)
+	if err != nil {
+		t.Fatalf("a file outside the folder was removed: %v", err)
+	}
+	if data, _ := os.ReadFile(victim); string(data) != "theirs" || !info.ModTime().Equal(old.Truncate(time.Nanosecond)) && info.ModTime().After(old.Add(time.Second)) {
+		t.Fatalf("a file outside the folder was written: %q", data)
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 1 {
+		t.Fatalf("something was written outside: %v", left)
+	}
+	if left, _ := os.ReadDir(filepath.Join(first.dir, "spoke")); len(left) != 1 {
+		t.Fatalf("a refused name left something: %v", left)
 	}
 }
