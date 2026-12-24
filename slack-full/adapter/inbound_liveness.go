@@ -412,10 +412,15 @@ type inboundLiveness struct {
 	inFlight   map[string]bool
 	statePath  string
 	stateDirty bool
-	botUserID  string
-	apiAppID   string
-	teamID     string
-	probing    bool
+	// botUserID and apiAppID are the switchboard's own bot user and app,
+	// learned from its envelopes only (noteSwitchboardEnvelope): the backfill
+	// stamps every replay with them. socketAppID is the app the Socket Mode
+	// connection belongs to (its hello, else its envelopes).
+	botUserID   string
+	apiAppID    string
+	socketAppID string
+	teamID      string
+	probing     bool
 	// readTo is, per channel, the ts of the last probe that read the
 	// channel's history above its watermark: with the watermark and the last
 	// live event it bounds the stretch no read has covered (the notice's
@@ -512,6 +517,112 @@ func slackTSShift(ts string, by int64) string {
 // originKey is the seen-set key for a message.
 func originKey(channel, ts string) string { return channel + "|" + ts }
 
+// noteSwitchboardEnvelope is the events handler's entry to the tracker
+// (gp-va02): it records the switchboard's own envelopes and nothing else.
+// The tracker watches what the switchboard's token can read, and the backfill
+// replays as the switchboard. An agent identity app's event (its DMs arrive
+// over HTTP beside a Socket Mode switchboard) must not move the remembered
+// app id or bot user, or a recovered DM to the switchboard would be stamped
+// with the agent's id and admitted as that agent's DM; nor add its channel,
+// which the switchboard's token cannot read. A seat app's group-DM line only
+// marks that line seen (noteSeatGroupLine; seatApp is the group-DM gate's
+// owner-join rule). Another app's envelope records nothing and returns
+// inboundOriginUnknown. Nil-safe.
+func (l *inboundLiveness) noteSwitchboardEnvelope(env slackEventEnvelope, transport string, agentApps *AgentApps, seatApp func(appID string) bool) inboundOriginSource {
+	if l == nil {
+		return inboundOriginUnknown
+	}
+	if !l.switchboardEnvelope(env, transport, agentApps) {
+		return l.noteSeatGroupLine(env, transport, agentApps, seatApp)
+	}
+	return l.noteInboundEnvelope(env, transport)
+}
+
+// noteSeatGroupLine marks a group-DM line seen when a seat's own app sent
+// the copy the group-DM gate admits, beside which it absorbs the
+// switchboard's copy: a registered agent app the gate counts (seatApp), a
+// keyable message in an mpim, an admissible subtype (gp-va02). That copy
+// delivers the line; the backfill, which reads the group with the
+// switchboard's token and replays as the switchboard, must not hand a line
+// the switchboard missed to the legacy room path as well. The remembered app
+// id and bot user, the live clock and the watched set stay the switchboard's.
+// In a group the switchboard already watches, the line lands as a live copy
+// does (touchChannelLocked): the watermark moves up to it, so the mark
+// survives a restart, and a replay held for it is released. When the
+// backfill already delivered the line, it returns inboundOriginBackfilled
+// and the caller drops the copy, as it drops the switchboard's own late
+// copy. Any other envelope records nothing.
+func (l *inboundLiveness) noteSeatGroupLine(env slackEventEnvelope, transport string, agentApps *AgentApps, seatApp func(appID string) bool) inboundOriginSource {
+	if env.Type != "event_callback" || env.TeamID == "" || transport == transportBackfill || seatApp == nil {
+		return inboundOriginUnknown
+	}
+	if _, ok := agentApps.Get(env.APIAppID); !ok {
+		return inboundOriginUnknown
+	}
+	var ev struct {
+		Type        string `json:"type"`
+		Subtype     string `json:"subtype"`
+		Channel     string `json:"channel"`
+		ChannelType string `json:"channel_type"`
+		TS          string `json:"ts"`
+	}
+	if err := json.Unmarshal(env.Event, &ev); err != nil {
+		return inboundOriginUnknown
+	}
+	if ev.Type != "message" || ev.ChannelType != "mpim" || ev.Channel == "" || ev.TS == "" || !AdmissibleSubtype(ev.Subtype) {
+		return inboundOriginUnknown
+	}
+	if !seatApp(env.APIAppID) {
+		return inboundOriginUnknown
+	}
+	key := originKey(ev.Channel, ev.TS)
+	now := l.now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e, ok := l.origins[key]; ok && e.source != inboundOriginUnknown {
+		// Seen already (the switchboard's copy, an earlier copy) or
+		// replayed: leave the entry as it is.
+		return e.source
+	}
+	l.originsPutLocked(key, inboundOriginLive, now)
+	if l.channels[ev.Channel] != nil {
+		l.touchChannelLocked(ev.Channel, env.TeamID, ev.TS, now)
+	}
+	return inboundOriginLive
+}
+
+// switchboardEnvelope reports whether env is the switchboard's own. Anything
+// down the socket is: one app token opens it, for one app. Over HTTP, the app
+// SLACK_APP_ID names is (verification rule 2 pins it to the env secret); with
+// SLACK_APP_ID unset, any app that is not a registered agent app is, and
+// once the socket has named its app, only that one.
+func (l *inboundLiveness) switchboardEnvelope(env slackEventEnvelope, transport string, agentApps *AgentApps) bool {
+	if transport == transportSocketMode {
+		return true
+	}
+	if l.cfg.slackAppID != "" {
+		return env.APIAppID == l.cfg.slackAppID
+	}
+	if _, ok := agentApps.Get(env.APIAppID); ok {
+		return false
+	}
+	l.mu.Lock()
+	own := l.socketAppID
+	l.mu.Unlock()
+	return own == "" || env.APIAppID == own
+}
+
+// noteSocketApp records the app the Socket Mode connection belongs to, from
+// its hello. Nil-safe; an empty id changes nothing.
+func (l *inboundLiveness) noteSocketApp(appID string) {
+	if l == nil || appID == "" {
+		return
+	}
+	l.mu.Lock()
+	l.socketAppID = appID
+	l.mu.Unlock()
+}
+
 // noteInboundEnvelope records one verified event_callback. transport is
 // the trusted-transport label ("" for the Events API, "socket_mode",
 // "backfill"). Returns inboundOriginBackfilled when the envelope is a
@@ -547,6 +658,9 @@ func (l *inboundLiveness) noteInboundEnvelope(env slackEventEnvelope, transport 
 	}
 	if env.APIAppID != "" {
 		l.apiAppID = env.APIAppID
+		if transport == transportSocketMode {
+			l.socketAppID = env.APIAppID
+		}
 	}
 	if env.TeamID != "" && l.teamID == "" {
 		l.teamID = env.TeamID
@@ -2442,7 +2556,15 @@ func (l *inboundLiveness) synthesizeEnvelope(m missedMessage) (slackEventEnvelop
 	if team == "" {
 		team = l.teamID
 	}
-	app := l.apiAppID
+	// The switchboard's own app: SLACK_APP_ID, else the socket's, else the
+	// one its envelopes carried. Never an agent app's (gp-va02).
+	app := l.cfg.slackAppID
+	if app == "" {
+		app = l.socketAppID
+	}
+	if app == "" {
+		app = l.apiAppID
+	}
 	bot := l.botUserID
 	l.mu.Unlock()
 	env := slackEventEnvelope{

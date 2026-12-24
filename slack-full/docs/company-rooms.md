@@ -148,6 +148,15 @@ topology. A woken agent with no binding is a recorded delivery failure
 for that target, never a legacy fallback. The directory cannot launch
 arbitrary sessions.
 
+A **posts-only** row (`--posts-only`, the file's `posts_only` list) lets a
+second session of this city post through an agent's app. The row belongs to no
+room and wakes nobody: replies in threads the session posted in do not reach
+it, so the agent's own session, or another, must hear those rooms. A binding
+the session holds elsewhere still wakes it: mention-only, or in gc. A room or
+direct-message row of the session already names its app and wins over a
+posts-only one. An adapter from before this list does not read it: there the
+session posts through the switchboard app and is not woken.
+
 The adapter keeps normalized in-memory snapshots of both registries. They
 are staged and committed **outside** the existing six-registry atomic
 reload: a valid replacement becomes the new snapshot; a malformed or
@@ -357,15 +366,34 @@ transitively. The envelope keeps `peer_authority: peer_only` for every peer
 turn and records human linkage separately as `root_provenance:
 human_root_verified`; consumers must not collapse the two.
 
-Slack has no `allowed_mentions` equivalent, so mention discipline is a
-composition contract: company posts use top-level `text` only — never
-`blocks`, never `link_names`, never `parse=full` (defaults only) — and
-agent-supplied bodies are entity-escaped (`&`, `<`, `>`) before posting.
-Under those constraints the service-constructed `<@target>` is the only
-live mention in a delegation and the recorded requester the only live
-mention in a result; bare `@channel` / `@here` / `#channel` text cannot
-become live notifications because automatic parsing is never enabled.
-Synthesis replies to the human root contain no live agent mentions.
+What a seat writes reaches Slack as written. Room replies, syntheses, DMs,
+group DMs, delegations and results send the same text `publish-to-channel`
+would: tags of people and of agents, links, quotes and broadcasts such as
+`<!here>` are live, and nothing is escaped because of the room. The seat posts
+with its own token, so the command asks the adapter (`POST /internal/mentions`)
+to turn plain `@handle` words from `slack-user-aliases.json` into mentions, the
+same rewrite `/publish` applies. If the adapter does not answer, the command
+warns, sends those words as plain text and still posts. Posts use top-level
+`text` with automatic mention parsing off, so a bare `@here` stays plain text
+here as it does everywhere else.
+
+The service adds one mention of its own, at the front: the target of a
+delegation, or the recorded requester of a result. It is built only from an id
+that has the shape of a Slack member id; any other id refuses the post.
+
+A live tag wakes by the rules above. A seat that tags another member seat in a
+room wakes it as `peer_input`. A further seat tagged in the body of a delegation
+or a result wakes the same way: only the named target gets `peer_delegation`,
+and only the recorded requester gets `peer_result`. A seat's own post
+never wakes that seat. A tag of an agent the directory does not list, such as
+another city's, wakes nobody in this city.
+
+After three posts in a row that woke seats as `peer_input` in one thread, the
+next such tag wakes nobody until a human writes in that thread: the post stands
+in Slack as written, its receipt ends as `no_delivery` with the reason
+`peer_turn_limit`, and the adapter logs one line with the thread, the author and
+the seats it did not wake. Delegations and results always arrive and do not
+count.
 
 ## Command Contract
 
@@ -413,7 +441,7 @@ workspace, channel, thread root, and recorded Slack `ts`.
 
 On a peer delegation, the reminder's exact
 `gc slack reply-current --turn-ref …` command posts the result into the
-same human-root thread, mentioning only the recorded requester. Slack has
+same human-root thread, behind a mention of the recorded requester. Slack has
 no nested replies, so a result cannot reference the delegation message
 directly; correlation is by durable record. A claim requires the full
 peer trust checklist plus: the message is in thread `thread_root_ts` and
@@ -427,7 +455,7 @@ enforces at most one pending delegation per `(team, channel,
 thread_root_ts, responder, requester)` under a cross-process lock, and
 the turn-bound `gc slack delegate --cancel` recovers a wedged tuple without waiting out
 the TTL. On a peer result, the requester is directed back to the
-verified human root without mentioning ambient or prior peer agents. An
+verified human root; the command adds no mention of other agents. An
 unmatched reply is never an implicitly trusted result — potentially
 in-flight references are parked for recovery, identifiable replies to
 the switchboard itself are rejected, and other unmatched replies remain
@@ -508,8 +536,30 @@ the final phase, after room parity.
   root's thread in the company room (`reply_broadcast` is never set, so
   they do not appear in the channel timeline outside the thread). DMs
   never substitute for room delivery of delegations or results.
-- The switchboard uses HTTP Events API delivery (the existing public
-  endpoint); Socket Mode is not built for this scope.
+- The switchboard takes its events over the HTTP Events API (the public
+  endpoint) or over Socket Mode. A Socket Mode envelope runs through the
+  same events handler and company admission as an HTTP POST; only the
+  signature check is skipped, because the app-level token's WebSocket is
+  itself the proof of origin. An imported room's message gets one receipt
+  and one delivery to the bound session, its `app_mention` twin gets none,
+  a redelivery (`retry_attempt`) is absorbed by the receipt, and a 503 at
+  the startup barrier leaves the envelope un-acked so Slack redelivers it
+  (`adapter/company_switchboard_test.go`, `TestSocketCompanyRoomAdmission`).
+  Agent identity apps still need the public endpoint: one socket carries
+  one app's events, so their DM and group-DM events arrive over HTTP.
+- Beside agent identity apps, the inbound-liveness watchdog and its
+  backfill record only the switchboard's own envelopes (the socket's app,
+  or `SLACK_APP_ID` over HTTP; never a registered agent app), and a replay
+  carries the switchboard's app id, so a recovered DM to the switchboard
+  never passes the agent DM gate.
+- A group DM is the gateway's when a registered agent app is in it: the
+  member apps' copies admit once and the switchboard's copy is absorbed. A
+  group with no agent app in it (a person's group DM with the switchboard's
+  bot) goes to the legacy room path as in a city without company rooms.
+  Membership comes from that agent app's own copies, else one
+  `conversations.history` read (one message, with the agent's token) per
+  group and app, remembered for an hour; a failed read answers 503 so Slack
+  redelivers.
 
 ## Compatibility and Rollout
 
@@ -533,7 +583,7 @@ with metadata correlation, one visible result, restart recovery mid-flight,
 a Slack redelivery absorbed by the receipt store, and a captured real
 agent-app post event pinning the wire shape the mention extractor and
 author classifier rely on — before creating the remaining identities.
-Partially verified live (2026-07-17, workspace `T0ARJCFV8QL`, via
+Partially verified live (2026-07-17, in one workspace, via
 `chat.postMessage` + `conversations.history` readback): a real agent-app
 post carries NO `subtype`, has `user`/`bot_id`/top-level
 `app_id`/`bot_profile.app_id` (the classifier's corroboration chain),
@@ -583,7 +633,8 @@ Automated tests must prove:
 - Delegation chains longer than one hop.
 - Dynamic discovery of agents or Slack identities.
 - Cross-workspace rooms, Slack Connect, and shared channels.
-- Socket Mode transport.
+- Socket Mode for agent identity apps (one socket per app; their events
+  use the public endpoint).
 - Slack token rotation automation (documented posture; disabled in pilot).
 - Direct integration with the durable-request-ledger `/v0` API (tracked;
   blocked on those drafts landing in gascity).

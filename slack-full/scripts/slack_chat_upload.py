@@ -340,6 +340,8 @@ def main(argv: list[str]) -> int:
             thread_ts=thread_ts,
         ), indent=2))
 
+    common.emit_own_app_fallback_notice(result, conversation_id=conv["conversation_id"])
+
     if bindingless:
         # Bindingless mode mirrors publish-to-channel's receipt contract:
         # an HTTP 200 with delivered=false (auth, missing scope, archived

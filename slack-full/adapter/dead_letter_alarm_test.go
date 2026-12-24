@@ -768,14 +768,13 @@ func TestDeadLetterAlarmWords(t *testing.T) {
 
 func TestDeadLetterAlarmApart(t *testing.T) {
 	f := newAlarmFixture(t, false)
-	f.mode("local", "hang")
-	f.a.limit = 1500 * time.Millisecond
+	f.mode("local", "wait")
 	c := clockCase(t, true)
 	f.cfg.inboundRecovery = c.r
 	f.restart()
-	f.a.limit = 1500 * time.Millisecond
 	key := c.hold("100.1", "s1")
 	c.through(1800)
+	before := len(c.posts[key])
 	polls := 0
 	c.answer = func(e inboundRecoveryEntry) (deliveryReceipt, error) { return clockReceipt("pending", "s1"), nil }
 	c.r.poll = func(context.Context, string) (receiptPollState, deliveryReceipt, error) {
@@ -784,20 +783,20 @@ func TestDeadLetterAlarmApart(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); f.pass() }()
-	defer func() { <-done }()
+	defer func() { alarmWrite(t, filepath.Join(f.dir, "release"), ""); <-done }()
 	f.waitOpen("local", done)
-	// The empty implementation has no open command. A real pass must leave
-	// sufficient time for both the scheduled offer and the receipt poll.
-	c.through(1920)
-	if len(c.posts[key]) == 0 || polls == 0 {
+	// Keep the command open until a new offer and its poll have run.
+	// Only the fixture releases it, regardless of the host's disk speed.
+	for second := 1801; second <= 1920 && polls == 0; second++ {
+		c.tick(second)
+	}
+	if len(c.posts[key]) == before || polls == 0 {
 		t.Error("hold queue missed an offer or a poll")
 	}
-	if f.file("local.args") != "" {
-		select {
-		case <-done:
-			t.Error("hold queue blocked until command ended")
-		default:
-		}
+	select {
+	case <-done:
+		t.Error("alarm command ended before the hold queue progressed")
+	default:
 	}
 }
 

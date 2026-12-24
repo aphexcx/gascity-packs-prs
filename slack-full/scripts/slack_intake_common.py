@@ -71,8 +71,20 @@ class GCAPIError(RuntimeError):
     """Raised when a gc API call fails."""
 
 
+class GCAPIResponseLost(GCAPIError):
+    """The request may have taken effect without a usable response."""
+
+
+class GCAPITimeout(GCAPIResponseLost):
+    """The deadline expired without a response confirming the outcome."""
+
+
 class AdapterError(RuntimeError):
     """Raised when the local Slack adapter rejects a publish."""
+
+
+class AdapterTimeout(AdapterError):
+    """The adapter may have published before its response timed out."""
 
 
 # --- environment / config -------------------------------------------------
@@ -187,8 +199,16 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
             detail = exc.read().decode("utf-8", errors="replace")
         except (OSError, http.client.HTTPException) as body_exc:
             detail = f"<{exc.reason}; error body unreadable: {body_exc}>"
-        raise GCAPIError(f"{method} {url} -> {exc.code}: {detail}") from exc
+        error = GCAPIResponseLost if 500 <= exc.code < 600 else GCAPIError
+        raise error(f"{method} {url} -> {exc.code}: {detail}") from exc
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise GCAPITimeout(f"{method} {url} timed out after {timeout}s") from exc
+        # urllib wraps failures while writing the request. A reset or a
+        # broken pipe can follow a partial send. A refused connection cannot.
+        if (isinstance(exc.reason, (ConnectionError, http.client.HTTPException))
+                and not isinstance(exc.reason, ConnectionRefusedError)):
+            raise GCAPIResponseLost(f"{method} {url} failed: {exc}") from exc
         raise GCAPIError(f"{method} {url} failed: {exc}") from exc
     except TimeoutError as exc:
         # A *wedged* gc — headers sent, body stalled — surfaces here as a
@@ -197,7 +217,7 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # lookups like find_latest_inbound_thread_for_session) would crash
         # on the one outage shape they exist to survive. socket.timeout is
         # an alias of TimeoutError on the Python versions this pack runs.
-        raise GCAPIError(f"{method} {url} timed out after {timeout}s") from exc
+        raise GCAPITimeout(f"{method} {url} timed out after {timeout}s") from exc
     except http.client.HTTPException as exc:
         # A peer that answers but breaks the protocol: a body shorter than its
         # own Content-Length (IncompleteRead), a malformed status line
@@ -205,7 +225,7 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # NOT from OSError, so the clause below does not reach it, and urllib
         # only converts failures raised while SENDING the request. Without this
         # clause both escape exactly as the bare TimeoutError above did.
-        raise GCAPIError(
+        raise GCAPIResponseLost(
             f"{method} {url} failed: {type(exc).__name__}: {exc}") from exc
     except OSError as exc:
         # The stall's siblings: a gc that dies mid-response sends an RST and
@@ -215,13 +235,14 @@ def _request(method: str, url: str, body: dict[str, Any] | None = None,
         # degrade on. This arm must stay last: URLError and TimeoutError are
         # both OSError subclasses and would otherwise be swallowed here,
         # losing their more specific messages.
-        raise GCAPIError(f"{method} {url} failed: {exc}") from exc
+        error = GCAPIError if isinstance(exc, ConnectionRefusedError) else GCAPIResponseLost
+        raise error(f"{method} {url} failed: {exc}") from exc
     if not raw:
         return {}
     try:
         return json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise GCAPIError(f"{method} {url}: response is not JSON: {raw!r}") from exc
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise GCAPIResponseLost(f"{method} {url}: response is not JSON: {raw!r}") from exc
 
 
 def gc_post(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -229,9 +250,9 @@ def gc_post(path: str, body: dict[str, Any]) -> dict[str, Any]:
     return _request("POST", url, body)
 
 
-def gc_get(path: str) -> dict[str, Any]:
+def gc_get(path: str, *, timeout: float = 30.0) -> dict[str, Any]:
     url = f"{gc_api_base()}/v0/city/{gc_city_name()}{path}"
-    return _request("GET", url, csrf=False)
+    return _request("GET", url, csrf=False, timeout=timeout)
 
 
 # --- publish --------------------------------------------------------------
@@ -288,6 +309,21 @@ def publish_via_gc_outbound(
     return gc_post("/extmsg/outbound", body)
 
 
+def lookup_outbound_receipt(session_id: str, idempotency_key: str) -> dict[str, Any]:
+    """Check an uncertain POST once. A missing or unreadable receipt proves nothing."""
+    query = urllib.parse.urlencode({"session_id": session_id, "idempotency_key": idempotency_key})
+    try:
+        # The GET returns the receipt directly, unlike the POST envelope.
+        receipt = gc_get(f"/extmsg/outbound/receipt?{query}", timeout=3.0)
+    except GCAPIError:
+        receipt = None
+    if (isinstance(receipt, dict)
+            and receipt.get("IdempotencyKey", idempotency_key) == idempotency_key
+            and isinstance(receipt.get("Delivered"), bool)):
+        return receipt
+    return {"Delivered": None, "FailureKind": "unknown", "IdempotencyKey": idempotency_key}
+
+
 def publish_via_adapter(
     *,
     session_id: str,
@@ -323,6 +359,8 @@ def publish_via_adapter(
         body["idempotency_key"] = idempotency_key
     try:
         return _request("POST", adapter_publish_url(), body)
+    except GCAPITimeout as exc:
+        raise AdapterTimeout(str(exc)) from exc
     except GCAPIError as exc:
         raise AdapterError(str(exc)) from exc
 
@@ -339,12 +377,25 @@ def _publish_receipt(result: Any) -> dict[str, Any]:
     return {}
 
 
-def interpret_publish_receipt(result: Any) -> tuple[bool, str]:
+def has_publish_receipt(result: Any) -> bool:
+    """Distinguish an explicit pending receipt from a missing or corrupt one."""
+    receipt = _publish_receipt(result)
+    message_id = receipt.get("MessageID") or receipt.get("message_id")
+    if isinstance(message_id, str) and message_id.strip():
+        return True
+    for key in ("Delivered", "delivered"):
+        if key in receipt:
+            return receipt[key] is None or isinstance(receipt[key], bool)
+    return False
+
+
+def interpret_publish_receipt(result: Any) -> tuple[bool | None, str]:
     """Return acceptance and publish failure for adapter or gc receipt JSON.
 
     A message timestamp proves Slack accepted the post, including legacy
     receipts that incorrectly reported a readback miss as delivered=false.
-    Unknown shapes without acceptance evidence still fail closed.
+    An explicit null means gc cannot yet confirm delivery or refusal.
+    Unrecognized shapes without acceptance evidence still fail closed.
     """
     if not isinstance(result, dict):
         return False, "non_dict_response"
@@ -354,6 +405,8 @@ def interpret_publish_receipt(result: Any) -> tuple[bool, str]:
         return True, ""
     for delivered_key, failure_key in (("Delivered", "FailureKind"), ("delivered", "failure_kind")):
         if delivered_key in receipt:
+            if receipt[delivered_key] is None:
+                return None, "unknown"
             delivered = bool(receipt[delivered_key])
             return delivered, str(receipt.get(failure_key, "")) if not delivered else ""
     return False, "schema_mismatch"
@@ -362,6 +415,9 @@ def interpret_publish_receipt(result: Any) -> tuple[bool, str]:
 def publish_receipt_exit_code(result: Any) -> int:
     """Report readback uncertainty on stderr without inducing a duplicate post."""
     delivered, failure_kind = interpret_publish_receipt(result)
+    if delivered is None:
+        print("slack publish delivery unknown: read the thread, do not resend", file=sys.stderr)
+        return 1
     if not delivered:
         print(f"slack publish failed: delivered=false failure_kind={failure_kind or 'unknown'}",
               file=sys.stderr)
@@ -382,6 +438,7 @@ def summarize_publish_receipt(
     *,
     conversation_id: str = "",
     thread_ts: str = "",
+    idempotency_key: str = "",
 ) -> dict[str, Any]:
     """Terse send receipt (gp-9e7 item 4): the caller-facing summary.
 
@@ -398,7 +455,8 @@ def summarize_publish_receipt(
 
     Handles the same three receipt shapes as
     :func:`interpret_publish_receipt` (adapter-direct lowercase,
-    gc-wrapped capitalized, gc-wrapped lowercase); unknown shapes
+    gc-wrapped capitalized, gc-wrapped lowercase). Pending sends retain
+    their null delivery flag and idempotency key. Unrecognized shapes
     surface as delivered=false / failure_kind=schema_mismatch, exactly
     like the interpreter.
     """
@@ -424,6 +482,10 @@ def summarize_publish_receipt(
     metadata = receipt.get("Metadata") or receipt.get("metadata")
     if isinstance(metadata, dict) and metadata:
         summary["metadata"] = metadata
+    if delivered is None:
+        summary["idempotency_key"] = (
+            receipt.get("IdempotencyKey") or receipt.get("idempotency_key") or idempotency_key
+        )
     if not delivered:
         if failure_kind:
             summary["failure_kind"] = failure_kind
@@ -432,6 +494,47 @@ def summarize_publish_receipt(
         if error:
             summary["error"] = str(error)
     return summary
+
+
+def format_own_app_fallback_notice(result: Any, *, conversation_id: str = "") -> str:
+    """Plain one-sentence stderr notice when a seat's own-app post fell back."""
+    delivered, _ = interpret_publish_receipt(result)
+    if delivered is not True:
+        return ""
+    receipt = _publish_receipt(result)
+    metadata = receipt.get("Metadata") or receipt.get("metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    own_app_err = str(metadata.get("own_app") or "").strip()
+    if not own_app_err or str(metadata.get("posted_as") or "").strip() != "switchboard":
+        return ""
+    agent = (
+        str(metadata.get("own_app_agent") or "").strip()
+        or os.environ.get("GC_SESSION_NAME", "").strip()
+        or "this seat"
+    )
+    conv = receipt.get("Conversation") or receipt.get("conversation") or {}
+    chan = conversation_id or (
+        str(conv.get("ConversationID") or conv.get("conversation_id") or "")
+        if isinstance(conv, dict) else ""
+    )
+    if own_app_err == "session_lookup_failed":
+        return ("posted on the mayor's app: gc did not say in time which session this is, "
+                "so if it has an app of its own, that app was not used (session_lookup_failed)")
+    if own_app_err in ("not_in_channel", "channel_not_found"):
+        where = f" of {chan}" if chan else ""
+        return f"posted on the mayor's app: {agent}'s own app is not a member{where}"
+    if own_app_err == "missing_scope":
+        return f"posted on the mayor's app: {agent}'s own app lacks the required Slack scope (missing_scope)"
+    where = f" to {chan}" if chan else ""
+    return f"posted on the mayor's app: {agent}'s own app could not post{where} ({own_app_err})"
+
+
+def emit_own_app_fallback_notice(result: Any, *, conversation_id: str = "") -> None:
+    """Print the own-app fallback notice to stderr when applicable."""
+    notice = format_own_app_fallback_notice(result, conversation_id=conversation_id)
+    if notice:
+        print(notice, file=sys.stderr)
 
 
 def summarize_company_post_report(report: Any) -> dict[str, Any]:

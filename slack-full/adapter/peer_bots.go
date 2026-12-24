@@ -446,15 +446,22 @@ func unknownBotLabel(msg slackMessageEvent, botID string, info companyBotInfo) s
 	return botID
 }
 
-// maybeDeliverPeerBotMessage admits an allowlisted non-self author, then
-// uses the ordinary single-message composer, delivery receipt and dedup path.
+// maybeDeliverPeerBotMessage admits an allowlisted non-self author, or an
+// unlisted one's native tag of our bot user under the hourly cap (gp-expz),
+// then uses the ordinary single-message composer, delivery receipt and dedup
+// path.
 // A bot's text does not grant aliases or change channel ownership.
 func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMessageEvent) {
 	// Only plain "message" events. A peer post @-mentioning our bot ALSO
 	// fires an app_mention delivery for the same ts (hw-vzd5y edge case 2);
 	// admitting both would double-deliver the post since the two carry
-	// distinct event_ids that dedup cannot collapse.
+	// distinct event_ids that dedup cannot collapse. The app_mention twin
+	// is a tag of our bot user, so it still leaves a line (gp-expz).
 	if msg.Type != "message" || msg.Channel == "" || msg.TS == "" {
+		if msg.Type == "app_mention" && msg.Channel != "" && msg.TS != "" {
+			log.Printf("peer-bot: app_mention twin of a bot's tag chan=%q ts=%q bot_id=%q — its message event carries the line",
+				msg.Channel, msg.TS, msg.BotID)
+		}
 		return
 	}
 	if strings.TrimSpace(msg.Text) == "" && len(msg.Files) == 0 {
@@ -462,15 +469,48 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	}
 
 	botID, authorAppID := peerAuthorIdentifiers(msg)
+	// A native tag of our own bot user is never dropped or held silently
+	// (gp-expz): each such exit below logs every time and alarms hourly.
+	// Our bot user is the receiving app's own, and also the configured
+	// switchboard identity: a persona app's copy of a tag of the
+	// switchboard must see it too (gp-00be item 4).
+	tagged := slackTextMentionsUser(msg.Text, env.botUserID()) ||
+		(cfg.companySelfBotUserID != "" && slackTextMentionsUser(msg.Text, cfg.companySelfBotUserID))
+	tagNotDelivered := func(reason string, info companyBotInfo) {
+		if tagged {
+			cfg.peerBotTags.notDelivered(reason, msg, botID, unknownBotLabel(msg, botID, info))
+		}
+	}
+	// dropBot keeps the hourly diagnostic for untagged lines only.
+	dropBot := func(reason string, info companyBotInfo, appID, userID string) {
+		if tagged {
+			cfg.peerBotTags.notDelivered("dropped ("+reason+" identity)", msg, botID, unknownBotLabel(msg, botID, info))
+			return
+		}
+		cfg.peerBots.logDroppedBot(reason, msg, botID, appID, userID)
+	}
 
 	// Self-guard, declared ids: our own posts must never come back to us
 	// (safety rule 1), even when the operator misconfigures the allowlist
-	// with our own app.
+	// with our own app. Outside company rooms, a post authored by any loaded
+	// directory agent's app is also this adapter's own (gp-bs9bt item 6).
 	if cfg.slackAppID != "" && authorAppID == cfg.slackAppID {
 		return
 	}
 	if env.APIAppID != "" && authorAppID == env.APIAppID {
 		return
+	}
+	var companyDir *CompanyDirectory
+	if cfg.companyGateway != nil && cfg.companyGateway.dirStore != nil {
+		companyDir = cfg.companyGateway.dirStore.Snapshot()
+	}
+	if companyDir != nil {
+		if _, ok := companyDir.AgentByAppID(authorAppID); ok {
+			return
+		}
+		if _, ok := companyDir.AgentByBotUserID(msg.User); ok {
+			return
+		}
 	}
 
 	allowPriorityBot := cfg.ackedDelivery != nil && cfg.ackedDelivery.AllowPriorityUserBotPost(msg.User)
@@ -493,7 +533,9 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	if cfg.peerAuthors == nil || botID == "" {
 		if allowPriorityBot {
 			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
+			return
 		}
+		tagNotDelivered("dropped (author cannot be resolved)", companyBotInfo{})
 		return
 	}
 	info, outcome := cfg.peerAuthors.Resolve(botID)
@@ -506,6 +548,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			log.Printf("peer-bot: bots.info transient failure for bot_id=%s chan=%s ts=%s — bot post dropped (context is best-effort)",
 				botID, msg.Channel, msg.TS)
 		}
+		tagNotDelivered("dropped (author not resolved)", info)
 		return
 	}
 	// Self-guard, resolved ids (safety rule 1) — checked BEFORE any priority
@@ -545,6 +588,17 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			provenNotSelf = true
 		}
 	}
+	// Directory agent self-guard on resolved ids: kept separate from
+	// selfAppIDs/selfUserIDs above so provenNotSelf still requires proving the
+	// author is not the switchboard itself.
+	if companyDir != nil {
+		if _, ok := companyDir.AgentByAppID(info.AppID); ok {
+			return // resolved author IS a loaded directory agent's app
+		}
+		if _, ok := companyDir.AgentByBotUserID(info.UserID); ok {
+			return // resolved author IS a loaded directory agent's bot user
+		}
+	}
 	// Corroborate event-declared identifiers against the resolution, same
 	// checklist as resolveCompanyAuthor: a mismatch fails closed.
 	if msg.AppID != "" && msg.AppID != info.AppID {
@@ -552,7 +606,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
 			return
 		}
-		cfg.peerBots.logDroppedBot("contradicted", msg, botID, msg.AppID, info.UserID)
+		dropBot("contradicted", info, msg.AppID, info.UserID)
 		return
 	}
 	if bp := parseBotProfileAppID(msg.BotProfile); bp != "" && bp != info.AppID {
@@ -560,7 +614,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
 			return
 		}
-		cfg.peerBots.logDroppedBot("contradicted", msg, botID, bp, info.UserID)
+		dropBot("contradicted", info, bp, info.UserID)
 		return
 	}
 	// Human corroboration (fix round 3b), completing the
@@ -580,13 +634,14 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, appID)
 			return
 		}
-		cfg.peerBots.logDroppedBot("contradicted", msg, botID, info.AppID, msg.User)
+		dropBot("contradicted", info, info.AppID, msg.User)
 		return
 	}
 
 	if !provenNotSelf {
 		log.Printf("peer-bot: cannot prove bot_id=%s is not self (resolved app=%q user=%q; self ids known: apps=%d users=%d) chan=%s ts=%s — dropped fail-closed",
 			botID, info.AppID, info.UserID, len(selfAppIDs), len(selfUserIDs), msg.Channel, msg.TS)
+		tagNotDelivered("dropped (cannot prove not self)", info)
 		return
 	}
 
@@ -605,6 +660,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	if !matched {
 		entry, matched = cfg.peerBots.matchPeerByBotUserID(info.UserID)
 	}
+	unlisted := false
 	if matched {
 		// Config corroboration: an entry that pins ids the resolution
 		// contradicts does not match (fail closed) — and a contradicted
@@ -613,7 +669,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		if (entry.BotID != "" && entry.BotID != botID) ||
 			(entry.BotUserID != "" && entry.BotUserID != info.UserID) ||
 			(entry.AppID != "" && info.AppID != "" && entry.AppID != info.AppID) {
-			cfg.peerBots.logDroppedBot("contradicted", msg, botID, info.AppID, info.UserID)
+			dropBot("contradicted", info, info.AppID, info.UserID)
 			return
 		}
 	} else {
@@ -625,8 +681,15 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, appID)
 			return
 		}
-		cfg.peerBots.logDroppedBot("unlisted", msg, botID, info.AppID, info.UserID)
-		return // Only the registry allowlist can originate an inbound.
+		if !tagged {
+			cfg.peerBots.logDroppedBot("unlisted", msg, botID, info.AppID, info.UserID)
+			return // Only the allowlist, or a tag of our bot user, originates an inbound.
+		}
+		// An unlisted bot that natively tags our bot user asks us, as a
+		// human's tag does (gp-expz): admitted under the hourly cap below,
+		// and marked as an outside party's words.
+		entry = peerBotEntry{Label: unlistedBotLabel(msg, botID, info)}
+		unlisted = true
 	}
 
 	actorID := info.UserID
@@ -634,6 +697,9 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		actorID = botID
 	}
 	body := rewriteSlackUserMentions(cfg, msg.Text)
+	if unlisted {
+		body = unlistedBotTagMarker + "\n" + body
+	}
 	attachments := downloadSlackFiles(cfg, msg.Channel, msg.TS, msg.Files)
 	files := formatInboundFilesBlock(msg.Files, attachments)
 	inbound := externalInboundMessage{
@@ -646,22 +712,75 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	}
 	item := peerContextItem{Label: entry.Label, ActorID: actorID, Channel: msg.Channel,
 		TS: msg.TS, ThreadTS: msg.ThreadTS, Text: body, Files: files, inbound: inbound}
+	lostForSession := func() { tagNotDelivered("lost for a mention-only session", info) }
 	// Like an urgent human arrival, deliver older buffered messages first.
 	// No twin is withheld: a queued same-ts copy can settle normally, and
 	// the delivered-ID check below then suppresses this duplicate.
 	cfg.coalescer.flushAheadOf(msg.Channel, "")
 	release := cfg.coalescer.holdDelivery(msg.Channel)
 	defer release()
-	if cfg.deliveredIDs.seen("", msg.Channel, msg.TS) {
+	// The channel copy is delivered, or queued (a queued copy owns
+	// recovery), already: another app's copy of this event, or a duplicate
+	// Slack event, got here first. A duplicate must not send the line again,
+	// as the new message or as a rider. But that first copy may not have
+	// seen the tag (a persona app's copy of a tag of the switchboard), so a
+	// tag still owes the room's mention-only sessions their copy. It
+	// settles on its own per-session claims and records, not on the
+	// channel's (gp-00be item 4): a session already reached is skipped. An
+	// unlisted bot's line only when its tag was admitted.
+	if cfg.deliveredIDs.seen("", msg.Channel, msg.TS) || cfg.peerContext.contains(msg.Channel, msg.TS) {
+		if tagged && (!unlisted || cfg.peerBotTags.admittedOrigin(botID, msg.Channel, msg.TS)) {
+			pending, _ := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
+			deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, false, lostForSession)
+		}
 		return
 	}
-	// A queued copy owns recovery. A duplicate Slack event must not send it
-	// both as the new message and as a rider in the same reminder.
-	if cfg.peerContext.contains(msg.Channel, msg.TS) {
+	// Over the hourly cap an unlisted bot's tag is held, never a wake: it
+	// rides the channel's next delivery, like a failed forward, and the
+	// room's next bot-tag injection into its mention-only sessions
+	// (gp-00be item 8).
+	if unlisted && !cfg.peerBotTags.admit(botID, msg.Channel, msg.TS) {
+		cfg.peerContext.add(item)
+		if len(cfg.mentionOnly.ForChannel(msg.Channel)) > 0 {
+			cfg.peerBotTags.holdForSessions(item, botID)
+		}
+		tagNotDelivered("held over the hourly cap", info)
 		return
 	}
-	pending := pendingChannelInbound{inbound: inbound, body: body, files: files}
-	complete := false
+	pending, complete := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
+	// A delivered tag also reaches the room's mention-only sessions, which
+	// never see the channel copy, as a person's tag does (gp-expz) — with
+	// the thread's context, built first (gp-00be item 6).
+	if tagged {
+		deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, true, lostForSession)
+	}
+	if err := deliverCoalescedBatch(cfg, msg.Channel, []pendingChannelInbound{pending}); err != nil {
+		var unvouched *unvouchedDeliveryError
+		if cfg.inboundRecovery != nil && errors.As(err, &unvouched) {
+			if holdErr := cfg.inboundRecovery.hold(pending, unvouched.receipt, false); holdErr != nil {
+				log.Printf("peer-bot: HOLD retained with receipt in memory; persistence retry needed: %v", holdErr)
+			}
+			tagNotDelivered("held for delivery proof", info)
+			return
+		}
+		cfg.peerContext.add(item.withholdRejectedAttachments(err))
+		log.Printf("peer-bot: immediate forward failed chan=%s ts=%s — queued for recovery", msg.Channel, msg.TS)
+		tagNotDelivered("queued after a failed forward", info)
+		return
+	}
+	if complete {
+		cfg.threadContextCache.markDelivered("", msg.Channel, msg.ThreadTS, msg.TS)
+	}
+	log.Printf("peer-bot: delivered immediate post chan=%s ts=%s label=%q", msg.Channel, msg.TS, entry.Label)
+
+}
+
+// peerBotPending is a peer line's channel copy with its thread context: in
+// full mode a thread reply's preamble (the parent and the replies since the
+// channel audience's last delivery, with the incomplete-context notice when
+// the fetch failed) and its anchor. complete says the fetch succeeded.
+func peerBotPending(cfg config, env slackEventEnvelope, msg slackMessageEvent, inbound externalInboundMessage, body, files, label string) (pending pendingChannelInbound, complete bool) {
+	pending = pendingChannelInbound{inbound: inbound, body: body, files: files}
 	if msg.ThreadTS != "" && msg.ThreadTS != msg.TS {
 		author, line := cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
 		if !cfg.minimalInjection() && cfg.threadContextCache != nil {
@@ -698,25 +817,21 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		}
 		pending.threadAnchor = formatThreadReplyAnchor(msg.ThreadTS, author, line)
 	} else if cfg.minimalInjection() {
-		cfg.injectionParents.remember(msg.Channel, msg.TS, entry.Label, body)
+		cfg.injectionParents.remember(msg.Channel, msg.TS, label, body)
 	}
-	if err := deliverCoalescedBatch(cfg, msg.Channel, []pendingChannelInbound{pending}); err != nil {
-		var unvouched *unvouchedDeliveryError
-		if cfg.inboundRecovery != nil && errors.As(err, &unvouched) {
-			if holdErr := cfg.inboundRecovery.hold(pending, unvouched.receipt, false); holdErr != nil {
-				log.Printf("peer-bot: HOLD retained with receipt in memory; persistence retry needed: %v", holdErr)
-			}
-			return
-		}
-		cfg.peerContext.add(item.withholdRejectedAttachments(err))
-		log.Printf("peer-bot: immediate forward failed chan=%s ts=%s — queued for recovery", msg.Channel, msg.TS)
-		return
-	}
-	if complete {
-		cfg.threadContextCache.markDelivered("", msg.Channel, msg.ThreadTS, msg.TS)
-	}
-	log.Printf("peer-bot: delivered immediate post chan=%s ts=%s label=%q", msg.Channel, msg.TS, entry.Label)
+	return pending, complete
+}
 
+// peerBotSessionCopy is the mention-only sessions' copy of a peer line: in
+// full mode the thread preamble ahead of the line, as a person's tag carries
+// it (slack-v0.template.md); minimal mode keeps its own short form, whose
+// anchor names the parent.
+func peerBotSessionCopy(cfg config, pending pendingChannelInbound) externalInboundMessage {
+	in := pending.inbound
+	if !cfg.minimalInjection() && pending.preamble != "" {
+		in.Text = pending.preamble + in.Text
+	}
+	return in
 }
 
 // sortedPeerLabels returns the loaded allowlist labels, sorted, for tests
