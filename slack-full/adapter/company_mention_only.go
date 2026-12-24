@@ -90,25 +90,55 @@ func (g *companyGateway) mentionOnlyForCompanyRoom(env slackEventEnvelope, ev sl
 	if len(outsiders) == 0 {
 		return
 	}
-	// Several mentions can wait for the start. They go on record at once, so that
-	// they keep their order when it is through.
-	waits := mentionOnlyReplay{ev: ev}
+	line := mentionOnlyReplay{ev: ev}
+	for _, b := range outsiders {
+		line.held = append(line.held, b.SessionID)
+	}
 	var chosen func([]mentionOnlyTarget)
-	if !g.barrier.Load() {
-		for _, b := range outsiders {
-			waits.held = append(waits.held, b.SessionID)
-			g.cfg.mentionOnlyOrder.set(b.SessionID, ev.TS, true)
+	if g.enterStartQueue(line) {
+		origin := ReceiptOrigin{TeamID: env.TeamID, ChannelID: ev.Channel, TS: ev.TS}
+		chosen = func(targets []mentionOnlyTarget) {
+			g.letNewerLinesGo(line, g.mentionOnlyAlreadyReached(origin, targets))
 		}
-		chosen = func(targets []mentionOnlyTarget) { g.letNewerLinesGo(waits, targets) }
 	}
 	g.goMentionOnly(func() {
 		if !g.waitForStart() {
 			log.Printf("company: mention-only lane chan=%s ts=%s the adapter stops before its start was through — not posted, Slack brings the message again", ev.Channel, ev.TS)
 			return
 		}
-		defer g.letNewerLinesGo(waits, nil)
+		if chosen != nil {
+			defer g.letNewerLinesGo(line, nil)
+		}
 		g.deliverMentionOnlyForCompanyRoom(env, ev, outsiders, chosen)
 	})
+}
+
+// enterStartQueue notes a mention that has to wait for the start, and reports
+// false when the start is through.
+func (g *companyGateway) enterStartQueue(line mentionOnlyReplay) bool {
+	g.startMu.Lock()
+	defer g.startMu.Unlock()
+	if g.barrier.Load() {
+		return false
+	}
+	g.startQueue = append(g.startQueue, line)
+	return true
+}
+
+// openBarrier ends the start. The mentions that waited for it go on record in the
+// same moment, so that they keep their order. Not before: the lines of channels
+// that are no company room go by the same record and do not wait for this start,
+// which can take long when the receipts cannot be read.
+func (g *companyGateway) openBarrier() {
+	g.startMu.Lock()
+	defer g.startMu.Unlock()
+	for _, line := range g.startQueue {
+		for _, session := range line.held {
+			g.cfg.mentionOnlyOrder.set(session, line.ev.TS, true)
+		}
+	}
+	g.startQueue = nil
+	g.barrier.Store(true)
 }
 
 // waitForStart holds a line back until the start has read what the last run

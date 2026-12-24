@@ -713,11 +713,11 @@ Known limits:
   after twelve tries, or after ten minutes on the mention-only road. Nobody is
   mailed, except when the line may stand behind the cut of a shortened hook output.
   The alarm about a bot's tag that reached nobody is a mail of its own.
-- Two restarts in a row can still bring a mention twice, without a word: the
-  first one's mention copy was posted, and the message itself, refused while the
-  adapter started, comes again only after the second.
-- A person's line on the mention-only road whose day ends while the adapter is
-  stopped is dropped at the next start, without a mail.
+- A restart can still bring a mention twice, without a word: its mention copy was
+  posted, and the message itself, which the adapter refused while it stopped or
+  started, comes again after the next start.
+- A line on the mention-only road that is older than a day at a start is dropped
+  there, without a mail.
 - A line that `company-redrive` posted again, and that ends again, is not told
   about a second time.
 

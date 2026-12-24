@@ -141,6 +141,9 @@ type companyGateway struct {
 	// (retryable) until one synchronous Pending() scan completes at
 	// startup and its receipts are enqueued.
 	barrier atomic.Bool
+	// startQueue holds the mentions that wait for the barrier (openBarrier).
+	startMu    sync.Mutex
+	startQueue []mentionOnlyReplay
 
 	// mu guards inflight, the in-process single-flight claim set keyed by
 	// receipt id. Cross-process safety rests on the receipt store's
@@ -1800,6 +1803,7 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		old := td.Session
 		td.Session = session
 		td.City = city
+		td.BehindCut = false // the other session had the copy
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
@@ -2294,7 +2298,7 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 					continue
 				}
 			}
-			g.barrier.Store(true)
+			g.openBarrier()
 			log.Printf("company: startup recovery complete; admission barrier open")
 			g.replayMentionOnly(replays)
 			go g.runSweep(ctx)
