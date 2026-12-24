@@ -319,6 +319,12 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) deliverOutcome {
 	g.awaitResults(r, surface, results, awaiting, sleeping)
 	now := g.now()
+	for k, td := range results {
+		if td.waiting() && !td.postUnanswered() && td.Detail != companyDetailBehindOlderLine && td.refusedForADay(r, now) {
+			g.endRefusedLine(r, &td)
+			results[k] = td
+		}
+	}
 	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		if cur.Targets == nil {
 			cur.Targets = make(map[string]TargetDelivery, len(results))

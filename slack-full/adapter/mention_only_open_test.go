@@ -164,7 +164,11 @@ func TestMentionOnlyMatch(t *testing.T) {
 	stood := formatMentionOnlyReminder(config{}, in, "", "")
 	in.Actor.DisplayName = ""
 	now := formatMentionOnlyReminder(config{}, in, "", "")
-	if stood == now || !mentionOnlyMatch(config{}, in, now)("before\n"+markLateCopy(in.ProviderMessageID, stood, true, time.Now())) {
+	stands := func(in externalInboundMessage, text string) bool {
+		stands, may := mentionOnlyMatch(in).in(text)
+		return stands || may
+	}
+	if stood == now || !stands(in, "before\n"+markLateCopy(in.ProviderMessageID, stood, true, time.Now())) {
 		t.Error("the same message under another name is not recognized")
 	}
 	for name, change := range map[string]func(*externalInboundMessage){
@@ -173,7 +177,7 @@ func TestMentionOnlyMatch(t *testing.T) {
 	} {
 		other := in
 		change(&other)
-		if mentionOnlyMatch(config{}, other, now)(stood) {
+		if stands(other, stood) {
 			t.Errorf("another %s passes for this one", name)
 		}
 	}
@@ -201,6 +205,67 @@ func TestMentionOnlyRefusalAfterAnUnknownEndLeadsToALook(t *testing.T) {
 	}
 }
 
+// The first post can land just after the look that led to the second one. The
+// look after that one still counts it: a line is looked for from its first post
+// on, not from its last.
+func TestMentionOnlyFirstPostThatLandsDuringALookIsFound(t *testing.T) {
+	l := newOpenLane(t, nil)
+	l.gc.refuse = func(n int, _, _ string) string {
+		switch n {
+		case 1:
+			return "timeout|"
+		case 2: // the look before this post took a minute, and the first one landed meanwhile
+			l.gc.entries["mayor-session"] = []pasteEntry{{l.clock.now().Add(-50 * time.Second), l.gc.posts[0]}}
+			return "nudge: preserved draft deferred delivery: own paste is younger than recovery age"
+		}
+		return ""
+	}
+	o := l.say("order twelve more")
+	if posts, _ := l.gc.counts(); posts != 2 || len(o.delivered) != 1 {
+		t.Fatalf("posts=%d delivered=%d, want 2 and 1: the first post landed", posts, len(o.delivered))
+	}
+}
+
+// A line that an earlier run left keeps its age. Older than ten minutes, it is
+// still looked for as long as a new one before it is given up: a look proves
+// nothing for an idle session before gc is done with the last post, and nothing
+// for a busy one before eight minutes.
+func TestMentionOnlyOldLineGetsItsLooks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		landsAfter      time.Duration // seen in the transcript this long after the start
+		posts, minutes  int
+		busy, delivered bool
+	}{
+		"not there, the session is idle":             {posts: 1, delivered: true, minutes: 5},
+		"read at the end of a long turn":             {landsAfter: 6 * time.Minute, busy: true, delivered: true, minutes: 9},
+		"not seen, the session is busy all the time": {landsAfter: time.Hour, busy: true, minutes: 9},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newOpenLane(t, func(int, string, string) string { return "" })
+			in := l.line("order twelve more")
+			l.clock.sleep(l.cfg, 12*time.Minute)
+			start := l.clock.now()
+			l.gc.working = tc.busy
+			l.gc.onLook = func() {
+				if tc.landsAfter > 0 && l.gc.working && l.clock.now().Sub(start) >= tc.landsAfter {
+					l.gc.mu.Lock()
+					l.gc.working = false
+					l.gc.entries["mayor-session"] = []pasteEntry{{l.clock.now(), formatMentionOnlyReminder(l.cfg, in, "", "")}}
+					l.gc.mu.Unlock()
+				}
+			}
+			target := l.target("mayor-session")
+			target.replayed, target.cameIn = true, in.ReceivedAt
+			o := retryMentionOnlyFailed(l.cfg, l.lane, deliverMentionOnlyOutcomes(l.cfg, []mentionOnlyTarget{target}, in, l.lane), in)
+			posts, _ := l.gc.counts()
+			if took := l.clock.now().Sub(start); posts != tc.posts || (len(o.delivered) == 1) != tc.delivered || took > time.Duration(tc.minutes)*time.Minute {
+				t.Fatalf("posts=%d delivered=%d ended=%d after %s, want %d posts, delivered %v, within %d minutes",
+					posts, len(o.delivered), len(o.ended), took, tc.posts, tc.delivered, tc.minutes)
+			}
+		})
+	}
+}
+
 // An earlier run may have written the line in the minimal form, which names no
 // message. Then not finding it proves nothing.
 func TestMentionOnlyReplayMindsTheMinimalForm(t *testing.T) {
@@ -210,7 +275,7 @@ func TestMentionOnlyReplayMindsTheMinimalForm(t *testing.T) {
 	l.gc.entries["mayor-session"] = []pasteEntry{{l.clock.now(), "<system-reminder>\nsomebody: order twelve more\nreply-to 100.000001\n</system-reminder>"}}
 	l.clock.sleep(l.cfg, time.Minute)
 	target := l.target("mayor-session")
-	target.replayed = true
+	target.replayed, target.cameIn = true, in.ReceivedAt
 	o := retryMentionOnlyFailed(l.cfg, l.lane, deliverMentionOnlyOutcomes(l.cfg, []mentionOnlyTarget{target}, in, l.lane), in)
 	if posts, _ := l.gc.counts(); posts != 0 || len(o.ended) != 1 {
 		t.Fatalf("posts=%d ended=%d, want 0 and 1", posts, len(o.ended))
@@ -439,7 +504,7 @@ func TestMentionOnlyReplayLooksBeforeItPosts(t *testing.T) {
 					pasteEntry{l.clock.now(), formatMentionOnlyReminder(l.cfg, in, mentionOnlyReasonBotMention, "")})
 			}
 			l.clock.sleep(l.cfg, time.Minute)
-			target := mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: "mayor-session"}, reason: mentionOnlyReasonBotMention, replayed: true}
+			target := mentionOnlyTarget{binding: mentionOnlyBinding{SessionID: "mayor-session"}, reason: mentionOnlyReasonBotMention, replayed: true, cameIn: in.ReceivedAt}
 			o := deliverMentionOnlyOutcomes(l.cfg, []mentionOnlyTarget{target}, in, l.lane)
 			o = retryMentionOnlyFailed(l.cfg, l.lane, o, in)
 			want := 1

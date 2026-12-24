@@ -74,7 +74,99 @@ func TestLineRefusedByANewWordIsLookedForFirst(t *testing.T) {
 	}
 }
 
-// Whatever a 409 says, it speaks of the session, and nothing was pasted.
+// A refusal that never ends, such as a prompt nobody answers, ends the line
+// after a day, and somebody is told. The newer line behind it goes then. It is
+// a day old too, and still gets ten minutes of tries of its own.
+func TestLineRefusedForADayEnds(t *testing.T) {
+	for name, why := range map[string]string{"in known words": refusedHooksRunning, "in a new word": refusedByANewWord} {
+		t.Run(name, func(t *testing.T) {
+			second := 0
+			gc, srv := newPasteGC(t, func(_ int, _, body string) string {
+				if strings.Contains(body, "line two") {
+					if second++; second > 3 {
+						return ""
+					}
+				}
+				return why
+			})
+			h := newPersonRetryHarness(t, srv.URL, gc)
+			spy := &noticeSpy{}
+			h.watchNotices(spy, &ackSpy{})
+			older := h.say(t, "line one")
+			h.advance(time.Second)
+			newer := h.say(t, "line two")
+			h.sweepAfter(time.Minute)
+			h.advance(23*time.Hour + 50*time.Minute)
+			for i := 0; i < 5; i++ {
+				h.sweepAfter(time.Minute)
+			}
+			if got := h.status(t, older); got != ingressStatusRouting {
+				t.Fatalf("older = %q before the day is over, want it still tried", got)
+			}
+			for i := 0; i < 14; i++ {
+				h.sweepAfter(time.Minute)
+			}
+			if one, two := h.status(t, older), h.status(t, newer); one != ingressStatusFailed || two != ingressStatusDelivered {
+				t.Fatalf("older = %q, newer = %q, want failed and delivered", one, two)
+			}
+			ended := 0
+			for _, m := range spy.all() {
+				if strings.HasSuffix(m.Key, ":ended") && m.To == "second-reader" {
+					ended++
+					if !strings.Contains(m.Body, "It is not posted again.") || !strings.Contains(m.Body, older.TS) {
+						t.Errorf("the mail does not say what became of the line:\n%s", m.Body)
+					}
+				}
+			}
+			if ended != 1 {
+				t.Errorf("%d mails about the end, want 1", ended)
+			}
+		})
+	}
+}
+
+// A name that fits several sessions, or a closed session, does not get better
+// by waiting: the line ends at the first refusal, with the sign and the reply.
+func TestLineForASessionThatCannotTakeItEndsAtOnce(t *testing.T) {
+	for name, why := range map[string]string{
+		"ambiguous name": "ambiguous: ambiguous session identifier: \"ollie\" matches 2 sessions: a, b",
+		"closed session": "conflict: session is closed: ollie-main",
+	} {
+		problem := `{"title":"Session State Conflict","status":409,"detail":` + quoteJSON(why) + `,"code":"session-conflict"}`
+		t.Run(name, func(t *testing.T) {
+			gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+			gc.conflict, gc.status = problem, func(int) int { return http.StatusConflict }
+			h := newPersonRetryHarness(t, srv.URL, gc)
+			spy, acks := &noticeSpy{}, &ackSpy{}
+			h.watchNotices(spy, acks)
+			h.gw.visibleAcks, h.gw.replyHook = true, acks.reply
+			origin := h.say(t, "are you there?")
+			posts, _ := gc.counts()
+			if got := h.status(t, origin); got != ingressStatusFailed || posts != 1 {
+				t.Fatalf("receipt = %q after %d posts, want failed after 1", got, posts)
+			}
+			if _, replies := acks.snapshot(); len(replies) != 1 || len(signs(acks)) == 0 {
+				t.Fatalf("replies=%d signs=%v, want both", len(replies), signs(acks))
+			}
+			if len(spy.all()) == 0 {
+				t.Fatal("nobody was told")
+			}
+		})
+		t.Run(name+", on the mention-only road", func(t *testing.T) {
+			l := newOpenLane(t, func(int, string, string) string { return "" })
+			l.gc.conflict, l.gc.status = problem, func(int) int { return http.StatusConflict }
+			o := l.say("are you there?")
+			if posts, _ := l.gc.counts(); len(o.failed) != 1 || posts != 1+len(companyMentionOnlyRetryBackoff) {
+				t.Fatalf("failed=%d posts=%d, want 1 and the bounded retries", len(o.failed), posts)
+			}
+			if len(l.mails.all()) == 0 {
+				t.Fatal("nobody was told")
+			}
+		})
+	}
+}
+
+// Every other 409 speaks of a state that passes, and nothing was pasted.
 func TestLineRefusedByAnyConflictIsTriedAgain(t *testing.T) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
 	gc.conflict = "conflict: the session is being replaced"

@@ -1,0 +1,220 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// restartedLane is a company room with a mention-only session. Its receipts hold
+// what an earlier run of the adapter left.
+type restartedLane struct {
+	*companyHarness
+	gc    *pasteGC
+	clock *laneClock
+}
+
+func newRestartedLane(t *testing.T, refuse func(n int, session, body string) string) *restartedLane {
+	t.Helper()
+	gc, srv := newPasteGC(t, refuse)
+	clock := virtualLaneClock(t)
+	// Several lines wait side by side, so no wait moves the clock. It runs by
+	// itself, a second in a millisecond, and stands still while gc works.
+	mentionOnlySleep = func(cfg config, d time.Duration) bool {
+		for wake := clock.now().Add(d); clock.now().Before(wake) && !cfg.draining.Load(); {
+			time.Sleep(time.Millisecond)
+		}
+		return !cfg.draining.Load()
+	}
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				if gc.open.Load() == 0 {
+					clock.sleep(config{}, time.Second)
+				}
+			}
+		}
+	}()
+	gc.now, gc.start = clock.now, clock.now()
+	df, bf := baseDirectoryFile(), baseBindingsFile()
+	h := newCompanyHarness(t, srv.URL, &df, &bf, 4)
+	withMentionOnlyLane(t, h, outsiderBinding())
+	h.gw.now, h.gw.cfg.cityPath, h.gw.cfg.mentionOnlyOrder = clock.now, t.TempDir(), &mentionOnlyOrder{}
+	h.gw.cfg.draining = &atomic.Bool{}
+	return &restartedLane{companyHarness: h, gc: gc, clock: clock}
+}
+
+// left puts a line on record as the earlier run left it, and says when it came in.
+func (l *restartedLane) left(t *testing.T, text string, change func(*IngressReceipt)) time.Time {
+	t.Helper()
+	l.clock.sleep(l.gw.cfg, time.Second)
+	origin := ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: slackTSFromTime(l.clock.now())}
+	raw, _ := json.Marshal(humanMessage(origin.TS, text))
+	r := &IngressReceipt{Origin: origin, Event: raw, Status: ingressStatusDelivered, ReceivedAt: l.clock.now()}
+	change(r)
+	if created, _, err := l.receipts.Admit(r); err != nil || !created {
+		t.Fatalf("admit: %v %v", created, err)
+	}
+	return r.ReceivedAt
+}
+
+func pendingEntry(notThere bool) func(*IngressReceipt) {
+	return func(r *IngressReceipt) {
+		r.MentionOnlyPending = []MentionOnlyPendingTarget{{SessionID: "outsider-session", Reason: mentionOnlyReasonBotMention, NotThere: notThere, Run: "earlier"}}
+	}
+}
+
+// start runs the adapter's own start until its admission barrier is open.
+func (l *restartedLane) start(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); l.gw.cfg.draining.Store(true); l.wait() })
+	l.gw.startRecovery(ctx)
+	waitUntil(t, l.gw.barrier.Load)
+}
+
+// replayMentionOnlyPending does what a start does for the mention-only road.
+func (g *companyGateway) replayMentionOnlyPending() {
+	replays, err := g.mentionOnlyReplays()
+	if err != nil {
+		panic(err)
+	}
+	g.replayMentionOnly(replays)
+}
+
+// landedLines waits until n lines stand in the session and names them.
+func (l *restartedLane) landedLines(n int) (lines []string) {
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		l.gc.mu.Lock()
+		entries := slices.Clone(l.gc.entries["outsider-session"])
+		l.gc.mu.Unlock()
+		if len(entries) >= n {
+			for _, e := range entries {
+				for _, line := range []string{"line one", "line two", "line three"} {
+					if strings.Contains(e.text, line) {
+						lines = append(lines, line)
+					}
+				}
+			}
+			return lines
+		}
+	}
+	return []string{"nothing in 15 seconds"}
+}
+
+// The lines that wait on the mention-only road keep their order over a restart:
+// all of them are on record before one is posted and before a new line comes in
+// (gp-pxpqs).
+func TestMentionOnlyLinesKeepTheirOrderOverARestart(t *testing.T) {
+	slowRefusal := func(gc **pasteGC) func(int, string, string) string {
+		refused := false
+		return func(_ int, session, body string) string {
+			if session != "outsider-session" || !strings.Contains(body, "line one") || refused {
+				return ""
+			}
+			refused = true
+			(*gc).mu.Unlock() // gc takes other posts meanwhile
+			time.Sleep(200 * time.Millisecond)
+			(*gc).mu.Lock()
+			return strings.ReplaceAll(refusedHooksRunning, "ollie-main", session)
+		}
+	}
+	unfinished := func(r *IngressReceipt) {
+		pendingEntry(true)(r)
+		r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
+	}
+	for name, tc := range map[string]struct {
+		one  func(*IngressReceipt)
+		live bool
+	}{
+		"nobody knows whether the older one landed":  {one: pendingEntry(false)},
+		"gc refused both before the restart":         {one: pendingEntry(true)},
+		"the older one's selection was not finished": {one: unfinished},
+		"a new line comes in right after the start":  {one: pendingEntry(true), live: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var gc *pasteGC
+			l := newRestartedLane(t, slowRefusal(&gc))
+			gc = l.gc
+			gc.onLook = func() { time.Sleep(200 * time.Millisecond) }
+			l.left(t, "<@"+companyMOBotUserID+"> line one", tc.one)
+			want := []string{"line one", "line two"}
+			if !tc.live {
+				l.left(t, "<@"+companyMOBotUserID+"> line two", pendingEntry(true))
+			}
+			l.start(t)
+			if tc.live {
+				want[1] = "line three"
+				l.clock.sleep(l.gw.cfg, time.Second)
+				admitCompanyRoomMessage(t, l.companyHarness, humanMessage(slackTSFromTime(l.clock.now()), "<@"+companyMOBotUserID+"> line three"))
+			}
+			if got := l.landedLines(2); !slices.Equal(got, want) {
+				t.Fatalf("landed: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The ten minutes after which somebody is told about a line run from the time it
+// came in. A restart does not begin them again.
+func TestMentionOnlyLateLineKeepsItsAgeOverARestart(t *testing.T) {
+	refused := strings.ReplaceAll(refusedHooksRunning, "ollie-main", "outsider-session")
+	l := newRestartedLane(t, func(int, string, string) string { return refused })
+	mails := &noticeSpy{}
+	l.gw.sendLateNotice = mails.send
+	came := l.left(t, "line one", pendingEntry(true))
+	l.clock.sleep(l.gw.cfg, 9*time.Minute)
+	l.start(t)
+	for len(mails.all()) == 0 && l.clock.now().Sub(came) < 30*time.Minute {
+		time.Sleep(time.Millisecond)
+	}
+	if told := l.clock.now().Sub(came); told < companyLateLineAge || told > companyLateLineAge+2*time.Minute {
+		t.Fatalf("told after %s, want ten minutes", told)
+	}
+}
+
+// A line on record that the start does not take up again holds no newer line.
+func TestMentionOnlyLineNotTakenUpAgainHoldsNothing(t *testing.T) {
+	for name, one := range map[string]func(*IngressReceipt){
+		"the session has it already": func(r *IngressReceipt) {
+			pendingEntry(true)(r)
+			r.MentionOnlyDelivered = []string{"outsider"}
+		},
+		"the lane selects nobody this time": func(r *IngressReceipt) {
+			pendingEntry(true)(r)
+			r.MentionOnlyLane = &MentionOnlyLaneIntent{BotUserID: companyMOBotUserID}
+		},
+		"nobody knows where it is, for ten minutes": func(r *IngressReceipt) {
+			pendingEntry(false)(r)
+			r.ReceivedAt = r.ReceivedAt.Add(-companyLateLineAge)
+			r.Origin.TS = slackTSFromTime(r.ReceivedAt)
+			r.Event, _ = json.Marshal(humanMessage(r.Origin.TS, "line one"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newRestartedLane(t, func(int, string, string) string { return "" })
+			l.gc.transcript = "unreadable"
+			l.left(t, "line one", one)
+			l.left(t, "<@"+companyMOBotUserID+"> line two", pendingEntry(true))
+			began := l.clock.now()
+			l.start(t)
+			if got := l.landedLines(1); !slices.Equal(got, []string{"line two"}) {
+				t.Fatalf("landed: %q, want line two", got)
+			}
+			l.gc.mu.Lock()
+			defer l.gc.mu.Unlock()
+			if waited := l.gc.entries["outsider-session"][0].at.Sub(began); waited > 2*time.Minute {
+				t.Fatalf("line two waited %s", waited)
+			}
+		})
+	}
+}

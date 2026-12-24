@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"slices"
 	"sort"
@@ -89,6 +90,11 @@ func (g *companyGateway) mentionOnlyForCompanyRoom(env slackEventEnvelope, ev sl
 	if len(outsiders) == 0 {
 		return
 	}
+	g.goMentionOnly(func() { g.deliverMentionOnlyForCompanyRoom(env, ev, outsiders) })
+}
+
+// goMentionOnly runs one line's lane in the background.
+func (g *companyGateway) goMentionOnly(lane func()) {
 	g.deliverWG.Add(1)
 	g.mentionOnlyWG.Add(1)
 	go func() {
@@ -97,7 +103,7 @@ func (g *companyGateway) mentionOnlyForCompanyRoom(env slackEventEnvelope, ev sl
 		if g.mentionOnlyLaneStart != nil && !g.mentionOnlyLaneStart() {
 			return
 		}
-		g.deliverMentionOnlyForCompanyRoom(env, ev, outsiders)
+		lane()
 	}()
 }
 
@@ -234,6 +240,7 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 				t.binding.SessionID, origin.ChannelID, origin.TS)
 			continue
 		}
+		t.cameIn = r.ReceivedAt
 		// Every road back to a line that another run of the adapter left
 		// pending comes by here: it may have been posted already.
 		for _, pt := range r.MentionOnlyPending {
@@ -398,30 +405,42 @@ const companyMentionOnlyConfirmRetries = 3
 // with the receipt) rather than waking a session about a stale message.
 const companyMentionOnlyReplayMaxAge = 24 * time.Hour
 
-// replayMentionOnlyPending re-runs the lane for every receipt that still
-// lists pending mention-only injections (codex r6 P1): the event was acked
-// at admission, Slack owes no redelivery, and the company sweep drives only
-// the company delivery. Called once after startup recovery opens the
-// barrier. A pending session whose binding has since been removed — or
-// that became a company member of the room — is dropped from the list.
-func (g *companyGateway) replayMentionOnlyPending() {
+// mentionOnlyReplay is a receipt with mention-only injections that the last
+// run left pending, or with a selection it did not finish.
+type mentionOnlyReplay struct {
+	r       *IngressReceipt
+	ev      slackMessageEvent
+	targets []mentionOnlyTarget
+	// keep holds the pending entries' OWN identifiers: an entry written
+	// under a session's old name and matched by its rebound binding must
+	// survive the prune in replayMentionOnly, or a restart before the
+	// replay's pending write loses it (codex r8 P2).
+	keep map[string]bool
+}
+
+// mentionOnlyReplays finds what the last run left on the mention-only road and
+// puts every line that waits there on record, in cfg.mentionOnlyOrder. The
+// start calls it before the admission barrier opens and before any of these
+// lines is posted: a line that found no older one on record would go ahead of
+// it (gp-pxpqs).
+func (g *companyGateway) mentionOnlyReplays() (replays []mentionOnlyReplay, err error) {
 	if g == nil || g.cfg.mentionOnly == nil {
-		return
+		return nil, nil
 	}
 	store := g.store()
 	if store == nil {
-		return
+		return nil, nil
 	}
 	receipts, err := store.List()
 	if err != nil {
-		log.Printf("company: mention-only replay scan failed: %v", err)
-		return
+		return nil, fmt.Errorf("mention-only replay scan: %w", err)
 	}
+	now := g.now()
 	for _, r := range receipts {
 		if len(r.MentionOnlyPending) == 0 && r.MentionOnlyLane == nil {
 			continue
 		}
-		if g.now().Sub(r.ReceivedAt) > companyMentionOnlyReplayMaxAge {
+		if now.Sub(r.ReceivedAt) > companyMentionOnlyReplayMaxAge {
 			continue
 		}
 		var ev slackMessageEvent
@@ -431,6 +450,40 @@ func (g *companyGateway) replayMentionOnlyPending() {
 				r.ID, len(r.MentionOnlyPending), r.MentionOnlyLane != nil)
 			continue
 		}
+		p := mentionOnlyReplay{r: r, ev: ev, keep: make(map[string]bool, len(r.MentionOnlyPending))}
+		var members map[string]bool
+		if room, ok := g.dirStore.Snapshot().RoomByChannel(r.Origin.TeamID, ev.Channel); ok {
+			members = g.companyMemberSessions(room)
+		}
+		bindings := g.cfg.mentionOnly.ForChannel(ev.Channel)
+		for _, pt := range r.MentionOnlyPending {
+			for _, b := range bindings {
+				if b.matchesSession(pt.SessionID) && !isCompanyMemberBinding(b, members) {
+					p.targets = append(p.targets, mentionOnlyTarget{binding: b, reason: pt.Reason})
+					p.keep[pt.SessionID] = true
+					// As in keepMentionOnlyOpen: one that is still looked for
+					// after ten minutes holds nothing.
+					if pt.NotThere || now.Sub(r.ReceivedAt) < companyLateLineAge {
+						g.cfg.mentionOnlyOrder.set(b.SessionID, ev.TS, true)
+					}
+					break
+				}
+			}
+		}
+		replays = append(replays, p)
+	}
+	return replays, nil
+}
+
+// replayMentionOnly re-runs the lane for every receipt that still lists
+// pending mention-only injections (codex r6 P1): the event was acked at
+// admission, Slack owes no redelivery, and the company sweep drives only the
+// company delivery. Called once after startup recovery opens the barrier. A
+// pending session whose binding has since been removed — or that became a
+// company member of the room — is dropped from the list.
+func (g *companyGateway) replayMentionOnly(replays []mentionOnlyReplay) {
+	for _, p := range replays {
+		r, ev := p.r, p.ev
 		if r.MentionOnlyLane != nil {
 			// The previous run exited between the ack and the lane's first
 			// write (citadel gate r7), or left its selection unfinished (failed
@@ -441,34 +494,17 @@ func (g *companyGateway) replayMentionOnlyPending() {
 			// pending entries, and this re-run selects those bindings again
 			// (sessions already reached are skipped; an entry it does not
 			// select again stays pending for the startup after).
-			g.replayMentionOnlyLane(r, ev)
+			g.goMentionOnly(func() {
+				defer g.letNewerLinesGo(p)
+				g.replayMentionOnlyLane(r, ev)
+			})
 			continue
 		}
-		var members map[string]bool
-		if room, ok := g.dirStore.Snapshot().RoomByChannel(r.Origin.TeamID, ev.Channel); ok {
-			members = g.companyMemberSessions(room)
-		}
-		bindings := g.cfg.mentionOnly.ForChannel(ev.Channel)
-		var targets []mentionOnlyTarget
-		// keep holds the pending entries' OWN identifiers: an entry written
-		// under a session's old name and matched by its rebound binding must
-		// survive the prune below, or a restart before the replay's pending
-		// write loses it (codex r8 P2).
-		keep := make(map[string]bool, len(r.MentionOnlyPending))
-		for _, pt := range r.MentionOnlyPending {
-			for _, b := range bindings {
-				if b.matchesSession(pt.SessionID) && !isCompanyMemberBinding(b, members) {
-					targets = append(targets, mentionOnlyTarget{binding: b, reason: pt.Reason})
-					keep[pt.SessionID] = true
-					break
-				}
-			}
-		}
-		if dropped := len(r.MentionOnlyPending) - len(targets); dropped > 0 {
+		if dropped := len(r.MentionOnlyPending) - len(p.targets); dropped > 0 {
 			if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 				kept := cur.MentionOnlyPending[:0:0]
 				for _, pt := range cur.MentionOnlyPending {
-					if keep[pt.SessionID] {
+					if p.keep[pt.SessionID] {
 						kept = append(kept, pt)
 					}
 				}
@@ -477,19 +513,28 @@ func (g *companyGateway) replayMentionOnlyPending() {
 				log.Printf("company: mention-only replay %s: could not drop %d unbound pending injection(s): %v", r.ID, dropped, err)
 			}
 		}
-		if len(targets) == 0 {
+		if len(p.targets) == 0 {
 			continue
 		}
-		log.Printf("company: mention-only replay chan=%s ts=%s — %d injection(s) left pending by the previous run", ev.Channel, ev.TS, len(targets))
-		origin, ev, targets := r.Origin, ev, targets
-		g.deliverWG.Add(1)
-		g.mentionOnlyWG.Add(1)
-		go func() {
-			defer g.deliverWG.Done()
-			defer g.mentionOnlyWG.Done()
+		log.Printf("company: mention-only replay chan=%s ts=%s — %d injection(s) left pending by the previous run", ev.Channel, ev.TS, len(p.targets))
+		origin := r.Origin
+		g.goMentionOnly(func() {
+			defer g.letNewerLinesGo(p)
 			explicit, _ := resolveAddressTarget(g.cfg, g.cfg.handleAliases, g.cfg.subteamAliases, ev.Text)
-			g.runMentionOnlyTargets(origin, ev, explicit, targets, false)
-		}()
+			g.runMentionOnlyTargets(origin, ev, explicit, p.targets, false)
+		})
+	}
+}
+
+// letNewerLinesGo ends what mentionOnlyReplays put on record for one receipt.
+// The lane takes out each line it finishes; this takes out one that it did not
+// take up again. During shutdown the lines keep their order to the end.
+func (g *companyGateway) letNewerLinesGo(p mentionOnlyReplay) {
+	if g.cfg.draining != nil && g.cfg.draining.Load() {
+		return
+	}
+	for _, t := range p.targets {
+		g.cfg.mentionOnlyOrder.set(t.binding.SessionID, p.ev.TS, false)
 	}
 }
 
@@ -497,8 +542,11 @@ func (g *companyGateway) replayMentionOnlyPending() {
 // admission intent was never settled. The envelope carries what selection
 // reads: the team, the delivering app, and that app's bot user.
 func (g *companyGateway) replayMentionOnlyLane(r *IngressReceipt, ev slackMessageEvent) {
-	room, ok := g.dirStore.Snapshot().RoomByChannel(r.Origin.TeamID, ev.Channel)
-	if !ok || len(g.mentionOnlyOutsiders(ev, room, false)) == 0 {
+	var outsiders []mentionOnlyBinding
+	if room, ok := g.dirStore.Snapshot().RoomByChannel(r.Origin.TeamID, ev.Channel); ok {
+		outsiders = g.mentionOnlyOutsiders(ev, room, true)
+	}
+	if len(outsiders) == 0 {
 		// No longer a company room, or no outsider binding left to serve.
 		g.settleMentionOnlyIntent(r.Origin)
 		return
@@ -511,7 +559,7 @@ func (g *companyGateway) replayMentionOnlyLane(r *IngressReceipt, ev slackMessag
 		env.Authorizations = []slackEventAuthorization{{UserID: r.MentionOnlyLane.BotUserID, IsBot: true}}
 	}
 	log.Printf("company: mention-only replay chan=%s ts=%s — the previous run exited before the lane recorded its selection; running it again", ev.Channel, ev.TS)
-	g.mentionOnlyForCompanyRoom(env, ev, room)
+	g.deliverMentionOnlyForCompanyRoom(env, ev, outsiders)
 }
 
 // sleepUnlessDraining waits d in short slices and gives up (false) as soon

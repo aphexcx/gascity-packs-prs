@@ -82,6 +82,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [Lines for seats and mention-only sessions](README.md#lines-for-seats-and-mention-only-sessions).
   A line with an unknown end now needs `--include-failed` in
   `gc slack company-redrive`.
+- **What the reviews of that change found** (gp-pxpqs). A look into a session
+  took a line for delivered when somebody had written its receipt id, or its
+  whole reminder, into a message; it now goes by the first lines of the line's
+  own reminder. On the mention-only road in company rooms a newer line could go
+  ahead of an older one after a restart, a first post that landed late could be
+  missed and the line posted again, and a restart began the ten minutes to the
+  mail again. A line that gc refuses for a day now ends on both roads, with a
+  mail. A name that fits several sessions, and a closed session, end a line at
+  once. `gc slack company-status --open` lists the lines that are not done, to be
+  read before going back to an older adapter.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post

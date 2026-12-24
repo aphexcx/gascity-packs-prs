@@ -622,8 +622,10 @@ line:
 - **gc put nothing into the session** (a prompt's hooks run there, the composer
   cannot be read or holds another text, other messages keep gc busy, gc is down
   or answers 409, 429 or 503). The line is posted again, at most 30 seconds
-  apart, until it lands. Newer lines of the same session wait behind it, also
-  after a restart.
+  apart, until it lands, for a day at most. Newer lines of the same session wait
+  behind it, also after a restart. Two answers with 409 end it at once, because
+  waiting does not help: the name fits several sessions, or the session is
+  closed.
 - **gc refused it in words the adapter does not know**, or refused it after an
   earlier post with no known end. The adapter looks for the line first, half a
   minute after the refusal, and posts it again when it finds it nowhere.
@@ -642,12 +644,19 @@ the session has read its input since. An idle session has. A session at work
 shows it by going on after a tool result: half a minute or more after a refusal,
 eight minutes or more after a post with no known end. Otherwise the line waits.
 
+A look knows the line by the first lines of its own reminder. The same words in
+somebody's message do not count. gc's queued block drops the marks between its
+reminders, so there a message can read like a reminder of its own. When the block
+holds more of them than gc says, the look proves nothing.
+
 Ten minutes after it came in, a line that is still looked for holds no newer
 line back. If gc never named the end of its post, or said that it pasted it, the
-line then ends as `unknown`. If gc refused it, the adapter goes on looking, every
-five minutes, for a day. For a session in another city, whose queue the adapter
-cannot read, and for a session that does not run Claude Code, whose input line
-and turns it cannot read, a look never shows that a line is absent.
+line then ends as `unknown`, but not before a look eight minutes after its last
+post. If gc refused it, the adapter goes on looking, every five minutes, for a
+day. A restart does not begin these times again. For a session in another city,
+whose queue the adapter cannot read, and for a session that does not run Claude
+Code, whose input line and turns it cannot read, a look never shows that a line
+is absent.
 
 A copy that did not land at once says first when the line was written. From
 three minutes on it begins with `LATE COPY, not a new message`.
@@ -675,11 +684,19 @@ Known limits:
 - On the mention-only road outside company rooms the waiting lines are kept in
   memory only. A restart ends them. An orderly one sets the warning sign and
   tries to send the mail; a crash does neither.
-- A person's line that gc refuses for 24 hours on the mention-only road is given
-  up, with a mail. So is a line on either road that was looked for that long.
+- A person's line that gc refuses for 24 hours is given up, with a mail. So is a
+  line that was looked for that long.
 - A company bot's line follows the same rules for an unknown end, but gives up
   after twelve tries, or after ten minutes on the mention-only road, and nobody
   is mailed.
+
+**Going back to an adapter without these rules.** It posts a line whose end is
+not known again without looking, so the session can get it twice, and it can give
+up a line that gc only refused so far. `gc slack company-status --open` lists
+every line on record that is not done, without its text. Go back when it lists
+nothing: stop the adapter, run it once more, then start the older one. If a line
+stays on the list, read it in Slack and look for it in the session first, and
+tell the session yourself what it does not have.
 
 ### Messages in flight across a session handoff
 
