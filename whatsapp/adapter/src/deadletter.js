@@ -26,6 +26,19 @@ export function safeConversationId(conversationId) {
   return kept.startsWith('.') ? `_${kept}` : kept;
 }
 
+// Every line on disk, a message once, for a reader beside the running adapter:
+// it changes nothing, and a line still being written is left out.
+export function readDeadLetters({ stateDir }) {
+  const dir = path.join(stateDir, DEAD_LETTER_DIR);
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const index = new Map();
+  for (const name of names.filter((n) => n.endsWith('.jsonl'))) {
+    for (const line of readLines(path.join(dir, name)).lines) if (line?.rid && !index.has(line.rid)) index.set(line.rid, line);
+  }
+  return [...index.values()];
+}
+
 export function createDeadLetters({ stateDir }) {
   const dir = path.join(stateDir, DEAD_LETTER_DIR);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -45,6 +58,9 @@ export function createDeadLetters({ stateDir }) {
     get: (rid) => index.get(rid),
     entries: () => [...index.values()],
     count: () => index.size,
+    // When the newest was given up (epoch ms), so a count that has stopped can
+    // be told from one that grows.
+    newestAt: () => [...index.values()].reduce((at, line) => (Number.isFinite(line.at) && line.at > at ? line.at : at), 0) || null,
     // Returns true when a line was written, false when the rid already had one.
     write(conversationId, line) {
       if (index.has(line.rid)) return false;

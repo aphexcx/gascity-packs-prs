@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased (held messages)
+
+- gc's answer `held` is understood: the session's input line already held text,
+  gc typed nothing and asks for the message to be kept. Until now the adapter
+  took it for no answer, tried once more and gave the message up, about 80
+  seconds after it came, and nobody was told. It now keeps the same copy and
+  tries again, at most a minute apart, until it lands or 24 hours have passed.
+  Later messages of the conversation wait behind it, in order.
+- The marked copy is tried again the same way when gc could not type it. One
+  failed try used to end it.
+- A message the adapter gives up on is told to the assistant, once: one mail
+  for all given up together, the ones that never arrived first. The new
+  `gc whatsapp inbound show` prints such a message and its reply command.
+- The dead-letter line keeps gc's last word (`last_step`) and whether a copy
+  may have reached the session (`reached`).
+- `gc whatsapp status` says when the newest message was given up.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The dead letters it already holds are not mailed. The gateway is not
+touched.
+
 ## Unreleased (gp-5ohlp)
 
 - A message gc still calls pending no longer waits for gc alone, so a handoff

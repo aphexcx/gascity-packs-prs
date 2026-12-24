@@ -51,12 +51,15 @@ export function tempDir(prefix = 'wa-') {
 export function createTestClock(dir, startMs = Date.parse('2026-11-04T15:00:00Z')) {
   const file = path.join(dir, 'clock');
   let now = startMs;
-  fs.writeFileSync(file, String(now));
+  // By rename: a child that reads while the file is rewritten in place finds
+  // it empty, and takes the time for 0.
+  const put = () => { fs.writeFileSync(`${file}.new`, String(now)); fs.renameSync(`${file}.new`, file); };
+  put();
   return {
     file,
     now: () => now,
-    set(ms) { now = ms; fs.writeFileSync(file, String(now)); },
-    advance(ms) { now += ms; fs.writeFileSync(file, String(now)); return now; },
+    set(ms) { now = ms; put(); },
+    advance(ms) { now += ms; put(); return now; },
   };
 }
 
@@ -609,6 +612,8 @@ export function adapterEnv({ dir, clock, gw, gc, extra = {} }) {
     WHATSAPP_KEEPER_WINDOW_STAMP_MS: '86400000',
     WHATSAPP_CITY_TZ: 'America/Chicago',
     GC_SERVICE_SOCKET: path.join(dir, 's.sock'),
+    // Never the host's own gc: the adapter mails with it.
+    GC_BIN: '/usr/bin/true',
     GC_SERVICE_URL_PREFIX: '/v0/city/test-city/svc/whatsapp',
     REGISTER_ON_START: 'true',
     ...extra,

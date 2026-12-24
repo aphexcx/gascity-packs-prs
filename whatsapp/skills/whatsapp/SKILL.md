@@ -171,6 +171,20 @@ copy after a crash or a lost response:
 If you already answered the message with that id, do nothing. Otherwise
 answer it as you would the original.
 
+## A mail about messages that never reached you
+
+`whatsapp adapter: 2 messages from an owner never reached you` comes from the
+adapter. It could not type those messages into your session and has stopped
+trying. Nobody told the owner. Read each one with the command in the mail:
+
+```
+gc whatsapp inbound show <ref>
+```
+
+Then answer it, late, with the reply command it prints, and say that you saw
+it late. For the ones the mail calls perhaps seen already, look in the
+conversation first: if you answered, do nothing.
+
 ## A delivery that failed
 
 A message reading

@@ -90,7 +90,7 @@ points at all of them.
 | `pack.toml` | one `proxy_process` service, `whatsapp`, private, `./adapter/run.sh`, health `/healthz` |
 | `city-fragment.toml` | `[[extmsg.default_route]] provider "whatsapp" agent "mayor"` (pack.toml cannot carry extmsg config) |
 | `adapter/` | Node 20+, plain `fetch`, no package dependency; the held link needs a built-in WebSocket, and a box without one polls; `run.sh` sources the env file and execs `node src/index.js` |
-| `commands/` | `gc whatsapp publish`, `invite`, `consent`, `hours`, `enroll`, `status`, `inbound resolve`, `inbound clear-gap` |
+| `commands/` | `gc whatsapp publish`, `invite`, `consent`, `hours`, `enroll`, `status`, `inbound show`, `inbound resolve`, `inbound clear-gap` |
 | `doctor/` | nine rows: env, dependencies, runtime, gateway, deadletters, held, restore, probes, keeper |
 | `tests/test_pack.py` | discovery, every doctor row failing closed, the verbs against a fake adapter |
 | `gateway/` | the Cloudflare Worker that holds the Meta keys (bead A's; not part of this pack's box side) |
@@ -185,8 +185,18 @@ is read that way (tolerated, never rewritten).
 - **pending with terminal true** is a TERMINAL HOLD: never posted again, never
   read back; `gc whatsapp inbound resolve <rid> --delivered|--dead` is the only
   way out.
+- **held** means the session's input line already held text: gc typed nothing
+  and asks for the message to be kept. The adapter posts the same copy again
+  after 1, 5 and 15 s and then every minute, until it lands or 24 hours have
+  passed since the first post (dead letter `held_deadline`). Later messages of
+  that conversation wait behind it, and the owner sees no blue ticks before it
+  lands. The journal line reads `failed` with `held: true`, so an adapter from
+  before this rule can still act on it.
 - **failed / partial** reposts plain under the same rid, at most three times,
-  then the dead letter `repost_bound`. **no_route** dead-letters at once.
+  then the dead letter `repost_bound`. A MARKED copy that failed with nothing
+  typed is tried again like a held one. **no_route** dead-letters at once; after
+  a held try it takes the marked copy's path below, since a later try may have
+  landed.
 - **No HTTP answer** (the 30 s client deadline, a reset, a refusal) is never
   re-posted on the ladder: the entry stays `posted` and takes THE IN-DOUBT RULE
   after the grace (deadline + 10 s). The ladder (1, 5, 15, 60 s) re-posts only
@@ -237,7 +247,18 @@ is read that way (tolerated, never rewritten).
   failed survives every compaction and its ack is re-driven at every start and
   every poll until the gateway confirms it. A kill between the file line and
   the journal line is repeated on restart from the file line, with no second
-  file line.
+  file line. The line also keeps what gc said last (`last_step`: `held`,
+  `failed`, `partial`, `pending`, `no_route`, `rejected`, `no_answer`) and
+  whether a copy may have reached the session (`reached`: `no` or `perhaps`).
+  The reason alone does not tell a lost message from one that arrived.
+- **The assistant is told, once.** A minute after the last dead letter, five
+  minutes after the first at the latest, one mail goes to the routed agent
+  (`gc mail send <agent> --notify --dedup <key>`): a line for each message that
+  never arrived, with sender, time and `gc whatsapp inbound show <ref>`, and
+  one line for those that may have arrived. It carries no message text, and
+  the owner is told nothing. What has been told stands in
+  `given-up-mail.json`; dead letters from before that file are not mailed.
+  While the input line is taken, the mail waits in the inbox as well.
 
 Each POST carries `provider_message_id`, `dedup_key` = the rid, the actor
 (`is_bot: false`, the profile name), `received_at` = the message time, and
@@ -430,7 +451,8 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp consent <conversation_id> --off\|--on` | the keeper's consent; `--off` on the owner's word, at once |
 | `gc whatsapp hours <conversation_id> --hours "..." --tz <zone>` \| `--clear` | the keeper's business hours; `--clear` removes them |
 | `gc whatsapp enroll --code <code> --name <city>` | enroll once; writes the credential 0600, prints nothing secret |
-| `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters |
+| `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters and when the newest was given up |
+| `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
 | `gc whatsapp inbound clear-gap <conversation_id>` | clear a restore gap and rebase the watermark |
 

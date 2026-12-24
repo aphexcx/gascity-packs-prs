@@ -11,7 +11,8 @@
 // boundary) -> POST /extmsg/inbound -> accepted (verdict, terminal,
 // sequence) -> on a delivered verdict the ack by id -> acknowledged. Pending
 // is read back on a schedule fixed by the accepted line, and settled sooner by
-// a look at the session's log or by the mayor's own answer; a terminal hold
+// a look at the session's log or by the mayor's own answer; a copy gc could
+// not type is kept and tried again until it lands; a terminal hold
 // waits for the operator; no answer leaves the entry posted for the in-doubt
 // rule; every dead entry owes its ack until the gateway confirms it.
 
@@ -107,6 +108,9 @@ export function verdictOf(delivery) {
   if (status === 'pending' && delivery.terminal === true) return { verdict: 'pending', terminal: true };
   if (status === 'pending') return { verdict: 'pending', terminal: false };
   if (members.some((m) => key(m?.status) === 'partial')) return { verdict: 'partial', terminal: false };
+  // The session's input line already held text, so gc typed nothing and asks
+  // for the message to be kept: a failure that no count of repeats bounds.
+  if (status === 'held') return { verdict: 'failed', terminal: false, held: true };
   if (members.some((m) => key(m?.status) === 'failed' || (key(m?.status) === 'delivered' && shortfall(m)))) {
     return { verdict: 'failed', terminal: false };
   }
@@ -660,7 +664,7 @@ export function createInbound({
     if (settled(rid)) return;
     const e = entries().get(rid);
     const delivery = answer?.delivery;
-    const { verdict, terminal } = verdictOf(delivery);
+    const { verdict, terminal, held } = verdictOf(delivery);
     observeDelivery(rid, delivery, terminal);
     const transcriptEntry = answer?.TranscriptEntry;
     const sequence = recordField(transcriptEntry, 'Sequence');
@@ -671,13 +675,14 @@ export function createInbound({
       nextAt.set(rid, (e.lastPosted?.at ?? clock()) + graceMs);
       return;
     }
-    const firstAcceptance = !e.everAccepted;
+    const firstAcceptance = !held && (!e.everAccepted || Boolean(e.accepted?.held));
     const watermarkBefore = journal.watermarks.get(e.conversationId)?.sequence;
     journal.append({
       t: 'accepted',
       rid,
       receipt_id: typeof delivery?.receipt_id === 'string' ? delivery.receipt_id : '',
       verdict,
+      held,
       terminal: terminal || undefined,
       sequence: Number.isSafeInteger(sequence) ? sequence : undefined,
       provider_message_id: recordField(transcriptEntry, 'ProviderMessageID') ?? pmidOfRid(rid),
@@ -695,7 +700,8 @@ export function createInbound({
       journal.append({ t: 'watermark', conversation_id: e.conversationId, ...wm });
     }
     // On gc's first acceptance the owner sees the read receipt (the blue
-    // ticks and the typing indicator). Best effort: it changes no state.
+    // ticks and the typing indicator), and not while gc holds the message.
+    // Best effort: it changes no state.
     if (firstAcceptance && e.kind === 'message') {
       gateway.read(pmidOfRid(rid)).catch((err) => log(`${ref(rid)}: read receipt failed (${err.message})`));
     }
@@ -709,9 +715,9 @@ export function createInbound({
 
   function neverSilentDeliveryKind(delivery, concluded) {
     const members = Array.isArray(delivery?.members) ? delivery.members : [];
-    const { verdict } = verdictOf(delivery);
+    const { verdict, held } = verdictOf(delivery);
     const wholePaste = concluded && verdict === 'pending' && members.length > 0 && members.every((m) => Number.isSafeInteger(m.expected_bytes) && m.expected_bytes > 0 && m.delivered_bytes >= m.expected_bytes);
-    return verdict === 'delivered' || wholePaste ? 'delivered' : definiteFailure(delivery) ? 'failed' : 'pending';
+    return verdict === 'delivered' || wholePaste ? 'delivered' : definiteFailure(delivery) && !held ? 'failed' : 'pending';
   }
 
   function observeDelivery(rid, delivery, concluded) {
@@ -737,9 +743,8 @@ export function createInbound({
         return;
       case 'failed':
       case 'partial': {
-        // At the bound the dead letter is due at once; below it, the next rung.
-        const reposts = e.lastPosted?.reposts ?? 0;
-        nextAt.set(rid, reposts >= REPOST_BOUND ? 0 : clock() + ladderDelay(reposts));
+        // advance() decides, and knows the rung.
+        nextAt.set(rid, 0);
         return;
       }
       case 'no_route':
@@ -751,6 +756,13 @@ export function createInbound({
   }
 
   // --- the chain step --------------------------------------------------------
+
+  // gc's last answer proves that this copy put nothing into the session, so
+  // the same copy may go again: every held copy, and a marked one that failed
+  // whole. An unmarked copy that failed keeps its bound of reposts.
+  function nothingTyped(e) {
+    return Boolean(e.accepted?.held || (e.markedPosted && e.accepted?.never_silent_definite_failure));
+  }
 
   async function advance(rid) {
     const e = entries().get(rid);
@@ -770,6 +782,14 @@ export function createInbound({
         return postEntry(rid, { marked: true, reposts: e.lastPosted?.reposts ?? 0 });
       case 'accepted:failed':
       case 'accepted:partial': {
+        if (nothingTyped(e)) {
+          if (now - (e.firstPosted?.at ?? now) >= PENDING_DEADLINE_MS) {
+            return deadLetter(rid, 'held_deadline', { detail: `gc could not type ${e.redelivered ? 'the marked copy' : 'the message'} into the session for 24 hours after the first post` });
+          }
+          const again = (e.accepted.at ?? 0) + ladderDelay(e.posts - 1);
+          if (now < again) { nextAt.set(rid, again); return undefined; }
+          return postEntry(rid, { marked: e.redelivered, reposts: e.lastPosted?.reposts ?? 0 });
+        }
         if (e.markedPosted) return deadLetter(rid, 'in_doubt', { detail: 'gc could not deliver the marked copy' });
         const reposts = e.lastPosted?.reposts ?? 0;
         if (reposts >= REPOST_BOUND) return deadLetter(rid, 'repost_bound', { detail: `gc answered ${e.accepted.verdict} after ${reposts} reposts` });
@@ -778,7 +798,8 @@ export function createInbound({
         return postEntry(rid, { marked: e.redelivered, reposts: reposts + 1 });
       }
       case 'accepted:no_route':
-        if (e.redelivered) return noRouteOnMarked(rid);
+        // After a held try no_route may be gc's word that a later one landed.
+        if (e.redelivered || e.everHeld) return noRouteOnMarked(rid);
         return deadLetter(rid, 'no_route', { detail: 'gc answered no_route: nobody is routed to this conversation (the default route to the mayor is missing?)' });
       default:
         return undefined;
@@ -1014,6 +1035,15 @@ export function createInbound({
     return reason === 'rejected' || reason === 'no_route' || (reason === 'repost_bound' && e.accepted?.never_silent_definite_failure === true);
   }
 
+  // The reason alone does not tell a lost message from one that arrived. What
+  // gc said last does, with whether any copy before may have landed.
+  function lastWord(e, reason) {
+    const line = e.last === 'accepted' ? e.accepted : null;
+    const step = reason === 'rejected' ? reason : line?.held ? 'held' : line?.verdict ?? 'no_answer';
+    const nothing = reason === 'rejected' || (line?.never_silent_definite_failure && !(step === 'no_route' && e.everHeld));
+    return { last_step: step, reached: nothing && !e.mayHaveLanded ? 'no' : 'perhaps' };
+  }
+
   async function deadLetter(rid, reason, { detail = '' } = {}) {
     if (settled(rid)) return;
     const e = entries().get(rid);
@@ -1021,6 +1051,7 @@ export function createInbound({
     deadLetters.write(e.conversationId, {
       rid,
       reason,
+      ...lastWord(e, reason),
       detail,
       conversation_id: e.conversationId,
       delivery_id: e.deliveryId,
@@ -1066,7 +1097,7 @@ export function createInbound({
     }
     if (state !== 'concluded') return schedule();
     observeDelivery(rid, answer.delivery, true);
-    const { verdict, terminal } = verdictOf(answer.delivery);
+    const { verdict, terminal, held } = verdictOf(answer.delivery);
     if (terminal) return afterVerdict(rid, verdict, terminal, answer.delivery);
     if (verdict === 'pending') { // gc's hold: stays on the schedule until gc forgets it
       pendingMembers.set(rid, membersOf(answer.delivery));
@@ -1077,7 +1108,7 @@ export function createInbound({
       log(`${ref(rid)}: concluded receipt without a usable delivery; the in-doubt rule`);
       return resolveInDoubt(rid);
     }
-    journal.append({ t: 'accepted', rid, receipt_id: receiptId, verdict, members: membersOf(answer.delivery), never_silent_definite_failure: definiteFailure(answer.delivery), never_silent_kind: neverSilentDeliveryKind(answer.delivery, true), via: 'readback', at: clock() });
+    journal.append({ t: 'accepted', rid, receipt_id: receiptId, verdict, held, members: membersOf(answer.delivery), never_silent_definite_failure: definiteFailure(answer.delivery), never_silent_kind: neverSilentDeliveryKind(answer.delivery, true), via: 'readback', at: clock() });
     return afterVerdict(rid, verdict, false, answer.delivery);
   }
 
@@ -1303,6 +1334,7 @@ export function createInbound({
       gaps: [...journal.gaps.values()].map((g) => ({ ...g, conversation_id: `...${lastFour(g.conversation_id)}` })),
       watermarks: journal.watermarks.size,
       dead_letters: deadLetters.count(),
+      dead_letters_newest_at: deadLetters.newestAt(),
       last_watermark_read_at: stats.lastWatermarkReadAt,
     };
   }

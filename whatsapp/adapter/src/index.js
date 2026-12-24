@@ -27,6 +27,7 @@ import { pathToFileURL } from 'node:url';
 
 import { createClock } from './clock.js';
 import { createDeadLetters } from './deadletter.js';
+import { createGivenUpMail } from './given-up.js';
 import { createGatewayClient } from './gateway.js';
 import { createGcClient } from './gc.js';
 import { createInbound } from './inbound.js';
@@ -314,6 +315,7 @@ export async function main() {
     localAgent: cfg.routeAgent, gcBin: cfg.gcBin, clock, log,
     post: (message, line, canPost) => publisher.notice(message.conversation, line, `never-silent:${message.id}:${message.created}`, canPost),
   });
+  const givenUp = createGivenUpMail({ stateDir: cfg.stateDir, deadLetters, agent: cfg.routeAgent, gcBin: cfg.gcBin, clock, log });
   const publisher = createPublisher({
     stopwatch,
     stateDir: cfg.stateDir,
@@ -397,6 +399,7 @@ export async function main() {
     try {
       await inbound.tick();
       void notices.poll().catch(() => log('never-silent: poll failed; durable state retained'));
+      void givenUp.poll();
     } catch (err) {
       log(`tick failed: ${err.message}`);
     }

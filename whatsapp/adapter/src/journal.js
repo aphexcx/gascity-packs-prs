@@ -15,7 +15,8 @@
 //                  delivery under gc conversation wa_id, so the fold reads that wa_id as the
 //                  line's conversation (TOLERATED, never rewritten; gp-g02t).
 //   posted        {rid, at, reposts, boundary, marked}       before each POST /extmsg/inbound
-//   accepted      {rid, receipt_id, verdict, terminal, sequence, members, via, at}
+//   accepted      {rid, receipt_id, verdict, held?, terminal, sequence, members, via, at}
+//                  held: gc typed nothing because the input line was taken; verdict is then failed
 //   redelivered   {rid, at}                                  before the one marked copy
 //   held_terminal {rid, receipt_id, members, at}
 //   dead          {rid, reason, at}                          after the dead-letter file line
@@ -60,6 +61,8 @@ function entryFor(fold, rid) {
       lastPosted: null,
       accepted: null,
       everAccepted: false,
+      everHeld: false,
+      mayHaveLanded: false,
       redelivered: false,
       markedPosted: false,
       held: null,
@@ -103,6 +106,8 @@ export function applyLine(fold, line) {
     case 'posted': {
       const e = entryFor(fold, line.rid);
       e.posts += 1;
+      // The copy before this one: only gc's word that nothing landed clears it.
+      if (e.last === 'accepted' && !e.accepted.never_silent_definite_failure) e.mayHaveLanded = true;
       if (!e.firstPosted) e.firstPosted = line;
       e.lastPosted = line;
       if (line.marked) e.markedPosted = true;
@@ -113,6 +118,7 @@ export function applyLine(fold, line) {
       const e = entryFor(fold, line.rid);
       e.accepted = line;
       e.everAccepted = true;
+      if (line.held) e.everHeld = true;
       if (Array.isArray(line.members) && line.members.length) e.members = line.members;
       e.last = 'accepted';
       // An accepted-pending line with terminal true IS held_terminal to the
@@ -132,6 +138,7 @@ export function applyLine(fold, line) {
     case 'redelivered': {
       const e = entryFor(fold, line.rid);
       e.redelivered = true;
+      e.mayHaveLanded = true;
       e.last = 'redelivered';
       return;
     }
