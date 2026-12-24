@@ -894,6 +894,9 @@ type config struct {
 	// turn-dedup (item 5). Nil-safe: nil preserves the historical
 	// double-dispatch behavior.
 	bindingCheck *bindingCheckCache
+	// sessionIdentities remembers which session an id is, for posts.
+	// Nil-safe: nil asks gc every time.
+	sessionIdentities *sessionIdentities
 	// eventWG tracks the detached per-event processing goroutines
 	// spawned by handleSlackEvents so shutdown can await them BEFORE
 	// draining the coalescer: an event still in flight when flushAll
@@ -2071,6 +2074,7 @@ func main() {
 	// shares one component. It needs only gc's address, the city, the
 	// gate switch and the drain flag, all set by now.
 	cfg.receiptFollowUps = receiptFollowUpsFor(cfg)
+	cfg.sessionIdentities = newSessionIdentities()
 	companyGW := newCompanyGateway(cfg, companyDirStore, companyBindStore, receipts)
 	if rerr != nil {
 		companyGW.setStoreError(rerr)
@@ -2207,6 +2211,7 @@ func main() {
 	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/publish", handlePublish(cfg, identityReg, userAliases, newPublishDedupCache(publishDedupTTL)))
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
+	internalMux.HandleFunc("POST /internal/mentions", userAliases.handleMentions)
 	internalMux.HandleFunc("/publish-file", handlePublishFile(cfg, identityReg))
 	internalMux.HandleFunc("/react", handleReact(cfg))
 	internalMux.HandleFunc("POST /open-group", handleOpenGroup(cfg))
@@ -2226,7 +2231,6 @@ func main() {
 	// plus the Phase 5 body-redaction hook (`gc slack company-redact`).
 	// Registered only when the company gateway is wired.
 	if cfg.companyGateway != nil {
-		internalMux.HandleFunc("/internal/company/reply-bots", cfg.companyGateway.handleCompanyReplyBots)
 		internalMux.HandleFunc("/internal/company/receipts", cfg.companyGateway.handleCompanyReceipts)
 		internalMux.HandleFunc("/internal/company/redrive", cfg.companyGateway.handleCompanyRedrive)
 		internalMux.HandleFunc("/internal/company/redact", cfg.companyGateway.handleCompanyRedact)
@@ -2972,6 +2976,10 @@ func handlePublish(cfg config, reg *identityRegistry, userAliases *userAliasMap,
 				}
 			}
 		} else {
+			if seat.LookupFailed {
+				ownAppErr = ownAppErrSessionLookup
+				log.Printf("WARN: publish: gc did not say which session %s is; posting on the switchboard app conv=%s", identitySessionID, req.Conversation.ConversationID)
+			}
 			var identityApplied string
 			post, identityApplied = applySwitchboardIdentity(basePost)
 			// text= is the request length; posted= includes the alias rewrite.
@@ -3259,6 +3267,10 @@ func handlePublishFile(cfg config, reg *identityRegistry) http.HandlerFunc {
 				postedAppID = seat.Agent.AppID
 			}
 		} else {
+			if seat.LookupFailed {
+				ownAppErr = ownAppErrSessionLookup
+				log.Printf("WARN: publish-file: gc did not say which session %s is; uploading on the switchboard app conv=%s", identitySessionID, req.Conversation.ConversationID)
+			}
 			attempt = runUpload(cfg.slackBotToken)
 			if attempt.transportErr == nil && !attempt.refused {
 				postedAs = "switchboard"
@@ -5038,9 +5050,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				seenClaimIDs[t.claimSessionID] = true
 			}
 		}
+		asking := cfg
+		asking.sessionIdentities = nil // a poster may have closed since: a wake never uses the memory
 		for _, poster := range ownThreadPosters {
-			seat, ok := resolvePublishSeat(cfg, poster)
-			if !ok {
+			seat, ok := resolvePublishSeat(asking, poster)
+			if !ok || seat.PostsOnly {
 				continue
 			}
 			if seat.CanonicalID != "" && seenClaimIDs[seat.CanonicalID] {
