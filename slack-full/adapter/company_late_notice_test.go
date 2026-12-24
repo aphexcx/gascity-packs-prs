@@ -313,10 +313,12 @@ func TestNoMailForALineInTimeOrOfABot(t *testing.T) {
 	}
 	r := &IngressReceipt{ID: "in-x", ReceivedAt: h.now().Add(-time.Hour), Targets: map[string]TargetDelivery{
 		"a": {Session: "ollie-main", Kind: wakeKindPeerInput, Status: companyTargetFailed},
-		"b": {Session: "", Kind: wakeKindTargeted, Status: companyTargetFailed}, // an agent without a session
+		"b": {Session: "", Kind: wakeKindTargeted, Status: companyTargetFailed},                              // an agent without a session
+		"c": {Session: "ollie-main", Kind: wakeKindPeerInput, Status: companyTargetPending, BehindCut: true}, // told about when it ends
 	}}
-	h.gw.tellAboutLateLines(r)
-	h.wait()
+	if due, late := lateTargets(r, h.now()); len(due) != 0 || late {
+		t.Errorf("due = %+v, late = %t, want nobody told and no sign", due, late)
+	}
 	if sent := spy.all(); len(sent) != 0 || len(signs(acks)) != 0 {
 		t.Fatalf("mails = %+v, signs = %v, want none", sent, signs(acks))
 	}

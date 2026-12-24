@@ -1,12 +1,42 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
+
+// A receipt goes on naming the earlier run until its line was looked for: when the
+// switchboard's copy takes the lane over, and when the lane writes its choice down
+// (gp-df84w).
+func TestReceiptKeepsTheRunThatMayHavePosted(t *testing.T) {
+	df, bf := baseDirectoryFile(), baseBindingsFile()
+	h := newCompanyHarness(t, "http://127.0.0.1:1", &df, &bf, 4)
+	h.gw.cfg.slackAppID = "A0SWITCH"
+	origin := baseOrigin()
+	raw, _ := json.Marshal(humanMessage(origin.TS, "hi"))
+	r := &IngressReceipt{Origin: origin, Event: raw, Status: ingressStatusReceived, MentionOnlyLane: &MentionOnlyLaneIntent{AppID: "A0PERSONA", Run: "earlier"}}
+	if created, _, err := h.receipts.Admit(r); err != nil || !created {
+		t.Fatalf("admit: %v %v", created, err)
+	}
+	replayed := func() bool {
+		targets := h.gw.mentionOnlyAlreadyReached(origin, []mentionOnlyTarget{{binding: mentionOnlyBinding{SessionID: "one"}}})
+		return len(targets) == 1 && targets[0].replayed
+	}
+	if err := h.gw.adoptMentionOnlyIntent(slackEventEnvelope{APIAppID: "A0SWITCH"}, r); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.receipts.Get(origin); got.MentionOnlyLane == nil || got.MentionOnlyLane.AppID != "A0SWITCH" || !replayed() {
+		t.Errorf("after the switchboard's copy: lane=%+v, want its app and the earlier run", got.MentionOnlyLane)
+	}
+	h.gw.recordMentionOnlyOutcome(origin, nil, h.gw.mentionOnlyAlreadyReached(origin, []mentionOnlyTarget{{binding: mentionOnlyBinding{SessionID: "one"}}}), false, false)
+	if got, _ := h.receipts.Get(origin); got.MentionOnlyLane != nil || len(got.MentionOnlyPending) != 1 || !replayed() {
+		t.Errorf("after the lane's choice: lane=%+v pending=%+v, want one entry that is looked for", got.MentionOnlyLane, got.MentionOnlyPending)
+	}
+}
 
 // Tags of a bot that were held back ride on the next one. In the minimal form
 // the reminder still begins with the message it is about, so that a look
