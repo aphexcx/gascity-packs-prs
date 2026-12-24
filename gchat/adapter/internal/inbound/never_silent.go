@@ -78,7 +78,7 @@ func ReconcileNeverSilent(l *ledger.Ledger, notices *neversilent.Engine) error {
 			continue
 		}
 		for _, part := range send.Parts {
-			if part.MessageName != "" && strings.TrimSpace(part.Text) != "" && !part.SentAt.IsZero() {
+			if part.MessageName != "" && part.HasWords() && !part.SentAt.IsZero() {
 				if err := notices.Act(send.Space, "", send.Request.SessionID, part.SentAt); err != nil {
 					return err
 				}

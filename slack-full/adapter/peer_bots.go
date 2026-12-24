@@ -492,12 +492,25 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 
 	// Self-guard, declared ids: our own posts must never come back to us
 	// (safety rule 1), even when the operator misconfigures the allowlist
-	// with our own app.
+	// with our own app. Outside company rooms, a post authored by any loaded
+	// directory agent's app is also this adapter's own (gp-bs9bt item 6).
 	if cfg.slackAppID != "" && authorAppID == cfg.slackAppID {
 		return
 	}
 	if env.APIAppID != "" && authorAppID == env.APIAppID {
 		return
+	}
+	var companyDir *CompanyDirectory
+	if cfg.companyGateway != nil && cfg.companyGateway.dirStore != nil {
+		companyDir = cfg.companyGateway.dirStore.Snapshot()
+	}
+	if companyDir != nil {
+		if _, ok := companyDir.AgentByAppID(authorAppID); ok {
+			return
+		}
+		if _, ok := companyDir.AgentByBotUserID(msg.User); ok {
+			return
+		}
 	}
 
 	allowPriorityBot := cfg.ackedDelivery != nil && cfg.ackedDelivery.AllowPriorityUserBotPost(msg.User)
@@ -573,6 +586,17 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		}
 		if len(selfUserIDs) > 0 {
 			provenNotSelf = true
+		}
+	}
+	// Directory agent self-guard on resolved ids: kept separate from
+	// selfAppIDs/selfUserIDs above so provenNotSelf still requires proving the
+	// author is not the switchboard itself.
+	if companyDir != nil {
+		if _, ok := companyDir.AgentByAppID(info.AppID); ok {
+			return // resolved author IS a loaded directory agent's app
+		}
+		if _, ok := companyDir.AgentByBotUserID(info.UserID); ok {
+			return // resolved author IS a loaded directory agent's bot user
 		}
 	}
 	// Corroborate event-declared identifiers against the resolution, same

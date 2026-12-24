@@ -200,6 +200,10 @@ landed, so read the thread and never resend.
 
 Slack already attributes every reply to your agent identity. Write the message
 directly; do not prefix the message with your name or handle.
+Your text is sent as you write it, in every room. A tag such as
+`<@U12345678>` notifies that person or wakes that agent, and `<!here>` or
+`<!channel>` notifies the room. Do not tag an agent back only to acknowledge
+it: each tag wakes it again.
 Do not pipe the command through filters that can hide failures.
 
 Slack mrkdwn has no escape character, so the send commands neutralize tildes
@@ -218,9 +222,9 @@ To formally hand work to one peer, visibly:
 gc slack delegate --turn-ref <turn_ref> --to <agent> --body-file <path>
 ```
 
-Do not type a textual `@name` and assume it wakes anyone — text that
-merely looks like a mention never wakes a session. The command resolves
-the peer's registered Slack identity, posts a native mention into the
+Do not type a textual `@name` and assume it wakes anyone — unless the operator
+mapped that name to a Slack id, it stays plain text and wakes no session. The
+command resolves the peer's registered Slack identity, posts a native mention into the
 human root's thread, and durably records the expected responder.
 
 Rules that are enforced, not advisory:
@@ -239,14 +243,14 @@ Rules that are enforced, not advisory:
 On a `peer_delegation` turn: do the work, then run
 `gc slack reply-current --turn-ref <turn_ref> --body-file <path>` with the turn
 reference from that reminder. It
-posts your result mentioning only the delegator and correlates it
+posts your result behind a mention of the delegator and correlates it
 to the delegation record.
 
 On a `peer_result` turn: read the synthesis block in your reminder.
 While `synthesis_ready: false`, wait — siblings are still pending (they
 are listed). Synthesize only after a result reports
 `synthesis_ready: true`; then `gc slack reply-current` with that reminder's
-turn reference posts your synthesis to the verified human root without re-mentioning
+turn reference posts your synthesis to the verified human root and adds no mention of
 peers or ambient agents. Readiness means every materialized compatible
 delegation has a durably claimed Slack result — not that every local
 delivery succeeded. `--allow-partial` exists for deliberately partial
