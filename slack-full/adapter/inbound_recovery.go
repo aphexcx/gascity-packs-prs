@@ -2217,7 +2217,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			continue
 		}
 		if e.DeadLetteredAt.IsZero() {
-			e.NextAttemptAt = now.Add(r.retryDelay(e.RetryStep, receipt, err))
+			e.NextAttemptAt = now.Add(r.heldRetryDelay(e, receipt, err))
 			if deadline := e.HeldAt.Add(r.bound); e.NextAttemptAt.After(deadline) {
 				e.NextAttemptAt = deadline
 			}
@@ -2640,9 +2640,11 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 			return receipt, errRecoveryUncertain, false
 		}
 		// An unknown ID cannot prove the original paste never happened.
-		if err != nil || state != receiptPollConcluded || verdict == receiptNoRoute {
+		if err != nil || state != receiptPollConcluded {
 			return deliveryReceipt{present: true, id: e.PendingReceiptID, status: "pending"}, err, false
 		}
+		// No route at the end of a wait: nobody was there and nothing landed,
+		// as when the session restarted. The next try posts the line again.
 		if verdict != receiptUnconfirmed {
 			return receipt, nil, false
 		}
@@ -2991,7 +2993,9 @@ func (r *inboundRecovery) updateNotices() {
 		text := fmt.Sprintf("Delivery has been held since %s; %s for up to %s.", n.Since.UTC().Format(time.RFC3339), action, r.bound)
 		if !n.HoldQueued && r.recordNotice != nil {
 			n.restoreMessageTS(channel, entries)
-			n.queueReport("held", text)
+			if !r.coalescer.toldStall(channel) {
+				n.queueReport("held", text)
+			}
 			n.HoldQueued = true
 		}
 		var ts string

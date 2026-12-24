@@ -1070,6 +1070,7 @@ func enterBackoff(c *inboundCoalescer, channel string, n int) {
 func TestScheduleTable(t *testing.T) {
 	const window = time.Minute
 	real := testPending("C1", "1.0", "real")
+	real.inbound.Actor.IsBot = true // a person's line pulls the deadline in: person_pace_test.go
 	riding := testPending("C1", "0.5", "reaction riding an armed window")
 	riding.reaction = true
 	rows := []struct {
