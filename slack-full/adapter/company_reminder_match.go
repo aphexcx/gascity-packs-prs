@@ -109,15 +109,17 @@ func (m lineMatch) inHook(text string) (stands, may, short bool) {
 // company reminder's own list of earlier messages has two words there.
 var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 
-// senderLine is the first line of a compact reminder with its sender's below it. A
-// name can begin with a word in brackets, and that line is no item's start.
-var senderLine = regexp.MustCompile(`(?m)^New message in shared conversation [^\n]*:\n\n- `)
+// senderLine is an item that begins as a compact reminder, down to its sender's
+// line. A name can begin with a word in brackets, and that line is no item's start.
+// The same header elsewhere is somebody's text and takes no item's start away.
+var senderLine = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] \n*(?:(?:` + regexp.QuoteMeta(lateCopyMark) + `|` + regexp.QuoteMeta(triedAgainMark) + `)[^\n]*\n)?` +
+	`New message in shared conversation [^\n]*:\n\n(- )[^\n]* \((?:human|agent)[^\n]*\): `)
 
 // queuedStarts finds where the items of gc's queued block start.
 func queuedStarts(body string) (starts [][]int) {
 	senders := map[int]bool{}
-	for _, s := range senderLine.FindAllStringIndex(body, -1) {
-		senders[s[1]-len("- ")] = true
+	for _, s := range senderLine.FindAllStringSubmatchIndex(body, -1) {
+		senders[s[2]] = true
 	}
 	for _, s := range queuedReminderStart.FindAllStringIndex(body, -1) {
 		if !senders[s[0]] {
@@ -136,7 +138,8 @@ func queuedStarts(body string) (starts [][]int) {
 func (m lineMatch) inReminder(text string) (stands, may bool) {
 	n, body, queued := ingestionQueuedPreamble(text)
 	if !queued {
-		return m.own(withoutLateMark(text), strings.Contains(text, reminderClose))
+		own, _, whole := strings.Cut(text, reminderClose)
+		return m.own(withoutLateMark(text), whole && !strings.Contains(own, reminderOpen)) // another's end is not its own
 	}
 	body, behind, closed := strings.Cut(body, reminderClose)
 	starts := queuedStarts(body)

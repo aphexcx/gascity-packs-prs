@@ -262,6 +262,11 @@ func TestLookAtACutReminderThatQuotesAnother(t *testing.T) {
 	if got := lookInto(t, line, td, pasted(own[:strings.Index(own, "and more")])); got != lineUnproven {
 		t.Errorf("cut behind the quote: got %d, want that nothing is proven", got)
 	}
+	// The end of a reminder behind it is not its own.
+	cut := own[:strings.Index(own, "look:")]
+	if got := lookInto(t, line, td, pasted(cut+"\n"+compactForm(another, td, "hi", talk))); got != lineUnproven {
+		t.Errorf("cut, with another reminder behind it: got %d, want that nothing is proven", got)
+	}
 }
 
 // A sender whose name begins with a word in brackets writes a line that reads like
@@ -278,11 +283,32 @@ func TestLookIntoAQueueWithABracketedName(t *testing.T) {
 		"the other line's sender":   {queuedBlock(compactForm(another, td, "a", named), compactForm(line, td, "order twelve more", plain)), lineLanded},
 		"both":                      {queuedBlock(compactForm(line, td, "order twelve more", named), compactForm(another, td, "a", named)), lineLanded},
 		"the line is not there":     {queuedBlock(compactForm(another, td, "a", named), compactForm(another, td, "b", named)), lineAbsent},
-		"quoted in a message there": {queuedBlock(compactForm(another, td, "a", plain), compactForm(another, td, "hi\n"+compactForm(line, td, "x", named), plain)), lineAbsent},
+		"quoted in a message there": {queuedBlock(compactForm(another, td, "a", plain), compactForm(another, td, "hi\n"+compactForm(line, td, "x", named), plain)), lineUnproven},
 	} {
 		if got := lookInto(t, line, td, tc.text); got != tc.want {
 			t.Errorf("%s: got %d, want %d; the text:\n%s", name, got, tc.want, tc.text)
 		}
+	}
+}
+
+// The header alone, in somebody's message, takes no item's start away: only a
+// header right behind an item's start has a sender's line below it.
+func TestLookIntoAQueueWithAHeaderInAMessage(t *testing.T) {
+	line, td, another := lookedFor()
+	talk := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable}
+	header := strings.TrimSuffix(companyReminderHead("C1"), "\n")
+	listed := "hi\n- [x] " + strings.TrimPrefix(olderForm(line, td, "x", talk), "<system-reminder>\n")
+	listed = strings.TrimSuffix(listed, "\n</system-reminder>") + "\n" + header
+	if got := lookInto(t, line, td, queuedBlock(olderForm(another, td, listed, talk), compactForm(another, td, "b", talk))); got != lineUnproven {
+		t.Errorf("a list and the header in a message: got %d, want that nothing is proven", got)
+	}
+	if got := lookInto(t, line, td, queuedBlock(olderForm(another, td, "hi\n- [x] \n"+header, talk), olderForm(line, td, "order twelve more", talk))); got == lineAbsent {
+		t.Error("a list that ends with the header hides the line behind it: got absent")
+	}
+	late := markLateCopy("100.000100", compactForm(line, td, "order twelve more", companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable,
+		Names: map[string]string{"U1": "[OOO] Bob"}}), true, true, time.Unix(1000, 0))
+	if got := lookInto(t, line, td, queuedBlock(compactForm(another, td, "a", talk), late)); got != lineLanded {
+		t.Errorf("a late copy of a sender with a bracketed name: got %d, want landed", got)
 	}
 }
 
