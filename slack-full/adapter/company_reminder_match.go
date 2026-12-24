@@ -22,12 +22,12 @@ const (
 // it.
 var pasteMark = regexp.MustCompile(`^<pasted_content id="([^"\n]+)">\n`)
 
-// lineMatch recognizes one line. own looks at one whole reminder: is it the
-// line's, or may it be? begins goes by a reminder's first lines alone, where
-// nobody can say how far it goes, and anywhere looks at a text in which nobody can
-// tell a reminder from a quote.
+// lineMatch recognizes one line. own looks at one reminder, which is whole when
+// its end is there: is it the line's, or may it be? begins goes by a reminder's
+// first lines alone, where nobody can say how far it goes, and anywhere looks at a
+// text in which nobody can tell a reminder from a quote.
 type lineMatch struct {
-	own              func(reminder string) (is, may bool)
+	own              func(reminder string, whole bool) (is, may bool)
 	begins, anywhere func(text string) bool
 }
 
@@ -109,6 +109,24 @@ func (m lineMatch) inHook(text string) (stands, may, short bool) {
 // company reminder's own list of earlier messages has two words there.
 var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 
+// senderLine is the first line of a compact reminder with its sender's below it. A
+// name can begin with a word in brackets, and that line is no item's start.
+var senderLine = regexp.MustCompile(`(?m)^New message in shared conversation [^\n]*:\n\n- `)
+
+// queuedStarts finds where the items of gc's queued block start.
+func queuedStarts(body string) (starts [][]int) {
+	senders := map[int]bool{}
+	for _, s := range senderLine.FindAllStringIndex(body, -1) {
+		senders[s[1]-len("- ")] = true
+	}
+	for _, s := range queuedReminderStart.FindAllStringIndex(body, -1) {
+		if !senders[s[0]] {
+			starts = append(starts, s)
+		}
+	}
+	return starts
+}
+
 // inReminder looks at one reminder from behind its opening tag on. gc's queued
 // block is one that holds n others without their tags, so a message in it can
 // hold a line that reads like the start of one more. Then nobody can say where one
@@ -118,10 +136,10 @@ var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 func (m lineMatch) inReminder(text string) (stands, may bool) {
 	n, body, queued := ingestionQueuedPreamble(text)
 	if !queued {
-		return m.own(withoutLateMark(text))
+		return m.own(withoutLateMark(text), strings.Contains(text, reminderClose))
 	}
 	body, behind, closed := strings.Cut(body, reminderClose)
-	starts := queuedReminderStart.FindAllStringIndex(body, -1)
+	starts := queuedStarts(body)
 	if !closed || len(starts) == 0 || starts[0][0] != 0 {
 		return false, true
 	}
@@ -137,7 +155,7 @@ func (m lineMatch) inReminder(text string) (stands, may bool) {
 		if i+1 < len(starts) {
 			end = starts[i+1][0]
 		}
-		is, maybe := m.own(withoutLateMark(body[s[1]:end]))
+		is, maybe := m.own(withoutLateMark(body[s[1]:end]), true)
 		stands, may = stands || is, may || maybe
 	}
 	return stands, may
@@ -164,8 +182,9 @@ var olderReminder = regexp.MustCompile(`^Slack (?:company room|direct message to
 // reference in its Reply line, which is the same in every post of a line to one
 // session (companyTurnReference). That line stands behind the sender's text, so
 // the reminder's last one is its own, and where it stands the text was given too.
-// Without one the reminder is cut, and nobody can say whose it is. Nor when it
-// carries the same message under another reference.
+// When the reminder is cut, a Reply line in it can be a quote, and nobody can say
+// whose it is. Nor when it carries the same message under another reference, or
+// with none: gc's own reminders begin the same way.
 //
 // The older form has the receipt in its third line. Sessions still hold such
 // lines after an update, and the adapter before it can have posted this one.
@@ -176,7 +195,7 @@ func companyLineMatch(r *IngressReceipt, td TargetDelivery) lineMatch {
 	anywhere := func(s string) bool {
 		return strings.Contains(s, receipt) || strings.Contains(s, strings.TrimSuffix(reply, "\n"))
 	}
-	own := func(reminder string) (is, may bool) {
+	own := func(reminder string, whole bool) (is, may bool) {
 		reminder, behind, _ := strings.Cut(reminder, reminderClose)
 		may = anywhere(behind)
 		switch {
@@ -187,16 +206,12 @@ func companyLineMatch(r *IngressReceipt, td TargetDelivery) lineMatch {
 		case !strings.HasPrefix(reminder, compact):
 			return false, may || anywhere(reminder)
 		}
-		at := strings.LastIndex(reminder, "\n"+companyReplyStart)
-		if at < 0 {
-			return false, true
-		}
-		if strings.HasPrefix(reminder[at+1:], reply) {
+		if at := strings.LastIndex(reminder, "\n"+companyReplyStart); at >= 0 && strings.HasPrefix(reminder[at+1:], reply) {
 			return true, false
 		}
-		id := strings.LastIndex(reminder[:at], "\n"+companyMessageIDStart)
+		id := strings.LastIndex(reminder, "\n"+companyMessageIDStart)
 		same := id >= 0 && (strings.HasPrefix(reminder[id:], message+"\n") || strings.HasPrefix(reminder[id:], message+" "))
-		return false, may || same
+		return false, may || !whole || same
 	}
 	return lineMatch{own: own, begins: older.MatchString, anywhere: anywhere}
 }
@@ -210,7 +225,7 @@ func mentionOnlyMatch(inbound externalInboundMessage) lineMatch {
 	channel := regexp.QuoteMeta(neutralizeMarkupBoundaries(inbound.Conversation.ConversationID))
 	head := regexp.MustCompile(`^(?:Slack mention-only room delivery: [^\n]* in (?:[^\n]* \()?` + channel + `\)? \(ts=` + regexp.QuoteMeta(ts) + `; thread=[^\n;)]*\)` +
 		`|\[(?:[^\n;]* \()?` + channel + `\)?; [^\n]*; ts=` + regexp.QuoteMeta(ts) + `\])\n`)
-	return lineMatch{own: func(s string) (is, may bool) { return head.MatchString(s), false }, begins: head.MatchString, anywhere: func(s string) bool {
+	return lineMatch{own: func(s string, _ bool) (is, may bool) { return head.MatchString(s), false }, begins: head.MatchString, anywhere: func(s string) bool {
 		return strings.Contains(s, "ts="+ts+"; thread=") || strings.Contains(s, "; ts="+ts+"]")
 	}}
 }

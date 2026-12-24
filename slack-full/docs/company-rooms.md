@@ -361,8 +361,9 @@ reason given:
 
 The header, the `Message id` line and the `Reply:` line are also what a look into
 a session goes by when gc never said how a post ended
-(`adapter/company_reminder_match.go`). A line that the look does not know in its
-new form is taken for absent and posted twice, so the two change together.
+(`adapter/company_reminder_match.go`). When the form changes and the look does
+not, a line that landed ends as unknown at best and is posted twice at worst, so
+the two change together.
 
 Context lines (the verified root and the excerpt) appear in the channel
 path's thread-context form: lines the session already had collapse to
@@ -400,7 +401,9 @@ rendered with.
 The author names freeze with the hydration. Each target's view (the lines
 counted, whether K5 rides, and the context it counted for) freezes on the
 receipt right before the target's first POST, after the session guard, so a
-redrive renders the same bytes under the same Idempotency-Key. A target whose
+redrive renders the same bytes under the same Idempotency-Key. Only the mark of
+a late copy, which names its age, comes before them; gc does not know the key of
+a session message, so it does not refuse such a copy. A target whose
 session goes missing drops its view (gc releases the key for a missing
 session): the session that answers next, re-resolved or materialized, gets a
 view of its own. A redrive that finds the session in a new context (a new

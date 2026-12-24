@@ -19,9 +19,11 @@ import (
 // with its reason beside it; nothing else is kept.
 //
 // Determinism: a redrive under the same Idempotency-Key must render the same
-// bytes (gc hashes the body with the key and answers 422 to a mismatch), so
-// the renderer reads only frozen inputs — the receipt's hydration (with the
-// author names resolved when it froze) and the target's frozen view.
+// bytes, so the renderer reads only frozen inputs — the receipt's hydration (with
+// the author names resolved when it froze) and the target's frozen view. Only the
+// mark of a late copy comes before them and names its age (markWrittenAt). gc does
+// not know the key of a session message; a route of gc's that does would answer
+// 422 to such a copy.
 
 // companyReminderTrustLine is K4. Kept: company rooms carry text from people
 // outside the operator's team and from other agents, read by seats that can
@@ -478,7 +480,11 @@ func (g *companyGateway) freezeCompanyTargetView(r *IngressReceipt, key string, 
 	err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		applied = false
 		stored, ok := cur.Targets[key]
-		if !ok || !canFreezeCompanyView(stored) || stored.Session != td.Session || stored.IdempotencyKey != oldKey {
+		open := stored
+		if stored.waiting() {
+			open.RequestID = "" // of a post that is over; heldBack dropped it from td alone
+		}
+		if !ok || !canFreezeCompanyView(open) || stored.Session != td.Session || stored.IdempotencyKey != oldKey {
 			return
 		}
 		if !rekey && stored.View != nil {
