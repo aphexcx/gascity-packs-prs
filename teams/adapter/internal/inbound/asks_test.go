@@ -3,6 +3,7 @@ package inbound
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -159,4 +160,52 @@ func TestAClockSetBackDoesNotHoldTheNextTry(t *testing.T) {
 			t.Errorf("a minute after Microsoft was back: %d good renewals", len(q.confirmed)-n)
 		}
 	})
+}
+
+// The subscription has ended and Microsoft refuses a new one.
+func TestARefusedSubscriptionIsNotAskedForAtEveryWake(t *testing.T) {
+	for _, tc := range []struct {
+		name, after string
+		code        int
+		from, to    int
+	}{{"503", "", 503, 15, 21}, {"429 that names five minutes", "300", 429, 2, 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				q.wakes = true
+				q.pass(5 * time.Minute)
+				q.line()
+				q.pass(6 * time.Minute)
+				q.stop()
+				q.pass(24 * time.Hour)
+				q.line()
+				q.fail, q.failCode, q.after = create, tc.code, tc.after
+				q.tried, q.events = nil, nil
+				q.start()
+				for i := range 120 {
+					if i == 91 { // between two tries
+						n := len(q.tried)
+						q.stop()
+						q.start()
+						if len(q.tried) != n {
+							t.Error("a restart asked again before the time")
+						}
+					}
+					q.wake()
+					q.pass(5 * time.Second)
+				}
+				t.Logf("ten minutes: %d POST, %d reads of the addresses, %d of the client states", len(q.tried), q.count("GET /v1/addresses"), q.count("PUT /v1/client-states"))
+				if n := len(q.tried); n < tc.from || n > tc.to || q.count("GET /v1/addresses") != n {
+					t.Errorf("%d tries, want %d to %d", n, tc.from, tc.to)
+				}
+				if s := q.words(); s["not_hearing"] != noSubscription || !strings.HasPrefix(s["renewal_failure"].(string), "HTTP ") {
+					t.Errorf("the status says %v", s)
+				}
+				q.fail = ""
+				q.pass(5*time.Minute + 30*time.Second)
+				if got := q.arrived(); !slices.Equal(got, numbers(2)) || q.words()["not_hearing"] != nil {
+					t.Errorf("after Microsoft was back gc had %v, status %v", got, q.words())
+				}
+			})
+		})
+	}
 }

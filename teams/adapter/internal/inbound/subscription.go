@@ -222,6 +222,9 @@ func (r *Reader) maintain(ctx context.Context) error {
 	s := &r.s
 	if s.Subscription == "" || !s.Expires.After(r.now()) {
 		r.missed() // for as long as there was none
+		if r.early() {
+			return errRemote // nothing arrives before there is a new one
+		}
 		return r.replace(ctx)
 	}
 	if !r.registered {
@@ -247,11 +250,11 @@ func (r *Reader) maintain(ctx context.Context) error {
 	// The subscription still stands, and messages may be waiting. Go on
 	// reading. A later cycle tries again, in a new process too.
 	s.Owed = true
-	s.Retry = r.wall().Add(min(max(r.wait, retryAfter), longestRetry))
 	return r.note(err)
 }
 
-// note writes down a failed POST or PATCH in fixed words.
+// note writes down a failed POST or PATCH in fixed words, and the time before
+// which there is no next one.
 func (r *Reader) note(err error) error {
 	why := "no answer"
 	if code, ok := err.(responseCode); ok {
@@ -260,6 +263,7 @@ func (r *Reader) note(err error) error {
 		why = err.Error()
 	}
 	r.s.RenewalFailed, r.s.RenewalFailure = r.wall(), why
+	r.s.Retry = r.s.RenewalFailed.Add(min(max(r.wait, retryAfter), longestRetry))
 	r.log.Warn("Teams subscription not renewed", "answer", why)
 	return r.save()
 }
