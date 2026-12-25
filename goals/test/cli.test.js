@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -101,6 +101,7 @@ describe('the program', () => {
     assert.deepEqual([failed.code, failed.out], [1, '']);
     assert.match(failed.err, /^goals: the mail to the mayor failed/);
     assert.deepEqual(one.run(['remind'], { AT: FRIDAY, GC_EXIT: '1' }), { code: 0, out: '', err: '' });
+    assert.match(box().run(['remind'], { AT: FRIDAY, GC_BIN: '/no/such/gc' }).err, /^goals: the mail to the mayor failed/);
     const down = box();
     assert.match(down.run(['remind'], { SITE_ANSWER: 'none' }).err, /^goals: .*Try again later/);
     assert.deepEqual(down.run(['remind'], { SITE_ANSWER: 'none' }), { code: 0, out: '', err: '' });
@@ -130,6 +131,8 @@ describe('the program', () => {
     assert.match(wrong.err, /Area\/City.*is not changed/);
     assert.match(one.run(['zone']).out, /^Asia\/Tokyo/);
     assert.equal(one.run(['zone', 'Asia/Tokyo', 'x']).code, 1);
+    writeFileSync(join(one.state, 'zone'), 'no zone at all');
+    assert.match(one.run(['zone']).out, /No time zone is kept/, 'a broken file is no zone, and stops nothing');
   });
 
   it("finds the box's id for the assistant's own command where the pass left it, and the pass never does", () => {
@@ -149,7 +152,21 @@ describe('the program', () => {
     const done = bad.run(['list']);
     assert.equal(done.code, 1);
     assert.doesNotMatch(done.out + done.err, /a-secret/);
+    assert.match(box({ key: 'x'.repeat(65_537) }).run(['list']).err, /cannot be read/);
     assert.deepEqual([none.calls(), bad.calls()], [[], []]);
+  });
+
+  it("finds the key in gc's own folder when nothing names another", () => {
+    const one = box();
+    renameSync(join(one.home, 'gc'), join(one.home, '.gc'));
+    assert.match(one.run(['list'], { GC_HOME: undefined }).out, /Get paid sooner/);
+  });
+
+  it('takes no answer that is longer than any list of goals', () => {
+    const long = JSON.stringify({ ...GOALS, goals: [{ ...GOALS.goals[0], words: 'x'.repeat(65_536) }] });
+    const one = box();
+    writeFileSync(join(one.home, 'goals'), long);
+    assert.match(one.run(['list']).err, /Try again later/);
   });
 
   it('stops at once without a folder for its state', () => {

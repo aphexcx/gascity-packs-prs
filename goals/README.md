@@ -30,14 +30,15 @@ Without a clear yes, stop here.
 
 ## On
 
-From the city's own directory, the folder that holds its `city.toml`, with the
-commit you were given:
+From the city's own directory, the folder that holds its `city.toml`. Take the
+commit you were given, and your owner's place for `Area/City`, such as
+`Asia/Tokyo` or `America/New_York`:
 
 ```sh
 PACKS_REV=<reviewed-commit-sha>
 gc import add https://github.com/aphexcx/gascity-packs-prs/tree/main/goals \
   --name goals --version "sha:$PACKS_REV"
-gc goals zone Asia/Tokyo
+gc goals zone Area/City
 gc goals list
 ```
 

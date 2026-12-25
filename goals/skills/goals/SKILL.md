@@ -90,7 +90,7 @@ still stands, or what would help.
 
 The reminder comes on Friday from 14:00 UTC, which is night for some owners.
 Ask the owner once in which city they are, when this pack goes on or when `gc
-goals zone` says that none is kept. Then keep it:
+goals zone` says that none is kept. Then keep it. For an owner in Tokyo:
 
 ```bash
 gc goals zone Asia/Tokyo
