@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changed, and its receipt ends as `no_delivery` with the reason
   `peer_turn_limit`. Delegations and results always arrive and do not count.
 
+- **The install check says what it deletes and what its setting admits**
+  (gp-1t7nq). A run that deletes old record files now writes one log line with
+  how many, the oldest and the newest name. A `FOREIGN` mail that names
+  `SLACK_ENTERPRISE_ID` now also says that the setting admits every
+  installation of the app inside that org. Which files are deleted, which
+  events are refused and when a mail is sent are unchanged.
+
 - **A seat's text is no longer escaped because of the room** (gp-nqoct).
   Company-room replies, syntheses, DMs, group DMs, delegations and results
   now send Slack the same text `publish-to-channel` sends: tags of people and
@@ -103,8 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a mail. After a restart a line that the mention copy may have posted is
   looked for first, and mentions that come in during the start no longer go ahead
   of older lines or of each other, however long the start takes. The look into a
-  session knows a company line in the compact form, by its Reply command, and in
-  the form before it, by its receipt id. A reminder it cannot place proves
+  session knows a company line in the compact form, by the turn reference in its
+  Reply line and under the long and the short labels, and in the form before
+  it, by its receipt id. A reminder it cannot place proves
   nothing; it no longer counts as a sign that the line is absent.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
@@ -291,6 +299,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Shorter Slack reminders**. The adapter registers gc's short envelope
+  (`Slack <channel>:` and `ts=<ts> (thread=<root>)` in place of
+  `New message in shared conversation slack/<channel>:` and
+  `Message id: <ts> (in thread <root>)`), and the company reminder prints the
+  same labels. A company reminder's Reply line carries the turn ref alone
+  (`Reply: --turn-ref <ref>`), its mentions print as `@name`, and a link Slack
+  labelled with its own address prints as the address, on both paths. The
+  once-per-channel reply how-to is the one command line; its react line,
+  which left out the ids the fragment requires, is gone. The slack-v0 fragment
+  carries both reply commands. The per-message Reply line of the main session
+  stays whole by default; `SLACK_REPLY_INSTRUCTIONS=compact` stays the opt-in.
+  The adapter checks each Slack-bound agent's prompt once per run
+  (`gc prime <agent> --strict`): a company seat without the fragment's
+  command gets the whole command on every reminder, and a channel recipient
+  without it makes a compact registration fall back to the whole line for
+  the run. Each such agent is logged, listed by `gc slack status`,
+  `gc slack company-status` and the doctor check `reply-command`
+  (`gc slack status --reply-check`). Transcript proofs of acked delivery read
+  both envelopes. A gc that predates `envelope_format` keeps its long labels.
+  A `company-redrive` that moves a failed target to another city keeps the
+  failed attempt's frozen render state on that target in the receipt
+  (`past_views`), with the city it was frozen for.
+
+- **The main session's thread context follows its context**. The record the
+  thread-context preamble counts against is now kept apart from the
+  de-duplication record and follows the sessions gc names in its delivery
+  receipts: before each channel delivery the adapter reads their
+  `session_key`, `continuation_epoch`, `continuation_reset_pending` and
+  `context_pct`, as for the company record. A handoff, a reset, a pending
+  reset, a shrunk context or `gc slack context-reset` drops that audience's
+  record, its thread cursor, its once-per-channel reply how-to and its
+  once-per-thread parent lines, so the next reply in each thread quotes the
+  thread whole once. No known session or a failed read quotes. Three trims
+  ride on that record: a session's own post counts as delivered when the
+  adapter posted it for that session (it is quoted again after a reset); the
+  thread anchor names the parent once per thread per context, and never
+  beside a quote of the parent; and a thread whose every earlier message was
+  delivered carries no context line at all, on both paths, where it used to
+  carry "N earlier messages already delivered." and a separator.
+
 - **Compact company reminders**. A company turn (room, thread, tag,
   DM, group DM or peer turn) now reaches its session in the same form as the
   main session's Slack reminders: a header naming the conversation,
@@ -438,6 +486,21 @@ in the new one renders new bytes under its old Idempotency-Key; gc answers
 422 (`idempotency_mismatch`) and the target fails visibly in
 `gc slack company-status`. A `company-redrive` to the same session keeps that
 key and cannot recover it; tell the people in the thread instead.
+
+Before taking the shorter Slack reminders, a city must add the
+`[agent_defaults]` line of the README (Company seats compose slack-v0), so
+the `slack-v0` fragment reaches every agent a Slack channel reaches. The
+explanation of
+`--reply-to <ts>` and `--no-thread` moved from the once-per-channel reply
+line into the fragment, and a company reminder's Reply line now carries only
+the turn ref.
+
+The shorter Slack reminders change a company reminder's bytes again (the
+short labels, the turn ref alone, names for mentions): run the same check
+before restarting onto them. A city that wants the compact per-message line
+for its main session sets `SLACK_REPLY_INSTRUCTIONS=compact` after
+`gc slack status --reply-check` shows every channel recipient with the
+command; the adapter falls back to the whole line for the run if one lacks it.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.

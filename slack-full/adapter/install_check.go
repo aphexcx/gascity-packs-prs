@@ -842,8 +842,9 @@ func (c *installChecker) pruneRecords(recordDir string) {
 
 // pruneRecordsLocked deletes the record files older than the retention: those
 // named YYYYMMDD.jsonl whose day is before the last retentionDays UTC days,
-// today included. It judges by the name alone and touches no other file.
-// Caller holds recordMu; the day is then done until the next one.
+// today included. It judges by the name alone and touches no other file. A run
+// that deleted any says so in one line. Caller holds recordMu; the day is then
+// done until the next one.
 func (c *installChecker) pruneRecordsLocked(recordDir string, now time.Time) {
 	now = now.UTC()
 	c.prunedDay = now.Format("20060102")
@@ -862,7 +863,8 @@ func (c *installChecker) pruneRecordsLocked(recordDir string, now time.Time) {
 		}
 		return
 	}
-	for _, e := range entries {
+	deleted, oldest, newest := 0, "", ""
+	for _, e := range entries { // by name, so by day
 		name := e.Name()
 		day, ok := strings.CutSuffix(name, ".jsonl")
 		if !ok || len(day) != 8 || !e.Type().IsRegular() {
@@ -871,9 +873,20 @@ func (c *installChecker) pruneRecordsLocked(recordDir string, now time.Time) {
 		if _, err := time.Parse("20060102", day); err != nil || day >= cutoff {
 			continue
 		}
-		if err := os.Remove(filepath.Join(recordDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			log.Printf("slack install check: retention: remove %q: %v", name, err)
+		if err := os.Remove(filepath.Join(recordDir, name)); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				log.Printf("slack install check: retention: remove %q: %v", name, err)
+			}
+			continue
 		}
+		if deleted == 0 {
+			oldest = name
+		}
+		newest = name
+		deleted++
+	}
+	if deleted > 0 {
+		log.Printf("slack install check: retention: deleted %d record file(s), oldest %s, newest %s", deleted, oldest, newest)
 	}
 }
 
@@ -989,7 +1002,8 @@ func (c *installChecker) maybeNotifyOperator(cfg config, verdict string, env sla
 		// An authorization inside an Enterprise Grid org is admitted by
 		// SLACK_ENTERPRISE_ID when that org is this box's (gp-331c D1, D2).
 		if org := clipTeamIDForLog(auth.EnterpriseID); org != "" && enterpriseID == "" {
-			body += fmt.Sprintf("\nif org %s is this box's own Enterprise Grid org, set SLACK_ENTERPRISE_ID=%s", org, org)
+			body += fmt.Sprintf("\nif org %s is this box's own Enterprise Grid org, set SLACK_ENTERPRISE_ID=%s"+
+				"\nset it only when every installation of this app inside that org is this adapter's: events for any of them are then admitted (OWN-ORG)", org, org)
 		}
 	}
 	body += capNote

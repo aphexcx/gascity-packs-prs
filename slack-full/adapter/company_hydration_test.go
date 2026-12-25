@@ -180,7 +180,8 @@ func TestRenderCompanyReminderCarriesSelectiveResponseContract(t *testing.T) {
 		"otherwise do not post",
 		"never send a bare acknowledgment or repeat another agent's answer",
 		"targeted, dm and mpim: respond",
-		"its --turn-ref binds the channel and thread",
+		"answer only with gc slack reply-current --turn-ref <ref> --body-file <file>",
+		"it binds the channel and thread",
 		"slack already shows your name: do not prefix your reply with it",
 	}
 	check := func(t *testing.T, name, withRules, without string) {
@@ -481,9 +482,9 @@ func TestRenderCompanyReminderCarriesExactSlackRoute(t *testing.T) {
 		Hydration: hy, Turn: &turn,
 	})
 	for _, want := range []string{
-		"<system-reminder>\nNew message in shared conversation slack/" + testChannel + ":\n\n",
-		"\nMessage id: 1700000000.000500 (in thread 1700000000.000100)\n",
-		"\nReply: gc slack reply-current --turn-ref gct-aaaaaaaaaaaaaaaaaaaa --body-file <file>\n</system-reminder>",
+		"<system-reminder>\nSlack " + testChannel + ":\n\n",
+		"\nts=1700000000.000500 (thread=1700000000.000100)\n",
+		"\nReply: --turn-ref gct-aaaaaaaaaaaaaaaaaaaa\n</system-reminder>",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("reminder missing %q:\n%s", want, got)

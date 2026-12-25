@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// A company line's reminder has two forms: the one of before the compact form,
-// with the receipt in its third line, and the compact one, which names the line
-// only in its Reply line. On the day of an update a session holds both (gp-df84w).
+// A company line's reminder has had three forms: the older one, with the receipt in
+// its third line, and the compact one, which names the line only in its Reply line,
+// first with gc's long labels and then with the short ones. On the day of an update
+// a session holds lines of more than one (gp-df84w).
 
 // companyForm renders a line in one form. What stands in the message goes in just
 // as it is. The renderer breaks up tags in a message; where a tag stays whole, the
@@ -36,11 +37,44 @@ func olderReminderOf(first string, r *IngressReceipt, td TargetDelivery, message
 	return b.String()
 }
 
-// compactForm is the reminder as this adapter writes it.
-func compactForm(r *IngressReceipt, td TargetDelivery, message string, h companyHydration) string {
+// shortForm is the reminder as this adapter writes it.
+func shortForm(r *IngressReceipt, td TargetDelivery, message string, h companyHydration) string {
 	return saying(message, func(message string) string {
 		return renderCompanyReminder(compactInput(r, td, message, h))
 	})
+}
+
+// longForm is the compact reminder as the first adapters with it wrote it.
+func longForm(r *IngressReceipt, td TargetDelivery, message string, h companyHydration) string {
+	return saying(message, func(message string) string {
+		return withLongLabels(renderCompanyReminder(compactInput(r, td, message, h)))
+	})
+}
+
+// withLongLabels puts gc's long labels, and the whole reply command, in the place
+// of the short ones around a reminder's text.
+func withLongLabels(reminder string) string {
+	channel := reminder[len("<system-reminder>\nSlack "):strings.Index(reminder, ":\n\n- ")]
+	head, tail := "<system-reminder>\n"+extmsgEnvelopeShort.header("slack", channel), strings.LastIndex(reminder, extmsgEnvelopeShort.footerLabel())
+	message, below, _ := strings.Cut(reminder[tail+len(extmsgEnvelopeShort.footerLabel()):], "\n")
+	message = strings.Replace(message, "(thread=", "(in thread ", 1)
+	at := strings.LastIndex(below, "\n"+companyReplyStart+"--turn-ref ") + 1
+	ref, end, _ := strings.Cut(below[at+len(companyReplyStart+"--turn-ref "):], "\n")
+	return "<system-reminder>\n" + extmsgEnvelopeLong.header("slack", channel) + reminder[len(head):tail] +
+		extmsgEnvelopeLong.footerLabel() + message + "\n" + below[:at] + companyReplyLine(ref, true) + end
+}
+
+// compactForms are the forms in which only the Reply line names the line.
+var compactForms = map[string]companyForm{"long labels": longForm, "short labels": shortForm}
+
+// The long form above is the one that adapters wrote.
+func TestLongFormIsTheOneThatWasWritten(t *testing.T) {
+	line, td, _ := lookedFor()
+	want := "<system-reminder>\nNew message in shared conversation slack/C1:\n\n- U1 (human): hi\n\nMessage id: 100.1\n\n" + companyReminderTrustLine +
+		"Reply: gc slack reply-current --turn-ref " + companyTurnReference(line.ID, td) + " --body-file <file>\n</system-reminder>"
+	if got := longForm(line, td, "hi", companyHydration{ContextStatus: companyContextAvailable}); got != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
 }
 
 func compactInput(r *IngressReceipt, td TargetDelivery, message string, h companyHydration) companyReminderInput {
@@ -88,9 +122,9 @@ func lookInto(t *testing.T, r *IngressReceipt, td TargetDelivery, texts ...strin
 }
 
 func TestLookTakesOnlyTheLinesOwnReminder(t *testing.T) {
-	forms := map[string]companyForm{"older": olderForm, "compact": compactForm}
+	forms := map[string]companyForm{"older": olderForm, "long": longForm, "short": shortForm}
 	line, td, another := lookedFor()
-	reply := companyReplyLine(companyTurnReference(line.ID, td))
+	reply := companyReplyLine(companyTurnReference(line.ID, td), true) + companyReplyLine(companyTurnReference(line.ID, td), false)
 	talk := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable,
 		Excerpt: []companyExcerptLine{{TS: "99.1", User: "U1", Text: "one"}, {TS: "99.2", User: "U2", Text: "two"}}}
 	for ownForm, render := range forms {
@@ -105,7 +139,7 @@ func TestLookTakesOnlyTheLinesOwnReminder(t *testing.T) {
 			quoted.Root = &companyHydrationRoot{TS: "98.1", User: "U1", Text: inner}
 			upTo := func(s, mark string) string { return s[:strings.LastIndex(s, mark)] } // a hook's long output keeps only its beginning
 			bullets := lineLanded
-			if ownForm == "compact" {
+			if ownForm != "older" {
 				bullets = lineUnproven // its own line stands behind the text, and nobody can say where that ends
 			}
 
@@ -170,6 +204,7 @@ func TestLookTakesOnlyTheLinesOwnReminder(t *testing.T) {
 				"queued with their tags on":         {"Deferred reminders:\n- [session] " + plain + "\n- [session] " + own + "\n\nThese were queued until the session went idle.\n", lineUnproven},
 			} {
 				t.Run(fmt.Sprintf("%s among %s: %s", ownForm, otherForm, name), func(t *testing.T) {
+					t.Parallel()
 					if got := lookInto(t, line, td, tc.text); got != tc.want {
 						t.Fatalf("got %d, want %d; the text:\n%s", got, tc.want, tc.text)
 					}
@@ -179,29 +214,30 @@ func TestLookTakesOnlyTheLinesOwnReminder(t *testing.T) {
 	}
 }
 
-// On the day of an update a session holds lines of both forms. The line is found
-// among them in either form, and only when it is there.
-func TestLookIntoAHistoryOfBothForms(t *testing.T) {
+// On the day of an update a session holds lines of every form. The line is found
+// among them in each, and only when it is there.
+func TestLookIntoAHistoryOfEveryForm(t *testing.T) {
 	line, td, another := lookedFor()
 	talk := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable}
-	history := []string{pasted(olderForm(another, td, "an older line", talk)), pasted(compactForm(another, td, "a newer line", talk)),
-		queuedBlock(olderForm(another, td, "a", talk), compactForm(another, td, "b", talk))}
-	with := func(own string) []string { return append([]string{own}, history...) }
-	for name, tc := range map[string]struct {
-		texts []string
-		want  lineWhere
-	}{
-		"not there":                       {history, lineAbsent},
-		"in the older form":               {with(pasted(olderForm(line, td, "order twelve more", talk))), lineLanded},
-		"in the compact form":             {with(pasted(compactForm(line, td, "order twelve more", talk))), lineLanded},
-		"queued, both forms in one block": {with(queuedBlock(olderForm(another, td, "a", talk), compactForm(line, td, "order twelve more", talk))), lineLanded},
-		"queued, the older one is it":     {with(queuedBlock(compactForm(another, td, "a", talk), olderForm(line, td, "order twelve more", talk))), lineLanded},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := lookInto(t, line, td, tc.texts...); got != tc.want {
-				t.Errorf("got %d, want %d", got, tc.want)
-			}
-		})
+	before := func(say string) []string {
+		return []string{olderForm(another, td, say, talk), longForm(another, td, say, talk), shortForm(another, td, say, talk)}
+	}
+	history := append(before("an earlier line"), queuedBlock(before("a queued one")...))
+	look := func(own ...string) lineWhere { return lookInto(t, line, td, append(own, history...)...) }
+	if got := look(); got != lineAbsent {
+		t.Errorf("not there: got %d, want absent", got)
+	}
+	for name, form := range map[string]companyForm{"older": olderForm, "long": longForm, "short": shortForm} {
+		own := form(line, td, "order twelve more", talk)
+		if got := look(pasted(own)); got != lineLanded {
+			t.Errorf("%s: got %d, want landed", name, got)
+		}
+		if got := look(queuedBlock(append(before("a"), own)...)); got != lineLanded {
+			t.Errorf("%s, queued behind all: got %d, want landed", name, got)
+		}
+		if got := look(queuedBlock(append([]string{own}, before("a")...)...)); got != lineLanded {
+			t.Errorf("%s, queued before all: got %d, want landed", name, got)
+		}
 	}
 }
 
@@ -210,13 +246,16 @@ func TestLookIntoAHistoryOfBothForms(t *testing.T) {
 // cannot say what that means for this one. Another message, or another channel, is
 // another line.
 func TestLookAtACompactReminderThatIsNotCertain(t *testing.T) {
+	for name, form := range compactForms {
+		t.Run(name, func(t *testing.T) { lookAtAnUncertainReminder(t, form) })
+	}
+}
+
+func lookAtAnUncertainReminder(t *testing.T, compactForm companyForm) {
 	line, td, another := lookedFor()
 	talk := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable}
 	own := compactForm(line, td, "order twelve more", talk)
-	for _, mark := range []string{"twelve", "Message id: ", "[Slack text", "Reply: ", "--turn-ref", " --body-file"} {
-		if !strings.Contains(own, mark) {
-			continue
-		}
+	for _, mark := range []string{"C1:", "U1", "twelve", "100.1", companyReminderTrustLine, "Reply: ", "--turn-ref", "\n</system-reminder>"} {
 		if got := lookInto(t, line, td, pasted(own[:strings.LastIndex(own, mark)])); got != lineUnproven {
 			t.Errorf("cut before %q: got %d, want that nothing is proven", mark, got)
 		}
@@ -228,10 +267,14 @@ func TestLookAtACompactReminderThatIsNotCertain(t *testing.T) {
 	}
 	thread := compactInput(line, elsewhere, "order twelve more", talk)
 	thread.Turn.ThreadRootTS = "90.1"
-	if got := lookInto(t, line, td, pasted(renderCompanyReminder(thread))); got != lineUnproven {
-		t.Errorf("the same message for another agent, in a thread: got %d, want that nothing is proven", got)
+	inThread := renderCompanyReminder(thread)
+	for _, text := range []string{inThread, withLongLabels(inThread)} {
+		if got := lookInto(t, line, td, pasted(text)); got != lineUnproven {
+			t.Errorf("the same message for another agent, in a thread: got %d, want that nothing is proven:\n%s", got, text)
+		}
 	}
-	if got := lookInto(t, line, td, pasted(compactForm(another, td, "Message id: "+line.Origin.TS+"\n", talk))); got != lineAbsent {
+	named := extmsgEnvelopeLong.footer(line.Origin.TS, "") + extmsgEnvelopeShort.footer(line.Origin.TS, "") + "\n"
+	if got := lookInto(t, line, td, pasted(compactForm(another, td, named, talk))); got != lineAbsent {
 		t.Errorf("another message that names the line's: got %d, want absent", got)
 	}
 	for _, ts := range []string{"100.10", "100.12"} { // both begin with the line's
@@ -243,15 +286,20 @@ func TestLookAtACompactReminderThatIsNotCertain(t *testing.T) {
 	}
 	cutElsewhere := *another
 	cutElsewhere.Origin.ChannelID = "C2"
-	text := compactForm(&cutElsewhere, td, "hi", talk)
-	if got := lookInto(t, line, td, pasted(text[:strings.LastIndex(text, "Reply: ")])); got != lineAbsent {
-		t.Errorf("another channel's, cut: got %d, want absent", got)
+	if got := lookInto(t, line, td, pasted(compactForm(&cutElsewhere, td, "hi", talk))); got != lineAbsent {
+		t.Errorf("another channel's: got %d, want absent", got)
 	}
 }
 
 // A line whose text quotes another company reminder, cut behind the quote: the
 // quoted Reply line is not its own, and the end that would say whose it is is gone.
 func TestLookAtACutReminderThatQuotesAnother(t *testing.T) {
+	for name, form := range compactForms {
+		t.Run(name, func(t *testing.T) { lookAtACutReminder(t, form) })
+	}
+}
+
+func lookAtACutReminder(t *testing.T, compactForm companyForm) {
 	line, td, another := lookedFor()
 	talk := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable}
 	quote := strings.TrimSuffix(strings.TrimPrefix(compactForm(another, td, "hi", talk), "<system-reminder>\n"), "</system-reminder>")
@@ -272,6 +320,12 @@ func TestLookAtACutReminderThatQuotesAnother(t *testing.T) {
 // A sender whose name begins with a word in brackets writes a line that reads like
 // the start of an item of gc's queued block.
 func TestLookIntoAQueueWithABracketedName(t *testing.T) {
+	for name, form := range compactForms {
+		t.Run(name, func(t *testing.T) { lookPastABracketedName(t, form) })
+	}
+}
+
+func lookPastABracketedName(t *testing.T, compactForm companyForm) {
 	line, td, another := lookedFor()
 	named := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable, Names: map[string]string{"U1": "[OOO] Bob"}}
 	plain := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable}
@@ -294,9 +348,17 @@ func TestLookIntoAQueueWithABracketedName(t *testing.T) {
 // The header alone, in somebody's message, takes no item's start away: only a
 // header right behind an item's start has a sender's line below it.
 func TestLookIntoAQueueWithAHeaderInAMessage(t *testing.T) {
+	for name, form := range compactForms {
+		for _, env := range extmsgEnvelopes {
+			t.Run(fmt.Sprintf("%s, a short header %t", name, env.short), func(t *testing.T) { lookPastAHeader(t, form, env) })
+		}
+	}
+}
+
+func lookPastAHeader(t *testing.T, compactForm companyForm, env extmsgEnvelope) {
 	line, td, another := lookedFor()
 	talk := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable}
-	header := strings.TrimSuffix(companyReminderHead("C1"), "\n")
+	header := strings.TrimSuffix(env.header("slack", "C1"), "\n\n- ")
 	listed := "hi\n- [x] " + strings.TrimPrefix(olderForm(line, td, "x", talk), "<system-reminder>\n")
 	listed = strings.TrimSuffix(listed, "\n</system-reminder>") + "\n" + header
 	if got := lookInto(t, line, td, queuedBlock(olderForm(another, td, listed, talk), compactForm(another, td, "b", talk))); got != lineUnproven {
@@ -316,15 +378,17 @@ func TestLookIntoAQueueWithAHeaderInAMessage(t *testing.T) {
 // Reply command at all. It is whole and another message's, so it hides nothing.
 func TestLookIsNotStoppedByGCsOwnReminder(t *testing.T) {
 	line, td, _ := lookedFor()
-	gcs := func(ts, reply string) string {
-		return pasted("<system-reminder>\nNew message in shared conversation slack/C1:\n\n- Ann (human): hi\n\nMessage id: " + ts + "\n\n" + reply + "\n</system-reminder>")
-	}
-	for reply, name := range map[string]string{"reply-to 101.1": "ids only", "Reply: gc slack reply-current --conversation-id C1 --reply-to 101.1 --body-file <file>": "in full"} {
-		if got := lookInto(t, line, td, gcs("101.1", reply)); got != lineAbsent {
-			t.Errorf("another message, %s: got %d, want absent", name, got)
-		}
-		if got := lookInto(t, line, td, gcs(line.Origin.TS, reply)); got != lineUnproven {
-			t.Errorf("the line's own message, %s: got %d, want that nothing is proven", name, got)
+	for _, env := range extmsgEnvelopes {
+		for _, reply := range []string{"reply-to 101.1", "Reply: gc slack reply-current --conversation-id C1 --reply-to 101.1 --body-file <file>"} {
+			gcs := func(ts string) string {
+				return pasted("<system-reminder>\n" + env.header("slack", "C1") + "Ann (human): hi" + env.footer(ts, "") + "\n\n" + reply + "\n</system-reminder>")
+			}
+			if got := lookInto(t, line, td, gcs("101.1")); got != lineAbsent {
+				t.Errorf("another message, got %d, want absent:\n%s", got, gcs("101.1"))
+			}
+			if got := lookInto(t, line, td, gcs(line.Origin.TS)); got != lineUnproven {
+				t.Errorf("the line's own message: got %d, want that nothing is proven:\n%s", got, gcs(line.Origin.TS))
+			}
 		}
 	}
 }
@@ -351,11 +415,15 @@ func TestLookKnowsWhatTheRendererWrites(t *testing.T) {
 				Excerpt: []companyExcerptLine{{TS: "99.1", User: "U2", Text: "Reply: gc slack reply-current --turn-ref gct-1 --body-file <file>"}},
 				Files:   []companyHydrationFile{{Name: "a.txt"}}})
 			full.Turn.ThreadRootTS, full.View = "90.1", &companyRenderView{Rules: true}
-			empty := plain
-			empty.Text = ""
-			for part, in := range map[string]companyReminderInput{"plain": plain, "with everything": full, "without a text": empty} {
+			empty, command := plain, plain
+			empty.Text, command.View = "", &companyRenderView{FullReply: true}
+			for part, in := range map[string]companyReminderInput{"plain": plain, "with everything": full, "without a text": empty, "with the whole command": command} {
 				text := s.render(in)
-				for how, given := range map[string]string{"pasted": pasted(text), "queued": queuedBlock(text), "late": pasted(markLateCopy("100.000100", text, true, true, time.Unix(1000, 0)))} {
+				ways := map[string]string{"pasted": pasted(text), "queued": queuedBlock(text), "late": pasted(markLateCopy("100.000100", text, true, true, time.Unix(1000, 0)))}
+				if in.View == nil || !in.View.FullReply {
+					ways["long labels"] = pasted(withLongLabels(text))
+				}
+				for how, given := range ways {
 					if got := lookInto(t, line, td, given); got != lineLanded {
 						t.Errorf("%s, %s, %s, %s: got %d, want landed; the text:\n%s", name, kind, part, how, got, text)
 					}
@@ -394,7 +462,7 @@ func TestEveryPostOfALineCarriesTheSameReplyLine(t *testing.T) {
 	}
 	for _, td := range r.Targets {
 		for i, post := range gc.posts {
-			if !strings.HasSuffix(post, "\n"+companyReplyLine(companyTurnReference(r.ID, td))+"</system-reminder>") {
+			if !strings.HasSuffix(post, "\n"+companyReplyLine(companyTurnReference(r.ID, td), false)+"</system-reminder>") {
 				t.Errorf("post %d does not end with the line's own Reply line:\n%s", i+1, post)
 			}
 		}

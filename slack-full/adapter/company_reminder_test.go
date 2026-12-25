@@ -17,15 +17,16 @@ import (
 // and the per-target view frozen so a redrive renders the same bytes.
 
 // gcCompactReminder mirrors the reminder the channel-bound main session gets
-// for a top-level line: gc's long envelope (aphexcx/gascity
-// internal/api/handler_extmsg.go formatExtmsgNotifyReminder at 5061f67e, the
-// header, sender, Message id and reply-instruction blocks) with this pack's
-// registered Reply template (slackReplyInstructionsTemplate).
+// for a top-level line: gc's short envelope, the one this adapter registers
+// (gascity internal/api/handler_extmsg.go formatExtmsgNotifyReminder
+// at 5061f67e with envelope_format "short": the header, sender, ts and
+// reply-instruction blocks) with this pack's registered Reply template
+// (slackReplyInstructionsTemplate).
 func gcCompactReminder(channel, author, text, ts string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "<system-reminder>\nNew message in shared conversation %s/%s:\n\n", "slack", channel)
+	fmt.Fprintf(&b, "<system-reminder>\n%s %s:\n\n", "Slack", channel)
 	fmt.Fprintf(&b, "- %s (%s): %s\n\n", author, "human", text)
-	fmt.Fprintf(&b, "Message id: %s\n\n", ts)
+	fmt.Fprintf(&b, "ts=%s\n\n", ts)
 	b.WriteString(strings.NewReplacer("{conversation_id}", channel, "{thread_ts}", ts).Replace(slackReplyInstructionsTemplate))
 	b.WriteString("\n</system-reminder>")
 	return b.String()
@@ -65,7 +66,7 @@ func TestCompanyReminderSizeWithinCompactForm(t *testing.T) {
 
 	mainReply := strings.NewReplacer("{conversation_id}", testChannel, "{thread_ts}", ts).Replace(slackReplyInstructionsTemplate) + "\n"
 	want := strings.Replace(compact, mainReply,
-		companyReminderTrustLine+"Reply: gc slack reply-current --turn-ref "+turn.TurnRef+" --body-file <file>\n", 1)
+		companyReminderTrustLine+"Reply: --turn-ref "+turn.TurnRef+"\n", 1)
 	if got != want {
 		t.Errorf("company reminder is not the compact form with the kept lines:\ngot:\n%s\nwant:\n%s", got, want)
 	}
@@ -100,8 +101,8 @@ func TestCompanyReminderThreadReplyAnchorAndCount(t *testing.T) {
 	}
 	got := renderCompanyReminder(in)
 	want := "- Bo (human): [reply in thread " + root + "; parent @Bo: \"15:00 works for me.\"]\n" +
-		"Room context: 2 earlier messages already delivered.\n\n---\n\nInvite updated.\n\n" +
-		"Message id: " + ts + " (in thread " + root + ")\n\n"
+		"Invite updated.\n\n" +
+		"ts=" + ts + " (thread=" + root + ")\n\n"
 	if !strings.Contains(got, want) {
 		t.Errorf("thread reply slot:\n%s\nwant it to contain:\n%s", got, want)
 	}

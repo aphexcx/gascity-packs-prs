@@ -400,18 +400,35 @@ recent gc events to find the conversation, then POSTs to gc's
 fanout fires for bind-room sessions). `--via adapter` is available
 for adapter-only diagnostics that bypass gc.
 
-The adapter registers this static reply instruction for every inbound:
+The adapter registers gc's short envelope (`envelope_format: "short"`: the
+header `Slack <channel>:` and the line `ts=<ts> (thread=<root>)`, the same
+fields as `New message in shared conversation slack/<channel>:` and
+`Message id: <ts> (in thread <root>)`) and this static reply instruction for
+every inbound:
 
 ```text
 Reply: gc slack reply-current --conversation-id {conversation_id} --reply-to {thread_ts} --body-file <file>
 ```
 
+A gc that predates `envelope_format` keeps its long labels; one that predates
+`reply_instructions` prints its own line.
 This relies on gc's `renderExtmsgReplyInstructions` placeholder contract:
 `{thread_ts}` is the inbound's thread root, falling back to `{message_ts}`
 (the message's own timestamp) for a top-level post. The same command thus
 replies at an existing thread's root or starts a thread under a top-level
-message. The once-per-channel how-to explains `--reply-to <ts>` and retains
-`--no-thread` as the explicit top-level override.
+message. The slack-v0 fragment explains `--reply-to <ts>` and `--no-thread`,
+the explicit top-level override.
+
+`SLACK_REPLY_INSTRUCTIONS=compact` registers `reply-to {thread_ts}` instead,
+with the command in the slack-v0 fragment and once per channel per adapter
+run in the reminder. The adapter learns each session a channel reminder
+reaches from gc's delivery receipt and checks its agent's prompt once per run
+(`gc prime <agent> --strict`) for the fragment's command. An agent without it
+is logged, and when the compact line is registered the adapter registers the
+whole line again for the rest of the run. `gc slack status` and
+`gc slack status --reply-check` (the pack's doctor check) list every agent
+checked; company seats are checked from their bindings and listed by
+`gc slack company-status` too.
 Coalesced headers also use `--reply-to` with the newest member's thread root
 or own timestamp; older members follow the same root-or-own-timestamp rule.
 
@@ -645,12 +662,14 @@ the session has read its input since. An idle session has. A session at work
 shows it by going on after a tool result: half a minute or more after a refusal,
 eight minutes or more after a post with no known end. Otherwise the line waits.
 
-A look knows a company line by the Reply command at the end of its own reminder:
-every post of a line to one session carries the same `--turn-ref`. A reminder of
-the form before the compact one is known by the receipt id in its third line, so
-lines that an older adapter posted are found too. A line of the mention-only road
-is known by its first line. All this counts only in a reminder at the beginning
-of a text the session was given. The same words in somebody's message do not.
+A look knows a company line by the Reply line at the end of its own reminder:
+every post of a line to one session carries the same `--turn-ref`, with the reply
+command around it or without, and under gc's short labels or the long ones. A
+reminder of the form before the compact one is known by the receipt id in its
+third line, so lines that an older adapter posted are found too. A line of the
+mention-only road is known by its first line. All this counts only in a reminder
+at the beginning of a text the session was given. The same words in somebody's
+message do not.
 
 When a look can tell neither that the line is there nor that it is not, it proves
 nothing, and the line is not posted again for it. That is so when the line stands
@@ -1073,10 +1092,10 @@ no dispatch slot, and nothing is posted to gc. The refusal leaves four traces:
   (`SLACK_INSTALL_CHECK_DIR` overrides the folder; `/tmp/gc-slack-adapter/install-check/`
   without `GC_CITY_PATH`), 0600 in a 0700 folder. It holds the log line's
   fields and the body's `payload_sha256`, never the message text. It is
-  written and synced before the 200. Files older than
-  `SLACK_INSTALL_CHECK_RETENTION_DAYS` UTC days (default 30) are deleted at
-  start and at each day's first record. Only files named `YYYYMMDD.jsonl` are
-  deleted;
+  written and synced before the 200. Files older than the last
+  `SLACK_INSTALL_CHECK_RETENTION_DAYS` UTC days, today counted, are deleted at
+  start and at each day's first record (default 30: a file dated 30 days ago
+  is deleted). Only files named `YYYYMMDD.jsonl` are deleted;
 - operator mail to the city's mayor, and also to `NEVER_SILENT_OPERATOR_AGENT`
   in `NEVER_SILENT_OPERATOR_CONTEXT` when that is set. `UNPROVEN` mails at
   most once an hour per channel ("read channel C at ts T in Slack by hand").
@@ -1137,6 +1156,16 @@ Keep any existing entries in that list. The seat's prompt must be a
 the line and composes nothing. A seat without the fragment has the rules only
 from the once-per-run copy and loses them at a context compaction until the
 next adapter start.
+
+Every agent a Slack channel reaches (a channel bound with `bind-room`, a DM,
+or the city's `[[extmsg.default_route]]` for Slack) composes the fragment the
+same way, with the `[agent_defaults]` line above. The once-per-channel reply
+line no longer explains `--reply-to <ts>` (it answers in that message's
+thread; a top-level message's own ts starts its thread) or `--no-thread`
+(it forces a top-level post): the fragment's "How to reply" section does.
+The compact per-message line (`SLACK_REPLY_INSTRUCTIONS=compact`) relies on
+the fragment's command; `gc slack status --reply-check` lists each agent the
+adapter checked.
 
 ## Install
 
@@ -1421,15 +1450,22 @@ visible in metadata and CLI stderr. See the [delivery-evidence contract](docs/de
 for receipt fields, retry behavior, and durable receipt lookup.
 
 When a human replies inside a Slack thread, the text the session
-receives starts with a `[thread reply …]` anchor line naming the thread
-root's ts and the parent's first line; gc's `Message id: <ts> (in thread
-<root ts>)` line repeats the root at the end. (Earlier versions also
+receives starts with a `[reply in thread …]` anchor line naming the thread
+root's ts and, on the first reply of the thread this context sees, the
+parent's first line; gc's `ts=<ts> (thread=<root ts>)` line repeats the
+root at the end. The parent line is left out when the context below quotes
+the parent. (Earlier versions also
 sent a `[slack thread_ts=<root ts>]` marker line; it carried the same ts
 a third time and was dropped.) After the anchor comes the earlier
 thread context: the root
-message's text on every reply, even when a bot posted it (shown as
+message's text, even when a bot posted it (shown as
 `[bot <bot id>]: ...`), plus any human messages newer than the last
-reply this session already received. Other bot messages, and messages
+reply this session already received. Messages the session already had
+(its own turns, the root once quoted, its own posts) are counted, not
+quoted, and a thread with nothing new carries no context line. That
+record follows the session's context: after a handoff, a reset, a
+compaction (a fall in `context_pct`) or `gc slack context-reset`, the
+next reply quotes the thread whole once. Other bot messages, and messages
 with no text (a file-only root, for example), are left out. If the adapter cannot fetch the thread from Slack, the
 anchor is followed by `Thread parent could not be fetched.`
 instead of the context. `gc slack reply-current` already answers in

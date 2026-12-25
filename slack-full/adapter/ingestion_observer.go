@@ -1369,36 +1369,29 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 		if r.ProofKind != "extmsg" {
 			continue
 		}
-		header := open + "\nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
-		if !strings.HasPrefix(block, header) {
-			continue
-		}
-		body := block[len(header):]
-		if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
-			return true
+		for _, env := range extmsgEnvelopes {
+			body, ok := strings.CutPrefix(block, open+"\n"+env.header(provider, r.Channel))
+			if !ok {
+				continue
+			}
+			if last, ok := ingestionOwnFooter(env, body, r); ok && ingestionPayloadBefore(body, last, r) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// ingestionFooterLabel starts the footer gc writes after an extmsg line's
-// text (gascity formatExtmsgNotifyReminder).
-const ingestionFooterLabel = "\n\nMessage id: "
-
 // ingestionOwnFooter finds the footer that ends one extmsg item. body is the
-// item from just after its "- " to the item's end. gc writes the footer after
-// the sender's text, and only gc's reply line follows it (the adapter's reply
-// templates and gc's default carry no footer), so the item's own footer is the
-// last footer label in it. A footer quoted in the text, this line's or any
-// other, is never the last one. It reports where that footer starts when it
-// names r's line.
-func ingestionOwnFooter(body string, r inboundJournalRecord) (int, bool) {
-	footer := ingestionFooterLabel + r.MessageTS
-	if r.ThreadTS != "" {
-		footer += " (in thread " + r.ThreadTS + ")"
-	}
-	footer += "\n\n"
-	last := strings.LastIndex(body, ingestionFooterLabel)
+// item from just after its "- " to the item's end, in envelope env. gc writes
+// the footer after the sender's text, and only gc's reply line follows it (the
+// adapter's reply templates and gc's default carry no footer), so the item's
+// own footer is the last footer label in it. A footer quoted in the text, this
+// line's or any other, is never the last one. It reports where that footer
+// starts when it names r's line.
+func ingestionOwnFooter(env extmsgEnvelope, body string, r inboundJournalRecord) (int, bool) {
+	footer := env.footer(r.MessageTS, r.ThreadTS) + "\n\n"
+	last := strings.LastIndex(body, env.footerLabel())
 	if last < 0 || !strings.HasPrefix(body[last:], footer) {
 		return 0, false
 	}
@@ -1455,7 +1448,6 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 	if provider == "" {
 		provider = "slack" // compatibility with journal rows before provider recording
 	}
-	header := "\nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
 	for offset := 0; offset < len(text); {
 		i := strings.Index(text[offset:], open)
 		if i < 0 {
@@ -1474,12 +1466,14 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 			if nl < 0 || !strings.HasSuffix(item[:nl], "] ") {
 				continue
 			}
-			body, ok := strings.CutPrefix(item[nl:], header)
-			if !ok {
-				continue
-			}
-			if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
-				return true
+			for _, env := range extmsgEnvelopes {
+				body, ok := strings.CutPrefix(item[nl:], "\n"+env.header(provider, r.Channel))
+				if !ok {
+					continue
+				}
+				if last, ok := ingestionOwnFooter(env, body, r); ok && ingestionPayloadBefore(body, last, r) {
+					return true
+				}
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -113,7 +114,7 @@ var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 // line. A name can begin with a word in brackets, and that line is no item's start.
 // The same header elsewhere is somebody's text and takes no item's start away.
 var senderLine = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] \n*(?:(?:` + regexp.QuoteMeta(lateCopyMark) + `|` + regexp.QuoteMeta(triedAgainMark) + `)[^\n]*\n)?` +
-	`New message in shared conversation [^\n]*:\n\n(- )[^\n]* \((?:human|agent)[^\n]*\): `)
+	`(?:New message in shared conversation|[A-Z]\w*) [^ \n]+:\n\n(- )[^\n]* \((?:human|agent)[^\n]*\): `)
 
 // queuedStarts finds where the items of gc's queued block start.
 func queuedStarts(body string) (starts [][]int) {
@@ -179,24 +180,30 @@ func withoutLateMark(reminder string) string {
 // road's. What else such a reminder holds is quoted.
 var olderReminder = regexp.MustCompile(`^Slack (?:company room|direct message to agent|group direct message to agent|mention-only room delivery:) `)
 
-// companyLineMatch recognizes a company line in both forms of its reminder.
+// companyLineMatch recognizes a company line in every form its reminder had.
 //
 // The compact form (renderCompanyCompactReminder) names the line only by the turn
 // reference in its Reply line, which is the same in every post of a line to one
 // session (companyTurnReference). That line stands behind the sender's text, so
 // the reminder's last one is its own, and where it stands the text was given too.
-// When the reminder is cut, a Reply line in it can be a quote, and nobody can say
-// whose it is. Nor when it carries the same message under another reference, or
-// with none: gc's own reminders begin the same way.
+// The labels around it can be the long or the short ones, and the reference can
+// have its command around it or not. When the reminder is cut, a Reply line in it
+// can be a quote, and nobody can say whose it is. Nor when it carries the same
+// message under another reference, or with none: gc's own reminders begin the same
+// way.
 //
-// The older form has the receipt in its third line. Sessions still hold such
-// lines after an update, and the adapter before it can have posted this one.
+// The form before that has the receipt in its third line. Sessions still hold
+// lines of every form after an update, and the adapter before it can have posted
+// this one.
 func companyLineMatch(r *IngressReceipt, td TargetDelivery) lineMatch {
-	receipt, reply := "receipt_id: "+r.ID+"\n", companyReplyLine(companyTurnReference(r.ID, td))
+	receipt, ref := "receipt_id: "+r.ID+"\n", companyTurnReference(r.ID, td)
+	replies := []string{companyReplyLine(ref, false), companyReplyLine(ref, true)}
 	older := regexp.MustCompile(`^Slack (?:company room|direct message to agent|group direct message to agent) [^\n]*\nturn_ref: [^\n]*\n` + regexp.QuoteMeta(receipt))
-	compact, message := companyReminderHead(r.Origin.ChannelID), "\n"+companyMessageIDLine(r.Origin.TS)
+	channel, ts := neutralizeMarkupBoundaries(r.Origin.ChannelID), neutralizeMarkupBoundaries(r.Origin.TS)
 	anywhere := func(s string) bool {
-		return strings.Contains(s, receipt) || strings.Contains(s, strings.TrimSuffix(reply, "\n"))
+		return strings.Contains(s, receipt) || slices.ContainsFunc(replies, func(reply string) bool {
+			return strings.Contains(s, strings.TrimSuffix(reply, "\n"))
+		})
 	}
 	own := func(reminder string, whole bool) (is, may bool) {
 		reminder, behind, _ := strings.Cut(reminder, reminderClose)
@@ -206,15 +213,20 @@ func companyLineMatch(r *IngressReceipt, td TargetDelivery) lineMatch {
 			return true, false
 		case olderReminder.MatchString(reminder):
 			return false, may
-		case !strings.HasPrefix(reminder, compact):
-			return false, may || anywhere(reminder)
 		}
-		if at := strings.LastIndex(reminder, "\n"+companyReplyStart); at >= 0 && strings.HasPrefix(reminder[at+1:], reply) {
-			return true, false
+		for _, env := range extmsgEnvelopes {
+			if !strings.HasPrefix(reminder, env.header("slack", channel)) {
+				continue
+			}
+			if at := strings.LastIndex(reminder, "\n"+companyReplyStart); at >= 0 &&
+				slices.ContainsFunc(replies, func(reply string) bool { return strings.HasPrefix(reminder[at+1:], reply) }) {
+				return true, false
+			}
+			id, message := strings.LastIndex(reminder, env.footerLabel()), env.footer(ts, "")
+			same := id >= 0 && (strings.HasPrefix(reminder[id:], message+"\n") || strings.HasPrefix(reminder[id:], message+" "))
+			return false, may || !whole || same
 		}
-		id := strings.LastIndex(reminder, "\n"+companyMessageIDStart)
-		same := id >= 0 && (strings.HasPrefix(reminder[id:], message+"\n") || strings.HasPrefix(reminder[id:], message+" "))
-		return false, may || !whole || same
+		return false, may || !whole || anywhere(reminder)
 	}
 	return lineMatch{own: own, begins: older.MatchString, anywhere: anywhere}
 }
