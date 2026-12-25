@@ -436,6 +436,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 				for _, t := range failed {
 					if t.binding.matchesSession(pt.SessionID) {
 						pt.NotThere, pt.BehindCut = notThere(t), pt.BehindCut || t.behindCut()
+						pt.take(t.open)
 						if waitForReceipt || !t.replayed {
 							pt.Run = adapterRun // until the look, it stays the earlier run's
 						}
@@ -448,6 +449,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 			if !done[t.binding.SessionID] && !queued[t.binding.SessionID] {
 				queued[t.binding.SessionID] = true
 				pt := MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, NotThere: notThere(t), BehindCut: t.behindCut()}
+				pt.take(t.open)
 				if waitForReceipt || !t.replayed {
 					pt.Run = adapterRun
 				}
@@ -472,12 +474,18 @@ func (g *companyGateway) recordMentionOnlyOpen(origin ReceiptOrigin, t mentionOn
 	r, err := store.Get(origin)
 	if err == nil && r != nil {
 		err = g.commitReceipt(r, func(cur *IngressReceipt) {
-			pending := slices.Clone(cur.MentionOnlyPending)
+			pending, found := slices.Clone(cur.MentionOnlyPending), false
 			for i := range pending {
 				if t.binding.matchesSession(pending[i].SessionID) {
-					pending[i].TypedAt, pending[i].TypedInto, pending[i].Told = t.open.typedAt.UTC(), t.open.typedInto, t.open.told
-					pending[i].PastQueue = t.open.pastQueue
+					pending[i].take(t.open)
+					found = true
 				}
+			}
+			if !found && !slices.ContainsFunc(cur.MentionOnlyDelivered, t.binding.matchesSession) {
+				// The mention copy took the line before there was a receipt.
+				pt := MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, BehindCut: t.behindCut(), Run: adapterRun}
+				pt.take(t.open)
+				pending = append(pending, pt)
 			}
 			cur.MentionOnlyPending = pending
 		})

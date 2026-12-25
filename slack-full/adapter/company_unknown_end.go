@@ -159,7 +159,8 @@ func (g *companyGateway) persistPost(r *IngressReceipt, key string, td *TargetDe
 		}
 	}
 	td.Attempts++
-	td.PostedAt, td.RefusedAt, td.UpdatedAt = now, time.Time{}, now
+	td.forgetPost()
+	td.PostedAt, td.UpdatedAt = now, now
 	next := *td
 	err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		if cur.Targets == nil {
@@ -196,9 +197,12 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	now := g.now().UTC() // the look can take a minute
 	idle, busy := td.settleTimes()
 	age, limit := now.Sub(r.ReceivedAt), companyLateLineAge
-	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave {
+	// An operator can post a line again that is older than a day.
+	tried := min(age, now.Sub(td.FirstPostAt))
+	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave || (talk.queued && td.PastQueue != "") {
 		// gc never said that it pasted the line, or it stands, or may stand, in a
-		// queue that is read when the turn ends
+		// queue that is read when the turn ends, or gc has a copy that it does not
+		// give out
 		limit = companyLateNoticeMaxAge
 	}
 	if td.typed() {
@@ -214,12 +218,11 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	case td.typed() && talk.noTranscript && now.Sub(td.TypedAt) >= companyNoTranscriptAge:
 		log.Printf("company: gc has no transcript to look for a line in, its word stands receipt=%s session=%s", r.ID, td.Session)
 		td.endRead()
-	case td.typed() && talk.missed && talk.id != "" && !isPeerKind(td.Kind) && age < companyLateNoticeMaxAge:
+	case td.typed() && talk.missed && talk.id != "" && !isPeerKind(td.Kind) && tried < companyLateNoticeMaxAge:
 		log.Printf("company: gc left a line in its queue, posting it past that receipt=%s session=%s", r.ID, td.Session)
 		td.toNextConversation(talk)
-		td.PastQueue = talk.id
 		return true
-	case where == lineOtherSession && talk.id != td.TypedInto && !isPeerKind(td.Kind) && age < companyLateNoticeMaxAge:
+	case where == lineOtherSession && talk.id != td.TypedInto && !isPeerKind(td.Kind) && tried < companyLateNoticeMaxAge:
 		log.Printf("company: the session began anew after a line was posted, trying again receipt=%s session=%s typed=%t", r.ID, td.Session, td.typed())
 		td.toNextConversation(talk)
 		return true
@@ -228,9 +231,10 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	case notSeen:
 		log.Printf("company: a line with no known end is not seen in the session, trying again receipt=%s session=%s behind_a_cut=%t", r.ID, td.Session, where == lineHidden)
 		td.Unsure, td.EarlierSession = td.Unsure || td.RefusedAt.IsZero(), td.EarlierSession || td.typed() || talk.mayHave
-		td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto, td.AtSession = time.Time{}, time.Time{}, time.Time{}, "", false
+		td.forgetPost()
+		td.PastQueue = talk.pastQueue(td.PastQueue)
 		return true
-	case age >= limit && !began.Before(busy):
+	case age >= limit && (limit < companyLateNoticeMaxAge || tried >= limit) && !began.Before(busy):
 		log.Printf("company: gave up on a line with no known end receipt=%s session=%s look=%v detail=%q", r.ID, td.Session, err, td.Detail)
 		td.Status, td.RetryAt = companyTargetFailed, time.Time{}
 		td.Detail = companyDetailUnknownPrefix + td.Detail
@@ -310,10 +314,24 @@ type lineLook struct {
 	pastQueue string
 }
 
-// claudeSeats holds the sessions that showed a conversation of Claude Code since
-// the adapter started: an empty transcript of theirs is one between two
-// conversations, whatever the provider is called.
-var claudeSeats sync.Map
+// talkedSeats holds the sessions that showed a conversation of Claude Code or
+// Codex since the adapter started: an empty transcript of theirs is one between
+// two conversations, whatever the provider is called.
+var talkedSeats sync.Map
+
+// servesTranscripts reports a provider whose transcripts gc serves and this
+// adapter reads. One without a name says nothing against it.
+func servesTranscripts(provider string) bool {
+	provider = strings.ToLower(provider)
+	return provider == "" || strings.Contains(provider, "claude") || strings.Contains(provider, "codex")
+}
+
+// pastItsCopy reports a line that was posted past gc's queue without a success:
+// the copy that gc still has there is an earlier one, and does not say where the
+// last post is.
+func (l lineLook) pastItsCopy(inGC error) bool {
+	return l.pastQueue != "" && l.typedAt.IsZero() && errors.Is(inGC, errInGCQueue)
+}
 
 // findInSession looks for a line in what a session was given to read. The
 // error says why an unproven result could not be a better one.
@@ -323,7 +341,6 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	// A line moves from gc's queue into the input line and from there into the
 	// transcript, never back. Read in that order, it cannot slip by.
 	inGC, pane := l.notWaiting(ctx, cfg)
-	hidden := cmp.Or(inGC, pane)
 	matchFrom, coverFrom := l.matchFrom.Add(-companyLookSlack), l.coverFrom.Add(-companyLookSlack)
 	pages, from, err := readTranscriptPages(ctx, l.apiBase, l.city, l.session, func(page []json.RawMessage) bool {
 		return transcriptReachesBack(page, matchFrom)
@@ -332,7 +349,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	typed, covered := !l.typedAt.IsZero(), transcriptReachesBack(messages, coverFrom)
 	talk := conversationOf(messages)
 	talk.pane = paneOf(pane)
-	if inGC != nil && pane == nil && !typed {
+	if inGC != nil && pane == nil && !typed && !l.pastItsCopy(inGC) {
 		talk.pane = paneUnread
 	}
 	if err != nil {
@@ -340,15 +357,21 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	}
 	seat := l.apiBase + "\x00" + l.city + "\x00" + l.session
 	if talk.id != "" {
-		claudeSeats.Store(seat, true)
+		talkedSeats.Store(seat, true)
 	}
-	_, isClaude := claudeSeats.Load(seat)
-	isClaude = isClaude || from.provider == "" || strings.Contains(strings.ToLower(from.provider), "claude")
-	talk.noTranscript = err == nil && len(messages) == 0 && !isClaude
+	_, talked := talkedSeats.Load(seat)
+	talk.noTranscript = err == nil && len(messages) == 0 && !talked && !servesTranscripts(from.provider)
+	if talk.codex && errors.Is(pane, errNoInputLine) {
+		pane = nil // Codex draws another input line, so that this one is not in sight says nothing
+	}
+	hidden := cmp.Or(inGC, pane)
+	if l.pastItsCopy(inGC) {
+		hidden = pane
+	}
 	// While gc has a copy the line is not called absent. gc can put the post past
 	// its queue there too, so a conversation gets one.
 	talk.queued = errors.Is(inGC, errInGCQueue)
-	if talk.queued && talk.id != l.pastQueue && err == nil && talk.pane == paneInputLine && typed && l.now.Sub(l.typedAt) >= companyUnreadAge {
+	if talk.queued && talk.id != l.pastQueue && err == nil && pane == nil && typed && l.now.Sub(l.typedAt) >= companyUnreadAge {
 		talk.missed = !covered || sessionReadItsInput(messages, l.typedAt.Add(companyUnreadAge), l.now)
 	}
 	// Another conversation has begun since the post. One that began before gc was
@@ -400,7 +423,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 // read for a typed line in every case: who is there matters at once.
 func (l lineLook) notWaiting(ctx context.Context, cfg config) (inGC, pane error) {
 	inGC = l.notWithGC(cfg)
-	if inGC != nil && l.typedAt.IsZero() {
+	if inGC != nil && l.typedAt.IsZero() && !l.pastItsCopy(inGC) {
 		return inGC, nil
 	}
 	return inGC, inputLineClear(ctx, l.apiBase, l.city, l.session)
@@ -486,7 +509,7 @@ func transcriptReachesBack(messages []json.RawMessage, from time.Time) bool {
 			Type      string    `json:"type"`
 			Timestamp time.Time `json:"timestamp"`
 		}
-		if json.Unmarshal(raw, &e) == nil && (e.Type == "user" || e.Type == "assistant") &&
+		if json.Unmarshal(raw, &e) == nil && (e.Type == "user" || e.Type == "assistant" || e.Type == "response_item") &&
 			!e.Timestamp.IsZero() && e.Timestamp.Before(from) {
 			return true
 		}

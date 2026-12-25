@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log"
@@ -27,7 +28,7 @@ import (
 //     proves nothing.
 //
 // A company bot's line keeps gc's word, and so does a line for an agent other than
-// Claude Code whose transcript gc cannot serve.
+// Claude Code and Codex whose transcript gc cannot serve.
 
 // companyTypedLook is the pace of the looks for a typed line that is older than
 // companyLateLineAge. A handoff must be seen soon.
@@ -77,11 +78,35 @@ func (td *TargetDelivery) endRead() {
 
 // toNextConversation makes a line ready for the conversation that followed the
 // one it was posted to, once for each. That is no try the session refused to
-// read, so it does not count against the cap on attempts.
+// read, so it does not count against the cap on attempts. The line can wait
+// through that conversation too, so only its next post says where it stands.
 func (td *TargetDelivery) toNextConversation(next conversation) {
 	td.Refusals++
 	td.Unsure, td.EarlierSession, td.MayBeInPane = true, true, false
-	td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto, td.AtSession = time.Time{}, time.Time{}, time.Time{}, next.id, false
+	td.forgetPost()
+	td.PastQueue = next.pastQueue(td.PastQueue)
+}
+
+// pastQueue names the conversation whose post goes past gc's queue: this one
+// when gc still has a copy there, and else the one that had such a post before.
+func (talk conversation) pastQueue(before string) string {
+	if talk.queued && talk.id != "" {
+		return talk.id
+	}
+	return before
+}
+
+// forgetPost drops what is known about the last post. It says nothing about the
+// next one.
+func (td *TargetDelivery) forgetPost() {
+	td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto, td.AtSession = time.Time{}, time.Time{}, time.Time{}, "", false
+}
+
+// forgetSession drops what is known about the copies in a session that the line
+// leaves for another one.
+func (td *TargetDelivery) forgetSession() {
+	td.forgetPost()
+	td.Unsure, td.EarlierSession, td.MayBeInPane, td.BehindCut, td.PastQueue = false, false, false, false, ""
 }
 
 // conversation names what a transcript belongs to, and says what the pane
@@ -90,8 +115,9 @@ type conversation struct {
 	id    string
 	since time.Time // its earliest entry that was read
 	pane  paneSight
-	// noTranscript: gc has not one entry of an agent that is not Claude Code.
-	// Nobody can see there what was read.
+	codex bool // the entries are Codex's
+	// noTranscript: gc has not one entry of an agent whose transcripts it is not
+	// known to serve. Nobody can see there what was read.
 	noTranscript bool
 	// silent: the transcript reads like that of an idle session and has no entry
 	// since the line was typed (transcriptGoesOn).
@@ -145,9 +171,13 @@ func (talk conversation) has(typedInto string) bool {
 	return talk.pane == paneInputLine && !talk.queued && talk.id == typedInto
 }
 
+// conversationOf names the conversation of a transcript. Codex's entries carry no
+// name of it, so the first one stands for it: gc serves such a transcript whole.
 func conversationOf(messages []json.RawMessage) (talk conversation) {
+	first := ""
 	for _, raw := range messages {
 		var e struct {
+			Type      string    `json:"type"`
 			SessionID string    `json:"sessionId"`
 			Timestamp time.Time `json:"timestamp"`
 		}
@@ -157,18 +187,30 @@ func conversationOf(messages []json.RawMessage) (talk conversation) {
 		if talk.id == "" {
 			talk.id = e.SessionID
 		}
+		if e.Type == "response_item" && !talk.codex {
+			talk.codex, first = true, "first:"+ingestionDigest(string(raw))
+		}
 		if !e.Timestamp.IsZero() && (talk.since.IsZero() || e.Timestamp.Before(talk.since)) {
 			talk.since = e.Timestamp
 		}
 	}
+	talk.id = cmp.Or(talk.id, first)
 	return talk
 }
 
 // takesOver reports whether this conversation followed the one a line was typed
-// to, so that the line goes to it before newer ones. When that did not come about
-// in the conversation's first companyLateLineAge, it holds the newer ones no more.
-func (talk conversation) takesOver(typedInto string, now time.Time) bool {
-	return talk.id != "" && typedInto != "" && talk.id != typedInto && now.Sub(talk.since) < companyLateLineAge
+// to, so that the line goes to it before newer ones. When nobody saw which one
+// that was, it is any that began after the line was typed. When that did not come
+// about in the conversation's first companyLateLineAge, it holds the newer ones
+// no more.
+func (talk conversation) takesOver(typedAt time.Time, typedInto string, now time.Time) bool {
+	if talk.id == "" || now.Sub(talk.since) >= companyLateLineAge {
+		return false
+	}
+	if typedInto == "" {
+		return !talk.wasThere(typedAt)
+	}
+	return talk.id != typedInto
 }
 
 // inItsQueue reports whether a typed line still stands before newer ones in the
@@ -177,24 +219,25 @@ func (talk conversation) takesOver(typedInto string, now time.Time) bool {
 // names no conversation holds nothing, and one that cannot be read holds
 // newer lines for companyLateLineAge at most.
 func (g *companyGateway) inItsQueue(r *IngressReceipt, td TargetDelivery) bool {
-	if td.TypedInto == "" {
-		return true
-	}
 	city, apiBase, err := g.companyTargetAPI(td)
 	if err != nil {
 		return true
 	}
-	now, err := conversationNow(apiBase, city, td.Session)
+	talk, err := conversationNow(apiBase, city, td.Session, g.now())
 	if err != nil {
-		return g.now().Sub(r.ReceivedAt) >= companyLateLineAge
+		return (talk.id != "" && talk.id == td.TypedInto) || g.now().Sub(r.ReceivedAt) >= companyLateLineAge
 	}
-	return !now.takesOver(td.TypedInto, g.now())
+	return !talk.takesOver(td.TypedAt, td.TypedInto, g.now())
 }
 
-// conversationNow reads which conversation a session is in.
-func conversationNow(apiBase, city, session string) (conversation, error) {
+// conversationNow reads which conversation a session is in, and since when: back
+// to the beginning, or for companyLateLineAge. The newest page alone makes a long
+// conversation look young.
+func conversationNow(apiBase, city, session string, now time.Time) (conversation, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), companyLookTimeout)
 	defer cancel()
-	pages, _, err := readTranscriptPages(ctx, apiBase, city, session, func([]json.RawMessage) bool { return true })
+	pages, _, err := readTranscriptPages(ctx, apiBase, city, session, func(page []json.RawMessage) bool {
+		return transcriptReachesBack(page, now.Add(-companyLateLineAge))
+	})
 	return conversationOf(flattenTranscriptPages(pages)), err
 }

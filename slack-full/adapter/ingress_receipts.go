@@ -438,6 +438,13 @@ type MentionOnlyPendingTarget struct {
 	Run string `json:"run,omitempty"`
 }
 
+// take puts on record what the lane knows about its line now.
+func (pt *MentionOnlyPendingTarget) take(o *mentionOnlyOpen) {
+	if o != nil {
+		pt.TypedAt, pt.TypedInto, pt.PastQueue, pt.Told = o.typedAtOrZero().UTC(), o.typedInto, o.pastQueue, o.told
+	}
+}
+
 // NewIngressReceiptStore opens (creating if needed) the receipt directory
 // rooted at dir with 0700 permissions. dir must be non-empty; the caller
 // resolves it (Phase 1d) from GC_CITY_PATH / SLACK_COMPANY_INGRESS_DIR.

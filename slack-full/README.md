@@ -714,23 +714,28 @@ the receipt says `typed_not_read_yet`:
 - gc's yes can also mean that it put the line into its own queue. The receipt then
   says `waits_in_gcs_queue`. When the line still stands there after five minutes,
   and gc had a turn's end or a new conversation to give it at, the adapter posts it
-  itself, once for each conversation. gc's copy can still come later.
+  itself, once for each conversation. When gc does not take that post, or does not
+  say how it ended, the line is looked for and tried again like any other. gc's copy
+  can still come later.
 - When the turn ended, the transcript has gone on since the line was typed and the
   line is not there, it is posted again. A live session can stop writing its
   transcript and work on. Nobody can see there what it read, so its lines are typed
   once and say `typed_and_the_transcript_is_silent`; the mail says so, and the next
   conversation gets them.
-- After a day it ends as `unknown`, with a mail.
+- A day after its first post it ends as `unknown`, with a mail. An operator's
+  redrive begins that day anew.
 
 A company bot's line keeps gc's word. So does every line for an agent other than
-Claude Code whose transcript gc serves without a single entry two minutes after the
-line was typed. A session counts as Claude Code when its provider's name has
-`claude` in it or is missing, or when it showed such a conversation since the
-adapter started.
+Claude Code and Codex whose transcript gc serves without a single entry two minutes
+after the line was typed. A session counts as one of the two when its provider's
+name has `claude` or `codex` in it or is missing, or when it showed such a
+conversation since the adapter started. Of a Codex session the adapter knows when
+another conversation began, but not when it read its input queue: its line is typed
+once for each conversation.
 
-A line that was typed into a conversation that is over holds newer lines back until
-the next conversation got it, but not longer than the first ten minutes of that
-conversation.
+A line that was typed into a conversation that is over, or while there was none,
+holds newer lines back until the next conversation got it, but not longer than the
+first ten minutes of that conversation.
 
 Three roads bring a person's line to a session. Company rooms, direct messages to
 an agent's own app and group messages keep this rule, and so does the mention-only

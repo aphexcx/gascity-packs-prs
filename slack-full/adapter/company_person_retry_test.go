@@ -81,7 +81,7 @@ type pasteGC struct {
 	// The sessions' transcripts: every landed text at the time it landed,
 	// after one entry of an hour before the clock's start.
 	now        func() time.Time
-	transcript string // "", "unreadable", "none" or "starts later"
+	transcript string // "", "unreadable", "none", "starts later" or "older page unreadable"
 	entries    map[string][]pasteEntry
 	start      time.Time
 	conflict   string          // the body of a refused post; "" is a prompt that waits
@@ -105,6 +105,23 @@ type pasteGC struct {
 	stopped  bool      // the session goes on and writes no transcript any more
 	ended    time.Time // the end of the last turn, once endTurn wrote it
 	provider string    // of every session; "" is Claude Code
+	// pageFrom is when the newest page of every transcript begins, with an entry
+	// of its own; what is older stands on the page before. Zero: there is one page.
+	pageFrom time.Time
+}
+
+// codexEntries writes entries as Codex does and gc serves them: no entry names
+// its conversation, and gc leaves out the ones that begin it.
+func codexEntries(messages []map[string]any) (out []map[string]any) {
+	for _, m := range messages {
+		role, text := m["type"], "an answer"
+		if role == "user" {
+			text = m["message"].(map[string]any)["content"].(string)
+		}
+		out = append(out, map[string]any{"type": "response_item", "timestamp": m["timestamp"],
+			"payload": map[string]any{"type": "message", "role": role, "content": []map[string]any{{"type": "input_text", "text": text}}}})
+	}
+	return out
 }
 
 // leave ends every session's conversation. Until handoff nobody is at the
@@ -272,6 +289,8 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		gc.mu.Unlock()
 		if gone {
 			pane = "Resume this session with:\nexample --resume\n$ "
+		} else if pane == "" && gc.provider == "codex" {
+			pane = "an answer\n\n› Ask for something\n"
 		} else if pane == "" {
 			pane = emptyInputLine
 		}
@@ -286,7 +305,7 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	session := parts[len(parts)-2]
 	gc.mu.Lock()
 	defer gc.mu.Unlock()
-	if gc.transcript == "unreadable" {
+	if gc.transcript == "unreadable" || (gc.transcript == "older page unreadable" && r.URL.Query().Get("before") != "") {
 		http.Error(w, "no transcript", http.StatusInternalServerError)
 		return
 	}
@@ -330,7 +349,25 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	for _, m := range messages {
 		m["sessionId"] = conversation
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": messages})
+	pages := map[string]any{}
+	if !gc.pageFrom.IsZero() && gc.pageFrom.After(first) {
+		var older, newest []map[string]any
+		for _, m := range append(messages, answer(gc.pageFrom)) {
+			m["sessionId"] = conversation
+			if at, _ := time.Parse(time.RFC3339Nano, m["timestamp"].(string)); at.Before(gc.pageFrom) {
+				older = append(older, m)
+			} else {
+				newest = append(newest, m)
+			}
+		}
+		if messages = older; r.URL.Query().Get("before") == "" {
+			messages, pages = newest, map[string]any{"has_older_messages": true, "truncated_before_message": "the-newest-page"}
+		}
+	}
+	if gc.provider == "codex" {
+		messages = codexEntries(messages)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": messages, "pagination": pages})
 }
 
 func (gc *pasteGC) counts() (posts, landed int) {

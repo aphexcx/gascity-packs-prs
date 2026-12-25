@@ -522,7 +522,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				// relocate to the bound key namespace under the new session.
 				td.Session = pt.Session
 				td.City = pt.City
-				td.BehindCut = false // the other session had the copy
+				td.forgetSession() // the other session had the copies
 				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
 				// A view frozen for the old session never describes the new one;
 				// the next POST freezes a view of its own.
@@ -553,8 +553,8 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			td.RequestID = ""
 			td.EventCursor = ""
 			td.Refusals, td.RetryAt = 0, time.Time{}
-			td.PostedAt, td.FirstPostAt, td.RefusedAt = time.Time{}, time.Time{}, time.Time{}
-			td.MayBeInPane, td.Unsure = false, false
+			td.forgetPost()
+			td.FirstPostAt, td.MayBeInPane, td.Unsure = time.Time{}, false, false
 			td.UpdatedAt = now
 			cur.Targets[key] = td
 		}

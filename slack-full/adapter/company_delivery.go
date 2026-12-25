@@ -1841,7 +1841,7 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		old := td.Session
 		td.Session = session
 		td.City = city
-		td.BehindCut = false // the other session had the copy
+		td.forgetSession() // the other session had the copies
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
