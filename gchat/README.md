@@ -772,12 +772,14 @@ is in the ledger (`unanswered_at`), so a restart of the adapter or of gc keeps
 it. An ended message keeps the mark too: its mail and `status` say that the agent
 may already have it.
 
-The agent can get a second copy, with the line, when gc no longer knows the
+The message that has waited longest is looked for first, so one that gc hangs on
+does not take the turns of the others. The agent can get a second copy, with the line, when gc no longer knows the
 first one, because gc restarted or an hour has passed, and the log does not show
 it: it has not come there yet, it stands in the log of a session that was
 replaced since, or the log could not be read for two minutes. An older adapter
-ends such a message as `interrupted POST; delivery unknown`. Look at
-`unanswered` in the status before a roll back.
+ends such a message as `interrupted POST; delivery unknown`; one whose next copy
+was allowed and not yet posted it posts without the line. Look at `unanswered`
+in the status before a roll back.
 
 `status` shows each delivery's age and cause, and for a waiting one its next
 attempt and the number of POSTs, plus the waiting and end mail times and any
