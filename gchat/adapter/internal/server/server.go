@@ -1975,11 +1975,13 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		Fragment    bool      `json:"fragment,omitempty"`
 		Members     int       `json:"members,omitempty"`
 		QueuedAt    time.Time `json:"queued_at,omitzero"`
-		RaisedTo    string    `json:"raised_to,omitempty"`
-		Repeat      bool      `json:"repeat,omitempty"`
+		// UnansweredAt is when gc first gave no clear answer to a POST.
+		UnansweredAt time.Time `json:"unanswered_at,omitzero"`
+		RaisedTo     string    `json:"raised_to,omitempty"`
+		Repeat       bool      `json:"repeat,omitempty"`
 	}
 	deliveries := make([]delivery, 0)
-	inFlight, stuck, held, queued := 0, 0, 0, 0
+	inFlight, stuck, held, queued, unanswered := 0, 0, 0, 0, 0
 	now := time.Now()
 	for _, change := range l.Changes {
 		if change.Status == "intent" && !change.HeldUntil.IsZero() {
@@ -1999,8 +2001,12 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			Cause: change.Cause, Attempts: change.Attempts, NextAttempt: change.NextAttempt, Raised: change.Raised, RaisedEnd: change.RaisedEnd, Fragment: change.Fragment}
 		row.Members = len(change.Members)
 		row.QueuedAt, row.RaisedTo, row.Repeat = change.QueuedAt, change.RaisedTo, change.RepeatOf != ""
+		row.UnansweredAt = change.UnansweredAt
 		if inbound.IsQueued(change) {
 			queued++
+		}
+		if inbound.IsUnanswered(change) {
+			unanswered++
 		}
 		if !change.Created.IsZero() {
 			age := max(now.Sub(change.Created), 0)
@@ -2021,6 +2027,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	status := map[string]any{"health": s.Health(), "subscription": l.Subscription, "spaces": spaces, "backlog": backlog, "counters": l.Counters, "unresolved": len(l.Unresolved), "unrecorded": pending, "quarantine": len(l.Quarantine), "last_event_time": lastEvent}
 	status["pending"], status["deliveries"], status["stuck"], status["queued"] = inFlight, deliveries, stuck, queued
+	status["unanswered"] = unanswered
 	status["jev_api_key"] = "not set"
 	s.mu.RLock()
 	if s.cfg.Acknowledgement.Key != "" {
@@ -2086,6 +2093,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			c.Raised, c.RaisedEnd = time.Time{}, time.Time{}
 			c.NextAttempt, c.Posted, c.Cause, c.Fragment = time.Time{}, time.Time{}, "", false
 			c.QueuedAt, c.QueuedFor, c.RepeatOf, c.RaisedTo = time.Time{}, nil, "", ""
+			c.UnansweredAt = time.Time{}
 		} else {
 			c.Status = "committed"
 			c.Reason = "operator accepted"
