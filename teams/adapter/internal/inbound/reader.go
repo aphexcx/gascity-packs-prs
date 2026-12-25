@@ -30,7 +30,7 @@ type Status struct {
 	Waiting     int       `json:"waiting"`     // messages gc is still working on
 	Kept        int       `json:"kept"`        // chats with a message gc holds
 	Unconfirmed int       `json:"unconfirmed"` // gc cannot say whether they were read
-	Rejected    int       `json:"rejected"`
+	Rejected    int       `json:"rejected"`    // not delivered, or a notice that failed a check
 	Stalled     bool      `json:"retrying"`
 }
 
@@ -80,8 +80,11 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
 		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
 		st.Rejected = 0
-		for _, count := range r.s.Drops {
-			st.Rejected += count
+		for reason, count := range r.s.Drops {
+			// Nobody lost the box's own answers or Teams' system events.
+			if reason != "self" && reason != "system event" {
+				st.Rejected += count
+			}
 		}
 		r.mu.Lock()
 		r.status = st

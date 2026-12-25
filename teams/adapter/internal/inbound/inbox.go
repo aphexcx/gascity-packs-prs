@@ -352,7 +352,7 @@ func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error
 	path := "chats/" + url.PathEscape(chat) + "/messages?" + query.Encode()
 	var all []message
 	reason, err := readResource(ctx, func() error {
-		all = live
+		all = slices.Clone(live) // sorted below, and the caller still reads live
 		return pages(ctx, r, path, func(m message) error {
 			if m.ChatID != chat || !validID(m.ID) {
 				return errRemote
