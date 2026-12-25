@@ -68,7 +68,7 @@ func (td *TargetDelivery) endRead() {
 // read, so it does not count against the cap on attempts.
 func (td *TargetDelivery) toNextConversation(next conversation) {
 	td.Refusals++
-	td.Unsure, td.EarlierSession = true, true
+	td.Unsure, td.EarlierSession, td.MayBeInPane = true, true, false
 	td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto, td.AtSession = time.Time{}, time.Time{}, time.Time{}, next.id, false
 }
 
@@ -119,12 +119,17 @@ func (g *companyGateway) inItsQueue(r *IngressReceipt, td TargetDelivery) bool {
 	if err != nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), companyLookTimeout)
-	defer cancel()
-	pages, _, err := readTranscriptPages(ctx, apiBase, city, td.Session, func([]json.RawMessage) bool { return true })
+	now, err := conversationNow(apiBase, city, td.Session)
 	if err != nil {
 		return g.now().Sub(r.ReceivedAt) >= companyLateLineAge
 	}
-	now := conversationOf(flattenTranscriptPages(pages))
 	return now.id == "" || now.id == td.TypedInto
+}
+
+// conversationNow reads which conversation a session is in.
+func conversationNow(apiBase, city, session string) (conversation, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), companyLookTimeout)
+	defer cancel()
+	pages, _, err := readTranscriptPages(ctx, apiBase, city, session, func([]json.RawMessage) bool { return true })
+	return conversationOf(flattenTranscriptPages(pages)), err
 }

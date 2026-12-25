@@ -426,6 +426,11 @@ type MentionOnlyPendingTarget struct {
 	NotThere bool `json:"not_there,omitempty"`
 	// BehindCut: see TargetDelivery.BehindCut.
 	BehindCut bool `json:"behind_cut,omitempty"`
+	// TypedAt and TypedInto: see TargetDelivery. Told: the mail about the line
+	// that is not read yet went out.
+	TypedAt   time.Time `json:"typed_at,omitzero"`
+	TypedInto string    `json:"typed_into,omitempty"`
+	Told      bool      `json:"told,omitempty"`
 	// Run is the run of the adapter that wrote the entry. A line of this run
 	// is still the lane's, so nobody has to look for it.
 	Run string `json:"run,omitempty"`

@@ -346,7 +346,7 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 		for _, pt := range r.MentionOnlyPending {
 			if t.binding.matchesSession(pt.SessionID) {
 				t.replayed = !pt.NotThere && pt.Run != adapterRun
-				t.retried, t.cutBefore = pt.NotThere, pt.BehindCut
+				t.retried, t.cutBefore, t.earlier = pt.NotThere, pt.BehindCut, pt
 			}
 		}
 		out = append(out, t)
@@ -459,6 +459,30 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 	if err := g.commitReceipt(r, merge); err != nil {
 		log.Printf("company: mention-only lane chan=%s ts=%s could not record its outcome on the receipt (%v) — the in-memory claim stays the only redelivery guard",
 			origin.ChannelID, origin.TS, err)
+	}
+}
+
+// recordMentionOnlyOpen keeps on the receipt, for the next start, what the lane
+// knows about a line that is typed and not read yet, or that was told about.
+func (g *companyGateway) recordMentionOnlyOpen(origin ReceiptOrigin, t mentionOnlyTarget) {
+	store := g.store()
+	if store == nil || t.open == nil {
+		return
+	}
+	r, err := store.Get(origin)
+	if err == nil && r != nil {
+		err = g.commitReceipt(r, func(cur *IngressReceipt) {
+			pending := slices.Clone(cur.MentionOnlyPending)
+			for i := range pending {
+				if t.binding.matchesSession(pending[i].SessionID) {
+					pending[i].TypedAt, pending[i].TypedInto, pending[i].Told = t.open.typedAt, t.open.typedInto, t.open.told
+				}
+			}
+			cur.MentionOnlyPending = pending
+		})
+	}
+	if err != nil {
+		log.Printf("company: mention-only lane chan=%s ts=%s could not record a typed line (%v) — the next start looks for it", origin.ChannelID, origin.TS, err)
 	}
 }
 
@@ -911,7 +935,8 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// settled = skipped on a committed claim: the app_mention twin (or a
 	// redelivery) delivered it. It is recorded as reached here too, because
 	// a twin that outran the message copy had no receipt to write to.
-	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g, durable: true}
+	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g, durable: true,
+		onOpen: func(t mentionOnlyTarget) { g.recordMentionOnlyOpen(origin, t) }}
 	// The receipt is already admitted and acked, so nothing upstream retries
 	// for us: the lane goes on with a target until it is done with it. A twin
 	// or duplicate delivery arriving after a rejected attempt takes the

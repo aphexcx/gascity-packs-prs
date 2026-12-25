@@ -92,7 +92,7 @@ func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late b
 		if (bot && !(ended && td.BehindCut)) || td.Session == "" || (!ended && (td.Status != companyTargetPending || age < td.tellAge())) {
 			continue
 		}
-		if td.typed() && now.Sub(td.TypedAt) < companyTypedGrace {
+		if td.typed() && now.Sub(td.TypedAt) < companyTypedGrace { // the next look tells more
 			late = late || r.LateWarned
 			continue
 		}
