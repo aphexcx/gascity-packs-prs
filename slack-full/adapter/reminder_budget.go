@@ -46,15 +46,17 @@ type channelReminderParts struct {
 // assemble joins the message unit around the given body, reproducing
 // the legacy joins exactly: preamble is already newline-terminated,
 // the files block attaches with a blank line (or stands alone when
-// everything else is blank), and the anchor leads on its own line.
+// everything else is blank), and the anchor leads on its own line. The
+// mark of a late copy is no text of the line: behind it the files stand
+// alone as well, or the late copy would be another line (lineDigest).
 func (p channelReminderParts) assemble(body string) string {
 	unit := p.preamble + body
 	if p.anchor != "" {
 		unit = p.anchor + "\n" + unit
 	}
 	if p.files != "" {
-		if strings.TrimSpace(unit) == "" {
-			unit = p.files
+		if mark, rest := cutLateMark(unit); strings.TrimSpace(rest) == "" {
+			unit = mark + p.files
 		} else {
 			unit += "\n\n" + p.files
 		}
