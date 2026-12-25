@@ -18,6 +18,9 @@ if [ -f "$gchat_accounts_dir/$gchat_asked.json" ]; then account=$(gchat_names "$
 if [ "$gchat_asked" != gchat ] && [ -z "$account" ]; then
     gchat_die "the service $gchat_asked has not started; see gc service list and its log"
 fi
+if [ "$gchat_asked" != gchat ] && [ -z "$(gchat_running "$(gchat_line 1 "$gchat_asked")")" ]; then
+    gchat_die "the service $gchat_asked does not run: it was refused, waits for the first one, or has stopped; see gc service list and its log"
+fi
 gchat_own_paths
 gchat_load_env
 credential=GCHAT_OAUTH_CLIENT_FILE

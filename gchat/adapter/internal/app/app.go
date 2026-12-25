@@ -101,7 +101,7 @@ type application struct {
 
 func Run(ctx context.Context, cfg *config.Config) error { return RunWithOptions(ctx, cfg, Options{}) }
 
-func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) error {
+func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) (ended error) {
 	if cfg == nil {
 		return errors.New("app: config is required")
 	}
@@ -137,6 +137,13 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) error
 	a = &application{cfg: cfg, opts: opts, log: opts.Logger, l: ledger.New(), resume: make(chan struct{}, 1), spaceJoined: make(chan struct{}, 1), notices: make(chan notification, 8), notified: map[string]bool{}}
 	a.watch, a.arrival, a.stateDir = watch, service, stateDir
 	a.accounts = accounts.Open(cfg.City, cfg.Service, func(s string) { a.log.Warn(s, "operation", "accounts") })
+	// It ends by itself, and not by a restart. Only the owner of the state lock
+	// says so: a second copy of the adapter ends above.
+	defer func() {
+		if ended != nil && ctx.Err() == nil {
+			a.accounts.Stopped()
+		}
+	}()
 	a.owners = owners.New(nil, a.log)
 	a.owners.With(cfg.Secrets.Owners).NoteSettings()
 	a.stateLock = lock
@@ -230,9 +237,6 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) error
 	// first durable checkpoint. The original path is immutable across reloads.
 	if workerStopped && shutdownCtx.Err() == nil {
 		result = errors.Join(result, a.saveShutdownState(cfg.Endpoints.StateFile))
-	}
-	if result != nil && ctx.Err() == nil {
-		a.accounts.Stopped() // by itself, not by a restart
 	}
 	return result
 }

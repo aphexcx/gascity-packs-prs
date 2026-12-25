@@ -536,23 +536,32 @@ func TestAFirstServiceThatIsNotReadyKeepsItsMessages(t *testing.T) {
 	}
 }
 
-// The first one tells an edit of a message that a stopped service told. The
-// message is the first one's from then on, and the edit is told once.
-func TestAMessageTakenOverStaysTakenOver(t *testing.T) {
+// A stopped service still belongs to the city: what it told stays with it. An
+// edit waits until it is back, and nothing is told twice meanwhile.
+func TestAStoppedServiceKeepsWhatItTold(t *testing.T) {
 	first, second := two(t)
-	m := Message{Name: message}
-	if !tell(t, second, "users/2", Message{Name: message, Tagged: []string{"users/2"}}) {
+	m := Message{Name: message, Tagged: []string{"users/2"}}
+	if !tell(t, second, "users/2", m) {
 		t.Fatal("wrong fixture")
 	}
 	second.Stopped()
-	if !tell(t, first, "users/1", m) {
-		t.Fatal("the edit reaches nobody")
+	if tell(t, first, "users/1", m) {
+		t.Fatal("the first tells it again")
 	}
 	if err := second.Announce(account("two", "users/2")); err != nil {
 		t.Fatal(err)
 	}
-	if tell(t, second, "users/2", m) || !tell(t, first, "users/1", m) {
-		t.Fatal("back again, the second tells it too")
+	if !tell(t, second, "users/2", m) || tell(t, first, "users/1", m) {
+		t.Fatal("back again, it does not tell the edit")
+	}
+}
+
+// It can fail at its start, before it has said anything in this run.
+func TestAServiceThatFailsBeforeItSpeaksIsStoppedToo(t *testing.T) {
+	first, second := two(t)
+	(&Book{dir: second.dir, service: "gchat-2", now: time.Now, warn: func(string) {}, silent: map[string]time.Time{}}).Stopped()
+	if peers := first.Peers(); len(peers) != 1 || peers[0].Idle != stopped || peers[0].UserID != "users/2" {
+		t.Fatalf("the folder says %+v", peers)
 	}
 }
 
@@ -563,12 +572,15 @@ func TestAStoppedServicesUserStaysOurs(t *testing.T) {
 	if !Ours(first.Peers(), "users/2") {
 		t.Fatal("its late post would be told as a stranger's")
 	}
-	// Refused because it is signed in as the first one's user, it says nothing
-	// of whose posts are its own.
+	// Refused because it is signed in as the first one's user, and tried again
+	// before it knows its user, it is still the user it was.
 	if err := second.Announce(account("two", "users/1")); err == nil {
 		t.Fatal("it was not refused")
 	}
-	if Ours(first.Peers(), "users/1") {
-		t.Fatal("the first one's user is taken for the other's")
+	if err := second.Announce(account("two", "")); err != nil {
+		t.Fatal(err)
+	}
+	if peers := first.Peers(); Ours(peers, "users/1") || !Ours(peers, "users/2") {
+		t.Fatalf("the folder says %+v", peers)
 	}
 }
