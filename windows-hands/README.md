@@ -7,7 +7,7 @@ An assistant can work on a Windows PC through [Windows-MCP](https://github.com/C
 ## What it does
 
 - It looks at the screen before and after every act. Before and after each of these looks it asks Windows-MCP whether somebody is working at the PC.
-- It gives the PC back after every act. While Windows-MCP holds the PC it sees a touchpad and ordinary keys and says nothing of them. Once it has let go, what it saw in the last ten seconds counts as a person.
+- It gives the PC back after every act. While Windows-MCP holds the PC it sees a touchpad and ordinary keys and says nothing of them. Once it has let go, what it saw in the last `idle_timeout_seconds` counts as a person: ten seconds as it comes, 30 with the settings below.
 - It notices a person who came and went between two acts. Windows-MCP counts every change of who has the PC, and any change that was not ours is a stop. A PC that was locked in between is one too.
 - It stops when the PC is locked, when Windows asks for more rights, when it cannot see the screen, when Windows-MCP reports a person at the PC or gives no clear answer, and when a person says no.
 - It says a stop once, in plain words, and gives the desktop back to the person.
@@ -29,9 +29,11 @@ c.act("Click", {"loc": [1800, 900]})
 
 **One PC, one stop file.** The files beside it (`.last`, `.turn`, `.history`) belong to it. Giving the PC back ends the hold of every program that works through the same Windows-MCP, so nothing else may work there beside this caller. A program that does work there without this caller comes back by itself once nobody has touched the PC for `idle_timeout_seconds`, 30 seconds with the settings below: only this caller stays stopped.
 
-**Set two things on the PC,** and start Windows-MCP anew after it: `WINDOWS_MCP_CONTROL_POLICY=strict` and `WINDOWS_MCP_CONTROL_IDLE_TIMEOUT=30`. Windows-MCP then guards every tool, lets go of the PC when one act takes more than 30 seconds, and looks back just as far, so a touch at the start of a long act is no longer missed. The price: after a `go_on` typed on that same PC the caller starts only when nobody has touched it for 30 seconds, and an act of more than 30 seconds is a stop without need. This was tried with Windows-MCP's own code and a stand-in for Windows, not on a PC yet.
+**Set two things on the PC,** and start Windows-MCP anew after it: `WINDOWS_MCP_CONTROL_POLICY=strict` and `WINDOWS_MCP_CONTROL_IDLE_TIMEOUT=30`. Windows-MCP then guards every tool and looks back 30 seconds. That is as long as it holds the PC for one act: after 30 seconds it lets go by itself, whatever the settings. So a touch at the start of a long act should be seen too. In 40 random jobs with Windows-MCP's own code and a stand-in for Windows none was missed; with ten seconds it was nine. Not tried on a PC yet.
 
-**The person sees a notice.** Before the first mouse or keyboard act, and again after each time a person had the PC, Windows-MCP shows a ten-second countdown with a way to say no. Such an act takes ten seconds longer.
+The price: an act of more than 30 seconds is a stop without need. And after a `go_on` typed on that same PC the caller starts only when nobody has touched the PC for 30 seconds; if that does not happen within a minute, it stops.
+
+**The person sees a notice.** Before the first call that it guards, and again after each time a person had the PC, Windows-MCP shows a ten-second countdown with a way to say no. That call takes ten seconds longer. In the setting `strict` it is already the first look.
 
 Each act costs two looks and up to six short calls more, in the setting `strict` up to ten.
 
