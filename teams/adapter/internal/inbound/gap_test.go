@@ -236,3 +236,67 @@ func TestNeverConfirmedIsNotHearing(t *testing.T) {
 		t.Errorf("inbound off: %s", data)
 	}
 }
+
+const noSubscription = "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive"
+
+// Three roads lead to a box without a live subscription. Microsoft refuses
+// the new one, and the last good call is only minutes old.
+func TestWithoutALiveSubscriptionItDoesNotHear(t *testing.T) {
+	for name, tc := range map[string]struct {
+		grant time.Duration
+		end   func(*fixture)
+	}{
+		"removed": {0, func(f *fixture) { f.lifecycle(1, "subscriptionRemoved") }},
+		"404 to the renewal": {0, func(f *fixture) {
+			f.now = f.now.Add(29 * time.Minute)
+			f.gone = true
+		}},
+		"the end of a short grant": {6 * time.Minute, func(f *fixture) { f.now = f.now.Add(6 * time.Minute) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setup(t)
+			f.grant = tc.grant
+			f.now = f.now.Add(30 * time.Minute)
+			f.poll()
+			if got := f.words()["not_hearing"]; got != nil {
+				t.Fatalf("with a subscription: %v", got)
+			}
+			tc.end(f)
+			f.fail = create
+			if f.r.cycle(t.Context()) == nil {
+				t.Fatal("subscribed")
+			}
+			if s := f.words(); s["not_hearing"] != noSubscription || s["renewal_failure"] != "HTTP 503" {
+				t.Errorf("without a subscription the status says %v", s)
+			}
+			f.fail, f.gone, f.grant = "", false, 0
+			f.rows = nil // a real new subscription has an id of its own
+			f.now, f.events = f.now.Add(30*time.Second), nil
+			f.poll()
+			if s := f.words(); s["not_hearing"] != nil || f.count(create) != 1 {
+				t.Errorf("with a new one: %v", s)
+			}
+			// A chat can have begun without a subscription.
+			if f.count(list) != 1 {
+				t.Errorf("after the gap: %v", f.events)
+			}
+		})
+	}
+}
+
+// The date passes while nothing moves in the service.
+func TestASubscriptionThatEndedIsSeenByTheClock(t *testing.T) {
+	f := setup(t)
+	f.now = f.now.Add(30 * time.Minute)
+	f.grant = 10 * time.Minute
+	f.poll()
+	f.now = f.now.Add(10*time.Minute - time.Second)
+	if got := f.words()["not_hearing"]; got != nil {
+		t.Errorf("before its end: %v", got)
+	}
+	end := f.now.Add(time.Second)
+	f.now = end
+	if s := f.words(); s["not_hearing"] != noSubscription || s["not_hearing_since"] != end.Format(time.RFC3339) {
+		t.Errorf("at its end: %v", s)
+	}
+}
