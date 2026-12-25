@@ -356,7 +356,10 @@ class SecretsTest(TwoAccountsFixture):
         self.announce("gchat-2", "one", [], idle="stopped")
         self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat")
         saved, self.env = self.env, self.env | {"GC_GCHAT_ADAPTER_ENV": str(self.secrets("gchat-2") / "env")}
+        script = self.adapter.read_text()
+        self.adapter.write_text(script + 'test "$GCHAT_PROJECT_ID" = project-of-gchat\n')
         result = self.run_script(self.root / "packs/gchat/doctor/gchat/run.sh")
+        self.adapter.write_text(script)
         self.env = saved
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.went_to(result), "gchat")
