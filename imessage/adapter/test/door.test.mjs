@@ -518,10 +518,12 @@ test('a received file arrives whole, and a wrong type, size or place is withheld
   const inside = path.join(f.dir, 'inside.txt');
   const outside = f.dir + '-outside.txt';
   const link = path.join(f.dir, 'link.txt');
+  const back = f.dir + '-back.txt';
   fs.writeFileSync(inside, 'inside');
   fs.writeFileSync(outside, 'inside');
-  t.after(() => fs.unlinkSync(outside));
+  t.after(() => [outside, back].forEach(name => fs.unlinkSync(name)));
   fs.symlinkSync(outside, link);
+  fs.symlinkSync(inside, back);
   const attach = (name, type, size) => {
     const row = add(id, 'with a file');
     const file = db.prepare('INSERT INTO attachment VALUES (?,?,?,?,?,0)')
@@ -533,9 +535,10 @@ test('a received file arrives whole, and a wrong type, size or place is withheld
   attach(inside, 'text/plain', 7);
   attach(outside, 'text/plain', 6);
   attach(link, 'text/plain', 6);
+  attach(back, 'text/plain', 6);
   const rows = door.reader.history({ ...request.bounds, chat: String(id) });
   assert.deepEqual(rows.map(row => row.files),
-    [[{ type: 'text/plain', data: Buffer.from('inside').toString('base64') }], [{}], [{}], [{}], [{}]]);
+    [[{ type: 'text/plain', data: Buffer.from('inside').toString('base64') }], [{}], [{}], [{}], [{}], [{}]]);
   assert.equal(rows[0].fileHash, hash('inside'));
 });
 
