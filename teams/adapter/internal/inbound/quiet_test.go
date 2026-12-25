@@ -174,9 +174,12 @@ func inQuiet(t *testing.T, first, life time.Duration, test func(*quiet)) {
 }
 
 // start begins the service as serve does: the token source and the reader.
-func (q *quiet) start() {
+func (q *quiet) start() { q.begin(time.Now) }
+
+func (q *quiet) begin(now func() time.Time) {
 	q.restart()
-	q.r.now = time.Now
+	start := time.Now()
+	q.r.now, q.r.up = now, func() time.Duration { return time.Since(start) }
 	q.r.sync = func(*os.File) error { return nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	var done sync.WaitGroup
