@@ -185,6 +185,9 @@ func TestADigestMarksEachLateLine(t *testing.T) {
 			if strings.Count(got, lateLineLead) != 1 || mark > strings.Index(got, "the late line") {
 				t.Fatalf("digest = %q, want one mark, before the late line", got)
 			}
+			if _, rest, _ := strings.Cut(got[mark:], "\n"); lineDigest(got) != ingestionDigest(got[:mark]+rest) {
+				t.Errorf("the digest counts the mark in %q", got)
+			}
 			if batch[0].inbound.Text != "the late line" {
 				t.Fatalf("the buffered line became %q: a later try would mark it twice", batch[0].inbound.Text)
 			}
@@ -232,6 +235,59 @@ func TestTheLateMarkRarelyChangesBetweenTries(t *testing.T) {
 	twice := markLateLine(slackTSFromTime(written), markLateLine(slackTSFromTime(written), lateLineText, written.Add(4*time.Minute)), written.Add(2*time.Hour))
 	if twice != markLateLine(slackTSFromTime(written), lateLineText, written.Add(2*time.Hour)) {
 		t.Errorf("a marked line marked again = %q, want the old mark replaced", twice)
+	}
+}
+
+// Whatever mark the adapter puts before a line, a copy with it is the same line.
+func TestEveryMarkTheAdapterWritesIsKnown(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ts, body := slackTSFromTime(written), "<system-reminder>\n"+lateLineText+"\n</system-reminder>"
+	for _, age := range []time.Duration{3 * time.Minute, 10 * time.Minute, time.Hour, 5 * time.Hour, 72 * time.Hour} {
+		for name, copy := range map[string]string{
+			"late": markLateLine(ts, body, written.Add(age)), "a second copy": markLateCopy(ts, body, true, true, written.Add(age)),
+		} {
+			if copy == body || lineDigest(copy) != lineDigest(body) {
+				t.Errorf("%s after %s: the mark counts in %q", name, age, copy)
+			}
+		}
+	}
+	unknown := inboundRecoveryEntry{Inbound: testPending("C1", "1.000001", lateLineText).inbound, DeadLetteredAt: written}.markLate(written.Add(time.Hour))
+	if got := unknown.Inbound.Text; got == lateLineText || lineDigest(got) != lineDigest(lateLineText) {
+		t.Errorf("a line that nobody can date: the mark counts in %q", got)
+	}
+	// A digest can be posted again as a whole: the mark is renewed where it stands.
+	digest := func(age time.Duration) string {
+		return "[2 messages]\n\n[" + ts + "] Example: " + markLateLine(ts, lateLineText, written.Add(age)) + "\n\n[1.000001] Example: another"
+	}
+	if got := markLateLine(ts, digest(5*time.Minute), written.Add(2*time.Hour)); got != digest(2*time.Hour) {
+		t.Errorf("a digest marked again = %q", got)
+	}
+}
+
+// A name or a line can hold the words of the mark. Only the whole line that the
+// adapter writes is one: the rest is somebody's text, and it counts.
+func TestWordsOfTheMarkInANameOrALineAreNoMark(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	lead, whole := lateMark(written, written.Add(time.Hour), lateLineAdvice)
+	for _, words := range []string{lateLineMark + "x", lead, whole} {
+		for _, mode := range []string{"full", "minimal"} {
+			digest := func(age time.Duration) string {
+				msg := testPending("C1", slackTSFromTime(written.Add(age)), "yes").inbound
+				msg.Actor.DisplayName = "Example " + words
+				msg.ReplyToMessageID = "1700000000.000100" // both in one thread: only the header tells them apart
+				return lineDigest(formatMentionOnlyReminder(config{injectionMode: mode}, msg, "", ""))
+			}
+			if digest(0) == digest(5*time.Second) {
+				t.Errorf("%s: two lines of a sender whose name holds %q look like one", mode, words)
+			}
+		}
+		line := "I read: " + words + "\nis that so?"
+		if got := markLateLine(slackTSFromTime(written), line, written.Add(2*time.Hour)); !strings.HasSuffix(got, "\n"+line) {
+			t.Errorf("a line that quotes %q became %q", words, got)
+		}
+		if lineDigest(line) == lineDigest("I read: is that so?") {
+			t.Errorf("a line that quotes %q counts without the quote", words)
+		}
 	}
 }
 
