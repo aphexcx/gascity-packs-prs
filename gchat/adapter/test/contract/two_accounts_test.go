@@ -368,7 +368,8 @@ func TestRealGCOneAccountSeesNothingOfTheSecondPack(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(gc.root, "examplecity/.gc/gchat-accounts")); !os.IsNotExist(err) {
 		t.Fatal("a city with one account got the shared folder")
 	}
-	if left, err := filepath.Glob(filepath.Join(gc.root, "examplecity/.gc/services/*")); err != nil || len(left) != 1 {
+	// Not the folders with a dot: gc keeps one of its own there, .published.
+	if left, err := filepath.Glob(filepath.Join(gc.root, "examplecity/.gc/services/[^.]*")); err != nil || len(left) != 1 {
 		t.Fatalf("services: %v %v", left, err)
 	}
 }
