@@ -70,7 +70,10 @@ func TestAChannelKeepsAllItsSessions(t *testing.T) {
 		{"an older line is posted after a newer one", []delivery{{newer, "accepted", "delivered", "", "delivered"}, {older, "accepted", "delivered", "delivered", "delivered"}}, both},
 		// gc's quick answer names only the sessions it has resolved so far.
 		{"an unfinished answer names one", []delivery{{older, "accepted", "delivered", "delivered", "delivered"}, {newer, "accepted", "pending", "", "pending"}}, both},
-		{"an unfinished conclusion names one", []delivery{{older, "accepted", "delivered", "delivered", "delivered"}, {newer, "accepted", "pending", "", ""}, {newer, "concluded", "pending", "", "pending"}}, both},
+		// A conclusion is finished, also one that says pending: gc says so of a
+		// room when some have the line and some may.
+		{"a conclusion that says pending", []delivery{{newer, "accepted", "pending", "", "pending"}, {newer, "concluded", "pending", "failed", "delivered"}}, both},
+		{"one has left, by a conclusion that says pending", []delivery{{older, "accepted", "delivered", "delivered", "delivered"}, {newer, "accepted", "pending", "", ""}, {newer, "concluded", "pending", "", "pending"}}, []string{"s2"}},
 		{"only unfinished answers", []delivery{{older, "accepted", "pending", "pending", ""}, {newer, "accepted", "pending", "", "pending"}}, nil},
 		{"an unfinished answer names one that joined", []delivery{{older, "accepted", "delivered", "delivered", ""}, {newer, "accepted", "pending", "", "pending"}}, both},
 		{"one that an unfinished answer named has left", []delivery{{newer, "accepted", "pending", "pending", "pending"}, {newer, "concluded", "delivered", "", "delivered"}}, []string{"s2"}},
@@ -133,6 +136,27 @@ func TestABrokenJournalReadKeepsAChannelsSessions(t *testing.T) {
 	}
 	if got := j.sessionsOf("C1"); !reflect.DeepEqual(got, []string{"s1", "s2"}) {
 		t.Errorf("sessions = %q, want those of the last delivery", got)
+	}
+	// Nor does it take away a session that an answer named after that delivery:
+	// it reads the delivery's own row again and not the ones behind it.
+	if err := j.append(inboundJournalRecord{Phase: "accepted", Status: "pending", Channel: "C1", MessageTS: "1799000030.000100", ProofKind: "extmsg", TargetSessions: []string{"s3"}}); err != nil {
+		t.Fatal(err)
+	}
+	// The delivery's own row stands before the folder that stops the pass.
+	today := now.Format("20060102")
+	raw, err := os.ReadFile(filepath.Join(j.dir, today+".jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(string(raw), "\n")
+	if err := os.WriteFile(filepath.Join(j.dir, now.Add(-24*time.Hour).Format("20060102")+".000001.jsonl"), []byte(first+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.step(context.Background()); err == nil {
+		t.Fatal("the pass read the journal to its end")
+	}
+	if got := j.sessionsOf("C1"); !reflect.DeepEqual(got, []string{"s1", "s2", "s3"}) {
+		t.Errorf("sessions after a broken pass = %q, want the one that was named since as well", got)
 	}
 }
 

@@ -141,7 +141,7 @@ func findPostedLine(cfg config, now func() time.Time, e inboundRecoveryEntry, se
 }
 
 // channelDelivery is what the journal knows of a channel's last finished
-// delivery, and of the sessions that unfinished ones named since.
+// delivery, and of the sessions that unfinished ones of newer lines named.
 type channelDelivery struct {
 	at        time.Time // when the finished one's row was written, zero without one
 	messageTS string
@@ -155,21 +155,21 @@ type channelDelivery struct {
 // conclusion of an older line does not outdo a newer delivery, nor does an old
 // row that is read again from the files.
 //
-// Only a finished answer of gc lists them all. "pending" can be its quick answer,
-// which names those that gc has resolved so far (gp-badxe): it can add a session,
-// never take one away, and it makes no list by itself. gc says "pending" of a
-// finished room as well, when some have the line and some do not. Then it names
-// all of them, and adding them is right too. Caller holds j.mu.
+// Only a finished answer of gc lists them all. "pending" to a post can be its
+// quick answer, which names those that gc has resolved so far (gp-badxe): it can
+// add a session, never take one away, and it makes no list by itself. A
+// conclusion is finished whatever it says: gc also calls a room pending when some
+// have the line and some may. Caller holds j.mu.
 func (j *inboundJournal) noteChannelSessionsLocked(r inboundJournalRecord) {
 	if r.ProofKind != "extmsg" || r.Phase != "accepted" && r.Phase != "concluded" || len(r.TargetSessions) == 0 {
 		return
 	}
 	last := j.channelDeliveries[r.Channel]
-	if r.TS.Before(last.at) {
+	if r.TS.Before(last.at) || r.TS.Equal(last.at) && r.MessageTS == last.messageTS {
 		return
 	}
-	finished := receiptStatusPositive(r.Status) || receiptStatusNegative(r.Status)
-	if finished && r.Phase == "concluded" && !last.at.IsZero() && compareSlackTS(r.MessageTS, last.messageTS) < 0 {
+	finished := r.Phase == "concluded" || receiptStatusPositive(r.Status) || receiptStatusNegative(r.Status)
+	if r.Phase == "concluded" && !last.at.IsZero() && compareSlackTS(r.MessageTS, last.messageTS) < 0 {
 		return
 	}
 	named := map[string]string{}
