@@ -28,14 +28,14 @@ Examples
 Prefer the file form (a --signing-secret flag leaks via ps):
 
   gc slack register-agent-app \
-      --team-id T0ARJCFV8QL \
+      --team-id T0EXAMPLE1 \
       --api-app-id A0OLLIEAPP \
       --signing-secret-file /run/secrets/ollie-signing-secret
 
 Direct (diagnostics / trusted shells only):
 
   gc slack register-agent-app \
-      --team-id T0ARJCFV8QL \
+      --team-id T0EXAMPLE1 \
       --api-app-id A0OLLIEAPP \
       --signing-secret 0123456789abcdef0123456789abcdef
 

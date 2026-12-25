@@ -79,7 +79,7 @@ for m in msgs[-n:]:
     elif withhold:
         hidden = any(w in al for w in withhold)
     if hidden:
-        mention = 'yes' if (me in t or '@mayor-citadel' in t.lower()) else 'no'  # 175th: the literal handle counts too (Afik's tag rode a boomtown post that wrote it as text)
+        mention = 'yes' if (me in t or '@mayor-citadel' in t.lower()) else 'no'  # 175th: the literal handle counts too (a person's tag once stood in a peer bot's post, written as text)
         tok = ','.join(w for w in os.environ.get('TOKENS', '').split(',') if w and w.lower() in t.lower())
         print('%s | %s | [withheld author; mention=%s; len=%d; tokens=%s]' % (ts, redact_text(a), mention, len(t), redact_text(tok) or '-'))
     else:
