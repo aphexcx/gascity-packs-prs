@@ -64,9 +64,17 @@ type ackedDeliveredItem struct {
 	DedupKey    string
 	DeliveryID  string
 	At          time.Time
+	// Route is "inbound" for a hand-off by the room's route and "session"
+	// for one by the session's own message route (gp-dqk1w).
+	Route     string
+	ReceiptID string
 }
 
 var ackedTagRe = regexp.MustCompile(`\[acked-delivery:([^\]]+)\]`)
+
+// A session-route reminder names its Slack ts as "ts=<ts>;" (room and
+// mention-only form) or "Slack ts <ts>" (address-by-handle form).
+var ackedSessionTSRe = regexp.MustCompile(`(?:\(ts=|Slack ts )([0-9]+\.[0-9]+)`)
 
 type mockAckedGC struct {
 	mu                 sync.Mutex
@@ -95,7 +103,11 @@ type mockAckedGC struct {
 	transcriptPolls    int
 	sessionPolls       int
 	beadPolls          int
-	server             *httptest.Server
+	// noRoute lists conversations gc binds no session to: a post to the
+	// room's route there is answered no_route (gp-dqk1w).
+	noRoute         map[string]bool
+	noRouteReceipts []string
+	server          *httptest.Server
 }
 
 func newMockAckedGC(t *testing.T) *mockAckedGC {
@@ -141,6 +153,19 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &env)
 		msg := env.Message
+
+		m.mu.Lock()
+		if m.noRoute[msg.Conversation.ConversationID] {
+			m.receiptSeq++
+			rcptID := fmt.Sprintf("rcpt-noroute-%d", m.receiptSeq)
+			m.noRouteReceipts = append(m.noRouteReceipts, rcptID)
+			m.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"delivery": map[string]any{"id": rcptID, "status": "no_route", "delivered": 0, "expected": 0},
+			})
+			return
+		}
+		m.mu.Unlock()
 
 		var delay time.Duration
 		var holdCh chan struct{}
@@ -192,6 +217,8 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 			DedupKey:    msg.DedupKey,
 			DeliveryID:  tag,
 			At:          time.Now().UTC(),
+			Route:       "inbound",
+			ReceiptID:   rcptID,
 		}
 		m.deliveries = append(m.deliveries, item)
 
@@ -260,6 +287,44 @@ func (m *mockAckedGC) serve(w http.ResponseWriter, r *http.Request) {
 				"members": []map[string]any{
 					{"session_id": sid, "status": "delivered", "delivered": 1, "expected": 1},
 				},
+			},
+		})
+		return
+	case r.Method == http.MethodPost && strings.Contains(path, "/session/") && strings.HasSuffix(path, "/messages"):
+		// The session's own message route: the alias leg, the mention-only
+		// lane and the ledger's own-route hand-off (gp-dqk1w).
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(body, &req)
+		m.mu.Lock()
+		m.receiptSeq++
+		rcptID := fmt.Sprintf("rcpt-session-%d", m.receiptSeq)
+		item := ackedDeliveredItem{Incarnation: m.instanceToken, Running: m.running, Text: req.Message,
+			At: time.Now().UTC(), Route: "session", ReceiptID: rcptID}
+		if sub := ackedTagRe.FindStringSubmatch(req.Message); len(sub) == 2 {
+			item.DeliveryID = sub[1]
+		}
+		if sub := ackedSessionTSRe.FindStringSubmatch(req.Message); len(sub) == 2 {
+			item.MessageTS = sub[1]
+		}
+		m.deliveries = append(m.deliveries, item)
+		if m.running {
+			raw, _ := json.Marshal(map[string]any{
+				"type":      "user",
+				"uuid":      fmt.Sprintf("uuid-%d", m.receiptSeq),
+				"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+				"message":   map[string]any{"role": "user", "content": req.Message},
+			})
+			m.transcript = append(m.transcript, raw)
+		}
+		sid := m.sessionID
+		m.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"delivery": map[string]any{
+				"id": rcptID, "status": "delivered", "delivered": 1, "expected": 1,
+				"members": []map[string]any{{"session_id": sid, "status": "delivered", "delivered": 1, "expected": 1}},
 			},
 		})
 		return

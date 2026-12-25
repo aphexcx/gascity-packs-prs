@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -39,6 +40,28 @@ const (
 	ackedDeliveryLedgerFileName    = "ledger.json"
 	ackedDeliveryTagPrefix         = "[acked-delivery:"
 	ackedDeliveryTagSuffix         = "]"
+)
+
+// ackedLaneTurnBound is how long another lane's copy of a guaranteed line
+// waits for its turn behind earlier lines (OrderLaneCopy): twice what the
+// adapter gives gc to report on one accepted message.
+var ackedLaneTurnBound = 2 * companyAsyncResultTimeout
+
+// The route a guaranteed row reaches its target by (gp-dqk1w). The room's
+// route is gc's /extmsg/inbound for the line's conversation.
+const (
+	ackedRouteRoom = ""
+	// ackedRouteOwn: gc answered no_route on the room's route (it binds no
+	// session to the conversation) and no other lane of this adapter
+	// carries the line to the target, so the row goes by the target's own
+	// message route, as a split room's missing copy does.
+	ackedRouteOwn = "own"
+	// ackedRouteLane: gc answered no_route and the alias leg or the
+	// mention-only lane carries the line to the target by that route. The
+	// ledger sends no copy of its own: the row stays owed for the target's
+	// transcript proof of the lane's copy. It holds later rows back only
+	// while the lane is making that copy (laneCopyOpenLocked).
+	ackedRouteLane = "lane"
 )
 
 var ackedDeliveryRetryBackoff = []time.Duration{
@@ -272,7 +295,10 @@ type ackedDeliveryEntry struct {
 	ReplayParts    *recoveryParts          `json:"replay_parts,omitempty"`
 	OverdueSince   time.Time               `json:"overdue_since,omitempty"`
 	NextRetryAt    time.Time               `json:"next_retry_at,omitempty"`
-	RetryCount     int                     `json:"retry_count,omitempty"`
+	// RetryFor is the process of the target whose hand-off failed and is
+	// tried again at NextRetryAt; empty when it was not known.
+	RetryFor   string `json:"retry_for,omitempty"`
+	RetryCount int    `json:"retry_count,omitempty"`
 	// QueuedAt is when gc last answered this line with its queue (pending,
 	// nothing landed: "do not resend"). gc then delivers it at the target's
 	// next safe boundary, a new incarnation included, so no drain replays
@@ -284,7 +310,91 @@ type ackedDeliveryEntry struct {
 	// Preserve receipt evidence across restart when the first probe failed.
 	// No replay is suppressed until the target resolves to a queued member.
 	UnresolvedQueue *receiptMembership `json:"unresolved_queue,omitempty"`
+	// LaneSessions names, at admission, the sessions another lane of this
+	// adapter hands the line to by their own message route: the alias
+	// leg's session and the mention-only lane's targets (gp-dqk1w).
+	LaneSessions []string `json:"lane_sessions,omitempty"`
+	// LanesRecorded says admission wrote LaneSessions, even when empty. A
+	// row an adapter before it admitted names no lanes, so its lanes are
+	// read from the line itself (reachedByLaneLocked).
+	LanesRecorded bool `json:"lanes_recorded,omitempty"`
+	// LaneCopies names the sessions another lane of this adapter made its
+	// copy of the line for: gc took the lane's post. A lane asks the row
+	// before it posts (ackedLaneLine.mayPost), so the message's twin brings
+	// no second copy after a restart either.
+	LaneCopies []string `json:"lane_copies,omitempty"`
+	// LaneLost: the lane that was to carry the line to the target died before
+	// it made its copy (takeOverStoppedLanes). The room's route does not
+	// reach the target, so the ledger sends the target's own copy after it.
+	LaneLost bool `json:"lane_lost,omitempty"`
+	// Route is how the row reaches its target: ackedRouteRoom,
+	// ackedRouteOwn or ackedRouteLane (gp-dqk1w).
+	Route string `json:"route,omitempty"`
+	// OwnRouteDigests are the digests of the reminders the ledger posted
+	// for the row by its target's own route: the target's transcript
+	// proves such a copy by its rendered reminder, not by gc's extmsg
+	// envelope (verifyRenderedTranscripts).
+	OwnRouteDigests []string `json:"own_route_digests,omitempty"`
+	// OwnCopy is the ledger's own copy of the line to its target by the
+	// target's own route.
+	OwnCopy *ackedOwnCopy `json:"own_copy,omitempty"`
+	// RefusedStatus is the status gc refused the row's payload with for good
+	// the last time it was posted (400, 413, 415 or 422). The row stays owed,
+	// goes again on its backoff and is named by the overdue alarm, but holds
+	// no later row of its target back.
+	RefusedStatus int `json:"refused_status,omitempty"`
+	// AcceptedRequest is a post that gc accepted for later (HTTP 202) and
+	// has not reported on (gp-dqk1w). It is written on the row before the
+	// row's dispatch claim is released, so no hand-off takes the row while
+	// it is set, and an adapter restarted meanwhile confirms the request on
+	// gc's event stream before it posts the row again.
+	AcceptedRequest *ackedAcceptedRequest `json:"accepted_request,omitempty"`
 }
+
+// ackedAcceptedRequest is one post gc answered 202 for: the request gc
+// reports on, on its event stream after EventCursor, and the incarnation
+// the post was made to.
+type ackedAcceptedRequest struct {
+	RequestID      string    `json:"request_id"`
+	EventCursor    string    `json:"event_cursor"`
+	SessionID      string    `json:"session_id"`
+	IncarnationKey string    `json:"incarnation_key"`
+	AcceptedAt     time.Time `json:"accepted_at"`
+}
+
+// ackedOwnCopy is what the ledger knows of its own copy of a line
+// (gp-dqk1w). The adapter's delivery log shows the line from it
+// (fileOwnCopyLocked), also after a restart (fillDeliveryLog).
+type ackedOwnCopy struct {
+	// At is when the copy the log shows was posted: the line's place among
+	// what its target received.
+	At time.Time `json:"at"`
+	// Out is when the newest copy was posted that nothing has yet proved or
+	// failed; zero when there is none.
+	Out time.Time `json:"out"`
+	// Proved: gc's report, the target's transcript or an explicit ack said
+	// the target has the line. Nothing that comes later takes it back.
+	Proved bool `json:"proved,omitempty"`
+}
+
+func (c *ackedOwnCopy) posted(at time.Time) {
+	c.Out = at
+	if !c.Proved {
+		c.At = at
+	}
+}
+
+func (c *ackedOwnCopy) prove() {
+	if !c.Out.IsZero() {
+		c.At = c.Out
+	}
+	c.Out, c.Proved = time.Time{}, true
+}
+
+func (c *ackedOwnCopy) fail() { c.Out = time.Time{} }
+
+// stands reports whether the target has the copy or may still get it.
+func (c *ackedOwnCopy) stands() bool { return c != nil && (c.Proved || !c.Out.IsZero()) }
 
 type receiptMembership struct {
 	At       time.Time `json:"at"`
@@ -466,6 +576,11 @@ type ackedDeliveryManager struct {
 	gateMu       sync.Mutex
 	drainGates   map[string]chan struct{}
 	inDispatch   map[string]bool
+	laneClaims   map[string][]string        // own-route copies awaiting gc's report: the lane claims they hold
+	laneTurns    map[string][]ackedLaneTurn // by delivery id: the copies other lanes are making now
+	laneCopies   map[string]ackedLaneCopy   // by message: copies lanes made of a line not admitted yet
+	orderNews    chan struct{}              // closed and replaced when a line's hand-off may have concluded
+	drainNow     chan struct{}              // asks run for a tick now (wakeDrain)
 	cfg          config
 	dir          string
 	ledgerPath   string
@@ -508,6 +623,11 @@ func newAckedDeliveryManager(cfg config) (*ackedDeliveryManager, error) {
 	m := &ackedDeliveryManager{
 		drainGates:   map[string]chan struct{}{},
 		inDispatch:   map[string]bool{},
+		laneClaims:   map[string][]string{},
+		laneTurns:    map[string][]ackedLaneTurn{},
+		laneCopies:   map[string]ackedLaneCopy{},
+		orderNews:    make(chan struct{}),
+		drainNow:     make(chan struct{}, 1),
 		cfg:          cfg,
 		dir:          dir,
 		ledgerPath:   filepath.Join(dir, ackedDeliveryLedgerFileName),
@@ -569,7 +689,33 @@ func (m *ackedDeliveryManager) loadLedger() error {
 	}
 	loaded.OverdueCounts = counts
 	m.state = loaded
+	m.takeOverStoppedLanes()
 	return nil
+}
+
+// takeOverStoppedLanes settles, at load, the rows a lane of the stopped
+// adapter was to carry (gp-dqk1w). A lane is in memory: one that had not made
+// its copy, because it still waited for its turn, makes none now. Only the
+// copies lanes did make stay theirs. The others are the ledger's to hand over
+// by the target's own route. What the room's route did for such a row reached
+// the room's other sessions, never the target: a lane carries a line only to
+// a session gc does not bind to the room.
+func (m *ackedDeliveryManager) takeOverStoppedLanes() {
+	for _, e := range m.state.Entries {
+		if e.State == "acked" || !e.LanesRecorded {
+			continue
+		}
+		carried := m.reachedByLaneLocked(e)
+		e.LaneSessions = slices.Clone(e.LaneCopies)
+		if !carried || m.reachedByLaneLocked(e) {
+			continue
+		}
+		if e.Route == ackedRouteLane || len(e.Attempts) > 0 {
+			e.Route, e.Attempts = ackedRouteOwn, nil
+		} else {
+			e.LaneLost = true // the room's other sessions still need theirs first
+		}
+	}
 }
 
 func (m *ackedDeliveryManager) saveLedgerLocked() error {
@@ -780,10 +926,14 @@ func (m *ackedDeliveryManager) resolveTargetSession(channel, explicitAliasSessio
 // Admit persists a guaranteed message write-ahead BEFORE calling postInbound.
 // Returns the delivery ID, updated inbound with [acked-delivery:<id>] appended,
 // whether the row was already terminally acked (caller should skip), and error.
+// laneSessions names the sessions another lane hands this line to by their own
+// message route (ackedLaneSessions); it is written with the row, so no drain
+// can take the row before it is known.
 func (m *ackedDeliveryManager) Admit(
 	inbound externalInboundMessage,
 	parts *recoveryParts,
 	authorID, priorityClass, explicitAliasSession, provenanceTag string,
+	laneSessions ...string,
 ) (string, externalInboundMessage, bool, error) {
 	id := ackedDeliveryID(inbound.Conversation.ConversationID, inbound.ProviderMessageID, inbound.ExplicitTarget)
 	tagged := inbound
@@ -817,6 +967,13 @@ func (m *ackedDeliveryManager) Admit(
 		ProvenanceTag: provenanceTag,
 		ReplayInbound: &redacted,
 		ReplayParts:   parts,
+		LanesRecorded: true,
+		LaneCopies:    slices.Clone(m.laneCopies[ackedLineKey(inbound.Conversation.ConversationID, inbound.ProviderMessageID)].sessions),
+	}
+	for _, s := range laneSessions {
+		if s = strings.TrimSpace(s); s != "" && !slices.Contains(entry.LaneSessions, s) {
+			entry.LaneSessions = append(entry.LaneSessions, s)
+		}
 	}
 	m.state.Entries[id] = entry
 	if err := m.saveLedgerLocked(); err != nil {
@@ -838,22 +995,382 @@ func (m *ackedDeliveryManager) Admit(
 	return id, tagged, false, nil
 }
 
+// ackedLaneSessions names the sessions a guaranteed line also reaches by
+// their own message route through another lane of this adapter (gp-dqk1w):
+// the alias leg's session unless the alias is suppressed, and every name of
+// each mention-only target the line selected.
+func ackedLaneSessions(aliasedSessionID string, aliasSuppressed bool, mentionTargets []mentionOnlyTarget) []string {
+	var out []string
+	if aliasedSessionID != "" && !aliasSuppressed {
+		out = append(out, aliasedSessionID)
+	}
+	for _, t := range mentionTargets {
+		out = append(out, t.binding.SessionID, t.binding.SessionName)
+		out = append(out, t.binding.Aliases...)
+	}
+	return out
+}
+
+// reachedByLaneLocked reports whether another lane carries e's line to e's
+// target (gp-dqk1w). A target whose names the ledger cannot read yet counts
+// as reached when any lane carries the line: a second copy is never risked.
+// A row an adapter before the lane record admitted names no lanes; its lanes
+// are read from the line (linesLanesLocked).
+func (m *ackedDeliveryManager) reachedByLaneLocked(e *ackedDeliveryEntry) bool {
+	lanes := e.LaneSessions
+	if !e.LanesRecorded && len(lanes) == 0 {
+		lanes = m.linesLanesLocked(e)
+	}
+	if len(lanes) == 0 {
+		return false
+	}
+	if m.findTrackLocked(e.TargetSession) == nil {
+		return true
+	}
+	names := m.targetAliasesLocked(e.TargetSession)
+	for _, s := range lanes {
+		if slices.Contains(names, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// linesLanesLocked is the sessions a lane could have carried e's line to, for
+// a row with no lane record: the alias its handle names, and the mention-only
+// bindings of its room the line addressed, by the lane's own rule
+// (selectMentionOnlyTargets). Where the row cannot tell what the lane saw (a
+// tag the adapter wrote out as a name, a thread with no poster on record) the
+// lane counts as having carried the line, so no second copy is risked.
+func (m *ackedDeliveryManager) linesLanesLocked(e *ackedDeliveryEntry) []string {
+	if e.ReplayInbound == nil {
+		return nil
+	}
+	line := e.ReplayInbound
+	in := mentionOnlyInput{
+		bindings:      m.cfg.mentionOnly.ForChannel(e.Channel),
+		botMentioned:  m.mayTagTheBot(e),
+		target:        line.ExplicitTarget,
+		isThreadReply: line.ReplyToMessageID != "" && line.ReplyToMessageID != line.ProviderMessageID,
+	}
+	var out []string
+	if in.target != "" && m.cfg.handleAliases != nil {
+		if sid, ok := m.cfg.handleAliases.Get(in.target); ok && sid != "" {
+			in.aliasedSessionID = sid
+			out = append(out, sid)
+		}
+	}
+	if in.isThreadReply {
+		in.threadPosters, in.threadKnown = m.cfg.ownThreads.posters(e.Channel, line.ReplyToMessageID)
+		in.botPostedInThread = !in.threadKnown
+	}
+	for _, t := range selectMentionOnlyTargets(in) {
+		out = append(out, t.binding.identifiers()...)
+	}
+	return out
+}
+
+// ackedWrittenTagRE finds a tag written out as a name ("@Name"). An address
+// ("name@example.com") is none.
+var ackedWrittenTagRE = regexp.MustCompile(`(^|[^A-Za-z0-9._%+-])@[^\s@]`)
+
+// mayTagTheBot reports whether e's line may have tagged the adapter's bot. A
+// tag still in Slack's form names its user; one the adapter wrote out as a
+// name, or any tag while the bot's id is not configured, may be the bot's.
+func (m *ackedDeliveryManager) mayTagTheBot(e *ackedDeliveryEntry) bool {
+	text := e.ReplayInbound.Text
+	if e.ReplayParts != nil && e.ReplayParts.Body != "" {
+		text = e.ReplayParts.Body // the line without the thread context quoted before it
+	}
+	bot := m.cfg.companySelfBotUserID
+	for _, tag := range slackUserMentionRE.FindAllStringSubmatch(text, -1) {
+		if bot == "" || tag[1] == bot {
+			return true
+		}
+	}
+	return ackedWrittenTagRE.MatchString(slackUserMentionRE.ReplaceAllString(text, ""))
+}
+
+// laneClaimKeysLocked is the mention-only lane's claim on e's line for e's
+// target: one per binding of e's room that names the target, and one for the
+// target's canonical id, which the lane uses for a reply in a session's
+// thread. The lane takes the same claim for its copy, so the ledger's
+// own-route copy and the lane's are one copy whichever envelope of a Slack
+// twin pair chose which.
+func (m *ackedDeliveryManager) laneClaimKeysLocked(e *ackedDeliveryEntry) []string {
+	names := m.targetAliasesLocked(e.TargetSession)
+	keys := []string{mentionOnlyDeliveryClaimKey(m.canonicalLocked(e.TargetSession), e.Channel, e.MessageTS)}
+	for _, b := range m.cfg.mentionOnly.ForChannel(e.Channel) {
+		key := mentionOnlyDeliveryClaimKey(b.SessionID, e.Channel, e.MessageTS)
+		if slices.ContainsFunc(names, b.matchesSession) && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// canonicalLocked is target's canonical session id, or target itself while gc
+// has not named one.
+func (m *ackedDeliveryManager) canonicalLocked(target string) string {
+	if tr := m.findTrackLocked(target); tr != nil && tr.CanonicalID != "" {
+		return tr.CanonicalID
+	}
+	return target
+}
+
+// ackedLaneLine is the ledger's side of one Slack message for the lanes of
+// this adapter that hand it to a session by the session's own route: the
+// mention-only lane and the alias leg (gp-dqk1w). Each lane still makes its
+// own copy; it asks here first. A nil one, the feature off, answers as if
+// there were no ledger.
+type ackedLaneLine struct {
+	m               *ackedDeliveryManager
+	id, channel, ts string
+	// ordered: the message is a guaranteed line, so the lane's copy goes in
+	// its place among the target's lines (turn).
+	ordered bool
+	// offSlot gives back the event's dispatch slot, or lets the event go on
+	// without the lane, before the lane's first wait for its turn.
+	offSlot func()
+}
+
+// ackedLaneTurn is one copy a lane is making now: from the moment its message
+// is handled until the lane is done with it.
+type ackedLaneTurn struct {
+	lane     *ackedLaneLine
+	sessions []string
+}
+
+// ackedLaneCopy is a copy lanes made of a message the ledger holds no row
+// for yet: the mention-only lane runs ahead of the message's admission.
+type ackedLaneCopy struct {
+	at       time.Time
+	sessions []string
+}
+
+func ackedLineKey(channel, ts string) string { return channel + "|" + ts }
+
+func sharesName(a, b []string) bool {
+	return slices.ContainsFunc(a, func(s string) bool { return s != "" && slices.Contains(b, s) })
+}
+
+func (m *ackedDeliveryManager) laneLine(inbound externalInboundMessage, ordered bool, offSlot func()) *ackedLaneLine {
+	if m == nil {
+		return nil
+	}
+	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
+	return &ackedLaneLine{m: m, id: ackedDeliveryID(channel, ts, inbound.ExplicitTarget), channel: channel, ts: ts, ordered: ordered, offSlot: offSlot}
+}
+
+// open says the lane is going to make the copy for the session known by
+// names: until over, later guaranteed lines of that session wait behind it.
+func (l *ackedLaneLine) open(names []string) {
+	if l == nil || !l.ordered {
+		return
+	}
+	l.m.mu.Lock()
+	defer l.m.mu.Unlock()
+	l.m.laneTurns[l.id] = append(l.m.laneTurns[l.id], ackedLaneTurn{lane: l, sessions: names})
+}
+
+// over says the lane is done with its copy for the session known by names
+// (every session when nil), made or not.
+func (l *ackedLaneLine) over(names []string) {
+	if l == nil || !l.ordered {
+		return
+	}
+	l.m.mu.Lock()
+	defer l.m.mu.Unlock()
+	turns := slices.DeleteFunc(l.m.laneTurns[l.id], func(t ackedLaneTurn) bool {
+		return t.lane == l && (names == nil || sharesName(t.sessions, names))
+	})
+	l.m.laneTurns[l.id] = turns
+	if len(turns) == 0 {
+		delete(l.m.laneTurns, l.id)
+	}
+	l.m.signalOrderLocked()
+}
+
+// turn returns when the lane's copy for session may go (OrderLaneCopy).
+func (l *ackedLaneLine) turn(session string) {
+	if l != nil && l.ordered {
+		l.m.OrderLaneCopy(context.Background(), session, l.id, l.offSlot)
+	}
+}
+
+// mayPost reports whether the session known by names still needs the lane's
+// copy. It does not when it is proved to have the line, when the ledger's own
+// copy is with it or on its way (accepted, queued, being posted: the ledger
+// sends it again if it fails), and when a lane made its copy already, by this
+// adapter or by the one before a restart.
+func (l *ackedLaneLine) mayPost(names []string) bool {
+	if l == nil {
+		return true
+	}
+	m := l.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if sharesName(m.laneCopies[ackedLineKey(l.channel, l.ts)].sessions, names) {
+		return false
+	}
+	for _, e := range m.state.Entries {
+		if e.Channel != l.channel || e.MessageTS != l.ts {
+			continue
+		}
+		if sharesName(e.LaneCopies, names) {
+			return false
+		}
+		if (e.State == "acked" || e.AcceptedRequest != nil || e.OwnCopy.stands()) && sharesName(m.targetAliasesLocked(e.TargetSession), names) {
+			return false
+		}
+	}
+	return true
+}
+
+// proved reports whether the session known by names is proved to have the
+// line, whatever gc said of the lane's own post.
+func (l *ackedLaneLine) proved(names []string) bool {
+	if l == nil {
+		return false
+	}
+	l.m.mu.Lock()
+	defer l.m.mu.Unlock()
+	for _, e := range l.m.state.Entries {
+		if e.Channel == l.channel && e.MessageTS == l.ts && e.State == "acked" && sharesName(l.m.targetAliasesLocked(e.TargetSession), names) {
+			return true
+		}
+	}
+	return false
+}
+
+// made records that gc took the lane's copy for the session known by names:
+// on the message's rows, or, before the message is admitted, for its
+// admission to write. failed takes the record back.
+func (l *ackedLaneLine) made(names []string)   { l.record(names, true) }
+func (l *ackedLaneLine) failed(names []string) { l.record(names, false) }
+
+func (l *ackedLaneLine) record(names []string, made bool) {
+	if l == nil {
+		return
+	}
+	m := l.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	update := func(sessions []string) []string {
+		out := slices.DeleteFunc(slices.Clone(sessions), func(s string) bool { return slices.Contains(names, s) })
+		if made {
+			out = append(out, names...)
+		}
+		return out
+	}
+	admitted := false
+	for _, e := range m.state.Entries {
+		if e.Channel != l.channel || e.MessageTS != l.ts {
+			continue
+		}
+		admitted = true
+		if e.State != "acked" && sharesName(e.LaneCopies, names) != made {
+			e.LaneCopies = update(e.LaneCopies)
+			_ = m.saveLedgerLocked()
+		}
+	}
+	key := ackedLineKey(l.channel, l.ts)
+	if admitted || !made && m.laneCopies[key].sessions == nil {
+		delete(m.laneCopies, key)
+		return
+	}
+	now := m.now()
+	for k, c := range m.laneCopies {
+		if now.Sub(c.at) > eventDedupTTL {
+			delete(m.laneCopies, k) // no twin comes this late
+		}
+	}
+	m.laneCopies[key] = ackedLaneCopy{at: now, sessions: update(m.laneCopies[key].sessions)}
+}
+
+// laneCopyOpenLocked reports whether another lane is making its copy of e's
+// line for e's target now. As in reachedByLaneLocked, a target whose names
+// the ledger cannot read yet counts as any lane's.
+func (m *ackedDeliveryManager) laneCopyOpenLocked(e *ackedDeliveryEntry) bool {
+	turns := m.laneTurns[e.DeliveryID]
+	if len(turns) == 0 || e.State == "acked" {
+		return false
+	}
+	if m.findTrackLocked(e.TargetSession) == nil {
+		return true
+	}
+	names := m.targetAliasesLocked(e.TargetSession)
+	return slices.ContainsFunc(turns, func(t ackedLaneTurn) bool { return sharesName(t.sessions, names) })
+}
+
+func (m *ackedDeliveryManager) laneCopyOpen(deliveryID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.state.Entries[deliveryID]
+	return ok && m.laneCopyOpenLocked(e)
+}
+
 // AcquireDispatchClaim guards against concurrent dispatch of the same delivery
-// ID across live arrival, SessionStart drain, and 5 s poll ticks.
+// ID across live arrival, SessionStart drain, and 5 s poll ticks. A row whose
+// post gc accepted for later and has not reported on is not claimed either.
 func (m *ackedDeliveryManager) AcquireDispatchClaim(deliveryID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.inDispatch[deliveryID] {
 		return false
 	}
+	if e, ok := m.state.Entries[deliveryID]; ok && e.AcceptedRequest != nil {
+		return false
+	}
 	m.inDispatch[deliveryID] = true
 	return true
 }
 
+// ReleaseDispatchClaim ends a live sender's claim; a line left to the drain
+// behind this row can go now, so the drain is woken.
 func (m *ackedDeliveryManager) ReleaseDispatchClaim(deliveryID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.inDispatch, deliveryID)
+	m.signalOrderLocked()
+}
+
+// releaseDrainClaim ends the drain's own claim. It wakes nothing: the drain
+// itself goes on, and a wake per row it fails to hand over would post that
+// row again at once, past its backoff.
+func (m *ackedDeliveryManager) releaseDrainClaim(deliveryID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.inDispatch, deliveryID)
+}
+
+// signalOrderLocked says a row's hand-off may have concluded: a line left to
+// the drain behind it may go now, so the drain is woken, and so is a lane's
+// copy that waits for its turn (OrderLaneCopy), gp-dqk1w. A live line never
+// waits for it holding its dispatch slot (PrepareLiveDispatch).
+func (m *ackedDeliveryManager) signalOrderLocked() {
+	m.wakeDrain()
+	m.wakeLanesLocked()
+}
+
+// wakeLanesLocked has every lane's copy that waits for its turn look again.
+func (m *ackedDeliveryManager) wakeLanesLocked() {
+	if m.orderNews != nil {
+		close(m.orderNews)
+		m.orderNews = make(chan struct{})
+	}
+}
+
+// wakeDrain asks run for a tick now: a line was left to the drain, or a row
+// the drain stopped at has concluded.
+func (m *ackedDeliveryManager) wakeDrain() {
+	if m.drainNow == nil {
+		return
+	}
+	select {
+	case m.drainNow <- struct{}{}:
+	default:
+	}
 }
 
 func (m *ackedDeliveryManager) targetAliasesLocked(target string) []string {
@@ -904,8 +1421,10 @@ func (m *ackedDeliveryManager) gateKeys(target string) []string {
 	return aliases
 }
 
-// acquireDrainGate installs a per-target startup drain barrier so new live
-// traffic waits behind the bounded startup drain gate (default 15 s).
+// acquireDrainGate installs a per-target drain barrier: one drain of a target
+// at a time, each waiting for the one before it at most m.drainGate (default
+// 15 s). A live line that finds the gate held is left to the drain
+// (PrepareLiveDispatch).
 func (m *ackedDeliveryManager) acquireDrainGate(ctx context.Context, target string) func() {
 	keys := m.gateKeys(target)
 	for {
@@ -932,6 +1451,9 @@ func (m *ackedDeliveryManager) acquireDrainGate(ctx context.Context, target stri
 				}
 				close(ch)
 				m.gateMu.Unlock()
+				m.mu.Lock()
+				m.wakeLanesLocked()
+				m.mu.Unlock()
 			}
 		}
 		m.gateMu.Unlock()
@@ -945,32 +1467,17 @@ func (m *ackedDeliveryManager) acquireDrainGate(ctx context.Context, target stri
 	}
 }
 
-// WaitDrainGate blocks live traffic for target while a startup drain is active,
-// strictly bounded by m.drainGate (default 15 s).
-func (m *ackedDeliveryManager) WaitDrainGate(ctx context.Context, target string) {
-	if m == nil {
-		return
-	}
+// drainGateHeld reports whether a drain of target holds its gate now.
+func (m *ackedDeliveryManager) drainGateHeld(target string) bool {
 	keys := m.gateKeys(target)
 	m.gateMu.Lock()
-	var ch chan struct{}
+	defer m.gateMu.Unlock()
 	for _, k := range keys {
-		if c, ok := m.drainGates[k]; ok {
-			ch = c
-			break
+		if _, ok := m.drainGates[k]; ok {
+			return true
 		}
 	}
-	m.gateMu.Unlock()
-	if ch == nil {
-		return
-	}
-	timer := time.NewTimer(m.drainGate)
-	defer timer.Stop()
-	select {
-	case <-ch:
-	case <-timer.C:
-	case <-ctx.Done():
-	}
+	return false
 }
 
 func (m *ackedDeliveryManager) retryDelay(attempt int) time.Duration {
@@ -988,6 +1495,16 @@ func (m *ackedDeliveryManager) retryDelay(attempt int) time.Duration {
 	return d
 }
 
+// hasEarlierUnackedForIncarnationLocked is the order rule (gp-dqk1w): it
+// reports whether a row of target admitted before deliveryID is not yet
+// handed over to incarnationKey. A row is handed over when it is acked, when
+// a hand-off to incarnationKey concluded (an attempt; a post gc accepted for
+// later concludes only on gc's report), when gc holds it in its queue, or when
+// it is left to another lane (ackedRouteLane). A row owed after a failed
+// hand-off, under another sender's claim, awaiting gc's report, or of which
+// another lane is making its copy now is not. A row gc refused for good
+// (RefusedStatus) holds nothing back: it stays owed and goes again on its
+// backoff, out of the way of later rows.
 func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, incarnationKey, deliveryID string) bool {
 	if target == "" || incarnationKey == "" {
 		return false
@@ -996,83 +1513,94 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 	cur := m.state.Entries[deliveryID]
 	now := m.now()
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
+		if e.State == "acked" || e.DeliveryID == deliveryID || !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if e.DeliveryID == deliveryID {
+		if (e.RefusedStatus != 0 || !e.owedTo(incarnationKey, now)) && !m.laneCopyOpenLocked(e) {
 			continue
 		}
-		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
-			continue
-		}
-		if e.hasAttempt(incarnationKey) {
-			continue
-		}
-		if cur == nil {
-			return true
-		}
-		if e.SlackSeq != cur.SlackSeq {
-			if e.SlackSeq < cur.SlackSeq {
-				return true
-			}
-			continue
-		}
-		if e.Channel != cur.Channel {
-			if e.Channel < cur.Channel {
-				return true
-			}
-			continue
-		}
-		if compareSlackTS(e.MessageTS, cur.MessageTS) < 0 {
+		if cur == nil || ackedOrderedBefore(e, cur) {
 			return true
 		}
 	}
 	return false
 }
 
-// PrepareLiveDispatch probes the target session and enforces the ordered
-// startup drain barrier before any live guaranteed dispatch (both
-// processSlackEvent and deliverPriorityUserBotPost). On the first sight of a
-// new running incarnation — or whenever the current running incarnation has not
-// yet completed its startup drain while earlier unacked rows for the target
-// remain undrained — it runs the ordered startup drain synchronously so held
-// lines always precede new live lines, in order and once.
+// retryLater puts e's next try, after its hand-off to incarnation failed, at
+// the backoff of its RetryCount.
+func (m *ackedDeliveryManager) retryLater(e *ackedDeliveryEntry, incarnation string, now time.Time) {
+	e.NextRetryAt, e.RetryFor = now.Add(m.retryDelay(e.RetryCount-1)), incarnation
+}
+
+// retryPending reports whether e's hand-off to incarnation failed and its
+// retry time has not come: e is not posted to it and holds later rows back.
+// A new process of the target has failed nothing, and gets e at its start.
+func (e *ackedDeliveryEntry) retryPending(incarnation string, now time.Time) bool {
+	return now.Before(e.NextRetryAt) && (e.RetryFor == "" || e.RetryFor == incarnation)
+}
+
+// owedTo reports whether the ledger still has to hand e over to incarnation.
+func (e *ackedDeliveryEntry) owedTo(incarnation string, now time.Time) bool {
+	return e.State != "acked" && e.ReplayInbound != nil && !e.heldByGcQueue(now) && e.Route != ackedRouteLane && !e.hasAttempt(incarnation)
+}
+
+// ackedOrderedBefore is the ledger's order: (slack_seq, channel, message_ts).
+func ackedOrderedBefore(a, b *ackedDeliveryEntry) bool {
+	if a.SlackSeq != b.SlackSeq {
+		return a.SlackSeq < b.SlackSeq
+	}
+	if a.Channel != b.Channel {
+		return a.Channel < b.Channel
+	}
+	return compareSlackTS(a.MessageTS, b.MessageTS) < 0
+}
+
+// PrepareLiveDispatch probes the target session and applies the order rule
+// (hasEarlierUnackedForIncarnationLocked) before any live guaranteed dispatch
+// (both processSlackEvent and deliverPriorityUserBotPost).
 //
-// When drainedSelf is true, the startup drain already attempted deliveryID for
-// incarnation (dispatching it in order or recording a deferred retry), so the
-// caller must not post it again on the live path.
+// The caller holds the event's dispatch slot, and while no slot is free
+// messages for every other session are turned away at Slack's door. So this
+// waits for no other line: a line behind one that is not handed over yet, or
+// whose target a drain is serving now, is left to the drain at once
+// (gp-dqk1w). It is written ahead in its place, the ordered drain hands it
+// over after every earlier row, and the drain is woken for it now and
+// whenever a row's hand-off concludes.
+//
+// When drainedSelf is true the caller must not post deliveryID on the live
+// path: the line is left to the drain, or was handed over already.
 func (m *ackedDeliveryManager) PrepareLiveDispatch(ctx context.Context, target, deliveryID string) (incarnation string, running bool, canonical string, probeOK bool, drainedSelf bool) {
 	if m == nil {
 		return "", false, "", false, false
 	}
-	m.WaitDrainGate(ctx, target)
+	if m.drainGateHeld(target) {
+		m.wakeDrain()
+		return "", true, target, false, true
+	}
 	probeCtx, cancel := context.WithTimeout(ctx, ackedDeliveryProbeTimeout)
 	res, err := m.probeSession(probeCtx, target)
 	cancel()
 	if err != nil {
-		// On probe transport error, fall back to cached state if any, else allow live post attempt.
+		// On probe transport error, fall back to cached state if any, else
+		// allow a live post attempt. A cached incarnation keeps the order.
 		m.mu.Lock()
-		defer m.mu.Unlock()
-		if tr := m.findTrackLocked(target); tr != nil {
-			return tr.EffectiveKey, tr.Running, tr.CanonicalID, false, false
+		tr := m.findTrackLocked(target)
+		if tr == nil {
+			m.mu.Unlock()
+			return "", true, target, false, false
 		}
-		return "", true, target, false, false
+		inc, run, can := tr.EffectiveKey, tr.Running, tr.CanonicalID
+		m.mu.Unlock()
+		if !run || inc == "" {
+			return inc, run, can, false, false
+		}
+		return inc, run, can, false, m.leaveToDrain(can, inc, deliveryID)
 	}
 	m.mu.Lock()
-	tr, changed := m.updateTrackLocked(target, res, m.now())
-	inc := tr.EffectiveKey
-	run := tr.Running
-	can := tr.CanonicalID
-	needsDrain := false
-	if run && inc != "" {
-		unackedAhead := m.hasEarlierUnackedForIncarnationLocked(can, inc, deliveryID)
-		if changed || tr.DrainedIncarnation != inc {
-			if unackedAhead {
-				needsDrain = true
-			} else if tr.DrainedIncarnation != inc {
-				tr.DrainedIncarnation = inc
-			}
-		}
+	tr, _ := m.updateTrackLocked(target, res, m.now())
+	inc, run, can := tr.EffectiveKey, tr.Running, tr.CanonicalID
+	if run && inc != "" && !m.hasEarlierUnackedForIncarnationLocked(can, inc, deliveryID) {
+		tr.DrainedIncarnation = inc
 	}
 	_ = m.saveLedgerLocked()
 	m.mu.Unlock()
@@ -1080,18 +1608,120 @@ func (m *ackedDeliveryManager) PrepareLiveDispatch(ctx context.Context, target, 
 	if !run || inc == "" {
 		return inc, run, can, true, false
 	}
-	if needsDrain {
-		trigger := "live_order_barrier"
-		if changed {
-			trigger = "live_incarnation_change"
-		}
-		_, attempted := m.drainForIncarnationTracked(ctx, can, inc, trigger, deliveryID)
-		return inc, run, can, true, attempted || m.AlreadyDispatchedTo(deliveryID, inc)
+	return inc, run, can, true, m.leaveToDrain(can, inc, deliveryID)
+}
+
+// leaveToDrain is the last step of every live sender (gp-dqk1w). It reports
+// true, do not post the line, when a row of target ahead of it is not yet
+// handed over to incarnation, when a drain of target is open, when the line's
+// own hand-off failed and its retry time has not come, when gc holds the line
+// in its queue, and when the line was handed over already. It waits for none
+// of them.
+func (m *ackedDeliveryManager) leaveToDrain(target, incarnation, deliveryID string) bool {
+	m.mu.Lock()
+	left := m.hasEarlierUnackedForIncarnationLocked(target, incarnation, deliveryID)
+	if e := m.state.Entries[deliveryID]; e != nil {
+		now := m.now()
+		left = left || e.retryPending(incarnation, now) || e.heldByGcQueue(now)
 	}
-	// If a drain started on canonical while our probe was in flight, wait for it
-	// before releasing this live line.
-	m.WaitDrainGate(ctx, can)
-	return inc, run, can, true, m.AlreadyDispatchedTo(deliveryID, inc)
+	m.mu.Unlock()
+	if left || m.drainGateHeld(target) {
+		m.wakeDrain()
+		return true
+	}
+	return m.AlreadyDispatchedTo(deliveryID, incarnation)
+}
+
+// OrderLaneCopy runs before another lane of this adapter (the mention-only
+// lane, the alias leg) hands guaranteed line deliveryID to session by the
+// session's own route (gp-dqk1w). It returns when the lane's copy may go:
+// when no row of session admitted before the line is still to be handed over
+// to the session's running process. Until then it has the ordered drain hand
+// those rows over as soon as they can go, and waits while they cannot: while
+// one awaits gc's report or its retry time, is being posted by another sender
+// or another lane, or a drain of the session is open.
+//
+// offSlot is called once, before the first wait: the caller gives back the
+// event's dispatch slot there, so the wait turns no other message away. The
+// wait ends without the turn, and the log says so, after ackedLaneTurnBound
+// and when the adapter stops: an out-of-order copy beats a lost one. A line
+// gc refused for good, and lines owed to a session that is not running (the
+// lane's post is what gc wakes it with), are not waited for.
+func (m *ackedDeliveryManager) OrderLaneCopy(ctx context.Context, session, deliveryID string, offSlot func()) {
+	if m == nil || session == "" {
+		return
+	}
+	started := time.Now()
+	bound := time.NewTimer(ackedLaneTurnBound)
+	defer bound.Stop()
+	for waited := false; ; waited = true {
+		canonical, incarnation, ahead := m.aheadOfLane(ctx, session, deliveryID)
+		if !ahead {
+			if waited {
+				log.Printf("acked-delivery: delivery_id=%s session=%s the lane's copy goes now, %s after it came to an earlier line", deliveryID, session, time.Since(started).Round(time.Millisecond))
+			}
+			return
+		}
+		if !waited {
+			offSlot()
+		}
+		if !m.drainGateHeld(canonical) {
+			m.drainForIncarnationTracked(ctx, canonical, incarnation, "lane_order", deliveryID)
+		}
+		again := time.NewTimer(m.pollInterval) // a retry time comes without news
+		for look := true; look; {
+			m.mu.Lock()
+			news := m.orderNews // taken with the look, so nothing after it is missed
+			_, _, ahead = m.aheadOfLaneLocked(session, deliveryID)
+			m.mu.Unlock()
+			if !ahead {
+				break
+			}
+			cut := ""
+			select {
+			case <-news:
+			case <-again.C:
+				look = false
+			case <-bound.C:
+				cut = fmt.Sprintf("an earlier line is still not handed over after %s", ackedLaneTurnBound)
+			case <-ctx.Done():
+				cut = "the wait was cancelled"
+			}
+			if m.cfg.draining != nil && m.cfg.draining.Load() {
+				cut = "the adapter is stopping while an earlier line is not handed over"
+			}
+			if cut != "" {
+				again.Stop()
+				log.Printf("acked-delivery: delivery_id=%s session=%s %s — the lane's copy goes now, ahead of it", deliveryID, session, cut)
+				return
+			}
+		}
+		again.Stop()
+	}
+}
+
+// aheadOfLane reads session from gc and reports whether a row of it is still
+// ahead of a lane's copy of deliveryID. A failed read keeps what the ledger
+// last knew of the session.
+func (m *ackedDeliveryManager) aheadOfLane(ctx context.Context, session, deliveryID string) (canonical, incarnation string, ahead bool) {
+	probeCtx, cancel := context.WithTimeout(ctx, ackedDeliveryProbeTimeout)
+	res, err := m.probeSession(probeCtx, session)
+	cancel()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err == nil {
+		m.updateTrackLocked(session, res, m.now())
+		_ = m.saveLedgerLocked()
+	}
+	return m.aheadOfLaneLocked(session, deliveryID)
+}
+
+func (m *ackedDeliveryManager) aheadOfLaneLocked(session, deliveryID string) (canonical, incarnation string, ahead bool) {
+	tr := m.findTrackLocked(session)
+	if tr == nil || !tr.Running || tr.EffectiveKey == "" {
+		return session, "", false
+	}
+	return tr.CanonicalID, tr.EffectiveKey, m.hasEarlierUnackedForIncarnationLocked(tr.CanonicalID, tr.EffectiveKey, deliveryID)
 }
 
 func (m *ackedDeliveryManager) AlreadyDispatchedTo(deliveryID, incarnation string) bool {
@@ -1107,16 +1737,50 @@ func (m *ackedDeliveryManager) AlreadyDispatchedTo(deliveryID, incarnation strin
 	return e.State == "acked" || e.hasAttempt(incarnation)
 }
 
+// ackedNoRoute reports gc's no_route answer: no session is bound to the
+// conversation, so the post reached nobody (gp-dqk1w). It is read from the
+// receipt's own status, so the receipt gate's kill switch, which reads every
+// receipt as unsupported, cannot make it a hand-off.
+func ackedNoRoute(receipt deliveryReceipt) bool {
+	return receipt.present && receiptStatusNoRoute(receipt.status)
+}
+
+// noteRefusal records on e whether gc refused its payload for good (a 400,
+// 413, 415 or 422, permanentDeliveryFailure) at this failed post. Such a row
+// holds no later row of its target back; it stays owed and goes again on
+// its backoff (gp-dqk1w). Any other failure leaves the mark as it was.
+func noteRefusal(e *ackedDeliveryEntry, err error) {
+	var pe *inboundPostError
+	if err != nil && permanentDeliveryFailure(err) && errors.As(err, &pe) {
+		e.RefusedStatus = pe.Status
+	}
+}
+
+// RecordDispatchResult records gc's answer to a live hand-off by the room's
+// route. The caller holds the row's dispatch claim across this call. A
+// no_route answer is no hand-off (gp-dqk1w): while the target runs, the row
+// moves to the target's own route and goes there at once, in its place, or,
+// when another lane carries the line to the target, stays owed for that
+// lane's copy (handOffAfterNoRoute).
 func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession, incarnation string, running bool, receipt deliveryReceipt, postErr error) {
 	if m == nil {
 		return
 	}
+	if postErr == nil && running && incarnation != "" && ackedNoRoute(receipt) {
+		m.handOffAfterNoRoute(deliveryID, resolvedSession, incarnation)
+		return
+	}
+	m.recordDispatchResult(deliveryID, resolvedSession, incarnation, running, receipt, postErr)
+}
+
+func (m *ackedDeliveryManager) recordDispatchResult(deliveryID, resolvedSession, incarnation string, running bool, receipt deliveryReceipt, postErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e, ok := m.state.Entries[deliveryID]
 	if !ok || e.State == "acked" {
 		return
 	}
+	defer m.signalOrderLocked()
 	now := m.now()
 	if resolvedSession != "" {
 		e.TargetSession = resolvedSession
@@ -1127,18 +1791,27 @@ func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession,
 	if postErr == nil && m.recordQueueLocked(e, receipt, now) {
 		verdict = receiptHeld
 	}
-	if postErr != nil || verdict == receiptUnconfirmed || !running || incarnation == "" {
+	noRoute := postErr == nil && ackedNoRoute(receipt)
+	if postErr != nil || verdict == receiptUnconfirmed || noRoute || !running || incarnation == "" {
+		noteRefusal(e, postErr)
 		if e.State != "overdue" {
 			e.State = "pending"
 		}
 		e.RetryCount++
-		e.NextRetryAt = now.Add(m.retryDelay(e.RetryCount - 1))
+		// A line that was not posted, its target being stopped, has not
+		// failed: it waits for the target's start, not for a retry time.
+		e.NextRetryAt = time.Time{}
+		if postErr != nil || receipt.present || receipt.postStatus != 0 || running {
+			m.retryLater(e, incarnation, now)
+		}
 		_ = m.saveLedgerLocked()
 		reason := "not_running"
 		if postErr != nil {
 			reason = "post_error"
 		} else if verdict == receiptUnconfirmed {
 			reason = "receipt_unconfirmed"
+		} else if noRoute {
+			reason = "no_route"
 		}
 		m.appendEventLocked(ackedDeliveryEvent{
 			TS:             now,
@@ -1164,6 +1837,7 @@ func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession,
 		e.State = "in_flight"
 	}
 	e.NextRetryAt = time.Time{}
+	e.RefusedStatus = 0
 	_ = m.saveLedgerLocked()
 	m.appendEventLocked(ackedDeliveryEvent{
 		TS:             now,
@@ -1176,6 +1850,512 @@ func (m *ackedDeliveryManager) RecordDispatchResult(deliveryID, resolvedSession,
 		ReceiptID:      receipt.id,
 	})
 	_ = m.refreshHealthLocked(now)
+}
+
+// noRouteRouteLocked records gc's no_route answer on e's room route and
+// returns where e goes now (gp-dqk1w): ackedRouteLane when another lane
+// carries the line to e's target, else ackedRouteOwn. The answer is never
+// recorded as a hand-off.
+func (m *ackedDeliveryManager) noRouteRouteLocked(e *ackedDeliveryEntry, incarnation, receiptID, trigger string) string {
+	route := ackedRouteOwn
+	if m.reachedByLaneLocked(e) {
+		route = ackedRouteLane
+	}
+	e.Route = route
+	_ = m.saveLedgerLocked()
+	m.appendEventLocked(ackedDeliveryEvent{
+		TS:             m.now(),
+		Event:          "no_route",
+		DeliveryID:     e.DeliveryID,
+		Channel:        e.Channel,
+		MessageTS:      e.MessageTS,
+		TargetSession:  e.TargetSession,
+		IncarnationKey: incarnation,
+		ReceiptID:      receiptID,
+		Trigger:        trigger,
+		Reason:         "route_" + route,
+	})
+	m.signalOrderLocked()
+	return route
+}
+
+// handOffAfterNoRoute is the live path's answer to gc's no_route (gp-dqk1w):
+// the row moves to its target's own route and goes there at once, in the
+// place the live line already holds in the order; or, when another lane
+// carries the line to the target, it stays owed for that lane's copy and no
+// copy of the ledger's own is sent. The caller holds the row's dispatch claim.
+func (m *ackedDeliveryManager) handOffAfterNoRoute(deliveryID, resolvedSession, incarnation string) {
+	m.mu.Lock()
+	e, ok := m.state.Entries[deliveryID]
+	if !ok || e.State == "acked" || e.ReplayInbound == nil {
+		m.mu.Unlock()
+		return
+	}
+	if resolvedSession != "" {
+		e.TargetSession = resolvedSession
+	}
+	route := m.noRouteRouteLocked(e, incarnation, "", "live")
+	target, replay := e.TargetSession, *e.ReplayInbound
+	m.mu.Unlock()
+	if route != ackedRouteOwn {
+		return
+	}
+	receipt, err, accepted, left := m.sendOwnRouteFor(deliveryID, target, m.replayMessage(deliveryID, replay, incarnation))
+	if left {
+		return
+	}
+	if accepted != nil {
+		m.acceptForLater(deliveryID, *accepted)
+		return
+	}
+	m.recordDispatchResult(deliveryID, "", incarnation, true, receipt, err)
+}
+
+// ackedOwnRouteReason is the reason the delivery log gives a line the ledger
+// handed to its target by the target's own route.
+const ackedOwnRouteReason = "own_route"
+
+// sendOwnRouteFor hands row id's line to target by the target's own route and
+// keeps, around that copy (gp-dqk1w):
+//   - the reminder's digest on the row: the target's transcript proves the
+//     copy by its rendered reminder (verifyRenderedTranscripts);
+//   - for a row whose room gc binds no session to (ackedRouteOwn), the
+//     mention-only lane's claim on the line for the target, taken before the
+//     post and settled with it: the ledger's copy and the lane's are one copy
+//     whichever envelope of a Slack twin pair chose which lane;
+//   - what the ledger knows of the copy (OwnCopy), and from it, for such a
+//     row, the line in the adapter's delivery log, provisional until
+//     something proves the copy: the target's current conversation is this
+//     line's, as the pack scripts read it (reply-current, upload
+//     --thread-current, a reaction).
+//
+// left says the lane holds or already made the copy: nothing is posted and
+// the row is left to the lane (ackedRouteLane).
+func (m *ackedDeliveryManager) sendOwnRouteFor(id, target string, msg externalInboundMessage) (receipt deliveryReceipt, err error, accepted *ackedAcceptedRequest, left bool) {
+	body := formatRoomReminder(m.cfg, msg, "room")
+	m.mu.Lock()
+	e, ok := m.state.Entries[id]
+	if !ok {
+		m.mu.Unlock()
+		return deliveryReceipt{}, nil, nil, true
+	}
+	var keys []string
+	// Only the row's first copy can meet the lane's copy of the same Slack
+	// message; a later one is the ledger's replay to a new process of the
+	// target.
+	if e.Route == ackedRouteOwn && len(e.Attempts) == 0 {
+		if sharesName(e.LaneCopies, m.targetAliasesLocked(e.TargetSession)) {
+			m.leaveToLaneLocked(e, "made before this adapter started")
+			m.mu.Unlock()
+			return deliveryReceipt{}, nil, nil, true
+		}
+		keys = m.laneClaimKeysLocked(e)
+		for i, key := range keys {
+			if proceed, _ := m.cfg.channelClaims.begin(key); !proceed {
+				m.settleClaims(keys[:i], false)
+				m.leaveToLaneLocked(e, key)
+				m.mu.Unlock()
+				return deliveryReceipt{}, nil, nil, true
+			}
+		}
+	}
+	if digest := ingestionDigest(body); !slices.Contains(e.OwnRouteDigests, digest) {
+		e.OwnRouteDigests = append(e.OwnRouteDigests, digest)
+	}
+	if e.OwnCopy == nil {
+		e.OwnCopy = &ackedOwnCopy{}
+	}
+	e.OwnCopy.posted(msg.ReceivedAt)
+	_ = m.saveLedgerLocked()
+	m.fileOwnCopyLocked(e)
+	m.mu.Unlock()
+
+	receipt, err, accepted = m.sendOwnRoute(target, body, msg)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
+	proved := e.State == "acked" // proved while the post was under way
+	switch {
+	case accepted != nil && !proved:
+		// gc's report, or an earlier proof, settles the claim and the copy
+		// (concludeAccepted, ackEntryLocked).
+		m.laneClaims[id] = keys
+		return receipt, err, accepted, false
+	case accepted != nil:
+		m.settleClaims(keys, true)
+	case err == nil && verdict != receiptUnconfirmed && !ackedNoRoute(receipt):
+		m.settleClaims(keys, true)
+		if verdict != receiptHeld {
+			e.OwnCopy.prove()
+		}
+	default:
+		m.settleClaims(keys, proved)
+		e.OwnCopy.fail()
+	}
+	m.fileOwnCopyLocked(e)
+	if proved {
+		_ = m.saveLedgerLocked() // the row is settled: nothing after this saves it
+	}
+	return receipt, err, accepted, false
+}
+
+// settleClaims concludes the lane claims of an own-route copy: the target has
+// it or may still get it, or it failed and either lane may make one.
+func (m *ackedDeliveryManager) settleClaims(keys []string, made bool) {
+	for _, key := range keys {
+		if made {
+			m.cfg.channelClaims.commit(key)
+		} else {
+			m.cfg.channelClaims.forget(key)
+		}
+	}
+}
+
+// fileOwnCopyLocked shows row e's own-route copy in the adapter's delivery
+// log as the ledger knows it: at the place of its post, provisional until
+// something proves it, and not at all once it failed.
+func (m *ackedDeliveryManager) fileOwnCopyLocked(e *ackedDeliveryEntry) {
+	if e.Route != ackedRouteOwn || e.OwnCopy == nil {
+		return
+	}
+	b := m.targetBindingLocked(e)
+	if !e.OwnCopy.stands() {
+		m.cfg.mentionOnlyDeliveries.remove(b, e.Channel, e.MessageTS)
+		return
+	}
+	m.cfg.mentionOnlyDeliveries.place(b, mentionOnlyDelivery{SessionID: b.SessionID, ChannelID: e.Channel, TS: e.MessageTS, ThreadTS: e.ThreadTS,
+		Reason: ackedOwnRouteReason, ReceivedAt: e.OwnCopy.At, Provisional: !e.OwnCopy.Proved})
+}
+
+// fillDeliveryLog shows, at start, what the saved ledger knows in the
+// adapter's delivery log, which is in memory: every own-route copy, and every
+// line its target is proved to have from a room it hears through the
+// mention-only lane. A target's current conversation outlives a restart
+// (gp-dqk1w).
+func (m *ackedDeliveryManager) fillDeliveryLog() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.state.Entries {
+		if e.State == "acked" {
+			m.fileProvedLineLocked(e)
+		} else {
+			m.fileOwnCopyLocked(e)
+		}
+	}
+}
+
+// ackedProvedReason is the reason the delivery log gives a line that is there
+// on its proof alone: the lane that made the copy left no record.
+const ackedProvedReason = "acked"
+
+// fileProvedLineLocked shows row e's line, which something proved its target
+// has, as a confirmed delivery: the ledger's own copy, or the mention-only
+// lane's record of its copy. A record a restart lost is made again. A room gc
+// itself binds the target to needs none: gc's own event names it.
+func (m *ackedDeliveryManager) fileProvedLineLocked(e *ackedDeliveryEntry) {
+	if e.Route == ackedRouteOwn && e.OwnCopy != nil {
+		m.fileOwnCopyLocked(e)
+		return
+	}
+	names := m.targetAliasesLocked(e.TargetSession)
+	for _, b := range m.cfg.mentionOnly.ForChannel(e.Channel) {
+		if slices.ContainsFunc(names, b.matchesSession) && !m.cfg.mentionOnlyDeliveries.confirm(b, e.Channel, e.MessageTS) {
+			m.cfg.mentionOnlyDeliveries.place(b, mentionOnlyDelivery{SessionID: b.SessionID, ChannelID: e.Channel, TS: e.MessageTS,
+				ThreadTS: e.ThreadTS, Reason: ackedProvedReason, ReceivedAt: e.CreatedAt})
+		}
+	}
+}
+
+// targetBindingLocked is row e's target as the delivery log files a line for
+// it: under its canonical id and every other name the ledger knows it by.
+func (m *ackedDeliveryManager) targetBindingLocked(e *ackedDeliveryEntry) mentionOnlyBinding {
+	b := mentionOnlyBinding{SessionID: m.canonicalLocked(e.TargetSession)}
+	for _, n := range m.targetAliasesLocked(e.TargetSession) {
+		if n != b.SessionID {
+			b.Aliases = append(b.Aliases, n)
+		}
+	}
+	return b
+}
+
+// leaveToLaneLocked records that the mention-only lane holds or made the
+// target's copy of row e's line (by says how the ledger knows): the ledger
+// sends none of its own, and the row stays owed for the target's transcript
+// proof of the lane's copy.
+func (m *ackedDeliveryManager) leaveToLaneLocked(e *ackedDeliveryEntry, by string) {
+	if e.State == "acked" {
+		return
+	}
+	e.Route = ackedRouteLane
+	_ = m.saveLedgerLocked()
+	m.appendEventLocked(ackedDeliveryEvent{
+		TS:            m.now(),
+		Event:         "no_route",
+		DeliveryID:    e.DeliveryID,
+		Channel:       e.Channel,
+		MessageTS:     e.MessageTS,
+		TargetSession: e.TargetSession,
+		Reason:        "route_" + ackedRouteLane + "_claimed",
+	})
+	m.signalOrderLocked()
+	log.Printf("acked-delivery: delivery_id=%s the mention-only lane has the target's copy (%s) — the ledger sends none of its own", e.DeliveryID, by)
+}
+
+// settleOwnRouteLocked settles, on gc's report on row e's own-route copy
+// posted at, the lane claim sendOwnRouteFor took for it and what the ledger
+// knows of the copy.
+func (m *ackedDeliveryManager) settleOwnRouteLocked(e *ackedDeliveryEntry, report ackedReport, at time.Time) {
+	m.settleClaims(m.laneClaims[e.DeliveryID], report != ackedReportFailed)
+	delete(m.laneClaims, e.DeliveryID)
+	if e.OwnCopy == nil {
+		e.OwnCopy = &ackedOwnCopy{At: at, Out: at}
+	}
+	switch report {
+	case ackedReportDelivered:
+		e.OwnCopy.prove()
+	case ackedReportFailed:
+		e.OwnCopy.fail()
+	}
+	m.fileOwnCopyLocked(e)
+}
+
+// proveCopyLocked settles the copy of row e's line that something proved its
+// target has (gp-dqk1w): the lane claim is concluded, and the line is a
+// confirmed delivery in the adapter's delivery log, whichever lane made the
+// copy and whether or not gc ever reports on it.
+func (m *ackedDeliveryManager) proveCopyLocked(e *ackedDeliveryEntry) {
+	m.settleClaims(m.laneClaims[e.DeliveryID], true)
+	delete(m.laneClaims, e.DeliveryID)
+	if e.OwnCopy != nil {
+		e.OwnCopy.prove()
+	}
+	m.fileProvedLineLocked(e)
+}
+
+// replayMessage is the row's line as a hand-off to incarnation sends it.
+func (m *ackedDeliveryManager) replayMessage(deliveryID string, replay externalInboundMessage, incarnation string) externalInboundMessage {
+	msg := replay
+	msg.Text = appendAckedDeliveryTag(msg.Text, deliveryID)
+	msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnation
+	msg.ReceivedAt = m.now()
+	msg.ackedIncarnationKey = incarnation
+	return msg
+}
+
+// sendOwnRoute hands msg, rendered as body, to target by the target's own
+// message route, as a split room's missing copy goes. accepted is set when gc
+// accepted the post for later (HTTP 202): that is no hand-off until gc
+// reports the request delivered (acceptForLater), gp-dqk1w. A 202 that names
+// no request gc could report on, and says nothing else of the copy either,
+// is an acceptance with an empty request id.
+// gc's refusal of the post carries its status, so a refusal for good is told
+// from a passing failure (noteRefusal).
+func (m *ackedDeliveryManager) sendOwnRoute(target, body string, msg externalInboundMessage) (receipt deliveryReceipt, err error, accepted *ackedAcceptedRequest) {
+	receipt, ok := sendAliasDispatch(m.cfg, target, "", body, msg)
+	if !ok {
+		if receipt.postStatus >= 400 {
+			return receipt, &inboundPostError{Status: receipt.postStatus, StatusText: http.StatusText(receipt.postStatus), Body: "room member replay refused"}, nil
+		}
+		return receipt, errors.New("room member replay not accepted"), nil
+	}
+	if receipt.postStatus == http.StatusAccepted &&
+		(receipt.asyncRequestID != "" || receipt.verdict(m.cfg.deliveryReceiptGate) == receiptUnsupported) {
+		return receipt, nil, &ackedAcceptedRequest{
+			RequestID:      receipt.asyncRequestID,
+			EventCursor:    receipt.asyncEventCursor,
+			SessionID:      target,
+			IncarnationKey: msg.ackedIncarnationKey,
+			AcceptedAt:     m.now(),
+		}
+	}
+	return receipt, nil, nil
+}
+
+// acceptForLater writes a post gc accepted for later on its row and awaits
+// gc's report on it (gp-dqk1w). The caller still holds the row's dispatch
+// claim, so at every moment the row holds its claim, its accepted request or
+// both: no other hand-off takes it, and the order rule holds every later row
+// of its target behind it until gc has reported.
+//
+// An acceptance that names no request has no report to wait for. gc took the
+// line and may still deliver it, so the row is left as one gc keeps in its
+// queue: owed, not handed over, proved by the target's transcript or an
+// explicit ack, and posted again only when ingestionQueuedWindow has passed
+// with neither.
+func (m *ackedDeliveryManager) acceptForLater(deliveryID string, a ackedAcceptedRequest) {
+	m.mu.Lock()
+	e, ok := m.state.Entries[deliveryID]
+	if !ok || e.State == "acked" {
+		m.mu.Unlock()
+		return
+	}
+	if a.RequestID == "" {
+		log.Printf("acked-delivery: delivery_id=%s gc accepted the line for later and named no request to ask about — it is neither handed over nor posted again for %s unless its target proves it", deliveryID, ingestionQueuedWindow)
+		m.concludeAcceptedLocked(e, a, ackedReportQueued, "accepted_unnamed")
+		m.mu.Unlock()
+		return
+	}
+	e.AcceptedRequest = &a
+	if err := m.saveLedgerLocked(); err != nil {
+		log.Printf("acked-delivery: delivery_id=%s could not write gc's accepted request %s on the row (%v) — a restart before gc reports would post it again", deliveryID, a.RequestID, err)
+	}
+	m.appendEventLocked(ackedDeliveryEvent{
+		TS:             m.now(),
+		Event:          "accepted_for_later",
+		DeliveryID:     e.DeliveryID,
+		Channel:        e.Channel,
+		MessageTS:      e.MessageTS,
+		TargetSession:  a.SessionID,
+		IncarnationKey: a.IncarnationKey,
+		ReceiptID:      a.RequestID,
+	})
+	m.mu.Unlock()
+	go m.awaitAccepted(deliveryID, a)
+}
+
+// resumeAccepted takes up, at start, every request a previous adapter wrote
+// on a row and gc had not reported on: the row is confirmed on gc's event
+// stream before anything posts it again (gp-dqk1w).
+func (m *ackedDeliveryManager) resumeAccepted() {
+	type pending struct {
+		id string
+		a  ackedAcceptedRequest
+	}
+	var rows []pending
+	m.mu.Lock()
+	for id, e := range m.state.Entries {
+		if e.State != "acked" && e.AcceptedRequest != nil {
+			rows = append(rows, pending{id: id, a: *e.AcceptedRequest})
+		}
+	}
+	m.mu.Unlock()
+	for _, r := range rows {
+		log.Printf("acked-delivery: delivery_id=%s confirming request %s gc accepted before this adapter started — not posting it again meanwhile", r.id, r.a.RequestID)
+		go m.awaitAccepted(r.id, r.a)
+	}
+}
+
+// holdsAccepted reports whether row deliveryID still holds request requestID.
+func (m *ackedDeliveryManager) holdsAccepted(deliveryID, requestID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.state.Entries[deliveryID]
+	return ok && e.State != "acked" && e.AcceptedRequest != nil && e.AcceptedRequest.RequestID == requestID
+}
+
+// The report awaitAccepted reads on an accepted request.
+type ackedReport int
+
+const (
+	ackedReportDelivered ackedReport = iota // gc reported it delivered
+	ackedReportQueued                       // gc gave up waiting and keeps it queued for the session
+	ackedReportFailed                       // gc reported it failed
+)
+
+// awaitAccepted reads gc's report on accepted request a from gc's event
+// stream, from the request's own cursor, so a report gc made while no adapter
+// was reading is replayed (gp-dqk1w). Only gc's report concludes the row. A
+// read that ends without one (a stream error, a 503, a timeout, an event cut
+// off before its end) is not a lost request: gc may still hold or have
+// delivered it, so the request stays on the row and the stream is read again
+// from the same cursor, and the row is never posted again meanwhile. The
+// worker stops once the row no longer holds the request (acked, or
+// concluded), and while the adapter stops, leaving it for the next adapter.
+func (m *ackedDeliveryManager) awaitAccepted(deliveryID string, a ackedAcceptedRequest) {
+	g := m.cfg.companyGateway
+	if g == nil {
+		g = &companyGateway{cfg: m.cfg}
+	}
+	td := TargetDelivery{RequestID: a.RequestID, EventCursor: a.EventCursor}
+	for try := 0; ; try++ {
+		if !m.holdsAccepted(deliveryID, a.RequestID) {
+			return
+		}
+		if m.cfg.draining != nil && m.cfg.draining.Load() {
+			return
+		}
+		res := g.awaitCompanyMessageResult(td)
+		switch {
+		case res.disposition == postDelivered:
+			m.concludeAccepted(deliveryID, a, ackedReportDelivered)
+			return
+		case res.disposition == postRetryable:
+			if try == 0 {
+				log.Printf("acked-delivery: delivery_id=%s request %s: gc's event stream gave no report (%s) — the request stays on its row and nothing is posted; reading again from its cursor", deliveryID, a.RequestID, res.detail)
+			}
+			time.Sleep(m.retryDelay(try))
+		case res.errorCode == "timeout":
+			m.concludeAccepted(deliveryID, a, ackedReportQueued)
+			return
+		default:
+			log.Printf("acked-delivery: delivery_id=%s gc reported request %s failed (%s) — the row stays owed", deliveryID, a.RequestID, res.detail)
+			m.concludeAccepted(deliveryID, a, ackedReportFailed)
+			return
+		}
+	}
+}
+
+// concludeAccepted settles row deliveryID on gc's report on its accepted
+// request a: delivered hands the row over to the incarnation the post was
+// made to; queued leaves it to gc's queue (QueuedAt), as a receipt that says
+// so does; failed leaves it owed, first in its target's order. Then the drain
+// goes on.
+func (m *ackedDeliveryManager) concludeAccepted(deliveryID string, a ackedAcceptedRequest, report ackedReport) {
+	reason := map[ackedReport]string{ackedReportDelivered: "gc_reported_delivered", ackedReportQueued: "gc_queued", ackedReportFailed: "gc_reported_failed"}[report]
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e, ok := m.state.Entries[deliveryID]; ok && e.AcceptedRequest != nil && e.AcceptedRequest.RequestID == a.RequestID {
+		m.concludeAcceptedLocked(e, a, report, reason)
+	}
+}
+
+func (m *ackedDeliveryManager) concludeAcceptedLocked(e *ackedDeliveryEntry, a ackedAcceptedRequest, report ackedReport, reason string) {
+	e.AcceptedRequest = nil
+	m.settleOwnRouteLocked(e, report, a.AcceptedAt)
+	now := m.now()
+	ev := ackedDeliveryEvent{
+		TS:             now,
+		Event:          "dispatch_deferred",
+		DeliveryID:     e.DeliveryID,
+		Channel:        e.Channel,
+		MessageTS:      e.MessageTS,
+		TargetSession:  e.TargetSession,
+		IncarnationKey: a.IncarnationKey,
+		ReceiptID:      a.RequestID,
+		Reason:         reason,
+	}
+	switch report {
+	case ackedReportDelivered:
+		if !e.hasAttempt(a.IncarnationKey) {
+			e.Attempts = append(e.Attempts, ackedDeliveryAttempt{
+				IncarnationKey: a.IncarnationKey,
+				ReceiptID:      a.RequestID,
+				DispatchedAt:   now,
+			})
+		}
+		if e.State == "pending" {
+			e.State = "in_flight"
+		}
+		e.NextRetryAt = time.Time{}
+		e.RefusedStatus = 0
+		ev.Event = "dispatched"
+	case ackedReportQueued:
+		e.QueuedAt = now
+	default:
+		if e.State != "overdue" {
+			e.State = "pending"
+		}
+		e.RetryCount++
+		m.retryLater(e, a.IncarnationKey, now)
+	}
+	_ = m.saveLedgerLocked()
+	m.appendEventLocked(ev)
+	_ = m.refreshHealthLocked(now)
+	m.signalOrderLocked()
 }
 
 func (m *ackedDeliveryManager) findTrackLocked(target string) *incarnationTrack {
@@ -1207,6 +2387,7 @@ func (m *ackedDeliveryManager) updateTrackLocked(target string, res sessionProbe
 	}
 	wasRunning := prev.Running
 	prevKey := prev.EffectiveKey
+	oldNames := []string{prev.CanonicalID, prev.Alias, prev.SessionName}
 
 	if res.CanonicalID != "" {
 		prev.CanonicalID = res.CanonicalID
@@ -1254,6 +2435,15 @@ func (m *ackedDeliveryManager) updateTrackLocked(target string, res sessionProbe
 	// Canonicalize entry target_session when an alias resolves to canonical ID.
 	if res.CanonicalID != "" {
 		names := []string{target, res.CanonicalID, res.Alias, res.SessionName}
+		// A lane name saved at admission is one of the target's names then;
+		// a rename must not make it a stranger's (gp-dqk1w).
+		laneNames := slices.DeleteFunc(append(slices.Clone(names), oldNames...), func(s string) bool { return s == "" })
+		for _, e := range m.state.Entries {
+			if e.State != "acked" && !slices.Contains(e.LaneSessions, res.CanonicalID) &&
+				slices.ContainsFunc(e.LaneSessions, func(s string) bool { return slices.Contains(laneNames, s) }) {
+				e.LaneSessions = append(e.LaneSessions, res.CanonicalID)
+			}
+		}
 		for _, e := range m.state.Entries {
 			if e.TargetSession == "" || !slices.Contains(names, e.TargetSession) {
 				continue
@@ -1429,17 +2619,19 @@ func (m *ackedDeliveryManager) HandleSessionStart(ctx context.Context, sessionID
 	return m.drainForIncarnation(ctx, sessionID, incarnationKey, "session_start_hook"), nil
 }
 
-// drainForIncarnation holds live traffic behind the bounded startup drain gate,
-// selects all unacked rows lacking incarnationKey, sorts strictly by
+// drainForIncarnation holds the target's drain gate (live lines are left to it
+// meanwhile), selects all unacked rows lacking incarnationKey, sorts strictly by
 // (slack_seq ASC, channel ASC, message_ts ASC), and dispatches each once.
 func (m *ackedDeliveryManager) drainForIncarnation(ctx context.Context, target, incarnationKey, trigger string) int {
-	drained, _ := m.drainForIncarnationTracked(ctx, target, incarnationKey, trigger, "")
-	return drained
+	return m.drainForIncarnationTracked(ctx, target, incarnationKey, trigger, "")
 }
 
-func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, target, incarnationKey, trigger, watchDeliveryID string) (int, bool) {
+// drainForIncarnationTracked is the ordered drain. before, when set, drains
+// only the rows ordered before that row (all rows while it is not admitted
+// yet), for a lane's copy of it (OrderLaneCopy).
+func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, target, incarnationKey, trigger, before string) int {
 	if target == "" || incarnationKey == "" {
-		return 0, false
+		return 0
 	}
 	// Read the target's transcript before any replay. A line the session
 	// already shows is acknowledged here, even one whose proof the
@@ -1462,14 +2654,19 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		provenance string
 	}
 	var queue []candidate
+	stopAt := m.state.Entries[before]
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(snapshotAt) {
+		if e.State == "acked" || e.ReplayInbound == nil || !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
+		// A row gc refused for good goes again on its backoff only; it
+		// holds nothing back meanwhile. A row another lane is making its
+		// copy of now is no longer the drain's, but holds later rows back.
+		owed := e.owedTo(incarnationKey, snapshotAt) && (e.RefusedStatus == 0 || !snapshotAt.Before(e.NextRetryAt))
+		if !owed && !m.laneCopyOpenLocked(e) {
 			continue
 		}
-		if e.hasAttempt(incarnationKey) {
+		if before != "" && (e.DeliveryID == before || (stopAt != nil && !ackedOrderedBefore(e, stopAt))) {
 			continue
 		}
 		queue = append(queue, candidate{
@@ -1493,48 +2690,88 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		return compareSlackTS(queue[i].messageTS, queue[j].messageTS) < 0
 	})
 
+	// The order rule (gp-dqk1w): rows go in order, and the drain stops at
+	// the first row it cannot hand over now (under another sender's claim,
+	// accepted by gc and not reported on, failed now, failed before and not
+	// yet at its retry time, or being carried by another lane at this
+	// moment); nothing after it goes until that row concludes. A row left to
+	// another lane that is done with it, and a row gc refuses for good, hold
+	// nothing back.
 	drained := 0
-	failed := 0
-	skippedActive := 0
-	watchedAttempted := false
+	stopped := false
 	for _, item := range queue {
 		if ctx.Err() != nil {
 			break
 		}
 		if !m.AcquireDispatchClaim(item.id) {
-			skippedActive++
-			continue
+			stopped = true
+			break
 		}
 		// Re-check under lock that entry was not acked or dispatched concurrently.
 		m.mu.Lock()
 		e, ok := m.state.Entries[item.id]
-		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || e.heldByGcQueue(m.now())
-		direct := ok && e.RoomSplit != nil
+		skip := !ok || !e.owedTo(incarnationKey, m.now())
+		early := !skip && e.retryPending(incarnationKey, m.now())
+		holds := early && e.RefusedStatus == 0
+		direct := ok && (e.RoomSplit != nil || e.Route == ackedRouteOwn)
+		lost := ok && e.LaneLost
 		m.mu.Unlock()
-		if skip {
-			m.ReleaseDispatchClaim(item.id)
+		if skip || early {
+			m.releaseDrainClaim(item.id)
+			if stopped = holds || m.laneCopyOpen(item.id); stopped {
+				break
+			}
 			continue
 		}
 
-		if item.id == watchDeliveryID {
-			watchedAttempted = true
-		}
-		msg := item.replay
-		msg.Text = appendAckedDeliveryTag(msg.Text, item.id)
-		msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnationKey
-		msg.ReceivedAt = m.now()
-		msg.ackedIncarnationKey = incarnationKey
+		msg := m.replayMessage(item.id, item.replay, incarnationKey)
 
 		var receipt deliveryReceipt
 		var err error
+		var accepted *ackedAcceptedRequest
+		left := false
 		if direct {
-			var accepted bool
-			receipt, accepted = sendAliasDispatch(m.cfg, target, "", formatRoomReminder(m.cfg, msg, "room"), msg)
-			if !accepted {
-				err = errors.New("room member replay not accepted")
-			}
+			receipt, err, accepted, left = m.sendOwnRouteFor(item.id, target, msg)
 		} else {
 			receipt, err = postInboundWithReceipt(m.cfg, msg)
+			othersOnly := lost && receipt.verdict(m.cfg.deliveryReceiptGate) != receiptUnconfirmed
+			if err == nil && (ackedNoRoute(receipt) || othersOnly) {
+				// gc binds no session to the conversation, or not the
+				// target: the answer is no hand-off to it. The row goes by
+				// its target's own route now, in its place, or is left to
+				// the lane that carries it.
+				m.mu.Lock()
+				route := ackedRouteLane
+				if e, ok := m.state.Entries[item.id]; ok && e.State != "acked" {
+					route = m.noRouteRouteLocked(e, incarnationKey, receipt.id, trigger)
+				}
+				m.mu.Unlock()
+				if route != ackedRouteOwn {
+					m.releaseDrainClaim(item.id)
+					if stopped = m.laneCopyOpen(item.id); stopped {
+						break
+					}
+					continue
+				}
+				receipt, err, accepted, left = m.sendOwnRouteFor(item.id, target, msg)
+			}
+		}
+		if left {
+			// The mention-only lane holds or made the target's copy.
+			m.releaseDrainClaim(item.id)
+			if stopped = m.laneCopyOpen(item.id); stopped {
+				break
+			}
+			continue
+		}
+		if accepted != nil {
+			// gc accepted the post for later: the row is handed over when
+			// gc reports it delivered, not now, and every later row waits
+			// behind it; the report wakes the drain.
+			m.acceptForLater(item.id, *accepted)
+			m.releaseDrainClaim(item.id)
+			stopped = true
+			break
 		}
 		verdict := receipt.verdict(m.cfg.deliveryReceiptGate)
 
@@ -1545,10 +2782,13 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 			if err == nil && m.recordQueueLocked(e, receipt, now) {
 				verdict = receiptHeld
 			}
-			if err != nil || verdict == receiptUnconfirmed {
-				failed++
+			if err != nil || verdict == receiptUnconfirmed || ackedNoRoute(receipt) {
+				noteRefusal(e, err)
+				// A row gc refused for good is not handed over now either,
+				// but nothing after it waits for it (gp-dqk1w).
+				stopped = !(err != nil && permanentDeliveryFailure(err))
 				e.RetryCount++
-				e.NextRetryAt = now.Add(m.retryDelay(e.RetryCount - 1))
+				m.retryLater(e, incarnationKey, now)
 				_ = m.saveLedgerLocked()
 				m.appendEventLocked(ackedDeliveryEvent{
 					TS:             now,
@@ -1572,6 +2812,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 					e.State = "in_flight"
 				}
 				e.NextRetryAt = time.Time{}
+				e.RefusedStatus = 0
 				_ = m.saveLedgerLocked()
 				m.appendEventLocked(ackedDeliveryEvent{
 					TS:             now,
@@ -1586,12 +2827,16 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 					Trigger:        trigger,
 				})
 				drained++
+				m.wakeLanesLocked()
 			}
 		}
 		m.mu.Unlock()
-		m.ReleaseDispatchClaim(item.id)
+		m.releaseDrainClaim(item.id)
+		if stopped = stopped || m.laneCopyOpen(item.id); stopped {
+			break
+		}
 	}
-	if ctx.Err() == nil && failed == 0 && skippedActive == 0 {
+	if ctx.Err() == nil && !stopped && before == "" {
 		m.mu.Lock()
 		if tr := m.findTrackLocked(target); tr != nil && tr.EffectiveKey == incarnationKey && tr.DrainedIncarnation != incarnationKey {
 			tr.DrainedIncarnation = incarnationKey
@@ -1599,7 +2844,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		}
 		m.mu.Unlock()
 	}
-	return drained, watchedAttempted
+	return drained
 }
 
 func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnationKey, ackKind string, now time.Time) (acked bool, healthFlipped bool) {
@@ -1616,6 +2861,13 @@ func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnation
 	e.UnresolvedQueue = nil
 	e.RoomSplit = nil
 	e.NextRetryAt = time.Time{}
+	// A worker awaiting gc's report on the row's accepted request stops
+	// once the request is gone, so the report settles nothing any more: the
+	// proof does (gp-dqk1w).
+	e.AcceptedRequest = nil
+	m.proveCopyLocked(e)
+	e.OwnRouteDigests = nil
+	defer m.signalOrderLocked()
 	_ = m.saveLedgerLocked()
 	latency := int64(max(0, now.Sub(e.CreatedAt).Seconds()))
 	m.appendEventLocked(ackedDeliveryEvent{
@@ -1773,6 +3025,9 @@ func (m *ackedDeliveryManager) run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(m.pollInterval)
 	defer ticker.Stop()
+	// A request a previous adapter wrote on a row is confirmed before the
+	// row is posted again (gp-dqk1w).
+	m.resumeAccepted()
 	// Run an immediate startup pass so reloaded ledger entries drain promptly.
 	m.tick(ctx)
 	for {
@@ -1780,6 +3035,8 @@ func (m *ackedDeliveryManager) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			m.tick(ctx)
+		case <-m.drainNow:
 			m.tick(ctx)
 		}
 	}
@@ -1854,7 +3111,7 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	now := m.now()
 	aliases := m.targetAliasesLocked(target)
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
+		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) || e.Route == ackedRouteLane || e.AcceptedRequest != nil {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
@@ -1863,7 +3120,7 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 		if e.hasAttempt(incarnationKey) {
 			continue
 		}
-		if e.NextRetryAt.IsZero() || !now.Before(e.NextRetryAt) {
+		if !e.retryPending(incarnationKey, now) {
 			return true
 		}
 	}
@@ -1915,10 +3172,22 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 			StartedAt:      e.CreatedAt,
 			DeliveredAt:    e.lastAttemptTime(),
 		}
+		// A copy the ledger posted by the target's own route is a session
+		// message: the transcript shows its rendered reminder, whole, not
+		// gc's extmsg envelope (gp-dqk1w).
+		records := []inboundJournalRecord{r}
+		for _, digest := range e.OwnRouteDigests {
+			direct := r
+			direct.ProofKind, direct.PayloadSHA256 = "session", digest
+			records = append(records, direct)
+		}
+	match:
 		for _, raw := range rawMsgs {
-			if proof := ingestionProof(raw, r); proof != nil {
-				matchedIDs = append(matchedIDs, e.DeliveryID)
-				break
+			for _, rec := range records {
+				if proof := ingestionProof(raw, rec); proof != nil {
+					matchedIDs = append(matchedIDs, e.DeliveryID)
+					break match
+				}
 			}
 		}
 	}

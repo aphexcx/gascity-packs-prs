@@ -103,6 +103,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a pending receipt or unconfirmed recovery leaves the destination
   provisional until delivery is known.
 
+- **Acknowledged delivery: no route, posts gc accepts for later, and
+  order** (gp-dqk1w; the three parts of the closed pull request 160, built
+  on main's own drain). Only with `SLACK_ACKED_DELIVERY=on`; nothing changes
+  with it off. gc's `no_route` answer on the room's route is never recorded
+  as a hand-off: the line goes to its target by the target's own message
+  route at once, in its place, unless the alias leg or the mention-only lane
+  already carries it there, in which case the ledger sends no copy of its
+  own and the line stays owed for that copy's transcript proof. A post gc
+  answers 202 with a request id is handed over only when gc's event stream
+  reports the request delivered; the request is written on the line first,
+  so a restarted adapter confirms it before posting again, and a read of the
+  stream that ends without a complete report is never taken as a loss. A 202
+  that names no usable request is no hand-over either: the line waits for its
+  target's proof and is posted again only after 30 minutes without one. A
+  line goes to a session only after every earlier line to it is handed over:
+  a live line behind an earlier one, or behind an open drain, is left to the
+  drain, which hands it over in its place, and the live path never waits for
+  another line holding the event's dispatch slot. A line whose hand-off
+  failed is not posted again before its retry time. A copy by the target's
+  own route makes the line's conversation the session's current one for
+  reply-current, upload --thread-current and reactions as soon as anything
+  proves it (gc's report, its rendered reminder in the transcript, an
+  explicit ack), and it stays so after a restart. A Slack message and its
+  app_mention twin give the target one copy whichever lane carries it, also
+  across a restart and after a rename of the target. A row admitted before
+  this change is left to a lane only when its line could have addressed that
+  lane's session. The copies of the mention-only lane and the alias leg go in
+  order too: such a copy waits for its turn, without a dispatch slot and for
+  at most 8 minutes, and the ledger hands over the line of a lane that died
+  while it waited. A line gc refuses for good (400, 413, 415, 422) stays owed
+  without holding later lines back. A line left to the drain gives back the
+  busy marks it displaced.
+
 - **Acknowledged delivery** (gp-wok99). Startup now locks the ledger
   directory before removing temporary files. If another adapter is saving
   the ledger or health file, startup skips cleanup in both directories so

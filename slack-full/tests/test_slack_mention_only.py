@@ -941,6 +941,54 @@ def test_same_second_confirmed_records_order_by_slack_ts() -> None:
     assert common.select_mention_only_delivery([later_message, earlier_message]) is later_message
 
 
+@pytest.mark.parametrize("command", ["reply-current", "upload", "react"])
+def test_acked_own_route_record_is_the_current_conversation_for_every_command(
+        command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
+    """gp-dqk1w, the gate's first round, finding 1: the acknowledged-delivery
+    ledger hands a line from a room gc binds no session to (C0NOROUTE1) to
+    its target by the target's own route, after the target's earlier inbound
+    in a bound room (gc's extmsg.inbound event for C0BOUNDROOM). The ledger
+    files that copy in the adapter's delivery log (reason own_route), and all
+    three commands that act on the current conversation act on it there, not
+    in the earlier room."""
+    common, *mods = _import("slack_chat_reply_current", "slack_chat_upload", "slack_chat_react")
+    rc, upload, react = mods
+    gc_event = {"type": "extmsg.inbound", "ts": "2026-09-10T07:00:00+00:00",
+                "payload": {"provider": "slack", "conversation_id": "C0BOUNDROOM", "target_session": "jg-mayor-1"}}
+    monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda _sid: gc_event)
+    own_route = _delivery("C0NOROUTE1", "2.000", "1.000", "2026-09-10T08:00:00Z", reason="own_route")
+    monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [own_route])
+    monkeypatch.setattr(common, "look_up_binding",
+                        lambda _sid: pytest.fail("the earlier room's binding must not be the destination"))
+    posts: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_request(method: str, url: str, body: dict[str, Any] | None = None,
+                     *, csrf: bool = True, timeout: float = 30.0) -> dict[str, Any]:
+        if method == "POST":
+            posts.append((url, body or {}))
+            return {"delivered": True, "message_id": "9.000", "file_id": "F1", "ok": True}
+        return {}
+
+    monkeypatch.setattr(common, "_request", fake_request)
+    if command == "reply-current":
+        assert rc.main(["--session", "jg-mayor-1", "--body", "on it", "--thread-current"]) == 0
+        url, body = posts[-1]
+        assert url == ADAPTER_BASE + "/publish"
+        assert (body["conversation"]["conversation_id"], body["reply_to_message_id"]) == ("C0NOROUTE1", "1.000")
+    elif command == "upload":
+        f = tmp_path / "shot.png"
+        f.write_bytes(b"\x89PNG")
+        assert upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"]) == 0
+        url, body = posts[-1]
+        assert url == ADAPTER_BASE + "/publish-file"
+        assert (body["conversation"]["conversation_id"], body["reply_to_message_id"]) == ("C0NOROUTE1", "1.000")
+    else:
+        reactions: list[dict[str, Any]] = []
+        monkeypatch.setattr(common, "react_via_adapter", lambda **kw: reactions.append(kw) or {"ok": True})
+        assert react.main(["--session", "jg-mayor-1", "--emoji", "eyes"]) == 0
+        assert [(r["conversation_id"], r["message_id"]) for r in reactions] == [("C0NOROUTE1", "2.000")]
+
+
 # --- status --------------------------------------------------------------------------
 
 def test_status_lists_mention_only_bindings_from_config_and_registry_file(
