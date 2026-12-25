@@ -5436,7 +5436,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// shown.
 			anchor = anchorWithParent
 			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(channelReminderParts{
-				anchor: anchor, preamble: preamble, body: text, files: filesBlock, ts: msg.TS, channelID: msg.Channel,
+				anchor: anchor, preamble: preamble, body: lateText, files: filesBlock, ts: msg.TS, channelID: msg.Channel,
 			}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
 			// The context floor can let the root back in beside the anchor.
 			parentQuoted = rootQuoteKept(composed, preamble)

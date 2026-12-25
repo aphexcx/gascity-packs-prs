@@ -140,6 +140,32 @@ func TestALateLineSaysWhenItWasWritten(t *testing.T) {
 	}
 }
 
+// A reply in a long thread is put together a second time when the text budget
+// has no room for the thread's first message. That text is a late copy too.
+func TestALateReplyKeepsItsMarkWhenTheBudgetDropsTheParent(t *testing.T) {
+	for age, marks := range map[time.Duration]int{26 * time.Minute: 1, 2 * time.Minute: 0} {
+		e := newChannelContextE2E(t)
+		e.cfg.reminderTextBudget = 1500
+		start := time.Now().Add(-age)
+		at := func(second int) string { return slackTSFromTime(start.Add(time.Duration(second) * time.Second)) }
+		root := at(1)
+		e.post(at(0), "", "U_BOB", "morning")
+		e.replies = []slackThreadMessage{{User: "U_ALICE", Text: "the plan", TS: root}}
+		e.post(root, "", "U_ALICE", "the plan")
+		for i := 0; i < 10; i++ {
+			e.post(at(10+i), root, "U_BOB", strings.Repeat("a long reply line ", 12))
+		}
+		e.marks.set("s-main", companySessionContextRead{SessionKey: "k2", Epoch: "2"}) // a new conversation: the thread is quoted again
+		got := e.post(at(50), root, "U_BOB", lateLineText)
+		if !strings.HasPrefix(got, "[reply in thread "+root+"; parent @U_ALICE") {
+			t.Fatalf("the thread's first message is not in the anchor, so the text was not put together twice:\n%s", got)
+		}
+		if strings.Count(got, lateLineLead) != marks || marks == 1 && strings.Index(got, lateLineLead) > strings.Index(got, lateLineText) {
+			t.Errorf("a reply written %s ago carries %d marks, want %d, before its text:\n%s", age, strings.Count(got, lateLineLead), marks, got)
+		}
+	}
+}
+
 // In a digest each late line carries its own mark, and a line that is new does
 // not. A reaction is no line: it waits for the next real one by design.
 func TestADigestMarksEachLateLine(t *testing.T) {

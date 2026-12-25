@@ -551,7 +551,9 @@ and are delivered by the next start.
 gives its port back when it begins to shut down, and the lock only when its
 process is gone, after its last lines are in the spool. For each of the two the
 new one tries again every second for three minutes, and answers gc's health check
-with `starting`. Without them it exits with status 1.
+with `starting`. When one of them stays taken it exits with status 1. With the
+spool switched off, or where the lock file cannot be made, it waits for the port
+only.
 
 The queue persists in `.gc/slack/inbound-holds/state.json`, retaining original
 receipts, targets and deadlines across restart. Active holds poll pending
@@ -741,8 +743,9 @@ record and may have posted. Mentions that come in during the start wait until it
 is through, and keep their order.
 
 A copy that did not land at once says first when the line was written. From
-three minutes on that is the sentence every late line carries, `LATE COPY, not a
-new message.` and so on (see **Late lines** above).
+three minutes on it begins like every late line, `LATE COPY, not a new message.`
+(see **Late lines** above). A copy that may be the second one ends that sentence
+with `You may have this already: look before you act on it.`
 
 When a person's line has not landed after ten minutes, or ended without landing,
 the adapter tells about it: a mail with a wake to a second reader, and a mail
@@ -1782,8 +1785,8 @@ TCP-only mode, so the same binary serves both deployments.
   service stays at `starting`, its log says that the port or the lock
   file `is taken`, and after three minutes it exits and gc starts it
   again. Slack still goes through the manual one. Stop that one; the
-  service takes over by itself. Only when the two have different ports
-  and different spools do both run: then both register with
+  service takes over by itself. Both run only when their ports differ
+  and they do not share a spool: then both register with
   `/extmsg/adapters`, and outbound publishes go through whichever one
   registered last.
 - **Slack signing key missing.** The adapter Fatals at start with
