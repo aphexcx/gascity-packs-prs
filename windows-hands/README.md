@@ -31,7 +31,7 @@ It runs on Linux and macOS, not on the PC.
 1. **Notice a person whom Windows-MCP does not notice.** On the test laptop version 0.9.1 typed on through a touchpad, a finger on the touch screen and an ordinary letter key. The laptop's pointing stick, Ctrl, Alt, Shift and Backspace did stop it.
 2. Hold a stop over a new start when the disk refused the note. The stop's words say so.
 3. Be sure of a lock screen in another language. When it covers the whole screen the caller says "probably locked". One that is neither named, nor on top, nor blind is not seen.
-4. Start programs or set the clipboard safely, as it stands. Before an act only the answer "user" counts as a person at work, so an error or an empty answer lets the act through. Windows-MCP then stops mouse, keyboard and form tools itself, but in its setting `relaxed`, which the test laptop had, not the start of a program or the clipboard (its `tools/control_policy.py`). Its setting `strict` covers every tool; that is not tried.
+4. Guard every tool. Before an act only the answer "user" counts as a person at work, so an error or an empty answer lets the act through. Mouse, keyboard and form tools Windows-MCP itself refuses while a person has the PC. The others it does not refuse in its setting `relaxed`, which the test laptop had: among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). Its setting `strict` covers every tool; that is not tried.
 
 Three small faults are known and stay for the next change:
 
