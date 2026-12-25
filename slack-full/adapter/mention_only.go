@@ -1155,9 +1155,10 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 	// The next start goes on with a line that was typed: the lane by the receipt,
 	// or the observer of ingested lines, which finds it in the journal. It would
 	// not know of a sign that this run set, and not take it off again.
+	// The copy that waited for another one's claim leaves both to that one.
 	carriedOn := func(t mentionOnlyTarget) bool {
 		observed := cfg.inboundJournal != nil && !ingestionObserverDisabled()
-		return stopped && t.open != nil && t.open.typed() && (lane.durable || observed)
+		return stopped && t.open != nil && (t.waited() || (t.open.typed() && (lane.durable || observed)))
 	}
 	for _, t := range o.uncertain {
 		if !carriedOn(t) {

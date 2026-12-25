@@ -721,9 +721,8 @@ the receipt says `typed_not_read_yet`:
 - gc's yes can also mean that it put the line into its own queue. The receipt then
   says `waits_in_gcs_queue`. When the line still stands there after five minutes,
   and gc had a turn's end or a new conversation to give it at, the adapter posts it
-  itself, once for each conversation. When gc does not take that post, or does not
-  say how it ended, the line is looked for and tried again like any other. gc's copy
-  can still come later.
+  itself, once for each conversation. When gc does not take that post, the line is
+  tried again like any that gc refused. gc's copy can still come later.
 - When the turn ended, the transcript has gone on since the line was typed and the
   line is not there, it is posted again. A live session can stop writing its
   transcript and work on. Nobody can see there what it read, so its lines are typed
@@ -741,8 +740,9 @@ another conversation began, but not when it read its input queue: its line is ty
 once for each conversation.
 
 A line that was typed into a conversation that is over, or while there was none,
-holds newer lines back until the next conversation got it, but not longer than the
-first ten minutes of that conversation.
+holds newer lines back until it is posted to the next conversation, but not longer
+than the first ten minutes of that conversation. When gc refuses that post, the line
+waits like any other that gc refused, and the newer ones behind it.
 
 Three roads bring a person's line to a session. Company rooms, direct messages to
 an agent's own app and group messages keep this rule, and so does the mention-only

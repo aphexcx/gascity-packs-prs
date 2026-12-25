@@ -244,7 +244,6 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 		log.Printf("company: a line with no known end is not seen in the session, trying again receipt=%s session=%s behind_a_cut=%t", r.ID, td.Session, where == lineHidden)
 		td.Unsure, td.EarlierSession = td.Unsure || td.RefusedAt.IsZero(), td.EarlierSession || td.typed() || talk.mayHave
 		td.forgetPost()
-		td.PastQueue = talk.pastQueue(td.PastQueue)
 		return true
 	case age >= limit && (limit < companyLateNoticeMaxAge || tried >= limit) && !began.Before(busy):
 		log.Printf("company: gave up on a line with no known end receipt=%s session=%s look=%v detail=%q", r.ID, td.Session, err, td.Detail)
@@ -285,7 +284,7 @@ func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhe
 	}
 	var talk conversation
 	look := lineLook{apiBase: apiBase, city: city, session: td.Session, now: g.now(), matchFrom: td.FirstPostAt, coverFrom: td.PostedAt,
-		match: companyLineMatch(r, td), talk: &talk, typedAt: td.TypedAt, pastQueue: td.PastQueue}
+		match: companyLineMatch(r, td), talk: &talk, typedAt: td.TypedAt, typedInto: td.TypedInto, pastQueue: td.PastQueue}
 	if look.matchFrom.IsZero() { // posted by an adapter that did not record it
 		if written, ok := ingestionPublishTime(r.Origin.TS); ok {
 			look.matchFrom, look.coverFrom = written, written
@@ -320,9 +319,11 @@ type lineLook struct {
 	// what the pane showed.
 	talk *conversation
 	// typedAt is when gc typed the line; zero for a post that ended otherwise.
-	typedAt time.Time
+	// typedInto: see TargetDelivery.
+	typedAt   time.Time
+	typedInto string
 	// pastQueue names the conversation that got a post of its own although gc
-	// still had a copy in its queue.
+	// still had a copy in its queue. "" when none did.
 	pastQueue string
 }
 
@@ -376,15 +377,16 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	if talk.codex && errors.Is(pane, errNoInputLine) {
 		pane = nil // Codex draws another input line, so that this one is not in sight says nothing
 	}
-	talk.blind = talk.codex || errors.Is(inGC, errQueueUnread)
 	hidden := cmp.Or(inGC, pane)
 	if l.pastItsCopy(inGC) {
 		hidden = pane
 	}
 	// While gc has a copy the line is not called absent. gc can put the post past
-	// its queue there too, so a conversation gets one.
+	// its queue there too, so a conversation gets one: the one that pastQueue
+	// names, and after that the one that the line was typed to.
 	talk.queued = errors.Is(inGC, errInGCQueue)
-	if talk.queued && talk.id != l.pastQueue && err == nil && pane == nil && typed && l.now.Sub(l.typedAt) >= companyUnreadAge {
+	hadOne := l.pastQueue != "" && (talk.id == l.pastQueue || talk.id == l.typedInto)
+	if talk.queued && !hadOne && err == nil && pane == nil && typed && l.now.Sub(l.typedAt) >= companyUnreadAge {
 		talk.missed = !covered || sessionReadItsInput(messages, l.typedAt.Add(companyUnreadAge), l.now)
 	}
 	// Another conversation has begun since the post. One that began before gc was

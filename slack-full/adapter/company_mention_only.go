@@ -434,7 +434,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 			if !reachedAs(pt.SessionID) && !queued[pt.SessionID] {
 				queued[pt.SessionID] = true
 				for _, t := range failed {
-					if t.binding.matchesSession(pt.SessionID) {
+					if t.binding.matchesSession(pt.SessionID) && !t.waited() {
 						pt.NotThere, pt.BehindCut = notThere(t), pt.BehindCut || t.behindCut()
 						pt.take(t.open)
 						if waitForReceipt || !t.replayed {

@@ -78,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a company room, a direct message to an agent's app, a group message or a mention
   on the mention-only road is now delivered when the session's transcript shows it.
   Until then it is not typed again behind the same turn, and the next conversation
-  gets it once, before newer lines. This holds for Claude Code and Codex.
+  gets it once, before newer lines. This holds for Claude Code and Codex. A line
+  that had to wait holds the newer ones only until it is typed.
   A line that gc left in its own queue past a
   turn's end or a new conversation is posted by the adapter. When no turn has read a line after five
   minutes, one mail says so, and whether a live session has it in its queue; it was

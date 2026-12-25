@@ -55,7 +55,7 @@ type mentionOnlyOpen struct {
 	unsure           bool // a post before the last one had no known end
 	behindCut        bool // see TargetDelivery.BehindCut
 	told             bool
-	waited           bool   // for another copy's claim: this one knows nothing about the line
+	waited           bool   // see mentionOnlyTarget.waited
 	onRecord         bool   // the receipt says where the line was typed to
 	copied           string // the last post with its marks: what a repost repeats
 }
@@ -113,12 +113,11 @@ func (o *mentionOnlyOpen) look(cfg config, session string, inbound externalInbou
 	var talk conversation
 	where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
 		now: now, matchFrom: o.oldest, coverFrom: o.lookFrom, idle: idle, busy: busy,
-		match: mentionOnlyMatch(inbound), maybe: mentionOnlyMaybe(inbound, o.replayed), talk: &talk, typedAt: o.typedAtOrZero(), pastQueue: o.pastQueue})
+		match: mentionOnlyMatch(inbound), maybe: mentionOnlyMaybe(inbound, o.replayed), talk: &talk, typedAt: o.typedAtOrZero(), typedInto: o.typedInto, pastQueue: o.pastQueue})
 	if o.typed() { // see TargetDelivery.saw
 		if o.typedInto == "" && talk.wasThere(o.typedAt) {
 			o.typedInto = talk.id
 		}
-		o.pastQueue = talk.oldCopy(o.pastQueue, o.typedInto)
 		if talk.pane != paneUnread {
 			o.atSession = talk.has(o.typedInto)
 		}
@@ -190,9 +189,11 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		}
 		if next {
 			log.Printf("mention-only: session=%s ts=%s the session began anew after the line was posted, trying again typed=%t past_gcs_queue=%t", session, ts, o.typed(), missed)
-			t.request, o.unsure, o.earlierSession, o.inPane = nil, !talk.blind, true, false
+			t.request, o.unsure, o.earlierSession, o.inPane = nil, false, true, false
 			o.notPosted()
-			o.pastQueue = talk.pastQueue(o.pastQueue)
+			if talk.queued {
+				o.pastQueue = talk.id
+			}
 			return postMentionOnlyWhenDue(cfg, lane, t, inbound)
 		}
 		if began.Sub(o.since) >= lane.triesFor() && o.triedEnough(lane, began) {
@@ -214,7 +215,10 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		o.unsure, o.earlierSession = o.unsure || o.refusedAt.IsZero(), o.earlierSession || o.typed() || o.mayHave
 		t.request = nil
 		o.notPosted()
-		o.pastQueue = talk.pastQueue(o.pastQueue)
+	} else if o.earlierSession { // arrivedMeanwhile
+		if where, _, _ := o.look(cfg, session, inbound, mentionOnlyNow()); where == lineLanded {
+			return mentionOnlyPost{accepted: true, asyncConfirmed: true, landed: true}
+		}
 	}
 	return postMentionOnlyWhenDue(cfg, lane, t, inbound)
 }
@@ -338,6 +342,10 @@ func (l mentionOnlyLane) mail(t mentionOnlyTarget, inbound externalInboundMessag
 	f.id, f.sessions = f.channel+":"+f.ts, t.binding.identifiers()
 	return l.gateway.mailLateLine(f, mentionOnlyNow())
 }
+
+// waited reports a copy that waited for another one's claim until the adapter
+// stopped. It knows nothing about the line.
+func (t mentionOnlyTarget) waited() bool { return t.open != nil && t.open.waited }
 
 // behindCut reports a target whose line may stand behind a cut (lineHidden), as
 // this try saw or an earlier one.

@@ -251,7 +251,7 @@ type TargetDelivery struct {
 	PastQueue      string    `json:"past_queue,omitempty"`
 	// Waited: a person's line could not go to the session when it came. It stood
 	// behind an older one, or a try of it did not get it there. From then on it
-	// holds the newer lines until its end is known, also while gc has a post of
+	// holds the newer lines until it is typed or its end is known, also while gc has a post of
 	// it (holdsNewerLines). A line that went out at once holds nothing in that
 	// time: most land, and each would add gc's whole answer time to the next.
 	Waited bool `json:"waited,omitempty"`
@@ -446,7 +446,7 @@ type MentionOnlyPendingTarget struct {
 
 // take puts on record what the lane knows about its line now.
 func (pt *MentionOnlyPendingTarget) take(o *mentionOnlyOpen) {
-	if o != nil && !o.waited {
+	if o != nil {
 		pt.TypedAt, pt.TypedInto, pt.PastQueue, pt.Told = o.typedAtOrZero().UTC(), o.typedInto, o.pastQueue, o.told
 	}
 }

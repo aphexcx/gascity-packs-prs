@@ -110,8 +110,8 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 	}
 	// A line that is looked for can hold no newer one (holdsNewerLines), so on
 	// record it does not wait yet. The look changes td, not the record.
-	onRecord := td.waiting() && !td.postUnanswered()
-	if td.postUnanswered() {
+	onRecord, looked := td.waiting() && !td.postUnanswered(), td.postUnanswered()
+	if looked {
 		if now.Before(td.RetryAt) {
 			return true
 		}
@@ -133,6 +133,10 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 		return true
 	}
 	if td.waiting() && td.Detail != companyDetailBehindOlderLine && now.Before(td.RetryAt) {
+		return true
+	}
+	if !looked && g.arrivedMeanwhile(r, td) {
+		g.showArrived(r)
 		return true
 	}
 	// A try without a session counts, and the sweep makes the next one. A pass for
@@ -175,7 +179,7 @@ func (td *TargetDelivery) notPosted(r *IngressReceipt, now time.Time) {
 
 // recordLeft puts on record, in the middle of a pass, what the newer lines have
 // to know at once: a line holds them from now on, or no longer, or in another
-// session. The rest of the pass can take minutes. A target that ended is done with
+// session, or gc typed it. The rest of the pass can take minutes. A target that ended is done with
 // here; every other one goes on record again at the end of the pass.
 func (g *companyGateway) recordLeft(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool) {
 	now := g.now()
@@ -184,7 +188,7 @@ func (g *companyGateway) recordLeft(r *IngressReceipt, surface string, hydration
 		td = g.leaveTarget(r, td, now)
 		results[k] = td
 		was, ok := r.Targets[k]
-		if holds := td.holdsNewer(r, now); !ok || holds != was.holdsNewer(r, now) || (holds && !g.inIndex(heldLineSession(td), receiptID(r.Origin))) {
+		if holds := td.holdsNewer(r, now); !ok || holds != was.holdsNewer(r, now) || td.typed() != was.typed() || (holds && !g.inIndex(heldLineSession(td), receiptID(r.Origin))) {
 			left[k] = td
 		}
 	}

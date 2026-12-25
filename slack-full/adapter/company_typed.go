@@ -80,32 +80,33 @@ func (td *TargetDelivery) endRead() {
 // one it was posted to, once for each. That is no try the session refused to
 // read, so it does not count against the cap on attempts. The line can wait
 // through that conversation too, so only its next post says where it stands.
-// When gc refuses that post, the line is looked for first where a look can show
-// that it is absent. Elsewhere the look would never let it go again.
+// What an earlier post had left in the pane ended with its conversation, so a
+// refusal of the next one is as good as any: the line keeps its place and is
+// posted again (arrivedMeanwhile).
 func (td *TargetDelivery) toNextConversation(next conversation) {
 	td.Refusals++
-	td.Unsure, td.EarlierSession, td.MayBeInPane = !next.blind, true, false
+	td.Unsure, td.EarlierSession, td.MayBeInPane = false, true, false
 	td.forgetPost()
-	td.PastQueue = next.pastQueue(td.PastQueue)
+	if next.queued {
+		td.PastQueue = next.id
+	}
 }
 
-// pastQueue names the conversation whose post goes past gc's queue: this one
-// when gc still has a copy there, and else the one that had such a post before.
-func (talk conversation) pastQueue(before string) string {
-	if talk.queued && talk.id != "" {
-		return talk.id
+// arrivedMeanwhile looks once more for a line that gc refused, or that had to
+// wait, after an earlier post of it: gc can have given the session its own copy
+// since. Only finding it counts. gc took nothing of the last post, so the line
+// does not have to be shown absent.
+func (g *companyGateway) arrivedMeanwhile(r *IngressReceipt, td *TargetDelivery) bool {
+	if !td.EarlierSession {
+		return false
 	}
-	return before
-}
-
-// oldCopy does the same for a typed line that had a post past gc's queue before:
-// what still stands there is the older copy, and the conversation that the line
-// was typed to has had its post.
-func (talk conversation) oldCopy(before, typedInto string) string {
-	if before == "" || talk.id != typedInto {
-		return before
+	where, _, _ := g.findLine(r, *td)
+	if where != lineLanded {
+		return false
 	}
-	return talk.pastQueue(before)
+	log.Printf("company: a line that waited for its next post stands in the session receipt=%s session=%s", r.ID, td.Session)
+	td.endRead()
+	return true
 }
 
 // forgetPost drops what is known about the last post. It says nothing about the
@@ -128,9 +129,6 @@ type conversation struct {
 	since time.Time // its earliest entry that was read
 	pane  paneSight
 	codex bool // the entries are Codex's
-	// blind: no look can show there that a line is absent. The entries are Codex's,
-	// or gc's queue cannot be read.
-	blind bool
 	// noTranscript: gc has not one entry of an agent whose transcripts it is not
 	// known to serve. Nobody can see there what was read.
 	noTranscript bool
@@ -171,7 +169,6 @@ func (td *TargetDelivery) saw(talk conversation) {
 	if td.TypedInto == "" && talk.wasThere(td.TypedAt) {
 		td.TypedInto = talk.id
 	}
-	td.PastQueue = talk.oldCopy(td.PastQueue, td.TypedInto)
 	if talk.pane != paneUnread {
 		td.AtSession = talk.has(td.TypedInto)
 	}
