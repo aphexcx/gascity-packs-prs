@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"gchat-adapter/internal/wire"
@@ -86,24 +87,42 @@ func startsBefore(entries []json.RawMessage, since time.Time) bool {
 	return false
 }
 
+// Seats names the agents or sessions bound to a conversation. gc finds a
+// session's log by any of these names. An agent's or a session's name comes
+// before its ID, because a new session of the same name takes the messages.
+func (c *Client) Seats(ctx context.Context, conv wire.Conversation) ([]string, error) {
+	bound, err := c.bindings(ctx, conv)
+	var seats []string
+	for _, b := range bound {
+		if seat := cmp.Or(b.AgentName, b.SessionName, b.SessionID); seat != "" {
+			seats = append(seats, seat)
+		}
+	}
+	return seats, err
+}
+
 // Seat names the agent or session bound to a conversation, or "" for none. A
 // binding that holds only a session's ID names nobody a mail can go to.
 func (c *Client) Seat(ctx context.Context, conv wire.Conversation) (string, error) {
-	q := url.Values{"scope_id": {conv.ScopeID}, "provider": {conv.Provider}, "account_id": {conv.AccountID}, "kind": {conv.Kind}, "conversation_id": {conv.ConversationID}}
-	var list struct {
-		Items []struct {
-			AgentName, SessionName, Status string
-		} `json:"items"`
-	}
-	if _, err := c.read(ctx, "extmsg/bindings?"+q.Encode(), 1<<20, &list); err != nil {
+	bound, err := c.bindings(ctx, conv)
+	if err != nil || len(bound) == 0 {
 		return "", err
 	}
-	for _, b := range list.Items {
-		if b.Status == "active" {
-			return cmp.Or(b.AgentName, b.SessionName), nil
-		}
+	return cmp.Or(bound[0].AgentName, bound[0].SessionName), nil
+}
+
+type binding struct{ AgentName, SessionID, SessionName, Status string }
+
+// bindings lists a conversation's active bindings.
+func (c *Client) bindings(ctx context.Context, conv wire.Conversation) ([]binding, error) {
+	q := url.Values{"scope_id": {conv.ScopeID}, "provider": {conv.Provider}, "account_id": {conv.AccountID}, "kind": {conv.Kind}, "conversation_id": {conv.ConversationID}}
+	var list struct {
+		Items []binding `json:"items"`
 	}
-	return "", nil
+	if _, err := c.read(ctx, "extmsg/bindings?"+q.Encode(), 1<<20, &list); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list.Items, func(b binding) bool { return b.Status != "active" }), nil
 }
 
 // read GETs a path of the city and decodes an answer of at most limit bytes.

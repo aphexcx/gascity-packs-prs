@@ -1242,40 +1242,73 @@ func scenariosDelivery(t *testing.T) {
 		f.committed(m.Name)
 		f.turns(1)
 	})
-	t.Run("a receipt that ages out, a receipt concluded with a terminal hold, and a lost POST response each become an unresolved delivery that is never reposted on its own and that `resolve --accept` and `--replay` settle", func(t *testing.T) {
-		for i, kind := range []string{"aged out", "terminal hold", "lost POST"} {
+	t.Run("a POST whose answer is lost is settled by the log of the room's agent, or posted again under a line that says it may be a repeat, over a restart of the service", func(t *testing.T) {
+		for _, taken := range []bool{true, false} {
+			t.Run(map[bool]string{true: "the agent has it", false: "gc never took it"}[taken], func(t *testing.T) {
+				f := newFixture(t)
+				f.ready()
+				f.gc.Configure(func(g *fakegc.Server) { g.Seats = map[string]string{"spaces/dm": "front-desk"} })
+				var lost atomic.Bool
+				f.setHook(func(w http.ResponseWriter, r *http.Request) bool {
+					if !strings.HasSuffix(r.URL.Path, "/inbound") || lost.Swap(true) {
+						return false
+					}
+					if !taken {
+						panic(http.ErrAbortHandler)
+					}
+					// gc forgets the message with its restart: it would give a
+					// repeat to the agent as a second copy.
+					defer f.gc.Restart(nil)
+					dropResponse(t, w, r, f.gc.URL())
+					return true
+				})
+				m := f.emitMessage("spaces/dm", "nobody answered", "users/222")
+				eventually(t, 10*time.Second, func() bool {
+					var status struct{ Unanswered, Unresolved int }
+					f.request("/status", nil, &status)
+					return status.Unanswered == 1 && status.Unresolved == 0
+				})
+				f.stop()
+				log := []json.RawMessage{}
+				if taken {
+					text := "<system-reminder>\nNew message in shared conversation gchat/spaces/dm:\n\n- Example (human): nobody answered\n\nMessage id: " + m.Name + "\n\nReply with the pack's command.\n</system-reminder>"
+					entry, err := json.Marshal(map[string]any{"type": "user", "timestamp": time.Now().UTC(), "message": map[string]any{"role": "user", "content": text}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					log = append(log, entry)
+				}
+				f.gc.Configure(func(g *fakegc.Server) { g.SessionLogs = map[string][]json.RawMessage{"front-desk": log} })
+				f.ready()
+				eventually(t, 40*time.Second, func() bool { return f.state().Changes[m.Name].Status == "committed" })
+				f.turns(1)
+				if got := f.gc.Inbound()[0].Text; strings.HasPrefix(got, "[possible repeat]") == taken || !strings.Contains(got, "nobody answered") {
+					t.Fatalf("the one copy opens %q", got)
+				}
+			})
+		}
+	})
+	t.Run("a receipt that ages out and a receipt concluded with a terminal hold each become an unresolved delivery that is never reposted on its own and that `resolve --accept` and `--replay` settle", func(t *testing.T) {
+		for i, kind := range []string{"aged out", "terminal hold"} {
 			t.Run(kind, func(t *testing.T) {
 				f := newFixture(t)
 				f.ready()
-				if kind == "lost POST" {
-					var dropped atomic.Bool
-					f.setHook(func(w http.ResponseWriter, r *http.Request) bool {
-						if strings.HasSuffix(r.URL.Path, "/inbound") && !dropped.Swap(true) {
-							dropResponse(t, w, r, f.gc.URL())
-							return true
-						}
-						return false
-					})
-				} else {
-					f.gc.Configure(func(g *fakegc.Server) { g.NextDelivery = "pending" })
-				}
+				f.gc.Configure(func(g *fakegc.Server) { g.NextDelivery = "pending" })
 				m := f.emitMessage("spaces/dm", "ambiguous "+kind, "users/222")
-				if kind != "lost POST" {
-					eventually(t, 5*time.Second, func() bool { c := f.state().Changes[m.Name]; return c != nil && c.Status == "pending" })
-					r := wire.ReceiptResponse{State: "concluded"}
-					r.Delivery.Status, r.Delivery.Terminal = "pending", true
-					if kind == "aged out" {
-						// The receipt concludes and expires during an outage. Stop
-						// polling before exposing its terminal state, so a legitimate
-						// poll cannot commit delivery between SetReceipt and Advance.
-						f.stop()
-						r.Delivery.Status = "delivered"
-					}
-					f.gc.SetReceipt(f.state().Changes[m.Name].ReceiptID, r)
-					if kind == "aged out" {
-						f.gc.Advance(time.Hour + time.Second)
-						f.ready()
-					}
+				eventually(t, 5*time.Second, func() bool { c := f.state().Changes[m.Name]; return c != nil && c.Status == "pending" })
+				r := wire.ReceiptResponse{State: "concluded"}
+				r.Delivery.Status, r.Delivery.Terminal = "pending", true
+				if kind == "aged out" {
+					// The receipt concludes and expires during an outage. Stop
+					// polling before exposing its terminal state, so a legitimate
+					// poll cannot commit delivery between SetReceipt and Advance.
+					f.stop()
+					r.Delivery.Status = "delivered"
+				}
+				f.gc.SetReceipt(f.state().Changes[m.Name].ReceiptID, r)
+				if kind == "aged out" {
+					f.gc.Advance(time.Hour + time.Second)
+					f.ready()
 				}
 				f.unresolved(m.Name)
 				f.stop()
@@ -1299,7 +1332,7 @@ func scenariosDelivery(t *testing.T) {
 			})
 		}
 	})
-	t.Run("a crash before gc's acceptance loses nothing and a crash after terminal delivery but before the local commit yields an unresolved delivery, not a silent duplicate", func(t *testing.T) {
+	t.Run("a crash before gc's acceptance loses nothing and a crash after terminal delivery but before the local commit is settled by gc's receipt for the first copy, not by a second one", func(t *testing.T) {
 		for _, boundary := range []string{"before acceptance", "after terminal before commit"} {
 			t.Run(boundary, func(t *testing.T) {
 				f := newFixture(t)
@@ -1345,10 +1378,9 @@ func scenariosDelivery(t *testing.T) {
 					write(t, f.cfg.Endpoints.StateFile, string(saved))
 					f.setHook(nil)
 					f.ready()
-					f.unresolved(m.Name)
-					f.turns(1)
-					if !strings.Contains(f.state().Unresolved[m.Name].Reason, "interrupted POST") {
-						t.Fatal("interrupted terminal delivery not identified")
+					eventually(t, 40*time.Second, func() bool { return f.state().Changes[m.Name].Status == "committed" })
+					if n := f.gc.Fanouts(m.Name); n != 1 || len(f.state().Unresolved) != 0 {
+						t.Fatalf("copies given to the agent: %d, unresolved: %d", n, len(f.state().Unresolved))
 					}
 				}
 			})
