@@ -137,10 +137,12 @@ intact; attachment bytes and outbound posts are outside this text filter.
 
 `scripts/slack_tail.py` imports `slack_redact.redact_text` from this pack and
 redacts before its 420-character display limit (including errors before their
-limit). It preserves the mayor helper's ALLOW/WITHHOLD/TOKENS behavior. Install
-that script as the implementation behind `.gc/184th-slack-tail.py`, with the
-pack's scripts on `sys.path`; keep `slack_redact.py` and
-`adapter/redact/patterns.json` together in the installed pack. Missing rules
+limit). It preserves the mayor helper's ALLOW/WITHHOLD/TOKENS behavior. With
+ALLOW or WITHHOLD set, set `ME_ID` to your bot's Slack user id too: the script
+knows no id of its own and stops without it. Install that script as the
+implementation behind `.gc/184th-slack-tail.py`, with the pack's scripts on
+`sys.path`; keep `slack_redact.py` and `adapter/redact/patterns.json` together
+in the installed pack. Missing rules
 fail closed at import/startup. Pending company receipts, including mention-only
 replay, also scrub old text and frozen context before delivery; receipt updates
 sanitize that context. Old shutdown spools are scrubbed before reminder clipping.
