@@ -271,3 +271,31 @@ func TestLineTypedLateHasAMomentToBeRead(t *testing.T) {
 		t.Errorf("two minutes after it was typed: due = %d, want 1", len(due))
 	}
 }
+
+// Some agents keep no transcript gc can serve. Nobody can see there whether a
+// line was read, so after two minutes gc's word stands, as it did before: no line
+// is typed twice and nobody is mailed about each of them.
+func TestLineForASessionWithoutATranscriptKeepsGCsWord(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	gc.transcript = "none"
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy := &noticeSpy{}
+	h.gw.sendLateNotice = spy.send
+	origin := h.say(t, "are you there")
+	h.mustNotBeDelivered(t, "before the look had its time", origin)
+	for i := 0; i < 14; i++ {
+		h.sweepAfter(30 * time.Second)
+	}
+	posts, _ := gc.counts()
+	if got := h.status(t, origin); got != ingressStatusDelivered || posts != 1 || len(spy.all()) != 0 {
+		t.Fatalf("status=%q posts=%d mails=%d, want delivered on gc's word, one post and no mail", got, posts, len(spy.all()))
+	}
+
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.transcript = "none"
+	in := l.line("are you there")
+	o := l.goOn(l.first(in), in, 14, 30*time.Second)
+	if posts, _ := l.gc.counts(); len(o.delivered) != 1 || posts != 1 || len(l.mails.all()) != 0 {
+		t.Fatalf("mention-only road: delivered=%d posts=%d mails=%d, want 1, 1 and 0", len(o.delivered), posts, len(l.mails.all()))
+	}
+}

@@ -81,7 +81,7 @@ type pasteGC struct {
 	// The sessions' transcripts: every landed text at the time it landed,
 	// after one entry of an hour before the clock's start.
 	now        func() time.Time
-	transcript string // "", "unreadable" or "starts later"
+	transcript string // "", "unreadable", "none" or "starts later"
 	entries    map[string][]pasteEntry
 	start      time.Time
 	conflict   string          // the body of a refused post; "" is a prompt that waits
@@ -267,6 +267,10 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	defer gc.mu.Unlock()
 	if gc.transcript == "unreadable" {
 		http.Error(w, "no transcript", http.StatusInternalServerError)
+		return
+	}
+	if gc.transcript == "none" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": []any{}})
 		return
 	}
 	entry := func(i int, at time.Time, text string) map[string]any {

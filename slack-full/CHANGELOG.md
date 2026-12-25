@@ -71,6 +71,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Delivered means that a turn was given the line** (gp-stu6i). gc's success
+  only says that it typed the text at the session's pane. Claude Code loses typed
+  lines at a handoff, and between two conversations of a seat nobody is there, so
+  such a line was on record as delivered and nobody had read it. A person's line in
+  a company room, a direct message to an agent's app, a group message or a mention
+  on the mention-only road is now delivered when the session's transcript shows it.
+  Until then it is not typed again behind the same turn, and the next conversation
+  gets it once, before newer lines. When no turn has read a line after five
+  minutes, one mail says so, and whether a live session has it in its queue; it was
+  ten minutes, and it still is for a post with no known end. The mail of the
+  observer of ingested lines says too whether a live session is there. With
+  `SLACK_COMPANY_VISIBLE_ACKS` the eyes go on when a live session has the line and
+  not at the first attempt. A tool result no longer counts as a sign that the
+  session read its input queue. An older adapter takes a line that is typed and not
+  read for one with no known end: go back when `gc slack company-status --open`
+  lists nothing.
+
 - **A person's line is tried until it lands, and lands once** (gp-57rt3). For
   seats and mention-only sessions. gc could refuse a line because the session's
   pane was busy for a moment, and the line was lost on that first answer. And

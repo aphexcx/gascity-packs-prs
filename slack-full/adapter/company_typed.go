@@ -21,11 +21,15 @@ import (
 //     lines, and says that the reader may have it already;
 //   - the conversation read its queue, and the line is not there: posted again.
 //
-// A company bot's line keeps gc's word.
+// A company bot's line keeps gc's word, and so does a line for an agent whose
+// transcript gc cannot serve.
 
 // companyTypedLook is the pace of the looks for a typed line that is older than
 // companyLateLineAge. A handoff must be seen soon.
 const companyTypedLook = time.Minute
+
+// companyNoTranscriptAge is how long a session may take to begin its transcript.
+const companyNoTranscriptAge = 2 * time.Minute
 
 const companyDetailTyped = "typed_not_read_yet"
 
@@ -77,6 +81,15 @@ func (td *TargetDelivery) toNextConversation(next conversation) {
 type conversation struct {
 	id   string
 	pane paneSight
+	// blank: gc answered, and has no entry at all. Some agents keep no
+	// transcript that gc can serve, so nobody can see there what was read.
+	blank bool
+}
+
+// noTranscriptFor reports a line typed long enough ago to a session without any
+// transcript: gc's word is all there is, and it stands.
+func (talk conversation) noTranscriptFor(typedAt, now time.Time) bool {
+	return talk.blank && !typedAt.IsZero() && now.Sub(typedAt) >= companyNoTranscriptAge
 }
 
 type paneSight int

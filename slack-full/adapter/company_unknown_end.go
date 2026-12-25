@@ -208,6 +208,9 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	case where == lineLanded:
 		log.Printf("company: a line with no known end stands in the session receipt=%s session=%s", r.ID, td.Session)
 		td.endRead()
+	case td.typed() && talk.noTranscriptFor(td.TypedAt, now):
+		log.Printf("company: gc has no transcript to look for a line in, its word stands receipt=%s session=%s", r.ID, td.Session)
+		td.endRead()
 	case where == lineOtherSession && talk.id != td.TypedInto && !isPeerKind(td.Kind) && age < companyLateNoticeMaxAge:
 		log.Printf("company: the session began anew after a line was posted, trying again receipt=%s session=%s typed=%t", r.ID, td.Session, td.typed())
 		td.toNextConversation(talk)
@@ -309,7 +312,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	})
 	messages, behindCut := flattenTranscriptPages(pages), false
 	if l.talk != nil {
-		l.talk.id = conversationOf(messages).id
+		l.talk.id, l.talk.blank = conversationOf(messages).id, err == nil && len(messages) == 0
 	}
 	for _, raw := range messages {
 		in, ok := readTranscriptInput(raw)

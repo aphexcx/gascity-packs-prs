@@ -153,7 +153,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		}
 		idle, busy := o.settleTimes()
 		where, talk, err := o.look(cfg, session, inbound, began)
-		if where == lineLanded {
+		if where == lineLanded || (o.typed() && talk.noTranscriptFor(o.typedAt, began)) {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true, landed: true}
 		}
 		o.behindCut = o.behindCut || where == lineHidden

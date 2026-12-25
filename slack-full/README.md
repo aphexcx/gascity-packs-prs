@@ -659,8 +659,39 @@ line, then its transcript. Found in the transcript, the line is delivered. Found
 nowhere, it is posted again. "Nowhere" also needs that no pasted text stands in
 the input line, that the transcript reaches back to before the post, and that
 the session has read its input since. An idle session has. A session at work
-shows it by going on after a tool result: half a minute or more after a refusal,
-eight minutes or more after a post with no known end. Otherwise the line waits.
+shows it when a turn ends, or when it is given another queued line: half a minute
+or more after a refusal, eight minutes or more after a post with no known end. A
+tool result does not show it: with a line typed at the start at the head of its
+queue, Claude Code reads nothing behind it before the first turn ends. Otherwise
+the line waits.
+
+**gc's success says that the line was typed, not that it was read.** Claude Code
+keeps typed lines in a queue while a turn runs and loses the queue at a handoff,
+and gc names a seat by a record that outlives its conversations. A person's line
+is therefore `delivered` only when the session's transcript shows it. Until then
+the receipt says `typed_not_read_yet`:
+
+- While the same conversation goes on, the line waits and is not typed a second
+  time behind the same turn. Newer lines are typed behind it.
+- When another conversation has begun, the line is posted to that one, once and
+  before newer lines, and says `You may have this already`.
+- When the turn ended and the line is not there, it is posted again.
+- After a day it ends as `unknown`, with a mail.
+
+A company bot's line keeps gc's word. So does every line for an agent whose
+transcript gc serves without a single entry two minutes after the line was typed.
+
+Three roads bring a person's line to a session. Company rooms, direct messages to
+an agent's own app and group messages keep this rule, and so does the mention-only
+road. A direct message to the switchboard app goes through gc's own inbound road:
+there the handoff carry below brings an unread line to the next conversation, and
+the observer of ingested lines mails about it after three minutes. None of this
+needs `SLACK_ACKED_DELIVERY`.
+
+With `SLACK_COMPANY_VISIBLE_ACKS` set, a message in a company room or in a direct
+message to an agent's app gets the eyes when a live session has it, in its queue or
+in a turn, and the check mark when it is read. A message that no session has gets
+no eyes.
 
 A look knows a company line by the Reply line at the end of its own reminder:
 every post of a line to one session carries the same `--turn-ref`, with the reply
@@ -710,14 +741,18 @@ is through, and keep their order.
 A copy that did not land at once says first when the line was written. From
 three minutes on it begins with `LATE COPY, not a new message`.
 
-When a person's line has not landed after ten minutes, or ended without landing,
-the adapter tells about it: a mail with a wake to a second reader, and a mail
-without a wake to the session itself, because its pane is what did not take the
-line. Each goes out once; a line that was still being tried is told about once
-more if it ends without landing. If the reader's mail fails, it is sent again; the
-session's follows it and is tried once. The message in Slack carries a warning
-sign until the line lands. The mail counts the lines that wait behind the late
-one and speaks for them.
+When no turn has read a person's line five minutes after it came in, or when it
+ended without landing, the adapter tells about it by a mail with a wake to a second
+reader. The mail says whether the line waits in the queue of a live session or no
+live session is known to have it. A line that the pane did not take is mailed to
+the session itself too, without a wake. A post with no known end is told about at
+ten minutes, when it is settled, and a line that waits behind an older one at
+twelve, unless the older one's mail spoke for it. Each mail goes out once, also
+after a restart; a line that was still being tried is told about once more if it
+ends without landing. If the reader's mail fails, it is sent again; the session's
+follows it and is tried once. The message in Slack carries a warning sign until the
+line lands, but not while a live session has it in its queue. The mail counts the
+lines that wait behind the late one and speaks for them.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -732,7 +767,13 @@ Known limits:
   impossible.
 - On the mention-only road outside company rooms the waiting lines are kept in
   memory only. A restart ends them. An orderly one sets the warning sign and
-  tries to send the mail; a crash does neither.
+  tries to send the mail; a crash does neither. A line that was typed and not read
+  is mailed about by the observer of ingested lines after the restart, and is not
+  posted to the next conversation. One that a later conversation had read can be
+  mailed about too, for its first copy.
+- A session whose pane shows a dialog in place of its input line counts as not
+  there: no eyes, and the mail says that no live session is known to have the line.
+- Lines on the mention-only road get no eyes.
 - When Claude Code shortened a prompt hook's output and the transcript does not
   hold the whole of it, a look takes every line that it does not find for one that
   may stand behind the cut. The same goes for a line that the session was given
