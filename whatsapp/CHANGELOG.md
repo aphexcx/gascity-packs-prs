@@ -6,7 +6,8 @@
   `pending` and says a moment later whether the message was typed. The adapter
   let the next message go on that first answer, so it could land before one that
   was held or failed and had to be tried again. It now waits until gc has said
-  what became of the first, and reads that every second while a message waits.
+  what became of the first. While a message waits, it reads that every second
+  for the first minute, and less often after that.
 - A waiting message has its own 24 hours. They used to begin with the first
   message's, so a chat that gc could not type into for a day lost all its
   messages at once. A message also gets one more try after a time without any,
