@@ -227,7 +227,7 @@ type TargetDelivery struct {
 	RetryAt  time.Time `json:"retry_at,omitzero"`
 	// PostedAt is the time of the last post while its end is not known; it is
 	// on disk before the post is made. FirstPostAt is the time of the first
-	// one. MayBeInPane: gc said the text may stand in the input line, so the
+	// one, or of the first try that ended before it (triesBegan). MayBeInPane: gc said the text may stand in the input line, so the
 	// line is never posted again (company_unknown_end.go).
 	// RefusedAt: gc named the end of that post, but not in words that prove
 	// that nothing was pasted. Unsure: an earlier post had no known end.

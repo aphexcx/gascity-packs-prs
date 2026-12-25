@@ -412,7 +412,7 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "render view write: " + verr.Error()
-			td.notPosted(now)
+			td.notPosted(r, now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company mpim: render view write receipt=%s session=%s: %v", id, td.Session, verr)
@@ -426,7 +426,7 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "current-turn pointer write: " + perr.Error()
-			td.notPosted(now)
+			td.notPosted(r, now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company mpim: pointer write receipt=%s session=%s: %v", id, td.Session, perr)

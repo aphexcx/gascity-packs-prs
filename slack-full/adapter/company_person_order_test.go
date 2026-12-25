@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -370,25 +372,106 @@ func TestATryWithoutASessionIsRepeatedByTheSweep(t *testing.T) {
 	}
 }
 
-// Nothing was posted when the turn could not be recorded. That is as safe as a
-// refusal of gc's, and does not use up the line's tries either.
+// failViews lets every write of a target's view fail, and no other one.
+func (h *personRetryHarness) failViews(t *testing.T) (mend func()) {
+	var next, broken bool
+	mode := func(m os.FileMode) {
+		if err := os.Chmod(h.ingressDir, m); err != nil {
+			t.Error(err)
+		}
+	}
+	h.gw.contextRead = func(TargetDelivery) (companySessionContextRead, error) {
+		next = true // the view is what the adapter writes after this read
+		return companySessionContextRead{ID: "gc-1", SessionKey: "k", Epoch: "0"}, nil
+	}
+	h.gw.beforeReceiptUpdate = func() {
+		if broken {
+			mode(0o700)
+			broken = false
+		}
+		if next {
+			mode(0o500)
+			next, broken = false, true
+		}
+	}
+	return func() {
+		h.gw.contextRead = func(TargetDelivery) (companySessionContextRead, error) {
+			return companySessionContextRead{ID: "gc-1", SessionKey: "k", Epoch: "0"}, nil
+		}
+	}
+}
+
+// Nothing was posted when the turn, or the view of its reminder, could not be
+// recorded. That is as safe as a refusal of gc's, and does not use up the line's
+// tries either.
 func TestALineWhoseTurnCannotBeRecordedIsTriedUntilItCan(t *testing.T) {
 	for _, s := range personSurfaces {
-		t.Run(s.name, func(t *testing.T) {
-			gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
-			h := openPersonSurface(t, s, gc, srv.URL)
-			dir := h.gw.turnsDir
-			h.gw.turnsDir = ""
-			h.sayOn(t, s, "line one")
-			for i := 0; i < companyMaxDeliveryAttempts+2; i++ {
+		for what, fail := range map[string]func(h *personRetryHarness, t *testing.T) (mend func()){
+			"turn": func(h *personRetryHarness, _ *testing.T) func() {
+				dir := h.gw.turnsDir
+				h.gw.turnsDir = ""
+				return func() { h.gw.turnsDir = dir }
+			},
+			"view": (*personRetryHarness).failViews,
+		} {
+			t.Run(s.name+"/"+what, func(t *testing.T) {
+				gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+				h := openPersonSurface(t, s, gc, srv.URL)
+				mend := fail(h, t)
+				ts := slackTSFromTime(h.now())
+				h.sayOn(t, s, "line one")
+				for i := 0; i < companyMaxDeliveryAttempts+2; i++ {
+					h.sweepAfter(30 * time.Second)
+				}
+				tries := 0
+				for _, channel := range []string{testChannelID, testDMChannel, testMpimChannel} {
+					if r, _ := h.receipts.Get(ReceiptOrigin{TeamID: testTeamID, ChannelID: channel, TS: ts}); r != nil {
+						for _, td := range r.Targets {
+							tries = td.Attempts
+						}
+					}
+				}
+				if posts, _ := gc.counts(); tries <= companyMaxDeliveryAttempts || posts != 0 {
+					t.Fatalf("%d tries and %d posts, want more tries than the %d of other lines, and no post", tries, posts, companyMaxDeliveryAttempts)
+				}
+				mend()
 				h.sweepAfter(30 * time.Second)
-			}
-			h.gw.turnsDir = dir
-			h.sweepAfter(30 * time.Second)
-			if landed := gc.landedLines("line one"); len(landed) != 1 {
-				t.Fatalf("line one landed %d times, want once", len(landed))
-			}
-		})
+				if landed := gc.landedLines("line one"); len(landed) != 1 {
+					t.Fatalf("line one landed %d times, want once", len(landed))
+				}
+			})
+		}
+	}
+}
+
+// A line that is a day old when its tries begin, because an operator posts it
+// again, is not given up over the first turn that cannot be recorded.
+func TestAnOldLineIsNotGivenUpOverOneUnrecordedTurn(t *testing.T) {
+	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+		if n == 1 {
+			return refusedForGood
+		}
+		return ""
+	})
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	h.gw.after = noTimer
+	origin := h.say(t, "line one")
+	for i := 0; i < 13; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	h.advance(companyLateNoticeMaxAge)
+	r, _ := h.receipts.Get(origin)
+	if _, err := h.gw.applyRedrive(r, companyRedriveRequest{Receipt: r.ID, IncludeFailed: true}); err != nil {
+		t.Fatal(err)
+	}
+	dir := h.gw.turnsDir
+	h.gw.turnsDir = ""
+	h.gw.triggerDelivery(origin)
+	h.wait()
+	h.gw.turnsDir = dir
+	h.sweepAfter(time.Minute)
+	if got := h.status(t, origin); got != ingressStatusDelivered {
+		t.Fatalf("receipt = %q, want delivered", got)
 	}
 }
 
@@ -468,6 +551,9 @@ func TestAPlaceCountsWhileAnotherSeatIsSlow(t *testing.T) {
 						if !h.newerHeld(tc.session) {
 							t.Errorf("line one has no place at %s", tc.session)
 						}
+						if tc.moved && h.newerHeld("ollie-main") {
+							t.Error("line one still has its place in the session it left")
+						}
 					}
 				}
 				gc, srv := newPasteGC(t, func(_ int, session, _ string) string {
@@ -510,6 +596,63 @@ func TestAPlaceCountsWhileAnotherSeatIsSlow(t *testing.T) {
 	}
 }
 
+// A group message goes through a loop of its own, and can name several seats.
+func TestAPlaceCountsWhileAnotherSeatOfAGroupIsSlow(t *testing.T) {
+	var h *personRetryHarness
+	looks := 0
+	gc, srv := newPasteGC(t, func(_ int, session, _ string) string {
+		if session == "riley" {
+			looks++
+			if !h.newerHeld("ollie") {
+				t.Error("line one has no place at ollie")
+			}
+		}
+		return ""
+	})
+	gc.status = func(n int) int {
+		if gc.sessions[n-1] == "ollie" {
+			return http.StatusNotFound
+		}
+		return 0
+	}
+	group := personSurfaces[2]
+	h = openPersonSurface(t, group, gc, srv.URL)
+	h.gw.dmBindStore = loadDMBindingsStore(t, h.companyHarness, dmBindingsFile{SchemaVersion: 1,
+		DMBindings: []DMBinding{{Agent: "ollie", Session: "ollie"}, {Agent: "riley", Session: "riley"}}})
+	if err := os.WriteFile(filepath.Join(h.gw.secretsDir, "bot-token-riley.txt"), []byte("xoxb-riley"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.sayOn(t, group, "<@U0AAAAAA2> line one")
+	if looks != 1 {
+		t.Fatalf("riley got %d posts, want 1", looks)
+	}
+}
+
+// The same when the pass finds no session at the last seat it looks at, and then
+// waits for the first.
+func TestAPlaceAtTheLastSeatCountsWhileTheFirstIsSlow(t *testing.T) {
+	var h *personRetryHarness
+	looks := 0
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	gc.status = func(n int) int {
+		if gc.sessions[n-1] == "riley-main" {
+			return http.StatusNotFound
+		}
+		return 0
+	}
+	gc.onStream = func(int) {
+		looks++
+		if !h.newerHeld("riley-main") {
+			t.Error("line one has no place at riley-main")
+		}
+	}
+	h = openTwoSeats(t, gc, srv.URL)
+	h.sayOn(t, personSurfaces[0], "line one")
+	if looks != 1 {
+		t.Fatalf("%d waits for a result, want ollie's alone", looks)
+	}
+}
+
 // Line one waited, and lands at ollie. The newer lines there do not wait for the
 // slow seat of line one.
 func TestALineThatLandedHoldsNothingWhileAnotherSeatIsSlow(t *testing.T) {
@@ -539,6 +682,32 @@ func TestALineThatLandedHoldsNothingWhileAnotherSeatIsSlow(t *testing.T) {
 	if !free {
 		t.Fatal("line one had landed at ollie, and held the newer lines there until riley had it too")
 	}
+	if _, landed := gc.counts(); landed != 2 {
+		t.Fatalf("%d copies landed, want one at each seat", landed)
+	}
+}
+
+// The pass ends its wait for a slow seat when it is time to look again for the
+// session of the other: that one can be up long before.
+func TestASeatWithoutASessionDoesNotWaitForASlowSeat(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	gc.status = func(n int) int {
+		if gc.sessions[n-1] == "ollie-main" && n <= 2 {
+			return http.StatusNotFound
+		}
+		return 0
+	}
+	gc.blocked = map[string]bool{"riley-main": true}
+	h := openTwoSeats(t, gc, srv.URL)
+	h.gw.sweepInterval, h.gw.asyncResultTimeout = time.Second, 20*time.Second
+	began := time.Now()
+	h.sayOn(t, personSurfaces[0], "line one")
+	if waited := time.Since(began); waited > 15*time.Second {
+		t.Errorf("the pass waited %s for riley", waited.Round(time.Second))
+	}
+	h.advance(time.Minute)
+	h.gw.sweepOnce()
+	h.wait()
 	if _, landed := gc.counts(); landed != 2 {
 		t.Fatalf("%d copies landed, want one at each seat", landed)
 	}

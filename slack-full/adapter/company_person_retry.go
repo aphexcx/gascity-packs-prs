@@ -133,7 +133,7 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 	}
 	// A try without a session counts, and the sweep makes the next one. A pass for
 	// another target of this receipt does not make it come sooner.
-	if td.Waited && td.RequestID == "" && !td.waiting() && now.Sub(td.UpdatedAt) < g.sweepInterval*3/4 && othersHavePlace(r, key) {
+	if td.lacksSession() && now.Before(g.nextSessionTry(*td)) && othersHavePlace(r, key) {
 		return true
 	}
 	if td.waiting() {
@@ -147,10 +147,23 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 // (TargetDelivery.Waited). A company bot's line has no place to keep.
 func (td *TargetDelivery) keepPlace() { td.Waited = td.Waited || !isPeerKind(td.Kind) }
 
+// lacksSession reports a person's line whose last try found no session. It has no
+// time for the next one: that is for the sweep.
+func (td TargetDelivery) lacksSession() bool {
+	return td.Status == companyTargetPending && td.Waited && td.RequestID == "" && !td.waiting()
+}
+
+// nextSessionTry is the time from which the sweep's next pass makes that try. It
+// is a little less than a sweep away, or that sweep would come too early for it.
+func (g *companyGateway) nextSessionTry(td TargetDelivery) time.Time {
+	return td.UpdatedAt.Add(g.sweepInterval * 3 / 4)
+}
+
 // notPosted plans the next try of a person's line whose turn could not be put on
 // record. Nothing was posted: that is as safe as a refusal of gc's.
-func (td *TargetDelivery) notPosted(now time.Time) {
+func (td *TargetDelivery) notPosted(r *IngressReceipt, now time.Time) {
 	if !isPeerKind(td.Kind) {
+		td.triesBegan(r, now, td.Attempts-1)
 		td.RetryAt = now.Add(td.refusalPace())
 		td.Refusals++
 	}
