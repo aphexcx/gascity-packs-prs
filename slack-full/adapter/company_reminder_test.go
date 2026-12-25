@@ -18,7 +18,7 @@ import (
 
 // gcCompactReminder mirrors the reminder the channel-bound main session gets
 // for a top-level line: gc's short envelope, the one this adapter registers
-// (aphexcx/gascity internal/api/handler_extmsg.go formatExtmsgNotifyReminder
+// (gascity internal/api/handler_extmsg.go formatExtmsgNotifyReminder
 // at 5061f67e with envelope_format "short": the header, sender, ts and
 // reply-instruction blocks) with this pack's registered Reply template
 // (slackReplyInstructionsTemplate).

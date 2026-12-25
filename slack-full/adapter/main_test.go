@@ -1309,7 +1309,7 @@ func TestParseHandlePrefix(t *testing.T) {
 		{"matched no space after colon", "@oversight.cos:hello", prefix, "cos", "hello"},
 		{"matched leading whitespace", "   @oversight.mayor: hi", prefix, "mayor", "hi"},
 		{"matched empty body", "@oversight.gascity:", prefix, "gascity", ""},
-		{"matched dash in handle", "@oversight.scix-experiments: x", prefix, "scix-experiments", "x"},
+		{"matched dash in handle", "@oversight.example-experiments: x", prefix, "example-experiments", "x"},
 		{"matched underscore in handle", "@oversight.code_intel: x", prefix, "code_intel", "x"},
 		{"no prefix passes through", "regular text", prefix, "", "regular text"},
 		{"prefix not at start passes through", "hi @oversight.gascity: x", prefix, "", "hi @oversight.gascity: x"},
