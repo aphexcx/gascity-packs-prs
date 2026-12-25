@@ -399,16 +399,17 @@ func (p *Processor) handle(ctx context.Context, ev *puller.Event, catchUp bool, 
 	return puller.Ack, nil
 }
 
-// Poll performs one recovery pass. The app calls it every five seconds, also
-// after startup. Concluded receipts are honored even past the pending deadline;
+// Poll performs one recovery pass with the work around it, one after the
+// other. The app runs the three parts in workers of their own, every five
+// seconds: SettleQueued, Pass and RaiseDue. Concluded receipts are honored even past the pending deadline;
 // lookup failures past that deadline get one persisted grace pass. Changes are
 // taken oldest first, so the changes of one space follow each other in one
 // pass once the first lands. Before the pass Poll looks for the changes gc
-// queued (settleQueued), so a lost one is posted in the same call. After the
+// queued (SettleQueued), so a lost one is posted in the same call. After the
 // pass, outside the gate, Poll raises what is due (see Options.Raise); a raise
 // failure is logged, not returned.
 func (p *Processor) Poll(ctx context.Context) error {
-	err := errors.Join(p.settleQueued(ctx), p.Pass(ctx))
+	err := errors.Join(p.SettleQueued(ctx), p.Pass(ctx))
 	p.raise(ctx)
 	return err
 }
