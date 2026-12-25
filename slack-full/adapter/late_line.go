@@ -62,13 +62,19 @@ func lateMark(written, now time.Time, advice string) (lead, mark string) {
 // lineDigest identifies a line's text in a session. Two copies of a line differ
 // in their marks only, so the marks do not count.
 func lineDigest(text string) string {
-	if at := lateMarkLine.FindStringIndex(text); at != nil {
+	if strings.Contains(text, lateLineMark) {
 		text = lateMarkLine.ReplaceAllString(text, "${1}")
-		if at[0] == 0 {
-			text = strings.TrimPrefix(text, "\n\n") // a file alone: only behind a mark it stands apart
-		}
 	}
 	return ingestionDigest(text)
+}
+
+// cutLateMark parts a text from the mark it begins with, "" for none. The adapter
+// ends a mark with a line break: without one the same words are somebody's text.
+func cutLateMark(text string) (mark, rest string) {
+	if at := lateMarkLine.FindStringIndex(text); at != nil && at[0] == 0 && text[at[1]-1] == '\n' {
+		return text[:at[1]], text[at[1]:]
+	}
+	return "", text
 }
 
 // prefixReminder puts a line first in a text, inside its reminder tag.
