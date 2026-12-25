@@ -272,7 +272,7 @@ class ChatCommandTest(ProxyFixture):
             self.assertIn("older than this pack", result.stderr)
 
     def test_an_answer_without_an_outcome_says_so(self):
-        for answer in ({}, {"done": True}):
+        for answer in ({}, {"done": True}, "not an answer of the adapter"):
             self.respond("/commands/add-member", answer)
             result = self.run_verb("add-member", "--conversation-id", "19:chat@thread.v2", "--member", "alex@example.com")
             self.assertEqual((result.returncode, result.stdout), (1, ""))

@@ -65,7 +65,7 @@ result=$(printf '%s' "$people" |
 # The reason can hold Microsoft's own words: keep them on one line, without
 # characters that turn the reading order.
 failed() {
-    reason=$(printf '%s' "$result" | jq -r '.reason // "" | gsub("[[:cntrl:]\u202a-\u202e\u2066-\u2069]"; " ")')
+    reason=$(printf '%s' "$result" | jq -r '.reason // "" | gsub("[[:cntrl:]\u202a-\u202e\u2066-\u2069]"; " ")') || reason=''
     teams_die "${reason:-$1}"
 }
 if [ "$verb" = members ]; then
