@@ -379,8 +379,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		}
 		switch result.disposition {
 		case postDelivered:
-			td.Status = companyTargetDelivered
-			td.Detail = ""
+			g.takeSuccess(r, "company dm", &td)
 			if guard.sleeping && g.sessionAsleepNow(td.City, td.Session) {
 				// The synchronous response or correlated event confirmed delivery, but
 				// the wake did not take and the session is still asleep. Keep the

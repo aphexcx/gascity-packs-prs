@@ -173,11 +173,25 @@ func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery) boo
 		if err != nil {
 			return true // unreadable for now: keep the order
 		}
-		if other != nil && holdsNewerLines(other, session, g.now()) {
+		if other != nil && (holdsNewerLines(other, session, g.now()) || g.typedToAnEndedOne(other, session)) {
 			return true
 		}
 		if other == nil || !waitsFor(other, session) {
 			g.forgetHeldLine(session, receiptID(origin))
+		}
+	}
+	return false
+}
+
+// typedToAnEndedOne reports a person's line that was typed to a conversation of
+// the session that is over: it goes to the next one before any newer line.
+func (g *companyGateway) typedToAnEndedOne(r *IngressReceipt, session string) bool {
+	if r.Status != ingressStatusRouting {
+		return false
+	}
+	for _, td := range r.Targets {
+		if heldLineSession(td) == session && td.typed() && !isPeerKind(td.Kind) && !g.inItsQueue(r, td) {
+			return true
 		}
 	}
 	return false
@@ -202,7 +216,7 @@ func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
 		return false
 	}
 	for _, td := range r.Targets {
-		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane &&
+		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane && !td.typed() &&
 			!(td.postUnanswered() && !td.RetryAt.IsZero() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
 			(td.waiting() || td.repeated()) {
 			return true
@@ -305,11 +319,11 @@ func markWrittenAt(td TargetDelivery, ts, body string, now time.Time) string {
 	if isPeerKind(td.Kind) {
 		return body
 	}
-	return markLateCopy(ts, body, td.Attempts > 0 || td.Detail == companyDetailBehindOlderLine, td.BehindCut, now)
+	return markLateCopy(ts, body, td.Attempts > 0 || td.Detail == companyDetailBehindOlderLine, td.BehindCut || td.EarlierSession, now)
 }
 
 // markLateCopy marks a copy that is late or was tried before. twice says that the
-// session may have another one, behind a cut.
+// session may have another one, behind a cut or from before a handoff.
 func markLateCopy(ts, body string, retried, twice bool, now time.Time) string {
 	written, ok := ingestionPublishTime(ts)
 	if !ok {

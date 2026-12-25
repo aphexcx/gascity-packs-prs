@@ -66,7 +66,7 @@ func lookMindsAShortenedHookOutput(t *testing.T, render companyForm) {
 			g := &companyGateway{cfg: config{gcAPIBase: srv.URL, cityName: "test-city", cityPath: t.TempDir()}, now: gc.now}
 			posted := td
 			posted.PostedAt, posted.FirstPostAt = noon, noon
-			got, err := g.findLine(line, posted)
+			got, _, err := g.findLine(line, posted)
 			if got != tc.want {
 				t.Fatalf("got %d (%v), want %d; shown:\n%s", got, err, tc.want, tc.shown)
 			}

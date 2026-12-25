@@ -93,6 +93,44 @@ type pasteGC struct {
 	sessions   []string        // of the posts
 	postedAt   []time.Time     // of the posts
 	hooks      []hookOutput    // what every session's prompt hooks put out
+
+	// A seat's record outlives its conversations. unread names the posts gc
+	// calls a success and no turn was given; queued holds their texts until
+	// readQueue or handoff. began is when the present conversation started, zero
+	// for the first one.
+	unread func(n int) bool
+	queued map[string][]string
+	began  time.Time
+	gone   bool // between two conversations: nobody is at the pane
+}
+
+// leave ends every session's conversation. Until handoff nobody is at the
+// panes, and gc still calls every post a success.
+func (gc *pasteGC) leave() {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	gc.gone, gc.queued = true, nil
+}
+
+// handoff ends every session's conversation, with what stood in its input
+// queue, and starts the next one.
+func (gc *pasteGC) handoff(at time.Time) {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	gc.began, gc.gone, gc.queued, gc.entries = at, false, nil, map[string][]pasteEntry{}
+}
+
+// readQueue gives the sessions what stood in their input queues.
+func (gc *pasteGC) readQueue(at time.Time) {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	for session, texts := range gc.queued {
+		for _, text := range texts {
+			gc.landed = append(gc.landed, text)
+			gc.entries[session] = append(gc.entries[session], pasteEntry{at, text})
+		}
+	}
+	gc.queued = nil
 }
 
 // hookOutput is a prompt hook's output: shown is what the session was given of
@@ -144,6 +182,13 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if why := gc.refuse(n, session, sent.Message); why != "" {
 			gc.failed[id] = why
+		} else if gc.gone {
+			// typed at a shell
+		} else if gc.unread != nil && gc.unread(n) {
+			if gc.queued == nil {
+				gc.queued = map[string][]string{}
+			}
+			gc.queued[session] = append(gc.queued[session], sent.Message)
 		} else {
 			gc.landed = append(gc.landed, sent.Message)
 			gc.entries[session] = append(gc.entries[session], pasteEntry{gc.now(), sent.Message})
@@ -201,8 +246,12 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		gc.serveTranscript(w, r)
 	case r.Method == http.MethodGet && r.URL.Query().Get("peek") == "true":
-		pane := gc.pane
-		if pane == "" {
+		gc.mu.Lock()
+		pane, gone := gc.pane, gc.gone
+		gc.mu.Unlock()
+		if gone {
+			pane = "Resume this session with:\nexample --resume\n$ "
+		} else if pane == "" {
 			pane = emptyInputLine
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"last_output": pane})
@@ -236,6 +285,10 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	if gc.transcript == "starts later" {
 		first = gc.now()
 	}
+	conversation := "conversation-1"
+	if !gc.began.IsZero() {
+		first, conversation = gc.began, "conversation-of-"+gc.began.UTC().Format(time.RFC3339Nano)
+	}
 	messages := []map[string]any{entry(0, first, "an earlier turn"), answer(first)}
 	for i, e := range gc.entries[session] {
 		if !e.at.Before(first) {
@@ -245,6 +298,9 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	for i, h := range gc.hooks {
 		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
 			"attachment": map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "exitCode": 0, "content": h.shown, "stdout": h.whole}}, answer(h.at))
+	}
+	for _, m := range messages {
+		m["sessionId"] = conversation
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
 }
@@ -266,6 +322,7 @@ func newPersonRetryHarness(t *testing.T, url string, gcs ...*pasteGC) *personRet
 	t.Helper()
 	df, bf := baseDirectoryFile(), baseBindingsFile()
 	h := &personRetryHarness{companyHarness: newCompanyHarness(t, url, &df, &bf, 4), clock: time.Now().UTC().Truncate(time.Second)}
+	h.looks, h.gw.assumeRead = true, false
 	h.gw.now = h.now
 	h.gw.cfg.cityPath = t.TempDir()
 	for _, gc := range gcs {

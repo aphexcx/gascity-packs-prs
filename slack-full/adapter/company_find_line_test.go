@@ -89,13 +89,14 @@ func TestFindLineInSession(t *testing.T) {
 		"a tool still runs":             {busy, "", lineUnproven},
 		"a tool ended too early":        {append(busy[:2:2], toolResult(5, "ok"), assistant(5.1, "tool_use")), "", lineUnproven},
 		"a tool ended, no answer yet":   {append(busy[:2:2], toolResult(8.5, "ok")), "", lineUnproven},
-		"the turn went on after it":     {append(busy[:2:2], toolResult(8.5, "ok"), assistant(8.6, "tool_use")), "", lineAbsent},
-		"a new conversation":            {[]map[string]any{user(1, "hello"), assistant(2, "end_turn")}, "", lineUnproven},
-		"no turn at all":                {nil, "", lineUnproven},
-		"waits in gc's queue":           {early, `{"pending":[{"message":` + quoteJSON(line) + `}]}`, lineUnproven},
-		"gc hands it over right now":    {early, `{"in_flight":[{"message":` + quoteJSON(line) + `}]}`, lineUnproven},
-		"gc gave it up":                 {early, `{"pending":[],"dead":[{"message":` + quoteJSON(line) + `}]}`, lineAbsent},
-		"gc's queue is unreadable":      {early, `{`, lineUnproven},
+		// A tool that answers later does not show that the queue was read (gp-stu6i).
+		"the turn went on after it":  {append(busy[:2:2], toolResult(8.5, "ok"), assistant(8.6, "tool_use")), "", lineUnproven},
+		"a new conversation":         {[]map[string]any{user(1, "hello"), assistant(2, "end_turn")}, "", lineUnproven},
+		"no turn at all":             {nil, "", lineUnproven},
+		"waits in gc's queue":        {early, `{"pending":[{"message":` + quoteJSON(line) + `}]}`, lineUnproven},
+		"gc hands it over right now": {early, `{"in_flight":[{"message":` + quoteJSON(line) + `}]}`, lineUnproven},
+		"gc gave it up":              {early, `{"pending":[],"dead":[{"message":` + quoteJSON(line) + `}]}`, lineAbsent},
+		"gc's queue is unreadable":   {early, `{`, lineUnproven},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pane := panes[name]
@@ -127,7 +128,7 @@ func TestFindLineInSession(t *testing.T) {
 				after = m
 			}
 			g := &companyGateway{cfg: config{gcAPIBase: srv.URL, cityName: "test-city", cityPath: city}, now: func() time.Time { return at(after) }}
-			got, err := g.findLine(&IngressReceipt{ID: id}, TargetDelivery{Session: "one", PostedAt: noon, FirstPostAt: noon})
+			got, _, err := g.findLine(&IngressReceipt{ID: id}, TargetDelivery{Session: "one", PostedAt: noon, FirstPostAt: noon})
 			if got != tc.want {
 				t.Fatalf("got %d (%v), want %d", got, err, tc.want)
 			}
@@ -144,7 +145,7 @@ func TestFindLineInSession(t *testing.T) {
 	}))
 	defer srv.Close()
 	g := &companyGateway{cfg: config{cityName: "test-city", cityPath: t.TempDir(), companyCityAPIs: map[string]string{"far": srv.URL}}, now: func() time.Time { return at(5) }}
-	if got, _ := g.findLine(&IngressReceipt{ID: id}, TargetDelivery{Session: "one", City: "far", PostedAt: noon, FirstPostAt: noon}); got != lineUnproven {
+	if got, _, _ := g.findLine(&IngressReceipt{ID: id}, TargetDelivery{Session: "one", City: "far", PostedAt: noon, FirstPostAt: noon}); got != lineUnproven {
 		t.Fatalf("another city: got %d, want unproven", got)
 	}
 }

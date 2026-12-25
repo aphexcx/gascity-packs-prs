@@ -186,12 +186,17 @@ func (g *companyGateway) settlePost(r *IngressReceipt, key, surface string, td *
 // the session did not read it there. A company bot's line is not.
 func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery) bool {
 	began := g.now()
-	where, err := g.findLine(r, *td)
+	where, talk, err := g.findLine(r, *td)
 	now := g.now().UTC() // the look can take a minute
-	idle, busy := settleTimes(td.PostedAt, td.RefusedAt)
+	idle, busy := td.settleTimes()
 	age, limit := now.Sub(r.ReceivedAt), companyLateLineAge
-	if !td.RefusedAt.IsZero() {
-		limit = companyLateNoticeMaxAge // gc never said that it pasted the line
+	if !td.RefusedAt.IsZero() || td.typed() {
+		// gc never said that it pasted the line, or it stands in a queue that is
+		// read when the turn ends
+		limit = companyLateNoticeMaxAge
+	}
+	if td.typed() && td.TypedInto == "" {
+		td.TypedInto = talk.id
 	}
 	td.UpdatedAt = now
 	td.BehindCut = td.BehindCut || where == lineHidden
@@ -199,19 +204,25 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	switch {
 	case where == lineLanded:
 		log.Printf("company: a line with no known end stands in the session receipt=%s session=%s", r.ID, td.Session)
-		td.Status, td.Detail, td.NoticeKind, td.RetryAt = companyTargetDelivered, "", "delivered", time.Time{}
+		td.endRead()
+	case where == lineOtherSession && talk.id != td.TypedInto && !isPeerKind(td.Kind) && age < companyLateNoticeMaxAge:
+		log.Printf("company: the session began anew after a line was posted, trying again receipt=%s session=%s typed=%t", r.ID, td.Session, td.typed())
+		td.toNextConversation(talk)
+		return true
 	case notSeen && !td.RefusedAt.IsZero() && td.refusedForADay(r, now):
 		g.endRefusedLine(r, td)
 	case notSeen:
 		log.Printf("company: a line with no known end is not seen in the session, trying again receipt=%s session=%s behind_a_cut=%t", r.ID, td.Session, where == lineHidden)
 		td.Unsure = td.Unsure || td.RefusedAt.IsZero()
-		td.PostedAt, td.RefusedAt = time.Time{}, time.Time{}
+		td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto = time.Time{}, time.Time{}, time.Time{}, ""
 		return true
 	case age >= limit && !began.Before(busy):
 		log.Printf("company: gave up on a line with no known end receipt=%s session=%s look=%v detail=%q", r.ID, td.Session, err, td.Detail)
 		td.Status, td.RetryAt = companyTargetFailed, time.Time{}
 		td.Detail = companyDetailUnknownPrefix + td.Detail
 		g.deliveryFailures.Add(1)
+	case age >= companyLateLineAge && td.typed():
+		td.RetryAt = now.Add(companyTypedLook)
 	case age >= companyLateLineAge:
 		td.RetryAt = lateLookAt(began, now, idle, busy).UTC()
 	default:
@@ -231,23 +242,37 @@ const (
 	// the beginning of a prompt hook's output, and the line may stand in the
 	// rest of it.
 	lineHidden
+	// lineOtherSession: the conversation began after the post, so the line went
+	// to the one before it, whose transcript gc no longer gives.
+	lineOtherSession
 )
 
 // findLine looks for a company line in its target session.
-func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhere, error) {
+func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhere, conversation, error) {
 	city, apiBase, err := g.companyTargetAPI(td)
 	if err != nil {
-		return lineUnproven, err
+		return lineUnproven, conversation{}, err
 	}
+	var talk conversation
 	look := lineLook{apiBase: apiBase, city: city, session: td.Session, now: g.now(), matchFrom: td.FirstPostAt, coverFrom: td.PostedAt,
-		match: companyLineMatch(r, td)}
+		match: companyLineMatch(r, td), talk: &talk}
 	if look.matchFrom.IsZero() { // posted by an adapter that did not record it
 		if written, ok := ingestionPublishTime(r.Origin.TS); ok {
 			look.matchFrom, look.coverFrom = written, written
 		}
 	}
-	look.idle, look.busy = settleTimes(td.PostedAt, td.RefusedAt)
-	return findInSession(g.cfg, look)
+	look.idle, look.busy = td.settleTimes()
+	where, err := findInSession(g.cfg, look)
+	return where, talk, err
+}
+
+// settleTimes is settleTimes of the target's last post. gc is done with a post
+// whose text it typed, as it is with one it refused.
+func (td TargetDelivery) settleTimes() (idle, busy time.Time) {
+	if !td.TypedAt.IsZero() {
+		return settleTimes(td.PostedAt, td.TypedAt)
+	}
+	return settleTimes(td.PostedAt, td.RefusedAt)
 }
 
 // lineLook says what to look for in a session. matchFrom is the time of the
@@ -261,6 +286,8 @@ type lineLook struct {
 	// maybe, when set, recognizes a text that may be the line: with one, not
 	// finding the line proves nothing.
 	maybe func(text string) bool
+	// talk, when set, is told which conversation was read.
+	talk *conversation
 }
 
 // findInSession looks for a line in what a session was given to read. The
@@ -276,6 +303,9 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return transcriptReachesBack(page, matchFrom)
 	})
 	messages, behindCut := flattenTranscriptPages(pages), false
+	if l.talk != nil {
+		*l.talk = conversationOf(messages)
+	}
 	for _, raw := range messages {
 		in, ok := readTranscriptInput(raw)
 		if !ok || in.At.Before(matchFrom) {
@@ -296,6 +326,9 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	case err != nil:
 		return lineUnproven, err
 	case !transcriptReachesBack(messages, coverFrom):
+		if l.talk != nil && l.talk.id != "" {
+			return lineOtherSession, nil
+		}
 		return lineUnproven, errors.New("the transcript begins after the post")
 	case !sessionReadItsInput(messages, l.busy):
 		return lineUnproven, errors.New("the session may still have the line in its input queue")
@@ -384,11 +417,15 @@ func resultWait(limit time.Duration, postedAt, now time.Time) time.Duration {
 }
 
 // sessionReadItsInput reports whether a line typed before settled would stand
-// in the transcript by now. While a tool runs, Claude keeps typed lines in a
+// in the transcript by now. While a turn runs, Claude keeps typed lines in a
 // queue that the transcript does not show. It empties the queue when the turn
-// ends, and with the next tool result.
+// ends. It often does so with the next tool result too, but not when a line
+// typed at the start stands at the queue's head: then nothing behind it is read
+// before the first turn ends (gp-stu6i: 0 of 149 lines in 27 sessions). So a
+// tool result shows nothing, and a queued line that was given to the model
+// after settled shows that the queue was read.
 func sessionReadItsInput(messages []json.RawMessage, settled time.Time) bool {
-	idle, input, answered := false, false, false
+	idle, read := false, false
 	for _, raw := range messages {
 		var e struct {
 			Type        string    `json:"type"`
@@ -397,20 +434,25 @@ func sessionReadItsInput(messages []json.RawMessage, settled time.Time) bool {
 			Message     struct {
 				StopReason string `json:"stop_reason"`
 			} `json:"message"`
+			Attachment struct {
+				Type string `json:"type"`
+			} `json:"attachment"`
 		}
 		if json.Unmarshal(raw, &e) != nil || e.IsSidechain {
 			continue
 		}
+		late := !e.Timestamp.Before(settled)
 		switch e.Type {
 		case "user":
 			idle = false
-			input = input || !e.Timestamp.Before(settled)
 		case "assistant":
 			idle = e.Message.StopReason == "end_turn" || e.Message.StopReason == "stop_sequence"
-			answered = answered || input
+			read = read || (idle && late)
+		case "attachment":
+			read = read || (late && e.Attachment.Type == "queued_command")
 		}
 	}
-	return idle || answered
+	return idle || read
 }
 
 // lineInGCQueue reports whether gc keeps the line in its own queue, where it

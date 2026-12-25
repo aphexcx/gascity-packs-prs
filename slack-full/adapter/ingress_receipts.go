@@ -239,6 +239,13 @@ type TargetDelivery struct {
 	MayBeInPane bool      `json:"may_be_in_pane,omitempty"`
 	Unsure      bool      `json:"unsure,omitempty"`
 	BehindCut   bool      `json:"behind_cut,omitempty"`
+	// TypedAt: gc typed the text of the last post, and the session's transcript
+	// has not shown it yet. TypedInto names the conversation it was typed to.
+	// EarlierSession: a copy was posted to a conversation that is over
+	// (company_typed.go).
+	TypedAt        time.Time `json:"typed_at,omitzero"`
+	TypedInto      string    `json:"typed_into,omitempty"`
+	EarlierSession bool      `json:"earlier_session,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.

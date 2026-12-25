@@ -194,6 +194,9 @@ type companyGateway struct {
 	// (SLACK_COMPANY_VISIBLE_ACKS). Off by default; all ack traffic is
 	// best-effort, asynchronous inside the delivery worker, and never changes
 	// receipt status or counts as a delivery failure.
+	// assumeRead takes gc's success for a read line. Only tests set it, whose
+	// fake gc keeps no transcript.
+	assumeRead  bool
 	visibleAcks bool
 
 	// reactHook performs one visible-ack reaction (add/remove) over the
@@ -1172,8 +1175,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 		switch result.disposition {
 		case postDelivered:
-			td.Status = companyTargetDelivered
-			td.Detail = ""
+			g.takeSuccess(r, "company", &td)
 			if guard.sleeping && g.sessionAsleepNow(td.City, td.Session) {
 				// The synchronous response or correlated event confirmed delivery, but
 				// the wake did not take and the session is still asleep. Keep the

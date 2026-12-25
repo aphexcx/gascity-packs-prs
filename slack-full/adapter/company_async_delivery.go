@@ -381,6 +381,9 @@ func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, results
 	for _, key := range awaiting {
 		go func(td TargetDelivery) {
 			result := g.settleCompanyAsyncTarget(ctx, &td)
+			if result.disposition == postDelivered {
+				g.takeSuccess(r, surface, &td)
+			}
 			done <- settled{key, td, result}
 		}(results[key])
 	}
