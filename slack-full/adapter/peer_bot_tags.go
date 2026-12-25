@@ -596,7 +596,13 @@ func deliverBotTagToSession(cfg config, target mentionOnlyTarget, in externalInb
 			items = append(items, h.item)
 		}
 		attachRecoveredPeers(&in, items)
-		in.Text = formatPeerContextBlock(items, 0) + "\n\n" + in.Text
+		if in.injectionPrepared {
+			// The minimal form begins with the line that names its message,
+			// and a look goes by that line (mentionOnlyMatch).
+			in.Text += "\n\n" + formatPeerContextBlock(items, 0)
+		} else {
+			in.Text = formatPeerContextBlock(items, 0) + "\n\n" + in.Text
+		}
 		log.Printf("peer-bot: chan=%s ts=%s session=%s %d tag(s) held over the hourly cap ride this mention-only injection",
 			in.Conversation.ConversationID, in.ProviderMessageID, target.binding.SessionID, len(held))
 	}
@@ -615,10 +621,7 @@ func deliverBotTagToSession(cfg config, target mentionOnlyTarget, in externalInb
 				cfg.peerBotTags.notDelivered("lost for a mention-only session", slackMessageEvent{Channel: h.item.Channel, TS: h.item.TS}, h.botID, h.item.Label)
 			}
 		})
-		o := deliverMentionOnlyOutcomes(cfg, []mentionOnlyTarget{target}, in, lane)
-		if len(o.failed)+len(o.uncertain) > 0 {
-			o = retryMentionOnlyFailed(cfg, lane, o, in)
-		}
+		o := runMentionOnlyLane(cfg, lane, []mentionOnlyTarget{target}, in, nil)
 		if len(held) > 0 && len(o.settled) > 0 {
 			// The other copy reached this session without the held tags.
 			for _, h := range held {

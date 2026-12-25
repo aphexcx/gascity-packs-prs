@@ -367,49 +367,57 @@ func ingestionMatchesDeferred(text string, r inboundJournalRecord) bool {
 		if r.ProofKind != "extmsg" {
 			continue
 		}
-		needle := "New message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
-		footerPrefix := "\n\nMessage id: " + r.MessageTS
-		if r.ThreadTS != "" {
-			footerPrefix += " (in thread " + r.ThreadTS + ")"
+		for _, env := range extmsgEnvelopes {
+			if ingestionDeferredItemMatches(block, env.header(provider, r.Channel), env.footer(r.MessageTS, r.ThreadTS), close, r) {
+				return true
+			}
 		}
-		for pos := 0; pos < len(block); {
-			rel := strings.Index(block[pos:], needle)
-			if rel < 0 {
+	}
+	return false
+}
+
+// ingestionDeferredItemMatches looks in a deferred-reminder block for the
+// extmsg item that starts with needle, right after a "- [session]" marker,
+// whose footer (footerPrefix) names r's line and whose text before it carries
+// r's payload.
+func ingestionDeferredItemMatches(block, needle, footerPrefix, close string, r inboundJournalRecord) bool {
+	for pos := 0; pos < len(block); {
+		rel := strings.Index(block[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		start := pos + rel
+		pos = start + len(needle)
+		// Require the deferred-nudge `[session]` marker immediately before the reminder header.
+		prefix := block[:start]
+		trimmedPrefix := strings.TrimRight(prefix, " \t\r\n")
+		if !strings.HasSuffix(trimmedPrefix, "- [session]") {
+			continue
+		}
+		body := block[pos:]
+		for fpos := 0; fpos < len(body); {
+			frel := strings.Index(body[fpos:], footerPrefix)
+			if frel < 0 {
 				break
 			}
-			start := pos + rel
-			pos = start + len(needle)
-			// Require the deferred-nudge `[session]` marker immediately before the reminder header.
-			prefix := block[:start]
-			trimmedPrefix := strings.TrimRight(prefix, " \t\r\n")
-			if !strings.HasSuffix(trimmedPrefix, "- [session]") {
+			last := fpos + frel
+			after := body[last+len(footerPrefix):]
+			fpos = last + len(footerPrefix)
+			if !strings.HasPrefix(after, "\n\n") && !strings.HasPrefix(after, "\n"+close) && !strings.HasPrefix(after, close) {
 				continue
 			}
-			body := block[pos:]
-			for fpos := 0; fpos < len(body); {
-				frel := strings.Index(body[fpos:], footerPrefix)
-				if frel < 0 {
-					break
-				}
-				last := fpos + frel
-				after := body[last+len(footerPrefix):]
-				fpos = last + len(footerPrefix)
-				if !strings.HasPrefix(after, "\n\n") && !strings.HasPrefix(after, "\n"+close) && !strings.HasPrefix(after, close) {
-					continue
-				}
-				for _, kind := range []string{"human", "agent"} {
-					separator := " (" + kind + "): "
-					for from := 0; from < last; {
-						n := strings.Index(body[from:last], separator)
-						if n < 0 || strings.Contains(body[:from+n], "\n") {
-							break
-						}
-						actorEnd := from + n + len(separator)
-						if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
-							return true
-						}
-						from = actorEnd
+			for _, kind := range []string{"human", "agent"} {
+				separator := " (" + kind + "): "
+				for from := 0; from < last; {
+					n := strings.Index(body[from:last], separator)
+					if n < 0 || strings.Contains(body[:from+n], "\n") {
+						break
 					}
+					actorEnd := from + n + len(separator)
+					if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+						return true
+					}
+					from = actorEnd
 				}
 			}
 		}

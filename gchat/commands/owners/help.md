@@ -1,4 +1,4 @@
-Usage: gc gchat owners
+Usage: gc gchat owners [--account NAME]
        gc gchat owners --remove users/ID --request
        gc gchat owners --remove users/ID --yes spaces/DM/messages/ID
        gc gchat owners --add
@@ -31,3 +31,5 @@ The answer removed means root removed the person. door_unavailable means
 the box did not confirm the removal: run gc gchat owners to see who is an
 owner now, and if the person is still listed, make a new request and get a
 new yes. A used yes is dead either way.
+
+In a city with two Google Chat accounts --account NAME picks one; see "A second account" in the pack's README.

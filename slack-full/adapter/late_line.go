@@ -8,8 +8,9 @@ import (
 
 const (
 	// lateLineAge is the age from which a copy of a line is called late.
-	lateLineAge  = 3 * time.Minute
-	lateLineMark = "LATE COPY, not a new message. "
+	lateLineAge    = 3 * time.Minute
+	lateLineMark   = "LATE COPY, not a new message. "
+	lateLineAdvice = "Check whether it still holds before you act on it."
 )
 
 // lateLineSteps are the ages in minutes a mark names between three minutes and
@@ -33,13 +34,19 @@ func markLateLine(ts, text string, now time.Time) string {
 	if !ok || now.Sub(written) < lateLineAge {
 		return text
 	}
-	lead := lateLineMark + "It was written at " + written.Format(time.RFC3339)
-	mark := lead + ", more than " + ageStep(now.Sub(written)) + " ago. Check whether it still holds before you act on it."
+	lead, mark := lateMark(written, now, lateLineAdvice)
 	if i := strings.Index(text, lead); i >= 0 {
 		_, rest, _ := strings.Cut(text[i:], "\n")
 		return text[:i] + mark + "\n" + rest
 	}
 	return prefixReminder(text, mark)
+}
+
+// lateMark is the one sentence that calls a copy late, on every road: here and
+// in markLateCopy. lead is its part that every try of the line has in common.
+func lateMark(written, now time.Time, advice string) (lead, mark string) {
+	lead = lateLineMark + "It was written at " + written.Format(time.RFC3339)
+	return lead, lead + ", more than " + ageStep(now.Sub(written)) + " ago. " + advice
 }
 
 // lineDigest identifies a line's text in a session. Two copies of a line differ

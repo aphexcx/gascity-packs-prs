@@ -26,7 +26,9 @@
 #   WHATSAPP_TRANSCRIBE_TIMEOUT_MS # default 180000
 #   ELEVENLABS_API_KEY           # Scribe key for voice notes; falls back to
 #                                # ~/.config/elevenlabs/api-key; unset =
-#                                # "[voice note saved ...; not transcribed]"
+#                                # "[voice note saved ...; not transcribed]".
+#                                # Not used where voice notes go to
+#                                # ~/.local/bin/voice-text (README.md)
 #   GC_CITY_PATH                 # the city root; the state lives under
 #                                # <city>/.gc/whatsapp (supervised: gc sets it)
 

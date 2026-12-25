@@ -46,12 +46,79 @@ type fakeGC struct {
 	// write for the reqNum-th recorded request (0 => 200). Tests use it to
 	// simulate gc rejecting or throttling a delivery. Set before sending.
 	respStatus func(reqNum int) int
+	// contexts holds the context marks the fake serves to the gateway's
+	// context reads (X-GC-Request companyContextRequestTag), per session
+	// name; a session with no entry gets a fixed context. Those reads are
+	// not recorded in calls. contextFail makes every such read fail.
+	contexts    map[string]fakeGCContext
+	contextFail bool
+	contextGets int
+}
+
+// fakeGCContext is one session's context marks on the fake gc.
+type fakeGCContext struct {
+	key     string
+	epoch   string
+	pending bool
+	pct     *int
+}
+
+// setContext sets the context marks the fake serves for session.
+func (f *fakeGC) setContext(session string, c fakeGCContext) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.contexts == nil {
+		f.contexts = make(map[string]fakeGCContext)
+	}
+	f.contexts[session] = c
+}
+
+// serveContext answers a context read: GET session/<name> with the canonical
+// id "id-<name>", GET bead/id-<name> with the session's marks.
+func (f *fakeGC) serveContext(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.contextGets++
+	fail := f.contextFail
+	f.mu.Unlock()
+	if fail || r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	path := r.URL.Path
+	name := path[strings.LastIndex(path, "/")+1:]
+	switch {
+	case strings.Contains(path, "/session/"):
+		f.mu.Lock()
+		c := f.contexts[name]
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "id-" + name, "context_pct": c.pct})
+	case strings.Contains(path, "/bead/") && strings.HasPrefix(name, "id-"):
+		f.mu.Lock()
+		c, ok := f.contexts[strings.TrimPrefix(name, "id-")]
+		f.mu.Unlock()
+		if !ok {
+			c = fakeGCContext{key: "key-1", epoch: "1"}
+		}
+		pending := ""
+		if c.pending {
+			pending = "true"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]string{
+			"session_key": c.key, "continuation_epoch": c.epoch, "continuation_reset_pending": pending,
+		}})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
 }
 
 func newFakeGC(t *testing.T) *fakeGC {
 	t.Helper()
 	f := &fakeGC{}
 	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-GC-Request") == companyContextRequestTag {
+			f.serveContext(w, r)
+			return
+		}
 		raw, _ := io.ReadAll(r.Body)
 		var m gcSessionMessageRequest
 		_ = json.Unmarshal(raw, &m) // errors (e.g. inbound object body) leave Message empty
@@ -206,6 +273,9 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 	h.dirStore = dirStore
 	h.bindStore = bindStore
 	h.gw = newCompanyGateway(cfg, dirStore, bindStore, receipts)
+	// A pass tells about a late or ended line beside itself, and records that. The
+	// test's folder is removed only when that is done.
+	t.Cleanup(h.gw.deliverWG.Wait)
 	// Default: hydration returns a deterministic "unavailable" bundle so the
 	// common integration tests never touch Slack. Bot/peer/hydration tests
 	// override h.gw.hydrate / h.gw.authors explicitly.
@@ -300,7 +370,7 @@ func TestCompanyCrashBeforeDeliveryDeliversExactlyOnce(t *testing.T) {
 
 // ---- acceptance 8: crash after submit before record -> same idempotency key -
 
-func TestCompanyCrashAfterSubmitBeforeRecordSameKey(t *testing.T) {
+func TestCompanyCrashAfterSubmitBeforeRecordIsNotPostedBlind(t *testing.T) {
 	gc := newFakeGC(t)
 	df := baseDirectoryFile()
 	bf := baseBindingsFile()
@@ -337,16 +407,13 @@ func TestCompanyCrashAfterSubmitBeforeRecordSameKey(t *testing.T) {
 	h.gw.deliverReceipt(baseOrigin())
 	h.wait()
 
-	calls := gc.sessionCalls()
-	if len(calls) != 2 {
-		t.Fatalf("total deliveries = %d, want 2 (redelivery after crash)", len(calls))
+	// gc has the line and this session has no transcript to look into, so
+	// nobody can say yet whether it landed: it waits, and is not posted again.
+	if got := len(gc.sessionCalls()); got != 1 {
+		t.Fatalf("total deliveries = %d, want still 1", got)
 	}
-	if calls[0].idemKey == "" || calls[0].idemKey != calls[1].idemKey {
-		t.Errorf("idempotency keys differ across crash: %q vs %q", calls[0].idemKey, calls[1].idemKey)
-	}
-	wantKey := companyIdempotencyKey(receiptID(baseOrigin()), "ollie-main")
-	if calls[1].idemKey != wantKey {
-		t.Errorf("idempotency key = %q, want %q", calls[1].idemKey, wantKey)
+	if r, _ := h.receipts.Get(baseOrigin()); r == nil || r.Status != ingressStatusRouting {
+		t.Fatalf("status = %v, want routing", statusOf(r))
 	}
 }
 
@@ -500,13 +567,15 @@ func TestCompanyAmbientRoutingEndToEnd(t *testing.T) {
 	if !strings.HasSuffix(calls[0].path, "/session/ollie-main/messages") {
 		t.Errorf("ambient delivery path = %q, want ollie-main", calls[0].path)
 	}
-	if !strings.Contains(calls[0].body, "ambient delivery") {
+	// The compact form: an ambient line shows only "(human)", the
+	// room is named by its channel id, and the trust line (K4) marks the text.
+	if !strings.Contains(calls[0].body, "\n- Uhuman (human): ") {
 		t.Errorf("reminder body missing ambient kind: %q", calls[0].body)
 	}
-	if !strings.Contains(calls[0].body, "orchestrator-team") {
-		t.Errorf("reminder body missing room name: %q", calls[0].body)
+	if !strings.Contains(calls[0].body, "\nSlack "+testChannelID+":\n\n") { // below the mark of a late copy
+		t.Errorf("reminder body missing the room's channel: %q", calls[0].body)
 	}
-	if !strings.Contains(calls[0].body, "UNTRUSTED") {
+	if !strings.Contains(calls[0].body, companyReminderTrustLine) {
 		t.Errorf("reminder body not labeled untrusted: %q", calls[0].body)
 	}
 }
@@ -534,7 +603,7 @@ func TestCompanyMentionRoutingWakesOnlyMentioned(t *testing.T) {
 	if !strings.HasSuffix(calls[0].path, "/session/riley-main/messages") {
 		t.Errorf("mention delivery path = %q, want riley-main (ambient ollie suppressed)", calls[0].path)
 	}
-	if !strings.Contains(calls[0].body, "targeted delivery") {
+	if !strings.Contains(calls[0].body, " (human, targeted): ") {
 		t.Errorf("reminder body missing targeted kind: %q", calls[0].body)
 	}
 }
@@ -1048,11 +1117,11 @@ func TestCompanyAttemptsCapExhausted(t *testing.T) {
 
 func TestCompanyRouteFreezeDrivesRecordedTargetsAfterDirectoryShrink(t *testing.T) {
 	gc := newFakeGC(t)
-	// First delivery attempt 5xx (retryable -> target stays pending); the
-	// redrive attempt succeeds.
+	// gc does not take the first post (the target stays pending); the redrive
+	// attempt succeeds.
 	gc.respStatus = func(reqNum int) int {
 		if reqNum == 0 {
-			return http.StatusBadGateway // 502
+			return http.StatusServiceUnavailable
 		}
 		return http.StatusOK
 	}
@@ -1087,6 +1156,7 @@ func TestCompanyRouteFreezeDrivesRecordedTargetsAfterDirectoryShrink(t *testing.
 		t.Fatalf("reload shrunk directory: %v", err)
 	}
 
+	h.gw.now = func() time.Time { return time.Now().Add(time.Minute) } // its next try is due
 	h.gw.deliverReceipt(origin)
 	h.wait()
 	got, _ := h.receipts.Get(origin)
@@ -1094,7 +1164,7 @@ func TestCompanyRouteFreezeDrivesRecordedTargetsAfterDirectoryShrink(t *testing.
 		t.Fatalf("status = %v, want delivered (frozen route driven, not no_delivery)", statusOf(got))
 	}
 	if n := len(gc.sessionCalls()); n != 2 {
-		t.Errorf("session POSTs = %d, want 2 (initial 502 + successful redrive)", n)
+		t.Errorf("session POSTs = %d, want 2 (initial 503 + successful redrive)", n)
 	}
 }
 

@@ -765,9 +765,23 @@ func ingestionAlertRows(rows []inboundJournalRecord) []inboundJournalRecord {
 }
 
 func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string) ([]json.RawMessage, error) {
-	base := fmt.Sprintf("%s/v0/city/%s/session/", o.cfg.gcAPIBase, url.PathEscape(o.cfg.cityName))
+	pages, canonical, err := readTranscriptPages(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session, nil)
+	if canonical != "" {
+		if o.resolved == nil {
+			o.resolved = map[string]string{}
+		}
+		o.resolved[session] = canonical
+	}
+	return flattenTranscriptPages(pages), err
+}
+
+// readTranscriptPages reads a session's transcript from its newest page back,
+// to its beginning or until enough says that the page just read suffices. The
+// pages it read come back with an error too. confirmed is the session's
+// canonical ID, once a page showed it.
+func readTranscriptPages(ctx context.Context, apiBase, city, session string, enough func(page []json.RawMessage) bool) (pages [][]json.RawMessage, confirmed string, err error) {
+	base := fmt.Sprintf("%s/v0/city/%s/session/", apiBase, url.PathEscape(city))
 	canonical := session
-	var pages [][]json.RawMessage
 	remaining := int64(ingestionReadLimit)
 	cursor := ""
 	seen := map[string]bool{}
@@ -778,7 +792,7 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 		}
 		b, err := ingestionRead(ctx, base+url.PathEscape(canonical)+"/transcript?"+q.Encode(), remaining)
 		if err != nil {
-			return flattenTranscriptPages(pages), err
+			return pages, confirmed, err
 		}
 		remaining -= int64(len(b))
 		var result struct {
@@ -791,14 +805,14 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 			} `json:"pagination"`
 		}
 		if err := json.Unmarshal(b, &result); err != nil {
-			return flattenTranscriptPages(pages), err
+			return pages, confirmed, err
 		}
 		if result.ID != canonical && page == 0 {
 			// Name bindings are supported by gc; authenticate their resolution
 			// separately, then pin all transcript pages to the canonical ID.
 			body, err := ingestionRead(ctx, base+url.PathEscape(session), remaining)
 			if err != nil {
-				return flattenTranscriptPages(pages), err
+				return pages, confirmed, err
 			}
 			remaining -= int64(len(body))
 			var info struct {
@@ -811,23 +825,20 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 			}
 		}
 		if result.ID == "" || result.ID != canonical || result.Format != "raw" {
-			return flattenTranscriptPages(pages), fmt.Errorf("transcript identity/format mismatch")
+			return pages, confirmed, fmt.Errorf("transcript identity/format mismatch")
 		}
-		if o.resolved == nil {
-			o.resolved = map[string]string{}
-		}
-		o.resolved[session] = canonical
+		confirmed = canonical
 		pages = append(pages, result.Messages)
-		if !result.Pagination.HasOlder {
-			return flattenTranscriptPages(pages), nil
+		if !result.Pagination.HasOlder || (enough != nil && enough(result.Messages)) {
+			return pages, confirmed, nil
 		}
 		cursor = result.Pagination.Before
 		if cursor == "" || seen[cursor] {
-			return flattenTranscriptPages(pages), fmt.Errorf("transcript older-page cursor missing or repeated")
+			return pages, confirmed, fmt.Errorf("transcript older-page cursor missing or repeated")
 		}
 		seen[cursor] = true
 	}
-	return flattenTranscriptPages(pages), fmt.Errorf("transcript exceeds 64-page observation budget")
+	return pages, confirmed, fmt.Errorf("transcript exceeds 64-page observation budget")
 }
 
 func ingestionRead(ctx context.Context, u string, limit int64) ([]byte, error) {
@@ -922,19 +933,27 @@ type operatorMailReceipt struct {
 func (r operatorMailReceipt) accepted() bool { return r.ID != "" || r.AlreadyDone }
 
 func sendOperatorMail(ctx context.Context, bin, city, key, subject, body string, notify bool) error {
+	return sendMail(ctx, bin, city, "mayor", key, subject, body, notify)
+}
+
+func sendMail(ctx context.Context, bin, city, to, key, subject, body string, notify bool) error {
 	if !notify {
-		_, err := runOperatorMail(ctx, bin, []string{"--city", city, "mail", "send", "mayor", "--dedup", key, "-s", subject, "-m", body})
+		_, err := runOperatorMail(ctx, bin, []string{"--city", city, "mail", "send", to, "--dedup", key, "-s", subject, "-m", body})
 		return err // HOLD notices retain their original CLI contract.
 	}
-	_, err := sendNotifyingOperatorMail(ctx, bin, city, key, subject, body)
+	_, err := sendNotifyingMail(ctx, bin, city, to, key, subject, body)
 	return err
 }
 
 func sendNotifyingOperatorMail(ctx context.Context, bin, city, key, subject, body string) (operatorMailReceipt, error) {
+	return sendNotifyingMail(ctx, bin, city, "mayor", key, subject, body)
+}
+
+func sendNotifyingMail(ctx context.Context, bin, city, to, key, subject, body string) (operatorMailReceipt, error) {
 	var result operatorMailReceipt
 	ctx, cancel := context.WithTimeout(ctx, operatorMailNotifyTimeout)
 	defer cancel()
-	args := []string{"--city", city, "mail", "send", "mayor", "-s", subject, "-m", body}
+	args := []string{"--city", city, "mail", "send", to, "-s", subject, "-m", body}
 	output, err := runOperatorMail(ctx, bin, append(args, "--dedup", key, "--notify", "--json"))
 	if flag := unsupportedMailFlag(err); flag != "" {
 		if flag == "json" {
@@ -944,7 +963,7 @@ func sendNotifyingOperatorMail(ctx context.Context, bin, city, key, subject, bod
 		output, err = runOperatorMail(ctx, bin, args)
 		if err == nil {
 			var id string
-			if _, scanErr := fmt.Sscanf(string(output), "Sent message %s to mayor", &id); scanErr == nil {
+			if _, scanErr := fmt.Sscanf(string(output), "Sent message %s to ", &id); scanErr == nil {
 				result.ID = id
 			}
 			log.Printf("operator mail id=%q notified=false key=%q plain=true", result.ID, key)
@@ -1113,6 +1132,52 @@ func ingestionProof(raw json.RawMessage, r inboundJournalRecord) *ingestionEvide
 }
 
 func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestionEvidence, string, string) {
+	in, ok := readTranscriptInput(raw)
+	if !ok {
+		return nil, "", ""
+	}
+	// The receipt may wait for gc's bounded fanout before returning. Claude's
+	// attachment timestamp is input creation time, a few seconds before it.
+	start := r.StartedAt
+	if start.IsZero() {
+		start = r.DeliveredAt
+	}
+	if in.EntryID == "" || in.At.Before(start.Add(-30*time.Second)) || in.At.After(r.DeliveredAt.Add(ingestionLateWindow)) {
+		return nil, "", in.Conv
+	}
+	proven := false
+	for _, text := range slices.Concat(in.Texts, in.Rendered) {
+		proven = proven || ingestionMatches(text, r) || ingestionMatchesQueued(text, r)
+	}
+	for _, text := range in.Hook {
+		proven = proven || ingestionMatchesHook(text, r)
+	}
+	if !proven {
+		return nil, "", in.Conv
+	}
+	return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: in.EntryID, Timestamp: in.At, Kind: in.Type}, in.Subtype, in.Conv
+}
+
+// transcriptInput is what one transcript entry put before the model.
+type transcriptInput struct {
+	At                           time.Time
+	EntryID, Type, Subtype, Conv string
+	Texts                        []string
+	// Rendered holds Claude's own copy of a queued prompt, in a reminder of
+	// Claude's.
+	Rendered []string
+	// Hook holds a prompt hook's output, which proves ingestion only in gc's
+	// queued-reminder form; see ingestionMatchesHook.
+	Hook []string
+	// HookWhole is all of that output, where the entry keeps it. The session
+	// was given Hook, which can be only its beginning.
+	HookWhole string
+}
+
+// readTranscriptInput reads one entry. ok is false for an entry that cannot be
+// read, has no time or belongs to a subagent. EntryID is empty when nothing in
+// the entry can serve as evidence.
+func readTranscriptInput(raw json.RawMessage) (in transcriptInput, ok bool) {
 	var entry struct {
 		Type        string    `json:"type"`
 		UUID        string    `json:"uuid"`
@@ -1146,46 +1211,33 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 		} `json:"payload"`
 	}
 	if json.Unmarshal(raw, &entry) != nil || entry.IsSidechain || entry.Timestamp.IsZero() {
-		return nil, "", ""
+		return in, false
 	}
-	convID := entry.SessionID
-	if convID == "" {
-		convID = entry.SessionID2
+	in.At, in.Type, in.Subtype, in.Conv = entry.Timestamp, entry.Type, entry.Type, entry.SessionID
+	if in.Conv == "" {
+		in.Conv = entry.SessionID2
 	}
-	// The receipt may wait for gc's bounded fanout before returning. Claude's
-	// attachment timestamp is input creation time, a few seconds before it.
-	start := r.StartedAt
-	if start.IsZero() {
-		start = r.DeliveredAt
-	}
-	if entry.Timestamp.Before(start.Add(-30*time.Second)) || entry.Timestamp.After(r.DeliveredAt.Add(ingestionLateWindow)) {
-		return nil, "", convID
-	}
-	// queued holds hook output, which proves ingestion only in gc's
-	// queued-reminder form; see ingestionMatchesHook.
-	var texts, queued []string
-	proofSubtype := entry.Type
 	if entry.Type == "response_item" && entry.Payload.Type == "message" && entry.Payload.Role == "user" {
 		// Native Codex records have no UUID or ordinal. Hash the complete
 		// record after removing insignificant JSON whitespace for a stable
 		// evidence identifier across raw transcript formatting changes.
 		var compact bytes.Buffer
 		if json.Compact(&compact, raw) != nil {
-			return nil, "", convID
+			return in, true
 		}
 		entry.UUID = "codex-sha256:" + ingestionDigest(compact.String())
 		for _, b := range entry.Payload.Content {
 			if b.Type == "input_text" || b.Type == "text" {
-				texts = append(texts, b.Text)
+				in.Texts = append(in.Texts, b.Text)
 			}
 		}
 	} else if entry.Type == "attachment" && entry.Attachment.Type == "queued_command" {
-		proofSubtype = "queued_command"
+		in.Subtype = "queued_command"
 		if len(entry.Attachment.Prompt) > 0 {
 			var promptText string
 			if json.Unmarshal(entry.Attachment.Prompt, &promptText) == nil {
 				if promptText != "" {
-					texts = append(texts, promptText)
+					in.Texts = append(in.Texts, promptText)
 				}
 			} else {
 				var blocks []struct {
@@ -1195,14 +1247,14 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 				if json.Unmarshal(entry.Attachment.Prompt, &blocks) == nil {
 					for _, b := range blocks {
 						if b.Type == "text" && b.Text != "" {
-							texts = append(texts, b.Text)
+							in.Texts = append(in.Texts, b.Text)
 						}
 					}
 				}
 			}
 		}
 		for _, rendered := range entry.Rendered {
-			texts = append(texts, rendered.Content)
+			in.Rendered = append(in.Rendered, rendered.Content)
 		}
 	} else if entry.Type == "attachment" && entry.Attachment.Type == "hook_success" &&
 		ingestionQueueHook(entry.Attachment.HookEvent, entry.Attachment.HookName, entry.Attachment.ExitCode) {
@@ -1212,45 +1264,34 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 		// output in front of the model. Hook output is model input, but
 		// other hook text (mail, clocks) can quote a line without
 		// delivering it, so it proves ingestion only in gc's queued form.
-		proofSubtype = "hook_success"
+		in.Subtype = "hook_success"
+		in.HookWhole = ingestionJSONString(entry.Attachment.Stdout)
 		if content := ingestionJSONString(entry.Attachment.Content); content != "" {
-			queued = append(queued, content)
-		} else if stdout := ingestionJSONString(entry.Attachment.Stdout); stdout != "" {
-			queued = append(queued, stdout)
+			in.Hook = append(in.Hook, content)
+		} else if in.HookWhole != "" {
+			in.Hook = append(in.Hook, in.HookWhole)
 		}
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string
 		if json.Unmarshal(entry.Message.Content, &text) == nil {
-			texts = append(texts, text)
+			in.Texts = append(in.Texts, text)
 		} else {
 			var blocks []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			}
 			if json.Unmarshal(entry.Message.Content, &blocks) != nil {
-				return nil, "", convID
+				return in, true
 			}
 			for _, b := range blocks {
 				if b.Type == "text" {
-					texts = append(texts, b.Text)
+					in.Texts = append(in.Texts, b.Text)
 				}
 			}
 		}
 	}
-	if entry.UUID == "" {
-		return nil, "", convID
-	}
-	for _, text := range texts {
-		if ingestionMatches(text, r) || ingestionMatchesQueued(text, r) {
-			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}, proofSubtype, convID
-		}
-	}
-	for _, text := range queued {
-		if ingestionMatchesHook(text, r) {
-			return &ingestionEvidence{SessionID: r.TargetSessions[0], EntryID: entry.UUID, Timestamp: entry.Timestamp, Kind: entry.Type}, proofSubtype, convID
-		}
-	}
-	return nil, "", convID
+	in.EntryID = entry.UUID
+	return in, true
 }
 
 // ingestionQueueHook reports whether a hook_success attachment is one gc's
@@ -1329,36 +1370,29 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 		if r.ProofKind != "extmsg" {
 			continue
 		}
-		header := open + "\nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
-		if !strings.HasPrefix(block, header) {
-			continue
-		}
-		body := block[len(header):]
-		if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
-			return true
+		for _, env := range extmsgEnvelopes {
+			body, ok := strings.CutPrefix(block, open+"\n"+env.header(provider, r.Channel))
+			if !ok {
+				continue
+			}
+			if last, ok := ingestionOwnFooter(env, body, r); ok && ingestionPayloadBefore(body, last, r) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// ingestionFooterLabel starts the footer gc writes after an extmsg line's
-// text (gascity formatExtmsgNotifyReminder).
-const ingestionFooterLabel = "\n\nMessage id: "
-
 // ingestionOwnFooter finds the footer that ends one extmsg item. body is the
-// item from just after its "- " to the item's end. gc writes the footer after
-// the sender's text, and only gc's reply line follows it (the adapter's reply
-// templates and gc's default carry no footer), so the item's own footer is the
-// last footer label in it. A footer quoted in the text, this line's or any
-// other, is never the last one. It reports where that footer starts when it
-// names r's line.
-func ingestionOwnFooter(body string, r inboundJournalRecord) (int, bool) {
-	footer := ingestionFooterLabel + r.MessageTS
-	if r.ThreadTS != "" {
-		footer += " (in thread " + r.ThreadTS + ")"
-	}
-	footer += "\n\n"
-	last := strings.LastIndex(body, ingestionFooterLabel)
+// item from just after its "- " to the item's end, in envelope env. gc writes
+// the footer after the sender's text, and only gc's reply line follows it (the
+// adapter's reply templates and gc's default carry no footer), so the item's
+// own footer is the last footer label in it. A footer quoted in the text, this
+// line's or any other, is never the last one. It reports where that footer
+// starts when it names r's line.
+func ingestionOwnFooter(env extmsgEnvelope, body string, r inboundJournalRecord) (int, bool) {
+	footer := env.footer(r.MessageTS, r.ThreadTS) + "\n\n"
+	last := strings.LastIndex(body, env.footerLabel())
 	if last < 0 || !strings.HasPrefix(body[last:], footer) {
 		return 0, false
 	}
@@ -1415,7 +1449,6 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 	if provider == "" {
 		provider = "slack" // compatibility with journal rows before provider recording
 	}
-	header := "\nNew message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
 	for offset := 0; offset < len(text); {
 		i := strings.Index(text[offset:], open)
 		if i < 0 {
@@ -1434,12 +1467,14 @@ func ingestionMatchesQueued(text string, r inboundJournalRecord) bool {
 			if nl < 0 || !strings.HasSuffix(item[:nl], "] ") {
 				continue
 			}
-			body, ok := strings.CutPrefix(item[nl:], header)
-			if !ok {
-				continue
-			}
-			if last, ok := ingestionOwnFooter(body, r); ok && ingestionPayloadBefore(body, last, r) {
-				return true
+			for _, env := range extmsgEnvelopes {
+				body, ok := strings.CutPrefix(item[nl:], "\n"+env.header(provider, r.Channel))
+				if !ok {
+					continue
+				}
+				if last, ok := ingestionOwnFooter(env, body, r); ok && ingestionPayloadBefore(body, last, r) {
+					return true
+				}
 			}
 		}
 	}
