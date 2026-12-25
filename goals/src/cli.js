@@ -16,7 +16,7 @@ import { boxOf, isZone, remind, run } from './goals.js';
 import { BOX, freshJti, keyFrom } from './wire.js';
 
 const LIMIT = 20_000; // the site's answer
-const TELL = 60_000; // one mail to the mayor
+const TELL = 120_000; // one mail to the mayor: gc waits up to half a minute for them to be idle
 const ANSWER = 65_536; // the most of the site's answer kept: three goals and twelve lines fit
 const FILE_MAX = 65_536; // the largest file read
 
@@ -64,7 +64,7 @@ async function send(method, url, grant, body) {
 /** One mail to the city's own mayor that asks for a turn; false when gc did not end well in time. No shell. */
 function mail(subject, body, once) {
   return new Promise(done => {
-    const args = ['mail', 'send', 'mayor', '--notify', '--dedup', once, '-s', subject, '-m', body];
+    const args = ['mail', 'send', 'mayor', '--from', 'controller', '--notify', '--dedup', once, '-s', subject, '-m', body];
     const child = spawn(env.GC_BIN || 'gc', args, { stdio: 'ignore', timeout: TELL, killSignal: 'SIGKILL' });
     child.once('error', () => done(false));
     child.once('close', code => done(code === 0));

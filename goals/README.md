@@ -43,9 +43,10 @@ gc goals list
 ```
 
 It worked when `gc import list` shows `goals` at that commit and `gc goals list`
-shows the goals, or says "The owner has no open goal." The import takes some
-seconds and the first pass runs within a minute or two. Nothing restarts. Until
-that first pass `gc goals list` says that the box has no id. The skill is in the
+shows the goals, or says "The owner has no open goal." The first import can take
+two minutes, since gc fetches the repository. The first pass runs within a
+minute or two after it, or within the hour when the pack was on before. Until
+then `gc goals list` says that the box has no id. Nothing restarts. The skill is in the
 assistant's skills folder at the same time; a session that is open already may
 not know it before its next start, so read
 [skills/goals/SKILL.md](skills/goals/SKILL.md) once by hand.

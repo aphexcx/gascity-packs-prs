@@ -115,6 +115,11 @@ describe('gc goals list', () => {
     assert.equal(odd.split('a [2Jb c d e').length - 1, 7, 'the words, the three of the figure and the three of the line');
   });
 
+  it('prints the goal on one line in the answer to a line as well', async () => {
+    const one = world({}, [ok({ ...GOALS, goals: [{ ...GOALS.goals[0], words: 'a\u001b[2Jb\nc' }] }), KEPT]);
+    assert.equal((await run(['line', '--goal', '1'], one.io)).text, 'Kept on goal 1, "a [2Jb c". The owner\'s page shows it.\n');
+  });
+
   it('says in plain words why it cannot show them, and never blames a goal for it', async () => {
     const why = async (over, answer) => {
       const done = await run(['list'], world(over, [answer]).io);
@@ -193,7 +198,7 @@ describe('gc goals line', () => {
   });
 
   it('says that the line is not kept when the site refused it, or when it could not even be sent', async () => {
-    for (const [status, why] of [[401, /does not take this box's call/], [409, /five lines this week/], [404, /no longer open/], [400, /could not read the line/], [429, /later/], [503, /later/]]) {
+    for (const [status, why] of [[401, /does not take this box's call/], [409, /five lines this week/], [404, /no longer open/], [400, /could not read the line/], [403, /later/], [429, /later/], [503, /later/]]) {
       const done = await run(['line', '--goal', '1'], world({}, [ok(GOALS), { status, text: '{}' }]).io);
       assert.equal(done.code, 1);
       assert.match(done.text, why);
@@ -292,6 +297,10 @@ describe("the week's mail, sent by the hourly pass", () => {
     now += HOUR;
     assert.equal(await remind(one.io), '');
     assert.equal(tries, 51);
+    good = false;
+    now = FRIDAY + 7 * DAY;
+    one.io.send = async () => ok({ ...GOALS, week: '2026-12-28' });
+    await assert.rejects(remind(one.io), /mail to the mayor failed/, 'a new failure after a good week is said again');
   });
 
   // A send that was cut off after gc kept the mail: the assistant may have done the work since.

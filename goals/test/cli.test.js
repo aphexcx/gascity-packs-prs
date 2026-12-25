@@ -63,8 +63,9 @@ function box({ key = '11'.repeat(32), bin = 'gc' } = {}) {
 describe('the program', () => {
   it('shows the goals and writes a line, by one address, with a limit, no redirect followed, and only its own headers', () => {
     const one = box();
-    assert.match(one.run(['list']).out, /1\. Get paid sooner/);
-    const kept = one.run(['line', '--goal', '1'], {}, 'Two calls are booked.\n');
+    // One moment for all: only the fresh word of each call tells two alike apart.
+    assert.match(one.run(['list'], { AT: FRIDAY }).out, /1\. Get paid sooner/);
+    const kept = one.run(['line', '--goal', '1'], { AT: FRIDAY }, 'Two calls are booked.\n');
     assert.deepEqual([kept.code, kept.out], [0, 'Kept on goal 1, "Get paid sooner". The owner\'s page shows it.\n'], kept.err);
     const calls = one.calls();
     assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'POST']);
@@ -84,10 +85,11 @@ describe('the program', () => {
     assert.deepEqual([first.code, first.out], [0, "goals: told the mayor that 1 goal waits for this week's line\n"], first.err);
     assert.equal(one.run(['remind'], { AT: FRIDAY }).out, '');
     const mails = one.mails();
-    assert.deepEqual(mails.slice(0, 6), ['mail', 'send', 'mayor', '--notify', '--dedup', 'goals-test-box-2026-12-21']);
-    assert.deepEqual([mails[6], mails[8]], ['-s', '-m']);
+    // Without --from gc would name "human" as the sender, and no person wrote it.
+    assert.deepEqual(mails.slice(0, 8), ['mail', 'send', 'mayor', '--from', 'controller', '--notify', '--dedup', 'goals-test-box-2026-12-21']);
+    assert.deepEqual([mails[8], mails[10]], ['-s', '-m']);
     assert.equal(mails.filter(word => word === 'send').length, 1);
-    assert.deepEqual(one.spawns(), [{ stdio: 'ignore', timeout: 60_000, killSignal: 'SIGKILL' }]);
+    assert.deepEqual(one.spawns(), [{ stdio: 'ignore', timeout: 120_000, killSignal: 'SIGKILL' }]);
   });
 
   it('uses the gc that runs it when gc names itself', () => {
