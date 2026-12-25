@@ -83,7 +83,7 @@ func (td *TargetDelivery) endRefused(detail string, known bool, now time.Time) p
 	if td.FirstPostAt.IsZero() && td.Attempts > td.Refusals+1 {
 		td.Unsure = true // an older adapter posted it before and did not record how that ended
 	}
-	pace := companyPersonRetryPace[min(td.Refusals, len(companyPersonRetryPace)-1)]
+	pace := td.refusalPace()
 	td.Refusals++
 	if known && !td.Unsure {
 		td.PostedAt, td.RetryAt = time.Time{}, now.Add(pace)
@@ -91,6 +91,11 @@ func (td *TargetDelivery) endRefused(detail string, known bool, now time.Time) p
 	}
 	td.RefusedAt, td.RetryAt = now, now.Add(companyRefusedSettled)
 	return postUnknown
+}
+
+// refusalPace is the wait before the next try of a line that was refused now.
+func (td TargetDelivery) refusalPace() time.Duration {
+	return companyPersonRetryPace[min(td.Refusals, len(companyPersonRetryPace)-1)]
 }
 
 // refusedForADay reports a person's line that gc has refused until it was a day

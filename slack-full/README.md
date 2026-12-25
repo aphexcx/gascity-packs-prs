@@ -639,11 +639,12 @@ line:
 
 - **gc put nothing into the session** (a prompt's hooks run there, the composer
   cannot be read or holds another text, other messages keep gc busy, gc is down
-  or answers 409, 429 or 503). The line is posted again, at most 30 seconds
-  apart, until it lands, for a day at most. Newer lines of the same session wait
-  behind it, also after a restart. Two answers end it at once, because waiting
-  does not help: the name fits several sessions, or the session is closed. On
-  the mention-only road so does a third: gc knows no session of that name.
+  or answers 409, 429 or 503), or the adapter could not record the turn and
+  posted nothing. The line is posted again, at most 30 seconds apart, until it
+  lands, for a day at most. Newer lines of the same session wait behind it, also
+  after a restart. Two answers end it at once, because waiting does not help: the
+  name fits several sessions, or the session is closed. On the mention-only road
+  so does a third: gc knows no session of that name.
 - **gc refused it in words the adapter does not know**, or refused it after an
   earlier post with no known end. The adapter looks for the line first, half a
   minute after the refusal, and posts it again when it finds it nowhere.

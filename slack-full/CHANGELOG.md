@@ -123,10 +123,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   try that ended before anything was posted (no session, or the turn could not be
   recorded), and while gc had the first post of a line that had waited behind an
   older one. Now it keeps its place in both, also over a restart and in the
-  session it moves to. A line that goes out at once still holds nothing. When the
-  turn could not be recorded, the next sweep tries again; that took five minutes.
-  A mail about a late line that was written in the moment of a post said that
-  nobody knew whether the line had landed, though gc had refused it.
+  session it moves to. A line that goes out at once still holds nothing. In a
+  message to several seats, what happened at one counts at once: before, the newer
+  lines there learned of it when the slowest seat was done. A line whose turn could
+  not be recorded is tried again after seconds, for a day at most, like one that gc
+  refused; it was tried every five minutes and given up after twelve tries. A mail
+  about a late line that was written in the moment of a post said that nobody knew
+  whether the line had landed, though gc had refused it.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post

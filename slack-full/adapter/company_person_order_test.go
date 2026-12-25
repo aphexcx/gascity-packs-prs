@@ -259,7 +259,7 @@ func TestALineThatWaitedHoldsTheNewerOnesOverARestart(t *testing.T) {
 	h.gw.after = noTimer
 	h.say(t, "line one")
 	h.advance(time.Second)
-	second := h.say(t, "line two")
+	h.say(t, "line two")
 	h.sweepAfter(30 * time.Second)
 	if posts, _ := gc.counts(); posts != 3 {
 		t.Fatalf("%d posts, want line one twice and line two once", posts)
@@ -267,11 +267,10 @@ func TestALineThatWaitedHoldsTheNewerOnesOverARestart(t *testing.T) {
 
 	h.reopen(t, srv.URL, 4)
 	h.gw.now, h.gw.after = h.now, noTimer
-	r, err := h.receipts.Get(second)
-	if err != nil || r == nil {
-		t.Fatalf("receipt = %+v, err=%v", r, err)
+	if err := h.gw.recoverPending(); err != nil {
+		t.Fatal(err)
 	}
-	h.gw.noteHeldLines(r, false) // as recoverPending does before it delivers
+	h.wait()
 	h.openBarrier()
 	h.advance(time.Second)
 	h.say(t, "line three")
@@ -350,17 +349,17 @@ func TestAWaitingLineIsNeverOutOfTheIndex(t *testing.T) {
 	}
 }
 
-// A try that ended before a post is repeated by the sweep, at the sweep's pace: a
+// A try that found no session is repeated by the sweep, at the sweep's pace: a
 // timer of a second would use up the line's tries while its session starts.
-func TestATryWithoutAPostIsRepeatedByTheSweep(t *testing.T) {
+func TestATryWithoutASessionIsRepeatedByTheSweep(t *testing.T) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	gc.record = func(string) int { return http.StatusNotFound }
 	h := newPersonRetryHarness(t, srv.URL, gc)
+	h.gw.verifySessions = true
 	h.gw.after = func(time.Duration, func()) func() bool {
 		t.Error("a timer was set for it")
 		return func() bool { return true }
 	}
-	dir := h.gw.turnsDir
-	h.gw.turnsDir = ""
 	origin := h.say(t, "line one")
 	h.sweepAfter(time.Minute)
 	r, _ := h.receipts.Get(origin)
@@ -369,35 +368,205 @@ func TestATryWithoutAPostIsRepeatedByTheSweep(t *testing.T) {
 			t.Errorf("%d tries after the first sweep, want 2", td.Attempts)
 		}
 	}
-	h.gw.turnsDir = dir
-	h.sweepAfter(time.Minute)
-	if got := h.status(t, origin); got != ingressStatusDelivered {
-		t.Fatalf("receipt = %q, want delivered", got)
+}
+
+// Nothing was posted when the turn could not be recorded. That is as safe as a
+// refusal of gc's, and does not use up the line's tries either.
+func TestALineWhoseTurnCannotBeRecordedIsTriedUntilItCan(t *testing.T) {
+	for _, s := range personSurfaces {
+		t.Run(s.name, func(t *testing.T) {
+			gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+			h := openPersonSurface(t, s, gc, srv.URL)
+			dir := h.gw.turnsDir
+			h.gw.turnsDir = ""
+			h.sayOn(t, s, "line one")
+			for i := 0; i < companyMaxDeliveryAttempts+2; i++ {
+				h.sweepAfter(30 * time.Second)
+			}
+			h.gw.turnsDir = dir
+			h.sweepAfter(30 * time.Second)
+			if landed := gc.landedLines("line one"); len(landed) != 1 {
+				t.Fatalf("line one landed %d times, want once", len(landed))
+			}
+		})
 	}
 }
 
-// What the sweep takes before a claim is stale. Only a person's line that lost its
-// post keeps a place that others wait behind.
-func TestTheSweepTakesALineThatKeepsItsPlace(t *testing.T) {
-	now := time.Now()
-	for name, tc := range map[string]struct {
-		td   TargetDelivery
-		want bool
-	}{
-		"a try without a post":    {TargetDelivery{Kind: wakeKindTargeted, Attempts: 1}, true},
-		"its next try is planned": {TargetDelivery{Kind: wakeKindTargeted, Attempts: 1, RetryAt: now.Add(time.Minute)}, false},
-		"it has landed":           {TargetDelivery{Kind: wakeKindTargeted, Attempts: 1, Status: companyTargetDelivered}, false},
-		"a company bot's":         {TargetDelivery{Kind: wakeKindPeerInput, Attempts: 1}, false},
-	} {
-		tc.td.Session = "ollie-main"
-		if tc.td.Status == "" {
-			tc.td.Status = companyTargetPending
+// Only a person's line has a place that others wait behind.
+func TestACompanyBotsLineKeepsNoPlace(t *testing.T) {
+	for kind, want := range map[string]bool{wakeKindTargeted: true, wakeKindPeerInput: false} {
+		td := (&companyGateway{}).leaveTarget(&IngressReceipt{}, TargetDelivery{Session: "ollie-main", Kind: kind, Status: companyTargetPending, Attempts: 1}, time.Now())
+		if td.hasPlace() != want {
+			t.Errorf("%s: %t, want %t", kind, td.hasPlace(), want)
 		}
-		tc.td.keepPlace()
-		r := &IngressReceipt{Status: ingressStatusRouting, UpdatedAt: now, Targets: map[string]TargetDelivery{"s": tc.td}}
-		if got := sweepEligible(r, now, companyStaleReclaimWindow); got != tc.want {
-			t.Errorf("%s: %t, want %t", name, got, tc.want)
+	}
+}
+
+// openTwoSeats is a room whose lines go to ollie and to riley, in that order, and
+// without timers.
+func openTwoSeats(t *testing.T, gc *pasteGC, url string) *personRetryHarness {
+	t.Helper()
+	df, bf := baseDirectoryFile(), baseBindingsFile()
+	df.Rooms[0].AmbientWake = []string{"ollie", "riley"}
+	return openPersonSurface(t, personSurface{open: func(t *testing.T) *companyHarness { return newCompanyHarness(t, url, &df, &bf, 4) }}, gc, url)
+}
+
+// newerHeld reports whether a line that comes now would wait at a session.
+func (h *personRetryHarness) newerHeld(session string) bool {
+	newer := &IngressReceipt{Origin: ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: slackTSFromTime(h.now().Add(time.Second))}}
+	return h.gw.olderLineHeld(newer, TargetDelivery{Session: session})
+}
+
+// The pass of a message to two seats goes on while one of them is slow. What it
+// knows of the other counts at once: a line without a session has its place, also
+// in the session it moves to.
+func TestAPlaceCountsWhileAnotherSeatIsSlow(t *testing.T) {
+	room := personSurfaces[0]
+	for _, atPost := range []bool{true, false} {
+		for name, tc := range map[string]struct {
+			refused bool // before that, gc refused the line at ollie
+			moved   bool // ollie's binding names another session since
+			fault   func(h *personRetryHarness, gc *pasteGC)
+			session string
+		}{
+			"no session": {false, false, func(h *personRetryHarness, gc *pasteGC) {
+				h.gw.verifySessions = true
+				gc.record = func(session string) int {
+					if session == "riley-main" {
+						return http.StatusOK
+					}
+					return http.StatusNotFound
+				}
+			}, "ollie-main"},
+			"no session at the post": {false, false, func(_ *personRetryHarness, gc *pasteGC) {
+				gc.status = func(n int) int {
+					if gc.sessions[n-1] == "ollie-main" {
+						return http.StatusNotFound
+					}
+					return 0
+				}
+			}, "ollie-main"},
+			"another session": {true, true, func(_ *personRetryHarness, gc *pasteGC) {
+				gc.status = func(n int) int {
+					if gc.sessions[n-1] == "ollie-main" {
+						return http.StatusNotFound
+					}
+					return 0
+				}
+			}, "ollie-live"},
+		} {
+			when := "while gc has riley's post"
+			if atPost {
+				when = "while gc takes riley's post"
+			}
+			t.Run(name+"/"+when, func(t *testing.T) {
+				var h *personRetryHarness
+				looks, armed := 0, !tc.refused
+				look := func() {
+					if armed {
+						looks++
+						if !h.newerHeld(tc.session) {
+							t.Errorf("line one has no place at %s", tc.session)
+						}
+					}
+				}
+				gc, srv := newPasteGC(t, func(_ int, session, _ string) string {
+					if session == "riley-main" && atPost {
+						look()
+					}
+					return ""
+				})
+				gc.onStream = func(n int) {
+					gc.mu.Lock()
+					riley := gc.sessions[n-1] == "riley-main"
+					gc.mu.Unlock()
+					if riley && !atPost {
+						look()
+					}
+				}
+				h = openTwoSeats(t, gc, srv.URL)
+				if tc.refused {
+					gc.status = func(int) int { return http.StatusConflict }
+				} else {
+					tc.fault(h, gc)
+				}
+				h.sayOn(t, room, "line one")
+				if tc.refused {
+					tc.fault(h, gc)
+					if tc.moved {
+						reloadRoomBindings(t, h.companyHarness, companyBindingsFile{SchemaVersion: 1, Bindings: []CompanyBinding{
+							{Room: "orchestrator-team", Agent: "ollie", Session: "ollie-live"},
+							{Room: "orchestrator-team", Agent: "riley", Session: "riley-main"},
+						}})
+					}
+					armed = true
+					h.sweepAfter(time.Minute)
+				}
+				if looks == 0 {
+					t.Fatal("riley got no post in that pass")
+				}
+			})
 		}
+	}
+}
+
+// Line one waited, and lands at ollie. The newer lines there do not wait for the
+// slow seat of line one.
+func TestALineThatLandedHoldsNothingWhileAnotherSeatIsSlow(t *testing.T) {
+	var h *personRetryHarness
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	gc.status = func(n int) int { // both seats refuse the first post
+		if n <= 2 {
+			return http.StatusConflict
+		}
+		return 0
+	}
+	free := false
+	gc.onStream = func(n int) {
+		gc.mu.Lock()
+		slow := n > 2 && gc.sessions[n-1] == "riley-main"
+		gc.mu.Unlock()
+		for began := time.Now(); slow && !free && time.Since(began) < 15*time.Second; time.Sleep(20 * time.Millisecond) {
+			free = !h.newerHeld("ollie-main")
+		}
+	}
+	h = openTwoSeats(t, gc, srv.URL)
+	h.sayOn(t, personSurfaces[0], "line one")
+	if !h.newerHeld("ollie-main") {
+		t.Fatal("a refused line holds nothing")
+	}
+	h.sweepAfter(time.Minute)
+	if !free {
+		t.Fatal("line one had landed at ollie, and held the newer lines there until riley had it too")
+	}
+	if _, landed := gc.counts(); landed != 2 {
+		t.Fatalf("%d copies landed, want one at each seat", landed)
+	}
+}
+
+// Every try without a session counts. The timers of the other seat's part do not
+// make them come faster than the sweep.
+func TestAnotherSeatsTimerUsesUpNoTries(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return refusedHooksRunning })
+	gc.status = func(n int) int {
+		if gc.sessions[n-1] == "riley-main" {
+			return http.StatusNotFound
+		}
+		return 0
+	}
+	h := openTwoSeats(t, gc, srv.URL)
+	h.sayOn(t, personSurfaces[0], "line one")
+	for i := 0; i < 8; i++ { // ollie's part is due every 30 seconds
+		h.sweepAfter(30 * time.Second)
+	}
+	riley := 0
+	for _, session := range gc.sessions {
+		if session == "riley-main" {
+			riley++
+		}
+	}
+	if riley != 5 {
+		t.Fatalf("%d tries at riley in four minutes, want one now and one each minute", riley)
 	}
 }
 
@@ -430,6 +599,27 @@ func TestALinePostedAgainByAnOperatorStartsAnew(t *testing.T) {
 	for _, td := range r.Targets {
 		if td.Status != companyTargetPending || td.Waited {
 			t.Fatalf("after the redrive: status %q, waited %t; want pending and false", td.Status, td.Waited)
+		}
+	}
+}
+
+// A receipt can be parked for a while, as when its room is out of the directory.
+// Its line holds nothing then, and has its place again afterwards.
+func TestAParkedLineFindsItsPlaceAgain(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	h.gw.after = noTimer
+	gc.status = func(int) int { return http.StatusNotFound }
+	origin := h.say(t, "line one")
+	newer := &IngressReceipt{Origin: ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: slackTSFromTime(h.now().Add(time.Second))}}
+	for _, status := range []string{ingressStatusRouting, ingressStatusReceived, ingressStatusRouting} {
+		r, _ := h.receipts.Get(origin)
+		r.Status = status
+		if err := h.receipts.Update(r); err != nil {
+			t.Fatal(err)
+		}
+		if held := h.gw.olderLineHeld(newer, TargetDelivery{Session: "ollie-main"}); held != (status == ingressStatusRouting) {
+			t.Fatalf("status %q: line one holds a newer one: %t", status, held)
 		}
 	}
 }
