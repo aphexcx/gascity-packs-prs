@@ -46,8 +46,24 @@ class Failed(Exception):
     """One act did not work, for a reason that is no stop."""
 
 
+class TooOld(Exception):
+    """The person's words were written before the stop: they cannot be meant to lift it."""
+
+
 def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def stop_note(path):
+    """(since when, the line) of the stop, or None. A note that nobody can read is a stop of just now."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return datetime.fromisoformat(d["at"].replace("Z", "+00:00")), str(d["line"])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return datetime.now(timezone.utc), "I have stopped, and my note of the reason cannot be read."
 
 
 def plain(text):
@@ -92,8 +108,9 @@ class Careful:
         self.stopped = None  # the same stop in memory, for a disk that does not take it
         self.last_file = stop_file + ".last"  # what the next caller has to know of the last one, see _last
         self.last = None  # the same in memory, only while the disk does not take it
-        with self._turn():
-            pass  # a folder that is not there is refused here, not at the first stop
+        for name in (".turn", ".note"):
+            with open(self.stop_file + name, "a"):
+                pass  # a folder that is not there is refused here, not at the first stop
 
     @contextlib.contextmanager
     def _turn(self):
@@ -125,8 +142,15 @@ class Careful:
     def _unreadable():
         return "I have stopped, and my note of the reason cannot be read. " + LOOK_AT_IT
 
+    @contextlib.contextmanager
+    def _at_the_note(self):
+        """Held for a moment only, to write the stop or to lift it: no stop is lost because it comes while another one is lifted."""
+        with open(self.stop_file + ".note", "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+
     def _write(self, line):
-        with open(self.stop_file, "w", encoding="utf-8") as f:
+        with self._at_the_note(), open(self.stop_file, "w", encoding="utf-8") as f:
             json.dump({"at": now(), "line": line}, f)
             f.flush()
             os.fsync(f.fileno())
@@ -294,12 +318,15 @@ class Careful:
                 raise Failed(text)
             return text
 
-    def go_on(self, who, words):
-        """Lifts a stop, only with a person's name and their own words."""
+    def go_on(self, who, words, said=None):
+        """Lifts a stop, only with a person's name and their own words. said: when the person wrote them; a stop of that second or later stays."""
         if not who.strip() or not words.strip():
             raise ValueError("a stop is lifted only by a person: their name and their words")
         with self._turn():
-            with contextlib.suppress(FileNotFoundError):
+            with self._at_the_note(), contextlib.suppress(FileNotFoundError):
+                note = stop_note(self.stop_file)
+                if said and note and said.replace(microsecond=0) <= note[0]:
+                    raise TooOld("the message is not newer than the stop (%s)" % note[0].strftime("%Y-%m-%dT%H:%M:%SZ"))
                 os.remove(self.stop_file)  # if this fails the stop holds, and the person hears of it
             self.stopped = None
             self._remember(go_on=int(self.clock()), left=None)  # whatever the person did there until now is no surprise

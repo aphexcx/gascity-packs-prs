@@ -78,7 +78,7 @@ You must see "Scheduled task installed". Sign out of Windows and in again as `%(
 
 This switches on Windows' own SSH server, for one machine (%(from_mac)s) and one key. That key opens the program's port and nothing else: no command line, no files.
 
-Press the Windows key, type `powershell`, choose "Run as administrator". Copy the whole block, paste it, press Enter, and wait up to five minutes.
+Copy the whole block below. Press the Windows key, type `powershell`, pick "Windows PowerShell", then "Run as administrator". The top bar of the window must begin with "Administrator". Click once with the right button inside the window: the block appears. Press Enter, and wait up to five minutes. Do not click in the window meanwhile; if its top bar says "Select", press Esc.
 
 ```powershell
 %(road)s
@@ -95,7 +95,7 @@ At the end you must see "THE ROAD IS OPEN" and a line that begins with `SHA256:`
 
 OFF = '''# What comes off the PC again
 
-1. As administrator, in PowerShell, paste the whole block and press Enter. At the end you must see "THE ROAD IS GONE".
+1. In Windows PowerShell, run as administrator, paste the whole block and press Enter. At the end you must see "THE ROAD IS GONE".
 
 ```powershell
 %(road)s
