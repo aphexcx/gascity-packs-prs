@@ -310,8 +310,8 @@ func TestASecondServiceSignedInAsTheFirstUserEndsWithItsReason(t *testing.T) {
 	if !errors.As(err, &setting) || !strings.Contains(err.Error(), "signed in as the same Google user") {
 		t.Fatalf("it ended with %v", err)
 	}
-	if got := idle(t, city); got != "stopped" || len(first.Peers()) != 0 {
-		t.Fatalf("it left itself %q, and the first counts %+v", got, first.Peers())
+	if got := idle(t, city); got != "stopped" || accounts.Ours(first.Peers(), "users/1") {
+		t.Fatalf("it left itself %q, and the first reads %+v", got, first.Peers())
 	}
 }
 

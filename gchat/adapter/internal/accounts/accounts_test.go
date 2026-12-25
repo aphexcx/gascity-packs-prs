@@ -483,8 +483,11 @@ func TestARefusedServiceIsNoAccountAndMissesNothing(t *testing.T) {
 			if err := stop(second); err == nil {
 				t.Fatal("it was not refused")
 			}
-			if left := first.Peers(); len(left) != 0 {
+			if left := first.Peers(); len(left) != 1 || left[0].Idle != stopped {
 				t.Fatalf("the first service still counts %+v", left)
+			}
+			if err := first.Announce(account("one", "users/1")); err != nil {
+				t.Fatalf("the first one minds it: %v", err)
 			}
 			if !tell(t, first, "users/1", Message{Name: message}) {
 				t.Fatal("the first did not tell its message")
@@ -495,7 +498,7 @@ func TestARefusedServiceIsNoAccountAndMissesNothing(t *testing.T) {
 			if tell(t, second, "users/2", Message{Name: message}) {
 				t.Fatal("the corrected second service told it again")
 			}
-			if len(first.Peers()) != 1 {
+			if back := first.Peers(); len(back) != 1 || !back[0].Runs() {
 				t.Fatal("the corrected service does not count")
 			}
 		})
@@ -530,5 +533,42 @@ func TestAFirstServiceThatIsNotReadyKeepsItsMessages(t *testing.T) {
 	}
 	if tell(t, second, "users/2", Message{Name: message}) {
 		t.Fatal("told twice")
+	}
+}
+
+// The first one tells an edit of a message that a stopped service told. The
+// message is the first one's from then on, and the edit is told once.
+func TestAMessageTakenOverStaysTakenOver(t *testing.T) {
+	first, second := two(t)
+	m := Message{Name: message}
+	if !tell(t, second, "users/2", Message{Name: message, Tagged: []string{"users/2"}}) {
+		t.Fatal("wrong fixture")
+	}
+	second.Stopped()
+	if !tell(t, first, "users/1", m) {
+		t.Fatal("the edit reaches nobody")
+	}
+	if err := second.Announce(account("two", "users/2")); err != nil {
+		t.Fatal(err)
+	}
+	if tell(t, second, "users/2", m) || !tell(t, first, "users/1", m) {
+		t.Fatal("back again, the second tells it too")
+	}
+}
+
+// What the stopped service's user wrote is still the city's own.
+func TestAStoppedServicesUserStaysOurs(t *testing.T) {
+	first, second := two(t)
+	second.Stopped()
+	if !Ours(first.Peers(), "users/2") {
+		t.Fatal("its late post would be told as a stranger's")
+	}
+	// Refused because it is signed in as the first one's user, it says nothing
+	// of whose posts are its own.
+	if err := second.Announce(account("two", "users/1")); err == nil {
+		t.Fatal("it was not refused")
+	}
+	if Ours(first.Peers(), "users/1") {
+		t.Fatal("the first one's user is taken for the other's")
 	}
 }
