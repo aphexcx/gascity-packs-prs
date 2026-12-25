@@ -363,6 +363,10 @@ test('only the recorded build is started, and a private text is never an argumen
     assert.equal(wrong.fault(), cause);
     assert.throws(() => wrong.call({ op: 'inspect' }), new RegExp(cause));
   }
+  // A link and a program of another user are refused, even with the right digest.
+  fs.symlinkSync(file, file + '-link');
+  assert.equal(at({ file: file + '-link' }).fault(), 'program-changed');
+  if (process.getuid()) assert.equal(at({ file: '/bin/ls', sha256: hash(fs.readFileSync('/bin/ls')) }).fault(), 'program-changed');
   fs.chmodSync(file, 0o722);
   assert.throws(() => at().call({ op: 'inspect' }), /program-changed/);
   assert.equal(starts().length, 1);
@@ -377,6 +381,23 @@ test('without the recorded build nothing is read and the store row is red', asyn
   assert.equal((await a.doctor()).store, 'red');
   assert.equal(door.fault(), 'program-changed');
   assert.equal(f.posts.length, 0);
+});
+
+test('another macOS build starts nothing', async t => {
+  const { options, restart } = await prepare(t);
+  options.build = () => 'another build';
+  options.program = { fault: () => undefined, call: () => assert.fail('started') };
+  assert.deepEqual(await restart().door.reader.inspect(), { version: 'another build', store: false });
+});
+
+test('the first watch needs a store that the inspection could read', async t => {
+  const { f, options, restart } = await prepare(t);
+  options.program = { fault: () => undefined,
+    call: ({ op }) => op === 'inspect' ? { store: false } : assert.fail('asked for rows') };
+  const { reader } = restart().door;
+  assert.throws(() => reader.watch({ since: f.now() }), /^Error: store$/);
+  await reader.inspect();
+  assert.throws(() => reader.watch({ since: f.now() }), /^Error: store$/);
 });
 
 test('a test send refuses a build that names the script runner of the system', t => {
@@ -440,6 +461,18 @@ for (const [name, change] of Object.entries({
     assert.equal(f.sent.length, 0);
   });
 }
+
+test('a send that the program does not confirm is a refusal', async t => {
+  const { door, request, options } = await ready(t);
+  options.program.call = () => ({});
+  await assert.rejects(door.sender(request), /refused/);
+});
+
+test('a chat is named by its plain number only', async t => {
+  const { id, door, request } = await ready(t);
+  for (const name of [id + '.0', ' ' + id, '0x' + Number(id).toString(16), '0' + id])
+    assert.throws(() => door.reader.target(name, request.bounds), /^Error: chat$/);
+});
 
 test('a chat from before the floor is no target, even on the pinned account', async t => {
   const { f, db, old, door, request } = await ready(t);
@@ -541,6 +574,17 @@ test('a received file arrives whole, and a wrong type, size or place is withheld
     [[{ type: 'text/plain', data: Buffer.from('inside').toString('base64') }], [{}], [{}], [{}], [{}], [{}]]);
   assert.equal(rows[0].fileHash, hash('inside'));
 });
+
+for (const extensions of [undefined, {}, { 'text/plain': '../txt' }]) {
+  test('an outgoing file needs a plain extension: ' + JSON.stringify(extensions), async t => {
+    const { f, request, options, restart } = await ready(t);
+    f.write('policy', { ...f.policy, extensions });
+    options.disk = storage(f.dir, { settingsOnly: true });
+    const file = { type: 'text/plain', data: 'eA==' };
+    await assert.rejects(restart().door.sender({ ...request, text: undefined, file, fileHash: hash('x') }), /^Error: type$/);
+    assert.equal(f.sent.length, 0);
+  });
+}
 
 test('an outgoing file goes as a private copy under the name of its key', async t => {
   const { f, request, options, restart } = await ready(t);
