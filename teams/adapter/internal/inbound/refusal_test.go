@@ -141,6 +141,21 @@ func TestARefusalNamesItsCause(t *testing.T) {
 	}
 }
 
+// Go reads a field's name in any capitals, and so does the line in the log.
+func TestAFieldInOtherCapitalsIsNamed(t *testing.T) {
+	f := setup(t)
+	item, _ := f.lifecycleRow(1)
+	delete(item, "tenantId")
+	delete(item, "clientState")
+	item["TENANTID"], item["ClientState"] = marker, f.sub["clientState"]
+	f.log.Reset()
+	f.poll()
+	want := `reason="company not ours" kind=lifecycle event=reauthorizationRequired fields="` + strings.Join(fiveFields, " ") + `" token_list=false other_fields=2` + "\n"
+	if !strings.Contains(f.log.String(), want) || strings.Contains(f.log.String(), "TENANTID") {
+		t.Errorf("the log says\n%swant\n%s", f.log.String(), want)
+	}
+}
+
 func TestATokenOfAnotherVersionIsNamed(t *testing.T) {
 	f := setup(t)
 	f.notice(1, f.message("42"), "created")
