@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/catchup/queue"
 	"gchat-adapter/internal/chat"
@@ -37,7 +39,9 @@ import (
 )
 
 type Options struct {
-	Ack         *ack.Service
+	Ack *ack.Service
+	// Accounts knows the city's other Google Chat services; nil means none.
+	Accounts    *accounts.Book
 	NeverSilent *neversilent.Engine
 	Config      *config.Config
 	Ledger      *ledger.Ledger
@@ -254,10 +258,11 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 	if id == "" {
 		return nil
 	}
+	peers := p.opts.Accounts.Peers()
 	var deferred map[int]func()
 	for i, c := range ev.Changes {
 		m := c.Message
-		if c.Kind != "message.created" || m == nil || m.Sender == nil || m.Sender.Type == "BOT" || m.Sender.Name == id {
+		if c.Kind != "message.created" || m == nil || m.Sender == nil || m.Sender.Type == "BOT" || m.Sender.Name == id || accounts.Ours(peers, m.Sender.Name) {
 			continue
 		}
 		p.opts.LedgerMu.Lock()
@@ -310,7 +315,9 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 			}
 			p.opts.Ack.Observe(in)
 		}
-		if admitted {
+		// With a second account, only the one that tells the city of the
+		// message reacts to it, so the reaction waits for that decision.
+		if admitted && len(peers) == 0 {
 			go observe()
 		} else {
 			if deferred == nil {
@@ -551,6 +558,10 @@ const (
 	causeQueuedUnseen       = "queued_unseen"
 	causeUnknown            = "unknown"
 )
+
+// causeOtherAccount is on a change recorded as local because another Google
+// Chat account of this city tells of it, or wrote it.
+const causeOtherAccount = "other_account"
 
 // earlier is the order of changes: by recorded time, then by ID.
 func earlier(a, b *ledger.ChangeState) bool {
@@ -986,6 +997,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	}
 	previous := l.Messages[m.Name]
 	base := l.Changes[m.Name]
+	peers := p.opts.Accounts.Peers()
 	revision := m.CreateTime
 	if m.LastUpdateTime != "" {
 		revision = m.LastUpdateTime
@@ -1025,7 +1037,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	if previous != nil && (previous.Deleted || (base != nil && c.Kind != "message.deleted" && (c.Kind == "message.created" || !updated.After(previous.Revision)))) {
 		return nil
 	}
-	if observe != nil {
+	if observe != nil && len(peers) == 0 {
 		go observe()
 	}
 	if c.Kind == "message.updated" {
@@ -1076,15 +1088,22 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	// which only its first forwarded revision can start (the gate below).
 	forwarded, lined := false, false
 	for _, change := range l.Changes {
-		if change.Message == m.Name && strings.HasPrefix(change.OriginalKind(), "message.") && change.Reason != "local" && change.Reason != "own" && change.Reason != "wake_policy" && change.Reason != "before_history_floor" && !strings.HasPrefix(change.Reason, "space unavailable") {
+		if change.Message == m.Name && forCity(change) {
 			forwarded, lined = true, lined || change.ThreadLine
 		}
 	}
 	local := ""
+	cause := ""
 	if state.Mine {
 		local = "own"
+		if c.Kind != "message.deleted" {
+			posted, _ := time.Parse(time.RFC3339Nano, m.CreateTime)
+			p.opts.Accounts.Wrote(m.Name, state.Thread, posted)
+		}
 	} else if c.Kind == "message.deleted" && !forwarded {
 		local = "local"
+	} else if m.Sender != nil && accounts.Ours(peers, m.Sender.Name) {
+		local, cause = "local", causeOtherAccount
 	}
 	s, err := p.space(ctx, c.Space, m.Space)
 	if err != nil {
@@ -1154,6 +1173,17 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 			local = "wake_policy"
 		}
 	}
+	if local == "" {
+		told, err := p.opts.Accounts.Tell(ctx, accounts.Message{Name: m.Name, Thread: state.Thread, Tagged: tagged(m)}, p.identity(), peers)
+		if err != nil {
+			return err
+		}
+		if !told {
+			local, cause = "local", causeOtherAccount
+		} else if observe != nil && len(peers) != 0 {
+			go observe()
+		}
+	}
 	if local == "" && c.Kind != "message.deleted" {
 		w.Text, w.Attachments = NormalizeContent(ctx, p.opts.Chat, p.opts.Config.Endpoints, m, p.mediaStore())
 	}
@@ -1183,14 +1213,38 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		}
 		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, func(l *ledger.Ledger) {
 			claimEvent(l)
-			if c := l.Changes[id]; c != nil && threadReply {
-				c.ThreadLine = true
+			if c := l.Changes[id]; c != nil {
+				c.ThreadLine = c.ThreadLine || threadReply
+				if cause != "" {
+					c.Cause = cause
+				}
 			}
 		})
 	}); err != nil {
 		return err
 	}
 	return p.admit(ctx, c, id, catchUp)
+}
+
+// forCity reports a message that was, or will be, told to the city.
+func forCity(c *ledger.ChangeState) bool {
+	return strings.HasPrefix(c.OriginalKind(), "message.") && c.Reason != "local" && c.Reason != "own" && c.Reason != "wake_policy" && c.Reason != "before_history_floor" && !strings.HasPrefix(c.Reason, "space unavailable")
+}
+
+// Kept lists the messages since a time that this account wrote or told.
+func Kept(l *ledger.Ledger, since time.Time) []string {
+	kept := map[string]bool{}
+	for name, m := range l.Messages {
+		if m.Mine && ownPostTime(l, name, m).After(since) {
+			kept[name] = true
+		}
+	}
+	for _, c := range l.Changes {
+		if forCity(c) && c.Created.After(since) {
+			kept[c.Message] = true
+		}
+	}
+	return slices.Collect(maps.Keys(kept))
 }
 
 func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool) error {
@@ -1223,6 +1277,11 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 		if m.Thread != nil {
 			state.Thread = m.Thread.Name
 		}
+	}
+	if state.Mine {
+		// The turn's reply line names this post, which can be older than the
+		// other account.
+		p.opts.Accounts.Wrote(parent, "", time.Time{})
 	}
 	s, err := p.space(ctx, c.Space, nil)
 	if err != nil {
@@ -1264,7 +1323,8 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 		}
 	}
 	local := ""
-	if !state.Mine {
+	// The actor, not r.User: Google leaves the user out when a reaction is taken away.
+	if !state.Mine || accounts.Ours(p.opts.Accounts.Peers(), w.Actor.ID) {
 		local = "local"
 	}
 	if err := p.record(c, id, w, state, s, local, catchUp, ""); err != nil {
@@ -1883,13 +1943,17 @@ func wait(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func mentions(m *api.Message, id string) bool {
+func mentions(m *api.Message, id string) bool { return slices.Contains(tagged(m), id) }
+
+// tagged is everyone the message tags, as users/ID.
+func tagged(m *api.Message) []string {
+	var users []string
 	for _, a := range m.Annotations {
-		if a != nil && a.Type == "USER_MENTION" && a.UserMention != nil && a.UserMention.User != nil && a.UserMention.User.Name == id {
-			return true
+		if a != nil && a.Type == "USER_MENTION" && a.UserMention != nil && a.UserMention.User != nil {
+			users = append(users, a.UserMention.User.Name)
 		}
 	}
-	return false
+	return users
 }
 
 // ownThreadReply reports a person's message in a thread where the identity
