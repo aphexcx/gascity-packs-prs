@@ -1,55 +1,76 @@
-# windows-hands: the careful caller
+# windows-hands: an assistant's hands on one Windows PC
 
-An assistant can work on a Windows PC through [Windows-MCP](https://github.com/CursorTouch/Windows-MCP), a program on that PC that looks, clicks and types for it. `careful.py` stands between the two, on the assistant's side. It makes the assistant stop when a person wants the PC, and stay stopped.
+An assistant in this city looks at the screen of ONE Windows PC, clicks and types there, and stops when a person wants the PC. It works by picture, so the program on the PC needs no interface of its own.
 
-**This is not a pack yet.** It has no `pack.toml`, `registry.toml` does not list it, and nothing imports it.
+## The limit of this version
 
-## What it does
+**Only a PC that nobody else uses while the assistant works, and only made-up data.**
 
-- It looks at the screen before and after every act. Before and after each of these looks it asks Windows-MCP whether somebody is working at the PC.
-- It gives the PC back after every act. While Windows-MCP holds the PC it sees a touchpad and ordinary keys and says nothing of them. Once it has let go, what it saw in the last `idle_timeout_seconds` counts as a person: ten seconds as it comes, 30 with the settings below.
-- It notices a person who came and went between two acts. Windows-MCP counts every change of who has the PC, and any change that was not ours is a stop. A PC that was locked in between is one too.
-- It stops when the PC is locked, when Windows asks for more rights, when it cannot see the screen, when Windows-MCP reports a person at the PC or gives no clear answer, and when a person says no.
-- It says a stop once, in plain words, and gives the desktop back to the person.
-- After a stop it calls nothing until a person says "go on", also after a new start. The stop lies in a file.
-- Two callers on the same file take turns.
-- When a call breaks off, it gives the PC back and passes the error on. If it broke off in the middle of a mouse or keyboard act, the next act is a stop.
+- **A finger on a touch screen does not stop it in the middle of a step.** On our test laptop ten taps left no trace while the program held the PC. While it rests, it saw each tap. For a touchpad it is not known yet. So nobody may count on touching the PC to stop it.
+- **Whatever it looks at goes to the company that runs the assistant's model.** So no real patients, customers or orders, and no program on that PC that has them.
 
-## Using it
+What the commands enforce of it: only agreed windows are shown and touched; words that stand on the screen only with the made-up data have to be there, else it stops for good; the PC is reached only inside the office's own network. What they cannot see: whether somebody else uses the PC at other times, and whether the program really has no way to real data. A person says that at the set-up, and it is written down.
 
-```python
-c = Careful(call, say, stop_file)   # call(tool, args) -> (is_error, text), raises when the line breaks; say(line) tells the assistant
-c.go_on("Sam", "fill in the ten orders")   # the person's request, at the start of a job and after a stop
-c.act("Click", {"loc": [1800, 900]})
+## What is on which side
+
+- **On the PC:** [Windows-MCP](https://github.com/CursorTouch/Windows-MCP) 0.9.1, a public program, on the PC's own loopback, without its tools for command lines, files and the registry. And Windows' own SSH server, open for one machine and one key.
+- **Here:** this pack. macOS or Linux, Python 3.9 or newer, `ssh`. Nothing to install.
+
+The road between them is an SSH tunnel. The secret half of its key is made here and never leaves this machine. On the PC the key opens the program's port and nothing else: no command line, no files, no other port. The PC proves itself by the print of its key, which the person at the PC reads out once. On this side the tunnel ends in a socket file that only the city's user can open.
+
+## Set-up
+
+A person does it, not the assistant.
+
+```sh
+gc windows-hands setup --host 192.168.1.40 --user hands --from-mac 192.168.1.20 \
+  --window "Example Orders" --demo "TEST DATA" \
+  --who "Sam" --words "nobody else uses this PC, and all of it is made up"
 ```
 
-**Never give `go_on` to the assistant.** `careful.py` cannot know who calls it. Put it behind a person's message or a button.
+It writes `for-the-pc.md`, a sheet with every line that the person at the PC pastes, about 40 minutes of work. At its end that person reads out a line that begins with `SHA256:`.
 
-**Pass every new request of a person through `go_on`,** not only the first. A person who used the PC since the last act is a stop until then. In the 60 seconds after it the caller waits for the person's hands to leave the PC. Once it has found the PC free, a person at work is a stop.
+```sh
+gc windows-hands setup --print SHA256:...
+```
 
-**One PC, one stop file.** The files beside it (`.last`, `.turn`, `.history`) belong to it. Giving the PC back ends the hold of every program that works through the same Windows-MCP, so nothing else may work there beside this caller. A program that does work there without this caller comes back by itself once nobody has touched the PC for `idle_timeout_seconds`, 30 seconds with the settings below: only this caller stays stopped.
+## Commands
 
-**Set two things on the PC,** and start Windows-MCP anew after it: `WINDOWS_MCP_CONTROL_POLICY=strict` and `WINDOWS_MCP_CONTROL_IDLE_TIMEOUT=30`. Windows-MCP then guards every tool and looks back 30 seconds. That is as long as it holds the PC for one act: after 30 seconds it lets go by itself, whatever the settings. So a touch at the start of a long act should be seen too. In 40 random jobs with Windows-MCP's own code and a stand-in for Windows none was missed; with ten seconds it was nine. Not tried on a PC yet.
+| Command | What it does |
+| --- | --- |
+| `gc windows-hands setup` | a person sets up the PC, in two parts |
+| `gc windows-hands state` | what is set, whether it may work, who has the PC |
+| `gc windows-hands go-on` | passes on a person's request, or their go on after a stop |
+| `gc windows-hands look` | one picture |
+| `gc windows-hands do` | up to six steps, then a picture |
+| `gc windows-hands stop` | holds at once, until a person says go on |
+| `gc windows-hands end` | closes the road for good, deletes key and pictures, says what comes off the PC |
 
-The price: an act of more than 30 seconds is a stop without need. And after a `go_on` typed on that same PC the caller starts only when nobody has touched the PC for 30 seconds; if that does not happen within a minute, it stops.
+`--help` on each says the rest. The assistant's rules are in [the skill](skills/windows-hands/SKILL.md).
 
-**The person sees a notice.** Before the first call that it guards, and again after each time a person had the PC, Windows-MCP shows a ten-second countdown with a way to say no. That call takes ten seconds longer. In the setting `strict` it is already the first look.
+## How it works carefully
 
-Each act costs two looks and up to six short calls more, in the setting `strict` up to ten.
+- It looks before and after every act, and asks the program whether a person is at the PC. A person, a locked screen, Windows' question for more rights, a screen it cannot see: it stops, says so once, and does nothing more until a person says go on. The stop lies in a file and outlives a new start.
+- `go-on` needs a person's name, their words and the time of their message. A message older than the stop does not lift it. **The command cannot see whether the message exists.** It writes down what it was told (`stopped.json.history`).
+- Before it types into a field it copies the field. A field that holds something is left alone. After typing it copies the field again and compares letter by letter. On the test laptop 695.09 typed over itself became 695.009, and a capital I looks like a small l; no picture shows either for certain.
+- A request can name texts that have to stand on the screen before anything is typed, and the keys that may be pressed. Without that, only keys that move work.
+- After six steps at most, the eyes look again. A form can move its fields while it is filled.
 
-It runs on Linux and macOS, not on the PC.
+`careful.py` holds the first two, `tool.py` the rest. The program on the PC is set to `strict` and 30 seconds, and nothing works while it is set otherwise.
+
+**Whose eyes.** Everything of the screen, pictures and words, leaves through `eyes.py` and nowhere else. Today it hands them to the assistant. A model on a machine in the building would take the place of that one file.
 
 ## What it cannot do
 
-1. **Stop in the middle of an act for a touchpad or an ordinary key.** The act that is under way ends first. Then comes the stop, and it says that the last step may have landed in the wrong place. Windows-MCP itself breaks an act off only for a mouse moved far enough and for Ctrl, Alt, Shift and Backspace together. Without the two settings above keep the acts short: Windows-MCP then looks back ten seconds, so a touch at the start of a longer act is missed. The ten seconds are its setting `idle_timeout_seconds`; a smaller number there makes this caller miss more.
-2. **Promise that a touchpad or a finger counts on every PC.** On the test laptop version 0.9.1 typed on through a touchpad, a finger on the touch screen and an ordinary letter key. With this caller, Windows-MCP's own code turns a pointer movement or a key that Windows reports as a person's into a stop. Whether Windows reports a touchpad and a finger that way has not been seen yet.
-3. Hold a stop over a new start when the disk refused the note. The stop's words say so.
-4. Be sure of a lock screen in another language. When it covers the whole screen the caller says "probably locked". By its code Windows-MCP also answers "unavailable" while Windows is locked or asks for rights, and that is a stop in any language. It has not been seen on a PC yet.
-5. Tell a locked PC from a click on the empty desktop when no window is in front. Both are a stop.
-6. Tell a person who has gone again from a fault of Windows-MCP itself. A fault there also changes the count, and that is a stop without need. So does a mouse or keyboard act of more than 30 seconds, after which Windows-MCP lets go of the PC by itself.
-7. Notice a person who came between two acts if Windows-MCP was also started anew in that time and its count happens to stand at the same number again.
+1. Stop inside a step for a finger, a touchpad or an ordinary key. The step ends first. The program itself breaks a step off for a mouse moved far enough, and for Ctrl, Alt, Shift and Backspace together.
+2. Know what a button does before it presses it. `click` goes to a point in an agreed window. A click beside the window can land in another one; the next step then stops.
+3. Read a text back in a field of several lines, or in one that cannot be copied. It says that nobody has compared it.
+4. See a text that has to stand on the screen when Windows cannot read it and only the picture shows it. Then it stops.
+5. Drag files. A person puts them in place.
+6. Be sure of a lock screen in another language. It says "probably locked", and stops.
+7. Tell a person who has gone again from a fault of the program. Both are a stop.
 
-Windows-MCP guards mouse, keyboard and form tools itself. In its setting `relaxed`, which the test laptop had, it does not guard the others, among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). The caller asks before each of them, whatever the setting.
+It is slow. A typed field takes ten acts, about 20 seconds by our reckoning; it has not been measured on a PC yet.
 
 ## Tests
 
@@ -58,8 +79,4 @@ python3 -m pytest windows-hands/tests -q
 python3 -B windows-hands/tests/mutants.py    # by hand, a few minutes
 ```
 
-`tests/recorded/` holds what Windows-MCP 0.9.1 answered on a test laptop (Windows 10 Pro, English) on 2026-12-25. Taken out for this repository: the time of each answer, and in the UI tree everything below a window except the lock screen's own lines. One program's name in a window title is replaced by an invented one of the same length. `careful.py` reads each one as it read the original.
-
-`mutants.py` plants one fault at a time in a copy of `careful.py`. Each has to turn the tests red.
-
-The caller has seen these answers only in recordings. It has not yet done a job on a real PC.
+`tests/recorded/` holds what Windows-MCP 0.9.1 answered on a test laptop (Windows 10 Pro, English) on 2026-12-25. Taken out for this repository: the time of each answer, and in the UI tree everything below a window except the lock screen's own lines. One program's name in a window title is replaced by an invented one of the same length. `tests/fake_pc.py` stands in for the PC, `tests/test_road.py` runs a real SSH server with the sheet's own settings. `mutants.py` plants one fault at a time; each has to turn the tests red.

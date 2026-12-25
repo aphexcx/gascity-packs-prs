@@ -6,12 +6,15 @@ import tempfile
 from pathlib import Path
 
 PACK = Path(__file__).resolve().parents[1]
-RUN = [sys.executable, "-B", "-m", "unittest", "-f", "test_careful"]
+TESTS = {"careful.py": "test_careful", "tool.py": "test_tool", "sheet.py": "test_road", "road.py": "test_road"}
 
 
 def copy_to(folder):
-    shutil.copy(PACK / "careful.py", folder)
-    shutil.copytree(PACK / "tests", Path(folder, "tests"), ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(PACK, folder, ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+
+
+def run(file, folder):
+    return subprocess.run([sys.executable, "-B", "-m", "unittest", "-f", TESTS[file]], cwd=Path(folder, "tests"), capture_output=True, timeout=120).returncode
 
 
 M = [
@@ -78,7 +81,7 @@ M = [
  ("goes ahead after the wait (the third reader's)", 'if state == "ready":\n            return\n        done', 'if state == "ready" or seconds:\n            return\n        done'),
  ("does not wait at all", 'range(int(seconds) // 2)', 'range(0)'),
  ("asks thirty times in one second (the fifth reader's)", 'self.sleep(2)', 'self.sleep(0)'),
- ("waits again after our look (the fifth reader's)", '        if self._last()["go_on"]:\n            self._remember(go_on=0)\n', ''),
+ ("waits again after our look (the fifth reader's)", ' if last["left"] is None else 0', ''),
  ("a person who came and went is not noticed (the fifth reader's)", 'count != left + ours', 'False'),
  ("our own act counts as somebody", '    def _nobody_at_work(self, tool=None, ours=2):', '    def _nobody_at_work(self, tool=None, ours=0):'),
  ("our own look in strict counts as somebody", '    def _who_has_it(self, ours=2):', '    def _who_has_it(self, ours=0):'),
@@ -103,28 +106,77 @@ M = [
  ("the form without a picture is not read", '    text = plain(text)\n', ''),
  ("the sign-in screen is said as unknown", 'if seen.kind == "blind" and "No active window found" in seen.text:', 'if False:'),
 ]
-ONLY = sys.argv[1:]  # none = all
-M = [m for m in M if not ONLY or any(o in m[0] for o in ONLY)]
+M = [("careful.py", *m) for m in M] + [("tool.py", *m) for m in [
+ ("any window may be in front", 'if not self.front or not self.front.name.startswith(tuple(self.windows)):', 'if False:'),
+ ("the title may hold the words anywhere", 'self.front.name.startswith(tuple(self.windows))', 'any(w in self.front.name for w in self.windows)'),
+ ("the mark of the made-up data is not looked for", 'if self.demo not in self.text:', 'if False:'),
+ ("a missing mark is no lasting stop", '        c.stop("%s I have stopped', '        ("%s I have stopped'),
+ ("the expected text is not looked for", 'if tool in ("Type", "Shortcut") and not all(', 'if False and not all('),
+ ("one expected text is enough", 'not all(e in self.text for e in self.expect)', 'self.expect and not any(e in self.text for e in self.expect)'),
+ ("strong tools are fine", '    if strong:', '    if False:'),
+ ("the program's settings do not matter", '!= (True, "strict", IDLE_SECONDS):', '== ():'),
+ ("a stop is not read before the PC is called", '    if note:\n        eyes.words("STOPPED, nothing', '    if False:\n        eyes.words("STOPPED, nothing'),
+ ("a full field is typed into", '    if copied() is not None:', '    if copied() is ():'),
+ ("nobody compares", '    if held != a[2]:', '    if False:'),
+ ("not copied counts as right", '    if held != a[2]:', '    if held is not None and held != a[2]:'),
+ ("any field can be emptied", '        if ours != a[:2]:', '        if False:'),
+ ("a right field can be emptied later", '"does not hold exactly what was typed")\n    os.remove(wrong_field(folder))', '"does not hold exactly what was typed")'),
+ ("empty may be followed by more", '        if name == "empty" and w:', '        if False:'),
+ ("any length", 'len(a[2]) > LETTERS', 'False'),
+ ("any number of steps", '    if len(steps) > STEPS_IN_ONE_GO:', '    if False:'),
+ ("any key", 'or plain_chord(a[0]) not in KEYS | set(keys)', ''),
+ ("a request can allow the keys that leave the window", '    if any(never(k) for k in keys) or', '    if'),
+ ("two lines in one text", 'or re.search(r"[\\x00-\\x1f\\x7f]", a[2])', ''),
+ ("the scale is forgotten", 'at = [round(a[0] * eye.scale), round(a[1] * eye.scale)]', 'at = a[:2]'),
+ ("an old message lifts a stop", '    if note and said < note[0]:', '    if False:'),
+ ("a message from the future", '    if said > datetime.now(timezone.utc) + timedelta(minutes=1):', '    if False:'),
+ ("a time without a zone", '        if said.tzinfo is None:', '        if False:'),
+ ("a new set-up washes a stop away", '    if not stop_note(folder):  # a stop', '    if True:  # a stop'),
+ ("a new set-up trusts the PC before", '        os.remove(old)  # the print', '        pass  # the print'),
+ ("any network", 'or not address.is_private or address.is_loopback', ''),
+ ("this machine is a PC, too", ' or address.is_loopback', ''),
+ ("any user's name", '    if not PLAIN.fullmatch(a.user):', '    if False:'),
+ ("an empty mark", '    if min(len(w.strip())', '    if False and min(len(w.strip())'),
+ ("pictures for everybody", '    os.umask(0o077)', '    os.umask(0o022)'),
+ ("all pictures stay", '[:-PICTURES_KEPT]', '[:0]'),
+ ("a stop that was not written is called one", '    if not stop_note(folder):\n        raise NotSafe("The stop could', '    if False:\n        raise NotSafe("The stop could'),
+ ("the end keeps the key", '    for name in (road.KEY, road.KEY + ".pub", road.KNOWN):', '    for name in ():'),
+ ("the end keeps the pictures", '        os.remove(os.path.join(pictures, name))', '        pass'),
+ ("the program's words go round the eyes", '        eyes.words("Step %d of %d FAILED', '        print("Step %d of %d FAILED'),
+ ("the stop's words go round the eyes", '    eyes.words("stopped%s: %s"', '    print("stopped%s: %s"'),
+]] + [("road.py", *m) for m in [
+ ("another machine's print is taken", 'if code or m.group(0) not in seen.split():', 'if False:'),
+ ("a PC whose key changed is taken", '"StrictHostKeyChecking": "yes"', '"StrictHostKeyChecking": "no"'),
+ ("a dead tunnel's socket stays", '                os.remove(old)\n        settings', '                pass\n        settings'),
+ ("anybody's folder in /tmp", ' or stat.S_IMODE(s.st_mode) != 0o700', ''),
+ ("the socket is open to all", '"StreamLocalBindMask": "0177"', '"StreamLocalBindMask": "0000"'),
+ ("close closes nothing", '            run(self._ssh("-O", "exit"))', '            pass'),
+]] + [("sheet.py", *m) for m in [
+ ("every port", "'PermitOpen 127.0.0.1:%(port)d', ", ""),
+ ("any key", "'AuthorizedKeysFile __PROGRAMDATA__/ssh/windows_hands_key'", "'AuthorizedKeysFile none'"),
+]]
+ONLY = sys.argv[1:]  # none = all; a file's name = all of that file
+M = [m for m in M if not ONLY or m[0] in ONLY or any(o in m[1] for o in ONLY)]
 left = 0
 with tempfile.TemporaryDirectory() as whole:  # one copy for the whole run: a change meanwhile must not colour it
     copy_to(whole)
     PACK = Path(whole)
-    src = (PACK / "careful.py").read_text(encoding="utf-8")
-    if subprocess.run(RUN, cwd=PACK / "tests", capture_output=True).returncode:
+    if any(run(file, whole) for file in sorted({m[0] for m in M})):
         sys.exit("NOT GREEN WITHOUT A FAULT: this run would prove nothing")
-    for name, a, b in M:
+    for file, name, a, b in M:
+        src = (PACK / file).read_text(encoding="utf-8")
         if src.count(a) != 1:
-            print("NOT PLANTED (%d places): %s" % (src.count(a), name))
+            print("NOT PLANTED (%d places): %s: %s" % (src.count(a), file, name), flush=True)
             left += 1
             continue
         with tempfile.TemporaryDirectory() as d:
             copy_to(d)
-            Path(d, "careful.py").write_text(src.replace(a, b), encoding="utf-8")
+            Path(d, file).write_text(src.replace(a, b), encoding="utf-8")
             try:
-                red = subprocess.run(RUN, cwd=Path(d, "tests"), capture_output=True, timeout=60).returncode != 0
+                red = run(file, d) != 0
             except subprocess.TimeoutExpired:
                 red = True  # it no longer ends: seen, too
         left += not red
-        print("red  " if red else "GREEN, NOT CAUGHT:", name, flush=True)
+        print("red  " if red else "GREEN, NOT CAUGHT:", "%s: %s" % (file, name), flush=True)
 print(len(M), "planted,", left, "not caught or not planted")
 sys.exit(1 if left else 0)
