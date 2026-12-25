@@ -3425,7 +3425,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		env.trustedFilePaths = trustedPaths
 		env.DedupKey = coalesceBatchDedupKey(batch)
 		if firstHelp {
-			if cfg.reminderTextBudget > 0 && len(text)+2+len(helpBlock) > cfg.reminderTextBudget {
+			if cfg.reminderTextBudget > 0 && budgetLen(text)+2+len(helpBlock) > cfg.reminderTextBudget {
 				cfg.replyHelp.unmark(channel)
 				firstHelp = false
 				log.Printf("coalesce: chan=%s reply how-to withheld — batch over reminder budget %d; re-arms for a smaller delivery (gp-9gc)",
