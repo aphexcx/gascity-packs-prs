@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -11,6 +12,7 @@ const (
 	lateLineAge    = 3 * time.Minute
 	lateLineMark   = "LATE COPY, not a new message. "
 	lateLineAdvice = "Check whether it still holds before you act on it."
+	lateLineTwice  = "You may have this already: look before you act on it."
 )
 
 // lateLineSteps are the ages in minutes a mark names between three minutes and
@@ -35,12 +37,20 @@ func markLateLine(ts, text string, now time.Time) string {
 		return text
 	}
 	lead, mark := lateMark(written, now, lateLineAdvice)
-	if i := strings.Index(text, lead); i >= 0 {
-		_, rest, _ := strings.Cut(text[i:], "\n")
-		return text[:i] + mark + "\n" + rest
+	for _, at := range lateMarkLine.FindAllStringSubmatchIndex(text, -1) {
+		if start := max(at[0], at[3]); strings.HasPrefix(text[start:], lead) {
+			return text[:start] + mark + "\n" + text[at[1]:]
+		}
 	}
 	return prefixReminder(text, mark)
 }
+
+// lateMarkLine matches a mark as the adapter writes it: a whole line, in a digest
+// behind the line's own "[ts] sender: ". A sender's name and a line's text can
+// hold the same words, and those count: without them two lines can look like one.
+var lateMarkLine = regexp.MustCompile(`(?m)^(\[\d+\.\d+\] [^\n]*: )?` + regexp.QuoteMeta(lateLineMark) +
+	`(?:It was written at \S+, (?:more than )?\d+ [a-z]+ ago\. (?:` + regexp.QuoteMeta(lateLineAdvice) + `|` + regexp.QuoteMeta(lateLineTwice) + `)` +
+	`|When it was written is not known\. The adapter gave it up at \S+\.)(?:\n|\z)`)
 
 // lateMark is the one sentence that calls a copy late, on every road: here and
 // in markLateCopy. lead is its part that every try of the line has in common.
@@ -52,14 +62,10 @@ func lateMark(written, now time.Time, advice string) (lead, mark string) {
 // lineDigest identifies a line's text in a session. Two copies of a line differ
 // in their marks only, so the marks do not count.
 func lineDigest(text string) string {
-	for {
-		before, rest, found := strings.Cut(text, lateLineMark)
-		if !found {
-			return ingestionDigest(text)
-		}
-		_, rest, _ = strings.Cut(rest, "\n")
-		text = before + rest
+	if strings.Contains(text, lateLineMark) {
+		text = lateMarkLine.ReplaceAllString(text, "${1}")
 	}
+	return ingestionDigest(text)
 }
 
 // prefixReminder puts a line first in a text, inside its reminder tag.

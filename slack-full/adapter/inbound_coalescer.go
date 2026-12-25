@@ -128,6 +128,9 @@ const overCapRetryCeiling = time.Second
 // (thread preamble, mention rewrite, and files block already applied).
 type pendingChannelInbound struct {
 	inbound externalInboundMessage
+	// stall is the run of failed posts this line waits in, nil for none. In
+	// memory only.
+	stall *stallRun
 	// ctxView is the channel context the parts were rendered against
 	// (channel_context_reset.go). In memory only: a spooled or replayed
 	// entry carries none and records nothing in the context record.
@@ -339,11 +342,9 @@ type inboundCoalescer struct {
 	// which the last "urgent flush-ahead deferred" line was logged, so
 	// a mention stream during an outage logs once per backoff step.
 	urgentDeferredAt map[string]time.Duration
-	// stalled mails the operator that gc does not take a channel's lines, and
-	// stallTold holds the channels whose run of failures is told: false while
-	// the mail is on its way. nil means no mail. Called without mu held.
-	stalled   func(channel string, held int, oldest string) error
-	stallTold map[string]bool
+	// stalled mails the operator that gc does not take a channel's lines, once
+	// for each stallRun. nil means no mail. Called without mu held.
+	stalled func(channel string, held int, oldest string) error
 	// parkedDeadLetters holds entries the rejection ladder retired whose
 	// dead-letter write the hook did NOT confirm (gp-sgu7, codex r1
 	// finding 1): they sit OUT of the delivery path — never re-posted to
@@ -530,7 +531,6 @@ func newInboundCoalescer(window time.Duration, policy *deliveryPolicyRegistry) *
 		transientFailures: make(map[string]int),
 		retryNotBefore:    make(map[string]time.Time),
 		urgentDeferredAt:  make(map[string]time.Duration),
-		stallTold:         make(map[string]bool),
 		window:            window,
 		policy:            policy,
 
@@ -1225,10 +1225,11 @@ func (c *inboundCoalescer) inBackoffLocked(channel string) bool {
 // moves it out, and scheduleLocked alone pulls it in for a person's
 // line. Logs once per backoff STATE change (contract 3: the
 // first failure, each doubling, once more at the cap), naming the
-// caller's `what`. Called before restore(), whose scheduleLocked then
-// places the retry at the new deadline. Returns the count.
-func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, what string) int {
+// caller's `what`. Called before restore() of the same lines, whose
+// scheduleLocked then places the retry at the new deadline. Returns the count.
+func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, what string, lines []pendingChannelInbound) int {
 	c.mu.Lock()
+	c.failedAgainLocked(lines)
 	c.transientFailures[channel]++
 	n := c.transientFailures[channel]
 	delay, worthy := backoffLogWorthy(c.windowFor(channel), n)
@@ -1262,7 +1263,6 @@ func (c *inboundCoalescer) deliveredOK(channel string) {
 	delete(c.transientFailures, channel)
 	delete(c.retryNotBefore, channel)
 	delete(c.urgentDeferredAt, channel)
-	delete(c.stallTold, channel)
 	c.scheduleLocked(channel, time.Now().Add(c.windowFor(channel)))
 }
 
@@ -2048,8 +2048,9 @@ func (c *inboundCoalescer) post(channel string, batch []pendingChannelInbound) e
 			c.failed(channel, submitted, err)
 			c.restore(channel, remaining)
 		} else {
-			c.noteTransientFailure(channel, err, fmt.Sprintf("batch of %d failed, %d entries restored", len(seg), len(seg)+len(remaining)))
-			c.restore(channel, append(seg, remaining...))
+			all := append(seg, remaining...)
+			c.noteTransientFailure(channel, err, fmt.Sprintf("batch of %d failed, %d entries restored", len(seg), len(all)), all)
+			c.restore(channel, all)
 		}
 		return err
 	}
@@ -2292,7 +2293,7 @@ func (c *inboundCoalescer) failed(channel string, batch []pendingChannelInbound,
 		return
 	}
 	if !permanentDeliveryFailure(cause) {
-		c.noteTransientFailure(channel, cause, fmt.Sprintf("batch of %d failed, restored", len(batch)))
+		c.noteTransientFailure(channel, cause, fmt.Sprintf("batch of %d failed, restored", len(batch)), batch)
 		c.restore(channel, batch)
 		return
 	}
@@ -2374,7 +2375,7 @@ func (c *inboundCoalescer) failed(channel string, batch []pendingChannelInbound,
 		// A transient failure here is a failure like any other: the
 		// channel enters its backoff so the reaction overflow honors a
 		// deadline (codex r5 finding 2).
-		c.noteTransientFailure(channel, err, fmt.Sprintf("reaction group of %d failed behind the isolated singles, returned to the side lane", len(reactions)))
+		c.noteTransientFailure(channel, err, fmt.Sprintf("reaction group of %d failed behind the isolated singles, returned to the side lane", len(reactions)), reactions)
 		c.restore(channel, reactions)
 	}
 }
@@ -2414,7 +2415,7 @@ func (c *inboundCoalescer) isolate(channel string, msgs, rest []pendingChannelIn
 			}
 			all := append(untested, rest...)
 			c.noteTransientFailure(channel, err, fmt.Sprintf("isolation paused after %d/%d single(s); %d entries restored uncharged (the %d untested resume as single probes, never re-batched)",
-				i, len(msgs), len(all), len(untested)))
+				i, len(msgs), len(all), len(untested)), all)
 			c.restore(channel, all)
 			return true, refused
 		}
@@ -2456,6 +2457,7 @@ func (c *inboundCoalescer) charge(channel string, p pendingChannelInbound, cause
 		}
 		return
 	}
+	p.stall = nil // gc answered: a later outage is another run, also when this line is tried again
 	ts := p.inbound.ProviderMessageID
 	now := time.Now()
 	// ONE critical section reconciles the deletion tombstone and records

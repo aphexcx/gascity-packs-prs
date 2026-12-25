@@ -367,6 +367,7 @@ func (s *recoverySubmission) message() externalInboundMessage {
 }
 
 type inboundRecoveryEntry struct {
+	stall                     *stallRun              // the run this line came from; its mail spoke for it. In memory only
 	LastHeldAnswerAt          time.Time              `json:"last_held_answer_at,omitempty,omitzero"`
 	ReactionReceiptGeneration uint64                 `json:"reaction_receipt_generation,omitempty"`
 	ReplayIncludeOlder        bool                   `json:"replay_include_older,omitempty"`
@@ -811,7 +812,7 @@ func (r *inboundRecovery) isNotice(channel, ts string) bool {
 // A nil error confirms durability. On write failure recovery still owns the
 // payload AND receipt in memory, and tick retries persistence independently.
 func (r *inboundRecovery) hold(p pendingChannelInbound, receipt deliveryReceipt, rendered bool, busy ...bool) error {
-	if err := r.holdEntry(inboundRecoveryEntry{Inbound: redactInboundMessage(p.inbound), Parts: captureRecoveryParts(p), Reaction: p.reaction, Rendered: rendered, BusyReaction: len(busy) > 0 && busy[0]}, receipt); err != nil {
+	if err := r.holdEntry(inboundRecoveryEntry{Inbound: redactInboundMessage(p.inbound), Parts: captureRecoveryParts(p), Reaction: p.reaction, Rendered: rendered, BusyReaction: len(busy) > 0 && busy[0], stall: p.stall}, receipt); err != nil {
 		return err
 	}
 	if p.reaction {
@@ -2904,6 +2905,7 @@ func (r *inboundRecovery) updateNotices() {
 	r.mu.Lock()
 	now := r.now()
 	active := map[string]inboundRecoveryEntry{}
+	untold := map[string]bool{} // a channel with a held line that no stall mail spoke for
 	entries := make([]inboundRecoveryEntry, 0, len(r.state.Entries))
 	for _, e := range r.state.Entries {
 		entries = append(entries, e)
@@ -2911,6 +2913,7 @@ func (r *inboundRecovery) updateNotices() {
 			continue
 		}
 		channel := e.Inbound.Conversation.ConversationID
+		untold[channel] = untold[channel] || !e.stall.toldOperator()
 		if old, ok := active[channel]; !ok || e.HeldAt.Before(old.HeldAt) || (e.HeldAt.Equal(old.HeldAt) && compareSlackTS(e.Inbound.ProviderMessageID, old.Inbound.ProviderMessageID) < 0) {
 			active[channel] = e
 		}
@@ -3029,7 +3032,7 @@ func (r *inboundRecovery) updateNotices() {
 		text := fmt.Sprintf("Delivery has been held since %s; %s for up to %s.", n.Since.UTC().Format(time.RFC3339), action, r.bound)
 		if !n.HoldQueued && r.recordNotice != nil {
 			n.restoreMessageTS(channel, entries)
-			if !r.coalescer.toldStall(channel) {
+			if untold[channel] {
 				n.queueReport("held", text)
 			}
 			n.HoldQueued = true

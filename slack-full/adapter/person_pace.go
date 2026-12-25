@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,12 +38,47 @@ func (e inboundRecoveryEntry) dueForAPerson(now time.Time, personWaits bool) boo
 	return personWaits && e.Unanswered && e.AliasSessionID == "" && e.DeadLetteredAt.IsZero() && now.Sub(last) >= personRetryPause
 }
 
+// stallRun is a run of posts that gc did not take. The lines that waited carry it,
+// not their channel: so it ends with them, whatever way they leave the buffer.
+type stallRun struct {
+	failures int         // guarded by the coalescer's mu
+	mailed   bool        // likewise; true also while the mail is on its way
+	told     atomic.Bool // the mail went out
+}
+
+// toldOperator reports that a mail spoke for the lines of this run.
+func (s *stallRun) toldOperator() bool { return s != nil && s.told.Load() }
+
+// failedAgainLocked counts a failed post for the lines that waited for it. Lines
+// that join a run become part of it. Caller holds c.mu.
+func (c *inboundCoalescer) failedAgainLocked(lines []pendingChannelInbound) {
+	run := stallOf(lines)
+	if run == nil {
+		run = &stallRun{}
+	}
+	run.failures++
+	for i := range lines {
+		lines[i].stall = run
+	}
+}
+
+// stallOf finds the run that lines wait in. A reaction does not tell: it can lie
+// in its side lane long after the lines around it are gone.
+func stallOf(lines []pendingChannelInbound) *stallRun {
+	for _, p := range lines {
+		if !p.reaction && p.stall != nil {
+			return p.stall
+		}
+	}
+	return nil
+}
+
 // stallNewsLocked returns the call that tells the operator, once for each run
 // of failures, that gc does not take a channel's lines: at the second failure,
 // and after a mail that failed at the 4th, 8th, ... one. Caller holds c.mu.
 func (c *inboundCoalescer) stallNewsLocked(channel string) func() {
-	n := c.transientFailures[channel]
-	if _, told := c.stallTold[channel]; c.stalled == nil || told || n < 2 || n&(n-1) != 0 {
+	run := stallOf(c.pending[channel])
+	if c.stalled == nil || run == nil || run.mailed || run.failures < 2 || run.failures&(run.failures-1) != 0 {
 		return nil
 	}
 	held, oldest := 0, ""
@@ -54,31 +90,17 @@ func (c *inboundCoalescer) stallNewsLocked(channel string) func() {
 			}
 		}
 	}
-	if held == 0 {
-		return nil
-	}
-	c.stallTold[channel] = false // on its way
+	run.mailed = true
 	return func() {
-		err := c.stalled(channel, held, oldest)
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if err != nil {
+		if err := c.stalled(channel, held, oldest); err != nil {
 			log.Printf("coalesce: chan=%s stall mail: %v", channel, err)
-			delete(c.stallTold, channel)
-		} else if _, stalls := c.stallTold[channel]; stalls {
-			c.stallTold[channel] = true
+			c.mu.Lock()
+			run.mailed = false
+			c.mu.Unlock()
+			return
 		}
+		run.told.Store(true)
 	}
-}
-
-// toldStall reports that the operator already knows about a channel's stall.
-func (c *inboundCoalescer) toldStall(channel string) bool {
-	if c == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.stallTold[channel]
 }
 
 func stallMailer(cfg config) func(channel string, held int, oldest string) error {

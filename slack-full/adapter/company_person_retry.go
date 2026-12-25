@@ -319,7 +319,7 @@ func markLateCopy(ts, body string, retried, twice bool, now time.Time) string {
 	advice := "The session could not take it until now."
 	switch {
 	case twice:
-		advice = "You may have this already: look before you act on it."
+		advice = lateLineTwice
 	case late:
 		advice = lateLineAdvice
 	}

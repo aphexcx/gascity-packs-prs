@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +38,7 @@ func TestAPersonsBufferedLineIsTriedAgainWithinHalfAMinute(t *testing.T) {
 			c := newInboundCoalescer(8*time.Second, nil)
 			c.deliver = func(string, []pendingChannelInbound) error { return errGCDown }
 			c.transientFailures["C1"] = 9 // the pause is at its limit
-			c.noteTransientFailure("C1", errGCDown, "test failure")
+			c.noteTransientFailure("C1", errGCDown, "test failure", tc.failed)
 			c.restore("C1", tc.failed)
 			for _, p := range tc.joined {
 				c.enqueue("C1", p)
@@ -138,14 +139,24 @@ func TestASecondFailedHandOffIsMailedOnce(t *testing.T) {
 	}
 	reaction := testPending("C1", "100.000003", "a reaction")
 	reaction.reaction = true
-	lines := []pendingChannelInbound{testPending("C1", "100.000002", "the second"), testPending("C1", "100.000001", "the first"), reaction}
+	var lines []pendingChannelInbound
+	wait := func() {
+		lines = []pendingChannelInbound{testPending("C1", "100.000002", "the second"), testPending("C1", "100.000001", "the first"), reaction}
+	}
+	wait()
 	fail := func() {
 		c.mu.Lock()
 		delete(c.pending, "C1")
 		delete(c.reactions, "C1")
 		c.mu.Unlock()
-		c.noteTransientFailure("C1", errGCDown, "test failure")
+		c.noteTransientFailure("C1", errGCDown, "test failure", lines)
 		c.restore("C1", lines)
+	}
+	mailEnded := func() bool {
+		run := stallOf(lines)
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return run.toldOperator() || !run.mailed
 	}
 	sent := func(failures int) (out []mail) {
 		for i := 0; i < failures; i++ {
@@ -153,7 +164,7 @@ func TestASecondFailedHandOffIsMailedOnce(t *testing.T) {
 			select {
 			case m := <-mails:
 				out = append(out, m)
-				waitFor(t, "the end of the mail", func() bool { return c.toldStall("C1") != refuse.Load() })
+				waitFor(t, "the end of the mail", mailEnded)
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
@@ -166,9 +177,78 @@ func TestASecondFailedHandOffIsMailedOnce(t *testing.T) {
 		t.Fatalf("mails after nine failures = %+v, want one with two lines, the first the oldest", got)
 	}
 	c.deliveredOK("C1")
+	wait() // other lines, in another outage
 	refuse.Store(true)
 	if got := sent(9); len(got) != 3 {
 		t.Fatalf("tries of a mail that fails, in nine failures = %d, want 3: at the 2nd, 4th and 8th", len(got))
+	}
+}
+
+// Each outage is told, at its own second failure. The line of the outage before
+// can have left the buffer in any way: a run of failures ends with its lines, or
+// with an answer of gc. A reaction that waited beside them goes on waiting.
+func TestEachOutageOfAChannelIsMailed(t *testing.T) {
+	take := func(c *inboundCoalescer) []pendingChannelInbound {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		batch := c.pending["C1"]
+		delete(c.pending, "C1")
+		return batch
+	}
+	refused := func(c *inboundCoalescer) { c.failed("C1", take(c), permanent422()) }
+	first, second := testPending("C1", "100.000001", "a line"), testPending("C1", "200.000001", "another line")
+	for name, tc := range map[string]struct {
+		line   pendingChannelInbound
+		leave  func(c *inboundCoalescer)
+		oldest string // of the lines that wait in the second outage
+	}{
+		"gc delivers it": {first, func(c *inboundCoalescer) { take(c); c.deliveredOK("C1") }, "200.000001"},
+		"gc takes it and does not land it": {first, func(c *inboundCoalescer) {
+			c.failed("C1", take(c), &unvouchedDeliveryError{receipt: recoveryReceipt("r1", "s1", false)})
+		}, "200.000001"},
+		"gc refuses it": {first, refused, "200.000001"},
+		"gc refuses its file, the text is tried again": {testPendingWithAttachment("C1", "100.000001", "a line", "/tmp/a.m4a"), refused, "100.000001"},
+		"its copy with a mention carries it": {first, func(c *inboundCoalescer) {
+			if withheld := c.flushAheadOf("C1", "100.000001"); len(withheld) != 1 {
+				t.Errorf("withheld = %d lines, want 1", len(withheld))
+			}
+		}, "200.000001"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newInboundCoalescer(time.Hour, nil)
+			c.recovery, _ = round2Recovery(t)
+			c.recovery.coalescer = c
+			c.deadLetter = func(string, []pendingChannelInbound, error) bool { return true }
+			mails := make(chan string, 20)
+			c.stalled = func(_ string, _ int, oldest string) error { mails <- oldest; return nil }
+			reaction := testPending("C1", "100.000002", "a reaction")
+			reaction.reaction = true
+			c.restore("C1", []pendingChannelInbound{reaction})
+			outage := func(line pendingChannelInbound, failures int) (told []string) {
+				c.enqueue("C1", line)
+				for i := 0; i < failures; i++ {
+					batch := take(c)
+					c.mu.Lock()
+					batch = append(batch, c.reactions["C1"]...)
+					delete(c.reactions, "C1")
+					c.mu.Unlock()
+					c.failed("C1", batch, errGCDown)
+					select {
+					case oldest := <-mails:
+						told = append(told, oldest)
+					case <-time.After(50 * time.Millisecond):
+					}
+				}
+				return told
+			}
+			if told := outage(tc.line, 3); len(told) != 1 || told[0] != "100.000001" {
+				t.Fatalf("mails in the first outage = %q, want one", told)
+			}
+			tc.leave(c)
+			if told := outage(second, 2); len(told) != 1 || told[0] != tc.oldest {
+				t.Fatalf("mails in the second outage = %q, want one, at its second failure, with %s", told, tc.oldest)
+			}
+		})
 	}
 }
 
@@ -192,20 +272,36 @@ func TestTheStallMailAndTheHoldNoticeAreOne(t *testing.T) {
 			t.Errorf("the mail %q lacks %q", got, want)
 		}
 	}
-	for _, told := range []bool{false, true} {
+	told := &stallRun{}
+	told.told.Store(true)
+	for name, tc := range map[string]struct {
+		runs    []*stallRun // of the lines that gc holds
+		notices int
+	}{
+		"a line that was told":           {[]*stallRun{told}, 0},
+		"a line whose mail did not go":   {[]*stallRun{{mailed: true}}, 1},
+		"a line that never stalled":      {[]*stallRun{nil}, 1},
+		"one that was told, one was not": {[]*stallRun{told, nil}, 1},
+	} {
 		r, now := round2Recovery(t)
 		r.coalescer = newInboundCoalescer(time.Hour, nil)
-		r.coalescer.stallTold["C1"] = told
 		var phases []string
 		r.recordNotice = func(_ string, report holdNoticeReport) error {
 			phases = append(phases, report.Phase)
 			return nil
 		}
-		round2Hold(t, r, "100.000001")
+		for i, run := range tc.runs {
+			p := testPending("C1", fmt.Sprintf("100.00000%d", i+1), "a line")
+			p.stall = run
+			r.coalescer.failed("C1", []pendingChannelInbound{p}, errGCDown) // as in the buffer: the line keeps its run
+			if err := r.hold(p, recoveryReceipt("original", "s1", false), false); err != nil {
+				t.Fatal(err)
+			}
+		}
 		*now = now.Add(2 * time.Minute)
 		r.updateNotices()
-		if want := 1; told && len(phases) != 0 || !told && len(phases) != want {
-			t.Errorf("told=%t: hold notices = %q", told, phases)
+		if len(phases) != tc.notices {
+			t.Errorf("%s: hold notices = %q, want %d", name, phases, tc.notices)
 		}
 	}
 }
