@@ -98,10 +98,13 @@ type pasteGC struct {
 	// calls a success and no turn was given; queued holds their texts until
 	// readQueue or handoff. began is when the present conversation started, zero
 	// for the first one.
-	unread func(n int) bool
-	queued map[string][]string
-	began  time.Time
-	gone   bool // between two conversations: nobody is at the pane
+	unread   func(n int) bool
+	queued   map[string][]string
+	began    time.Time
+	gone     bool      // between two conversations: nobody is at the pane
+	stopped  bool      // the session goes on and writes no transcript any more
+	ended    time.Time // the end of the last turn, once endTurn wrote it
+	provider string    // of every session; "" is Claude Code
 }
 
 // leave ends every session's conversation. Until handoff nobody is at the
@@ -117,7 +120,22 @@ func (gc *pasteGC) leave() {
 func (gc *pasteGC) handoff(at time.Time) {
 	gc.mu.Lock()
 	defer gc.mu.Unlock()
-	gc.began, gc.gone, gc.queued, gc.entries = at, false, nil, map[string][]pasteEntry{}
+	gc.began, gc.gone, gc.stopped, gc.queued, gc.entries = at, false, false, nil, map[string][]pasteEntry{}
+}
+
+// endTurn writes the end of the running turn. What stands in the queue is not
+// taken up yet.
+func (gc *pasteGC) endTurn(at time.Time) {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	gc.working, gc.ended = false, at
+}
+
+func (gc *pasteGC) agent() string {
+	if gc.provider == "" {
+		return "claude-example"
+	}
+	return gc.provider
 }
 
 // readQueue gives the sessions what stood in their input queues.
@@ -270,7 +288,7 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if gc.transcript == "none" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": []any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": []any{}})
 		return
 	}
 	entry := func(i int, at time.Time, text string) map[string]any {
@@ -295,7 +313,7 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	}
 	messages := []map[string]any{entry(0, first, "an earlier turn"), answer(first)}
 	for i, e := range gc.entries[session] {
-		if !e.at.Before(first) {
+		if !e.at.Before(first) && !gc.stopped {
 			messages = append(messages, entry(i+1, e.at, e.text), answer(e.at))
 		}
 	}
@@ -303,10 +321,13 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
 			"attachment": map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "exitCode": 0, "content": h.shown, "stdout": h.whole}}, answer(h.at))
 	}
+	if !gc.ended.IsZero() && !gc.ended.Before(first) {
+		messages = append(messages, answer(gc.ended))
+	}
 	for _, m := range messages {
 		m["sessionId"] = conversation
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": messages})
 }
 
 func (gc *pasteGC) counts() (posts, landed int) {

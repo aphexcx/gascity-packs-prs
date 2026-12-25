@@ -45,6 +45,8 @@ type mentionOnlyOpen struct {
 	typedInto        string
 	atSession        bool
 	earlierSession   bool
+	pastQueue        string    // see lineLook
+	mayHave          bool      // see conversation
 	looked, nextLook time.Time // the last look that proved nothing, and the next
 	notSeen          bool      // a look found the last post nowhere; another post follows
 	inPane           bool      // the text may stand in the input line
@@ -77,11 +79,18 @@ func openMentionOnly(t *mentionOnlyTarget, ts, reminder string) {
 			t.detail = companyDetailTyped
 		}
 	}
-	o.told = t.earlier.Told
+	o.told, o.pastQueue = t.earlier.Told, t.earlier.PastQueue
 }
 
 // typed reports a line that gc typed and no turn was seen to be given.
 func (o *mentionOnlyOpen) typed() bool { return !o.typedAt.IsZero() && !o.postedAt.IsZero() }
+
+func (o *mentionOnlyOpen) typedAtOrZero() time.Time {
+	if o.typed() {
+		return o.typedAt
+	}
+	return time.Time{}
+}
 
 func (o *mentionOnlyOpen) settleTimes() (idle, busy time.Time) {
 	if o.typed() {
@@ -102,15 +111,16 @@ func (o *mentionOnlyOpen) look(cfg config, session string, inbound externalInbou
 	var talk conversation
 	where, err := findInSession(cfg, lineLook{apiBase: cfg.gcAPIBase, city: cfg.cityName, session: session,
 		now: now, matchFrom: o.oldest, coverFrom: o.lookFrom, idle: idle, busy: busy,
-		match: mentionOnlyMatch(inbound), maybe: mentionOnlyMaybe(inbound, o.replayed), talk: &talk, typed: o.typed()})
-	if o.typed() {
-		if o.typedInto == "" {
+		match: mentionOnlyMatch(inbound), maybe: mentionOnlyMaybe(inbound, o.replayed), talk: &talk, typedAt: o.typedAtOrZero(), pastQueue: o.pastQueue})
+	if o.typed() { // see TargetDelivery.saw
+		if o.typedInto == "" && talk.wasThere(o.typedAt) {
 			o.typedInto = talk.id
 		}
 		if talk.pane != paneUnread {
-			o.atSession = talk.pane == paneInputLine
+			o.atSession = talk.has(o.typedInto)
 		}
 	}
+	o.mayHave = talk.mayHave
 	return where, talk, err
 }
 
@@ -123,13 +133,13 @@ func typedMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, in
 		o.postedAt, o.lookFrom = now, now
 	}
 	o.typedAt, o.refusedAt, o.nextLook = now, time.Time{}, time.Time{}
-	where, _, err := o.look(cfg, session, inbound, now)
+	where, talk, err := o.look(cfg, session, inbound, now)
 	if where == lineLanded {
 		return mentionOnlyPost{accepted: true, asyncConfirmed: true, landed: true}
 	}
 	log.Printf("mention-only: session=%s ts=%s a line is typed and not read yet: %v", session, inbound.ProviderMessageID, err)
 	lane.keep(*t)
-	return mentionOnlyPost{uncertain: true, detail: companyDetailTyped}
+	return mentionOnlyPost{uncertain: true, detail: talk.detailTyped()}
 }
 
 // stepMentionOnly takes the next step for an open target: it asks gc about an
@@ -153,28 +163,35 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		}
 		idle, busy := o.settleTimes()
 		where, talk, err := o.look(cfg, session, inbound, began)
-		if where == lineLanded || (o.typed() && talk.noTranscriptFor(o.typedAt, began)) {
+		if where == lineLanded || (o.typed() && talk.noTranscript && began.Sub(o.typedAt) >= companyNoTranscriptAge) {
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true, landed: true}
 		}
 		o.behindCut = o.behindCut || where == lineHidden
+		if o.typed() {
+			still.detail = talk.detailTyped()
+		}
 		// Another conversation has begun since the post: the line goes to that
 		// one, once for each (toNextConversation).
-		next := where == lineOtherSession && talk.id != o.typedInto && lane.person && began.Sub(o.since) < lane.triesFor()
+		missed := o.typed() && talk.missed && talk.id != "" // gc left it in its own queue
+		next := (missed || (where == lineOtherSession && talk.id != o.typedInto)) && lane.person && began.Sub(o.since) < lane.triesFor()
 		if !next && (where == lineUnproven || where == lineOtherSession || o.inPane || (where == lineHidden && !lane.person)) {
 			log.Printf("mention-only: session=%s ts=%s still not known whether the line landed: behind_a_cut=%t %v", session, ts, where == lineHidden, err)
 			o.looked = began
 			if now := mentionOnlyNow(); now.Sub(o.since) >= companyLateLineAge {
-				if o.nextLook = lateLookAt(began, now, idle, busy); o.typed() {
+				if o.nextLook = lateLookAt(began, now, idle, busy); o.typed() || o.mayHave {
 					o.nextLook = now.Add(companyTypedLook)
 				}
 			}
 			return still
 		}
 		if next {
-			log.Printf("mention-only: session=%s ts=%s the session began anew after the line was posted, trying again typed=%t", session, ts, o.typed())
+			log.Printf("mention-only: session=%s ts=%s the session began anew after the line was posted, trying again typed=%t past_gcs_queue=%t", session, ts, o.typed(), missed)
 			t.request, o.unsure, o.earlierSession, o.inPane = nil, true, true, false
 			o.notPosted()
 			o.typedInto = talk.id
+			if missed {
+				o.pastQueue = talk.id
+			}
 			return postMentionOnlyWhenDue(cfg, lane, t, inbound)
 		}
 		if began.Sub(o.since) >= lane.triesFor() && o.triedEnough(lane, began) {
@@ -193,7 +210,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 			o.nextLook, o.notSeen = next, true
 			return still
 		}
-		o.unsure = o.unsure || o.refusedAt.IsZero()
+		o.unsure, o.earlierSession = o.unsure || o.refusedAt.IsZero(), o.earlierSession || o.typed() || o.mayHave
 		t.request = nil
 		o.notPosted()
 	}
@@ -271,7 +288,7 @@ func keepMentionOnlyOpen(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget,
 		o.refusedAt = now
 	}
 	_, busy := o.settleTimes()
-	if p.refused || !o.refusedAt.IsZero() || o.typed() || o.notSeen {
+	if p.refused || !o.refusedAt.IsZero() || o.typed() || o.mayHave || o.notSeen {
 		limit = lane.triesFor()
 	}
 	giveUp := age >= limit && !o.looked.Before(busy)
@@ -473,7 +490,7 @@ func olderMentionOnlyFirst(cfg config, session, ts string) bool {
 			if written, ok := ingestionPublishTime(other); ok && mentionOnlyNow().Sub(written) < companyLateLineAge {
 				return true
 			}
-		} else if now.id != "" && now.id != into {
+		} else if now.takesOver(into, mentionOnlyNow()) {
 			return true
 		}
 	}

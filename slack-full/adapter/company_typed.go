@@ -19,10 +19,15 @@ import (
 //     second time behind the same turn;
 //   - another conversation has begun: it is posted to that one, before newer
 //     lines, and says that the reader may have it already;
-//   - the conversation read its queue, and the line is not there: posted again.
+//   - gc's success meant that it put the line into its own queue, and it missed a
+//     turn's end or a new conversation: posted past that queue, once for each
+//     conversation;
+//   - the conversation read its queue, and the line is not there: posted again,
+//     but only when the transcript went on since it was typed. One that did not
+//     proves nothing.
 //
-// A company bot's line keeps gc's word, and so does a line for an agent whose
-// transcript gc cannot serve.
+// A company bot's line keeps gc's word, and so does a line for an agent other than
+// Claude Code whose transcript gc cannot serve.
 
 // companyTypedLook is the pace of the looks for a typed line that is older than
 // companyLateLineAge. A handoff must be seen soon.
@@ -31,7 +36,13 @@ const companyTypedLook = time.Minute
 // companyNoTranscriptAge is how long a session may take to begin its transcript.
 const companyNoTranscriptAge = 2 * time.Minute
 
-const companyDetailTyped = "typed_not_read_yet"
+const (
+	companyDetailTyped = "typed_not_read_yet"
+	// companyDetailSilent: the transcript has no entry since the line was typed.
+	companyDetailSilent = "typed_and_the_transcript_is_silent"
+	// companyDetailQueued: gc put the line into its own queue and said yes.
+	companyDetailQueued = "waits_in_gcs_queue"
+)
 
 // typed reports a line that gc typed and no turn was seen to be given.
 func (td TargetDelivery) typed() bool {
@@ -50,10 +61,7 @@ func (g *companyGateway) takeSuccess(r *IngressReceipt, surface string, td *Targ
 		td.PostedAt = now
 	}
 	where, talk, err := g.findLine(r, *td)
-	if talk.id != "" {
-		td.TypedInto = talk.id
-	}
-	td.sawPane(talk)
+	td.saw(talk)
 	if where == lineLanded {
 		td.endRead()
 		return
@@ -79,17 +87,32 @@ func (td *TargetDelivery) toNextConversation(next conversation) {
 // conversation names what a transcript belongs to, and says what the pane
 // showed. A handoff starts another one under the same session.
 type conversation struct {
-	id   string
-	pane paneSight
-	// blank: gc answered, and has no entry at all. Some agents keep no
-	// transcript that gc can serve, so nobody can see there what was read.
-	blank bool
+	id    string
+	since time.Time // its earliest entry that was read
+	pane  paneSight
+	// noTranscript: gc has not one entry of an agent that is not Claude Code.
+	// Nobody can see there what was read.
+	noTranscript bool
+	// silent: the transcript reads like that of an idle session and has no entry
+	// since the line was typed (transcriptGoesOn).
+	silent bool
+	// queued: the line stands in gc's own queue. missed: gc had a turn's end or a
+	// new conversation to give it at, and did not.
+	queued, missed bool
+	// mayHave: it began after a post with no known end, and before gc was done
+	// with that post.
+	mayHave bool
 }
 
-// noTranscriptFor reports a line typed long enough ago to a session without any
-// transcript: gc's word is all there is, and it stands.
-func (talk conversation) noTranscriptFor(typedAt, now time.Time) bool {
-	return talk.blank && !typedAt.IsZero() && now.Sub(typedAt) >= companyNoTranscriptAge
+// detailTyped is what a look at a typed line leaves on record.
+func (talk conversation) detailTyped() string {
+	switch {
+	case talk.queued:
+		return companyDetailQueued
+	case talk.silent:
+		return companyDetailSilent
+	}
+	return companyDetailTyped
 }
 
 type paneSight int
@@ -100,23 +123,52 @@ const (
 	paneInputLine                  // a live conversation
 )
 
-// sawPane keeps what a look at the pane says about a typed line.
-func (td *TargetDelivery) sawPane(talk conversation) {
+// saw keeps what a look says about a typed line. TypedInto names the conversation
+// that was there when gc typed it: one that began later has not got the line.
+func (td *TargetDelivery) saw(talk conversation) {
+	td.Detail = talk.detailTyped()
+	if td.TypedInto == "" && talk.wasThere(td.TypedAt) {
+		td.TypedInto = talk.id
+	}
 	if talk.pane != paneUnread {
-		td.AtSession = talk.pane == paneInputLine
+		td.AtSession = talk.has(td.TypedInto)
 	}
 }
 
-func conversationOf(messages []json.RawMessage) conversation {
+func (talk conversation) wasThere(typedAt time.Time) bool {
+	return talk.id != "" && !talk.since.IsZero() && !talk.since.After(typedAt)
+}
+
+// has reports whether a live conversation has a line that was typed into the one
+// of that name.
+func (talk conversation) has(typedInto string) bool {
+	return talk.pane == paneInputLine && !talk.queued && talk.id == typedInto
+}
+
+func conversationOf(messages []json.RawMessage) (talk conversation) {
 	for _, raw := range messages {
 		var e struct {
-			SessionID string `json:"sessionId"`
+			SessionID string    `json:"sessionId"`
+			Timestamp time.Time `json:"timestamp"`
 		}
-		if json.Unmarshal(raw, &e) == nil && e.SessionID != "" {
-			return conversation{id: e.SessionID}
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		if talk.id == "" {
+			talk.id = e.SessionID
+		}
+		if !e.Timestamp.IsZero() && (talk.since.IsZero() || e.Timestamp.Before(talk.since)) {
+			talk.since = e.Timestamp
 		}
 	}
-	return conversation{}
+	return talk
+}
+
+// takesOver reports whether this conversation followed the one a line was typed
+// to, so that the line goes to it before newer ones. When that did not come about
+// in the conversation's first companyLateLineAge, it holds the newer ones no more.
+func (talk conversation) takesOver(typedInto string, now time.Time) bool {
+	return talk.id != "" && typedInto != "" && talk.id != typedInto && now.Sub(talk.since) < companyLateLineAge
 }
 
 // inItsQueue reports whether a typed line still stands before newer ones in the
@@ -136,7 +188,7 @@ func (g *companyGateway) inItsQueue(r *IngressReceipt, td TargetDelivery) bool {
 	if err != nil {
 		return g.now().Sub(r.ReceivedAt) >= companyLateLineAge
 	}
-	return now.id == "" || now.id == td.TypedInto
+	return !now.takesOver(td.TypedInto, g.now())
 }
 
 // conversationNow reads which conversation a session is in.

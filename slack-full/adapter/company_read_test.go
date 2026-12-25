@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -173,14 +175,18 @@ func TestWhatShowsThatTheInputQueueWasRead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		log  []json.RawMessage
+		now  int // seconds
 		read bool
 	}{
-		{"tools answer in a turn that goes on", []json.RawMessage{assistant(0, "tool_use"), toolResult(12), assistant(13, "tool_use"), toolResult(14), assistant(15, "tool_use")}, false},
-		{"the turn ended", []json.RawMessage{assistant(0, "tool_use"), toolResult(12), assistant(13, "end_turn")}, true},
-		{"a queued line was given later", []json.RawMessage{assistant(0, "tool_use"), toolResult(12), queued(12), assistant(13, "tool_use")}, true},
-		{"a queued line was given before", []json.RawMessage{queued(5), assistant(6, "tool_use"), toolResult(12), assistant(13, "tool_use")}, false},
+		{"tools answer in a turn that goes on", []json.RawMessage{assistant(0, "tool_use"), toolResult(12), assistant(13, "tool_use"), toolResult(14), assistant(15, "tool_use")}, 9999, false},
+		{"the turn ended", []json.RawMessage{assistant(0, "tool_use"), toolResult(12), assistant(13, "end_turn")}, 14 * 60, true},
+		{"the turn ended just now", []json.RawMessage{assistant(0, "tool_use"), toolResult(12), assistant(13, "end_turn")}, 13*60 + 20, false},
+		{"the next turn began", []json.RawMessage{assistant(0, "tool_use"), assistant(13, "end_turn"), toolResult(14), assistant(14, "tool_use")}, 9999, false},
+		{"the next turn ended too", []json.RawMessage{assistant(0, "tool_use"), assistant(13, "end_turn"), assistant(14, "end_turn")}, 14 * 60, true},
+		{"a queued line was given later", []json.RawMessage{assistant(0, "tool_use"), toolResult(12), queued(12), assistant(13, "tool_use")}, 9999, true},
+		{"a queued line was given before", []json.RawMessage{queued(5), assistant(6, "tool_use"), toolResult(12), assistant(13, "tool_use")}, 9999, false},
 	} {
-		if got := sessionReadItsInput(tc.log, settled); got != tc.read {
+		if got := sessionReadItsInput(tc.log, settled, at.Add(time.Duration(tc.now)*time.Second)); got != tc.read {
 			t.Errorf("%s: read = %v, want %v", tc.name, got, tc.read)
 		}
 	}
@@ -277,7 +283,7 @@ func TestLineTypedLateHasAMomentToBeRead(t *testing.T) {
 // is typed twice and nobody is mailed about each of them.
 func TestLineForASessionWithoutATranscriptKeepsGCsWord(t *testing.T) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
-	gc.transcript = "none"
+	gc.transcript, gc.provider = "none", "example-agent"
 	h := newPersonRetryHarness(t, srv.URL, gc)
 	spy := &noticeSpy{}
 	h.gw.sendLateNotice = spy.send
@@ -292,10 +298,309 @@ func TestLineForASessionWithoutATranscriptKeepsGCsWord(t *testing.T) {
 	}
 
 	l := newOpenLane(t, func(int, string, string) string { return "" })
-	l.gc.transcript = "none"
+	l.gc.transcript, l.gc.provider = "none", "example-agent"
 	in := l.line("are you there")
 	o := l.goOn(l.first(in), in, 14, 30*time.Second)
 	if posts, _ := l.gc.counts(); len(o.delivered) != 1 || posts != 1 || len(l.mails.all()) != 0 {
 		t.Fatalf("mention-only road: delivered=%d posts=%d mails=%d, want 1, 1 and 0", len(o.delivered), posts, len(l.mails.all()))
+	}
+}
+
+// A live session can stop writing its transcript and work on for a day. Such a
+// transcript looks like that of an idle session that never got the line. It
+// proves nothing: the line is typed once, one mail says what is known, and the
+// next conversation gets it.
+func TestLineIsNotTypedAgainWhenTheTranscriptStopped(t *testing.T) {
+	const says = "transcript has no entry since"
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	gc.stopped = true
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy := &noticeSpy{}
+	h.gw.sendLateNotice = spy.send
+	origin := h.say(t, "are you there")
+	for i := 0; i < 40; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	h.mustNotBeDelivered(t, "with a transcript that stopped", origin)
+	if posts, _ := gc.counts(); posts != 1 {
+		t.Fatalf("typed %d times into a live session, want 1", posts)
+	}
+	if sent := spy.all(); len(sent) != 1 || !strings.Contains(sent[0].Body, says) {
+		t.Fatalf("mails = %+v, want one that says %q", sent, says)
+	}
+	gc.handoff(h.now())
+	for i := 0; i < 4; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, _ := gc.counts(); posts != 2 || h.status(t, origin) != ingressStatusDelivered {
+		t.Fatalf("posts=%d status=%q, want the next conversation to get it once", posts, h.status(t, origin))
+	}
+
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.stopped = true
+	in := l.line("are you there")
+	o := l.goOn(l.first(in), in, 80, 30*time.Second)
+	l.mustBeOpen(t, "mention-only road, with a transcript that stopped", o)
+	if posts, _ := l.gc.counts(); posts != 1 {
+		t.Fatalf("mention-only road: typed %d times into a live session, want 1", posts)
+	}
+	if sent := l.mails.all(); len(sent) != 1 || !strings.Contains(sent[0].Body, says) {
+		t.Fatalf("mention-only road: mails = %+v, want one that says %q", sent, says)
+	}
+}
+
+// gc's success can also say that it put the line into its own queue, which it
+// does for a session that is being replaced. It once left a line there for seven
+// hours and four conversations without one try. When gc missed a turn's end or a
+// new conversation, the adapter posts the line itself, once for each conversation.
+func TestLineThatGCLeavesInItsQueueIsPosted(t *testing.T) {
+	inQueue := func(city, text string) {
+		t.Helper()
+		data, _ := json.Marshal(map[string]any{"pending": []any{map[string]any{"message": text}}})
+		if err := os.MkdirAll(filepath.Join(city, ".gc", "nudges"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(city, ".gc", "nudges", "state.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const says = "stands in gc's own queue"
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	spy, acks := &noticeSpy{}, &ackSpy{}
+	h.gw.sendLateNotice, h.gw.visibleAcks, h.gw.reactHook = spy.send, true, acks.react
+	gc.leave()
+	origin := h.say(t, "the line of the night")
+	inQueue(h.gw.cfg.cityPath, gc.posts[0])
+	h.sweepAfter(time.Minute)
+	gc.handoff(h.now())
+	for i := 0; i < 2; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, _ := gc.counts(); posts != 1 {
+		t.Fatalf("posted %d times while gc can still give the line to the new conversation, want 1", posts)
+	}
+	if calls, _ := acks.snapshot(); len(calls) != 0 {
+		t.Fatalf("reactions = %v, want none: no session has the line", calls)
+	}
+	gc.typedAway(2) // its own post waits behind a turn, and gc's copy is still there
+	for i := 0; i < 20; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, _ := gc.counts(); posts != 2 {
+		t.Fatalf("posted %d times, want 2: once for this conversation", posts)
+	}
+	h.mustNotBeDelivered(t, "behind the turn", origin)
+	if sent := spy.all(); len(sent) != 1 {
+		t.Fatalf("%d mails, want 1", len(sent))
+	}
+	gc.readQueue(h.now())
+	h.sweepAfter(time.Minute)
+	h.sweepAfter(time.Minute)
+	if posts, landed := gc.counts(); posts != 2 || landed != 1 || h.status(t, origin) != ingressStatusDelivered {
+		t.Fatalf("posts=%d landed=%d status=%q, want 2, 1 and delivered", posts, landed, h.status(t, origin))
+	}
+
+	// While nobody is there it stays in gc's queue, and the mail says so.
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.leave()
+	in := l.line("the line of the night")
+	o := l.first(in)
+	inQueue(l.cfg.cityPath, l.gc.posts[0])
+	o = l.goOn(o, in, 20, 30*time.Second)
+	if posts, _ := l.gc.counts(); posts != 1 {
+		t.Fatalf("mention-only road: posted %d times with nobody there, want 1", posts)
+	}
+	if sent := l.mails.all(); len(sent) != 1 || !strings.Contains(sent[0].Body, says) {
+		t.Fatalf("mention-only road: mails = %+v, want one that says %q", sent, says)
+	}
+	l.gc.handoff(l.clock.now())
+	o = l.goOn(o, in, 4, 30*time.Second)
+	if posts, landed := l.gc.counts(); len(o.delivered) != 1 || posts != 2 || landed != 1 {
+		t.Fatalf("mention-only road: delivered=%d posts=%d landed=%d, want 1, 2 and 1", len(o.delivered), posts, landed)
+	}
+}
+
+// An older line that cannot be moved to the next conversation, because a pasted
+// text keeps standing in its input line, holds the newer ones for ten minutes of
+// that conversation and not for a day.
+func TestLineThatCannotMoveHoldsNewerOnesForAWhile(t *testing.T) {
+	const pasted = "an answer\n────────────\n❯ [Pasted text #1 +20 lines]\n────────────\n"
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	gc.leave()
+	h.say(t, "the older line")
+	h.sweepAfter(time.Minute)
+	gc.handoff(h.now())
+	gc.pane = pasted
+	h.advance(time.Second)
+	newer := h.say(t, "the newer line")
+	for i := 0; i < 7; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, _ := gc.counts(); posts != 1 {
+		t.Fatalf("%d posts, want the newer line to wait for the older one", posts)
+	}
+	for i := 0; i < 6; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if got := h.status(t, newer); got != ingressStatusDelivered {
+		t.Fatalf("the newer line after thirteen minutes = %q, want delivered", got)
+	}
+
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.leave()
+	l.first(l.line("the older line"))
+	l.clock.sleep(l.cfg, time.Minute)
+	l.gc.handoff(l.clock.now())
+	l.gc.pane = pasted
+	in := l.line("the newer line")
+	o := l.goOn(l.first(in), in, 14, 30*time.Second)
+	l.mustBeOpen(t, "mention-only road, after seven minutes", o)
+	if o = l.goOn(o, in, 12, 30*time.Second); len(o.delivered) != 1 {
+		t.Fatalf("mention-only road: delivered=%d after thirteen minutes, want 1", len(o.delivered))
+	}
+}
+
+// Claude writes a turn's end before it takes up what waits in its queue, and
+// prompt hooks can run in between. A look in that gap must not take the line for
+// lost: it would stand in the session twice.
+func TestLookBetweenATurnsEndAndTheQueuedLine(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	gc.typedAway(1)
+	origin := h.say(t, "are you there")
+	for i := 0; i < 3; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	gc.endTurn(h.now())
+	h.sweepAfter(10 * time.Second)
+	h.sweepAfter(20 * time.Second)
+	gc.readQueue(h.now())
+	for i := 0; i < 5; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, landed := gc.counts(); posts != 1 || landed != 1 || h.status(t, origin) != ingressStatusDelivered {
+		t.Fatalf("posts=%d landed=%d status=%q, want one post that landed", posts, landed, h.status(t, origin))
+	}
+
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.typedAway(1)
+	in := l.line("are you there")
+	o := l.goOn(l.first(in), in, 6, 30*time.Second)
+	l.gc.endTurn(l.clock.now())
+	o = l.goOn(o, in, 1, 20*time.Second)
+	l.gc.readQueue(l.clock.now())
+	o = l.goOn(o, in, 4, 30*time.Second)
+	if posts, landed := l.gc.counts(); posts != 1 || landed != 1 || len(o.delivered) != 1 {
+		t.Fatalf("mention-only road: posts=%d landed=%d delivered=%d, want 1, 1 and 1", posts, landed, len(o.delivered))
+	}
+}
+
+// A line that a turn's end passed over is posted again, and says that the session
+// may have it.
+func TestLineATurnsEndPassedOverIsPostedAgain(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	gc.typedAway(1)
+	origin := h.say(t, "are you there")
+	h.sweepAfter(time.Minute)
+	gc.mu.Lock()
+	gc.queued = nil // the pane was cleared
+	gc.mu.Unlock()
+	gc.endTurn(h.now())
+	for i := 0; i < 5; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, landed := gc.counts(); posts != 2 || landed != 1 || h.status(t, origin) != ingressStatusDelivered {
+		t.Fatalf("posts=%d landed=%d status=%q, want a second post that landed", posts, landed, h.status(t, origin))
+	}
+	if !strings.Contains(gc.landed[0], "You may have this already") {
+		t.Errorf("the second copy does not say that there was one:\n%s", gc.landed[0])
+	}
+}
+
+// Of a seat in another city gc's queue cannot be read. Its line still goes to the
+// next conversation.
+func TestLineForASeatInAnotherCityGoesToTheNextConversation(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	h.gw.cfg.companyCityAPIs = map[string]string{"elsewhere": srv.URL}
+	at := h.now()
+	td := TargetDelivery{City: "elsewhere", Session: "seat-1", Kind: wakeKindTargeted, Status: companyTargetPending, Detail: companyDetailTyped,
+		Attempts: 1, FirstPostAt: at, PostedAt: at, TypedAt: at, TypedInto: "conversation-1", RetryAt: at.Add(companyFirstLook)}
+	r := &IngressReceipt{ID: "in-x", Status: ingressStatusRouting, ReceivedAt: at, Targets: map[string]TargetDelivery{"k": td},
+		Origin: ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: slackTSFromTime(at)}}
+	h.advance(3 * time.Minute)
+	if h.gw.resolveUnknownEnd(r, &td) {
+		t.Fatal("posted again while the same conversation goes on")
+	}
+	gc.handoff(h.now())
+	h.advance(time.Minute)
+	if !h.gw.resolveUnknownEnd(r, &td) || !td.EarlierSession {
+		t.Fatalf("not posted to the next conversation: %+v", td)
+	}
+}
+
+// Between two conversations gc can serve a transcript without an entry, or none
+// at all. The line is not delivered for that, and the next conversation gets it.
+func TestLineSentWhileThereIsNoTranscriptReachesTheNextConversation(t *testing.T) {
+	for _, state := range []string{"none", "unreadable"} {
+		for _, gap := range []time.Duration{40 * time.Second, 4 * time.Minute} {
+			gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+			h := newPersonRetryHarness(t, srv.URL, gc)
+			gc.leave()
+			gc.transcript = state
+			origin := h.say(t, "the line of the night")
+			for at := time.Duration(0); at < gap; at += 20 * time.Second {
+				h.sweepAfter(20 * time.Second)
+			}
+			h.mustNotBeDelivered(t, state+", before the next conversation", origin)
+			gc.mu.Lock()
+			gc.transcript = ""
+			gc.mu.Unlock()
+			gc.handoff(h.now())
+			for i := 0; i < 5; i++ {
+				h.sweepAfter(time.Minute)
+			}
+			if posts, landed := gc.counts(); posts != 2 || landed != 1 || h.status(t, origin) != ingressStatusDelivered {
+				t.Errorf("transcript %s for %s: posts=%d landed=%d status=%q, want the next conversation to get it once", state, gap, posts, landed, h.status(t, origin))
+			}
+		}
+	}
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.leave()
+	l.gc.transcript = "none"
+	in := l.line("the line of the night")
+	o := l.goOn(l.first(in), in, 6, 30*time.Second)
+	l.mustBeOpen(t, "mention-only road, before the next conversation", o)
+	l.gc.transcript = ""
+	l.gc.handoff(l.clock.now())
+	o = l.goOn(o, in, 4, 30*time.Second)
+	if posts, landed := l.gc.counts(); posts != 2 || landed != 1 || len(o.delivered) != 1 {
+		t.Errorf("mention-only road: posts=%d landed=%d delivered=%d, want 2, 1 and 1", posts, landed, len(o.delivered))
+	}
+}
+
+// A post with no known end that woke the seat can stand in the queue of the
+// conversation it began. It is not posted again behind that one's first turn.
+func TestPostThatBeganTheConversationIsNotRepeatedBehindItsTurn(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	gc.silent = func(n int) bool { return n == 1 }
+	gc.typedAway(1)
+	gc.began = h.now().Add(20 * time.Second) // gc started the seat for it
+	origin := h.say(t, "are you there")
+	for i := 0; i < 9; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, _ := gc.counts(); posts != 1 {
+		t.Fatalf("typed %d times behind the first turn, want 1", posts)
+	}
+	gc.readQueue(h.now())
+	gc.endTurn(h.now())
+	h.sweepAfter(30 * time.Second)
+	if got := h.status(t, origin); got != ingressStatusDelivered {
+		t.Fatalf("status = %q, want delivered", got)
 	}
 }

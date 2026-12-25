@@ -778,8 +778,8 @@ func ingestionAlertRows(rows []inboundJournalRecord) []inboundJournalRecord {
 }
 
 func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string) ([]json.RawMessage, error) {
-	pages, canonical, err := readTranscriptPages(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session, nil)
-	if canonical != "" {
+	pages, from, err := readTranscriptPages(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session, nil)
+	if canonical := from.session; canonical != "" {
 		if o.resolved == nil {
 			o.resolved = map[string]string{}
 		}
@@ -788,11 +788,15 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 	return flattenTranscriptPages(pages), err
 }
 
+// transcriptSource says whose transcript was read: the session's canonical ID, once
+// a page showed it, and its provider.
+type transcriptSource struct{ session, provider string }
+
 // readTranscriptPages reads a session's transcript from its newest page back,
 // to its beginning or until enough says that the page just read suffices. The
 // pages it read come back with an error too. confirmed is the session's
 // canonical ID, once a page showed it.
-func readTranscriptPages(ctx context.Context, apiBase, city, session string, enough func(page []json.RawMessage) bool) (pages [][]json.RawMessage, confirmed string, err error) {
+func readTranscriptPages(ctx context.Context, apiBase, city, session string, enough func(page []json.RawMessage) bool) (pages [][]json.RawMessage, from transcriptSource, err error) {
 	base := fmt.Sprintf("%s/v0/city/%s/session/", apiBase, url.PathEscape(city))
 	canonical := session
 	remaining := int64(ingestionReadLimit)
@@ -805,12 +809,13 @@ func readTranscriptPages(ctx context.Context, apiBase, city, session string, eno
 		}
 		b, err := ingestionRead(ctx, base+url.PathEscape(canonical)+"/transcript?"+q.Encode(), remaining)
 		if err != nil {
-			return pages, confirmed, err
+			return pages, from, err
 		}
 		remaining -= int64(len(b))
 		var result struct {
 			ID         string            `json:"id"`
 			Format     string            `json:"format"`
+			Provider   string            `json:"provider"`
 			Messages   []json.RawMessage `json:"messages"`
 			Pagination struct {
 				HasOlder bool   `json:"has_older_messages"`
@@ -818,14 +823,15 @@ func readTranscriptPages(ctx context.Context, apiBase, city, session string, eno
 			} `json:"pagination"`
 		}
 		if err := json.Unmarshal(b, &result); err != nil {
-			return pages, confirmed, err
+			return pages, from, err
 		}
+		from.provider = result.Provider
 		if result.ID != canonical && page == 0 {
 			// Name bindings are supported by gc; authenticate their resolution
 			// separately, then pin all transcript pages to the canonical ID.
 			body, err := ingestionRead(ctx, base+url.PathEscape(session), remaining)
 			if err != nil {
-				return pages, confirmed, err
+				return pages, from, err
 			}
 			remaining -= int64(len(body))
 			var info struct {
@@ -838,20 +844,20 @@ func readTranscriptPages(ctx context.Context, apiBase, city, session string, eno
 			}
 		}
 		if result.ID == "" || result.ID != canonical || result.Format != "raw" {
-			return pages, confirmed, fmt.Errorf("transcript identity/format mismatch")
+			return pages, from, fmt.Errorf("transcript identity/format mismatch")
 		}
-		confirmed = canonical
+		from.session = canonical
 		pages = append(pages, result.Messages)
 		if !result.Pagination.HasOlder || (enough != nil && enough(result.Messages)) {
-			return pages, confirmed, nil
+			return pages, from, nil
 		}
 		cursor = result.Pagination.Before
 		if cursor == "" || seen[cursor] {
-			return pages, confirmed, fmt.Errorf("transcript older-page cursor missing or repeated")
+			return pages, from, fmt.Errorf("transcript older-page cursor missing or repeated")
 		}
 		seen[cursor] = true
 	}
-	return pages, confirmed, fmt.Errorf("transcript exceeds 64-page observation budget")
+	return pages, from, fmt.Errorf("transcript exceeds 64-page observation budget")
 }
 
 func ingestionRead(ctx context.Context, u string, limit int64) ([]byte, error) {

@@ -78,7 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a company room, a direct message to an agent's app, a group message or a mention
   on the mention-only road is now delivered when the session's transcript shows it.
   Until then it is not typed again behind the same turn, and the next conversation
-  gets it once, before newer lines. When no turn has read a line after five
+  gets it once, before newer lines. A line that gc left in its own queue past a
+  turn's end or a new conversation is posted by the adapter. When no turn has read a line after five
   minutes, one mail says so, and whether a live session has it in its queue; it was
   ten minutes, and it still is for a post with no known end. The mail of the
   observer of ingested lines says too whether a live session is there. With

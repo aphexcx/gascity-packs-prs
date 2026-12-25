@@ -659,8 +659,9 @@ line, then its transcript. Found in the transcript, the line is delivered. Found
 nowhere, it is posted again. "Nowhere" also needs that no pasted text stands in
 the input line, that the transcript reaches back to before the post, and that
 the session has read its input since. An idle session has. A session at work
-shows it when a turn ends, or when it is given another queued line: half a minute
-or more after a refusal, eight minutes or more after a post with no known end. A
+shows it when a turn ended a minute ago, or when it is given another queued line:
+half a minute or more after a refusal, eight minutes or more after a post with no
+known end. The end of a turn is written before the queue is taken up. A
 tool result does not show it: with a line typed at the start at the head of its
 queue, Claude Code reads nothing behind it before the first turn ends. Otherwise
 the line waits.
@@ -675,11 +676,24 @@ the receipt says `typed_not_read_yet`:
   time behind the same turn. Newer lines are typed behind it.
 - When another conversation has begun, the line is posted to that one, once and
   before newer lines, and says `You may have this already`.
-- When the turn ended and the line is not there, it is posted again.
+- gc's yes can also mean that it put the line into its own queue. The receipt then
+  says `waits_in_gcs_queue`. When the line still stands there after five minutes,
+  and gc had a turn's end or a new conversation to give it at, the adapter posts it
+  itself, once for each conversation. gc's copy can still come later.
+- When the turn ended, the transcript has gone on since the line was typed and the
+  line is not there, it is posted again. A live session can stop writing its
+  transcript and work on. Nobody can see there what it read, so its lines are typed
+  once and say `typed_and_the_transcript_is_silent`; the mail says so, and the next
+  conversation gets them.
 - After a day it ends as `unknown`, with a mail.
 
-A company bot's line keeps gc's word. So does every line for an agent whose
-transcript gc serves without a single entry two minutes after the line was typed.
+A company bot's line keeps gc's word. So does every line for an agent other than
+Claude Code whose transcript gc serves without a single entry two minutes after the
+line was typed.
+
+A line that was typed into a conversation that is over holds newer lines back until
+the next conversation got it, but not longer than the first ten minutes of that
+conversation.
 
 Three roads bring a person's line to a session. Company rooms, direct messages to
 an agent's own app and group messages keep this rule, and so does the mention-only
@@ -771,8 +785,9 @@ Known limits:
   is mailed about by the observer of ingested lines after the restart, and is not
   posted to the next conversation. One that a later conversation had read can be
   mailed about too, for its first copy.
-- A session whose pane shows a dialog in place of its input line counts as not
-  there: no eyes, and the mail says that no live session is known to have the line.
+- A session whose pane shows a dialog in place of its input line, and an agent other
+  than Claude Code, count as not there until the line is read: no eyes, the warning
+  sign, and a mail that says that no live session is known to have the line.
 - Lines on the mention-only road get no eyes.
 - When Claude Code shortened a prompt hook's output and the transcript does not
   hold the whole of it, a look takes every line that it does not find for one that

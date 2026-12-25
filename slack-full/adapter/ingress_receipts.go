@@ -242,12 +242,13 @@ type TargetDelivery struct {
 	// TypedAt: gc typed the text of the last post, and the session's transcript
 	// has not shown it yet. TypedInto names the conversation it was typed to.
 	// AtSession: a live conversation was at the pane when the line was last looked
-	// for, so the line stands in its queue. EarlierSession: a copy was posted to a
-	// conversation that is over (company_typed.go).
+	// for, so the line stands in its queue. EarlierSession: gc typed a copy
+	// before that this conversation or an earlier one may have (company_typed.go). PastQueue: see lineLook.
 	TypedAt        time.Time `json:"typed_at,omitzero"`
 	TypedInto      string    `json:"typed_into,omitempty"`
 	AtSession      bool      `json:"at_session,omitempty"`
 	EarlierSession bool      `json:"earlier_session,omitempty"`
+	PastQueue      string    `json:"past_queue,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.
@@ -426,10 +427,11 @@ type MentionOnlyPendingTarget struct {
 	NotThere bool `json:"not_there,omitempty"`
 	// BehindCut: see TargetDelivery.BehindCut.
 	BehindCut bool `json:"behind_cut,omitempty"`
-	// TypedAt and TypedInto: see TargetDelivery. Told: the mail about the line
+	// TypedAt, TypedInto and PastQueue: see TargetDelivery. Told: the mail about the line
 	// that is not read yet went out.
 	TypedAt   time.Time `json:"typed_at,omitzero"`
 	TypedInto string    `json:"typed_into,omitempty"`
+	PastQueue string    `json:"past_queue,omitempty"`
 	Told      bool      `json:"told,omitempty"`
 	// Run is the run of the adapter that wrote the entry. A line of this run
 	// is still the lane's, so nobody has to look for it.
