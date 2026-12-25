@@ -29,7 +29,7 @@ func twoSessionRoom(t *testing.T, has func(session string) map[string]string) co
 		messages := []any{}
 		for ts, text := range has(session) {
 			written, _ := lineWrittenAt(ts)
-			messages = append(messages, fakeUserEntry("conversation-"+session, "u-"+ts, written.Add(5*time.Second), fakeExtmsgReminder("C1", "Afik", text, ts, "")))
+			messages = append(messages, fakeUserEntry("conversation-"+session, "u-"+ts, written.Add(5*time.Second), fakeExtmsgReminder("C1", "Example", text, ts, "")))
 		}
 		json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
 	}))
