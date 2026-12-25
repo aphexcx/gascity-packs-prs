@@ -37,9 +37,10 @@ sender, its text, and the reply command.
   delivered; `gc gchat read` shows them.
 - **`[catch-up]` or `[catch-up: ...]`** at the top means the message arrived while the adapter was
   down and was recovered from history. Answer it if it still needs an answer.
-- **`[possible repeat]`** at the top means the message was queued for you once
-  before and your session did not show it. If you already acted on it, do not
-  act on it again. The line gives the time the message was sent.
+- **`[possible repeat]`** at the top means the message was sent to you before
+  and nothing showed that it reached you. If you already acted on it, do not
+  act on it again. The line gives the time the message was sent and what
+  happened.
 - A space set to `mentions` delivers messages that @mention you and a
   person's reply in a thread where you posted earlier (`gc gchat spaces`
   shows each space's setting; `gc gchat spaces --space spaces/<id> --wake

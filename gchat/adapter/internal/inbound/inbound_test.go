@@ -602,8 +602,8 @@ func TestLostResponseAndInterruptedIntent(t *testing.T) {
 	ev := event("p", "message.created", message())
 	handle(t, f, ev)
 	handle(t, f, ev)
-	if calls.Load() != 1 || f.l.Unresolved[messageName] == nil {
-		t.Fatal("lost response was not held")
+	if c := f.l.Changes[messageName]; calls.Load() != 1 || c.Status != "intent" || c.UnansweredAt.IsZero() {
+		t.Fatalf("lost response was not held in doubt: %d calls, %s %q", calls.Load(), c.Status, c.Reason)
 	}
 
 	f = setup(t)
@@ -631,8 +631,8 @@ func TestLostResponseAndInterruptedIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	handle(t, f, ev)
-	if len(f.gc.Inbound()) != 1 || f.l.Unresolved[messageName] == nil {
-		t.Fatal("interrupted POST must remain unresolved")
+	if c := f.l.Changes[messageName]; len(f.gc.Inbound()) != 1 || c.Status != "intent" || c.UnansweredAt.IsZero() {
+		t.Fatalf("interrupted POST must stay in doubt: %d POSTs, %s %q", len(f.gc.Inbound()), c.Status, c.Reason)
 	}
 }
 
@@ -846,8 +846,8 @@ func TestCancellationDuringPOSTAndWaitingPoll(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Handle did not cancel promptly")
 	}
-	if f.l.Unresolved[messageName] == nil {
-		t.Fatal("canceled in-flight POST not retained")
+	if c := f.l.Changes[messageName]; c.Status != "intent" || c.UnansweredAt.IsZero() {
+		t.Fatalf("canceled in-flight POST not kept in doubt: %s %q", c.Status, c.Reason)
 	}
 }
 
@@ -938,8 +938,9 @@ func TestMalformedDeliveryAndReceiptLookupFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			handle(t, f, event("malformed-response", "message.created", message()))
-			if f.l.Unresolved[messageName] == nil {
-				t.Fatal("malformed response did not retain uncertainty")
+			// An answer nobody can read is no answer.
+			if c := f.l.Changes[messageName]; c.UnansweredAt.IsZero() != (response != `{broken`) || (f.l.Unresolved[messageName] == nil) != (response == `{broken`) {
+				t.Fatalf("malformed response did not retain uncertainty: %s %q", c.Status, c.Reason)
 			}
 		})
 	}
