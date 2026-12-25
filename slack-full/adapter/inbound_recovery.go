@@ -367,7 +367,7 @@ func (s *recoverySubmission) message() externalInboundMessage {
 }
 
 type inboundRecoveryEntry struct {
-	stall                     *stallRun              // the run this line came from; its mail spoke for it. In memory only
+	StallTold                 bool                   `json:"stall_told,omitempty"` // a stall mail spoke for this line (stallRun)
 	LastHeldAnswerAt          time.Time              `json:"last_held_answer_at,omitempty,omitzero"`
 	ReactionReceiptGeneration uint64                 `json:"reaction_receipt_generation,omitempty"`
 	ReplayIncludeOlder        bool                   `json:"replay_include_older,omitempty"`
@@ -812,7 +812,7 @@ func (r *inboundRecovery) isNotice(channel, ts string) bool {
 // A nil error confirms durability. On write failure recovery still owns the
 // payload AND receipt in memory, and tick retries persistence independently.
 func (r *inboundRecovery) hold(p pendingChannelInbound, receipt deliveryReceipt, rendered bool, busy ...bool) error {
-	if err := r.holdEntry(inboundRecoveryEntry{Inbound: redactInboundMessage(p.inbound), Parts: captureRecoveryParts(p), Reaction: p.reaction, Rendered: rendered, BusyReaction: len(busy) > 0 && busy[0], stall: p.stall}, receipt); err != nil {
+	if err := r.holdEntry(inboundRecoveryEntry{Inbound: redactInboundMessage(p.inbound), Parts: captureRecoveryParts(p), Reaction: p.reaction, Rendered: rendered, BusyReaction: len(busy) > 0 && busy[0], StallTold: p.stall.toldOperator()}, receipt); err != nil {
 		return err
 	}
 	if p.reaction {
@@ -1008,7 +1008,7 @@ func (r *inboundRecovery) holdRoomMembersLocked(e inboundRecoveryEntry, missed [
 		child := inboundRecoveryEntry{
 			Inbound: msg, TrustedFilePaths: e.TrustedFilePaths, RoomRetry: true,
 			AliasSessionID: id, AliasBody: body, TargetSessions: []string{id},
-			OriginalReceiptID: e.OriginalReceiptID, HeldAt: e.HeldAt, NextAttemptAt: r.now(), stall: e.stall,
+			OriginalReceiptID: e.OriginalReceiptID, HeldAt: e.HeldAt, NextAttemptAt: r.now(), StallTold: e.StallTold,
 		}
 		if e.PendingReceiptID != "" {
 			child.PendingReceipt, child.PendingReceiptID = true, e.PendingReceiptID
@@ -2913,7 +2913,7 @@ func (r *inboundRecovery) updateNotices() {
 			continue
 		}
 		channel := e.Inbound.Conversation.ConversationID
-		untold[channel] = untold[channel] || !e.stall.toldOperator()
+		untold[channel] = untold[channel] || !e.StallTold
 		if old, ok := active[channel]; !ok || e.HeldAt.Before(old.HeldAt) || (e.HeldAt.Equal(old.HeldAt) && compareSlackTS(e.Inbound.ProviderMessageID, old.Inbound.ProviderMessageID) < 0) {
 			active[channel] = e
 		}

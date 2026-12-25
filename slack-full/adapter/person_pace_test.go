@@ -331,11 +331,11 @@ func TestAToldLineStaysToldOnItsWayToTheHoldLoop(t *testing.T) {
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, botMentionEnvelope(t, "app_mention", "Ev1", "C1", ts, "", "<@UBOT> a line", true), func() {})
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.state.Entries["C1|"+ts]; !ok || e.stall != told {
+	if e, ok := r.state.Entries["C1|"+ts]; !ok || !e.StallTold {
 		t.Errorf("held = %t: the line forgot its run on the way of its mention copy", ok)
 	}
-	r.holdRoomMembersLocked(inboundRecoveryEntry{Inbound: testPending("C2", "100.000001", "a line").inbound, stall: told}, []string{"s2"})
-	if e, ok := r.state.Entries["C2|100.000001|alias:s2"]; !ok || e.stall != told {
+	r.holdRoomMembersLocked(inboundRecoveryEntry{Inbound: testPending("C2", "100.000001", "a line").inbound, StallTold: true}, []string{"s2"})
+	if e, ok := r.state.Entries["C2|100.000001|alias:s2"]; !ok || !e.StallTold {
 		t.Errorf("held = %t: the line forgot its run on the way to one session", ok)
 	}
 }
