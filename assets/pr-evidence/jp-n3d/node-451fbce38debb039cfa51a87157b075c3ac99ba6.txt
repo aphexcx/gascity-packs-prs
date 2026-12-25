@@ -428,7 +428,7 @@ test at test/liveness-reconnect.test.js:189:3
   
   200 !== 409
   
-      at TestContext.<anonymous> (file:///Users/tailor64s-macbook-pro/city/.worktrees/gascity-packs/lane-implementation-worker-codex-packs/wecom/adapter/test/liveness-reconnect.test.js:213:12)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-packs/wecom/adapter/test/liveness-reconnect.test.js:213:12)
       at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
       at async Test.run (node:internal/test_runner/test:1404:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:969:7) {
@@ -446,7 +446,7 @@ test at test/liveness-reconnect.test.js:189:3
   
   200 !== 409
   
-      at TestContext.<anonymous> (file:///Users/tailor64s-macbook-pro/city/.worktrees/gascity-packs/lane-implementation-worker-codex-packs/wecom/adapter/test/liveness-reconnect.test.js:213:12)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-packs/wecom/adapter/test/liveness-reconnect.test.js:213:12)
       at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
       at async Test.run (node:internal/test_runner/test:1404:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:969:7) {
@@ -464,7 +464,7 @@ test at test/liveness-reconnect.test.js:657:1
   
   200 !== 409
   
-      at TestContext.<anonymous> (file:///Users/tailor64s-macbook-pro/city/.worktrees/gascity-packs/lane-implementation-worker-codex-packs/wecom/adapter/test/liveness-reconnect.test.js:680:10)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-packs/wecom/adapter/test/liveness-reconnect.test.js:680:10)
       at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
       at async Test.run (node:internal/test_runner/test:1404:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:969:7) {

@@ -77,7 +77,7 @@ E        +  where 1 = CompletedProcess(args=['/Users/example-user/city/.gc/shims
 tests/test_pack.py:17: AssertionError
 ________ test_command_order_and_doctor_work_through_a_directory_symlink ________
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-193/test_command_order_and_doctor_0')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-193/test_command_order_and_doctor_0')
 
     def test_command_order_and_doctor_work_through_a_directory_symlink(tmp_path):
         link = tmp_path / "linked-pack"
@@ -88,11 +88,11 @@ tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/p
             result = subprocess.run([str(script), "--help"], env=env, capture_output=True, text=True)
             assert result.returncode == 0
 >           assert result.stdout.strip(), f"{script} silently skipped its entrypoint"
-E           AssertionError: /private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-193/test_command_order_and_doctor_0/linked-pack/commands/status/../status.sh silently skipped its entrypoint
+E           AssertionError: /private/var/folders/xx/example/T/pytest-of-example-user/pytest-193/test_command_order_and_doctor_0/linked-pack/commands/status/../status.sh silently skipped its entrypoint
 E           assert ''
 E            +  where '' = <built-in method strip of str object at 0x1046328b0>()
 E            +    where <built-in method strip of str object at 0x1046328b0> = ''.strip
-E            +      where '' = CompletedProcess(args=['/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-193/test_command_order_and_doctor_0/linked-pack/commands/status/../status.sh', '--help'], returncode=0, stdout='', stderr='').stdout
+E            +      where '' = CompletedProcess(args=['/private/var/folders/xx/example/T/pytest-of-example-user/pytest-193/test_command_order_and_doctor_0/linked-pack/commands/status/../status.sh', '--help'], returncode=0, stdout='', stderr='').stdout
 
 tests/test_pack.py:62: AssertionError
 =========================== short test summary info ============================

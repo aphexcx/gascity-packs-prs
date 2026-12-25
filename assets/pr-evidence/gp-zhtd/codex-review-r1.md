@@ -44,18 +44,18 @@
 
 Found three major regressions and one minor issue in `52cbd2f8…80c72779`.
 
-1. **Major — Attachment descriptions can disappear in minimal mention-only deliveries.** [injection_mode.go:122](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/injection_mode.go:122)
+1. **Major — Attachment descriptions can disappear in minimal mention-only deliveries.** [injection_mode.go:122](/var/folders/xx/example/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/injection_mode.go:122)
    `runMentionOnlyTargets` appends company-room file descriptions to `msg.Text`, without structured attachments. This new call treats that entire string as trimmable body. With a caption exceeding the default 3,500-byte budget, every attachment description can be removed. Preserve file descriptions in the renderer’s protected `files` argument and cover an oversized caption with attachments.
 
-2. **Major — Reaction lookups now paginate entire threads.** [thread_context.go:560](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/thread_context.go:560)
+2. **Major — Reaction lookups now paginate entire threads.** [thread_context.go:560](/var/folders/xx/example/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/thread_context.go:560)
    `fetchReactionTargetContext` still calls this helper with `limit=3`, expecting a small lookup of the reacted-to message. The new loop instead traverses the entire thread in three-message pages, including in default full mode. This amplifies Slack requests; any later-page failure or the four-second deadline discards a target already obtained on page one. Give reaction lookup a separate fetch that stops once it finds the target.
 
-3. **Major — Cached anchors continue quoting edited or deleted parents.** [main.go:4334](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/main.go:4334)
+3. **Major — Cached anchors continue quoting edited or deleted parents.** [main.go:4334](/var/folders/xx/example/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/main.go:4334)
    Minimal mode reuses the cached parent excerpt for up to seven days. However, `message_changed` is dropped and `message_deleted` only updates the coalescer; neither invalidates this cache. Subsequent replies therefore quote superseded or withdrawn text—even after a buffered root was replaced with a deletion notice. Invalidate cached parents on edits/deletions and fall back to the thread ID until refreshed.
 
-4. **Minor — Reaction context pointers use a non-message timestamp.** [injection_mode.go:50](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/injection_mode.go:50)
+4. **Minor — Reaction context pointers use a non-message timestamp.** [injection_mode.go:50](/var/folders/xx/example/T/codex-gate-tree.5qinqf/tree/slack-full/adapter/injection_mode.go:50)
    Coalesced reactions also enter this renderer. For reactions on top-level messages, `ReplyToMessageID` is empty and `ProviderMessageID` is the reaction’s `event_ts`. The generated `--thread-ts` therefore identifies no Slack message. Carry the reacted-to message timestamp separately, or emit a channel-only pointer.
 
-Tests/builds: **not run (sandbox)**. [Committed validation evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.5qinqf/tree/assets/pr-evidence/gp-zhtd/validation.md) reports 1,388 top-level adapter tests passing under race detection, adapter/CLI vet passing, and Python tests at 822 passed / 2 skipped. The identified scenarios lack regression coverage.
+Tests/builds: **not run (sandbox)**. [Committed validation evidence](/var/folders/xx/example/T/codex-gate-tree.5qinqf/tree/assets/pr-evidence/gp-zhtd/validation.md) reports 1,388 top-level adapter tests passing under race detection, adapter/CLI vet passing, and Python tests at 822 passed / 2 skipped. The identified scenarios lack regression coverage.
 
 VERDICT: BLOCK

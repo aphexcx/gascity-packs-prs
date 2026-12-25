@@ -66,7 +66,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
         self.assertIn("failed validation", result.stderr)
         self.assertIn("error:", result.stderr)
 >       self.assertIn("status", result.stderr)
-E       AssertionError: 'status' not found in 'build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmpnch_mv_3/requirements.md failed validation\nerror: PyYAML is required to parse build artifacts\n'
+E       AssertionError: 'status' not found in 'build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmpnch_mv_3/requirements.md failed validation\nerror: PyYAML is required to parse build artifacts\n'
 
 gascity/tests/test_formula_assets.py:6353: AssertionError
 _ FormulaAssetTests.test_build_artifact_check_derives_rig_root_from_installed_script_when_env_is_unset _
@@ -116,7 +116,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmpob4mg565/rig/.gc/inference-gate/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmpob4mg565/rig/.gc/inference-gate/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6130: AssertionError
@@ -162,7 +162,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmpmyzn9gfd/rig/.gc/inference-gate/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmpmyzn9gfd/rig/.gc/inference-gate/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6287: AssertionError
@@ -189,7 +189,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmp2l_9zh9i/rig/.gc/inference-gate/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmp2l_9zh9i/rig/.gc/inference-gate/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6224: AssertionError
@@ -216,7 +216,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmp8wzwbwv1/rig/.gc/inference-gate/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmp8wzwbwv1/rig/.gc/inference-gate/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6181: AssertionError
@@ -245,7 +245,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmp92fwvhja/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmp92fwvhja/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6018: AssertionError
@@ -287,7 +287,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmpgqevtsa9/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmpgqevtsa9/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6324: AssertionError
@@ -314,7 +314,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmplj0hg9wz/rig/.gc/inference-gate/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmplj0hg9wz/rig/.gc/inference-gate/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6202: AssertionError
@@ -353,7 +353,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmp479gv442/rig/.gc/inference-gate/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmp479gv442/rig/.gc/inference-gate/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6051: AssertionError
@@ -393,7 +393,7 @@ self = <test_formula_assets.FormulaAssetTests testMethod=test_build_artifact_che
             )
     
 >       self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmpj_3gr85r/rig/.gc/inference-gate/requirements.md failed validation
+E       AssertionError: 1 != 0 : build-artifact-check: schema=gc.build.requirements.v1 path=/var/folders/xx/example/T/tmpj_3gr85r/rig/.gc/inference-gate/requirements.md failed validation
 E       error: PyYAML is required to parse build artifacts
 
 gascity/tests/test_formula_assets.py:6085: AssertionError

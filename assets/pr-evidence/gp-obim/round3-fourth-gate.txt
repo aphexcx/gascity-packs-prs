@@ -8,7 +8,7 @@
 #  slack-full/adapter/publish_receipts_test.go  | 32 ++++++++++++++++++++++----------
 #  6 files changed, 105 insertions(+), 20 deletions(-)
 
-- **Major — URL changes can be falsely confirmed.** [publish_readback_match.go:506](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.Mgulx4/tree/slack-full/adapter/publish_readback_match.go:506): The suffix can end at another returned link, before the source URI ends. For posted `*https://a.co/*:id:@U123/x*` and readback `*<https://a.co/>*:ok:<@U123>/x*`, the new branch treats `*:id:` as trailing formatting and permits its emoji folding. The remaining `/x*` matches, so changed URL text is confirmed as delivered; the base rejects it. Preserve literal validation across embedded link spans before allowing this early exit, and add this regression case.
+- **Major — URL changes can be falsely confirmed.** [publish_readback_match.go:506](/var/folders/xx/example/T/codex-gate-tree.Mgulx4/tree/slack-full/adapter/publish_readback_match.go:506): The suffix can end at another returned link, before the source URI ends. For posted `*https://a.co/*:id:@U123/x*` and readback `*<https://a.co/>*:ok:<@U123>/x*`, the new branch treats `*:id:` as trailing formatting and permits its emoji folding. The remaining `/x*` matches, so changed URL text is confirmed as delivered; the base rejects it. Preserve literal validation across embedded link spans before allowing this early exit, and add this regression case.
 
 Tests were not run under the read-only gate.
 

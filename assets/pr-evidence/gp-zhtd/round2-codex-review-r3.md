@@ -21,6 +21,6 @@ No actionable correctness or regression findings in `10a9c912..941f4d96`.
 
 Read all 13 changed files and traced recovery through human, peer, and batched delivery paths. The cap preserves the truncation marker, respects the byte budget, and retains original items for retries.
 
-Tests: **not run (sandbox)**. [Committed evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.9ffiVm/tree/assets/pr-evidence/gp-zhtd/round2-validation.md) records the focused race run passing after this fix: 7 top-level tests, 24 including subtests. The full race suite and vet passed before this follow-up.
+Tests: **not run (sandbox)**. [Committed evidence](/var/folders/xx/example/T/codex-gate-tree.9ffiVm/tree/assets/pr-evidence/gp-zhtd/round2-validation.md) records the focused race run passing after this fix: 7 top-level tests, 24 including subtests. The full race suite and vet passed before this follow-up.
 
 VERDICT: CLEAN

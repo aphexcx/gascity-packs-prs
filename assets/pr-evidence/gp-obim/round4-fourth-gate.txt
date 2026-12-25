@@ -6,7 +6,7 @@
 #  slack-full/adapter/publish_readback_test.go  | 164 ++++++++++++++++++++++++++-
 #  4 files changed, 369 insertions(+), 212 deletions(-)
 
-- **Major — [publish_readback_match.go:521](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.4KgmQG/tree/slack-full/adapter/publish_readback_match.go:521): Internal query emoji can hide changed URL parameters.** For posted `https://a.co/?q=🎉&id=:id:`, the new matcher accepts `<https://a.co/?q=>🎉&id=:ok:`. The backward scan treats the emoji as a URL boundary because `&id=` does not set `pathAfter`; the remaining query then receives lossy emoji matching, equating `:id:` with `:ok:`. The base rejects this mismatch. Preserve URL protection across query continuations and add this negative regression case.
+- **Major — [publish_readback_match.go:521](/var/folders/xx/example/T/codex-gate-tree.4KgmQG/tree/slack-full/adapter/publish_readback_match.go:521): Internal query emoji can hide changed URL parameters.** For posted `https://a.co/?q=🎉&id=:id:`, the new matcher accepts `<https://a.co/?q=>🎉&id=:ok:`. The backward scan treats the emoji as a URL boundary because `&id=` does not set `pathAfter`; the remaining query then receives lossy emoji matching, equating `:id:` with `:ok:`. The base rejects this mismatch. Preserve URL protection across query continuations and add this negative regression case.
 
 Tests could not run because the read-only sandbox prevents Go from creating its build directory.
 

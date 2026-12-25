@@ -13,7 +13,7 @@ Command: env -u GC_TEMPLATE uv run --no-project --with pytest python -m pytest s
 ____ test_company_explicit_target_checks_all_session_identities[ollie-main] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x107f148a0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-394/test_company_explicit_target_c1')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-394/test_company_explicit_target_c1')
 bound_identity = 'ollie-main'
 
     @pytest.mark.parametrize("bound_identity", [
@@ -75,7 +75,7 @@ slack-full/scripts/slack_chat_reply_current.py:328: SystemExit
 ___ test_company_explicit_target_checks_all_session_identities[ollie-alias] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x107cf0910>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-394/test_company_explicit_target_c2')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-394/test_company_explicit_target_c2')
 bound_identity = 'ollie-alias'
 
     @pytest.mark.parametrize("bound_identity", [
@@ -137,7 +137,7 @@ slack-full/scripts/slack_chat_reply_current.py:328: SystemExit
 __ test_company_explicit_target_checks_all_session_identities[ollie-reported] __
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1081c5080>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-394/test_company_explicit_target_c3')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-394/test_company_explicit_target_c3')
 bound_identity = 'ollie-reported'
 
     @pytest.mark.parametrize("bound_identity", [

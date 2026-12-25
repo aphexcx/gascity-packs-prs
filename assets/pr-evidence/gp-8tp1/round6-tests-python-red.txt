@@ -15,7 +15,7 @@ Exit: 1
 _ test_company_selector_refuses_conflicting_bound_target[C_INBOUND-gc---origin-ts-1700000000.000001] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b943310>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_0')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_0')
 selector = '--origin-ts', value = '1700000000.000001', channel = 'C_INBOUND'
 via = 'gc'
 
@@ -63,7 +63,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1899: Failed
 _ test_company_selector_refuses_conflicting_bound_target[C_INBOUND-gc---origin-ts-1700000000.000500] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b18fe70>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_1')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_1')
 selector = '--origin-ts', value = '1700000000.000500', channel = 'C_INBOUND'
 via = 'gc'
 
@@ -111,7 +111,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1899: Failed
 _ test_company_selector_refuses_conflicting_bound_target[C_INBOUND-gc---turn-ref-gct-aaaaaaaaaaaaaaaaaaaa] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b296a50>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_2')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_2')
 selector = '--turn-ref', value = 'gct-aaaaaaaaaaaaaaaaaaaa'
 channel = 'C_INBOUND', via = 'gc'
 
@@ -159,7 +159,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1899: Failed
 _ test_company_selector_refuses_conflicting_bound_target[C_INBOUND-gc---kind-room] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10ba2b230>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_3')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_3')
 selector = '--kind', value = 'room', channel = 'C_INBOUND', via = 'gc'
 
     @pytest.mark.parametrize("selector,value", [
@@ -206,7 +206,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1899: Failed
 _ test_company_selector_refuses_conflicting_bound_target[C0AAAAAAA-adapter---origin-ts-1700000000.000001] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b96a6d0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_4')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_4')
 selector = '--origin-ts', value = '1700000000.000001', channel = 'C0AAAAAAA'
 via = 'adapter'
 
@@ -254,7 +254,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1899: Failed
 _ test_company_selector_refuses_conflicting_bound_target[C0AAAAAAA-adapter---origin-ts-1700000000.000500] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b7d6820>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_5')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_5')
 selector = '--origin-ts', value = '1700000000.000500', channel = 'C0AAAAAAA'
 via = 'adapter'
 
@@ -302,7 +302,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1899: Failed
 _ test_company_selector_refuses_conflicting_bound_target[C0AAAAAAA-adapter---turn-ref-gct-aaaaaaaaaaaaaaaaaaaa] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b23db70>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_6')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_6')
 selector = '--turn-ref', value = 'gct-aaaaaaaaaaaaaaaaaaaa'
 channel = 'C0AAAAAAA', via = 'adapter'
 
@@ -350,7 +350,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1899: Failed
 _ test_company_selector_refuses_conflicting_bound_target[C0AAAAAAA-adapter---kind-room] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b5f00c0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_7')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-402/test_company_selector_refuses_7')
 selector = '--kind', value = 'room', channel = 'C0AAAAAAA', via = 'adapter'
 
     @pytest.mark.parametrize("selector,value", [

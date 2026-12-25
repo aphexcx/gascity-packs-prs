@@ -18,7 +18,7 @@ kingbootoshi/facetime-bridge, HEAD `ad1948b`),
 `assets/research/facetime-bridge-video-transcript-2026-08-27.txt`, the pinned upstream source
 (`native/Actions.swift`, `native/StateClassifier.swift`, `src/config.ts`, `src/cli.ts`,
 `src/commands/doctor.ts` at `ad1948b`), and the mayor's in-thread constraints (C0EXAMPLE14
-1787872593 + 1787873009), which this spec treats as fixed requirements.
+1700010090 + 1700010105), which this spec treats as fixed requirements.
 
 ## 1. What it is (and is not)
 

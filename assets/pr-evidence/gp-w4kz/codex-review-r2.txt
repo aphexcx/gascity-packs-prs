@@ -54,7 +54,7 @@
 #  gchat/tests/test_commands.py                           |  37 +++++-
 #  50 files changed, 1345 insertions(+), 29 deletions(-)
 
-- **MINOR — Shell and adapter can select different authentication modes** at [gchat/commands/runtime.sh:37](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.CsHNjA/tree/gchat/commands/runtime.sh:37). Restoring every inherited export also restores `GCHAT_TOKEN_SOURCE`, while Go’s `config.Load` reads that setting exclusively from the env file. For example, inherited `oauth` with file-configured `keyholder` now bypasses enrollment and makes doctor require the wrong credential. Previously, sourcing the file kept these paths aligned. Restrict restoration to supported overrides, or make shell consumers use the adapter’s effective configuration. Add coverage for conflicting inherited token-source values.
+- **MINOR — Shell and adapter can select different authentication modes** at [gchat/commands/runtime.sh:37](/var/folders/xx/example/T/codex-gate-tree.CsHNjA/tree/gchat/commands/runtime.sh:37). Restoring every inherited export also restores `GCHAT_TOKEN_SOURCE`, while Go’s `config.Load` reads that setting exclusively from the env file. For example, inherited `oauth` with file-configured `keyholder` now bypasses enrollment and makes doctor require the wrong credential. Previously, sourcing the file kept these paths aligned. Restrict restoration to supported overrides, or make shell consumers use the adapter’s effective configuration. Add coverage for conflicting inherited token-source values.
 
 All changed files were read in full. No critical or major findings.
 

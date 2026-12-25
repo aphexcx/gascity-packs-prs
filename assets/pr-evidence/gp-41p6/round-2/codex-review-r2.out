@@ -24,6 +24,6 @@
 
 No actionable correctness or regression findings in `a648f8ee..f0375e56`. Reviewed all 18 changed files and traced the affected callers, journal reconstruction, retention, alerting, and tests.
 
-Tests: **not run (sandbox)**. [Committed evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.xPpNty/tree/assets/pr-evidence/gp-41p6/round-2/test-results.json) records 97 focused passes with one opt-in skip, plus passing adapter/CLI race suites, vet, and Python tests.
+Tests: **not run (sandbox)**. [Committed evidence](/var/folders/xx/example/T/codex-gate-tree.xPpNty/tree/assets/pr-evidence/gp-41p6/round-2/test-results.json) records 97 focused passes with one opt-in skip, plus passing adapter/CLI race suites, vet, and Python tests.
 
 VERDICT: CLEAN

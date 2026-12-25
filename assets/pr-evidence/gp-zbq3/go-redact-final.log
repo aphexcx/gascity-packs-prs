@@ -50,8 +50,8 @@
 === RUN   TestSharedFixtures/slack-permalink-secret-host
 === RUN   TestSharedFixtures/slack-permalink-prepended-base64
 === RUN   TestSharedFixtures/slack-permalink-base64-host
-=== RUN   TestSharedFixtures/x-live-1792810032-shape
-=== RUN   TestSharedFixtures/x-live-1793017482-shape
+=== RUN   TestSharedFixtures/x-live-shape-1
+=== RUN   TestSharedFixtures/x-live-shape-2
 === RUN   TestSharedFixtures/x-path-and-query
 === RUN   TestSharedFixtures/x-upper-host
 === RUN   TestSharedFixtures/x-ascii-whitespace-boundaries
@@ -125,8 +125,8 @@
     --- PASS: TestSharedFixtures/slack-permalink-secret-host (0.00s)
     --- PASS: TestSharedFixtures/slack-permalink-prepended-base64 (0.00s)
     --- PASS: TestSharedFixtures/slack-permalink-base64-host (0.00s)
-    --- PASS: TestSharedFixtures/x-live-1792810032-shape (0.00s)
-    --- PASS: TestSharedFixtures/x-live-1793017482-shape (0.00s)
+    --- PASS: TestSharedFixtures/x-live-shape-1 (0.00s)
+    --- PASS: TestSharedFixtures/x-live-shape-2 (0.00s)
     --- PASS: TestSharedFixtures/x-path-and-query (0.00s)
     --- PASS: TestSharedFixtures/x-upper-host (0.00s)
     --- PASS: TestSharedFixtures/x-ascii-whitespace-boundaries (0.00s)

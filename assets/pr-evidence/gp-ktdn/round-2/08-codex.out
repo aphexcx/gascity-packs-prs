@@ -29,7 +29,7 @@
 
 No actionable correctness or regression findings in `eae795ac..8e56df88`.
 
-Tests/builds: **not run (sandbox)**. Committed [worker evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.JE7Wy7/tree/assets/pr-evidence/gp-ktdn/round-2/README.md:79) reports:
+Tests/builds: **not run (sandbox)**. Committed [worker evidence](/var/folders/xx/example/T/codex-gate-tree.JE7Wy7/tree/assets/pr-evidence/gp-ktdn/round-2/README.md:79) reports:
 
 - Focused registration: 42 passed.
 - Adapter race suite: 12,876 passed, 3 skipped.

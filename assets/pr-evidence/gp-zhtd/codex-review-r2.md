@@ -55,7 +55,7 @@
 #  slack-full/tests/test_replay_minimal_injections.py           |  43 ++++
 #  51 files changed, 2712 insertions(+), 71 deletions(-)
 
-- **Minor — minimal reminders exceed the configured text budget** at [slack-full/adapter/injection_mode.go:50](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.8AH1Om/tree/slack-full/adapter/injection_mode.go:50). The composer fits the message to `SLACK_REMINDER_TEXT_BUDGET`, then line 55 appends the context command. A long plain-text message therefore exceeds the limit even when its protected content fits. Include the pointer in the budget calculation and add a boundary-length regression test.
+- **Minor — minimal reminders exceed the configured text budget** at [slack-full/adapter/injection_mode.go:50](/var/folders/xx/example/T/codex-gate-tree.8AH1Om/tree/slack-full/adapter/injection_mode.go:50). The composer fits the message to `SLACK_REMINDER_TEXT_BUDGET`, then line 55 appends the context command. A long plain-text message therefore exceeds the limit even when its protected content fits. Include the pointer in the budget calculation and add a boundary-length regression test.
 
 No critical or major findings in the specified delta.
 

@@ -45,8 +45,8 @@
 
 One minor finding; no critical or major regressions found.
 
-- **MINOR — Recovery clipping can exceed the reminder budget** — [injection_mode.go:182](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.KCauQJ/tree/slack-full/adapter/injection_mode.go:182). When a long failed post has 2,005 bytes available, this branch builds a 2,005-byte excerpt including its marker. The peer formatter then clips it again to 2,000 bytes and appends its own 15-byte marker. The reminder exceeds budget by 10 bytes, and the recovery notice is cut. Account for the formatter’s limit and verify the final rendered length before returning the item as included.
+- **MINOR — Recovery clipping can exceed the reminder budget** — [injection_mode.go:182](/var/folders/xx/example/T/codex-gate-tree.KCauQJ/tree/slack-full/adapter/injection_mode.go:182). When a long failed post has 2,005 bytes available, this branch builds a 2,005-byte excerpt including its marker. The peer formatter then clips it again to 2,000 bytes and appends its own 15-byte marker. The reminder exceeds budget by 10 bytes, and the recovery notice is cut. Account for the formatter’s limit and verify the final rendered length before returning the item as included.
 
-Tests: **not run (sandbox)**. [Committed worker evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.KCauQJ/tree/assets/pr-evidence/gp-zhtd/round2-validation.md) records 1,402 adapter tests passing under the race detector, adapter/CLI vet passing, and 822 Python tests passing. The full race run preceded the final one-line fix; its subsequent targeted race run passed 7 tests, including 17 subtests.
+Tests: **not run (sandbox)**. [Committed worker evidence](/var/folders/xx/example/T/codex-gate-tree.KCauQJ/tree/assets/pr-evidence/gp-zhtd/round2-validation.md) records 1,402 adapter tests passing under the race detector, adapter/CLI vet passing, and 822 Python tests passing. The full race run preceded the final one-line fix; its subsequent targeted race run passed 7 tests, including 17 subtests.
 
 VERDICT: CLEAN

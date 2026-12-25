@@ -20,7 +20,7 @@
 #  slack-full/tests/test_slack_redact.py                      |  4 ++-
 #  18 files changed, 392 insertions(+), 23 deletions(-)
 
-- **Minor — Same-rule overlap breaks idempotence.** At [redact.go:114](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.DJkYGl/tree/slack-full/adapter/redact/redact.go:114), base64 matches are excluded from blockers. For 40 `Z` characters immediately followed by `https://example.slack.com/archives/C0123456789/p1700000000000100`, the first pass redacts the prefix, consuming `https`, while exempting the permalink path. A second pass then redacts that path. Python has the same issue. Invalidate exemptions when a retained same-rule match crosses the allowed span, and add a shared regression fixture.
+- **Minor — Same-rule overlap breaks idempotence.** At [redact.go:114](/var/folders/xx/example/T/codex-gate-tree.DJkYGl/tree/slack-full/adapter/redact/redact.go:114), base64 matches are excluded from blockers. For 40 `Z` characters immediately followed by `https://example.slack.com/archives/C0123456789/p1700000000000100`, the first pass redacts the prefix, consuming `https`, while exempting the permalink path. A second pass then redacts that path. Python has the same issue. Invalidate exemptions when a retained same-rule match crosses the allowed span, and add a shared regression fixture.
 
 Tests: **not run (sandbox)**. Committed evidence reports passing adapter and CLI Go race runs, plus **813 Python tests passed, 2 skipped**.
 

@@ -2,7 +2,7 @@
 =================================== FAILURES ===================================
 ____________ test_restore_row_reads_a_head_it_never_got_as_unknown _____________
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-2100/test_restore_row_reads_a_head_0')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-2100/test_restore_row_reads_a_head_0')
 
     def test_restore_row_reads_a_head_it_never_got_as_unknown(tmp_path):
         write_journal(tmp_path, [GAP_HEAD_UNKNOWN])

@@ -20,7 +20,7 @@
 #  slack-full/tests/fixtures/redaction/cases.json                |   5 ++
 #  18 files changed, 518 insertions(+), 11 deletions(-)
 
-**Major — Distinct attachments can overwrite each other** at [slack-full/adapter/main.go:5424](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.45gyHD/tree/slack-full/adapter/main.go:5424).
+**Major — Distinct attachments can overwrite each other** at [slack-full/adapter/main.go:5424](/var/folders/xx/example/T/codex-gate-tree.45gyHD/tree/slack-full/adapter/main.go:5424).
 
 The new `<` replacement maps `a<b.txt` and `a_b.txt` in the same message to the same destination. `downloadSlackFiles` adds a unique prefix only for redacted filenames, and `slackDownloadToFile` replaces the destination with `os.Rename`. Consequently, the second download overwrites the first, and both attachment records reference the second file’s contents. These filenames remained distinct at the base commit. Include a file ID or another unique component in download destinations, and add a regression covering this pair.
 

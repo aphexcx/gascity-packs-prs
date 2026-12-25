@@ -8,7 +8,7 @@
 #  slack-full/adapter/publish_receipts_test.go  | 32 ++++++++++++++++++++++----------
 #  6 files changed, 56 insertions(+), 25 deletions(-)
 
-- **Major — [publish_readback_match.go:473](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.9U9Yls/tree/slack-full/adapter/publish_readback_match.go:473): Internal underscores can disable URL validation.** The new forward scan treats `_` inside a URL path or shortcode as a closing formatting marker. For example, `_https://a.co/:white_check_mark:/:id:_` now matches `_<https://a.co/>:white_check_mark:/:ok:_`: the underscore inside `:white_check_mark:` ends literal protection, allowing emoji folding to hide the changed `:id:` segment. The base rejected this mismatch. Preserve literal protection inside path identifiers and shortcode tokens, and add this regression case.
+- **Major — [publish_readback_match.go:473](/var/folders/xx/example/T/codex-gate-tree.9U9Yls/tree/slack-full/adapter/publish_readback_match.go:473): Internal underscores can disable URL validation.** The new forward scan treats `_` inside a URL path or shortcode as a closing formatting marker. For example, `_https://a.co/:white_check_mark:/:id:_` now matches `_<https://a.co/>:white_check_mark:/:ok:_`: the underscore inside `:white_check_mark:` ends literal protection, allowing emoji folding to hide the changed `:id:` segment. The base rejected this mismatch. Preserve literal protection inside path identifiers and shortcode tokens, and add this regression case.
 
 Static review only; tests were not run under the read-only gate.
 

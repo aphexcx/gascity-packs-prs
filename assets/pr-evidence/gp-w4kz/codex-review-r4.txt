@@ -13,6 +13,6 @@ No actionable correctness or regression findings in `4ad81ce4 → 4cefd2e7`.
 
 Read all five changed files in full and traced the fixture’s callers, file operations, launcher behavior, and error paths. The added helper correctly reproduces the production directory layout.
 
-Tests **not run (sandbox)**. Committed [test evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.cwXqNi/tree/assets/pr-evidence/gp-w4kz/N1-launcher-fixture-test.log:1) records the launcher tests passing in 0.836s. No successful full-suite run after this correction is recorded.
+Tests **not run (sandbox)**. Committed [test evidence](/var/folders/xx/example/T/codex-gate-tree.cwXqNi/tree/assets/pr-evidence/gp-w4kz/N1-launcher-fixture-test.log:1) records the launcher tests passing in 0.836s. No successful full-suite run after this correction is recorded.
 
 VERDICT: CLEAN

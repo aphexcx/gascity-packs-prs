@@ -15,9 +15,9 @@
 #  gchat/tests/test_commands.py                       | 30 +++++++++++++++++++++++++++---
 #  11 files changed, 156 insertions(+), 23 deletions(-)
 
-**MAJOR — New launcher dependency breaks the Go launcher tests** at [gchat/adapter/run.sh:30](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.sYiWKO/tree/gchat/adapter/run.sh:30).
+**MAJOR — New launcher dependency breaks the Go launcher tests** at [gchat/adapter/run.sh:30](/var/folders/xx/example/T/codex-gate-tree.sYiWKO/tree/gchat/adapter/run.sh:30).
 
-The launcher now unconditionally sources `../commands/runtime.sh`, but [launcherFixture](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.sYiWKO/tree/gchat/adapter/cmd/gc-gchat-adapter/main_test.go:438) copies only `run.sh` and creates stub build/source files. Static tracing shows all three `TestRunScript` layouts would exit with a missing-helper error before reaching their assertions, breaking the documented full Go suite. Copy the real helper into the fixture’s sibling `commands` directory.
+The launcher now unconditionally sources `../commands/runtime.sh`, but [launcherFixture](/var/folders/xx/example/T/codex-gate-tree.sYiWKO/tree/gchat/adapter/cmd/gc-gchat-adapter/main_test.go:438) copies only `run.sh` and creates stub build/source files. Static tracing shows all three `TestRunScript` layouts would exit with a missing-helper error before reaching their assertions, breaking the documented full Go suite. Copy the real helper into the fixture’s sibling `commands` directory.
 
 All 11 changed files were read in full; no other actionable findings.
 

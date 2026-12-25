@@ -5,7 +5,7 @@
 #  slack-full/adapter/publish_readback_test.go  | 138 +++++++++++++++++++++++-
 #  3 files changed, 319 insertions(+), 212 deletions(-)
 
-- **Major — Changed query identifiers can falsely confirm delivery** at [publish_readback_match.go:520](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.Aer56K/tree/slack-full/adapter/publish_readback_match.go:520). For expected `https://a.co/🎉?:id:` and stored `<https://a.co/>🎉?:ok:`, the new matcher returns true; the base rejects it. The `?` before a shortcode leaves `proseTail=true` and `pathAfter=false`, allowing the preceding emoji to move the URL boundary before the query. Consequently, `:id:` and `:ok:` compare as prose emoji despite being different query contents. Mark this query continuation as literal and add a regression case.
+- **Major — Changed query identifiers can falsely confirm delivery** at [publish_readback_match.go:520](/var/folders/xx/example/T/codex-gate-tree.Aer56K/tree/slack-full/adapter/publish_readback_match.go:520). For expected `https://a.co/🎉?:id:` and stored `<https://a.co/>🎉?:ok:`, the new matcher returns true; the base rejects it. The `?` before a shortcode leaves `proseTail=true` and `pathAfter=false`, allowing the preceding emoji to move the URL boundary before the query. Consequently, `:id:` and `:ok:` compare as prose emoji despite being different query contents. Mark this query continuation as literal and add a regression case.
 
 Tests were not run under the read-only gate.
 

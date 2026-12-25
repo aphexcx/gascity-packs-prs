@@ -21,6 +21,6 @@
 
 No actionable correctness or regression findings in `ab95b2cd..384b8ec4`. Read all 15 changed files whole and traced affected parsing, formatting, delivery, and test paths. The batch-anchor correction matches production behavior.
 
-Tests: **not run (sandbox)**. [Committed evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.jHY2PX/tree/assets/pr-evidence/gp-qwc2/README.md:83) reports 3 targeted Go race tests, 1 baseline replay, and 3 Python replay tests passing. Aggregate totals reconcile; private replay inputs were unavailable for independent reproduction.
+Tests: **not run (sandbox)**. [Committed evidence](/var/folders/xx/example/T/codex-gate-tree.jHY2PX/tree/assets/pr-evidence/gp-qwc2/README.md:83) reports 3 targeted Go race tests, 1 baseline replay, and 3 Python replay tests passing. Aggregate totals reconcile; private replay inputs were unavailable for independent reproduction.
 
 VERDICT: CLEAN

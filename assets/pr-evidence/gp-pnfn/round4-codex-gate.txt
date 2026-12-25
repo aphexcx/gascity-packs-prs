@@ -13,6 +13,6 @@
 
 No actionable correctness or regression findings in `a8ecf813…48f610da`. Reviewed every changed hunk, the affected function, its direct caller, and relevant tests.
 
-Tests: **not run (sandbox)**. Committed [round-4 evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.wuQlc5/tree/assets/pr-evidence/gp-pnfn/round4-validation.md) reports passing adapter and CLI race suites, passing regression coverage, and Python results of 814 passed, 2 skipped.
+Tests: **not run (sandbox)**. Committed [round-4 evidence](/var/folders/xx/example/T/codex-gate-tree.wuQlc5/tree/assets/pr-evidence/gp-pnfn/round4-validation.md) reports passing adapter and CLI race suites, passing regression coverage, and Python results of 814 passed, 2 skipped.
 
 VERDICT: CLEAN

@@ -24,7 +24,7 @@
 
 No actionable correctness or regression findings in `ad841a9…77336a4`, after reviewing the changed hunks and surrounding code.
 
-Tests: **not run (sandbox)**. Committed [worker evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.kwp49n/tree/assets/pr-evidence/gp-t7u6/README.md) reports:
+Tests: **not run (sandbox)**. Committed [worker evidence](/var/folders/xx/example/T/codex-gate-tree.kwp49n/tree/assets/pr-evidence/gp-t7u6/README.md) reports:
 
 - All 11 shell scripts passed.
 - Slack Python: 655 passed, 2 skipped with each TMPDIR variant.

@@ -15,7 +15,7 @@
 #  tests/test_gc_role_worker_fragment.py                   |  34 ++-
 #  11 files changed, 1180 insertions(+), 9 deletions(-)
 
-- **Major — New wording breaks the unfiltered CI suite.** [gc-role-worker.template.md:54](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.hT6IOO/tree/gascity/template-fragments/gc-role-worker.template.md:54) introduces “fallback,” but [test_gc_role_worker_fragment.py:255](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.hT6IOO/tree/tests/test_gc_role_worker_fragment.py:255) asserts that word is absent from the entire fragment. Static inspection proves this assertion will fail in CI and `make test`. Scope the existing prohibition to the Workspace section; it concerns workspace creation, not notification recipients.
+- **Major — New wording breaks the unfiltered CI suite.** [gc-role-worker.template.md:54](/var/folders/xx/example/T/codex-gate-tree.hT6IOO/tree/gascity/template-fragments/gc-role-worker.template.md:54) introduces “fallback,” but [test_gc_role_worker_fragment.py:255](/var/folders/xx/example/T/codex-gate-tree.hT6IOO/tree/tests/test_gc_role_worker_fragment.py:255) asserts that word is absent from the entire fragment. Static inspection proves this assertion will fail in CI and `make test`. Scope the existing prohibition to the Workspace section; it concerns workspace creation, not notification recipients.
 
 Tests: **not run (sandbox)**. Committed `green-final.log` reports **15 passed, 398 deselected**, excluding the affected test. No completed full-suite result is recorded in this delta’s evidence.
 

@@ -29,6 +29,6 @@
 
 No actionable correctness or regression findings in `8cb01a83…f5f9fa6c`.
 
-Tests/builds: **not run (sandbox)**. Committed [worker evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.nBB5ve/tree/assets/pr-evidence/gp-ktdn/09-self-review.md) reports passing adapter/CLI race suites, delayed-start acceptance, build, and Python tests (907 passed, 2 skipped).
+Tests/builds: **not run (sandbox)**. Committed [worker evidence](/var/folders/xx/example/T/codex-gate-tree.nBB5ve/tree/assets/pr-evidence/gp-ktdn/09-self-review.md) reports passing adapter/CLI race suites, delayed-start acceptance, build, and Python tests (907 passed, 2 skipped).
 
 VERDICT: CLEAN

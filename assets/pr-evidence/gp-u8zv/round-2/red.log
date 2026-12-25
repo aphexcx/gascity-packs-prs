@@ -2,7 +2,7 @@ FFFFFFFFFFFF.F.                                                          [100%]
 =================================== FAILURES ===================================
 _ test_role_prompts_render_public_worker_fragment[gc-gascity-gc.implementation-worker-# GC Role Worker] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi0')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi0')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc'), city_binding = 'gc'
 pack_path = 'gascity', agent = 'gc.implementation-worker'
 persona_heading = '# GC Role Worker'
@@ -106,7 +106,7 @@ E           assert "resolve the recipient from the bead's escalation contract in
 tests/test_gc_role_prompt_integration.py:240: AssertionError
 _ test_role_prompts_render_public_worker_fragment[gascity-gascity-gc.implementation-worker-# GC Role Worker] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi1')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi1')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc'), city_binding = 'gascity'
 pack_path = 'gascity', agent = 'gc.implementation-worker'
 persona_heading = '# GC Role Worker'
@@ -210,7 +210,7 @@ E           assert "resolve the recipient from the bead's escalation contract in
 tests/test_gc_role_prompt_integration.py:240: AssertionError
 _ test_role_prompts_render_public_worker_fragment[custom-gascity-gc.implementation-worker-# GC Role Worker] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi2')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi2')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc'), city_binding = 'custom'
 pack_path = 'gascity', agent = 'gc.implementation-worker'
 persona_heading = '# GC Role Worker'
@@ -314,7 +314,7 @@ E           assert "resolve the recipient from the bead's escalation contract in
 tests/test_gc_role_prompt_integration.py:240: AssertionError
 _ test_role_prompts_render_public_worker_fragment[bmad-bmad-bmad.story-implementer-# BMAD Story Implementer] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi3')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi3')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc'), city_binding = 'bmad'
 pack_path = 'bmad', agent = 'bmad.story-implementer'
 persona_heading = '# BMAD Story Implementer'
@@ -418,7 +418,7 @@ E           assert "resolve the recipient from the bead's escalation contract in
 tests/test_gc_role_prompt_integration.py:240: AssertionError
 _ test_role_prompts_render_public_worker_fragment[superpowers-superpowers-superpowers.implementer-# Superpowers Implementer] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi4')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi4')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc')
 city_binding = 'superpowers', pack_path = 'superpowers'
 agent = 'superpowers.implementer', persona_heading = '# Superpowers Implementer'
@@ -522,7 +522,7 @@ E           assert "resolve the recipient from the bead's escalation contract in
 tests/test_gc_role_prompt_integration.py:240: AssertionError
 _ test_role_prompts_render_public_worker_fragment[gstack-gstack-gstack.implementer-# gstack Implementer] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi5')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi5')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc'), city_binding = 'gstack'
 pack_path = 'gstack', agent = 'gstack.implementer'
 persona_heading = '# gstack Implementer'
@@ -626,7 +626,7 @@ E           assert "resolve the recipient from the bead's escalation contract in
 tests/test_gc_role_prompt_integration.py:240: AssertionError
 _ test_role_prompts_render_public_worker_fragment[compound-engineering-compound-engineering-compound-engineering.ce-work-# Compound Engineering Worker] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi6')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi6')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc')
 city_binding = 'compound-engineering', pack_path = 'compound-engineering'
 agent = 'compound-engineering.ce-work'
@@ -731,7 +731,7 @@ E           assert "resolve the recipient from the bead's escalation contract in
 tests/test_gc_role_prompt_integration.py:240: AssertionError
 _ test_role_prompts_render_public_worker_fragment[profiler-profiler-profiler.profile-analyst-# Profile Analyst] _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi7')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-1999/test_role_prompts_render_publi7')
 gc_test_bin = PosixPath('/Users/example-user/go/bin/gc'), city_binding = 'profiler'
 pack_path = 'profiler', agent = 'profiler.profile-analyst'
 persona_heading = '# Profile Analyst'

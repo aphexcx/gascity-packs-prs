@@ -6,7 +6,7 @@
 #  slack-full/adapter/publish_readback_test.go  | 181 ++++++++++++++++++++++++++--
 #  4 files changed, 402 insertions(+), 230 deletions(-)
 
-- **Minor — Quadratic delimiter scanning:** [publish_readback_match.go:335](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.85FvfE/tree/slack-full/adapter/publish_readback_match.go:335). For `"a" + strings.Repeat("_", 39970) + "b www.a.co"` with an auto-linked readback, each underscore rescans the remaining run. The marker returns `bit < 0`, so the caller discards `width`, causing roughly 799 million byte checks. Advance over the returned width even when the run is literal.
+- **Minor — Quadratic delimiter scanning:** [publish_readback_match.go:335](/var/folders/xx/example/T/codex-gate-tree.85FvfE/tree/slack-full/adapter/publish_readback_match.go:335). For `"a" + strings.Repeat("_", 39970) + "b www.a.co"` with an auto-linked readback, each underscore rescans the remaining run. The marker returns `bit < 0`, so the caller discards `width`, causing roughly 799 million byte checks. Advance over the returned width even when the run is literal.
 
 Go tests were not run under the read-only gate.
 

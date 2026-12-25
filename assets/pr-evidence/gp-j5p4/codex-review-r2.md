@@ -43,12 +43,12 @@
 #  slack-full/tests/test_slack_chat_read.py                     |  42 +++++
 #  39 files changed, 1819 insertions(+), 1667 deletions(-)
 
-**Major — Peer arrivals can redirect automatic replies to the wrong conversation.** [peer_bots.go:565](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.oNihTk/tree/slack-full/adapter/peer_bots.go:565) removes the `peer-bot ` actor prefix, but `slack_intake_common.py:577` still relies on that prefix to exclude peer events from latest-inbound selection.
+**Major — Peer arrivals can redirect automatic replies to the wrong conversation.** [peer_bots.go:565](/var/folders/xx/example/T/codex-gate-tree.oNihTk/tree/slack-full/adapter/peer_bots.go:565) removes the `peer-bot ` actor prefix, but `slack_intake_common.py:577` still relies on that prefix to exclude peer events from latest-inbound selection.
 
 If a human message arrives in C1, followed by a peer post in C2, `reply-current` now selects C2. Its separate transcript lookup still skips bot entries, so it can also inherit an unrelated older human thread in C2. This breaks the documented policy that automatic selection continues to prefer human turns.
 
 Update event filtering alongside the actor-format change, preserving reliable bot provenance. Add a regression with a human inbound in one channel followed by a plain-name peer inbound in another; existing exclusion tests still use the retired prefix.
 
-Tests: **not run (sandbox)**. The committed [worker review:104](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.oNihTk/tree/assets/pr-evidence/gp-j5p4/self-review.md:104) reports 134 passing tests from earlier validation; subsequent follow-up reviews explicitly did not rerun tests.
+Tests: **not run (sandbox)**. The committed [worker review:104](/var/folders/xx/example/T/codex-gate-tree.oNihTk/tree/assets/pr-evidence/gp-j5p4/self-review.md:104) reports 134 passing tests from earlier validation; subsequent follow-up reviews explicitly did not rerun tests.
 
 VERDICT: BLOCK

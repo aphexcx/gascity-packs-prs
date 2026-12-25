@@ -1133,9 +1133,9 @@ available to each invocation:
 
 ```sh
 git config credential.https://github.com.helper ''
-git config --add credential.https://github.com.helper '!/Users/tailor64s-macbook-pro/city/.gc/shims/github-app-token.sh --git-credential --target PACKS'
+git config --add credential.https://github.com.helper '!/Users/example-user/city/.gc/shims/github-app-token.sh --git-credential --target PACKS'
 export GIT_TERMINAL_PROMPT=0
-GH_TOKEN="$(/Users/tailor64s-macbook-pro/city/.gc/shims/github-app-token.sh --target PACKS)" gh repo view aphexcx/gascity-packs-prs
+GH_TOKEN="$(/Users/example-user/city/.gc/shims/github-app-token.sh --target PACKS)" gh repo view aphexcx/gascity-packs-prs
 ```
 
 The empty URL-scoped helper resets Git's inherited helper chain for GitHub.

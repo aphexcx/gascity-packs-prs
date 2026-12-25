@@ -66,6 +66,6 @@
 
 No actionable correctness or regression findings in `f507f718…21c39771`. Reviewed all 60 changed files, relevant callers, tests, and error paths.
 
-Tests **not run (sandbox)**. [Committed evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.23hYSs/tree/assets/pr-evidence/gp-j5p4/README.md:41) reports passing Go tests, race checks, and vet; Python reports 855 passed and 2 skipped.
+Tests **not run (sandbox)**. [Committed evidence](/var/folders/xx/example/T/codex-gate-tree.23hYSs/tree/assets/pr-evidence/gp-j5p4/README.md:41) reports passing Go tests, race checks, and vet; Python reports 855 passed and 2 skipped.
 
 VERDICT: CLEAN

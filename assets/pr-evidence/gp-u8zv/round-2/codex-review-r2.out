@@ -22,6 +22,6 @@
 
 No actionable correctness or regression findings in the specified delta.
 
-Tests: **not run (sandbox)**. Committed [evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.HUsika/tree/assets/pr-evidence/gp-u8zv/round-2/contracts-green.log:2) reports **26 passed, 387 deselected**, including eight prompt-render cases. No completed full-suite or live blocked-wait result is recorded.
+Tests: **not run (sandbox)**. Committed [evidence](/var/folders/xx/example/T/codex-gate-tree.HUsika/tree/assets/pr-evidence/gp-u8zv/round-2/contracts-green.log:2) reports **26 passed, 387 deselected**, including eight prompt-render cases. No completed full-suite or live blocked-wait result is recorded.
 
 VERDICT: CLEAN

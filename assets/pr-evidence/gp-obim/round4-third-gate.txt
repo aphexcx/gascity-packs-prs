@@ -5,7 +5,7 @@
 #  slack-full/adapter/publish_readback_test.go  | 158 ++++++++++++++++++++++++++-
 #  3 files changed, 345 insertions(+), 212 deletions(-)
 
-- **Major — Query-value quotes can hide changed URL content.** [publish_readback_match.go:517](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.LScg5N/tree/slack-full/adapter/publish_readback_match.go:517): Expected `'See https://a.co/?q='abc':id: details'` accepts stored `'See <https://a.co/?q=>'abc':ok: details'`. The quote after `abc` incorrectly closes the surrounding prose quotation, making the remaining query eligible for emoji folding. Consequently, changed `:id:` → `:ok:` confirms delivery; the base rejected it. Preserve paired quotes within query values before recognizing an enclosing delimiter, and add this regression case.
+- **Major — Query-value quotes can hide changed URL content.** [publish_readback_match.go:517](/var/folders/xx/example/T/codex-gate-tree.LScg5N/tree/slack-full/adapter/publish_readback_match.go:517): Expected `'See https://a.co/?q='abc':id: details'` accepts stored `'See <https://a.co/?q=>'abc':ok: details'`. The quote after `abc` incorrectly closes the surrounding prose quotation, making the remaining query eligible for emoji folding. Consequently, changed `:id:` → `:ok:` confirms delivery; the base rejected it. Preserve paired quotes within query values before recognizing an enclosing delimiter, and add this regression case.
 
 Go tests could not run because the read-only sandbox denied temporary build-directory creation.
 
