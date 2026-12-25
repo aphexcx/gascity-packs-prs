@@ -1775,7 +1775,7 @@ def test_mpim_pointer_golden_fixture_parses_if_present(env) -> None:
 #     posted as mrkdwn, so tilde pairs would strike it through.
 # --------------------------------------------------------------------------
 
-_RUNWAY_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
+_TILDE_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
 
 def _capture_delegate(env, monkeypatch: pytest.MonkeyPatch) -> dict:
@@ -1797,10 +1797,10 @@ def test_delegate_body_is_guarded_by_default(
     import slack_mrkdwn  # type: ignore
     captured = _capture_delegate(env, monkeypatch)
 
-    assert env.cmd_delegate(["--to", "riley", "--body", _RUNWAY_LINE]) == 0
+    assert env.cmd_delegate(["--to", "riley", "--body", _TILDE_LINE]) == 0
     assert "~" not in captured["body"]  # no pairable ASCII tilde reaches Slack
     assert captured["body"] == \
-        _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+        _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_delegate_raw_flag_skips_the_guard(
@@ -1808,8 +1808,8 @@ def test_delegate_raw_flag_skips_the_guard(
     captured = _capture_delegate(env, monkeypatch)
 
     assert env.cmd_delegate(
-        ["--to", "riley", "--body", _RUNWAY_LINE, "--raw"]) == 0
-    assert captured["body"] == _RUNWAY_LINE
+        ["--to", "riley", "--body", _TILDE_LINE, "--raw"]) == 0
+    assert captured["body"] == _TILDE_LINE
 
 
 def test_delegate_body_file_is_guarded_too(
@@ -1819,9 +1819,9 @@ def test_delegate_body_file_is_guarded_too(
     import slack_mrkdwn  # type: ignore
     captured = _capture_delegate(env, monkeypatch)
     body_file = tmp_path / "delegation.md"
-    body_file.write_text(_RUNWAY_LINE, encoding="utf-8")
+    body_file.write_text(_TILDE_LINE, encoding="utf-8")
 
     assert env.cmd_delegate(
         ["--to", "riley", "--body-file", str(body_file)]) == 0
     assert captured["body"] == \
-        _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+        _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)

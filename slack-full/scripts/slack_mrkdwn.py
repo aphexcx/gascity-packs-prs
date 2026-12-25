@@ -27,7 +27,7 @@ The guard is deliberately conservative about which bytes it touches:
   alternative under DOTALL. It has never been checked against a live
   Slack fixture. The alternative is unanchored, so ANY triple-backtick,
   including one mid-sentence in prose, suspends the guard for the rest
-  of the message — a line reading "type ``` then code, runway ~$40.5k
+  of the message — a line reading "type ``` then code, budget ~$40.5k
   to ~$12.5k" passes through with both ASCII tildes intact. Every other
   decision here fails toward substituting (worst case: a cosmetic
   U+223C in text that was fine); this one fails the other way, toward
@@ -94,7 +94,7 @@ _CLOSER_FOLLOWERS = set(" \t.,;:!?)]}'\"*_\r")
 
 def _never_delimiter(line: str, i: int) -> bool:
     """A tilde reading as "approximately": ~ before an optionally-signed
-    digit/currency/decimal (``~$40.5k``, ``~-$2.5k``, ``~9/2``, ``~.5``)."""
+    digit/currency/decimal (``~$40.5k``, ``~-$2.5k``, ``~6/2``, ``~.5``)."""
     rest = line[i + 1:]
     if rest[:1] in ("-", "+"):
         rest = rest[1:]

@@ -1585,7 +1585,7 @@ def test_kind_room_does_not_hijack_non_company_session(
 # Accidental-mrkdwn guard (gp-o42) — tilde pairs must not strike through.
 # --------------------------------------------------------------------------
 
-_RUNWAY_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
+_TILDE_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
 
 def test_body_tildes_are_guarded_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1606,12 +1606,12 @@ def test_body_tildes_are_guarded_by_default(monkeypatch: pytest.MonkeyPatch) -> 
     exit_code = rc.main([
         "--session", "gc-test-session",
         "--conversation-id", "C0EXAMPLE6",
-        "--body", _RUNWAY_LINE,
+        "--body", _TILDE_LINE,
     ])
     assert exit_code == 0
     text = captured["body"]["text"]
     assert "~" not in text  # no pairable ASCII tildes reach Slack
-    assert text == _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+    assert text == _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_raw_flag_skips_the_mrkdwn_guard(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1631,17 +1631,17 @@ def test_raw_flag_skips_the_mrkdwn_guard(monkeypatch: pytest.MonkeyPatch) -> Non
     exit_code = rc.main([
         "--session", "gc-test-session",
         "--conversation-id", "C0EXAMPLE6",
-        "--body", _RUNWAY_LINE,
+        "--body", _TILDE_LINE,
         "--raw",
     ])
     assert exit_code == 0
-    assert captured["body"]["text"] == _RUNWAY_LINE
+    assert captured["body"]["text"] == _TILDE_LINE
 
 
 def test_company_path_guards_tildes_too(
         monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
     # Acceptance case: the mayor's reply-current diverts into the company
-    # path; the exact runway body must land with zero pairable tildes and
+    # path; the exact body must land with zero pairable tildes and
     # intentional *bold* intact — no caller changes.
     rc, _common = _import_modules()
     import slack_mrkdwn
@@ -1658,7 +1658,7 @@ def test_company_path_guards_tildes_too(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", _RUNWAY_LINE])
+    rc_code = rc.main(["--body", _TILDE_LINE])
     assert rc_code == 0
     text = captured[0]["payload"]["text"]
     assert "~" not in text
@@ -1682,9 +1682,9 @@ def test_company_path_raw_flag_passes_tildes(
         return 200, {}, {"ok": True, "ts": "1700000000.000900"}
     monkeypatch.setattr(outbound, "_slack_web_post", fake_post)
 
-    rc_code = rc.main(["--body", _RUNWAY_LINE, "--raw"])
+    rc_code = rc.main(["--body", _TILDE_LINE, "--raw"])
     assert rc_code == 0
-    assert captured[0]["payload"]["text"] == _RUNWAY_LINE
+    assert captured[0]["payload"]["text"] == _TILDE_LINE
 
 
 # --------------------------------------------------------------------------

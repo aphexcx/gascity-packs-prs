@@ -35,11 +35,11 @@ func TestPublishWithoutTimestampRemainsFailure(t *testing.T) {
 	}
 }
 
-// The checked-in shape contains no investor data. Set SLACK_READBACK_INCIDENT
-// to the private recorded fixture to run the same comparator on the original
-// 3,429-character digest and the exact conversations.replies response.
-func TestReadBackInvestorDigest(t *testing.T) {
-	posted := "*Investor sweep*\n" + strings.Repeat("• Follow up → waiting…\n", 150) +
+// The checked-in shape is made up. Set SLACK_READBACK_INCIDENT to a recorded
+// fixture of your own to run the same comparator on a real digest and the exact
+// conversations.replies response.
+func TestReadBackLongDigest(t *testing.T) {
+	posted := "*Example digest*\n" + strings.Repeat("• Follow up → waiting…\n", 150) +
 		"Email contact@example.test; contact@example.test is >3d overdue & pending."
 	stored := strings.NewReplacer("contact@example.test", "<mailto:contact@example.test|contact@example.test>",
 		">", "&gt;", "&", "&amp;").Replace(posted)
@@ -51,7 +51,7 @@ func TestReadBackInvestorDigest(t *testing.T) {
 		Response  json.RawMessage `json:"response"`
 	}{Posted: posted, Channel: "C123", MessageTS: "1700000200.000200", ThreadTS: "1700000100.000100"}
 	fixture.Response, _ = json.Marshal(map[string]any{"ok": true, "has_more": false, "messages": []map[string]any{
-		{"ts": fixture.ThreadTS, "text": "parent", "reply_count": 113},
+		{"ts": fixture.ThreadTS, "text": "parent", "reply_count": 12},
 		{"ts": fixture.MessageTS, "text": stored},
 	}})
 	if path := os.Getenv("SLACK_READBACK_INCIDENT"); path != "" {

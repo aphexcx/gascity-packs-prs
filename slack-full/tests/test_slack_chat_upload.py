@@ -284,7 +284,7 @@ def test_thread_current_unthreaded_uses_own_ts(
 # beside the file, so tilde pairs would strike it through.
 # --------------------------------------------------------------------------
 
-_RUNWAY_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
+_TILDE_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
 
 def _capture_upload(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -312,12 +312,12 @@ def test_initial_comment_is_guarded_by_default(
     exit_code = captured["upload"].main([
         "--file", str(_make_file(tmp_path)),
         "--session", "gc-test-session",
-        "--initial-comment", _RUNWAY_LINE,
+        "--initial-comment", _TILDE_LINE,
     ])
     assert exit_code == 0
     comment = captured["body"]["initial_comment"]
     assert "~" not in comment  # no pairable ASCII tilde reaches Slack
-    assert comment == _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+    assert comment == _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_initial_comment_raw_flag_skips_the_guard(
@@ -329,11 +329,11 @@ def test_initial_comment_raw_flag_skips_the_guard(
     exit_code = captured["upload"].main([
         "--file", str(_make_file(tmp_path)),
         "--session", "gc-test-session",
-        "--initial-comment", _RUNWAY_LINE,
+        "--initial-comment", _TILDE_LINE,
         "--raw",
     ])
     assert exit_code == 0
-    assert captured["body"]["initial_comment"] == _RUNWAY_LINE
+    assert captured["body"]["initial_comment"] == _TILDE_LINE
 
 
 def test_via_adapter_branch_is_guarded_too(
@@ -351,11 +351,11 @@ def test_via_adapter_branch_is_guarded_too(
         "--file", str(_make_file(tmp_path)),
         "--session", "gc-test-session",
         "--via", "adapter",
-        "--initial-comment", _RUNWAY_LINE,
+        "--initial-comment", _TILDE_LINE,
     ])
     assert exit_code == 0
     assert captured["body"]["initial_comment"] == \
-        _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+        _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 # --- bindingless mode (--conversation-id), added for ci-ta49 / gp-8z7 -----

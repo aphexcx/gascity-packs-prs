@@ -22,7 +22,7 @@ import (
 // the mpim pointer namespace + per-target owner_app_id, the membership probe
 // (not_in_channel fails; network error proceeds), the allowlist deny +
 // provenance downgrade, replay/spoof (redelivery, cross-app 401, hydration token
-// fallback, ack degradation counters), and the LIVE-captured wire fixture.
+// fallback, ack degradation counters), and a wire fixture with a live event's shape.
 
 const testMpimChannel = "G0GROUPDM01"
 

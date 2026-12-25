@@ -62,7 +62,7 @@ def test_lone_tilde_lines_keep_their_ascii_byte() -> None:
         "the no-grant branch goes NEGATIVE (~-$2.5k). This is the number.",
         "the example tool needs renewing by ~6/2 at the latest",
         "cd ~/repo and run make",
-        "runway ends ~October",
+        "the example ends ~June",
     ):
         assert guard(text) == text
 
@@ -134,7 +134,7 @@ def test_stray_midline_fence_suspends_the_guard() -> None:
     anchoring the alternative to a line-start fence has to be a
     deliberate change rather than a silent one.
     """
-    stray = "type ``` then code, runway ~$40.5k to ~$12.5k"
+    stray = "type ``` then code, budget ~$40.5k to ~$12.5k"
     assert guard(stray) == stray
 
     # Control: the identical line without the stray fence IS guarded.

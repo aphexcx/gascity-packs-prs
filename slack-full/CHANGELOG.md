@@ -1600,7 +1600,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   but only on lines where a pair could actually form: lone tildes keep
   their ASCII byte (`cd ~/repo` survives copy-paste), code spans are
   never touched, a tilde before an optionally-signed digit/currency
-  (`~$5k`, `~-$13.5k`, `~9/2`) is never a delimiter, and deliberate
+  (`~$5k`, `~-$2.5k`, `~6/2`) is never a delimiter, and deliberate
   tight-wrapped `~word~` strikethrough still renders. `*bold*`,
   `_italics_`, and bullets are unaffected. New `--raw` flag on all five
   commands sends the body verbatim. Pure script-side change — no
@@ -2170,6 +2170,6 @@ adapter at `examples/oversight-rig/adapter/`). Key gascity commits:
 - `010bc588` — strip host-specific references and add scope banner
   (`gc-ywe.1`, `gc-ywe.4`).
 - `3db27544` — document adapter env contract and remove the
-  `ds-research` `GC_CITY_NAME` fallback (`gc-ywe.2`).
+  built-in `GC_CITY_NAME` fallback (`gc-ywe.2`).
 
 [0.1.0]: https://github.com/gastownhall/gascity/commits/main/examples/slack-pack

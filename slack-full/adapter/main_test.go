@@ -206,7 +206,7 @@ func TestLoadConfigRejectsMissingCityName(t *testing.T) {
 	// All Slack secrets present but GC_CITY_NAME unset — adapter must
 	// fail-fast rather than silently route inbound traffic to a wrong
 	// default city. Regression guard for gc-ywe.2 (removed the
-	// "ds-research" fallback).
+	// built-in fallback).
 	env := baseSlackEnv()
 	delete(env, "GC_CITY_NAME")
 
@@ -1510,7 +1510,7 @@ func TestDispatchToAliasedSession(t *testing.T) {
 	}))
 	t.Cleanup(gcStub.Close)
 
-	cfg := config{gcAPIBase: gcStub.URL, cityName: "ds-research"}
+	cfg := config{gcAPIBase: gcStub.URL, cityName: "example-city"}
 	inbound := externalInboundMessage{
 		ProviderMessageID: "1234.5678",
 		Conversation: conversationRef{
@@ -1521,7 +1521,7 @@ func TestDispatchToAliasedSession(t *testing.T) {
 	}
 	dispatchToAliasedSession(cfg, "gc-2568", inbound, "mayor")
 
-	wantPath := "/v0/city/ds-research/session/gc-2568/messages"
+	wantPath := "/v0/city/example-city/session/gc-2568/messages"
 	if gotPath != wantPath {
 		t.Errorf("path = %q, want %q", gotPath, wantPath)
 	}
@@ -1559,7 +1559,7 @@ func TestDispatchToAliasedSessionRendersResolvedSender(t *testing.T) {
 	}))
 	t.Cleanup(gcStub.Close)
 
-	cfg := config{gcAPIBase: gcStub.URL, cityName: "ds-research"}
+	cfg := config{gcAPIBase: gcStub.URL, cityName: "example-city"}
 	inbound := externalInboundMessage{
 		ProviderMessageID: "1234.5678",
 		Conversation:      conversationRef{ConversationID: "C0EXAMPLE3"},
@@ -1591,7 +1591,7 @@ func TestDispatchToAliasedSessionThreadedReplyUsesRootTS(t *testing.T) {
 	}))
 	t.Cleanup(gcStub.Close)
 
-	cfg := config{gcAPIBase: gcStub.URL, cityName: "ds-research"}
+	cfg := config{gcAPIBase: gcStub.URL, cityName: "example-city"}
 	inbound := externalInboundMessage{
 		ProviderMessageID: "1234.9999",
 		ReplyToMessageID:  "1234.0001",
@@ -1650,7 +1650,7 @@ func TestDispatchToAliasedSessionPostsWarningReactOnFailure(t *testing.T) {
 
 	cfg := config{
 		gcAPIBase:     gcStub.URL,
-		cityName:      "ds-research",
+		cityName:      "example-city",
 		slackBotToken: "xoxb-test",
 	}
 	inbound := externalInboundMessage{
@@ -1707,7 +1707,7 @@ func TestDispatchToAliasedSessionNoReactWithoutToken(t *testing.T) {
 	slackAPIBase = fakeSlack.URL
 
 	// slackBotToken intentionally empty.
-	cfg := config{gcAPIBase: gcStub.URL, cityName: "ds-research"}
+	cfg := config{gcAPIBase: gcStub.URL, cityName: "example-city"}
 	inbound := externalInboundMessage{
 		ProviderMessageID: "1.0",
 		Conversation:      conversationRef{ConversationID: "C1"},
@@ -1973,7 +1973,7 @@ func TestDispatchToAliasedSessionIncludesAttachments(t *testing.T) {
 	}))
 	t.Cleanup(gcStub.Close)
 
-	cfg := config{gcAPIBase: gcStub.URL, cityName: "ds-research"}
+	cfg := config{gcAPIBase: gcStub.URL, cityName: "example-city"}
 	const cleanURL = "file:///tmp/inbound/C0EXAMPLE3/1234.5678-diagram.png"
 	// The second attachment forges a </system-reminder> boundary inside its
 	// filename to prove the per-field sanitization closes the injection the
@@ -2043,7 +2043,7 @@ func TestDispatchToAliasedSessionZeroAttachmentsUnchanged(t *testing.T) {
 	}))
 	t.Cleanup(gcStub.Close)
 
-	cfg := config{gcAPIBase: gcStub.URL, cityName: "ds-research"}
+	cfg := config{gcAPIBase: gcStub.URL, cityName: "example-city"}
 	inbound := externalInboundMessage{
 		ProviderMessageID: "1234.5678",
 		Conversation:      conversationRef{ConversationID: "C0EXAMPLE3"},
