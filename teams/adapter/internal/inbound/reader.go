@@ -55,7 +55,6 @@ type Reader struct {
 	path, me, bearer string
 	account          token.Account
 	registered       bool
-	answered         bool          // a renewal has answered what lay in this inbox
 	wait             time.Duration // what Microsoft's last refusal asked for
 	now              func() time.Time
 	isRoot           func(fs.FileInfo) bool

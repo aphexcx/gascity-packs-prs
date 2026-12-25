@@ -248,7 +248,6 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	r.answered = false // a renewal before this read answers none of its rows
 	batch := map[string][]message{}
 	pending := map[int64]bool{}
 	defer func() {
