@@ -143,7 +143,7 @@ func preserveHistoryNotice(l *ledger.Ledger, cfg *config.Config, c *ledger.Chang
 			return false
 		}
 	case "intent":
-		if c.Attempts == 0 || c.Reason == reasonRetry {
+		if c.Attempts == 0 || (c.Reason == reasonRetry && c.RepeatOf == "") {
 			return false
 		}
 		c.Reason = "interrupted POST; delivery unknown"
@@ -160,6 +160,7 @@ func preserveHistoryNotice(l *ledger.Ledger, cfg *config.Config, c *ledger.Chang
 	c.ProvenanceFramed = true
 	c.Status, c.Cause = "unresolved", causeUnknown
 	c.NextAttempt = time.Time{}
+	c.QueuedAt, c.QueuedFor = time.Time{}, nil
 	l.Unresolved[c.ID] = c
 	return true
 }
