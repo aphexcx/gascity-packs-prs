@@ -287,6 +287,12 @@ type gcProcess struct {
 
 func startGC(t *testing.T, bin string, capture ...bool) *gcProcess {
 	t.Helper()
+	return startCity(t, bin, len(capture) != 0 && capture[0], func(string, string) {})
+}
+
+// startCity calls prepare with the root and the city's folder before gc runs.
+func startCity(t *testing.T, bin string, capture bool, prepare func(root, city string)) *gcProcess {
+	t.Helper()
 	bin, err := exec.LookPath(bin)
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +328,7 @@ func startGC(t *testing.T, bin string, capture ...bool) *gcProcess {
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(root, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1",
 		"DOLT_ROOT_PATH=" + root, "GC_BEADS=file", "GC_DOLT=skip", "GC_SESSION=fake", "GC_SUPERVISOR_LOG_TEE=0",
 	}
-	if len(capture) != 0 && capture[0] {
+	if capture {
 		script := filepath.Join(root, "runtime.sh")
 		writeFile(t, script, captureRuntime)
 		if err := os.Chmod(script, 0700); err != nil {
@@ -354,6 +360,7 @@ provider = "file"
 	if err := init.Run(); err != nil {
 		t.Fatalf("gc init: %v\n%s", err, initLog.String())
 	}
+	prepare(root, city)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

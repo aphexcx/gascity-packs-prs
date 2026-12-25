@@ -106,6 +106,26 @@ func TestDeliveryRaiseGoesToTheRoomsSeat(t *testing.T) {
 	}
 }
 
+// The room's seat reads the second account's mail with that account's commands.
+func TestDeliveryRaiseToASeatNamesTheSecondAccount(t *testing.T) {
+	dir := t.TempDir()
+	args := filepath.Join(dir, "args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + args + "'\necho '{\"ok\":true,\"notified\":true}'\n"
+	if err := os.WriteFile(filepath.Join(dir, "gc"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GC_BIN", filepath.Join(dir, "gc"))
+	a := raiseApp(Options{})
+	a.cfg.Service = "gchat-2"
+	if err := a.raiseDelivery(t.Context(), inbound.Raise{ID: "spaces/AAAA/messages/BBBB", Body: "Every delivery: gc gchat status", To: "front-desk"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(args)
+	if got := string(b); !strings.HasPrefix(got, "mail\nsend\nfront-desk\n") || !strings.Contains(got, "gchat:examplecity:example:delivery:") || !strings.Contains(got, "gc gchat status --account example") {
+		t.Fatalf("mailed with %q", got)
+	}
+}
+
 // gp-dl26, ruling E and self-review r1 MINOR-1: a mail that says the message
 // ended has its own dedup key, never the waiting mail's; gc drops a mail
 // whose key is still live. gp-t542: a replay's life has keys of its own, so a
