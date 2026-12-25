@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -102,5 +103,43 @@ func TestSeatNamesTheActiveBinding(t *testing.T) {
 			t.Errorf("%q %v, want %q", seat, err, want)
 		}
 		srv.Close()
+	}
+}
+
+// A room's log is found by the name of whom it is bound to. A name comes
+// before an ID, which a new session of that name does not share.
+func TestSeatsNameEveryActiveBinding(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v0/city/examplecity/extmsg/bindings" || r.URL.Query().Get("conversation_id") != "spaces/room" {
+			t.Errorf("asked %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"items":[{"AgentName":"left","Status":"ended"},{"AgentName":"front-desk","SessionID":"example-1","Status":"active"},
+			{"SessionName":"helper","SessionID":"example-2","Status":"active"},{"SessionID":"example-3","Status":"active"},{"Status":"active"}]}`))
+	}))
+	defer s.Close()
+	conv := wire.Conversation{ScopeID: "examplecity", Provider: "gchat", AccountID: "default", ConversationID: "spaces/room", Kind: "room"}
+	got, err := New(s.URL, "examplecity").Seats(t.Context(), conv)
+	if err != nil || !slices.Equal(got, []string{"front-desk", "helper", "example-3"}) {
+		t.Fatalf("seats %q, %v", got, err)
+	}
+	if seat, err := New(s.URL, "examplecity").Seat(t.Context(), conv); err != nil || seat != "front-desk" {
+		t.Fatalf("seat %q, %v", seat, err)
+	}
+}
+
+// Only a message gc had already, for somebody it can reach, is a repeat.
+func TestInboundReportsARepeat(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"delivery":{"status":"no_route"},"Duplicate":true,"TargetAgentName":"front-desk"}`: true,
+		`{"delivery":{"status":"no_route"},"Duplicate":true,"TargetSessionID":"example"}`:    true,
+		`{"delivery":{"status":"no_route"},"Duplicate":true}`:                                false,
+		`{"delivery":{"status":"delivered"},"TargetAgentName":"front-desk"}`:                 false,
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+		r, err := New(s.URL, "examplecity").Inbound(t.Context(), wire.InboundMessage{})
+		s.Close()
+		if err != nil || r.Repeat != want {
+			t.Errorf("%s: repeat %t, %v", body, r.Repeat, err)
+		}
 	}
 }
