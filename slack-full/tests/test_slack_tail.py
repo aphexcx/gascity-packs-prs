@@ -23,7 +23,7 @@ def tail(tmp_path, **env):
                        f"print({json.dumps({'messages': MESSAGES})!r})\n")
     fake_gc.chmod(0o700)
     base = {k: v for k, v in os.environ.items()
-            if k not in ("ME_ID", "ALLOW", "WITHHOLD", "TOKENS")}
+            if k not in ("ME_ID", "ALLOW", "WITHHOLD", "TOKENS", "GC_CITY_PATH")}
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "C0EXAMPLE1"], capture_output=True, text=True,
         env={**base, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], **env})
