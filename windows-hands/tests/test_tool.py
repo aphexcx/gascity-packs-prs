@@ -314,6 +314,27 @@ class Doing(Case):
         self.assertNotIn("Test Patient", said)
         self.assertIn("ctrl+s", said)
 
+    def test_a_go_on_that_breaks_off_leaves_no_old_keys_behind(self):
+        self.ready("--expect", "Test Patient", "--key", "delete")
+        self.run_tool("stop")
+        with mock.patch.object(tool.os, "replace", side_effect=OSError("full")):
+            self.assertEqual(self.go_on()[0], tool.NOT_SAFE)
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+        lift = careful.Careful.go_on
+
+        def then_the_power_goes(c, *a):
+            lift(c, *a)
+            raise OSError("gone")
+        with mock.patch.object(careful.Careful, "go_on", then_the_power_goes):
+            self.go_on()
+        self.assertEqual(self.run_tool("do", "key", "delete")[0], "refused")
+
+    def test_a_go_on_that_is_refused_changes_no_task(self):
+        self.ready("--expect", "Test Patient")
+        self.run_tool("stop")
+        self.run_tool("go-on", "--who", "Sam", "--words", "go", "--when", later(-60), "--expect", "Somebody else", "--key", "delete")
+        self.assertEqual(tool.task(str(self.folder)), {"expect": ["Test Patient"], "keys": []})
+
     def test_a_new_set_up_and_the_end_forget_the_task(self):
         for words in (None, ["end"]):
             self.ready("--expect", "Test Patient", "--key", "delete")
