@@ -132,8 +132,11 @@ func (gc *pasteGC) endTurn(at time.Time) {
 }
 
 func (gc *pasteGC) agent() string {
-	if gc.provider == "" {
+	switch gc.provider {
+	case "":
 		return "claude-example"
+	case "-": // gc names none
+		return ""
 	}
 	return gc.provider
 }

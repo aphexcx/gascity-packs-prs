@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -305,9 +306,14 @@ type lineLook struct {
 	// typedAt is when gc typed the line; zero for a post that ended otherwise.
 	typedAt time.Time
 	// pastQueue names the conversation that got a post of its own although gc
-	// still had a copy in its queue: there that copy says nothing any more.
+	// still had a copy in its queue.
 	pastQueue string
 }
+
+// claudeSeats holds the sessions that showed a conversation of Claude Code since
+// the adapter started: an empty transcript of theirs is one between two
+// conversations, whatever the provider is called.
+var claudeSeats sync.Map
 
 // findInSession looks for a line in what a session was given to read. The
 // error says why an unproven result could not be a better one.
@@ -329,11 +335,20 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	if inGC != nil && pane == nil && !typed {
 		talk.pane = paneUnread
 	}
-	talk.noTranscript = err == nil && len(messages) == 0 && !strings.Contains(strings.ToLower(from.provider), "claude")
-	if talk.queued = errors.Is(inGC, errInGCQueue); talk.queued && l.pastQueue != "" && l.pastQueue == talk.id {
-		talk.queued, hidden = false, pane // the copy in gc's queue is an older one
+	if err != nil {
+		talk.pane = paneUnread // nobody knows whose pane it is
 	}
-	if talk.queued && err == nil && talk.pane == paneInputLine && typed && l.now.Sub(l.typedAt) >= companyUnreadAge {
+	seat := l.apiBase + "\x00" + l.city + "\x00" + l.session
+	if talk.id != "" {
+		claudeSeats.Store(seat, true)
+	}
+	_, isClaude := claudeSeats.Load(seat)
+	isClaude = isClaude || from.provider == "" || strings.Contains(strings.ToLower(from.provider), "claude")
+	talk.noTranscript = err == nil && len(messages) == 0 && !isClaude
+	// While gc has a copy the line is not called absent. gc can put the post past
+	// its queue there too, so a conversation gets one.
+	talk.queued = errors.Is(inGC, errInGCQueue)
+	if talk.queued && talk.id != l.pastQueue && err == nil && talk.pane == paneInputLine && typed && l.now.Sub(l.typedAt) >= companyUnreadAge {
 		talk.missed = !covered || sessionReadItsInput(messages, l.typedAt.Add(companyUnreadAge), l.now)
 	}
 	// Another conversation has begun since the post. One that began before gc was

@@ -689,7 +689,9 @@ the receipt says `typed_not_read_yet`:
 
 A company bot's line keeps gc's word. So does every line for an agent other than
 Claude Code whose transcript gc serves without a single entry two minutes after the
-line was typed.
+line was typed. A session counts as Claude Code when its provider's name has
+`claude` in it or is missing, or when it showed such a conversation since the
+adapter started.
 
 A line that was typed into a conversation that is over holds newer lines back until
 the next conversation got it, but not longer than the first ten minutes of that
@@ -789,6 +791,8 @@ Known limits:
   than Claude Code, count as not there until the line is read: no eyes, the warning
   sign, and a mail that says that no live session is known to have the line.
 - Lines on the mention-only road get no eyes.
+- A line typed while a session starts, just before the first entry of its
+  transcript, can be typed a second time. That copy says so.
 - When Claude Code shortened a prompt hook's output and the transcript does not
   hold the whole of it, a look takes every line that it does not find for one that
   may stand behind the cut. The same goes for a line that the session was given
