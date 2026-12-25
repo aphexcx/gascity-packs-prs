@@ -913,8 +913,10 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 		targets = []string{e.AliasSessionID}
 	}
 	posted := e.Posted
-	if e.Inbound.Text == deletedBySenderNotice {
-		posted = nil // the session still has to hear of the deletion
+	if e.Inbound.Text == deletedBySenderNotice || len(targets) > 1 {
+		// The session still has to hear of a deletion. And one of several
+		// sessions can have an earlier copy that another one missed.
+		posted = nil
 	}
 	return inboundJournalRecord{
 		Provider:       provider,

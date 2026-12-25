@@ -378,15 +378,16 @@ type postedCopy struct {
 // another text, for want of what stood beside the line there, and it can be the
 // one that landed: the look goes on knowing it.
 func (e *inboundRecoveryEntry) submitted(s *recoverySubmission) {
-	copyOf := func() postedCopy {
-		p := recoveryIngestionProbe(config{}, *e)
-		return postedCopy{p.MessageTS, p.ThreadTS, p.PayloadSHA256}
-	}
-	first, before := e.Submission == nil, copyOf()
+	first, before := e.Submission == nil, e.lastCopy()
 	e.Submission = s
-	if !first && before != copyOf() && !slices.Contains(e.Posted, before) {
+	if !first && before != e.lastCopy() && !slices.Contains(e.Posted, before) {
 		e.Posted = append(slices.Clone(e.Posted), before)
 	}
+}
+
+func (e inboundRecoveryEntry) lastCopy() postedCopy {
+	p := recoveryIngestionProbe(config{}, e)
+	return postedCopy{p.MessageTS, p.ThreadTS, p.PayloadSHA256}
 }
 
 type inboundRecoveryEntry struct {
@@ -944,6 +945,11 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 		e.LastHeldAnswerAt = now
 	}
 	e.Submission, e.ComposerHold = receipt.submission, receipt.composerHold()
+	if e.Unanswered && e.Submission != nil {
+		// gc can still have delivered it, so the look knows it. A receipt
+		// that comes later speaks of another copy.
+		e.Posted, e.Submission = []postedCopy{e.lastCopy()}, nil
+	}
 	e.TrustedFilePaths = append([]string(nil), e.Inbound.trustedFilePaths...)
 	e.Landed = receipt.landedUnconfirmed()
 	if e.HeldAt.IsZero() {

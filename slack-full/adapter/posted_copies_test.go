@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -40,18 +41,20 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 		second string        // gc's answer to the second copy
 		shown  time.Duration // when the transcript shows the first copy, 0 = never
 	}{
-		"alone, the second copy got no answer":           {nothing, slow, time.Second},
-		"alone, the second copy not vouched for":         {nothing, unvouched, time.Second},
-		"parent named, no answer":                        {parent, slow, time.Second},
-		"parent named, not vouched for":                  {parent, unvouched, time.Second},
-		"parent named, no route before it shows":         {parent, noRoute, time.Minute},
-		"behind a peer's line, not vouched for":          {peer, unvouched, time.Second},
-		"behind a peer's line, no route before it shows": {peer, noRoute, time.Minute},
-		"in a digest, not vouched for":                   {digest, unvouched, time.Second},
-		"in a digest, no route before it shows":          {digest, noRoute, time.Minute},
-		"parent named, it never landed":                  {parent, unvouched, 0},
-		"behind a peer's line, it never landed":          {peer, unvouched, 0},
-		"in a digest, it never landed":                   {digest, unvouched, 0},
+		"alone, the second copy got no answer":                                                   {nothing, slow, time.Second},
+		"alone, the second copy not vouched for":                                                 {nothing, unvouched, time.Second},
+		"parent named, no answer":                                                                {parent, slow, time.Second},
+		"parent named, not vouched for":                                                          {parent, unvouched, time.Second},
+		"parent named, no route before it shows":                                                 {parent, noRoute, time.Minute},
+		"behind a peer's line, not vouched for":                                                  {peer, unvouched, time.Second},
+		"behind a peer's line, no route before it shows":                                         {peer, noRoute, time.Minute},
+		"in a digest, not vouched for":                                                           {digest, unvouched, time.Second},
+		"in a digest, no route before it shows":                                                  {digest, noRoute, time.Minute},
+		"parent named, it never landed":                                                          {parent, unvouched, 0},
+		"behind a peer's line, it never landed":                                                  {peer, unvouched, 0},
+		"in a digest, it never landed":                                                           {digest, unvouched, 0},
+		"a direct message whose first post got no answer, behind a peer's line":                  {nil, noRoute, time.Second},
+		"a direct message whose first post got no answer, behind a peer's line, it never landed": {nil, noRoute, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Second)
@@ -80,6 +83,9 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 				answer := noRoute
 				if first.ProviderMessageID == "" {
 					first, answer = env.Message, unvouched
+					if tc.beside == nil {
+						answer = slow
+					}
 				} else if posts[env.Message.ProviderMessageID]++; posts[env.Message.ProviderMessageID] == 1 {
 					answer = tc.second
 				}
@@ -94,20 +100,38 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 			cfg.peerContext = newPeerContextBuffer()
 			line := testPending("C1", at(0), lateLineText)
 			line.body = lateLineText
-			others := tc.beside(&cfg, &line, at)
-			batch := append([]pendingChannelInbound{line}, others...)
+			var batch []pendingChannelInbound
+			if tc.beside == nil {
+				peer(&cfg, &line, at)
+			} else {
+				others := tc.beside(&cfg, &line, at)
+				batch = append([]pendingChannelInbound{line}, others...)
+			}
 			if err := installInboundRecovery(&cfg); err != nil {
 				t.Fatal(err)
 			}
 			knowSessions(t, cfg, "C1", "s1")
 			r := cfg.inboundRecovery
 			r.now = func() time.Time { return now }
-			err := deliverCoalescedBatch(cfg, "C1", batch)
-			if err == nil {
+			if batch == nil {
+				raw, err := json.Marshal(slackMessageEvent{Type: "message", Channel: "C1", ChannelType: "im", User: "U1", TS: at(0), Text: lateLineText})
+				if err != nil {
+					t.Fatal(err)
+				}
+				processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, slackEventEnvelope{Type: "event_callback", EventID: "Ev1", Event: raw}, func() {})
+				if !strings.Contains(first.Text, "a peer's line") {
+					t.Fatalf("the first copy = %q, want it behind the peer's line", first.Text)
+				}
+				// Else the receipt of a later copy would be booked for this text.
+				if e := r.state.Entries["C1|"+at(0)]; e.Submission != nil || len(e.Posted) != 1 {
+					t.Errorf("a copy that nobody answered: submission %v, earlier copies %v, want it with the earlier ones only", e.Submission, e.Posted)
+				}
+			} else if err := deliverCoalescedBatch(cfg, "C1", batch); err == nil {
 				t.Fatal("the first copy was vouched for")
-			}
-			for _, p := range batch {
-				cfg.coalescer.charge("C1", p, err)
+			} else {
+				for _, p := range batch {
+					cfg.coalescer.charge("C1", p, err)
+				}
 			}
 			waiting := func() (keys []string) {
 				for key, e := range r.state.Entries {
@@ -126,6 +150,32 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 				t.Errorf("of %d held lines %d are not known as delivered after %s: %q, posted again %v", held, len(waiting()), now.Sub(start), waiting(), posts)
 			}
 		})
+	}
+}
+
+// The looks that go by gc's answers end a line at the first session that has it.
+// With several sessions an earlier copy in one of them says nothing about the
+// others: a line that one of them missed must not end without a word.
+func TestAnEarlierCopyInOneSessionDoesNotSpeakForAnother(t *testing.T) {
+	r, now := round2Recovery(t)
+	msg := testPending("C1", slackTSFromTime(*now), lateLineText).inbound
+	first := msg
+	first.Text = "a peer's line\n\n" + lateLineText
+	raw, err := json.Marshal(map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1", "timestamp": now.Add(time.Second),
+		"message": map[string]any{"role": "user", "content": channelReminder(extmsgEnvelopeShort, "C1", first.Text, msg.ProviderMessageID, "")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sessions := range [][]string{{"s1"}, {"s1", "s2"}, {"s2", "s1"}} {
+		e := inboundRecoveryEntry{Inbound: msg, HeldAt: *now, UncertainSince: *now, TargetSessions: sessions}
+		e.submitted(captureRecoverySubmission(first))
+		e.submitted(captureRecoverySubmission(msg))
+		r.state.Entries[recoveryKey(msg)] = e
+		o := &ingestionObserver{cfg: config{inboundRecovery: r}, now: r.now}
+		o.settleRecoveryBySessionProof(context.Background(), map[string][]json.RawMessage{"s1": {raw}, "s2": {}}, map[string]error{})
+		if settled := !r.state.Entries[recoveryKey(msg)].DeliveredAt.IsZero(); settled != (len(sessions) == 1) {
+			t.Errorf("sent to %q, and s1 has the first copy: the line is settled = %t", sessions, settled)
+		}
 	}
 }
 

@@ -42,8 +42,8 @@ var defaultTestDispatchSem chan struct{}
 // tests that exercise dispatch goroutines without going through main
 // pull a non-nil channel from defaultTestDispatchSem above.
 //
-// A test that sets no stand-in for Slack reaches nobody (gp-xfnj3): 18 of them
-// called the real one. The children that tests start come through here too.
+// A test that sets no stand-in for Slack reaches nobody (gp-xfnj3). The children
+// that tests start come through here too.
 func TestMain(m *testing.M) {
 	defaultTestDispatchSem = make(chan struct{}, 50)
 	slackAPIBase = "http://127.0.0.1:9/api"
