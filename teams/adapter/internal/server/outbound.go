@@ -94,6 +94,20 @@ func chatRoutes(mux *http.ServeMux, chats *outbound.Chats) {
 	}
 }
 
+// maxMessageLength is Microsoft's advice for one chat message. Its Teams
+// limits page puts a chat post at about 100 KB and says to keep the message
+// itself "within 80 KB to guarantee successful message delivery".
+const maxMessageLength = 80_000
+
+// capabilities is what this pack can do in a chat. gc refuses a registration
+// that leaves a field out (HTTP 422). Its fields have no JSON names of their
+// own, so they travel under their Go names.
+type capabilities struct {
+	SupportsChildConversations bool // a Teams chat is flat: no threads
+	SupportsAttachments        bool // the pack sends text only
+	MaxMessageLength           int
+}
+
 // Register refreshes gc's in-memory registration after either process
 // restarts. gc appends /publish to the private service proxy URL.
 func Register(ctx context.Context, cfg config.Config, source *token.Source, sender *outbound.Sender, log *slog.Logger) {
@@ -112,7 +126,7 @@ func Register(ctx context.Context, cfg config.Config, source *token.Source, send
 		if source.Status().State == token.Ready {
 			if id := sender.Account(ctx); id != "" {
 				data, _ := json.Marshal(map[string]any{"provider": "teams", "account_id": id,
-					"callback_url": callback, "capabilities": map[string]any{}})
+					"callback_url": callback, "capabilities": capabilities{MaxMessageLength: maxMessageLength}})
 				req, err := http.NewRequestWithContext(ctx, http.MethodPost, city+"/extmsg/adapters", bytes.NewReader(data))
 				if err != nil {
 					return

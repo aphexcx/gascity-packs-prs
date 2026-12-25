@@ -37,6 +37,7 @@ type box struct {
 	socket       string
 	stop         func()
 	registered   chan map[string]any
+	refused      chan []string
 	reject       atomic.Bool
 	logs         testLogs
 	mails        mails
@@ -63,7 +64,7 @@ func (l *testLogs) contains(text string) bool {
 func startBox(t *testing.T, graph http.HandlerFunc) *box {
 	t.Helper()
 	kh := fakekeyholder.Start(t)
-	b := &box{t: t, kh: kh, socket: filepath.Join(filepath.Dir(kh.Socket), "teams.sock"), registered: make(chan map[string]any, 8)}
+	b := &box{t: t, kh: kh, socket: filepath.Join(filepath.Dir(kh.Socket), "teams.sock"), registered: make(chan map[string]any, 8), refused: make(chan []string, 8)}
 	b.graph = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer fake-access-") {
 			t.Error("missing key holder token")
@@ -87,6 +88,14 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 		var reg map[string]any
 		if json.NewDecoder(r.Body).Decode(&reg) != nil {
 			t.Error("invalid registration")
+		}
+		if faults := registrationFaults(t, reg); len(faults) > 0 {
+			select {
+			case b.refused <- faults:
+			default:
+			}
+			http.Error(w, "validation failed", http.StatusUnprocessableEntity)
+			return
 		}
 		select {
 		case b.registered <- reg:

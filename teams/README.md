@@ -37,10 +37,13 @@ hands incoming messages to gc.
   id, the adapter drops both tokens, cancels waiting sends and reports
   the sign-in problem in `gc teams status`.
 - The adapter registers its private service URL with gc under provider
-  `teams` and the signed-in user's Graph id. gc sends routed messages to
-  `/publish`. Both commands reach `/commands/publish` through the city API.
-  All three paths share one queue. A refusal stops it immediately. Signing
-  back in never releases old messages.
+  `teams` and the signed-in user's Graph id. It tells gc that it sends text
+  only, without attachments or threads, and that a message holds up to 80 KB
+  ([Microsoft's advice](https://learn.microsoft.com/microsoftteams/limits-specifications-teams#chat)
+  for a chat message). gc sends routed messages to `/publish`. Both commands
+  reach `/commands/publish` through the city API. All three paths share one
+  queue. A refusal stops it immediately. Signing back in never releases old
+  messages.
 - For inbound, the adapter keeps a notification RSA private key on the
   box. It opens only messages the account can already read through Graph.
   The Microsoft refresh token stays with the key holder.

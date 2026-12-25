@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The adapter's registration with gc now carries the three capabilities gc
+  requires: no child conversations, no attachments and 80,000 as the longest
+  message. gc refused the empty list with HTTP 422, so it could not send
+  through the adapter. The two send commands were not affected.
 - Added `gc teams members`, `gc teams start-chat` and `gc teams add-member`.
   The first lists a chat's members with their user and company ids. The other
   two start a one-to-one or group chat and add a person to a group. Each asks
