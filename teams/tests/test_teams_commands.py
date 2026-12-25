@@ -325,6 +325,20 @@ class StatusCommandTest(ProxyFixture):
                        "Reader: 0 waiting at gc, 0 chats behind a draft, 0 unconfirmed, 1 dropped."):
             self.assertIn(detail, output)
 
+    def test_a_box_that_does_not_hear(self):
+        reason = "Microsoft has not confirmed the subscription since 2030-01-02T03:04:05Z; messages may not arrive"
+        inbound = {"enabled": True, "enrolled": True, "retrying": True, "expires": "2030-01-03T02:04:05Z",
+                   "last_confirmed": "2030-01-02T03:04:05Z", "renewal_failed_at": "2030-01-02T04:00:00Z",
+                   "renewal_failure": "HTTP 503", "not_hearing": reason}
+        self.respond("/status", {"state": "not-hearing", "reason": reason, "inbound": inbound})
+        output = self.run_status().stdout
+        self.assertTrue(output.startswith(f"State: not-hearing — {reason}\n"), output)
+        self.assertIn("Inbound: enrolled, retrying, subscription expires 2030-01-03T02:04:05Z\n"
+                      "Confirmed with Microsoft: 2030-01-02T03:04:05Z, "
+                      "last failed renewal: 2030-01-02T04:00:00Z (HTTP 503)\n", output)
+        self.respond("/status", {"state": "ready", "inbound": {"enabled": True, "enrolled": True}})
+        self.assertIn("Confirmed with Microsoft: none, last failed renewal: none\n", self.run_status().stdout)
+
     def test_inbound_status_tells_waiting_from_dropped(self):
         self.respond("/status", {"state": "ready", "inbound": {"enabled": True, "enrolled": True, "held": 2,
                                  "dropped": 3, "waiting": 4, "kept": 5, "unconfirmed": 6, "rejected": 7}})
@@ -429,7 +443,12 @@ class DoctorTest(ProxyFixture):
         self.respond("/status", {"state": "initializing", "reason": "asking"})
         result = self.run_doctor()
         self.assertEqual(result.returncode, 2)
-        self.assertIn("the service is initializing; expected ready", result.stderr)
+        self.assertIn("the service is initializing; expected ready: asking", result.stderr)
+        reason = "Microsoft has not confirmed the subscription since 2030-01-02T03:04:05Z; messages may not arrive"
+        self.respond("/status", {"state": "not-hearing", "reason": reason})
+        result = self.run_doctor()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f"the service is not-hearing; expected ready: {reason}", result.stderr)
         self.respond("/status", {"state": "ready"})
         result = self.run_doctor()
         self.assertEqual(result.returncode, 0, result.stderr)

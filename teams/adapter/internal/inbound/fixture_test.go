@@ -53,8 +53,10 @@ type fixture struct {
 	rows, sent, messages, members []object
 	fail                          string
 	failCode                      int
+	after                         string        // the Retry-After of a failure
 	drop                          string        // the connection ends without an answer
 	grant                         time.Duration // Microsoft allows no more than this
+	began                         []object      // the messages of a second chat, once there is one
 	refusal                       string
 	pending                       bool
 	delivery, receipt             object // gc's word on the POST and on its receipt
@@ -80,7 +82,9 @@ func setup(t *testing.T) *fixture {
 	kh.SetInfo(object{"client_id": "our-app", "tenant": "local", "signed_in": true})
 	client, err := keyholder.New(kh.Socket)
 	must(t, err)
-	f.src = token.New(client, token.Options{Scopes: keyholder.GraphScopes})
+	clock := func() time.Time { return f.now }
+	kh.SetLifetime(time.Hour, clock)
+	f.src = token.New(client, token.Options{Scopes: keyholder.GraphScopes, Now: clock})
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(server.Close)
 	dir := t.TempDir()
@@ -130,6 +134,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 				"detail": "not_found: city not found or not running: test",
 			})
 			return
+		}
+		if f.after != "" {
+			w.Header().Set("Retry-After", f.after)
 		}
 		http.Error(w, "private body", code)
 		return
@@ -228,9 +235,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		send(object{"id": "sub", "expirationDateTime": patch["expirationDateTime"]})
 	case "GET /v1.0/me/chats":
-		send(object{"value": []object{{"id": chat}}})
-	case "GET /v1.0/chats/second/members", "GET /v1.0/chats/second/messages":
+		chats := []object{{"id": chat}}
+		if f.began != nil {
+			chats = append(chats, object{"id": "second"})
+		}
+		send(object{"value": chats})
+	case "GET /v1.0/chats/second/members":
 		send(object{"value": []object{}})
+	case "GET /v1.0/chats/second/messages":
+		send(object{"value": append([]object{}, f.began...)})
 	case "GET /v1.0/chats/" + chat + "/members":
 		send(object{"value": f.members})
 	case "GET /v1.0/chats/" + chat + "/messages":

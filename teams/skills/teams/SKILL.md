@@ -31,10 +31,14 @@ Use the item or chat id you were given. Never guess a destination.
   company. `gc teams start-chat` starts a chat and `gc teams add-member` adds
   a person to a group. Read "Starting a chat and adding a person" below
   before you use the last two.
-- `gc teams status` shows the state (`initializing`, `needs-sign-in` or
-  `ready`) and why, the account the key holder signs in as, and the client
-  id and tenant of the app registration it signs in through. It also shows
-  how many sends succeeded, how many are waiting and the last send error.
+- `gc teams status` shows the state (`initializing`, `needs-sign-in`,
+  `ready` or `not-hearing`) and why. `not-hearing` means that the sign-in is
+  good and you can send, but messages from people may not reach you until
+  Microsoft confirms the subscription again. The service keeps trying, and
+  then hands you what was written meanwhile. The command also shows the
+  account the key holder signs in as, the client id and tenant of the app
+  registration it signs in through, how many sends succeeded, how many are
+  waiting and the last send error.
 - `gc teams auth --check` asks the key holder for a token and Microsoft
   Graph who that token signs in as. It changes nothing.
 

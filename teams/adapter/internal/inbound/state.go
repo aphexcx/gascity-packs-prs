@@ -41,11 +41,19 @@ type state struct {
 	Unconfirmed                                                int
 	Confirmed, TokenEnds                                       time.Time // the last good POST or PATCH, and the end of its token
 	Owed                                                       bool      // a renewal that has to be tried again
+	Retry                                                      time.Time // and not before this
 	RenewalFailed                                              time.Time
 	RenewalFailure                                             string // fixed words
+	Began                                                      bool   // a chat can have begun in the gap
+	LastExtra                                                  time.Time
+	Unread                                                     map[string]bool // chats to read again, after a gap or a discovery
 }
 
 func writePrivate(path string, data []byte) error {
+	return replaceFile(path, data, (*os.File).Sync)
+}
+
+func replaceFile(path string, data []byte, sync func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -57,7 +65,7 @@ func writePrivate(path string, data []byte) error {
 	defer os.Remove(f.Name())
 	_, err = f.Write(data)
 	if err == nil {
-		err = f.Sync()
+		err = sync(f)
 	}
 	if e := f.Close(); err == nil {
 		err = e
@@ -73,7 +81,7 @@ func writePrivate(path string, data []byte) error {
 		return err
 	}
 	defer d.Close()
-	return d.Sync()
+	return sync(d)
 }
 
 func randomState() string {
@@ -120,6 +128,9 @@ func (r *Reader) load() error {
 	}
 	s.resume(r.now())
 	r.s = s
+	if r.silent(s.Confirmed) {
+		r.missed()
+	}
 	if err = r.save(); err != nil {
 		return err
 	}
@@ -135,6 +146,9 @@ func (s *state) resume(now time.Time) {
 	}
 	if s.Kept == nil {
 		s.Kept = map[string]bool{}
+	}
+	if s.Unread == nil {
+		s.Unread = map[string]bool{}
 	}
 	if s.Checked == nil {
 		s.Checked = map[int64]bool{}
@@ -152,7 +166,7 @@ func (r *Reader) save() error {
 	if err != nil {
 		return err
 	}
-	return writePrivate(r.path, b)
+	return replaceFile(r.path, b, r.sync)
 }
 
 const maxVersions = 16384
@@ -175,7 +189,7 @@ func (r *Reader) remember(key, result string) error {
 
 // Retain the position of each rejected item until its row is complete.
 // A different item may still need another cycle or a restart.
-func (r *Reader) reject(row int64, index int, reason string) {
+func (r *Reader) reject(row int64, index int, reason string, about ...any) {
 	if r.s.Rejected[row][index] {
 		return
 	}
@@ -186,10 +200,10 @@ func (r *Reader) reject(row int64, index int, reason string) {
 		r.s.Rejected[row] = make(map[int]bool)
 	}
 	r.s.Rejected[row][index] = true
-	r.drop(reason)
+	r.drop(reason, about...)
 }
 
-func (r *Reader) drop(reason string) {
+func (r *Reader) drop(reason string, about ...any) {
 	r.s.Drops[reason]++
-	r.log.Warn("Teams item dropped", "reason", reason)
+	r.log.Warn("Teams item dropped", append([]any{"reason", reason}, about...)...)
 }

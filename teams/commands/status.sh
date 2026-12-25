@@ -25,6 +25,7 @@ printf '%s\n' "$result" | jq -r '
      elif .enabled != true then "Inbound: off (set TEAMS_GATEWAY_URL and TEAMS_GATEWAY_CREDENTIAL)"
      elif .enrolled != true then "Inbound: not enrolled (run gc teams enroll)"
      else "Inbound: enrolled\(if .retrying then ", retrying" else "" end), subscription expires \(.expires // "unknown")",
+          "Confirmed with Microsoft: \(.last_confirmed // "none"), last failed renewal: \(if .renewal_failed_at then "\(.renewal_failed_at) (\(.renewal_failure // "no answer"))" else "none" end)",
           "Last notice: \(.last_notice // "none"), last ack: \(.last_ack // "none")",
           "Ingress: held \(.held), dropped \(.dropped).",
           "Reader: \(.waiting // 0) waiting at gc, \(.kept // 0) chats behind a draft, \(.unconfirmed // 0) unconfirmed, \(.rejected // 0) dropped."

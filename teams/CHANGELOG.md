@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- The reader confirms its subscription with Microsoft at the latest every 30
+  minutes, and whenever the key holder has served a newer token. Before, it
+  sent the first renewal 21 hours after the start. Microsoft pauses delivery
+  when nobody confirms a subscription, so a box went deaf about an hour after
+  its start. A failed renewal no longer stops the inbox from being read. It is
+  logged, shown and tried again after 30 seconds, or after the time that
+  Microsoft's answer names.
+- `gc teams status` says `not-hearing` in place of `ready`, and `gc doctor`
+  fails with the reason, when the last good confirmation is more than 45
+  minutes old or there was none. The status also shows when Microsoft last
+  confirmed the subscription and the last failed renewal. Sending does not
+  change.
+- After a time without notices the reader looks at the renewal for what was
+  written meanwhile, in the chats it knows and in one that began in between.
+  Before, a missed line waited for the next message in its chat or the next
+  daily look. The chats still to be read are kept on disk, so a failure of gc
+  or Graph in that moment loses no line.
+- A notice that fails a check is logged with the check that failed and the
+  kind of notice, in place of `validation token` or `clientState` for all.
+  For a lifecycle notice the line says which event it was, which of
+  Microsoft's five fields were there and how many others. No value from a
+  notice is logged.
 - The adapter's registration with gc now carries the three capabilities gc
   requires: no child conversations, no attachments and 80,000 as the longest
   message. gc refused the empty list with HTTP 422, so it could not send

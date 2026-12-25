@@ -32,7 +32,8 @@ type PostResult struct {
 	RetryAfter    time.Duration
 }
 
-func retryAfter(value string) time.Duration {
+// RetryAfter reads the header of that name, in seconds or as a date.
+func RetryAfter(value string) time.Duration {
 	if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
 		return time.Duration(seconds) * time.Second
 	}
@@ -66,7 +67,7 @@ func post(ctx context.Context, address, token string, payload any) PostResult {
 		return PostResult{}
 	}
 	defer res.Body.Close()
-	result := PostResult{Status: res.StatusCode, RetryAfter: retryAfter(res.Header.Get("Retry-After"))}
+	result := PostResult{Status: res.StatusCode, RetryAfter: RetryAfter(res.Header.Get("Retry-After"))}
 	var reply struct {
 		ID    string
 		Error struct{ Code, Message string }
@@ -176,7 +177,7 @@ func scanChat(ctx context.Context, base, token, chat string, visit func(chatMess
 			select {
 			case <-ctx.Done():
 				return "", errRead
-			case <-time.After(max(time.Second, retryAfter(res.Header.Get("Retry-After")))):
+			case <-time.After(max(time.Second, RetryAfter(res.Header.Get("Retry-After")))):
 				continue
 			}
 		}

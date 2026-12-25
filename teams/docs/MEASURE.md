@@ -233,7 +233,10 @@ reader. Paths below are relative to the repository root.
   once per 24 hours. Persist the start of discovery before listing chats,
   even if the list or a later delivery fails. A replacement or an outage
   within that window reads known chats from their cursors. Discovery of
-  any new quiet chats waits for the next daily scan.
+  any new quiet chats waits for the next daily scan, except after a time in
+  which Microsoft sent nothing because the subscription was not confirmed.
+  A chat can have begun in it, so its end adds one discovery, at most one
+  between two daily scans.
   The [Teams rule](https://learn.microsoft.com/graph/teams-concept-overview)
   says “If your app polls to see whether a resource has changed, you can
   only do that once per day.” It also says “You're allowed to GET the
