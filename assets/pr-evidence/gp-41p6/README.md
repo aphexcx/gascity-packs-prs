@@ -1,5 +1,7 @@
 # gp-41p6: delivered versus ingested
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Base: ec42f23490a123903fd284eec6d08752d6b29a92. Local record:
 `/Users/example-user/city/assets/ops/records/slack-ingestion-20261030/gp-41p6/`.
 The full claimed spec, selected original journal rows, structured transcript
