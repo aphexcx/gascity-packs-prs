@@ -33,9 +33,10 @@ GC_GCHAT_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GC_CITY_PATH GC_SERVICE_SOCKET GC_SE
 
 # gchat_own_paths drops every inherited path that leads into the folder of
 # another service of this city: a shell that was set up for one account must not
-# turn a command for the other one on the first one's files.
+# turn a command for the other one on the first one's files. In a city with one
+# account the shell's paths are the operator's own, as ever.
 gchat_own_paths() {
-    [ -d "${GC_CITY_PATH:-}/.gc/services" ] || return 0
+    [ -n "${gchat_all:-}" ] && [ -d "${GC_CITY_PATH:-}/.gc/services" ] || return 0
     gchat_services=$(CDPATH='' cd -- "$GC_CITY_PATH/.gc/services" && pwd -P)
     for gchat_key in GC_GCHAT_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GCHAT_STATE_FILE GCHAT_MEDIA_DIR; do
         # The key is from the fixed list above.
