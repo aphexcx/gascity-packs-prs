@@ -7,3 +7,5 @@ Name a person of the own company with `--member` and the sign-in name. Name a pe
 Two people have only one one-to-one chat, so asking for it again gives the same chat back, with everything already written in it. Every request for a group makes a new group. The adapter therefore asks Microsoft once. If the answer is lost it says that the outcome is unknown and how to look. The same command with the printed key gives a started chat's id back and never starts a second group.
 
 This needs the permission Chat.Create, which a box may not have. The command then says so and starts nothing. Sending and reading go on as before.
+
+To give a box the permission, put it on the box's own list first, and have the company approve it at Microsoft second. The other way round stops Teams on the box, sending and reading too, until the list carries it.

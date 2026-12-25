@@ -62,7 +62,8 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
   `--idempotency-key KEY` to retry the same message after a lost answer.
 - `gc teams members --conversation-id <chatId>` lists a chat's members: user
   id, company id, whether the person is of the account's own company or
-  another one, mail address and name.
+  another one, mail address and name. When the list does not show the
+  account's own company, that column says `not known` for everybody.
 - `gc teams start-chat` starts a chat and prints its id. One `--member
   <sign-in name>` or `--outsider <user id>/<company id>` makes a one-to-one
   chat, several make a group. `--name TEXT` names a group, and `--group`
@@ -127,12 +128,18 @@ command says why and exits 1. The service's state, its own token request and
 the send queue stay as they were and no mail goes out, so a box without the
 two permissions runs as before.
 
+To give a box one of the two, put the permission on the box's own list
+first. Then the company approves it at Microsoft. Approving it at Microsoft
+first stops Teams on the box, sending and reading too, until the list carries
+it. The reason is in [The key holder](#the-key-holder).
+
 The adapter asks Microsoft once for a start or an add, and never again by
 itself. Before it asks, it writes a record for the idempotency key under
 `<state file>.chats/`. The same command with the same key then gives the
 started chat's id back, also when only the command lost the answer. A clear
-refusal from Microsoft removes the record. After a lost or unclear answer the
-command says that the outcome is unknown and how to look:
+refusal from Microsoft (HTTP 400, 401, 403, 404 or 429) removes the record.
+After any other answer, or none, the command says that the outcome is unknown
+and how to look:
 
 - One-to-one: run the command again. Microsoft keeps one such chat between
   two people and hands it back.
@@ -141,7 +148,9 @@ command says that the outcome is unknown and how to look:
 - Add: `gc teams members` shows whether the person is there.
 
 Starts and adds take no place in the send queue. A guest account in the own
-company cannot be named, because Microsoft wants another role for it.
+company cannot be named, because Microsoft wants another role for it. The
+adapter refuses a sign-in name with `#EXT#`, which marks a guest, before it
+asks anybody.
 
 ## The key holder
 
@@ -170,6 +179,7 @@ answers with these codes:
 | `sign_in_lapsed` | 401 | Microsoft refused the saved sign-in: lapsed, revoked or consent removed | `needs-sign-in` |
 | `scope_not_granted` | 403 | the consent lacks a permission the pack asks for | `needs-sign-in` |
 | `scope_not_allowed` | 403 | the key holder does not hand out a permission the pack asks for | `needs-sign-in` |
+| `scope_exceeds_setting` | 403 | the company approved more for the app than the box's own list carries | `needs-sign-in` |
 | `token_refused` | 400 | Microsoft refused the app registration's request | `needs-sign-in` |
 | `endpoint_unavailable` | 502 | the key holder could not reach Microsoft | `initializing`, retried |
 

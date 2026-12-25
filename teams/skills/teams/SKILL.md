@@ -51,6 +51,9 @@ restart. The mail and `gc teams status` name the key holder's code:
   was removed.
 - `scope_not_granted`: the consent is missing one of the permissions this
   pack asks for.
+- `scope_exceeds_setting`: the company approved more for the app than this
+  box's own list of permissions carries. Whoever runs the box makes the two
+  agree. Nobody has to sign in again.
 - `token_refused`: Microsoft refused the app registration's request; the
   key holder's log has Microsoft's own code.
 

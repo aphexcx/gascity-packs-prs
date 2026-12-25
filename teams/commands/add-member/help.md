@@ -7,3 +7,5 @@ Name a person of the own company with `--member` and the sign-in name. Name a pe
 The adapter asks Microsoft once. If the answer is lost it says that the outcome is unknown: look with `gc teams members`. The same command with the printed key never adds twice.
 
 This needs the permission ChatMember.ReadWrite, which a box may not have. The command then says so and adds nobody. Sending and reading go on as before.
+
+To give a box the permission, put it on the box's own list first, and have the company approve it at Microsoft second. The other way round stops Teams on the box, sending and reading too, until the list carries it.

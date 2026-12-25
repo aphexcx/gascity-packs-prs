@@ -26,8 +26,13 @@
   the key holder for its own permission when it runs (`Chat.Read`,
   `Chat.Create`, `ChatMember.ReadWrite`), so a box without the last two runs
   as before. The adapter never repeats a start or an add by itself. After a
-  lost answer the command says that the outcome is unknown and how to look.
-  The skill allows both only on the owner's word.
+  lost or unclear answer the command says that the outcome is unknown and how
+  to look. Only HTTP 400, 401, 403, 404 and 429 free the idempotency key. A
+  guest's sign-in name (`#EXT#`) is refused before Microsoft is asked. The
+  skill allows both only on the owner's word.
+- When the company approved more for the app than the box's own list of
+  permissions carries (`scope_exceeds_setting`), `gc teams status`, `gc teams
+  auth --check` and the `teams: credentials` mail now say so.
 - Added `gc teams reply-current`, `gc teams publish` and gc's Teams
   callback. Sends share a paced queue and durable delivery records.
   A sign-in refusal clears waiting sends. Status reports sent and queued
