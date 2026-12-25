@@ -1594,7 +1594,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   reply-current` (legacy and company paths), `publish`,
   `publish-to-channel`, `upload --initial-comment`, and `delegate` now
   neutralize tildes that would pair into unintended Slack strikethrough
-  ("~$40.5k … ~$12.5k" rendered half a summary struck through).
+  (a line such as "~$40.5k … ~$12.5k" renders struck through).
   Slack mrkdwn has no escape sequence, so accidental delimiter tildes
   are substituted with the visually identical U+223C TILDE OPERATOR —
   but only on lines where a pair could actually form: lone tildes keep

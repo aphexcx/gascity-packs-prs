@@ -1,7 +1,7 @@
 """Guard outbound Slack text against accidental mrkdwn strikethrough.
 
 Slack's mrkdwn pairs tilde characters into strikethrough, and the pairing
-is looser than any documented rule: a body containing "~$40.5k … ~$12.5k"
+is looser than any documented rule: a body such as "~$40.5k … ~$12.5k"
 (tilde as "approximately") renders half the message struck through
 (gp-o42). Slack offers NO escape sequence for formatting characters — a
 backslash renders literally and ``mrkdwn: false`` would also kill
