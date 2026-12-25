@@ -1,5 +1,5 @@
 # codex-gate review: base 520e95cb22992a8a1017f7a60da267f203497c7e (merge base of --base upstream/main = 520e95cb22992a8a1017f7a60da267f203497c7e and the head) head 9c398030d6945e96a42d829a35b8325b585b002d; 31 file(s); class STANDARD; model gpt-6-astra; 2026-10-15T11:26:47Z
-# reviewed in a pristine detached worktree at the head (HEAD of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 4 untracked entr(ies) there ignored)
+# reviewed in a pristine detached worktree at the head (HEAD of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 4 untracked entr(ies) there ignored)
 #  assets/pr-evidence/gp-yj6n/README.md                     |  97 +++++++
 #  assets/pr-evidence/gp-yj6n/base-go.txt                   |  32 +++
 #  assets/pr-evidence/gp-yj6n/base-python.txt               | 106 ++++++++

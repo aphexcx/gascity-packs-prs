@@ -3,7 +3,7 @@
 - **Base.** PR #73's head 392f9c09649dd37eea414dbc520270ba586ed18c, branch `feat/gp-nn90-whatsapp-gateway`.
 - **Commits.** a2d65a16 is the change. e71714ab is the self-review's round 1. f29bc657 is a
   retention test the mutation check showed was needed. The evidence commit follows.
-- **Toolchain.** `/Users/tailor512/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0, Node 24).
+- **Toolchain.** `/Users/example-user/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0, Node 24).
 - **Headers.** Every transcript names its own HEAD in its header.
 - **Regenerating.** Two scripts, run from the worktree root:
   - `python3 -I assets/pr-evidence/gp-ac0u/evidence.py "$PWD" <pnpm> <out dir>`

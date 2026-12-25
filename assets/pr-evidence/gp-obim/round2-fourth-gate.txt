@@ -1,6 +1,6 @@
-# codex-gate exec: prompt /tmp/gp-obim-round2.LCwHSC/fork-gate-prompt.txt (965 bytes) repo /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex; model gpt-6-astra; 2026-10-15T03:21:51Z
+# codex-gate exec: prompt /tmp/gp-obim-round2.LCwHSC/fork-gate-prompt.txt (965 bytes) repo /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex; model gpt-6-astra; 2026-10-15T03:21:51Z
 
-**Major — valid host:port auto-links are rejected** at [publish_readback_match.go:86](/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter/publish_readback_match.go:86).
+**Major — valid host:port auto-links are rejected** at [publish_readback_match.go:86](/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter/publish_readback_match.go:86).
 
 Posting `see www.example.com:8080/docs` and reading back `see <http://www.example.com:8080/docs|www.example.com:8080/docs>` now fails because `slackLinkScheme` matches `www.example.com:`. The base commit accepts this pair. The legacy `<http://example.com:8080/docs|www.example.com:8080/docs>` form also regresses.
 

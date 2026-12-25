@@ -298,16 +298,16 @@
 test at test/pipeline.test.js:33:1
 ✖ on gc's first acceptance the owner's message is marked read (POST /v1/read), once, never for a status (20388.318208ms)
   Error: timed out waiting for the ack of delivery 1
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/pipeline.test.js:40:3)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/pipeline.test.js:40:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
 
 test at test/pipeline.test.js:76:1
 ✖ a 404 retries (gc answers it during a city restart) (20728.502083ms)
   Error: timed out waiting for the ack of delivery 1
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/pipeline.test.js:83:3)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/pipeline.test.js:83:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
 rc=1

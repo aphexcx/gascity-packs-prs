@@ -1,11 +1,13 @@
 # gp-6dm7 investigation — blocked before implementation
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Base: `d1348d0f2e3e504e1101515e2c409db6b7991ca3`. No implementation changes or test runs.
 
 The mandatory reproduce-first matrix needs a non-founder Slack test channel
 where the adapter bot is a member. The bead supplies no such channel ID.
-The adapter environment identifies bot `U0BHE265YNN` in workspace
-`T0AMLNGFBN1`; both `users.conversations` and `conversations.list` return
+The adapter environment identifies bot `U0EXAMPLEBOT` in workspace
+`T0EXAMPLE2`; both `users.conversations` and `conversations.list` return
 `missing_scope`. Its token has history and chat permissions but no channel
 listing permissions. No test target could be established from the scoped
 repository/configuration. No Slack messages were posted. Input request sent

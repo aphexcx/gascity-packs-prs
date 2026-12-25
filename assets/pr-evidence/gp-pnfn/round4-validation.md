@@ -59,7 +59,7 @@ audited callers. No company, spool, redactor, or outbound source changed.
 Raw Go JSONL transcripts remain in `.tasks/gp-pnfn-round4/`.
 
 Toolchains: Go 1.26.5 darwin/arm64; Python 3.13.13 through uv;
-`/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version` reports
+`/Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version` reports
 v24.21.0. No Node tests apply and no unsupported-engine warning occurred.
 
 The installed tail snapshot remains `12afd72318adbafc`. Its three files are

@@ -1,4 +1,4 @@
-docs/plans/linux-proof-slack-wecom-20261027.md:5:@Sterling (Citadel Mayor)” (Slack `C0CACRS0162`, timestamp
+docs/plans/linux-proof-slack-wecom-20261027.md:5:@Sterling (Citadel Mayor)” (Slack `C0EXAMPLE13`, timestamp
 docs/plans/2026-08-19-ops-board-audit.md:32:  >72h → attention) and `escalated` (open `gc:escalation` bead). Every row = id + reason chip +
 tests/test_gascity_pack_inference_gate.py:1194:            "mayor and witness escalation",
 tests/test_gascity_pack_inference_gate.py:1195:            id="dropped-witness-escalation",

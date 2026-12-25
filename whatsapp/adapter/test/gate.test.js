@@ -1,5 +1,5 @@
 // gate.test.js — the codex gate r1 findings on PR 74 (the record
-// /Users/tailor512/city/assets/ops/codex-gates/gp-9hf1-pr74-r1-ba9155312.txt,
+// /Users/example-user/city/assets/ops/codex-gates/gp-9hf1-pr74-r1-ba9155312.txt,
 // 22:08Z 11/4; the round-2 bead gp-wf4e). Each test is RED at ba915531 and
 // GREEN at the round's head.
 //

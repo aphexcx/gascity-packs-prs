@@ -1,8 +1,8 @@
 ...................................................FFFFF.......FFF.....  [100%]
 =================================== FAILURES ===================================
-________________ test_shared_patterns[x-live-1792810032-shape] _________________
+________________ test_shared_patterns[x-live-shape-1] _________________
 
-case = {'name': 'x-live-1792810032-shape', 'text': '<https://x.com/sampleuser/status/1234567890123456789|https://x.com/sample...', 'want': '<https://x.com/sampleuser/status/1234567890123456789|https://x.com/sampleuser/status/1234567890123456789>'}
+case = {'name': 'x-live-shape-1', 'text': '<https://x.com/sampleuser/status/1234567890123456789|https://x.com/sample...', 'want': '<https://x.com/sampleuser/status/1234567890123456789|https://x.com/sampleuser/status/1234567890123456789>'}
 
     @pytest.mark.parametrize("case", json.loads((FIXTURES / "cases.json").read_text()),
                              ids=lambda case: case["name"])
@@ -16,9 +16,9 @@ E         - <https://x.com/sampleuser/status/1234567890123456789|https://x.com/s
 E         + <https://x.[REDACTED:base64:...6789]|https://x.[REDACTED:base64:...6789]>
 
 tests/test_slack_redact.py:22: AssertionError
-________________ test_shared_patterns[x-live-1793017482-shape] _________________
+________________ test_shared_patterns[x-live-shape-2] _________________
 
-case = {'name': 'x-live-1793017482-shape', 'text': '<https://x.com/sample_user13/status/1234567890123456789?s=46|https://x.co...ps://x.com/sample_user13/status/1234567890123456789?s=46|https://x.com/sample_user13/status/1234567890123456789?s=46>'}
+case = {'name': 'x-live-shape-2', 'text': '<https://x.com/sample_user13/status/1234567890123456789?s=46|https://x.co...ps://x.com/sample_user13/status/1234567890123456789?s=46|https://x.com/sample_user13/status/1234567890123456789?s=46>'}
 
     @pytest.mark.parametrize("case", json.loads((FIXTURES / "cases.json").read_text()),
                              ids=lambda case: case["name"])
@@ -129,8 +129,8 @@ E         + [REDACTED:base64:...9_==]
 
 tests/test_slack_redact.py:22: AssertionError
 =========================== short test summary info ============================
-FAILED tests/test_slack_redact.py::test_shared_patterns[x-live-1792810032-shape]
-FAILED tests/test_slack_redact.py::test_shared_patterns[x-live-1793017482-shape]
+FAILED tests/test_slack_redact.py::test_shared_patterns[x-live-shape-1]
+FAILED tests/test_slack_redact.py::test_shared_patterns[x-live-shape-2]
 FAILED tests/test_slack_redact.py::test_shared_patterns[x-path-and-query] - A...
 FAILED tests/test_slack_redact.py::test_shared_patterns[x-upper-host] - Asser...
 FAILED tests/test_slack_redact.py::test_shared_patterns[x-markdown-pair] - As...

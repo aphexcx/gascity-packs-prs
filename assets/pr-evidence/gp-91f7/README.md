@@ -106,7 +106,7 @@ fixing; `15-self-review-red.log` records all three failures, and
   The pending record is durable and the next tick sends it.
 
 The immutable self-review record is retained outside the branch at
-`/Users/tailor512/city/assets/ops/pr-evidence/gp-91f7/self-review-r1.md`.
+`/Users/example-user/city/assets/ops/pr-evidence/gp-91f7/self-review-r1.md`.
 
 ## Native DEEP round 1
 
@@ -130,12 +130,12 @@ Reviewed `0c4a3de13655216142b8c01a20dce666033b7e68`. Verdict BLOCK:
   reminder text and conversation byte limits across mutation verbs.
 
 The immutable native record is retained outside the branch at
-`/Users/tailor512/city/assets/ops/pr-evidence/gp-91f7/codex-deep-r1.md`.
+`/Users/example-user/city/assets/ops/pr-evidence/gp-91f7/codex-deep-r1.md`.
 ## Native DEEP round 2
 
 Reviewed `4ec8499a7191667c9efa812c2a72c395b5ed2735`. Verdict CLEAN:
 0 CRITICAL, 0 MAJOR, 1 MINOR. Immutable record:
-`/Users/tailor512/city/assets/ops/pr-evidence/gp-91f7/codex-deep-r2.md`.
+`/Users/example-user/city/assets/ops/pr-evidence/gp-91f7/codex-deep-r2.md`.
 
 - MINOR deferred (DOES NOT MATTER for the contracted `follow-through`
   binding): overflow mail prints the canonical command. A custom import

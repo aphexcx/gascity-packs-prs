@@ -1,7 +1,9 @@
 # gp-41p6: delivered versus ingested
 
+`incident-journal.jsonl` is no longer kept on main.
+
 Base: ec42f23490a123903fd284eec6d08752d6b29a92. Local record:
-`/Users/tailor512/city/assets/ops/records/slack-ingestion-20261030/gp-41p6/`.
+`/Users/example-user/city/assets/ops/records/slack-ingestion-20261030/gp-41p6/`.
 The full claimed spec, selected original journal rows, structured transcript
 evidence, validation logs and completion manifest are retained there.
 
@@ -9,13 +11,13 @@ evidence, validation logs and completion manifest are retained there.
 
 | Slack message | gc receipt | tmux receipt | bytes | harness enqueue/render |
 | --- | --- | --- | --- | --- |
-| 1793396994.219339 | ir-93767-158 | nr-93767-177 | 2373 | absent |
-| 1793400117.363949 | ir-93767-172 | nr-93767-191 | 1963 | absent |
-| 1793400187.460319 | ir-93767-173 | nr-93767-192 | 693 | both present |
-| 1793400217.435699 | ir-93767-174 | nr-93767-193 | 1210 | absent |
-| 1793400533.063889 | ir-93767-175 | nr-93767-194 | 3526 | both present |
-| 1793400564.044799 | ir-93767-176 | nr-93767-195 | 628 | both present |
-| 1793400917.910839 | ir-93767-177 | nr-93767-196 | 1841 | absent |
+| 1700010660.000100 | ir-93767-158 | nr-93767-177 | 2373 | absent |
+| 1700010720.000100 | ir-93767-172 | nr-93767-191 | 1963 | absent |
+| 1700010780.000100 | ir-93767-173 | nr-93767-192 | 693 | both present |
+| 1700010840.000100 | ir-93767-174 | nr-93767-193 | 1210 | absent |
+| 1700010900.000100 | ir-93767-175 | nr-93767-194 | 3526 | both present |
+| 1700010960.000100 | ir-93767-176 | nr-93767-195 | 628 | both present |
+| 1700011020.000100 | ir-93767-177 | nr-93767-196 | 1841 | absent |
 
 All seven transport receipts report complete payloads and `submitted=true`.
 The adapter used `POST /v0/city/{city}/extmsg/inbound` with
@@ -151,9 +153,9 @@ byte counts: submit confirmation was a false negative in this run.
 
 | Message | Receipt | Session entry UUID |
 | --- | --- | --- |
-| 1793409965.000001 | ir-93767-207 | f3a01ef3-ff3f-48e2-83be-43375c914b51 |
-| 1793409995.000002 | ir-93767-208 | e01ac4dc-a649-4f75-bd31-e7cb7ea1679b |
-| 1793410025.000003 | ir-93767-209 | 3b3ef04c-7a82-48eb-b0e3-90739e87fd12 |
+| 1700011080.000100 | ir-93767-207 | f3a01ef3-ff3f-48e2-83be-43375c914b51 |
+| 1700011140.000100 | ir-93767-208 | e01ac4dc-a649-4f75-bd31-e7cb7ea1679b |
+| 1700011200.000100 | ir-93767-209 | 3b3ef04c-7a82-48eb-b0e3-90739e87fd12 |
 
 The original observer skipped the concluded-pending rows, and its test run
 timed out because the scheduled wait consumed the command budget. After the

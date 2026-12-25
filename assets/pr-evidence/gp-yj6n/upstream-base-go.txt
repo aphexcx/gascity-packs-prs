@@ -3,7 +3,7 @@ GC_NO_INSTALL=1; GC_TEMPLATE unset; ICU CGO flags as fork-go.txt; private incide
 go -C slack-full/adapter test ./... -count=1 -v -run TestReadBackInvestorDigest|TestAcceptedPublishSurvivesReadbackFailure
 === RUN   TestReadBackInvestorDigest
     publish_acceptance_test.go:65: Using private recorded incident fixture (body omitted)
-    publish_acceptance_test.go:78: Slack readback content mismatch for message 1791976711.647429
+    publish_acceptance_test.go:78: Slack readback content mismatch for message 1700000200.000200
 --- FAIL: TestReadBackInvestorDigest (0.00s)
 === RUN   TestAcceptedPublishSurvivesReadbackFailure
 === RUN   TestAcceptedPublishSurvivesReadbackFailure/absent

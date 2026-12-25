@@ -7,7 +7,7 @@
     "--output",
     ".gc/scratch/gp-zhtd/round2/replay-input.jsonl"
   ],
-  "cwd": "/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex",
+  "cwd": "/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex",
   "head": "986cbad3604f0be455b8c29677be3b6760cff4ae",
   "utc": "2026-10-25T11:07:00.248495+00:00",
   "exit_code": 0,

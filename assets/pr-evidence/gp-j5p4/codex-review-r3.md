@@ -1,6 +1,6 @@
 # codex-gate review: base f507f7189184df2318011cfb4a6de8a82c5dc636 (merge base of --base f507f7189184df2318011cfb4a6de8a82c5dc636 = f507f7189184df2318011cfb4a6de8a82c5dc636 and the head) head 21c39771f42ea86027eee5b94625ce07e76616a0; 60 file(s) (29 under assets/pr-evidence/, outside the --max-files cap; 31 counted); class DEEP; model gpt-6-astra; 2026-10-25T21:30:23Z
-# codex account: citadel (CODEX_HOME /Users/tailor512/.codex)
-# reviewed in a pristine detached worktree at the head (HEAD of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 63 untracked entr(ies) there ignored)
+# codex account: citadel (CODEX_HOME /Users/example-user/.codex)
+# reviewed in a pristine detached worktree at the head (HEAD of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 63 untracked entr(ies) there ignored)
 # verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
 #  assets/pr-evidence/gp-j5p4/README.md                         |  94 +++++++++++
 #  assets/pr-evidence/gp-j5p4/adapter-race-ordering.json        |  17 ++
@@ -66,6 +66,6 @@
 
 No actionable correctness or regression findings in `f507f718…21c39771`. Reviewed all 60 changed files, relevant callers, tests, and error paths.
 
-Tests **not run (sandbox)**. [Committed evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.23hYSs/tree/assets/pr-evidence/gp-j5p4/README.md:41) reports passing Go tests, race checks, and vet; Python reports 855 passed and 2 skipped.
+Tests **not run (sandbox)**. [Committed evidence](/var/folders/xx/example/T/codex-gate-tree.23hYSs/tree/assets/pr-evidence/gp-j5p4/README.md:41) reports passing Go tests, race checks, and vet; Python reports 855 passed and 2 skipped.
 
 VERDICT: CLEAN

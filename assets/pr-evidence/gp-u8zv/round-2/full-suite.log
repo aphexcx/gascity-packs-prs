@@ -104,13 +104,13 @@ self = <test_toolchain_shims.PnpmShimTests testMethod=test_concurrent_callers_wa
         self.assertEqual(ran, ["exec eslint", "exec tsc", "exec vitest"])
         waited = [r for r in results if "waiting for another caller's lane install" in r.stderr]
 >       self.assertEqual(len(waited), 2, [r.stderr for r in results])
-E       AssertionError: 1 != 2 : ['gc-toolchain pnpm: installing lane dependencies once for /private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/tmp3atkyyyp/proj (pnpm says node_modules is out of sync)\nfake pnpm: installed\n', '', "gc-toolchain pnpm: waiting for another caller's lane install (pid 16517)\n"]
+E       AssertionError: 1 != 2 : ['gc-toolchain pnpm: installing lane dependencies once for /private/var/folders/xx/example/T/tmp3atkyyyp/proj (pnpm says node_modules is out of sync)\nfake pnpm: installed\n', '', "gc-toolchain pnpm: waiting for another caller's lane install (pid 16517)\n"]
 
 gascity/tests/test_toolchain_shims.py:566: AssertionError
 =============================== warnings summary ===============================
 slack-full/tests/test_slack_company_outbound.py::test_two_process_flock_race
 slack-full/tests/test_slack_company_outbound.py::test_two_process_flock_race
-  /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/tests/test_slack_company_outbound.py:698: DeprecationWarning: This process (pid=80123) is multi-threaded, use of fork() may lead to deadlocks in the child.
+  /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/tests/test_slack_company_outbound.py:698: DeprecationWarning: This process (pid=80123) is multi-threaded, use of fork() may lead to deadlocks in the child.
     pid = os.fork()
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html

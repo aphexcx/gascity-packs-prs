@@ -57,7 +57,7 @@ test('every contract route answers on the fake through the adapter\'s client', a
   const id = gw.addText('5511900000001', 'wamid.C1', 'hi');
   const client = createGatewayClient({ url: gw.url, credential: CREDENTIAL });
   assert.equal((await client.healthz()).ok, true);
-  assert.equal((await client.enroll({ code: 'enroll-ok', name: 'Hou Dynasty' })).credential, 'cred-minted-at-enroll');
+  assert.equal((await client.enroll({ code: 'enroll-ok', name: 'Example City' })).credential, 'cred-minted-at-enroll');
   assert.match((await client.createInvite()).code, /^\d{6}$/);
   assert.deepEqual((await client.inbox({})).deliveries.map((d) => d.id), [id]);
   assert.deepEqual(await client.ack([id]), { ok: true });

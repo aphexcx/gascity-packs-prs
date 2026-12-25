@@ -2,7 +2,7 @@
 =================================== FAILURES ===================================
 ____________ test_restore_row_reads_a_head_it_never_got_as_unknown _____________
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-2100/test_restore_row_reads_a_head_0')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-2100/test_restore_row_reads_a_head_0')
 
     def test_restore_row_reads_a_head_it_never_got_as_unknown(tmp_path):
         write_journal(tmp_path, [GAP_HEAD_UNKNOWN])
@@ -10,7 +10,7 @@ tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/p
         assert result.returncode == 1
 >       assert 'is not in the gc store (its head none, sequence unknown)' in result.stdout and 'null' not in result.stdout
 E       assert ('is not in the gc store (its head none, sequence unknown)' in "restore gap: ...1234: the journal's accepted 2026-11-04T23:26:21.689Z (sequence 9) is ahead of the gc store's head none (sequence unknown); every in-doubt message takes the marked path until gc whatsapp inbound clear-gap <wa_id>\n")
-E        +  where "restore gap: ...1234: the journal's accepted 2026-11-04T23:26:21.689Z (sequence 9) is ahead of the gc store's head none (sequence unknown); every in-doubt message takes the marked path until gc whatsapp inbound clear-gap <wa_id>\n" = CompletedProcess(args=['/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c...uence unknown); every in-doubt message takes the marked path until gc whatsapp inbound clear-gap <wa_id>\n", stderr='').stdout
+E        +  where "restore gap: ...1234: the journal's accepted 2026-11-04T23:26:21.689Z (sequence 9) is ahead of the gc store's head none (sequence unknown); every in-doubt message takes the marked path until gc whatsapp inbound clear-gap <wa_id>\n" = CompletedProcess(args=['/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c...uence unknown); every in-doubt message takes the marked path until gc whatsapp inbound clear-gap <wa_id>\n", stderr='').stdout
 
 whatsapp/tests/test_pack.py:296: AssertionError
 __________ test_clear_gap_and_status_read_a_head_never_got_as_unknown __________
@@ -34,7 +34,7 @@ fake = <function fake.<locals>.make at 0x10bd4fec0>
         assert result.returncode == 0, result.stderr
 >       assert 'journal watermark 9 not in the gc store (store head unknown)' in result.stdout and 'null' not in result.stdout
 E       AssertionError: assert ('journal watermark 9 not in the gc store (store head unknown)' in 'Enrolled:      yes\nLast poll:     2026-11-04T23:26:21Z\nEntries:       none; acks owed 0\nDead letters:  0\nTerminal... 9 ahead of the gc store head unknown  (gc whatsapp inbound clear-gap <wa_id>)\nWindow read:   last good -\nWindows:\n')
-E        +  where 'Enrolled:      yes\nLast poll:     2026-11-04T23:26:21Z\nEntries:       none; acks owed 0\nDead letters:  0\nTerminal... 9 ahead of the gc store head unknown  (gc whatsapp inbound clear-gap <wa_id>)\nWindow read:   last good -\nWindows:\n' = CompletedProcess(args=['/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c...the gc store head unknown  (gc whatsapp inbound clear-gap <wa_id>)\nWindow read:   last good -\nWindows:\n', stderr='').stdout
+E        +  where 'Enrolled:      yes\nLast poll:     2026-11-04T23:26:21Z\nEntries:       none; acks owed 0\nDead letters:  0\nTerminal... 9 ahead of the gc store head unknown  (gc whatsapp inbound clear-gap <wa_id>)\nWindow read:   last good -\nWindows:\n' = CompletedProcess(args=['/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c...the gc store head unknown  (gc whatsapp inbound clear-gap <wa_id>)\nWindow read:   last good -\nWindows:\n', stderr='').stdout
 
 whatsapp/tests/test_pack.py:498: AssertionError
 _______ test_status_renders_holds_gaps_and_windows_without_full_numbers ________

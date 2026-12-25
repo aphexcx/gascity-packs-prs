@@ -1,6 +1,6 @@
 # Codex QUICK, round 1 (the one cross-model read of the delta), gp-6mr7
 
-- Command: `/Users/tailor512/city/.gc/shims/cxswap/codex review --base origin/feat/gp-9hf1-whatsapp-pack-adapter -c 'sandbox_workspace_write.network_access=true'`
+- Command: `/Users/example-user/city/.gc/shims/cxswap/codex review --base origin/feat/gp-9hf1-whatsapp-pack-adapter -c 'sandbox_workspace_write.network_access=true'`
   from the lane worktree. This is the hub launcher: CODEX_HOME is the hub home,
   provider CLIProxyAPI.
 - Header: model gpt-6-astra, provider hub, reasoning effort xhigh, session

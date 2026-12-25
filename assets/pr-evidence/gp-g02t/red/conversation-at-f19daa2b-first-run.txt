@@ -18,24 +18,24 @@
 test at test/conversation.test.js:66:1
 ✖ shape 1 (a NULL wa_id): a message from an owner the gateway knows by user id alone is acknowledged, filed under its conversation_id with that id as the actor, and opens the window the mayor's reply and update read (20016.364459ms)
   Error: timed out waiting for the ack of delivery 1
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:70:3)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:70:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
 
 test at test/conversation.test.js:90:1
 ✖ shape 1 (a NULL wa_id): a join from an owner known by user id alone binds the invite's keeper fields to its conversation_id and is acknowledged (20197.415ms)
   Error: timed out waiting for the ack of delivery 1
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:98:3)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:98:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
 
 test at test/conversation.test.js:110:1
 ✖ shape 2 (a number change): two deliveries of one conversation_id from two numbers land in ONE gc conversation, in order on one chain, under one watermark (222.781583ms)
   Error: A2 waits behind A1: one owner, one chain stopped holding
-      at stays (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:40:37)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:118:3)
+      at stays (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:40:37)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:118:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
 
@@ -78,7 +78,7 @@ test at test/conversation.test.js:146:1
       ]
     }
   
-      at TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:153:10)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:153:10)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
     generatedMessage: true,
@@ -113,7 +113,7 @@ test at test/conversation.test.js:178:1
       startWatermark: '5511900000001'
     }
   
-      at TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:210:10)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:210:10)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
     generatedMessage: true,
@@ -127,8 +127,8 @@ test at test/conversation.test.js:178:1
 test at test/conversation.test.js:230:1
 ✖ the contract: a PR 73 delivery (no conversation_id field) is filed under its wa_id; a delivery naming conversation_id null is left unacknowledged and never filed under its wa_id (20273.138208ms)
   Error: timed out waiting for the refusal logged
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:237:3)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/conversation.test.js:237:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
 exit 1

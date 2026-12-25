@@ -111,7 +111,7 @@ func fakeChat(t *testing.T, email, userID string) *httptest.Server {
 			_ = json.NewEncoder(w).Encode(map[string]any{"spaces": []map[string]string{{"name": "spaces/room", "spaceType": "SPACE"}, {"name": "spaces/dm", "spaceType": "DIRECT_MESSAGE"}}})
 		case "/v1/spaces/dm/members":
 			_ = json.NewEncoder(w).Encode(map[string]any{"memberships": []map[string]any{
-				{"member": map[string]string{"name": "users/103074035611191657205", "type": "BOT"}},
+				{"member": map[string]string{"name": "users/100000000000000000001", "type": "BOT"}},
 				{"member": map[string]string{"name": userID, "type": "HUMAN", "email": email}},
 			}})
 		default:
@@ -169,7 +169,7 @@ func TestKeyholderMintsAndLearnsIdentity(t *testing.T) {
 func TestKeyholderIdentityFromDirectMessageMembership(t *testing.T) {
 	k := newFakeKeyholder(t)
 	dir, _ := fakeDirectory(t, "agent1@example.com", "people/123456", http.StatusForbidden)
-	chat := fakeChat(t, "Agent1@Example.com", "users/111864201493147506516")
+	chat := fakeChat(t, "Agent1@Example.com", "users/100000000000000000002")
 	s, err := NewKeyholder(k.socket, config.Endpoints{ChatAPIBase: chat.URL, PeopleAPIBase: dir.URL}, KeyholderScopes)
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestKeyholderIdentityFromDirectMessageMembership(t *testing.T) {
 	if _, err := s.TokenSource(context.Background()).Token(); err != nil {
 		t.Fatal(err)
 	}
-	if s.IdentityUserID() != "users/111864201493147506516" {
+	if s.IdentityUserID() != "users/100000000000000000002" {
 		t.Fatalf("identity from memberships: %q", s.IdentityUserID())
 	}
 }

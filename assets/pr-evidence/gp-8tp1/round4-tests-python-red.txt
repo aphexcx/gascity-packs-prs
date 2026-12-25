@@ -5,7 +5,7 @@ FF....F                                                                  [100%]
 _ test_company_dm_family_no_thread_without_ordinary_binding[matching-dm-D0HUMANOLLIE] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10c0ff100>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-388/test_company_dm_family_no_thre0')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-388/test_company_dm_family_no_thre0')
 kind = 'dm', channel = 'D0HUMANOLLIE', target = 'matching'
 
     @pytest.mark.parametrize("kind,channel", [("dm", "D0HUMANOLLIE"), ("mpim", "G0GROUP")])
@@ -60,7 +60,7 @@ slack-full/scripts/slack_chat_reply_current.py:328: SystemExit
 _ test_company_dm_family_no_thread_without_ordinary_binding[matching-mpim-G0GROUP] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b4422c0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-388/test_company_dm_family_no_thre1')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-388/test_company_dm_family_no_thre1')
 kind = 'mpim', channel = 'G0GROUP', target = 'matching'
 
     @pytest.mark.parametrize("kind,channel", [("dm", "D0HUMANOLLIE"), ("mpim", "G0GROUP")])

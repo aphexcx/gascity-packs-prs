@@ -1,6 +1,6 @@
 # gp-wf4e: PR 74 round 2, the codex gate r1's findings
 
-The gate of record: /Users/tailor512/city/assets/ops/codex-gates/gp-9hf1-pr74-r1-ba9155312.txt
+The gate of record: /Users/example-user/city/assets/ops/codex-gates/gp-9hf1-pr74-r1-ba9155312.txt
 (STANDARD, gpt-6-astra through the hub, bc2fd143..ba915531, 22:00-22:08Z
 Wed 11/4): BLOCK, MAJOR inbound.js:420, MAJOR inbound.js:284, MAJOR
 outbound.js:398, MINOR inbound.js:197. The Fable read r1 at the same head

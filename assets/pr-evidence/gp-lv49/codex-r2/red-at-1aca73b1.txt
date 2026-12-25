@@ -1,6 +1,6 @@
 pnpm wrapper: verify-deps off for exec (round 3)
 
- RUN  v4.1.12 /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/gateway
+ RUN  v4.1.12 /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/gateway
 
  ❯ test/bsuid.test.ts (65 tests | 3 failed | 62 skipped) 50ms
      × a notice routes by its previous_user_id alone, never by a contacts entry matched by its old number (codex self-review r2, finding 1) 20ms

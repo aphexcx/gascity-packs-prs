@@ -25,7 +25,7 @@ Commands and results:
 - `git diff --check`: pass.
 
 Toolchains: Go 1.26.5 darwin/arm64; Python 3.13.13 through uv;
-`PATH=/Users/tailor512/city/.gc/shims/toolchain:$PATH pnpm exec node --version`
+`PATH=/Users/example-user/city/.gc/shims/toolchain:$PATH pnpm exec node --version`
 reports v24.21.0. No Node tests apply and no unsupported-engine warnings occurred.
 Complete Go JSONL transcripts are retained locally in `.tasks/gp-pnfn-round2/`;
 the committed JSON evidence summarizes their terminal test and package events.

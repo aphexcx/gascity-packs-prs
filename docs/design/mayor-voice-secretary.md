@@ -1,12 +1,12 @@
 # Mayor voice secretary — outbound FaceTime status calls with read-back-confirmed verdicts
 
-Bead: `gp-mq2` (Afik GO, Slack #gastown ts=1787873183.114939, 2026-08-27 23:26Z).
+Bead: `gp-mq2` (Afik GO, Slack #gastown ts=1700010120.000100, 2026-08-27 23:26Z).
 Status: **design spec — no implementation in this bead.** Flow: this doc → mayor review on the
 spec PR → Afik gate → phased build (separate beads).
 Author: gascity-packs/gc.design-author (session ci-ccxgv). Codex-reviewed (16 findings applied;
 see PR).
 
-Afik, verbatim (#gastown 1787872499.405699): *"someone used Codex to access GPT real-time voice
+Afik, verbatim (#gastown 1700010060.000100): *"someone used Codex to access GPT real-time voice
 to make a voice agent that can just FaceTime call. We can use this to build a secretary for the
 mayor. The secretary calls us and fills us in on status updates and any requests and can also
 mail you for questions. Anything that escalates to you … It would be nice if you could call us
@@ -17,8 +17,8 @@ Sources: `assets/research/facetime-bridge-notes-2026-08-27.md` (dissection of
 kingbootoshi/facetime-bridge, HEAD `ad1948b`),
 `assets/research/facetime-bridge-video-transcript-2026-08-27.txt`, the pinned upstream source
 (`native/Actions.swift`, `native/StateClassifier.swift`, `src/config.ts`, `src/cli.ts`,
-`src/commands/doctor.ts` at `ad1948b`), and the mayor's in-thread constraints (C0ASAPRETDK
-1787872593 + 1787873009), which this spec treats as fixed requirements.
+`src/commands/doctor.ts` at `ad1948b`), and the mayor's in-thread constraints (C0EXAMPLE14
+1700010090 + 1700010105), which this spec treats as fixed requirements.
 
 ## 1. What it is (and is not)
 

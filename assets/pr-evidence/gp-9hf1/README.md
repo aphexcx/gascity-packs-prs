@@ -3,7 +3,7 @@
 The bead: the whatsapp pack (the 11/3 bead B, design gp-76sw) with the design
 gate r7's two recovery rules built and the design amended in the same PR
 (Afik's (b), 16:33:14Z Wed 11/4). Node from the toolchain wrapper:
-`/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version` = v24.21.0.
+`/Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version` = v24.21.0.
 
 ## GREEN (the head)
 

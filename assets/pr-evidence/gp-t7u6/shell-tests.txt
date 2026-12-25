@@ -15,7 +15,7 @@ ok   leg 7
 ok   leg 8
 ok   leg 9
 ok   leg 10
---- leg summary (formula: /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/gastown/formulas/mol-refinery-patrol.toml) ---
+--- leg summary (formula: /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/gastown/formulas/mol-refinery-patrol.toml) ---
 PASS leg 1
 PASS leg 1b
 PASS leg 1c

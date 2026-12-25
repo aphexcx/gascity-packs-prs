@@ -24,7 +24,7 @@ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
 
-self = PosixPath('/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/README.md')
+self = PosixPath('/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/README.md')
 mode = 'r', buffering = -1, encoding = 'locale', errors = None, newline = None
 
     def open(self, mode='r', buffering=-1, encoding=None,
@@ -37,7 +37,7 @@ mode = 'r', buffering = -1, encoding = 'locale', errors = None, newline = None
             encoding = io.text_encoding(encoding)
 >       return io.open(self, mode, buffering, encoding, errors, newline)
                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-E       FileNotFoundError: [Errno 2] No such file or directory: '/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/README.md'
+E       FileNotFoundError: [Errno 2] No such file or directory: '/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/README.md'
 
 ../../../../../.local/share/uv/python/cpython-3.13.13-macos-aarch64-none/lib/python3.13/pathlib/_local.py:537: FileNotFoundError
 =========================== short test summary info ============================

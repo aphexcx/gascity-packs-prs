@@ -1,7 +1,7 @@
 started 2026-11-04T20:53:33Z head 8062fa2c599095d9d58c72432663411334d62b6b base ba9155312211ff87bf18a6b4c22a5f36f2481710
 OpenAI Codex v0.164.0
 --------
-workdir: /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c
+workdir: /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c
 model: gpt-6-astra
 provider: openai
 approval: never

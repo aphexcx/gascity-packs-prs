@@ -2,7 +2,7 @@
 # cwd: whatsapp/gateway   head: 11285f36597ec3ab0aedbfec9dfc3bf324a93e22   node: v24.21.0   exit: 1
 
 
- RUN  v4.1.12 /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-b/whatsapp/gateway
+ RUN  v4.1.12 /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-b/whatsapp/gateway
 
  × test/meta.test.ts > signature (X-Hub-Signature-256 over the raw bytes) > a known body and secret give the known sha256= header 2ms
    → not implemented

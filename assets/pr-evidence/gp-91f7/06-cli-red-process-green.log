@@ -45,7 +45,7 @@ test at cli.test.js:11:1
     throw err;
     ^
 
-  Error: Cannot find module '/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/src/cli.js'
+  Error: Cannot find module '/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/src/cli.js'
       at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15)
       at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
       at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)
@@ -63,8 +63,8 @@ test at cli.test.js:11:1
 
   1 !== 0
 
-      at ok (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/cli.test.js:17:60)
-      at TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/cli.test.js:18:16)
+      at ok (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/cli.test.js:17:60)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/cli.test.js:18:16)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1402:25)
       at Test.start (node:internal/test_runner/test:1262:17)

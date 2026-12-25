@@ -31,16 +31,16 @@ E         + [REDACTED:jwt:...Ef56]
 slack-full/tests/test_slack_redact.py:20: AssertionError
 _________________ test_shared_patterns[ordinary-launchd-label] _________________
 
-case = {'name': 'ordinary-launchd-label', 'text': 'com.houmanoids.citadel.tunnel-512g1', 'want': 'com.houmanoids.citadel.tunnel-512g1'}
+case = {'name': 'ordinary-launchd-label', 'text': 'com.exampleorg.citadel.tunnel-100x1', 'want': 'com.exampleorg.citadel.tunnel-100x1'}
 
     @pytest.mark.parametrize("case", json.loads((FIXTURES / "cases.json").read_text()),
                              ids=lambda case: case["name"])
     def test_shared_patterns(case):
 >       assert redact_text(case["text"]) == case["want"]
-E       AssertionError: assert 'com.[REDACTED:jwt:...12g1]' == 'com.houmanoi....tunnel-512g1'
+E       AssertionError: assert 'com.[REDACTED:jwt:...00x1]' == 'com.exampleo....tunnel-100x1'
 E         
-E         - com.houmanoids.citadel.tunnel-512g1
-E         + com.[REDACTED:jwt:...12g1]
+E         - com.exampleorg.citadel.tunnel-100x1
+E         + com.[REDACTED:jwt:...00x1]
 
 slack-full/tests/test_slack_redact.py:20: AssertionError
 _________________ test_shared_patterns[ordinary-python-module] _________________
@@ -59,21 +59,21 @@ E         + [REDACTED:jwt:...ials]
 slack-full/tests/test_slack_redact.py:20: AssertionError
 _______________ test_shared_patterns[ordinary-internal-hostname] _______________
 
-case = {'name': 'ordinary-internal-hostname', 'text': 'services.internal.houmanoids', 'want': 'services.internal.houmanoids'}
+case = {'name': 'ordinary-internal-hostname', 'text': 'services.internal.exampleorg', 'want': 'services.internal.exampleorg'}
 
     @pytest.mark.parametrize("case", json.loads((FIXTURES / "cases.json").read_text()),
                              ids=lambda case: case["name"])
     def test_shared_patterns(case):
 >       assert redact_text(case["text"]) == case["want"]
-E       AssertionError: assert '[REDACTED:jwt:...oids]' == 'services.internal.houmanoids'
+E       AssertionError: assert '[REDACTED:jwt:...eorg]' == 'services.internal.exampleorg'
 E         
-E         - services.internal.houmanoids
-E         + [REDACTED:jwt:...oids]
+E         - services.internal.exampleorg
+E         + [REDACTED:jwt:...eorg]
 
 slack-full/tests/test_slack_redact.py:20: AssertionError
 ________________ test_shared_patterns[ordinary-slack-permalink] ________________
 
-case = {'name': 'ordinary-slack-permalink', 'text': 'https://example.slack.com/archives/C01234567/p1792436306401379', 'want': 'https://example.slack.com/archives/C01234567/p1792436306401379'}
+case = {'name': 'ordinary-slack-permalink', 'text': 'https://example.slack.com/archives/C01234567/p1700000000000100', 'want': 'https://example.slack.com/archives/C01234567/p1700000000000100'}
 
     @pytest.mark.parametrize("case", json.loads((FIXTURES / "cases.json").read_text()),
                              ids=lambda case: case["name"])
@@ -81,7 +81,7 @@ case = {'name': 'ordinary-slack-permalink', 'text': 'https://example.slack.com/a
 >       assert redact_text(case["text"]) == case["want"]
 E       AssertionError: assert 'https://exam...se64:...1379]' == 'https://exam...2436306401379'
 E         
-E         - https://example.slack.com/archives/C01234567/p1792436306401379
+E         - https://example.slack.com/archives/C01234567/p1700000000000100
 E         + https://example.slack.[REDACTED:base64:...1379]
 
 slack-full/tests/test_slack_redact.py:20: AssertionError

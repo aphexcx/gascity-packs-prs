@@ -85,7 +85,7 @@ synthetic = dst / "synthetic-record.txt"
 synthetic.write_text("A=" + "20999999" + "999999\nB=1" + "20261104" + "235959\n"
                      + "C=+1 212 " + "000 " + "0199\n", encoding="utf-8")
 records = [str(pathlib.Path("~/.config/citadel-mayor/whatsapp/meta-ids.env").expanduser()),
-           "/Users/tailor512/city/assets/handoff/sessions/2026-11-04-498th.md", str(synthetic)]
+           "/Users/example-user/city/assets/handoff/sessions/2026-11-04-498th.md", str(synthetic)]
 r = subprocess.run([sys.executable, "-I", str(pathlib.Path(__file__).with_name("verbs.py")), str(dst), *records], capture_output=True, text=True)
 fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
 print(f"verbs.py rc={r.returncode} on the mutated mirror; {len(fails)} FAIL lines:")

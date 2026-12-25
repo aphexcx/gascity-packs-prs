@@ -750,7 +750,7 @@ Transcript retains all result lines; application logs omitted.
 --- PASS: TestSafeFilename/with\x00null.bin (0.00s)
 --- PASS: TestSafeFilename/with_newline.bin (0.00s)
 --- PASS: TestSafeFilename (0.00s)
---- PASS: TestSafePathComponent/C0B13JE7M35 (0.00s)
+--- PASS: TestSafePathComponent/C0EXAMPLE5 (0.00s)
 --- PASS: TestSafePathComponent/1234567890.123456 (0.00s)
 --- PASS: TestSafePathComponent/abc-def_ghi.123 (0.00s)
 --- PASS: TestSafePathComponent/../etc (0.00s)

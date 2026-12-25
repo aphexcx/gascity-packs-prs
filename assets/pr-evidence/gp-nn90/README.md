@@ -1,7 +1,7 @@
 # gp-nn90 evidence: the WhatsApp gateway Worker (`whatsapp/gateway/`)
 
 - Base: aphexcx/gascity-packs-prs main 8cb01a83bdaa6b4b42aeb63bae1ee4a6d369262f.
-- Toolchain: `/Users/tailor512/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0), Node v24.21.0
+- Toolchain: `/Users/example-user/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0), Node v24.21.0
   (`pnpm exec node --version`).
 - Every transcript names its own head in its header.
 

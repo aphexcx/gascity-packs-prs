@@ -4,7 +4,7 @@ Round 5 re-run of the round-4 filter, adding explicit command and test names.
 --- PASS: TestMentionOnlyInbound_NamesFilesThatWereNotDownloaded (0.00s)
 === RUN   TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath
 2026/10/21 13:18:00 inbound file F2 download failed: GET http://127.0.0.1:52001/failed: 404 Not Found — 404 page not found
-2026/10/21 13:18:00 mention-only: delivered session=mayor-session chan=C1 ts=1792436306.401379 thread= reason=bot_mention receipt=unsupported
+2026/10/21 13:18:00 mention-only: delivered session=mayor-session chan=C1 ts=1700000000.000100 thread= reason=bot_mention receipt=unsupported
 --- PASS: TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath (0.02s)
 PASS
 ok  	github.com/sjarmak/gc-slack-adapter	1.316s

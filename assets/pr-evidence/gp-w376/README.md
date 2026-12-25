@@ -1,8 +1,8 @@
 # gp-w376 evidence: WhatsApp gateway round 3 (`whatsapp/gateway/`)
 
 - **What it fixes.** Two reads of PR 76's round-2 head ba82ab46, and the lane's own self-review:
-  - The codex gate r2 of record on the round-2 delta: `/Users/tailor512/city/assets/ops/codex-gates/gp-ac0u-pr76-r2-ba82ab461.txt`. It found a MAJOR (gateway.ts:823) and a MINOR (0003_retries.sql:45).
-  - The Fable read r1 of the whole PR: `/Users/tailor512/city/assets/ops/codex-gates/gp-ac0u-pr76-fable-read-r1-ba82ab46.md`. It found 1 CRITICAL (the gate's MAJOR), 2 MINOR (the gate's MINOR, and the 409 body) and 5 NOTEs. The bead folds it in as ADDENDUM 1.
+  - The codex gate r2 of record on the round-2 delta: `/Users/example-user/city/assets/ops/codex-gates/gp-ac0u-pr76-r2-ba82ab461.txt`. It found a MAJOR (gateway.ts:823) and a MINOR (0003_retries.sql:45).
+  - The Fable read r1 of the whole PR: `/Users/example-user/city/assets/ops/codex-gates/gp-ac0u-pr76-fable-read-r1-ba82ab46.md`. It found 1 CRITICAL (the gate's MAJOR), 2 MINOR (the gate's MINOR, and the 409 body) and 5 NOTEs. The bead folds it in as ADDENDUM 1.
   - The lane's fresh self-review of `ba82ab46..eaf93d2b` (`self-review-r1.md`): 1 CRITICAL (the alias span, when another row held the number every time a message could have given it to the owner), 2 MINOR and 2 NIT.
 - **Base.** ba82ab461d4767a3b9b652991446d748741e8f5b, branch `feat/gp-ac0u-whatsapp-bsuid`, on main 54f53be7.
 - **Commits.**
@@ -12,7 +12,7 @@
   - eaf93d2b: the mutation check's one survivor, answered by a fifth alias-table row.
   - 1d85f5ba: the self-review's CRITICAL (a number the records never gave the owner is no previous holding of it), its NIT test, and the mutation survivor that followed.
   - The evidence commit follows. It changes no file under `src/`, `test/` or `migrations/`, so every run here at 1d85f5ba stands for the head.
-- **Toolchain.** `/Users/tailor512/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0).
+- **Toolchain.** `/Users/example-user/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0).
 - **Headers.** Every transcript names its HEAD and the tree it ran on.
 - **Regenerating.** From the worktree root:
   - `python3 -I assets/pr-evidence/gp-w376/evidence.py "$PWD" <pnpm> <out dir>`

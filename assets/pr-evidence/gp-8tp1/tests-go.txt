@@ -23,8 +23,8 @@ go version go1.26.5 darwin/arm64
 === RUN   TestAgentAppsJoinWarnings
 --- PASS: TestAgentAppsJoinWarnings (0.00s)
 === RUN   TestAgentAppsStoreRefusesLoosePerms
-2026/09/23 22:33:48 WARN: agent apps: load from "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json" failed: secret registry /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json is group/world-accessible (mode 0640); it must be 0600 — a possible signing-secret leak, fix the permissions and rotate the affected secrets before reload; installing nil snapshot
-2026/09/23 22:33:48 WARN: agent apps: reload from "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json" failed: secret registry /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json is group/world-accessible (mode 0640); it must be 0600 — a possible signing-secret leak, fix the permissions and rotate the affected secrets before reload; retaining last-known-good snapshot
+2026/09/23 22:33:48 WARN: agent apps: load from "/var/folders/xx/example/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json" failed: secret registry /var/folders/xx/example/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json is group/world-accessible (mode 0640); it must be 0600 — a possible signing-secret leak, fix the permissions and rotate the affected secrets before reload; installing nil snapshot
+2026/09/23 22:33:48 WARN: agent apps: reload from "/var/folders/xx/example/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json" failed: secret registry /var/folders/xx/example/T/TestAgentAppsStoreRefusesLoosePerms3912051181/001/agent_apps.json is group/world-accessible (mode 0640); it must be 0600 — a possible signing-secret leak, fix the permissions and rotate the affected secrets before reload; retaining last-known-good snapshot
 --- PASS: TestAgentAppsStoreRefusesLoosePerms (0.00s)
 === RUN   TestAgentAppsNilSafe
 --- PASS: TestAgentAppsNilSafe (0.00s)
@@ -466,10 +466,10 @@ go version go1.26.5 darwin/arm64
 === RUN   TestCompanyBindingsStoreLoadMissingFile
 --- PASS: TestCompanyBindingsStoreLoadMissingFile (0.00s)
 === RUN   TestCompanyBindingsStoreLoadCorruptNeverFatal
-2026/09/23 22:33:55 WARN: company bindings: load from "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyBindingsStoreLoadCorruptNeverFatal1382495134/001/company_bindings.json" failed: decode company bindings: invalid character 'n' looking for beginning of object key string; installing nil snapshot
+2026/09/23 22:33:55 WARN: company bindings: load from "/var/folders/xx/example/T/TestCompanyBindingsStoreLoadCorruptNeverFatal1382495134/001/company_bindings.json" failed: decode company bindings: invalid character 'n' looking for beginning of object key string; installing nil snapshot
 --- PASS: TestCompanyBindingsStoreLoadCorruptNeverFatal (0.00s)
 === RUN   TestCompanyBindingsStoreReloadKeepsLastKnownGood
-2026/09/23 22:33:55 WARN: company bindings: reload from "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyBindingsStoreReloadKeepsLastKnownGood4214172480/001/company_bindings.json" failed: decode company bindings: invalid character 'b' looking for beginning of object key string; retaining last-known-good snapshot
+2026/09/23 22:33:55 WARN: company bindings: reload from "/var/folders/xx/example/T/TestCompanyBindingsStoreReloadKeepsLastKnownGood4214172480/001/company_bindings.json" failed: decode company bindings: invalid character 'b' looking for beginning of object key string; retaining last-known-good snapshot
 --- PASS: TestCompanyBindingsStoreReloadKeepsLastKnownGood (0.00s)
 === RUN   TestBootEscalationTemplateBindingFires
 2026/09/23 22:33:55 company: session wake requested verb=wake receipt=in-T0AAAAAAA-D0OLLIEDM-1700000000.020010-43544508759b city=test-city session=teams.pm status=200
@@ -544,7 +544,7 @@ go version go1.26.5 darwin/arm64
 === RUN   TestPeerUnboundReceiverIsRecordedFailure
 --- PASS: TestPeerUnboundReceiverIsRecordedFailure (0.07s)
 === RUN   TestHydrationFreezeWriteFailureParksNoDelivery
-2026/09/23 22:33:57 company: freeze hydration in-T0AAAAAAA-C0AAAAAAA-1700000000.000700-e226b4fa7605 (leaving pending, no delivery): ingress receipts: create temp in "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestHydrationFreezeWriteFailureParksNoDelivery2764651140/001/chat-ingress": open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestHydrationFreezeWriteFailureParksNoDelivery2764651140/001/chat-ingress/ingress-3169121861.tmp: permission denied
+2026/09/23 22:33:57 company: freeze hydration in-T0AAAAAAA-C0AAAAAAA-1700000000.000700-e226b4fa7605 (leaving pending, no delivery): ingress receipts: create temp in "/var/folders/xx/example/T/TestHydrationFreezeWriteFailureParksNoDelivery2764651140/001/chat-ingress": open /var/folders/xx/example/T/TestHydrationFreezeWriteFailureParksNoDelivery2764651140/001/chat-ingress/ingress-3169121861.tmp: permission denied
 --- PASS: TestHydrationFreezeWriteFailureParksNoDelivery (0.09s)
 === RUN   TestAcceptance5ClaimReplayThroughWorker
 --- PASS: TestAcceptance5ClaimReplayThroughWorker (0.11s)
@@ -621,15 +621,15 @@ go version go1.26.5 darwin/arm64
 === RUN   TestCompanyDirectoryStoreLoadMissingFile
 --- PASS: TestCompanyDirectoryStoreLoadMissingFile (0.00s)
 === RUN   TestCompanyDirectoryStoreLoadCorruptNeverFatal
-2026/09/23 22:33:57 WARN: company directory: load from "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyDirectoryStoreLoadCorruptNeverFatal425801781/001/company_directory.json" failed: decode company directory: invalid character 'n' looking for beginning of object key string; installing nil snapshot (company routing disabled)
+2026/09/23 22:33:57 WARN: company directory: load from "/var/folders/xx/example/T/TestCompanyDirectoryStoreLoadCorruptNeverFatal425801781/001/company_directory.json" failed: decode company directory: invalid character 'n' looking for beginning of object key string; installing nil snapshot (company routing disabled)
 --- PASS: TestCompanyDirectoryStoreLoadCorruptNeverFatal (0.00s)
 === RUN   TestCompanyDirectoryStoreReloadKeepsLastKnownGood
-2026/09/23 22:33:57 WARN: company directory: reload from "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyDirectoryStoreReloadKeepsLastKnownGood341317638/001/company_directory.json" failed: decode company directory: invalid character 'b' looking for beginning of object key string; retaining last-known-good snapshot
+2026/09/23 22:33:57 WARN: company directory: reload from "/var/folders/xx/example/T/TestCompanyDirectoryStoreReloadKeepsLastKnownGood341317638/001/company_directory.json" failed: decode company directory: invalid character 'b' looking for beginning of object key string; retaining last-known-good snapshot
 --- PASS: TestCompanyDirectoryStoreReloadKeepsLastKnownGood (0.00s)
 === RUN   TestCompanyDirectoryStoreReloadRemovedFileDisables
 --- PASS: TestCompanyDirectoryStoreReloadRemovedFileDisables (0.00s)
 === RUN   TestCompanyDirectoryStoreRejectsSymlink
-2026/09/23 22:33:57 WARN: company directory: load from "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyDirectoryStoreRejectsSymlink3581301319/001/company_directory.json" failed: open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyDirectoryStoreRejectsSymlink3581301319/001/company_directory.json: registry file "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyDirectoryStoreRejectsSymlink3581301319/001/company_directory.json" is a symlink; refusing to open; installing nil snapshot (company routing disabled)
+2026/09/23 22:33:57 WARN: company directory: load from "/var/folders/xx/example/T/TestCompanyDirectoryStoreRejectsSymlink3581301319/001/company_directory.json" failed: open /var/folders/xx/example/T/TestCompanyDirectoryStoreRejectsSymlink3581301319/001/company_directory.json: registry file "/var/folders/xx/example/T/TestCompanyDirectoryStoreRejectsSymlink3581301319/001/company_directory.json" is a symlink; refusing to open; installing nil snapshot (company routing disabled)
 --- PASS: TestCompanyDirectoryStoreRejectsSymlink (0.00s)
 === RUN   TestParseDMBindingsValid
 --- PASS: TestParseDMBindingsValid (0.00s)
@@ -695,7 +695,7 @@ go version go1.26.5 darwin/arm64
 === RUN   TestDMSelfEchoMissingTokenCountsAckDegrade
 --- PASS: TestDMSelfEchoMissingTokenCountsAckDegrade (0.05s)
 === RUN   TestDMUnboundFailsThenRedriveDelivers
-2026/09/23 22:33:57 company dm: owner token unavailable receipt=in-T0AAAAAAA-D0RILEYDM-1700000000.000730-ef58278d9405 agent=riley: company: cannot open token file "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestDMUnboundFailsThenRedriveDelivers3105686011/004/secrets/bot-token-riley.txt" for agent "riley": no such file or directory
+2026/09/23 22:33:57 company dm: owner token unavailable receipt=in-T0AAAAAAA-D0RILEYDM-1700000000.000730-ef58278d9405 agent=riley: company: cannot open token file "/var/folders/xx/example/T/TestDMUnboundFailsThenRedriveDelivers3105686011/004/secrets/bot-token-riley.txt" for agent "riley": no such file or directory
 --- PASS: TestDMUnboundFailsThenRedriveDelivers (0.13s)
 === RUN   TestDMAllowedHumanPolicy
 === RUN   TestDMAllowedHumanPolicy/absent_allows_workspace_humans
@@ -723,10 +723,10 @@ go version go1.26.5 darwin/arm64
 === RUN   TestDMSessionGuardNetworkErrorProceeds
 --- PASS: TestDMSessionGuardNetworkErrorProceeds (0.10s)
 === RUN   TestDMStoreWriteFailure503
-2026/09/23 22:33:58 company dm: admit failed origin={TeamID:T0AAAAAAA ChannelID:D0OLLIEDM TS:1700000000.000770}: ingress receipts: create temp in "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestDMStoreWriteFailure5032250338329/001/chat-ingress": open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestDMStoreWriteFailure5032250338329/001/chat-ingress/ingress-3038987020.tmp: permission denied
+2026/09/23 22:33:58 company dm: admit failed origin={TeamID:T0AAAAAAA ChannelID:D0OLLIEDM TS:1700000000.000770}: ingress receipts: create temp in "/var/folders/xx/example/T/TestDMStoreWriteFailure5032250338329/001/chat-ingress": open /var/folders/xx/example/T/TestDMStoreWriteFailure5032250338329/001/chat-ingress/ingress-3038987020.tmp: permission denied
 --- PASS: TestDMStoreWriteFailure503 (0.11s)
 === RUN   TestDMMissingOwnerTokenDegrades
-2026/09/23 22:33:58 company dm: owner token unavailable receipt=in-T0AAAAAAA-D0OLLIEDM-1700000000.000780-d4c7d27f9d02 agent=ollie: company: cannot open token file "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestDMMissingOwnerTokenDegrades3753567683/004/secrets/bot-token-ollie.txt" for agent "ollie": no such file or directory
+2026/09/23 22:33:58 company dm: owner token unavailable receipt=in-T0AAAAAAA-D0OLLIEDM-1700000000.000780-d4c7d27f9d02 agent=ollie: company: cannot open token file "/var/folders/xx/example/T/TestDMMissingOwnerTokenDegrades3753567683/004/secrets/bot-token-ollie.txt" for agent "ollie": no such file or directory
 --- PASS: TestDMMissingOwnerTokenDegrades (0.11s)
 === RUN   TestDMFixturesParse
 --- PASS: TestDMFixturesParse (0.00s)
@@ -807,12 +807,12 @@ go version go1.26.5 darwin/arm64
 === RUN   TestCompanyCrashBeforeDeliveryDeliversExactlyOnce
 --- PASS: TestCompanyCrashBeforeDeliveryDeliversExactlyOnce (0.10s)
 === RUN   TestCompanyCrashAfterSubmitBeforeRecordSameKey
-2026/09/23 22:33:58 company: finalize in-T0AAAAAAA-C0AAAAAAA-1700000000.000100-5e1ab4a744f4: ingress receipts: create temp in "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyCrashAfterSubmitBeforeRecordSameKey2481950127/001/chat-ingress": open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyCrashAfterSubmitBeforeRecordSameKey2481950127/001/chat-ingress/ingress-2035961829.tmp: permission denied
+2026/09/23 22:33:58 company: finalize in-T0AAAAAAA-C0AAAAAAA-1700000000.000100-5e1ab4a744f4: ingress receipts: create temp in "/var/folders/xx/example/T/TestCompanyCrashAfterSubmitBeforeRecordSameKey2481950127/001/chat-ingress": open /var/folders/xx/example/T/TestCompanyCrashAfterSubmitBeforeRecordSameKey2481950127/001/chat-ingress/ingress-2035961829.tmp: permission denied
 --- PASS: TestCompanyCrashAfterSubmitBeforeRecordSameKey (0.11s)
 === RUN   TestCompanyRetryRedeliveryNoSecondDelivery
 --- PASS: TestCompanyRetryRedeliveryNoSecondDelivery (0.11s)
 === RUN   TestCompanyStoreFailure503ThenRetryAdmits
-2026/09/23 22:33:59 company: admit failed origin={TeamID:T0AAAAAAA ChannelID:C0AAAAAAA TS:1700000000.000100}: ingress receipts: create temp in "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyStoreFailure503ThenRetryAdmits3702569033/001/chat-ingress": open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyStoreFailure503ThenRetryAdmits3702569033/001/chat-ingress/ingress-2568993484.tmp: permission denied
+2026/09/23 22:33:59 company: admit failed origin={TeamID:T0AAAAAAA ChannelID:C0AAAAAAA TS:1700000000.000100}: ingress receipts: create temp in "/var/folders/xx/example/T/TestCompanyStoreFailure503ThenRetryAdmits3702569033/001/chat-ingress": open /var/folders/xx/example/T/TestCompanyStoreFailure503ThenRetryAdmits3702569033/001/chat-ingress/ingress-2568993484.tmp: permission denied
 --- PASS: TestCompanyStoreFailure503ThenRetryAdmits (0.10s)
 === RUN   TestCompanyParkedThenSweepDeliversAfterRestore
 2026/09/23 22:33:59 company: parking receipt in-T0AAAAAAA-C0AAAAAAA-1700000000.000100-5e1ab4a744f4 reason=parked_no_directory_room
@@ -1152,7 +1152,7 @@ go version go1.26.5 darwin/arm64
 2026/09/23 22:34:11 company: parking receipt in-T0AAAAAAA-C0AAAAAAA-1700000000.000720-f9a82584399b reason=correlation_error
 --- PASS: TestCorrelationErrorNeverConsumesBudget (0.04s)
 === RUN   TestFreezeWakesErrorParksCorrelationError
-2026/09/23 22:34:11 company: peer correlation error: open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestFreezeWakesErrorParksCorrelationError1505497474/001/company-delegations: not a directory
+2026/09/23 22:34:11 company: peer correlation error: open /var/folders/xx/example/T/TestFreezeWakesErrorParksCorrelationError1505497474/001/company-delegations: not a directory
 2026/09/23 22:34:11 company: parking receipt in-T0AAAAAAA-C0AAAAAAA-1700000000.000900-52b0f16c71b3 reason=correlation_error
 --- PASS: TestFreezeWakesErrorParksCorrelationError (0.06s)
 === RUN   TestRecoveryAttemptsResetOnReasonTransition
@@ -1297,7 +1297,7 @@ go version go1.26.5 darwin/arm64
 2026/09/23 22:34:15 company: session wake requested verb=materialize receipt=in-exact-session city=test-city session=s-tr-wisp-q9j91 status=404
 --- PASS: TestCompanyExactSessionMissingUsesSafeWakeWithoutTemplateOrphan (0.00s)
 === RUN   TestCompanyUnboundTargetStaysFailedNoSelfHeal
-2026/09/23 22:34:15 company dm: owner token unavailable receipt=in-T0AAAAAAA-D0RILEYDM-1700000000.010200-9b6f5b3d30bb agent=riley: company: cannot open token file "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestCompanyUnboundTargetStaysFailedNoSelfHeal2931348453/004/secrets/bot-token-riley.txt" for agent "riley": no such file or directory
+2026/09/23 22:34:15 company dm: owner token unavailable receipt=in-T0AAAAAAA-D0RILEYDM-1700000000.010200-9b6f5b3d30bb agent=riley: company: cannot open token file "/var/folders/xx/example/T/TestCompanyUnboundTargetStaysFailedNoSelfHeal2931348453/004/secrets/bot-token-riley.txt" for agent "riley": no such file or directory
 --- PASS: TestCompanyUnboundTargetStaysFailedNoSelfHeal (0.05s)
 === RUN   TestCompanyRedriveReResolvesStaleBoundTarget
 2026/09/23 22:34:15 company: delivery failed receipt=in-T0AAAAAAA-C0AAAAAAA-1700000000.010300-8bbf98097ffd session=deadsession attempts=1: 400 Bad Request:
@@ -1550,21 +1550,21 @@ go version go1.26.5 darwin/arm64
 === RUN   TestDeliveryReceipt_PerMemberShortfallHidesInTheSum
 --- PASS: TestDeliveryReceipt_PerMemberShortfallHidesInTheSum (0.00s)
 === RUN   TestDeliveryReceipt_PendingHoldsWithoutRepostingOrHandingOver
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787895576.823719 parked behind in-flight same-ts twin delivery
-2026/09/23 22:34:17 inbound: HELD chan=C1 ts=1787895576.823719 gc accepted the payload and has not finished delivering it — not re-posting (a busy session's normal path) — receipt=rcpt_p receipt_status=pending receipt_verdict=held
-2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1787895576.823719 thread= target="" bot_mention=true files=0 spooled=0 text=42ch posted=42ch receipt=rcpt_p receipt_status=pending receipt_verdict=held
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787895576.823719 channel copy already delivered by same-ts twin — skipping channel post
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010240.000100 parked behind in-flight same-ts twin delivery
+2026/09/23 22:34:17 inbound: HELD chan=C1 ts=1700010240.000100 gc accepted the payload and has not finished delivering it — not re-posting (a busy session's normal path) — receipt=rcpt_p receipt_status=pending receipt_verdict=held
+2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1700010240.000100 thread= target="" bot_mention=true files=0 spooled=0 text=42ch posted=42ch receipt=rcpt_p receipt_status=pending receipt_verdict=held
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010240.000100 channel copy already delivered by same-ts twin — skipping channel post
 --- PASS: TestDeliveryReceipt_PendingHoldsWithoutRepostingOrHandingOver (0.00s)
 === RUN   TestThreadContextRollback_TwoFailuresCannotLeaveContextClaimed
 --- PASS: TestThreadContextRollback_TwoFailuresCannotLeaveContextClaimed (0.00s)
 === RUN   TestThreadContextRollback_NeverAdvancesAndStopsAtTheFloor
 --- PASS: TestThreadContextRollback_NeverAdvancesAndStopsAtTheFloor (0.00s)
 === RUN   TestDeliveryReceipt_UnvouchedOwnerHandsOverToParkedTwin
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787890080.963799 parked behind in-flight same-ts twin delivery
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787890080.963799 gc did not vouch for delivery (receipt=rcpt_a receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57) — re-posting in place (attempt 1/1)
-2026/09/23 22:34:17 inbound: UNDELIVERED chan=C1 ts=1787890080.963799 gc accepted the payload but did not vouch that it reached the session after 1 re-post(s) — receipt=rcpt_b receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010180.000100 parked behind in-flight same-ts twin delivery
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010180.000100 gc did not vouch for delivery (receipt=rcpt_a receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57) — re-posting in place (attempt 1/1)
+2026/09/23 22:34:17 inbound: UNDELIVERED chan=C1 ts=1700010180.000100 gc accepted the payload but did not vouch that it reached the session after 1 re-post(s) — receipt=rcpt_b receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57
 2026/09/23 22:34:17 inbound POST failed: gc accepted the inbound but did not vouch that it reached the session (no delivery receipt)
-2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1787890080.963799 thread= target="" bot_mention=true files=0 spooled=0 text=57ch posted=57ch receipt=rcpt_c receipt_status=delivered receipt_verdict=vouched receipt_chars=57/57
+2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1700010180.000100 thread= target="" bot_mention=true files=0 spooled=0 text=57ch posted=57ch receipt=rcpt_c receipt_status=delivered receipt_verdict=vouched receipt_chars=57/57
 --- PASS: TestDeliveryReceipt_UnvouchedOwnerHandsOverToParkedTwin (0.00s)
 === RUN   TestDeliveryReceipt_VouchedDeliveryStillSkipsTwin
 2026/09/23 22:34:17 inbound: chan=C1 ts=100.000101 parked behind in-flight same-ts twin delivery
@@ -3339,7 +3339,7 @@ go version go1.26.5 darwin/arm64
 2026/09/23 22:34:36 coalesce: chan=C1 reaction ts=9.0 buffered no-wake (reactions=1)
 --- PASS: TestChargedReactionReplaysUnowned (0.01s)
 === RUN   TestInPlaceCompactionKeepsTheMostProgressedCopy
-2026/09/23 22:34:36 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsTheMostProgressedCopy426220471/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 1 verdict record(s), 0 parked refusal(s) and 1 owned copy
+2026/09/23 22:34:36 inbound spool: /var/folders/xx/example/T/TestInPlaceCompactionKeepsTheMostProgressedCopy426220471/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 1 verdict record(s), 0 parked refusal(s) and 1 owned copy
 --- PASS: TestInPlaceCompactionKeepsTheMostProgressedCopy (0.04s)
 === RUN   TestReplayFoldsRecordsByCount
 2026/09/23 22:34:36 inbound spool: chan=C1 ts=1.0 verdict restored — the rejection ladder owes this message the ladder's own copy (charged or isolated, buffered or in flight) before the restart
@@ -3367,10 +3367,10 @@ go version go1.26.5 darwin/arm64
 === RUN   TestLivenessProbeSkipsErroringChannelAndUnmarksFailedDelivery
 --- PASS: TestLivenessProbeSkipsErroringChannelAndUnmarksFailedDelivery (0.00s)
 === RUN   TestLivenessStatePersistRoundTrip
-2026/09/23 22:34:36 inbound liveness: loaded state /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestLivenessStatePersistRoundTrip1793933809/001/liveness.json (channels=2 last_inbound=2026-08-19T17:01:00Z)
+2026/09/23 22:34:36 inbound liveness: loaded state /var/folders/xx/example/T/TestLivenessStatePersistRoundTrip1793933809/001/liveness.json (channels=2 last_inbound=2026-08-19T17:01:00Z)
 --- PASS: TestLivenessStatePersistRoundTrip (0.00s)
 === RUN   TestLivenessStartupProbeReplaysRestartGap
-2026/09/23 22:34:36 inbound liveness: loaded state /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestLivenessStartupProbeReplaysRestartGap4215647346/001/liveness.json (channels=1 last_inbound=2026-08-19T17:01:00Z)
+2026/09/23 22:34:36 inbound liveness: loaded state /var/folders/xx/example/T/TestLivenessStartupProbeReplaysRestartGap4215647346/001/liveness.json (channels=1 last_inbound=2026-08-19T17:01:00Z)
 --- PASS: TestLivenessStartupProbeReplaysRestartGap (0.01s)
 === RUN   TestHistoryMessageDispatchable
 --- PASS: TestHistoryMessageDispatchable (0.00s)
@@ -4305,14 +4305,14 @@ go version go1.26.5 darwin/arm64
 2026/09/23 22:34:42 coalesce: chan=C1 durable writes caught up after 1 failed attempt(s): 1 parked entry dead-lettered, every owed verdict record written
 --- PASS: TestDeletionOfASpooledParkedPayloadIsPersisted (0.06s)
 === RUN   TestInPlaceCompactionAppliesDeletionsToRetainedRefusals
-2026/09/23 22:34:42 inbound spool: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
-sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
+2026/09/23 22:34:42 inbound spool: rename /var/folders/xx/example/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/xx/example/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/xx/example/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/xx/example/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
 2026/09/23 22:34:42 inbound spool: chan=C1 ts=1.0 deleted before restart — replayed as a deletion notice
 2026/09/23 22:34:42 inbound spool: chan=C1 ts=1.0 is a copy of a message the rejection ladder retired — dropped, not re-spooled
 2026/09/23 22:34:42 inbound spool: chan=C1 ts=1.0 deleted before restart — replayed as a deletion notice
 2026/09/23 22:34:42 inbound spool: chan=C1 ts=1.0 was refused before restart (422 Unprocessable Entity) — parked for its dead-letter write, not re-posted
 2026/09/23 22:34:42 coalesce: chan=C1 ts=1.0 dead-letter write NOT confirmed — parked out of the delivery path (1 parked; never re-posted to gc); the write retries in 1h0m0s
-2026/09/23 22:34:42 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 0 verdict record(s), 1 parked refusal(s) and 1 owned copy
+2026/09/23 22:34:42 inbound spool: /var/folders/xx/example/T/TestInPlaceCompactionAppliesDeletionsToRetainedRefusals1072945117/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 0 verdict record(s), 1 parked refusal(s) and 1 owned copy
 --- PASS: TestInPlaceCompactionAppliesDeletionsToRetainedRefusals (0.03s)
 === RUN   TestStrippedDispositionIsDurableWhenDecided
 2026/09/23 22:34:42 coalesce: chan=C1 ts=1.0 refused by gc with 1 attachment(s) — retrying ONCE without them (the files stay on disk; the text names their paths): 422 Unprocessable Entity: {"code":"validation-failed"}
@@ -4642,22 +4642,22 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 --- PASS: TestOutstandingRecordWithoutACopyIsNotSeeded (0.01s)
 === RUN   TestInPlaceCompactionKeepsOwnedPayloads
 === RUN   TestInPlaceCompactionKeepsOwnedPayloads/an_owed_copy_is_kept
-2026/09/23 22:34:42 inbound spool: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
-sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
+2026/09/23 22:34:42 inbound spool: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
 2026/09/23 22:34:42 coalesce: chan=C1 resuming isolation from a batch gc refused — flagged members post alone, in ts order, never re-batched
 2026/09/23 22:34:42 coalesce: chan=C1 isolation paused after 0/1 single(s); 2 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #2, retry in 40ms: dial tcp: connection refused
 2026/09/23 22:34:42 inbound spool: chan=C1 ts=1.0 was refused before restart (422 Unprocessable Entity: {"code":"validation-failed"}) — replayed as the stripped retry, its verdict restored
 2026/09/23 22:34:42 coalesce: chan=C1 buffered ts=1.0 (window 1h0m0s armed)
-2026/09/23 22:34:42 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 1 verdict record(s), 0 parked refusal(s) and 1 owned copy
+2026/09/23 22:34:42 inbound spool: /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsan_owed_copy_is_kept2130823967/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 1 verdict record(s), 0 parked refusal(s) and 1 owned copy
 --- PASS: TestInPlaceCompactionKeepsOwnedPayloads/an_owed_copy_is_kept (0.02s)
 === RUN   TestInPlaceCompactionKeepsOwnedPayloads/a_retired_copy_is_dropped
-2026/09/23 22:34:42 inbound spool: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
-sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
+2026/09/23 22:34:42 inbound spool: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
 2026/09/23 22:34:42 inbound spool: chan=C1 ts=1.0 verdict restored — the rejection ladder delivered this message through the rejection ladder before the restart
 2026/09/23 22:34:42 inbound spool: chan=C1 ts=1.0 is a copy of a message the rejection ladder retired — dropped, not re-spooled
 2026/09/23 22:34:42 coalesce: chan=C1 resuming isolation from a batch gc refused — flagged members post alone, in ts order, never re-batched
 2026/09/23 22:34:42 coalesce: chan=C1 isolation paused after 0/1 single(s); 2 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #3, retry in 80ms: dial tcp: connection refused
-2026/09/23 22:34:42 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 1 verdict record(s), 0 parked refusal(s) and 0 owned copies
+2026/09/23 22:34:42 inbound spool: /var/folders/xx/example/T/TestInPlaceCompactionKeepsOwnedPayloadsa_retired_copy_is_droppe1611955908/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 1 verdict record(s), 0 parked refusal(s) and 0 owned copies
 --- PASS: TestInPlaceCompactionKeepsOwnedPayloads/a_retired_copy_is_dropped (0.03s)
 --- PASS: TestInPlaceCompactionKeepsOwnedPayloads (0.05s)
 === RUN   TestOwesDurabilityWhileARefusalIsInsideItsSpill
@@ -4670,8 +4670,8 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestUnfinishedDeadLetterVerdictNeverExpires
 --- PASS: TestUnfinishedDeadLetterVerdictNeverExpires (0.00s)
 === RUN   TestInPlaceCompactionKeepsLinesReadable
-2026/09/23 22:34:42 inbound spool: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
-sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
+2026/09/23 22:34:42 inbound spool: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/xx/example/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/xx/example/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
 2026/09/23 22:34:43 coalesce: chan=C1 resuming isolation from a batch gc refused — flagged members post alone, in ts order, never re-batched
 2026/09/23 22:34:43 coalesce: chan=C1 isolation paused after 0/1 single(s); 2 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #4, retry in 160ms: dial tcp: connection refused
 2026/09/23 22:34:43 coalesce: chan=C1 resuming isolation from a batch gc refused — flagged members post alone, in ts order, never re-batched
@@ -4686,7 +4686,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 2026/09/23 22:34:43 coalesce: chan=C1 isolation paused after 0/1 single(s); 1 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #6, retry in 640ms: dial tcp: connection refused
 2026/09/23 22:34:43 coalesce: chan=C1 resuming isolation from a batch gc refused — flagged members post alone, in ts order, never re-batched
 2026/09/23 22:34:43 coalesce: chan=C1 isolation paused after 0/1 single(s); 2 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #6, retry in 640ms: dial tcp: connection refused
-2026/09/23 22:34:43 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 0 verdict record(s), 1 parked refusal(s) and 0 owned copies
+2026/09/23 22:34:43 inbound spool: /var/folders/xx/example/T/TestInPlaceCompactionKeepsLinesReadable1147669704/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 0 verdict record(s), 1 parked refusal(s) and 0 owned copies
 --- PASS: TestInPlaceCompactionKeepsLinesReadable (0.70s)
 === RUN   TestHeldChannelSerializesDeliveries
 2026/09/23 22:34:43 coalesce: chan=C1 buffered ts=1.0 (window 20ms armed)
@@ -4702,17 +4702,17 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestDeadLetterRetentionCountsFromTheConfirmedWrite
 --- PASS: TestDeadLetterRetentionCountsFromTheConfirmedWrite (0.00s)
 === RUN   TestInPlaceCompactionAppliesRetentionAndConfirmedWrites
-2026/09/23 22:34:43 inbound spool: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
-sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
+2026/09/23 22:34:43 inbound spool: rename /var/folders/xx/example/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/xx/example/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/xx/example/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/xx/example/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
 2026/09/23 22:34:43 inbound spool: chan=C1 ts=3.0 an outstanding verdict record has no copy of its message in the spool — dropped; a redelivery is fresh bytes
 2026/09/23 22:34:43 inbound spool: chan=C1 ts=1.0 verdict restored — the rejection ladder dead-lettered this message before the restart
 2026/09/23 22:34:43 inbound spool: chan=C1 ts=4.0 verdict restored — the rejection ladder delivered this message through the rejection ladder before the restart
 2026/09/23 22:34:43 inbound spool: chan=C1 ts=1.0 was refused before restart and its dead-letter write confirmed (record present) — spool copy dropped
-2026/09/23 22:34:43 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 2 verdict record(s), 0 parked refusal(s) and 0 owned copies
+2026/09/23 22:34:43 inbound spool: /var/folders/xx/example/T/TestInPlaceCompactionAppliesRetentionAndConfirmedWrites1277760495/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 2 verdict record(s), 0 parked refusal(s) and 0 owned copies
 --- PASS: TestInPlaceCompactionAppliesRetentionAndConfirmedWrites (0.06s)
 === RUN   TestInPlaceCompactionKeepsChargedCopies
-2026/09/23 22:34:43 inbound spool: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
-sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
+2026/09/23 22:34:43 inbound spool: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss -> /var/folders/xx/example/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying failed: rename /var/folders/xx/example/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
+sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss /var/folders/xx/example/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.replaying: file name too long — replaying in place
 2026/09/23 22:34:43 coalesce: chan=C1 buffered ts=1.0 (window 1h0m0s armed)
 2026/09/23 22:34:43 coalesce: chan=C1 buffered ts=2.0 (pending=2)
 2026/09/23 22:34:43 coalesce: chan=C1 buffered ts=3.0 (pending=3)
@@ -4768,14 +4768,14 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 2026/09/23 22:34:44 coalesce: chan=C1 resuming isolation from a batch gc refused — flagged members post alone, in ts order, never re-batched
 2026/09/23 22:34:44 coalesce: chan=C1 isolation paused after 0/1 single(s); 2 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #7, retry in 1.28s: dial tcp: connection refused
 2026/09/23 22:34:44 coalesce: chan=C1 batch of 1 failed, 1 entries restored — transient failure #4, retry in 8s: dial tcp: connection refused
-2026/09/23 22:34:44 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 50 verdict record(s), 0 parked refusal(s) and 50 owned copies
+2026/09/23 22:34:44 inbound spool: /var/folders/xx/example/T/TestInPlaceCompactionKeepsChargedCopies1016316307/001/ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss replayed in place and compacted to 50 verdict record(s), 0 parked refusal(s) and 50 owned copies
 --- PASS: TestInPlaceCompactionKeepsChargedCopies (0.64s)
 === RUN   TestInPlaceCompactionKeepsTheJournalWhenTheTempFileCannotBeSynced
 --- PASS: TestInPlaceCompactionKeepsTheJournalWhenTheTempFileCannotBeSynced (0.02s)
 === RUN   TestRecoveryFailureClosesAdmissions
-2026/09/23 22:34:44 inbound spool: merging /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl into /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl.replaying FAILED: read "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl": open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl: permission denied — replaying the staged file only; the spool retries next startup
-2026/09/23 22:34:44 inbound spool: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl cannot be read after the failed merge (open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl: permission denied) — the staged file's replay is DEFERRED to the next startup: its entries may depend on dispositions in the unread spool; both files are left in place
-2026/09/23 22:34:44 inbound spool: RECOVERY FAILED (spool "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl" unreadable after a failed merge into "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl.replaying": open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl: permission denied) — admissions are closed: nothing delivers until the spool files can be read; fix them and restart
+2026/09/23 22:34:44 inbound spool: merging /var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl into /var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl.replaying FAILED: read "/var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl": open /var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl: permission denied — replaying the staged file only; the spool retries next startup
+2026/09/23 22:34:44 inbound spool: /var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl cannot be read after the failed merge (open /var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl: permission denied) — the staged file's replay is DEFERRED to the next startup: its entries may depend on dispositions in the unread spool; both files are left in place
+2026/09/23 22:34:44 inbound spool: RECOVERY FAILED (spool "/var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl" unreadable after a failed merge into "/var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl.replaying": open /var/folders/xx/example/T/TestRecoveryFailureClosesAdmissions606022618/001/spool.jsonl: permission denied) — admissions are closed: nothing delivers until the spool files can be read; fix them and restart
 2026/09/23 22:34:44 coalesce: LOSS chan=C1 1 item(s) admitted after the shutdown drain could not be spooled — LOST (already acked to Slack)
 --- PASS: TestRecoveryFailureClosesAdmissions (0.08s)
 === RUN   TestInboundSpoolConsumeStagesForReplayAndFlagsCorruptTail
@@ -4819,8 +4819,8 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestIngressReceiptUnfsyncedRenameCrash
 --- PASS: TestIngressReceiptUnfsyncedRenameCrash (0.03s)
 === RUN   TestIngressReceiptCorruptExistingQuarantinedThenClaimed
-2026/09/23 22:34:45 company: admit found unreadable receipt "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json", will quarantine+reclaim: decode "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json": invalid character '}' looking for beginning of value
-2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json" -> "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json-4b4b37340bad4dea.corrupt"
+2026/09/23 22:34:45 company: admit found unreadable receipt "/var/folders/xx/example/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json", will quarantine+reclaim: decode "/var/folders/xx/example/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json": invalid character '}' looking for beginning of value
+2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/xx/example/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json" -> "/var/folders/xx/example/T/TestIngressReceiptCorruptExistingQuarantinedThenClaimed1192169123/001/chat-ingress/in-T1-C1-1700000000.000600-4d3e541c13c0.json-4b4b37340bad4dea.corrupt"
 --- PASS: TestIngressReceiptCorruptExistingQuarantinedThenClaimed (0.04s)
 === RUN   TestIngressReceiptUpdateRoundTrip
 --- PASS: TestIngressReceiptUpdateRoundTrip (0.04s)
@@ -4831,7 +4831,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestIngressReceiptPendingOrdering
 --- PASS: TestIngressReceiptPendingOrdering (0.11s)
 === RUN   TestIngressReceiptPendingQuarantinesCorrupt
-2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptPendingQuarantinesCorrupt2611476542/001/chat-ingress/in-bogus.json" -> "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptPendingQuarantinesCorrupt2611476542/001/chat-ingress/in-bogus.json-77e4e99c823a2015.corrupt"
+2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/xx/example/T/TestIngressReceiptPendingQuarantinesCorrupt2611476542/001/chat-ingress/in-bogus.json" -> "/var/folders/xx/example/T/TestIngressReceiptPendingQuarantinesCorrupt2611476542/001/chat-ingress/in-bogus.json-77e4e99c823a2015.corrupt"
 2026/09/23 22:34:45 coalesce: chan=C1 resuming isolation from a batch gc refused — flagged members post alone, in ts order, never re-batched
 2026/09/23 22:34:45 coalesce: chan=C1 isolation paused after 0/1 single(s); 1 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #8, retry in 2.56s: dial tcp: connection refused
 --- PASS: TestIngressReceiptPendingQuarantinesCorrupt (0.04s)
@@ -4842,10 +4842,10 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 2026/09/23 22:34:45 coalesce: chan=C1 isolation paused after 0/1 single(s); 2 entries restored uncharged (the 1 untested resume as single probes, never re-batched) — transient failure #8, retry in 2.56s: dial tcp: connection refused
 --- PASS: TestIngressReceiptSweepRemovesOnlyOldTerminal (0.11s)
 === RUN   TestIngressReceiptSweepQuarantinesCorrupt
-2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptSweepQuarantinesCorrupt874552623/001/chat-ingress/in-garbage.json" -> "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptSweepQuarantinesCorrupt874552623/001/chat-ingress/in-garbage.json-58c82c3d2a23abfb.corrupt"
+2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/xx/example/T/TestIngressReceiptSweepQuarantinesCorrupt874552623/001/chat-ingress/in-garbage.json" -> "/var/folders/xx/example/T/TestIngressReceiptSweepQuarantinesCorrupt874552623/001/chat-ingress/in-garbage.json-58c82c3d2a23abfb.corrupt"
 --- PASS: TestIngressReceiptSweepQuarantinesCorrupt (0.01s)
 === RUN   TestIngressReceiptWriteFailures
-2026/09/23 22:34:45 company: admit found unreadable receipt "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptWriteFailures436103397/001/chat-ingress/in-T1-C1-1700000000.110000-7c874f6d0efa.json", will quarantine+reclaim: open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptWriteFailures436103397/001/chat-ingress/in-T1-C1-1700000000.110000-7c874f6d0efa.json: not a directory
+2026/09/23 22:34:45 company: admit found unreadable receipt "/var/folders/xx/example/T/TestIngressReceiptWriteFailures436103397/001/chat-ingress/in-T1-C1-1700000000.110000-7c874f6d0efa.json", will quarantine+reclaim: open /var/folders/xx/example/T/TestIngressReceiptWriteFailures436103397/001/chat-ingress/in-T1-C1-1700000000.110000-7c874f6d0efa.json: not a directory
 --- PASS: TestIngressReceiptWriteFailures (0.00s)
 === RUN   TestSafeStorageIDHashesHostileComponents
 --- PASS: TestSafeStorageIDHashesHostileComponents (0.00s)
@@ -4858,8 +4858,8 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestNewIngressReceiptStoreRejectsSymlinkedDir
 --- PASS: TestNewIngressReceiptStoreRejectsSymlinkedDir (0.00s)
 === RUN   TestIngressReceiptReadRejectsSymlinkedFile
-2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/in-T1-C1-1700000000.140000-f91d63a8e598.json" -> "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/in-T1-C1-1700000000.140000-f91d63a8e598.json-f3a42eb4c9f7b6b7.corrupt"
-2026/09/23 22:34:45 WARN: ingress receipts: preserved body "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/bodies/in-T1-C1-1700000000.140000-f91d63a8e598.body.json" -> "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/bodies/in-T1-C1-1700000000.140000-f91d63a8e598.body.json-f3a42eb4c9f7b6b7.corrupt" for forensics
+2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/xx/example/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/in-T1-C1-1700000000.140000-f91d63a8e598.json" -> "/var/folders/xx/example/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/in-T1-C1-1700000000.140000-f91d63a8e598.json-f3a42eb4c9f7b6b7.corrupt"
+2026/09/23 22:34:45 WARN: ingress receipts: preserved body "/var/folders/xx/example/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/bodies/in-T1-C1-1700000000.140000-f91d63a8e598.body.json" -> "/var/folders/xx/example/T/TestIngressReceiptReadRejectsSymlinkedFile1033953747/001/chat-ingress/bodies/in-T1-C1-1700000000.140000-f91d63a8e598.body.json-f3a42eb4c9f7b6b7.corrupt" for forensics
 --- PASS: TestIngressReceiptReadRejectsSymlinkedFile (0.04s)
 === RUN   TestAdmitWritesBodyThenReceipt
 --- PASS: TestAdmitWritesBodyThenReceipt (0.03s)
@@ -4888,8 +4888,8 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestDivergentBodyUnderLiveReceiptKeepsFirstWriter
 --- PASS: TestDivergentBodyUnderLiveReceiptKeepsFirstWriter (0.03s)
 === RUN   TestSweepCorruptReceiptPreservesBody
-2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/in-T1-C1-1700000000.001400-09f8514f9c2f.json" -> "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/in-T1-C1-1700000000.001400-09f8514f9c2f.json-67f3c40666737c38.corrupt"
-2026/09/23 22:34:45 WARN: ingress receipts: preserved body "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/bodies/in-T1-C1-1700000000.001400-09f8514f9c2f.body.json" -> "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/bodies/in-T1-C1-1700000000.001400-09f8514f9c2f.body.json-67f3c40666737c38.corrupt" for forensics
+2026/09/23 22:34:45 WARN: ingress receipts: quarantined corrupt receipt "/var/folders/xx/example/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/in-T1-C1-1700000000.001400-09f8514f9c2f.json" -> "/var/folders/xx/example/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/in-T1-C1-1700000000.001400-09f8514f9c2f.json-67f3c40666737c38.corrupt"
+2026/09/23 22:34:45 WARN: ingress receipts: preserved body "/var/folders/xx/example/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/bodies/in-T1-C1-1700000000.001400-09f8514f9c2f.body.json" -> "/var/folders/xx/example/T/TestSweepCorruptReceiptPreservesBody591978842/001/chat-ingress/bodies/in-T1-C1-1700000000.001400-09f8514f9c2f.body.json-67f3c40666737c38.corrupt" for forensics
 --- PASS: TestSweepCorruptReceiptPreservesBody (0.04s)
 === RUN   TestSweepFreshOrphanBodyWithinGraceSurvives
 --- PASS: TestSweepFreshOrphanBodyWithinGraceSurvives (0.02s)
@@ -5396,8 +5396,8 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 --- PASS: TestSafeFilename/with_newline.bin (0.00s)
 --- PASS: TestSafeFilename (0.00s)
 === RUN   TestSafePathComponent
-=== RUN   TestSafePathComponent/C0B13JE7M35
---- PASS: TestSafePathComponent/C0B13JE7M35 (0.00s)
+=== RUN   TestSafePathComponent/C0EXAMPLE5
+--- PASS: TestSafePathComponent/C0EXAMPLE5 (0.00s)
 === RUN   TestSafePathComponent/1234567890.123456
 --- PASS: TestSafePathComponent/1234567890.123456 (0.00s)
 === RUN   TestSafePathComponent/abc-def_ghi.123
@@ -5489,13 +5489,13 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 --- PASS: TestUDSPermissions (0.00s)
 === RUN   TestTightenStorePermissions
 === RUN   TestTightenStorePermissions/loose_perms_tightened
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/id drwxr-xr-x -> -rwx------ (legacy state)
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/id/identities.json -rw-r--r-- -> -rw------- (legacy state)
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/alias drwxr-xr-x -> -rwx------ (legacy state)
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/alias/handle-aliases.json -rw-r--r-- -> -rw------- (legacy state)
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/inbound drwxr-xr-x -> -rwx------ (legacy state)
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/inbound/C123 drwxr-xr-x -> -rwx------ (legacy state)
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/inbound/C123/1234.5678-pic.png -rw-r--r-- -> -rw------- (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/id drwxr-xr-x -> -rwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/id/identities.json -rw-r--r-- -> -rw------- (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/alias drwxr-xr-x -> -rwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/alias/handle-aliases.json -rw-r--r-- -> -rw------- (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/inbound drwxr-xr-x -> -rwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/inbound/C123 drwxr-xr-x -> -rwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsloose_perms_tightened2942630125/001/inbound/C123/1234.5678-pic.png -rw-r--r-- -> -rw------- (legacy state)
 --- PASS: TestTightenStorePermissions/loose_perms_tightened (0.00s)
 === RUN   TestTightenStorePermissions/already-tight_no-op
 --- PASS: TestTightenStorePermissions/already-tight_no-op (0.00s)
@@ -5504,15 +5504,15 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestTightenStorePermissions/empty_paths_no-op
 --- PASS: TestTightenStorePermissions/empty_paths_no-op (0.00s)
 === RUN   TestTightenStorePermissions/setgid_bit_preserved_on_dir
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionssetgid_bit_preserved_on_dir2249338882/001/inbound dgrwxr-xr-x -> grwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionssetgid_bit_preserved_on_dir2249338882/001/inbound dgrwxr-xr-x -> grwx------ (legacy state)
 --- PASS: TestTightenStorePermissions/setgid_bit_preserved_on_dir (0.00s)
 === RUN   TestTightenStorePermissions/operator-tighter_file_not_loosened
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionsoperator-tighter_file_not_loosened119147568/001 drwxr-xr-x -> -rwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionsoperator-tighter_file_not_loosened119147568/001 drwxr-xr-x -> -rwx------ (legacy state)
 --- PASS: TestTightenStorePermissions/operator-tighter_file_not_loosened (0.00s)
 === RUN   TestTightenStorePermissions/symlinks_not_followed
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionssymlinks_not_followed2060143563/001/inbound drwxr-xr-x -> -rwx------ (legacy state)
-2026/09/23 22:34:46 tighten store: /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionssymlinks_not_followed2060143563/001/inbound/C123 drwxr-xr-x -> -rwx------ (legacy state)
-2026/09/23 22:34:46 tighten store: skipping symlink /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestTightenStorePermissionssymlinks_not_followed2060143563/001/inbound/C123/link
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionssymlinks_not_followed2060143563/001/inbound drwxr-xr-x -> -rwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: /var/folders/xx/example/T/TestTightenStorePermissionssymlinks_not_followed2060143563/001/inbound/C123 drwxr-xr-x -> -rwx------ (legacy state)
+2026/09/23 22:34:46 tighten store: skipping symlink /var/folders/xx/example/T/TestTightenStorePermissionssymlinks_not_followed2060143563/001/inbound/C123/link
 --- PASS: TestTightenStorePermissions/symlinks_not_followed (0.00s)
 === RUN   TestTightenStorePermissions/operator-tighter_file:_subsequent_saveLocked_propagates_EACCES
 --- PASS: TestTightenStorePermissions/operator-tighter_file:_subsequent_saveLocked_propagates_EACCES (0.00s)
@@ -5959,7 +5959,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestFormatMentionOnlyReminder_NeutralizesBoundaries
 --- PASS: TestFormatMentionOnlyReminder_NeutralizesBoundaries (0.00s)
 === RUN   TestMentionOnlyRegistry_CorruptFileMovedAside
-2026/09/23 22:34:47 WARN: mention-only registry: malformed file "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestMentionOnlyRegistry_CorruptFileMovedAside3439814638/001/mention_only.json" (invalid character 'n' looking for beginning of object key string); moved to "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestMentionOnlyRegistry_CorruptFileMovedAside3439814638/001/mention_only.json.corrupt-1790220887" and starting EMPTY — re-run `gc slack bind-room … --mentions-only` for each binding
+2026/09/23 22:34:47 WARN: mention-only registry: malformed file "/var/folders/xx/example/T/TestMentionOnlyRegistry_CorruptFileMovedAside3439814638/001/mention_only.json" (invalid character 'n' looking for beginning of object key string); moved to "/var/folders/xx/example/T/TestMentionOnlyRegistry_CorruptFileMovedAside3439814638/001/mention_only.json.corrupt-1790220887" and starting EMPTY — re-run `gc slack bind-room … --mentions-only` for each binding
 --- PASS: TestMentionOnlyRegistry_CorruptFileMovedAside (0.00s)
 === RUN   TestMentionOnlyRegistry_RebindUnderOtherIdentifierReplaces
 --- PASS: TestMentionOnlyRegistry_RebindUnderOtherIdentifierReplaces (0.03s)
@@ -5976,7 +5976,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestHandleOAuthStartRejectsNonGET
 --- PASS: TestHandleOAuthStartRejectsNonGET (0.00s)
 === RUN   TestHandleOAuthCallbackHappyPath
-2026/09/23 22:34:47 oauth install: workspace="Acme Corp" (T9999999) app=A0123456 wrote /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestHandleOAuthCallbackHappyPath1027136525/001/.gc/slack/install.env
+2026/09/23 22:34:47 oauth install: workspace="Acme Corp" (T9999999) app=A0123456 wrote /var/folders/xx/example/T/TestHandleOAuthCallbackHappyPath1027136525/001/.gc/slack/install.env
 --- PASS: TestHandleOAuthCallbackHappyPath (0.00s)
 === RUN   TestHandleOAuthCallbackMissingState
 --- PASS: TestHandleOAuthCallbackMissingState (0.00s)
@@ -6005,10 +6005,10 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestShellQuoteHasNoUnescapedSingleQuote
 --- PASS: TestShellQuoteHasNoUnescapedSingleQuote (0.00s)
 === RUN   TestHandleOAuthCallbackSuccessIsPlainText
-2026/09/23 22:34:47 oauth install: workspace="<script>alert(1)</script>" (T1) app=A1 wrote /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestHandleOAuthCallbackSuccessIsPlainText3864228146/001/.gc/slack/install.env
+2026/09/23 22:34:47 oauth install: workspace="<script>alert(1)</script>" (T1) app=A1 wrote /var/folders/xx/example/T/TestHandleOAuthCallbackSuccessIsPlainText3864228146/001/.gc/slack/install.env
 --- PASS: TestHandleOAuthCallbackSuccessIsPlainText (0.00s)
 === RUN   TestRecordOAuthStateSingleUse
-2026/09/23 22:34:47 oauth install: workspace="Acme" (T1) app=A1 wrote /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestRecordOAuthStateSingleUse4183869672/001/.gc/slack/install.env
+2026/09/23 22:34:47 oauth install: workspace="Acme" (T1) app=A1 wrote /var/folders/xx/example/T/TestRecordOAuthStateSingleUse4183869672/001/.gc/slack/install.env
 --- PASS: TestRecordOAuthStateSingleUse (0.00s)
 === RUN   TestConsumeOAuthStateExpired
 --- PASS: TestConsumeOAuthStateExpired (0.00s)
@@ -6051,10 +6051,10 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestPeerBot_OwnAppIDDroppedBeforeResolution
 --- PASS: TestPeerBot_OwnAppIDDroppedBeforeResolution (0.00s)
 === RUN   TestPeerBot_TransientResolutionDropsFailClosed
-2026/09/23 22:34:47 peer-bot: bots.info transient failure for bot_id=B0BGYLTM8NT chan=C1 ts=100.1 — bot post dropped (context is best-effort)
+2026/09/23 22:34:47 peer-bot: bots.info transient failure for bot_id=B0EXAMPLE2 chan=C1 ts=100.1 — bot post dropped (context is best-effort)
 --- PASS: TestPeerBot_TransientResolutionDropsFailClosed (0.00s)
 === RUN   TestPeerBot_MissingSelfIdentityFailsClosed
-2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0BGYLTM8NT is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
+2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0EXAMPLE2 is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
 --- PASS: TestPeerBot_MissingSelfIdentityFailsClosed (0.00s)
 === RUN   TestPeerBot_ResolutionWithoutIdentitiesFailsClosed
 2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B_UNKNOWN is not self (resolved app="" user=""; self ids known: apps=1 users=1) chan=C1 ts=100.1 — dropped fail-closed
@@ -6094,7 +6094,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 2026/09/23 22:34:47 peer-bot: delivered immediate post from "citadel" chan=C1 ts=100.1
 --- PASS: TestPeerBot_AppIDOnlyEntryRematchesViaResolvedAppID (0.00s)
 === RUN   TestPeerBot_AppIDOnlyRematchNeverBypassesSelfProof
-2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0BGYLTM8NT is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
+2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0EXAMPLE2 is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
 --- PASS: TestPeerBot_AppIDOnlyRematchNeverBypassesSelfProof (0.00s)
 === RUN   TestFormatPeerContextBlockTruncatesLongPosts
 --- PASS: TestFormatPeerContextBlockTruncatesLongPosts (0.00s)
@@ -6302,7 +6302,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 2026/09/23 22:34:48 inbound spool: SEALED — refusing late deletion record chan=C1 ts=1.0
 --- PASS: TestMarkDeleted_PersistsThroughHook (0.00s)
 === RUN   TestSpool_MergeFailureStillAppliesNewerDeletions
-2026/09/23 22:34:48 inbound spool: merging /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl into /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl.replaying FAILED: open "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl.replaying": open /var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl.replaying: permission denied — replaying the staged file only; the spool retries next startup
+2026/09/23 22:34:48 inbound spool: merging /var/folders/xx/example/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl into /var/folders/xx/example/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl.replaying FAILED: open "/var/folders/xx/example/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl.replaying": open /var/folders/xx/example/T/TestSpool_MergeFailureStillAppliesNewerDeletions2997648538/001/spool.jsonl.replaying: permission denied — replaying the staged file only; the spool retries next startup
 2026/09/23 22:34:48 inbound spool: chan=C1 ts=1.0 deleted before restart — replayed as a deletion notice
 2026/09/23 22:34:48 coalesce: chan=C1 ts=1.0 admitted after its deletion — buffered as a deletion notice
 2026/09/23 22:34:48 coalesce: chan=C1 buffered ts=1.0 (window 1h0m0s armed)
@@ -6370,7 +6370,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 --- PASS: TestSlackInteractionsRigViewSubmissionRigUnmappedClearsModal (0.05s)
 === RUN   TestSlackInteractionsRigViewSubmissionGcFailureClosesBead
 2026/09/23 22:34:48 interaction: workspace="T1" user="U1" rig="alpha" type=view_submission callback="gc_rig_fix_modal" kind=rig_fix
-2026/09/23 22:34:48 rig dispatch: gc sling target="mission-control/polecat" bead=bd-77 rig="alpha": gc sling mission-control/polecat bd-77 --var slack_channel_id=C1 --var slack_rig=alpha --var slack_user_id=U1 --var summary=summary text in "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSlackInteractionsRigViewSubmissionGcFailureClosesBead1938497785/001": exit status 1 (output="gc-fail\n")
+2026/09/23 22:34:48 rig dispatch: gc sling target="mission-control/polecat" bead=bd-77 rig="alpha": gc sling mission-control/polecat bd-77 --var slack_channel_id=C1 --var slack_rig=alpha --var slack_user_id=U1 --var summary=summary text in "/var/folders/xx/example/T/TestSlackInteractionsRigViewSubmissionGcFailureClosesBead1938497785/001": exit status 1 (output="gc-fail\n")
 2026/09/23 22:34:48 rig dispatch: closed orphan bead=bd-77 with reason=dispatch_failed
 --- PASS: TestSlackInteractionsRigViewSubmissionGcFailureClosesBead (0.02s)
 === RUN   TestSlackInteractionsRigViewSubmissionSaturationDrop
@@ -6689,10 +6689,10 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestThreadBotClassifier_WireFields/peer_with_bot_profile_name_prefers_that_name_over_username
 --- PASS: TestThreadBotClassifier_WireFields/peer_with_bot_profile_name_prefers_that_name_over_username (0.00s)
 === RUN   TestThreadBotClassifier_WireFields/no_self_identity_known:_fail_closed
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="A_CITADEL" user=""; self ids known: apps=0 users=0) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="A_CITADEL" user=""; self ids known: apps=0 users=0) — not quoted
 --- PASS: TestThreadBotClassifier_WireFields/no_self_identity_known:_fail_closed (0.00s)
 === RUN   TestThreadBotClassifier_WireFields/self_app_known_but_post_carries_only_a_user_id:_unprovable,_drops
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user="U_CITADEL_BOT"; self ids known: apps=1 users=0) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user="U_CITADEL_BOT"; self ids known: apps=1 users=0) — not quoted
 --- PASS: TestThreadBotClassifier_WireFields/self_app_known_but_post_carries_only_a_user_id:_unprovable,_drops (0.00s)
 === RUN   TestThreadBotClassifier_WireFields/peer_with_no_name_at_all_falls_back_to_its_bot_user_id
 --- PASS: TestThreadBotClassifier_WireFields/peer_with_no_name_at_all_falls_back_to_its_bot_user_id (0.00s)
@@ -6705,15 +6705,15 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestThreadBotClassifier_ResolverFallback/resolved_self_drops
 --- PASS: TestThreadBotClassifier_ResolverFallback/resolved_self_drops (0.00s)
 === RUN   TestThreadBotClassifier_ResolverFallback/transient_resolver_failure_drops,_one_call_per_bot_per_preamble
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
 2026/09/23 22:34:49 thread context: cannot prove bot_id=B_OTHER ts=2.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
 --- PASS: TestThreadBotClassifier_ResolverFallback/transient_resolver_failure_drops,_one_call_per_bot_per_preamble (0.00s)
 === RUN   TestThreadBotClassifier_ResolverFallback/wire_contradicting_the_resolution_drops
-2026/09/23 22:34:49 thread context: bot_id=B0BGYLTM8NT ts=1.0 wire ids (app="A_CITADEL" user="") contradict bots.info (app="A_OTHER" user="U_CITADEL_BOT") — not quoted
+2026/09/23 22:34:49 thread context: bot_id=B0EXAMPLE2 ts=1.0 wire ids (app="A_CITADEL" user="") contradict bots.info (app="A_OTHER" user="U_CITADEL_BOT") — not quoted
 --- PASS: TestThreadBotClassifier_ResolverFallback/wire_contradicting_the_resolution_drops (0.00s)
 === RUN   TestThreadBotClassifier_ResolverFallback/wire_proof_skips_the_resolver
 --- PASS: TestThreadBotClassifier_ResolverFallback/wire_proof_skips_the_resolver (0.00s)
@@ -6798,7 +6798,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestThreadSessionRegistryTolerantLoadEmptyFile
 --- PASS: TestThreadSessionRegistryTolerantLoadEmptyFile (0.00s)
 === RUN   TestThreadSessionRegistryTolerantLoadMalformedFile
-2026/09/23 22:34:50 WARN: thread session registry: malformed file "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestThreadSessionRegistryTolerantLoadMalformedFile3330946947/001/thread_sessions.json" (invalid character 'n' looking for beginning of object key string); starting empty
+2026/09/23 22:34:50 WARN: thread session registry: malformed file "/var/folders/xx/example/T/TestThreadSessionRegistryTolerantLoadMalformedFile3330946947/001/thread_sessions.json" (invalid character 'n' looking for beginning of object key string); starting empty
 --- PASS: TestThreadSessionRegistryTolerantLoadMalformedFile (0.01s)
 === RUN   TestThreadSessionRegistryCreateErrorDoesNotCacheFailure
 --- PASS: TestThreadSessionRegistryCreateErrorDoesNotCacheFailure (0.01s)
@@ -6830,11 +6830,11 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestThreadTeardownSubscriberEscapesCityName
 --- PASS: TestThreadTeardownSubscriberEscapesCityName (0.00s)
 === RUN   TestSweepOrphanTmpFilesLegacyFixedName
-2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepOrphanTmpFilesLegacyFixedName350737970/001/identities.json.tmp"
+2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/xx/example/T/TestSweepOrphanTmpFilesLegacyFixedName350737970/001/identities.json.tmp"
 --- PASS: TestSweepOrphanTmpFilesLegacyFixedName (0.00s)
 === RUN   TestSweepOrphanTmpFilesRandomizedName
-2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepOrphanTmpFilesRandomizedName614389532/001/channel_mappings.json-1234567890.tmp"
-2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepOrphanTmpFilesRandomizedName614389532/001/channel_mappings.json-abcdef.tmp"
+2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/xx/example/T/TestSweepOrphanTmpFilesRandomizedName614389532/001/channel_mappings.json-1234567890.tmp"
+2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/xx/example/T/TestSweepOrphanTmpFilesRandomizedName614389532/001/channel_mappings.json-abcdef.tmp"
 --- PASS: TestSweepOrphanTmpFilesRandomizedName (0.00s)
 === RUN   TestSweepOrphanTmpFilesPreservesUnrelatedFiles
 --- PASS: TestSweepOrphanTmpFilesPreservesUnrelatedFiles (0.00s)
@@ -6845,8 +6845,8 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestSweepOrphanTmpFilesRemoveErrorLoggedAndContinues
 --- PASS: TestSweepOrphanTmpFilesRemoveErrorLoggedAndContinues (0.00s)
 === RUN   TestSweepOrphanTmpFilesBothPatternsTogether
-2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepOrphanTmpFilesBothPatternsTogether357850891/001/identities.json-99999.tmp"
-2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/TestSweepOrphanTmpFilesBothPatternsTogether357850891/001/identities.json.tmp"
+2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/xx/example/T/TestSweepOrphanTmpFilesBothPatternsTogether357850891/001/identities.json-99999.tmp"
+2026/09/23 22:34:50 orphan-tmp sweep: removed "/var/folders/xx/example/T/TestSweepOrphanTmpFilesBothPatternsTogether357850891/001/identities.json.tmp"
 --- PASS: TestSweepOrphanTmpFilesBothPatternsTogether (0.00s)
 === RUN   TestCoalescer_BurstDeliversAsOneInbound
 2026/09/23 22:34:50 coalesce: chan=C1 buffered ts=100.000001 (window 40ms armed)

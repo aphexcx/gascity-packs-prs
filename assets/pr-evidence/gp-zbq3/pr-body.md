@@ -99,3 +99,5 @@ Papercuts addressed: pc_192a75a6463d, pc_4fe82b567b32.
 Bead: gp-zbq3
 Codex-Reviewed-By: OpenAI Codex gpt-6-astra (round-2 gate CLEAN at 648f887e; evidence follow-up CLEAN at c612d94c)
 Co-Authored-By: OpenAI Codex <noreply@openai.com>
+
+The raw replay files named above are no longer kept on main.

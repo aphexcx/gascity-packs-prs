@@ -1,6 +1,6 @@
 # Codex QUICK self-review, round 3 (gp-28td): the round-3 delta of PR 75
 
-- Command: `/Users/tailor512/city/.gc/shims/cxswap/codex exec --sandbox read-only -`
+- Command: `/Users/example-user/city/.gc/shims/cxswap/codex exec --sandbox read-only -`
   with `codex-round3-prompt.md` on stdin, from the lane worktree (the hub
   launcher). The prompt named the diff
   `git diff f881606fd1dfefce3936a6260bd1d5be361e2eb1..HEAD` (HEAD

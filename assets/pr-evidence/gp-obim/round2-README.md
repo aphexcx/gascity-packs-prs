@@ -2,7 +2,7 @@
 
 The fork delta starts at 065d009bfff97bb9bbbddb9642bc9589a2308c91; the upstream twin delta starts at 153e3e0b5e0924f832788f3045e46fe516ebb327. Both existing PR branches are retained.
 
-B1: a labeled link folds when its target equals http:// plus its label or https:// plus its label, including bare domains and domain paths. The existing scheme and www forms remain covered. New integration rows verify hou.vc, an HTTPS domain/path, and a changed destination; successful keyed retries still post exactly once.
+B1: a labeled link folds when its target equals http:// plus its label or https:// plus its label, including bare domains and domain paths. The existing scheme and www forms remain covered. New integration rows verify example.vc, an HTTPS domain/path, and a changed destination; successful keyed retries still post exactly once.
 
 Current matcher: returned link spans align monotonically with source text. Explicit targets and display labels are checked separately; intervening and trailing text keeps the existing emoji rules. URL suffixes are validated only up to the next aligned link or original markup boundary. Literal-separator counts and a failed-candidate byte budget bound the searches, while each suffix is scanned once. Suffix validation runs during the forward prose scan, keeping literal tails opaque before subsequent formatting is processed.
 
@@ -12,7 +12,7 @@ N3: publishReceiptRetention documents the 30-day later-reader audit window versu
 
 Validation transcripts use GC_NO_INSTALL=1 with GC_TEMPLATE unset and no dependency mutation. Python normalizes TMPDIR's trailing slash. Go runs use go1.26.5 darwin/arm64 and the existing ICU CGO flags. No pnpm is involved. The native STANDARD and validated helper gates review only this round's delta; helper exec mode is used because normal lane materialization leaves untracked provider directories (the pre-existing pc_2387046994d7).
 
-The original Fable read blocked B1 and requested M1/N3; its record remains /Users/tailor512/city/assets/ops/codex-gates/gp-obim-fable-read-r1-065d009.md. This round addresses those findings; the mayor's new Fable read remains pending.
+The original Fable read blocked B1 and requested M1/N3; its record remains /Users/example-user/city/assets/ops/codex-gates/gp-obim-fable-read-r1-065d009.md. This round addresses those findings; the mayor's new Fable read remains pending.
 
 Sibling footer matches remain zero. Footer-contract docs/README matches remain zero for reference marker or the actual _ref: footer boundary. A broad _ref query matches unrelated body_ref and turn_ref docs; those are unchanged. The full adapter query retains only the footer regression guard plus three unrelated turn_ref protocol lines.
 

@@ -10,7 +10,7 @@ The company-selector checks are covered by passing Python tests, but the new tar
 
 Review comment:
 
-- [P2] Recognize group participants when validating explicit targets — /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/scripts/slack_chat_reply_current.py:342-345
+- [P2] Recognize group participants when validating explicit targets — /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/scripts/slack_chat_reply_current.py:342-345
   For a session added using `gc slack bind-room` without `--binding-owner`, `slack_chat_bind_room.py` creates group participants, not one-to-one bindings. Querying only `/extmsg/bindings` therefore rejects an explicit reply to that room whenever a conflicting company pointer exists, even though gc's ordinary outbound path authorizes group participants. An offline base/head comparison confirms a previously successful ordinary-route reply now fails with `no active binding`. Check group membership before refusing the target and add a group-only regression test.
 
 Disposition: verified the reported group-only refusal at both 3190c9af and the

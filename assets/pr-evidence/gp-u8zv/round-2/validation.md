@@ -8,7 +8,7 @@ environment before running. No Node tests or dependency changes are involved.
 Focused invocation from the repository root (the module containing `tests/`):
 
 ```sh
-env -u GC_TEMPLATE GC_TEST_BIN=/Users/tailor512/.local/bin/gc uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest tests -q -k 'blocked_wait or role_prompts_render_public_worker_fragment'
+env -u GC_TEMPLATE GC_TEST_BIN=/Users/example-user/.local/bin/gc uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest tests -q -k 'blocked_wait or role_prompts_render_public_worker_fragment'
 ```
 
 - Untouched round base: 11 passed, 398 deselected (`baseline.log`, exit 0).
@@ -30,7 +30,7 @@ env -u GC_TEMPLATE GC_TEST_BIN=/Users/tailor512/.local/bin/gc uv run --with pyte
   `contracts-green.log`, 26 passed, 387 deselected, exit 0, using:
 
 ```sh
-env -u GC_TEMPLATE GC_TEST_BIN=/Users/tailor512/.local/bin/gc uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest tests -q -k 'gc_role_worker_fragment or role_prompts_render_public_worker_fragment'
+env -u GC_TEMPLATE GC_TEST_BIN=/Users/example-user/.local/bin/gc uv run --with pytest --with pyyaml --with jsonschema python3 -m pytest tests -q -k 'gc_role_worker_fragment or role_prompts_render_public_worker_fragment'
 ```
 
 The integration cases call real `gc prime --strict` for Gas City under `gc`,

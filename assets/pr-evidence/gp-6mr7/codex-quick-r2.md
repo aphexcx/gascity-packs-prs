@@ -1,6 +1,6 @@
 # Codex QUICK, round 2 (gp-awtb): the round-2 delta of PR 75
 
-- Command: `/Users/tailor512/city/.gc/shims/cxswap/codex exec --sandbox read-only -`
+- Command: `/Users/example-user/city/.gc/shims/cxswap/codex exec --sandbox read-only -`
   with the review prompt on stdin, from the lane worktree (the hub
   launcher). The prompt named the diff
   `git diff origin/feat/gp-6mr7-whatsapp-pack-surface..HEAD` (base

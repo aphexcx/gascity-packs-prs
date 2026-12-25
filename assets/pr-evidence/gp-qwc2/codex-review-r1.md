@@ -1,6 +1,6 @@
 # codex-gate review: base f9e1dd8a217ae794337b1c4b64ad4582732302ac (merge base of --base f9e1dd8a217ae794337b1c4b64ad4582732302ac = f9e1dd8a217ae794337b1c4b64ad4582732302ac and the head) head ab95b2cdd394f17c741aaf59b90fbbeba7457a26; 47 file(s) (24 under assets/pr-evidence/, outside the --max-files cap; 23 counted); class DEEP; model gpt-6-astra; 2026-10-25T23:33:08Z
-# codex account: citadel (CODEX_HOME /Users/tailor512/.codex)
-# reviewed in a pristine detached worktree at the head (HEAD of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 65 untracked entr(ies) there ignored)
+# codex account: citadel (CODEX_HOME /Users/example-user/.codex)
+# reviewed in a pristine detached worktree at the head (HEAD of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 65 untracked entr(ies) there ignored)
 # verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
 #  assets/pr-evidence/gp-qwc2/README.md                                       |  87 ++++++++++++++++
 #  assets/pr-evidence/gp-qwc2/adapter-race-reviewed.json                      |  28 +++++
@@ -51,10 +51,10 @@
 #  slack-full/tests/test_replay_minimal_injections.py                         |   1 +
 #  47 files changed, 1413 insertions(+), 55 deletions(-)
 
-**MINOR — Full-mode replay inflates threaded batch sizes.** At [injection_replay_test.go:57](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.TWIoZe/tree/slack-full/adapter/injection_replay_test.go:57), the new full-mode renderer includes the synthesized reply anchor for every threaded batch member. Production’s `formatCoalescedBlock` renders each member’s text with an `(in thread …)` annotation, without that anchor. Consequently, `full_bytes` and daily totals include bytes production never sends. Use production batch formatting for multi-member replay rows and add a threaded-batch parity assertion.
+**MINOR — Full-mode replay inflates threaded batch sizes.** At [injection_replay_test.go:57](/var/folders/xx/example/T/codex-gate-tree.TWIoZe/tree/slack-full/adapter/injection_replay_test.go:57), the new full-mode renderer includes the synthesized reply anchor for every threaded batch member. Production’s `formatCoalescedBlock` renders each member’s text with an `(in thread …)` annotation, without that anchor. Consequently, `full_bytes` and daily totals include bytes production never sends. Use production batch formatting for multi-member replay rows and add a threaded-batch parity assertion.
 
 Reviewed all 47 changed files and relevant surrounding paths for the specified commits. No critical or major findings.
 
-Tests: **not run (sandbox)**. [Committed evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.TWIoZe/tree/assets/pr-evidence/gp-qwc2/README.md:53) reports passing Go and race suites, adapter/CLI vet, and Python tests (855 passed, 2 skipped). The historical replay never reaches the context fitter’s overflow path; synthetic tests provide that coverage.
+Tests: **not run (sandbox)**. [Committed evidence](/var/folders/xx/example/T/codex-gate-tree.TWIoZe/tree/assets/pr-evidence/gp-qwc2/README.md:53) reports passing Go and race suites, adapter/CLI vet, and Python tests (855 passed, 2 skipped). The historical replay never reaches the context fitter’s overflow path; synthetic tests provide that coverage.
 
 VERDICT: CLEAN

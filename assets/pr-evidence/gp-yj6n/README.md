@@ -1,5 +1,7 @@
 # gp-yj6n — accepted Slack posts and readback diagnostics
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Fork base: `ad841a9a65a108a65769cb5bc5b668937611dead` (gp-obim, PR 47).
 Incident adapter pin: `d1348d0f2e3e504e1101515e2c409db6b7991ca3`.
 Round 1 diagnosis: `b07acec4`, cherry-picked as `e0aadb1d` onto this fresh
@@ -14,18 +16,18 @@ superseded by the Round 2 contract; those combinations were not attempted.
 `round1/incident-readback.json` includes the production log at the incident:
 
 ```
-2026/10/14 06:18:31 slack readback failed: Slack readback content mismatch for message 1791976711.647429
+2026/10/14 06:18:31 slack readback failed: Slack readback content mismatch for message 1700000200.000200
 ```
 
 The original CLI receipt (from the bead's incident capture) was:
 
 ```json
-{"delivered":false,"conversation_id":"C0BKF28CYUE","reply_to_message_id":"1787962615.345489","message_id":"1791976711.647429","thread_ts":"1787962615.345489","failure_kind":"permanent"}
+{"delivered":false,"conversation_id":"C0EXAMPLE8","reply_to_message_id":"1700000100.000100","message_id":"1700000200.000200","thread_ts":"1700000100.000100","failure_kind":"permanent"}
 ```
 
 `incident-readback.json` records a fresh GET using the adapter environment's bot
 token and the exact production query: `conversations.replies`, parent `ts`,
-`oldest=latest=1791976711.647429`, `inclusive=true`, `limit=2`. It returned the
+`oldest=latest=1700000200.000200`, `inclusive=true`, `limit=2`. It returned the
 parent and exact reply with `has_more=false`; the current parent reports 113
 replies (114 messages including the parent). The response and original 3,429
 character digest were kept in a private local fixture, with only hashes and

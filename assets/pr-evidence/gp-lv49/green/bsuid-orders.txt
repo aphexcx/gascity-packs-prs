@@ -3,7 +3,7 @@
 # 2026-11-06T08:22:05Z pnpm exec vitest run test/bsuid-orders.test.ts --reporter=verbose (cwd whatsapp/gateway) -> exit 0
 
 
- RUN  v4.1.12 /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/gateway
+ RUN  v4.1.12 /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/gateway
 
 console warning; message = Called .text() on an HTTP body which does not appear to be text. The body's Content-Type is "image/jpeg". The result will probably be corrupted. Consider checking the Content-Type header before interpreting entities as text.
 console warning; message = Called .text() on an HTTP body which does not appear to be text. The body's Content-Type is "image/jpeg". The result will probably be corrupted. Consider checking the Content-Type header before interpreting entities as text.

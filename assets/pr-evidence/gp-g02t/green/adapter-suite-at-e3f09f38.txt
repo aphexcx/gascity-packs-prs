@@ -315,8 +315,8 @@
 test at test/review.test.js:81:1
 ✖ M2: an inbox page computed before the ack never brings an acknowledged delivery back to the no-entry branch (25710.910083ms)
   Error: timed out waiting for compacted once a later poll completed
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/review.test.js:88:3)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/review.test.js:88:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
 exit 1

@@ -4,7 +4,7 @@ FF                                                                       [100%]
 ___ test_company_dm_top_level_pointer_does_not_swallow_explicit_thread[True] ___
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1080f2fd0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-379/test_company_dm_top_level_poin0')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-379/test_company_dm_top_level_poin0')
 bound = True
 
     @pytest.mark.parametrize("bound", [True, False])
@@ -39,7 +39,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1978: AssertionError
 __ test_company_dm_top_level_pointer_does_not_swallow_explicit_thread[False] ___
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x1073822c0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-379/test_company_dm_top_level_poin1')
+tmp_path = PosixPath('/private/var/folders/xx/example/T/pytest-of-example-user/pytest-379/test_company_dm_top_level_poin1')
 bound = False
 
     @pytest.mark.parametrize("bound", [True, False])

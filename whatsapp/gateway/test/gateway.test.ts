@@ -1719,7 +1719,7 @@ describe("Health, logs, the entry point", () => {
 
   it("no log line carries a phone number, a message body, a token or a secret", async () => {
     const t = setup();
-    const city = await t.enrollCity("Hou Dynasty");
+    const city = await t.enrollCity("Example City");
     t.deps.wake = { open: async () => new Response(null, { status: 503 }),
       notify: async () => { throw new Error(`sensitive ${city.token} ${city.id}`); } };
     const code = await t.invite(city);

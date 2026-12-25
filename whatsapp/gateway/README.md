@@ -43,7 +43,7 @@ A city box never holds a Meta secret. It holds one gateway credential, minted at
 ## The contract (v1)
 
 This section is the contract **verbatim** from the bead spec of record,
-`/Users/tailor512/city/assets/ops/beads/whatsapp-gateway-20261103.md` (SCOPE item 3). It is frozen.
+`/Users/example-user/city/assets/ops/beads/whatsapp-gateway-20261103.md` (SCOPE item 3). It is frozen.
 A change to it is a bead comment on BOTH the gateway bead (gp-nn90) and the adapter bead (gp-9hf1),
 never a silent edit. The text below is unchanged. The fields bead gp-ac0u added for Meta's
 business-scoped user ids are additive, and are listed under "Business-scoped user ids" below. They
@@ -646,7 +646,7 @@ These rules add to the contract without changing a route or a field. Each has it
 Use the city's pnpm by its absolute path (it pins Node 24). Run these from `whatsapp/gateway/`:
 
 ```sh
-PNPM=/Users/tailor512/city/.gc/shims/toolchain/pnpm
+PNPM=/Users/example-user/city/.gc/shims/toolchain/pnpm
 $PNPM install
 $PNPM test            # vitest run: workerd + D1 + a fake Graph API; nothing reaches the network
 $PNPM typecheck       # tsc --noEmit
@@ -880,7 +880,7 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   ```sh
   curl -s -X POST https://whatsapp.dynasty.computer/v1/admin/enroll-codes \
     -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-    -d '{"city_name":"Hou Dynasty"}'
+    -d '{"city_name":"Example City"}'
   ```
 
   It answers `{"code":"XXXX-XXXX-XXXX-XXXX","expires_at":...}`. The box runs

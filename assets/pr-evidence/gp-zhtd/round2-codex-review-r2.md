@@ -1,6 +1,6 @@
 # codex-gate review: base 986cbad3604f0be455b8c29677be3b6760cff4ae (merge base of --base 986cbad3604f0be455b8c29677be3b6760cff4ae = 986cbad3604f0be455b8c29677be3b6760cff4ae and the head) head 10a9c9122ec11c54f7cb5b598d841b30b7653804; 39 file(s) (27 under assets/pr-evidence/, outside the --max-files cap; 12 counted); class DEEP; model gpt-6-astra; 2026-10-25T11:25:26Z
-# codex account: citadel (CODEX_HOME /Users/tailor512/.codex)
-# reviewed in a pristine detached worktree at the head (--head 10a9c9122ec11c54f7cb5b598d841b30b7653804; the working tree of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
+# codex account: citadel (CODEX_HOME /Users/example-user/.codex)
+# reviewed in a pristine detached worktree at the head (--head 10a9c9122ec11c54f7cb5b598d841b30b7653804; the working tree of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
 # verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
 #  assets/pr-evidence/gp-zhtd/python-tests.json                 |  10 ++-
 #  assets/pr-evidence/gp-zhtd/round2-adapter-race-final.json    |  21 ++++++
@@ -45,8 +45,8 @@
 
 One minor finding; no critical or major regressions found.
 
-- **MINOR — Recovery clipping can exceed the reminder budget** — [injection_mode.go:182](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.KCauQJ/tree/slack-full/adapter/injection_mode.go:182). When a long failed post has 2,005 bytes available, this branch builds a 2,005-byte excerpt including its marker. The peer formatter then clips it again to 2,000 bytes and appends its own 15-byte marker. The reminder exceeds budget by 10 bytes, and the recovery notice is cut. Account for the formatter’s limit and verify the final rendered length before returning the item as included.
+- **MINOR — Recovery clipping can exceed the reminder budget** — [injection_mode.go:182](/var/folders/xx/example/T/codex-gate-tree.KCauQJ/tree/slack-full/adapter/injection_mode.go:182). When a long failed post has 2,005 bytes available, this branch builds a 2,005-byte excerpt including its marker. The peer formatter then clips it again to 2,000 bytes and appends its own 15-byte marker. The reminder exceeds budget by 10 bytes, and the recovery notice is cut. Account for the formatter’s limit and verify the final rendered length before returning the item as included.
 
-Tests: **not run (sandbox)**. [Committed worker evidence](/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/codex-gate-tree.KCauQJ/tree/assets/pr-evidence/gp-zhtd/round2-validation.md) records 1,402 adapter tests passing under the race detector, adapter/CLI vet passing, and 822 Python tests passing. The full race run preceded the final one-line fix; its subsequent targeted race run passed 7 tests, including 17 subtests.
+Tests: **not run (sandbox)**. [Committed worker evidence](/var/folders/xx/example/T/codex-gate-tree.KCauQJ/tree/assets/pr-evidence/gp-zhtd/round2-validation.md) records 1,402 adapter tests passing under the race detector, adapter/CLI vet passing, and 822 Python tests passing. The full race run preceded the final one-line fix; its subsequent targeted race run passed 7 tests, including 17 subtests.
 
 VERDICT: CLEAN

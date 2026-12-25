@@ -32,14 +32,14 @@ index 8ccc49c1..8df6b4af 100644
 +		{"round4 unformatted path punctuation before Unicode", "https://a.co/pr/1!🎉", "<https://a.co/pr/1>!:tada:", true},
 +		{"round4 comma inside path stays literal", "www.a.co/x,:id:/end", "<http://www.a.co/x|www.a.co/x>,:ok:/end", false},
 +		{"round4 Unicode inside full path stays literal", "https://a.co/👍/:id:", "<https://a.co/>:+1:/:id:", false},
-+		{"round4 unchanged Unicode inside path", "hou.vc/@U123/👍/:id:", "<http://hou.vc/|hou.vc/><@U123>/👍/:id:", true},
++		{"round4 unchanged Unicode inside path", "example.vc/@U123/👍/:id:", "<http://example.vc/|example.vc/><@U123>/👍/:id:", true},
 +		{"round4 gate closing parenthesis before emoji", "(https://a.co)🎉", "(<https://a.co>):tada:", true},
 @@ -409 +437 @@ func TestHandlePublishKeyedAutoLinksReadBackWithoutDuplicate(t *testing.T) {
 -		{"full URI unformatted suffix stays literal", "https://a.co:thumbsup:", "<https://a.co>:+1:", false},
 +		{"full URI host adjacent alias is prose", "https://a.co:thumbsup:", "<https://a.co>:+1:", true},
 @@ -451 +479 @@ func TestHandlePublishKeyedAutoLinksReadBackWithoutDuplicate(t *testing.T) {
--		{"inherited implicit URI permits Unicode conversion", "hou.vc/@U123/👍/:id:", "<http://hou.vc/|hou.vc/><@U123>/:+1:/:id:", true},
-+		{"inherited implicit URI preserves internal Unicode", "hou.vc/@U123/👍/:id:", "<http://hou.vc/|hou.vc/><@U123>/:+1:/:id:", false},
+-		{"inherited implicit URI permits Unicode conversion", "example.vc/@U123/👍/:id:", "<http://example.vc/|example.vc/><@U123>/:+1:/:id:", true},
++		{"inherited implicit URI preserves internal Unicode", "example.vc/@U123/👍/:id:", "<http://example.vc/|example.vc/><@U123>/:+1:/:id:", false},
 @@ -465,2 +493,2 @@ func TestHandlePublishKeyedAutoLinksReadBackWithoutDuplicate(t *testing.T) {
 -		{"unlabeled URI changed literal Unicode suffix", "https://example.com/🎉", "<https://example.com/>:tada:", false},
 -		{"neighboring URI preserves strict suffix", "www.a.co,https://b.co/🎉", "<http://www.a.co|www.a.co>,<https://b.co/>:tada:", false},

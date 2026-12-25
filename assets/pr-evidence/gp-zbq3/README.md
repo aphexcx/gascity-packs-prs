@@ -1,5 +1,7 @@
 # gp-zbq3: readable shared URLs
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Round 1 made the two reported live posts pass through unchanged. Round 2
 preserves the actual Slack link targets while redacting their repeated URL
 labels, as required by the binding review; see round-2/README.md. The shared Python/Go
@@ -17,7 +19,7 @@ Its three files match source commit
 measure.py made read-only bot-token reads using the founder-gap-sweep channel
 union and ten newest thread roots per channel, limited to seven days: 92 read
 scopes. It selected the 50 newest founder posts retrieved, timestamp range
-1792969017.427239–1793066920.465569. This is the sweep's watched scope, not an
+1700010420.000100–1700010540.000100. This is the sweep's watched scope, not an
 exhaustive Slack search. baseline.json and after.json contain only IDs, hosts,
 lengths, match offsets and counts; no message bodies, paths or query values.
 Repeated URLs in Slack link labels count as separate occurrences. Round 2's
@@ -28,14 +30,14 @@ standalone-URL metric remains recorded separately for comparison.
 | Host | URL occurrences | Redacted before | Redacted after |
 | --- | ---: | ---: | ---: |
 | competitor.example | 1 | 0 | 0 |
-| hark.com | 1 | 0 | 0 |
+| product.example | 1 | 0 | 0 |
 | gist.github.com | 2 | 2 | 2 |
-| angelmatch.io | 2 | 0 | 0 |
+| directory.example | 2 | 0 | 0 |
 | x.com | 2 | 2 | 1 |
 
 The two incident posts were replayed separately as well. Post
-1792810032.204479 has two base64 matches at offsets 71–112 and 123–164
-(41 characters, 25 distinct). Post 1793017482.720239 has two at 11–55 and
+1700010360.000100 has two base64 matches at offsets 71–112 and 123–164
+(41 characters, 25 distinct). Post 1700010480.000100 has two at 11–55 and
 71–115 (44 characters, 21 distinct). Both Slack link targets remain readable;
 the repeated URL label in each post redacts under the round-2 boundary rule.
 Fixtures preserve their URL structure with synthetic usernames and status IDs.

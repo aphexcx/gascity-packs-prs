@@ -8,7 +8,7 @@ import hashlib, json, subprocess, sys, time
 
 TREE = "/private/tmp/gp-lv49-probe/mut/whatsapp/gateway"
 SRC = f"{TREE}/src/gateway.ts"
-PNPM = "/Users/tailor512/city/.gc/shims/toolchain/pnpm"
+PNPM = "/Users/example-user/city/.gc/shims/toolchain/pnpm"
 
 MUTANTS = [
     ("M1 route: a previous id routes past the notice that replaced it", "(walk.until IS NULL OR ${stamp} <= walk.until) AND ", "", 1),

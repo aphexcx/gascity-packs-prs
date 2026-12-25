@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gp-mj2q — Afik, 2026-09-06: "we should always use codex with astra";
-# approved the isolated city profile and gate rollout (1788737744.207359).
+# approved the isolated city profile and gate rollout.
 # Install on citadel as assets/ops/mayor-tools/codex-gate.sh.
 set -euo pipefail
 

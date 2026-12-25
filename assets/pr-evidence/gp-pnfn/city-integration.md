@@ -1,6 +1,6 @@
 # City integration for gp-pnfn
 
-The authorized city helper was updated at `/Users/tailor512/city/.gc/184th-slack-tail.py`; its original is retained as `.pre-gp-pnfn`. The wrapper imports a pinned, byte-identical installation of these pack files under `.gc/slack-tail-redaction/7e3a7ea9044e70b7/slack-full/`:
+The authorized city helper was updated at `/Users/example-user/city/.gc/184th-slack-tail.py`; its original is retained as `.pre-gp-pnfn`. The wrapper imports a pinned, byte-identical installation of these pack files under `.gc/slack-tail-redaction/7e3a7ea9044e70b7/slack-full/`:
 
 - `scripts/slack_tail.py`
 - `scripts/slack_redact.py`

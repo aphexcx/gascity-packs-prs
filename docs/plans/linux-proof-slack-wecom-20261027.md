@@ -2,8 +2,8 @@
 
 Taylor requested: “Can you package both your slack and wecom/WeChat adapter
 just like you did the Google chat adapter for us to match on Linux GC
-@Sterling (Citadel Mayor)” (Slack `C0CACRS0162`, timestamp
-`1793115369.506179`). Both adapters were already packs; this work measures
+@Sterling (Citadel Mayor)” (Slack `C0EXAMPLE13`, timestamp
+`1700010600.000100`). Both adapters were already packs; this work measures
 their Linux installation and fills the WeCom diagnostic/test gap.
 
 The mayor confirmed that no Linux hostname or test credentials were available
@@ -80,7 +80,8 @@ the enumerated `adapter/test` directory.
 The complete commands, durations, exit codes, and outputs are in
 [`assets/pr-evidence/gp-g9nc`](../../assets/pr-evidence/gp-g9nc/).
 `completion.jsonl` is the completion manifest. Large test logs are retained
-as `.log.gz`; use `gzip -dc` to read them. The Dockerfile, fixture config,
+as `.log.gz`, but for three full Go logs that are no longer kept on main; use
+`gzip -dc` to read them. The Dockerfile, fixture config,
 fake env files, recorder, and health/doctor runner are checked in there.
 
 Build the disposable image and the gc source snapshot (the fork's own

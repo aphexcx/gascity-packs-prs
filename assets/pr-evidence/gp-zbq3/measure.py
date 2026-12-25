@@ -12,10 +12,10 @@ import time
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[3]
-CITY = Path('/Users/tailor512/city')
+CITY = Path('/Users/example-user/city')
 EVIDENCE = Path(__file__).resolve().parent
-FOUNDERS = {'U0AN32RPBFT', 'U0AN33FNGU9'}
-LIVE_IDS = {'1793017482.720239', '1792810032.204479'}
+FOUNDERS = {'U0EXAMPLE1', 'U0EXAMPLE9'}
+LIVE_IDS = {'1700010480.000100', '1700010360.000100'}
 PIN = '7e3a7ea9044e70b7'
 URL = re.compile(r'https?://[^\s<>|"\x27]+')
 SLACK_LINK = re.compile(r'<(https?://[^<>|]+)(?:\|([^<>]*))?>')

@@ -21,7 +21,7 @@ not secrets, but this repo is public, so the ids live in citadel's records
 never from a page. The token, the app secret and the verify token are
 never on this page or in a chat: the mayor holds them in files and sets
 them in the gateway. The gateway is
-live for the test week at `https://whatsapp-gateway.houmanoids.workers.dev`
+live for the test week at `https://whatsapp-gateway.example.workers.dev`
 (deployed 11/4); `whatsapp.dynasty.computer` follows the move of the
 dynasty.computer zone (step 7).
 
@@ -111,7 +111,7 @@ dynasty.computer zone (step 7).
    (`POST /<WABA_ID>/subscribed_apps`), then set the app's webhook with the
    app token (`POST /<APP_ID>/subscriptions`: object
    `whatsapp_business_account`, field `messages`, the callback
-   `https://whatsapp-gateway.houmanoids.workers.dev/meta/webhook` and the
+   `https://whatsapp-gateway.example.workers.dev/meta/webhook` and the
    verify token). Meta checked the callback on that call, and the
    subscription reads active. Check: the app's **Configuration** panel
    ([App Dashboard](https://developers.facebook.com/apps) > **Use cases** >

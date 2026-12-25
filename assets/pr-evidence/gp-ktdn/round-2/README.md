@@ -9,9 +9,9 @@ fast-forward the existing PR branch `gp-ktdn` without a rebase or forced update.
 ## Measurement and scope
 
 Read the complete Fable r1 record at
-`/Users/tailor512/city/assets/ops/codex-gates/gp-ktdn-pr72-fable-read-r1-eae795ac.md`,
+`/Users/example-user/city/assets/ops/codex-gates/gp-ktdn-pr72-fable-read-r1-eae795ac.md`,
 including Findings and NOTEs 2, 4, 5 and 6, and the mayor's boot measurement at
-`/Users/tailor512/city/assets/ops/pr-evidence/gp-ktdn-boot-measure/README.md`.
+`/Users/example-user/city/assets/ops/pr-evidence/gp-ktdn-boot-measure/README.md`.
 
 - At the round base, `registration_startup.go:85` accepted only connection
   refusal and the city-not-found 404; `registration_startup_test.go:257`
@@ -55,7 +55,7 @@ including Findings and NOTEs 2, 4, 5 and 6, and the mayor's boot measurement at
 - Deadline tests at lines 369 and 393 prove that a repeated 503 or EOF
   exhausts the same total budget and retains the last status or error text.
 - MINOR 2: `measuredCityNotFoundBody` at line 326 is the full measured 404
-  body, byte for byte, including the type, title, status, hou-dynasty detail
+  body, byte for byte, including the type, title, status, example-city detail
   and code. The classifier and deadline tests use it. `07-fixture.log`
   records the independent 170-byte equality check against the mayor's README.
 - MINOR 3: every round-2 commit includes contiguous `Bead: gp-ktdn`,

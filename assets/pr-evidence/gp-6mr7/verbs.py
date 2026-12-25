@@ -165,7 +165,7 @@ report(ask in skill and ask in frag, "the keeper's one ask quoted in the skill a
 
 records = [pathlib.Path(p).expanduser() for p in (sys.argv[2:] or (
     "~/.config/citadel-mayor/whatsapp/meta-ids.env",
-    "/Users/tailor512/city/assets/handoff/sessions/2026-11-04-498th.md",
+    "/Users/example-user/city/assets/handoff/sessions/2026-11-04-498th.md",
 ))]
 ids, phones = set(), set()
 for rec in records:

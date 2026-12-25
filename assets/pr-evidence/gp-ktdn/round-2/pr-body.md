@@ -41,7 +41,7 @@ lines 2460 and 2465 preserve transport and response-read error causes.
    or EOF inside the same total budget.
 2. **MINOR 2:** the fixture at
    `slack-full/adapter/registration_startup_test.go:326` contains the measured
-   body whole, including type, title, status, hou-dynasty detail and code.
+   body whole, including type, title, status, example-city detail and code.
    The classifier asserts retry, and an independent comparison verifies all
    170 bytes against the mayor's README.
 3. **MINOR 3:** round-2 commits carry contiguous `Bead: gp-ktdn`,

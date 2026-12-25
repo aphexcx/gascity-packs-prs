@@ -40,7 +40,7 @@ const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const MARGIN = 120 * SEC; // the gateway's window margin: close = last inbound + 24 h - 120 s
-const CITY = 'hou-dynasty';
+const CITY = 'example-city';
 const CHI = 'America/Chicago'; // CST (-06:00) all through Nov 2026 after Nov 1
 const SAO = 'America/Sao_Paulo'; // -03:00, no DST
 const WA = '15550001111';

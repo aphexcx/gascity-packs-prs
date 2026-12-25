@@ -6,7 +6,7 @@
     "-json",
     "./..."
   ],
-  "cwd": "/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter",
+  "cwd": "/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter",
   "exit_code": 0,
   "seconds": 131.61,
   "test_counts": {
