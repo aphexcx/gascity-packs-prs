@@ -68,6 +68,13 @@ func TestAChannelKeepsAllItsSessions(t *testing.T) {
 		{"a held line is concluded", []delivery{{older, "accepted", "pending", "", ""}, {older, "concluded", "delivered", "delivered", "delivered"}}, both},
 		{"an older line is concluded after a newer one", []delivery{{older, "accepted", "pending", "", "pending"}, {newer, "accepted", "delivered", "delivered", "delivered"}, {older, "concluded", "delivered", "", "delivered"}}, both},
 		{"an older line is posted after a newer one", []delivery{{newer, "accepted", "delivered", "", "delivered"}, {older, "accepted", "delivered", "delivered", "delivered"}}, both},
+		// gc's quick answer names only the sessions it has resolved so far.
+		{"an unfinished answer names one", []delivery{{older, "accepted", "delivered", "delivered", "delivered"}, {newer, "accepted", "pending", "", "pending"}}, both},
+		{"an unfinished conclusion names one", []delivery{{older, "accepted", "delivered", "delivered", "delivered"}, {newer, "accepted", "pending", "", ""}, {newer, "concluded", "pending", "", "pending"}}, both},
+		{"only unfinished answers", []delivery{{older, "accepted", "pending", "pending", ""}, {newer, "accepted", "pending", "", "pending"}}, nil},
+		{"an unfinished answer names one that joined", []delivery{{older, "accepted", "delivered", "delivered", ""}, {newer, "accepted", "pending", "", "pending"}}, both},
+		{"one that an unfinished answer named has left", []delivery{{newer, "accepted", "pending", "pending", "pending"}, {newer, "concluded", "delivered", "", "delivered"}}, []string{"s2"}},
+		{"an older line is concluded after an unfinished newer one", []delivery{{older, "accepted", "pending", "", ""}, {newer, "accepted", "pending", "", "pending"}, {older, "concluded", "delivered", "delivered", ""}}, both},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := twoSessionRoom(t, func(string) map[string]string { return map[string]string{older: "a line", newer: "a line"} })
@@ -109,7 +116,7 @@ func TestABrokenJournalReadKeepsAChannelsSessions(t *testing.T) {
 	j := &inboundJournal{dir: t.TempDir(), now: func() time.Time { return now }}
 	note := func(ts string, sessions ...string) {
 		t.Helper()
-		if err := j.append(inboundJournalRecord{Phase: "accepted", Channel: "C1", MessageTS: ts, ProofKind: "extmsg", TargetSessions: sessions}); err != nil {
+		if err := j.append(inboundJournalRecord{Phase: "accepted", Status: "delivered", Channel: "C1", MessageTS: ts, ProofKind: "extmsg", TargetSessions: sessions}); err != nil {
 			t.Fatal(err)
 		}
 	}

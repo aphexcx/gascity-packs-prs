@@ -20,6 +20,7 @@ import (
 func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 	const root = "1700000000.000100"
 	const butNotInS2 = ", but not in the channel's other session"
+	const leftOut = ", which gc's last answer left out because it was not finished"
 	const slow, unvouched, noRoute = "", `{"delivery":{"receipt_id":"r1","status":"failed"}}`, `{"delivery":{"receipt_id":"r2","status":"no_route"}}`
 	type beside func(cfg *config, line *pendingChannelInbound, at func(second int) string) []pendingChannelInbound
 	nothing := func(*config, *pendingChannelInbound, func(int) string) []pendingChannelInbound { return nil }
@@ -59,6 +60,8 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 		"a direct message whose first post got no answer, behind a peer's line, it never landed": {nil, noRoute, 0},
 		"behind a peer's line, not vouched for" + butNotInS2:                                     {peer, unvouched, time.Second},
 		"a direct message whose first post got no answer, behind a peer's line" + butNotInS2:     {nil, noRoute, time.Second},
+		"alone, the second copy not vouched for" + butNotInS2 + leftOut:                          {nothing, unvouched, time.Second},
+		"behind a peer's line, not vouched for" + butNotInS2 + leftOut:                           {peer, unvouched, time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Second)
@@ -116,9 +119,14 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 				t.Fatal(err)
 			}
 			arrived := tc.shown > 0
-			if strings.HasSuffix(name, butNotInS2) {
+			if strings.Contains(name, butNotInS2) {
 				knowSessions(t, cfg, "C1", "s1", "s2")
 				arrived = false
+				if strings.HasSuffix(name, leftOut) {
+					if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Status: "pending", Channel: "C1", MessageTS: at(-30), ProofKind: "extmsg", TargetSessions: []string{"s1"}}); err != nil {
+						t.Fatal(err)
+					}
+				}
 			} else {
 				knowSessions(t, cfg, "C1", "s1")
 			}

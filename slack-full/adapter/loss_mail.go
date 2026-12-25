@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -139,36 +140,76 @@ func findPostedLine(cfg config, now func() time.Time, e inboundRecoveryEntry, se
 	return proof
 }
 
-// channelDelivery is what the journal knows of a channel's last delivery.
+// channelDelivery is what the journal knows of a channel's last finished
+// delivery, and of the sessions that unfinished ones named since.
 type channelDelivery struct {
-	at        time.Time // when its row was written
+	at        time.Time // when the finished one's row was written, zero without one
 	messageTS string
 	sessions  []string
+	named     map[string]string // session to the newest line whose unfinished delivery named it
 }
 
 // noteChannelSessionsLocked remembers which sessions a channel's last delivery
 // was for, also the ones it missed. Only a row of the delivery itself counts:
 // the ingestion observer appends further ones, each for one session. The
 // conclusion of an older line does not outdo a newer delivery, nor does an old
-// row that is read again from the files. Caller holds j.mu.
+// row that is read again from the files.
+//
+// Only a finished answer of gc lists them all. "pending" can be its quick answer,
+// which names those that gc has resolved so far (gp-badxe): it can add a session,
+// never take one away, and it makes no list by itself. gc says "pending" of a
+// finished room as well, when some have the line and some do not. Then it names
+// all of them, and adding them is right too. Caller holds j.mu.
 func (j *inboundJournal) noteChannelSessionsLocked(r inboundJournalRecord) {
 	if r.ProofKind != "extmsg" || r.Phase != "accepted" && r.Phase != "concluded" || len(r.TargetSessions) == 0 {
 		return
 	}
-	last, known := j.channelDeliveries[r.Channel]
-	if known && (r.TS.Before(last.at) || r.Phase == "concluded" && compareSlackTS(r.MessageTS, last.messageTS) < 0) {
+	last := j.channelDeliveries[r.Channel]
+	if r.TS.Before(last.at) {
 		return
 	}
+	finished := receiptStatusPositive(r.Status) || receiptStatusNegative(r.Status)
+	if finished && r.Phase == "concluded" && !last.at.IsZero() && compareSlackTS(r.MessageTS, last.messageTS) < 0 {
+		return
+	}
+	named := map[string]string{}
+	for session, ts := range last.named {
+		if !finished || compareSlackTS(ts, r.MessageTS) > 0 {
+			named[session] = ts
+		}
+	}
+	if finished {
+		last.at, last.messageTS, last.sessions = r.TS, r.MessageTS, r.TargetSessions
+	} else {
+		for _, session := range r.TargetSessions {
+			if ts, ok := named[session]; !ok || compareSlackTS(r.MessageTS, ts) > 0 {
+				named[session] = r.MessageTS
+			}
+		}
+	}
+	last.named = named
 	if j.channelDeliveries == nil {
 		j.channelDeliveries = map[string]channelDelivery{}
 	}
-	j.channelDeliveries[r.Channel] = channelDelivery{at: r.TS, messageTS: r.MessageTS, sessions: r.TargetSessions}
+	j.channelDeliveries[r.Channel] = last
 }
 
+// sessionsOf returns all sessions of a channel, or none when no finished answer
+// has listed them: a list that may lack one must not prove that a line arrived.
 func (j *inboundJournal) sessionsOf(channel string) []string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.channelDeliveries[channel].sessions
+	last := j.channelDeliveries[channel]
+	if last.at.IsZero() {
+		return nil
+	}
+	sessions := slices.Clone(last.sessions)
+	for _, session := range slices.Sorted(maps.Keys(last.named)) {
+		if !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions
 }
 
 // answeredBy reports a line that each of the sessions reacted to or replied to.
