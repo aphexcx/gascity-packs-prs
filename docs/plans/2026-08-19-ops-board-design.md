@@ -1,6 +1,6 @@
 # Ops board — to do / doing / done over all beads, with STALLED / WAITING chips
 
-Bead: `gp-6xd` (Taylor ask, Slack C0AMHQ74ZLK ts=1787111488.948379, 2026-08-19 03:51Z).
+Bead: `gp-6xd` (Taylor ask, Slack C0EXAMPLE12 ts=1700010000.000100, 2026-08-19 03:51Z).
 Status: **SUPERSEDED 2026-08-19 04:10Z — Afik re-scoped: no new /board route or endpoint; use the
 existing /beads dashboard with the smallest delta.** See `2026-08-19-ops-board-audit.md` (audit +
 delta proposal). Kept for the chip rules, which the delta reuses client-side. The server-side

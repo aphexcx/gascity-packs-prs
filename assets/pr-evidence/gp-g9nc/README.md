@@ -1,5 +1,7 @@
 # gp-g9nc Linux evidence
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 See the [dated proof](../../../docs/plans/linux-proof-slack-wecom-20261027.md)
 for the scope, measured host, before/after results, and live-credential limits.
 

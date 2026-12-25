@@ -37,7 +37,7 @@ Command (cwd=slack-full/adapter): go test -race -v ./... -run 'TestInboundRedact
 --- PASS: TestMentionOnlyInbound_NamesFilesThatWereNotDownloaded (0.00s)
 === RUN   TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath
 2026/10/21 13:25:45 inbound file F2 download failed: GET http://127.0.0.1:60166/failed: 404 Not Found — 404 page not found
-2026/10/21 13:25:45 mention-only: delivered session=mayor-session chan=C1 ts=1792436306.401379 thread= reason=bot_mention receipt=unsupported
+2026/10/21 13:25:45 mention-only: delivered session=mayor-session chan=C1 ts=1700000000.000100 thread= reason=bot_mention receipt=unsupported
 --- PASS: TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath (0.01s)
 PASS
 ok  	github.com/sjarmak/gc-slack-adapter	1.440s

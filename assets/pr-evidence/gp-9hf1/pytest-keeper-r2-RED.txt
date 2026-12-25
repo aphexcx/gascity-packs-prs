@@ -2,7 +2,7 @@
 =================================== FAILURES ===================================
 _ test_keeper_row_is_red_when_the_window_clock_is_stale_while_the_keeper_is_on _
 
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-2080/test_keeper_row_is_red_when_th0')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-2080/test_keeper_row_is_red_when_th0')
 
     def test_keeper_row_is_red_when_the_window_clock_is_stale_while_the_keeper_is_on(tmp_path):
         # Never read OK, the keeper ON: red, the 7-day rows carried along.

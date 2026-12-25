@@ -5,8 +5,8 @@ FF                                                                       [100%]
 =================================== FAILURES ===================================
 _______ test_gopath_is_defaulted_whenever_home_is_unset[XDG_CACHE_HOME] ________
 
-harness = (PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-134/test_gopath_is_def...unction harness.<locals>.go_invocations at 0x10b602f20>, <function harness.<locals>.build_environments at 0x10b602fc0>)
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-134/test_gopath_is_defaulted_whene0')
+harness = (PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-134/test_gopath_is_def...unction harness.<locals>.go_invocations at 0x10b602f20>, <function harness.<locals>.build_environments at 0x10b602fc0>)
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-134/test_gopath_is_defaulted_whene0')
 cache_var = 'XDG_CACHE_HOME'
 
     @pytest.mark.parametrize("cache_var", ["XDG_CACHE_HOME", "GOCACHE"])
@@ -50,8 +50,8 @@ E         Use -v to get more diff
 slack-full/tests/test_adapter_run_sh.py:376: AssertionError
 ___________ test_gopath_is_defaulted_whenever_home_is_unset[GOCACHE] ___________
 
-harness = (PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-134/test_gopath_is_def...unction harness.<locals>.go_invocations at 0x10b6022a0>, <function harness.<locals>.build_environments at 0x10b601e40>)
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-134/test_gopath_is_defaulted_whene1')
+harness = (PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-134/test_gopath_is_def...unction harness.<locals>.go_invocations at 0x10b6022a0>, <function harness.<locals>.build_environments at 0x10b601e40>)
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-134/test_gopath_is_defaulted_whene1')
 cache_var = 'GOCACHE'
 
     @pytest.mark.parametrize("cache_var", ["XDG_CACHE_HOME", "GOCACHE"])
@@ -86,10 +86,10 @@ cache_var = 'GOCACHE'
             f"buildenv GOCACHE={expected_gocache} "
             f"GOPATH={tmp}/gc-slack-adapter-gopath-{os.getuid()}"
         ], build_environments()
-E       AssertionError: ['buildenv GOCACHE=/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-134/test_gopath_is_defaulted_whene1/cache GOPATH=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T//gc-slack-adapter-gopath-501']
+E       AssertionError: ['buildenv GOCACHE=/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-134/test_gopath_is_defaulted_whene1/cache GOPATH=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T//gc-slack-adapter-gopath-501']
 E       assert ['buildenv GO...r-gopath-501'] == ['buildenv GO...r-gopath-501']
 E         
-E         At index 0 diff: 'buildenv GOCACHE=/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-134/test_gopath_is_defaulted_whene1/cache GOPATH=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T//gc-slack-adapter-gopath-501' != 'buildenv GOCACHE=/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-134/test_gopath_is_defaulted_whene1/cache GOPATH=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/gc-slack-adapter-gopath-501'
+E         At index 0 diff: 'buildenv GOCACHE=/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-134/test_gopath_is_defaulted_whene1/cache GOPATH=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T//gc-slack-adapter-gopath-501' != 'buildenv GOCACHE=/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-134/test_gopath_is_defaulted_whene1/cache GOPATH=/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/gc-slack-adapter-gopath-501'
 E         Use -v to get more diff
 
 slack-full/tests/test_adapter_run_sh.py:376: AssertionError

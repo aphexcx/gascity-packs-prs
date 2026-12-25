@@ -13,7 +13,7 @@ Baseline: ed04e6c4144b44d41efba183c2edca51fa1a1bb2 plus regression tests only
 _ test_company_explicit_group_target_uses_live_participation[gc-test-session] __
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10c1dfd90>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-409/test_company_explicit_group_ta0')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-409/test_company_explicit_group_ta0')
 membership = 'gc-test-session'
 
     @pytest.mark.parametrize("membership", [
@@ -149,7 +149,7 @@ slack-full/scripts/slack_chat_reply_current.py:328: SystemExit
 ____ test_company_explicit_group_target_uses_live_participation[ollie-main] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10c1abbd0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-409/test_company_explicit_group_ta1')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-409/test_company_explicit_group_ta1')
 membership = 'ollie-main'
 
     @pytest.mark.parametrize("membership", [
@@ -285,7 +285,7 @@ slack-full/scripts/slack_chat_reply_current.py:328: SystemExit
 ___ test_company_explicit_group_target_uses_live_participation[ollie-alias] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10c0292b0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-409/test_company_explicit_group_ta2')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-409/test_company_explicit_group_ta2')
 membership = 'ollie-alias'
 
     @pytest.mark.parametrize("membership", [
@@ -421,7 +421,7 @@ slack-full/scripts/slack_chat_reply_current.py:328: SystemExit
 __ test_company_explicit_group_target_uses_live_participation[ollie-reported] __
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10c1abc40>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-409/test_company_explicit_group_ta3')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-409/test_company_explicit_group_ta3')
 membership = 'ollie-reported'
 
     @pytest.mark.parametrize("membership", [
@@ -557,7 +557,7 @@ slack-full/scripts/slack_chat_reply_current.py:328: SystemExit
 ___ test_company_explicit_group_target_uses_live_participation[second-page] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10bfada20>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-409/test_company_explicit_group_ta11')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-409/test_company_explicit_group_ta11')
 membership = 'second-page'
 
     @pytest.mark.parametrize("membership", [

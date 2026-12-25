@@ -7,7 +7,7 @@ The matcher can confirm truncated URL paths and changed explicit destinations, a
 Full review comments:
 
 - [P2] Validate the complete URL before folding its suffix — /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter/publish_readback_match.go:88-91
-  A shortened URL can pass verification: expected `hou.vc/:id:` and stored `<http://hou.vc/|hou.vc/>` satisfy this prefix match, after which `slackNormalizeText` drops the unmatched `:id:` as an emoji. The adapter therefore confirms delivery despite losing part of the URL destination. Validate the complete expected URL boundary, or preserve its unmatched suffix literally, before allowing emoji folding.
+  A shortened URL can pass verification: expected `example.vc/:id:` and stored `<http://example.vc/|example.vc/>` satisfy this prefix match, after which `slackNormalizeText` drops the unmatched `:id:` as an emoji. The adapter therefore confirms delivery despite losing part of the URL destination. Validate the complete expected URL boundary, or preserve its unmatched suffix literally, before allowing emoji folding.
 
 - [P2] Verify explicit targets when readback uses another link type — /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter/publish_readback_match.go:45-48
   Posting `<https://jane@example.com|jane@example.com>` and reading back `<mailto:jane@example.com|jane@example.com>` now incorrectly confirms delivery. This loop skips the returned mailto link, while the broadened normalization reduces both messages to `jane@example.com`, hiding the changed destination. Validate expected explicit destinations against their stored counterparts even when the stored link is not an HTTP auto-link.
@@ -19,7 +19,7 @@ The matcher can confirm truncated URL paths and changed explicit destinations, a
 Full review comments:
 
 - [P2] Validate the complete URL before folding its suffix — /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter/publish_readback_match.go:88-91
-  A shortened URL can pass verification: expected `hou.vc/:id:` and stored `<http://hou.vc/|hou.vc/>` satisfy this prefix match, after which `slackNormalizeText` drops the unmatched `:id:` as an emoji. The adapter therefore confirms delivery despite losing part of the URL destination. Validate the complete expected URL boundary, or preserve its unmatched suffix literally, before allowing emoji folding.
+  A shortened URL can pass verification: expected `example.vc/:id:` and stored `<http://example.vc/|example.vc/>` satisfy this prefix match, after which `slackNormalizeText` drops the unmatched `:id:` as an emoji. The adapter therefore confirms delivery despite losing part of the URL destination. Validate the complete expected URL boundary, or preserve its unmatched suffix literally, before allowing emoji folding.
 
 - [P2] Verify explicit targets when readback uses another link type — /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter/publish_readback_match.go:45-48
   Posting `<https://jane@example.com|jane@example.com>` and reading back `<mailto:jane@example.com|jane@example.com>` now incorrectly confirms delivery. This loop skips the returned mailto link, while the broadened normalization reduces both messages to `jane@example.com`, hiding the changed destination. Validate expected explicit destinations against their stored counterparts even when the stored link is not an HTTP auto-link.

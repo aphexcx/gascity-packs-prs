@@ -2,7 +2,7 @@
 
 The fork delta starts at 065d009bfff97bb9bbbddb9642bc9589a2308c91; the upstream twin delta starts at 153e3e0b5e0924f832788f3045e46fe516ebb327. Both existing PR branches are retained.
 
-B1: a labeled link folds when its target equals http:// plus its label or https:// plus its label, including bare domains and domain paths. The existing scheme and www forms remain covered. New integration rows verify hou.vc, an HTTPS domain/path, and a changed destination; successful keyed retries still post exactly once.
+B1: a labeled link folds when its target equals http:// plus its label or https:// plus its label, including bare domains and domain paths. The existing scheme and www forms remain covered. New integration rows verify example.vc, an HTTPS domain/path, and a changed destination; successful keyed retries still post exactly once.
 
 Current matcher: returned link spans align monotonically with source text. Explicit targets and display labels are checked separately; intervening and trailing text keeps the existing emoji rules. URL suffixes are validated only up to the next aligned link or original markup boundary. Literal-separator counts and a failed-candidate byte budget bound the searches, while each suffix is scanned once. Suffix validation runs during the forward prose scan, keeping literal tails opaque before subsequent formatting is processed.
 

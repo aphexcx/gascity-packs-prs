@@ -73,7 +73,7 @@ E         + [REDACTED:jwt:...oids]
 slack-full/tests/test_slack_redact.py:20: AssertionError
 ________________ test_shared_patterns[ordinary-slack-permalink] ________________
 
-case = {'name': 'ordinary-slack-permalink', 'text': 'https://example.slack.com/archives/C01234567/p1792436306401379', 'want': 'https://example.slack.com/archives/C01234567/p1792436306401379'}
+case = {'name': 'ordinary-slack-permalink', 'text': 'https://example.slack.com/archives/C01234567/p1700000000000100', 'want': 'https://example.slack.com/archives/C01234567/p1700000000000100'}
 
     @pytest.mark.parametrize("case", json.loads((FIXTURES / "cases.json").read_text()),
                              ids=lambda case: case["name"])
@@ -81,7 +81,7 @@ case = {'name': 'ordinary-slack-permalink', 'text': 'https://example.slack.com/a
 >       assert redact_text(case["text"]) == case["want"]
 E       AssertionError: assert 'https://exam...se64:...1379]' == 'https://exam...2436306401379'
 E         
-E         - https://example.slack.com/archives/C01234567/p1792436306401379
+E         - https://example.slack.com/archives/C01234567/p1700000000000100
 E         + https://example.slack.[REDACTED:base64:...1379]
 
 slack-full/tests/test_slack_redact.py:20: AssertionError

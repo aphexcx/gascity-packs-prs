@@ -1,7 +1,7 @@
 # Citadel Codex gates (gp-mj2q)
 
 Afik approved the isolated profile and gate rollout on 2026-09-06
-(message 1788737744.207359): “we should always use codex with astra”.
+(message 1700010300.000100): “we should always use codex with astra”.
 Use the city profile with `gpt-6.2-astra` and `xhigh` reasoning.
 Existing default profile settings are preserved.
 

@@ -21,7 +21,7 @@ FAIL	github.com/sjarmak/gc-slack-adapter	0.278s
     --- FAIL: TestSharedFixtures/ordinary-internal-hostname (0.00s)
         redact_test.go:22: got "[REDACTED:jwt:...oids]"; want "services.internal.houmanoids"
     --- FAIL: TestSharedFixtures/ordinary-slack-permalink (0.00s)
-        redact_test.go:22: got "https://example.slack.[REDACTED:base64:...1379]"; want "https://example.slack.com/archives/C01234567/p1792436306401379"
+        redact_test.go:22: got "https://example.slack.[REDACTED:base64:...1379]"; want "https://example.slack.com/archives/C01234567/p1700000000000100"
     --- FAIL: TestSharedFixtures/ordinary-semver-suffix (0.00s)
         redact_test.go:22: got "1.2.[REDACTED:jwt:...1021]"; want "1.2.3-release.candidate.20261021"
 FAIL

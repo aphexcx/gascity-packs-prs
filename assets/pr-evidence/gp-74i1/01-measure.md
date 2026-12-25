@@ -1,5 +1,7 @@
 # gp-74i1: ingestion alarm baseline
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Measured 2026-11-09 from the assigned lane at base
 `2372b4f262aad8e847c416267ba3092d31a083fd`, before changing adapter behavior.
 
@@ -19,7 +21,7 @@ Measured 2026-11-09 from the assigned lane at base
   `read_facts.py` uses the existing read helper for read-only Slack API calls:
   `auth.test`, bounded `conversations.replies`, and 18 `reactions.get` reads.
   `slack-facts.json` retains only IDs, timestamps, attribution and reactions.
-- The bot is `B0BGYLTM8NT` / `U0BHE265YNN`. Matching publish calls identify
+- The bot is `B0EXAMPLE2` / `U0EXAMPLEBOT`. Matching publish calls identify
   session `ci-wisp-k95`. The three source papercuts were read in full.
 
 ## Alarm baseline and qualification
@@ -41,24 +43,24 @@ hand evidence. A binary reconstructed baseline is 14 false / 4 eligible.
 
 | Receipt | Message timestamp | Pre-alert evidence |
 | --- | --- | --- |
-| ir-87615-50 | 1793948327.314169 | none |
-| ir-34177-7 | 1794045587.926179 | none; first logged eyes is after alarm |
-| ir-34177-10 | 1794047550.590319 | reaction call, bot eyes still present |
-| ir-34177-14 | 1794063933.743159 | reply 1794064037.349039 |
-| ir-34177-39 | 1794159381.215279 | reply 1794159511.465839 and reaction call |
-| ir-34177-40 | 1794159412.634159 | same reply and reaction call |
-| ir-34177-41 | 1794159424.547469 | same reply and reaction call |
-| ir-34177-42 | 1794161439.068439 | reply 1794161521.556929 |
-| ir-34177-53 | 1794168260.845629 | none in retained call log/thread interval |
-| ir-34177-57 | 1794181291.507919 | reaction call, bot eyes still present |
-| ir-34177-61 | 1794181804.000289 | reply 1794181894.092999 and reaction calls |
-| ir-34177-71 | 1794182138.935059 | none; eyes 6.598 seconds after alarm |
-| ir-34177-72 | 1794182172.506869 | reaction call, bot eyes still present |
-| ir-34177-73 | 1794182191.156699 | reaction call, bot eyes still present |
-| ir-34177-74 | 1794182219.663679 | reaction call, bot eyes still present |
-| ir-34177-75 | 1794182250.463389 | reaction call, bot eyes still present |
-| ir-34177-76 | 1794182277.390449 | reaction call, bot eyes still present |
-| ir-34177-90 | 1794188916.796289 | reaction call, bot eyes still present |
+| ir-87615-50 | 1700011260.000100 | none |
+| ir-34177-7 | 1700011320.000100 | none; first logged eyes is after alarm |
+| ir-34177-10 | 1700011380.000100 | reaction call, bot eyes still present |
+| ir-34177-14 | 1700011440.000100 | reply 1700011500.000100 |
+| ir-34177-39 | 1700011560.000100 | reply 1700011740.000100 and reaction call |
+| ir-34177-40 | 1700011620.000100 | same reply and reaction call |
+| ir-34177-41 | 1700011680.000100 | same reply and reaction call |
+| ir-34177-42 | 1700011800.000100 | reply 1700011860.000100 |
+| ir-34177-53 | 1700011920.000100 | none in retained call log/thread interval |
+| ir-34177-57 | 1700011980.000100 | reaction call, bot eyes still present |
+| ir-34177-61 | 1700012040.000100 | reply 1700012100.000100 and reaction calls |
+| ir-34177-71 | 1700012160.000100 | none; eyes 6.598 seconds after alarm |
+| ir-34177-72 | 1700012220.000100 | reaction call, bot eyes still present |
+| ir-34177-73 | 1700012280.000100 | reaction call, bot eyes still present |
+| ir-34177-74 | 1700012340.000100 | reaction call, bot eyes still present |
+| ir-34177-75 | 1700012400.000100 | reaction call, bot eyes still present |
+| ir-34177-76 | 1700012460.000100 | reaction call, bot eyes still present |
+| ir-34177-90 | 1700012520.000100 | reaction call, bot eyes still present |
 
 The literal claim that every burst line had eyes before its alarm is false:
 `ir-34177-71` was handed off at 23:55:51.240517Z, alerted at
@@ -66,8 +68,8 @@ The literal claim that every burst line had eyes before its alarm is false:
 There is no bot reply within that interval. This correction does not negate
 the observed false-alarm mechanism, which has six directly timestamped reply
 examples and eight corroborated reaction examples. The burst's six alerted
-lines in C0CCMJ1DU02 are not eight alerts in that channel; the two other alerts
-in the cited interval belong to C0BKF28CYUE and C0AMHQ74ZLK.
+lines in C0EXAMPLE11 are not eight alerts in that channel; the two other alerts
+in the cited interval belong to C0EXAMPLE8 and C0EXAMPLE12.
 
 ## Late-proof timing
 

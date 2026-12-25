@@ -1550,21 +1550,21 @@ go version go1.26.5 darwin/arm64
 === RUN   TestDeliveryReceipt_PerMemberShortfallHidesInTheSum
 --- PASS: TestDeliveryReceipt_PerMemberShortfallHidesInTheSum (0.00s)
 === RUN   TestDeliveryReceipt_PendingHoldsWithoutRepostingOrHandingOver
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787895576.823719 parked behind in-flight same-ts twin delivery
-2026/09/23 22:34:17 inbound: HELD chan=C1 ts=1787895576.823719 gc accepted the payload and has not finished delivering it — not re-posting (a busy session's normal path) — receipt=rcpt_p receipt_status=pending receipt_verdict=held
-2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1787895576.823719 thread= target="" bot_mention=true files=0 spooled=0 text=42ch posted=42ch receipt=rcpt_p receipt_status=pending receipt_verdict=held
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787895576.823719 channel copy already delivered by same-ts twin — skipping channel post
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010240.000100 parked behind in-flight same-ts twin delivery
+2026/09/23 22:34:17 inbound: HELD chan=C1 ts=1700010240.000100 gc accepted the payload and has not finished delivering it — not re-posting (a busy session's normal path) — receipt=rcpt_p receipt_status=pending receipt_verdict=held
+2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1700010240.000100 thread= target="" bot_mention=true files=0 spooled=0 text=42ch posted=42ch receipt=rcpt_p receipt_status=pending receipt_verdict=held
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010240.000100 channel copy already delivered by same-ts twin — skipping channel post
 --- PASS: TestDeliveryReceipt_PendingHoldsWithoutRepostingOrHandingOver (0.00s)
 === RUN   TestThreadContextRollback_TwoFailuresCannotLeaveContextClaimed
 --- PASS: TestThreadContextRollback_TwoFailuresCannotLeaveContextClaimed (0.00s)
 === RUN   TestThreadContextRollback_NeverAdvancesAndStopsAtTheFloor
 --- PASS: TestThreadContextRollback_NeverAdvancesAndStopsAtTheFloor (0.00s)
 === RUN   TestDeliveryReceipt_UnvouchedOwnerHandsOverToParkedTwin
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787890080.963799 parked behind in-flight same-ts twin delivery
-2026/09/23 22:34:17 inbound: chan=C1 ts=1787890080.963799 gc did not vouch for delivery (receipt=rcpt_a receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57) — re-posting in place (attempt 1/1)
-2026/09/23 22:34:17 inbound: UNDELIVERED chan=C1 ts=1787890080.963799 gc accepted the payload but did not vouch that it reached the session after 1 re-post(s) — receipt=rcpt_b receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010180.000100 parked behind in-flight same-ts twin delivery
+2026/09/23 22:34:17 inbound: chan=C1 ts=1700010180.000100 gc did not vouch for delivery (receipt=rcpt_a receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57) — re-posting in place (attempt 1/1)
+2026/09/23 22:34:17 inbound: UNDELIVERED chan=C1 ts=1700010180.000100 gc accepted the payload but did not vouch that it reached the session after 1 re-post(s) — receipt=rcpt_b receipt_status=partial receipt_verdict=unconfirmed receipt_chars=41/57
 2026/09/23 22:34:17 inbound POST failed: gc accepted the inbound but did not vouch that it reached the session (no delivery receipt)
-2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1787890080.963799 thread= target="" bot_mention=true files=0 spooled=0 text=57ch posted=57ch receipt=rcpt_c receipt_status=delivered receipt_verdict=vouched receipt_chars=57/57
+2026/09/23 22:34:17 inbound: chan=C1 user=U_ALICE ts=1700010180.000100 thread= target="" bot_mention=true files=0 spooled=0 text=57ch posted=57ch receipt=rcpt_c receipt_status=delivered receipt_verdict=vouched receipt_chars=57/57
 --- PASS: TestDeliveryReceipt_UnvouchedOwnerHandsOverToParkedTwin (0.00s)
 === RUN   TestDeliveryReceipt_VouchedDeliveryStillSkipsTwin
 2026/09/23 22:34:17 inbound: chan=C1 ts=100.000101 parked behind in-flight same-ts twin delivery
@@ -5396,8 +5396,8 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 --- PASS: TestSafeFilename/with_newline.bin (0.00s)
 --- PASS: TestSafeFilename (0.00s)
 === RUN   TestSafePathComponent
-=== RUN   TestSafePathComponent/C0B13JE7M35
---- PASS: TestSafePathComponent/C0B13JE7M35 (0.00s)
+=== RUN   TestSafePathComponent/C0EXAMPLE5
+--- PASS: TestSafePathComponent/C0EXAMPLE5 (0.00s)
 === RUN   TestSafePathComponent/1234567890.123456
 --- PASS: TestSafePathComponent/1234567890.123456 (0.00s)
 === RUN   TestSafePathComponent/abc-def_ghi.123
@@ -6051,10 +6051,10 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestPeerBot_OwnAppIDDroppedBeforeResolution
 --- PASS: TestPeerBot_OwnAppIDDroppedBeforeResolution (0.00s)
 === RUN   TestPeerBot_TransientResolutionDropsFailClosed
-2026/09/23 22:34:47 peer-bot: bots.info transient failure for bot_id=B0BGYLTM8NT chan=C1 ts=100.1 — bot post dropped (context is best-effort)
+2026/09/23 22:34:47 peer-bot: bots.info transient failure for bot_id=B0EXAMPLE2 chan=C1 ts=100.1 — bot post dropped (context is best-effort)
 --- PASS: TestPeerBot_TransientResolutionDropsFailClosed (0.00s)
 === RUN   TestPeerBot_MissingSelfIdentityFailsClosed
-2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0BGYLTM8NT is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
+2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0EXAMPLE2 is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
 --- PASS: TestPeerBot_MissingSelfIdentityFailsClosed (0.00s)
 === RUN   TestPeerBot_ResolutionWithoutIdentitiesFailsClosed
 2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B_UNKNOWN is not self (resolved app="" user=""; self ids known: apps=1 users=1) chan=C1 ts=100.1 — dropped fail-closed
@@ -6094,7 +6094,7 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 2026/09/23 22:34:47 peer-bot: delivered immediate post from "citadel" chan=C1 ts=100.1
 --- PASS: TestPeerBot_AppIDOnlyEntryRematchesViaResolvedAppID (0.00s)
 === RUN   TestPeerBot_AppIDOnlyRematchNeverBypassesSelfProof
-2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0BGYLTM8NT is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
+2026/09/23 22:34:47 peer-bot: cannot prove bot_id=B0EXAMPLE2 is not self (resolved app="A_CITADEL" user="U_CITADEL_BOT"; self ids known: apps=0 users=0) chan=C1 ts=100.1 — dropped fail-closed
 --- PASS: TestPeerBot_AppIDOnlyRematchNeverBypassesSelfProof (0.00s)
 === RUN   TestFormatPeerContextBlockTruncatesLongPosts
 --- PASS: TestFormatPeerContextBlockTruncatesLongPosts (0.00s)
@@ -6689,10 +6689,10 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestThreadBotClassifier_WireFields/peer_with_bot_profile_name_prefers_that_name_over_username
 --- PASS: TestThreadBotClassifier_WireFields/peer_with_bot_profile_name_prefers_that_name_over_username (0.00s)
 === RUN   TestThreadBotClassifier_WireFields/no_self_identity_known:_fail_closed
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="A_CITADEL" user=""; self ids known: apps=0 users=0) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="A_CITADEL" user=""; self ids known: apps=0 users=0) — not quoted
 --- PASS: TestThreadBotClassifier_WireFields/no_self_identity_known:_fail_closed (0.00s)
 === RUN   TestThreadBotClassifier_WireFields/self_app_known_but_post_carries_only_a_user_id:_unprovable,_drops
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user="U_CITADEL_BOT"; self ids known: apps=1 users=0) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user="U_CITADEL_BOT"; self ids known: apps=1 users=0) — not quoted
 --- PASS: TestThreadBotClassifier_WireFields/self_app_known_but_post_carries_only_a_user_id:_unprovable,_drops (0.00s)
 === RUN   TestThreadBotClassifier_WireFields/peer_with_no_name_at_all_falls_back_to_its_bot_user_id
 --- PASS: TestThreadBotClassifier_WireFields/peer_with_no_name_at_all_falls_back_to_its_bot_user_id (0.00s)
@@ -6705,15 +6705,15 @@ ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss
 === RUN   TestThreadBotClassifier_ResolverFallback/resolved_self_drops
 --- PASS: TestThreadBotClassifier_ResolverFallback/resolved_self_drops (0.00s)
 === RUN   TestThreadBotClassifier_ResolverFallback/transient_resolver_failure_drops,_one_call_per_bot_per_preamble
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
-2026/09/23 22:34:49 thread context: cannot prove bot_id=B0BGYLTM8NT ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
+2026/09/23 22:34:49 thread context: cannot prove bot_id=B0EXAMPLE2 ts=1.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
 2026/09/23 22:34:49 thread context: cannot prove bot_id=B_OTHER ts=2.0 is not self (author app="" user=""; self ids known: apps=1 users=1) — not quoted
 --- PASS: TestThreadBotClassifier_ResolverFallback/transient_resolver_failure_drops,_one_call_per_bot_per_preamble (0.00s)
 === RUN   TestThreadBotClassifier_ResolverFallback/wire_contradicting_the_resolution_drops
-2026/09/23 22:34:49 thread context: bot_id=B0BGYLTM8NT ts=1.0 wire ids (app="A_CITADEL" user="") contradict bots.info (app="A_OTHER" user="U_CITADEL_BOT") — not quoted
+2026/09/23 22:34:49 thread context: bot_id=B0EXAMPLE2 ts=1.0 wire ids (app="A_CITADEL" user="") contradict bots.info (app="A_OTHER" user="U_CITADEL_BOT") — not quoted
 --- PASS: TestThreadBotClassifier_ResolverFallback/wire_contradicting_the_resolution_drops (0.00s)
 === RUN   TestThreadBotClassifier_ResolverFallback/wire_proof_skips_the_resolver
 --- PASS: TestThreadBotClassifier_ResolverFallback/wire_proof_skips_the_resolver (0.00s)

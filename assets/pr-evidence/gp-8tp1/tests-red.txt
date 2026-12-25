@@ -4,7 +4,7 @@ FFFFFFFFFFFFFFFFF..FFFFFF                                                [100%]
 ___ test_company_explicit_bound_target_uses_ordinary_route[--reply-to-True] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10ae16ea0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_bound_ta0')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_bound_ta0')
 flag = '--reply-to', explicit_conversation = True
 
     @pytest.mark.parametrize("flag,explicit_conversation", [
@@ -52,7 +52,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1862: AssertionError
 ___ test_company_explicit_bound_target_uses_ordinary_route[--reply-to-False] ___
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10a9922c0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_bound_ta1')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_bound_ta1')
 flag = '--reply-to', explicit_conversation = False
 
     @pytest.mark.parametrize("flag,explicit_conversation", [
@@ -100,7 +100,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1862: AssertionError
 ____ test_company_explicit_bound_target_uses_ordinary_route[--turn-ts-True] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10af67bf0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_bound_ta2')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_bound_ta2')
 flag = '--turn-ts', explicit_conversation = True
 
     @pytest.mark.parametrize("flag,explicit_conversation", [
@@ -218,7 +218,7 @@ slack-full/scripts/slack_chat_reply_current.py:371: SystemExit
 ___ test_company_explicit_bound_target_uses_ordinary_route[--turn-ts-False] ____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10adb3ce0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_bound_ta3')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_bound_ta3')
 flag = '--turn-ts', explicit_conversation = False
 
     @pytest.mark.parametrize("flag,explicit_conversation", [
@@ -336,7 +336,7 @@ slack-full/scripts/slack_chat_reply_current.py:371: SystemExit
 _ test_company_explicit_bound_target_uses_ordinary_route[conversation-only-True] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10af896a0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_bound_ta4')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_bound_ta4')
 flag = 'conversation-only', explicit_conversation = True
 
     @pytest.mark.parametrize("flag,explicit_conversation", [
@@ -384,7 +384,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1862: AssertionError
 _ test_company_explicit_unbound_target_refuses_both_destinations[absent---reply-to] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b07c650>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_0')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_0')
 flag = '--reply-to', binding_state = 'absent'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -423,7 +423,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_explicit_unbound_target_refuses_both_destinations[absent---turn-ts] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b07e250>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_1')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_1')
 flag = '--turn-ts', binding_state = 'absent'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -457,7 +457,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1894: AssertionError
 _ test_company_explicit_unbound_target_refuses_both_destinations[absent-conversation-only] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b020d70>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_2')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_2')
 flag = 'conversation-only', binding_state = 'absent'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -496,7 +496,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_explicit_unbound_target_refuses_both_destinations[inactive---reply-to] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b023a70>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_3')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_3')
 flag = '--reply-to', binding_state = 'inactive'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -535,7 +535,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_explicit_unbound_target_refuses_both_destinations[inactive---turn-ts] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b345c50>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_4')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_4')
 flag = '--turn-ts', binding_state = 'inactive'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -569,7 +569,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1894: AssertionError
 _ test_company_explicit_unbound_target_refuses_both_destinations[inactive-conversation-only] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b450130>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_5')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_5')
 flag = 'conversation-only', binding_state = 'inactive'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -608,7 +608,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_explicit_unbound_target_refuses_both_destinations[other-workspace---reply-to] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b05ce20>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_6')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_6')
 flag = '--reply-to', binding_state = 'other-workspace'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -647,7 +647,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_explicit_unbound_target_refuses_both_destinations[other-workspace---turn-ts] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b3d6a50>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_7')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_7')
 flag = '--turn-ts', binding_state = 'other-workspace'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -681,7 +681,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1894: AssertionError
 _ test_company_explicit_unbound_target_refuses_both_destinations[other-workspace-conversation-only] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b3d68d0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_8')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_8')
 flag = 'conversation-only', binding_state = 'other-workspace'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -720,7 +720,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_explicit_unbound_target_refuses_both_destinations[unavailable---reply-to] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b3ac730>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_9')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_9')
 flag = '--reply-to', binding_state = 'unavailable'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -759,7 +759,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_explicit_unbound_target_refuses_both_destinations[unavailable---turn-ts] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b3ac260>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_10')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_10')
 flag = '--turn-ts', binding_state = 'unavailable'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -793,7 +793,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1894: AssertionError
 _ test_company_explicit_unbound_target_refuses_both_destinations[unavailable-conversation-only] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b3e1450>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_unbound_11')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_unbound_11')
 flag = 'conversation-only', binding_state = 'unavailable'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts", "conversation-only"])
@@ -832,7 +832,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1891: Failed
 _ test_company_other_thread_in_same_channel_honored_only_when_bound[True---reply-to] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10afd61d0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_other_thread_in_s0')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_other_thread_in_s0')
 flag = '--reply-to', bound = True
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts"])
@@ -868,7 +868,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1932: AssertionError
 _ test_company_other_thread_in_same_channel_honored_only_when_bound[True---turn-ts] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b071750>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_other_thread_in_s1')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_other_thread_in_s1')
 flag = '--turn-ts', bound = True
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts"])
@@ -976,7 +976,7 @@ slack-full/scripts/slack_chat_reply_current.py:371: SystemExit
 _ test_company_other_thread_in_same_channel_honored_only_when_bound[False---reply-to] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b340910>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_other_thread_in_s2')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_other_thread_in_s2')
 flag = '--reply-to', bound = False
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts"])
@@ -1016,7 +1016,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1936: Failed
 _ test_company_other_thread_in_same_channel_honored_only_when_bound[False---turn-ts] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b3bc9f0>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_other_thread_in_s3')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_other_thread_in_s3')
 flag = '--turn-ts', bound = False
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts"])
@@ -1052,7 +1052,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1938: AssertionError
 _ test_company_explicit_thread_without_channel_refuses_unbound_target[--reply-to] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b094b40>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_thread_w0')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_thread_w0')
 flag = '--reply-to'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts"])
@@ -1079,7 +1079,7 @@ slack-full/tests/test_slack_chat_reply_current.py:1953: Failed
 _ test_company_explicit_thread_without_channel_refuses_unbound_target[--turn-ts] _
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x10b41a040>
-tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-tailor512/pytest-377/test_company_explicit_thread_w1')
+tmp_path = PosixPath('/private/var/folders/n0/yx26c20j4y5b0597zqpc5kzh0000gn/T/pytest-of-example-user/pytest-377/test_company_explicit_thread_w1')
 flag = '--turn-ts'
 
     @pytest.mark.parametrize("flag", ["--reply-to", "--turn-ts"])

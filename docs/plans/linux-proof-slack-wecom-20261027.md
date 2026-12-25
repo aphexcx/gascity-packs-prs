@@ -2,8 +2,8 @@
 
 Taylor requested: “Can you package both your slack and wecom/WeChat adapter
 just like you did the Google chat adapter for us to match on Linux GC
-@Sterling (Citadel Mayor)” (Slack `C0CACRS0162`, timestamp
-`1793115369.506179`). Both adapters were already packs; this work measures
+@Sterling (Citadel Mayor)” (Slack `C0EXAMPLE13`, timestamp
+`1700010600.000100`). Both adapters were already packs; this work measures
 their Linux installation and fills the WeCom diagnostic/test gap.
 
 The mayor confirmed that no Linux hostname or test credentials were available

@@ -1,8 +1,8 @@
 2026/10/21 12:44:47 inbound file F2 download failed: GET http://127.0.0.1:54354/failed: 404 Not Found — 404 page not found 
-2026/10/21 12:44:47 mention-only: delivered session=mayor-session chan=C1 ts=1792436306.401379 thread= reason=bot_mention receipt=unsupported
+2026/10/21 12:44:47 mention-only: delivered session=mayor-session chan=C1 ts=1700000000.000100 thread= reason=bot_mention receipt=unsupported
 --- FAIL: TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath (0.02s)
     mention_only_test.go:721: delivered reminder lost the usable downloaded path: <system-reminder>
-        Slack mention-only room delivery: you were @mentioned in channel C1 (Slack ts 1792436306.401379) by user .
+        Slack mention-only room delivery: you were @mentioned in channel C1 (Slack ts 1700000000.000100) by user .
         
         Message text:
         review these files [REDACTED:openai:...7z9Q]
@@ -15,12 +15,12 @@
           gc slack read --conversation-id C1
         
         React to this message with writing_hand to signal you are actively working on it:
-          gc slack react --conversation-id C1 --message-id 1792436306.401379 --emoji writing_hand
+          gc slack react --conversation-id C1 --message-id 1700000000.000100 --emoji writing_hand
         
         To reply in that thread, write your reply to a tmpfile and run:
           gc slack publish-to-channel \
             --conversation-id C1 \
-            --thread-ts 1792436306.401379 \
+            --thread-ts 1700000000.000100 \
             --body-file <tmpfile>
         
         This posts directly through the slack adapter with your registered identity (you hold no channel binding here, and it is unaffected by any company-room pointer your session may carry). `gc slack react`, `reply-current --thread-current` and `upload --thread-current` resolve this delivery on their own once gc has confirmed it (moments after it reaches you); the explicit --conversation-id/--thread-ts form above always works.
