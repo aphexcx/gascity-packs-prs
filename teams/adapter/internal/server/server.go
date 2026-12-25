@@ -25,13 +25,16 @@ type Health struct {
 
 // New returns the service's handler, reading the state through status.
 func New(status func() token.Status, city string, sender *outbound.Sender) http.Handler {
-	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, city, sender)
+	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, city, sender, nil)
 }
 
-func WithInbound(status func() token.Status, reader func() inbound.Status, city string, sender *outbound.Sender) http.Handler {
+func WithInbound(status func() token.Status, reader func() inbound.Status, city string, sender *outbound.Sender, chats *outbound.Chats) http.Handler {
 	mux := http.NewServeMux()
 	if sender != nil {
 		routes(mux, city, sender)
+	}
+	if chats != nil {
+		chatRoutes(mux, chats)
 	}
 	// /healthz always answers 200, so gc keeps the service up while the
 	// sign-in is missing: a restart would not sign anyone in.

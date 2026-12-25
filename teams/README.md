@@ -57,6 +57,15 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
   Text is escaped for Teams HTML and line breaks are kept. Both print an
   idempotency key before sending and the message id on success. Supply
   `--idempotency-key KEY` to retry the same message after a lost answer.
+- `gc teams members --conversation-id <chatId>` lists a chat's members: user
+  id, company id, whether the person is of the account's own company or
+  another one, mail address and name.
+- `gc teams start-chat` starts a chat and prints its id. One `--member
+  <sign-in name>` or `--outsider <user id>/<company id>` makes a one-to-one
+  chat, several make a group. `--name TEXT` names a group, and `--group`
+  makes a group with one person.
+- `gc teams add-member --conversation-id <chatId>` adds one person, named the
+  same two ways, to a group chat.
 - `gc teams enroll --code <code> --name <box name>` exchanges a one-use
   operator code with the ingress. The command writes the returned
   credential to the configured file with mode 0600 and prints no secrets.
@@ -99,6 +108,37 @@ The [skill](skills/teams/SKILL.md) calls for messages that people will read.
 There is no automatic AI line. When asked directly, the account says it is
 an AI and never claims to be a person.
 
+## Starting a chat and adding a person
+
+A person of the account's own company is named by sign-in name. Microsoft
+takes a person of another company only by user id together with that
+company's id, and offers the box no look-up by mail address. `gc teams
+members` prints both ids for a chat the person is already in.
+
+`gc teams start-chat` needs the permission `Chat.Create`, and `gc teams
+add-member` needs `ChatMember.ReadWrite`. Both are optional. `gc teams
+members` needs `Chat.Read`, which every box has. Each command asks the key
+holder for that one permission when it runs. If the key holder refuses, the
+command says why and exits 1. The service's state, its own token request and
+the send queue stay as they were and no mail goes out, so a box without the
+two permissions runs as before.
+
+The adapter asks Microsoft once for a start or an add, and never again by
+itself. Before it asks, it writes a record for the idempotency key under
+`<state file>.chats/`. The same command with the same key then gives the
+started chat's id back, also when only the command lost the answer. A clear
+refusal from Microsoft removes the record. After a lost or unclear answer the
+command says that the outcome is unknown and how to look:
+
+- One-to-one: run the command again. Microsoft keeps one such chat between
+  two people and hands it back.
+- Group: somebody looks in Teams. Microsoft makes a new group on every
+  request, so the adapter asks again only under a new key.
+- Add: `gc teams members` shows whether the person is there.
+
+Starts and adds take no place in the send queue. A guest account in the own
+company cannot be named, because Microsoft wants another role for it.
+
 ## The key holder
 
 The adapter speaks the protocol gchat already speaks with a key holder
@@ -108,7 +148,8 @@ The adapter speaks the protocol gchat already speaks with a key holder
   "expires_at"}` (milliseconds since the epoch) or `{"error": "<code>",
   "detail": ...}`. The adapter asks for `https://graph.microsoft.com/Chat.Read`,
   `ChatMessage.Send` and `User.Read`. `offline_access` belongs to the sign-in,
-  which the key holder owns.
+  which the key holder owns. The commands that list, start and add ask for
+  `Chat.Read`, `Chat.Create` or `ChatMember.ReadWrite` alone, when they run.
 - `GET /v1/info` answers `{"signed_in", "client_id", "tenant", "subject":
   {"id", "user_principal_name"} or null, "lapsed": {"at", "error"} or null}`.
   Every field is optional to the adapter.
@@ -126,6 +167,12 @@ answers with these codes:
 | `scope_not_allowed` | 403 | the key holder does not hand out a permission the pack asks for | `needs-sign-in` |
 | `token_refused` | 400 | Microsoft refused the app registration's request | `needs-sign-in` |
 | `endpoint_unavailable` | 502 | the key holder could not reach Microsoft | `initializing`, retried |
+
+A refusal of `Chat.Create` or `ChatMember.ReadWrite` fails only that command.
+Microsoft puts every permission the company approved for the app on every
+token, and the key holder refuses a token that carries more than the box's own
+list (`scope_exceeds_setting`, HTTP 403), the service's token included. So the
+box's list carries a new permission first, and the company approves it second.
 
 ## The app registration is configuration
 

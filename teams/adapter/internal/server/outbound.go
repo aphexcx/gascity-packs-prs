@@ -67,6 +67,33 @@ func routes(mux *http.ServeMux, city string, sender *outbound.Sender) {
 	})
 }
 
+type chatRequest struct {
+	Chat   string            `json:"conversation_id"`
+	People []outbound.Person `json:"people"`
+	Name   string            `json:"name"`
+	Group  bool              `json:"group"`
+	Key    string            `json:"idempotency_key"`
+}
+
+func chatRoutes(mux *http.ServeMux, chats *outbound.Chats) {
+	for verb, run := range map[string]func(context.Context, chatRequest) any{
+		"members": func(ctx context.Context, p chatRequest) any { return chats.Members(ctx, p.Chat) },
+		"start-chat": func(ctx context.Context, p chatRequest) any {
+			return chats.Start(ctx, p.People, p.Group, p.Name, p.Key)
+		},
+		"add-member": func(ctx context.Context, p chatRequest) any { return chats.Add(ctx, p.Chat, p.People, p.Key) },
+	} {
+		mux.HandleFunc("POST /commands/"+verb, func(w http.ResponseWriter, r *http.Request) {
+			var p chatRequest
+			if json.NewDecoder(r.Body).Decode(&p) != nil {
+				http.Error(w, "invalid Teams command", http.StatusBadRequest)
+				return
+			}
+			respond(w, run(r.Context(), p))
+		})
+	}
+}
+
 // Register refreshes gc's in-memory registration after either process
 // restarts. gc appends /publish to the private service proxy URL.
 func Register(ctx context.Context, cfg config.Config, source *token.Source, sender *outbound.Sender, log *slog.Logger) {

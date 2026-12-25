@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Added `gc teams members`, `gc teams start-chat` and `gc teams add-member`.
+  The first lists a chat's members with their user and company ids. The other
+  two start a one-to-one or group chat and add a person to a group. Each asks
+  the key holder for its own permission when it runs (`Chat.Read`,
+  `Chat.Create`, `ChatMember.ReadWrite`), so a box without the last two runs
+  as before. The adapter never repeats a start or an add by itself. After a
+  lost answer the command says that the outcome is unknown and how to look.
+  The skill allows both only on the owner's word.
 - Added `gc teams reply-current`, `gc teams publish` and gc's Teams
   callback. Sends share a paced queue and durable delivery records.
   A sign-in refusal clears waiting sends. Status reports sent and queued

@@ -39,6 +39,7 @@ type box struct {
 	registered   chan map[string]any
 	reject       atomic.Bool
 	logs         testLogs
+	mails        mails
 }
 
 type testLogs struct {
@@ -110,7 +111,9 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 	return b
 }
 
-func (b *box) start() {
+func (b *box) start() { b.startIn("ready") }
+
+func (b *box) startIn(state string) {
 	t := b.t
 	cfg := mustConfig(t, map[string]string{"TEAMS_KEYHOLDER_SOCKET": b.kh.Socket, "GC_SERVICE_SOCKET": b.socket,
 		"TEAMS_STATE_FILE": filepath.Join(filepath.Dir(b.socket), "state.json"), "TEAMS_GRAPH_API_BASE": b.graph.URL,
@@ -118,7 +121,7 @@ func (b *box) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, cfg, slog.New(slog.NewTextHandler(&b.logs, nil)), (&mails{}).send, 30*time.Millisecond)
+		done <- serve(ctx, cfg, slog.New(slog.NewTextHandler(&b.logs, nil)), b.mails.send, 30*time.Millisecond)
 	}()
 	b.stop = func() {
 		cancel()
@@ -129,7 +132,7 @@ func (b *box) start() {
 			t.Error("credential or body logged")
 		}
 	}
-	eventually(t, "ready", func() bool { _, s := get(t, b.socket, "/status"); return s["state"] == "ready" })
+	eventually(t, state, func() bool { _, s := get(t, b.socket, "/status"); return s["state"] == state })
 }
 
 func (b *box) request(route string, payload map[string]any) map[string]any {

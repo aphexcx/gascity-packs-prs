@@ -44,8 +44,18 @@ func retryAfter(value string) time.Duration {
 
 func Post(ctx context.Context, base, token, chat, text string) PostResult {
 	content := strings.ReplaceAll(html.EscapeString(lines(text)), "\n", "<br>")
-	data, _ := json.Marshal(map[string]any{"body": map[string]string{"contentType": "html", "content": content}})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, messages(base, chat), bytes.NewReader(data))
+	result := post(ctx, messages(base, chat), token, map[string]any{"body": map[string]string{"contentType": "html", "content": content}})
+	if result.Status != http.StatusCreated {
+		result.ID = ""
+	}
+	return result
+}
+
+// post makes one request. The HTTP client never repeats a POST that may have
+// reached Microsoft, and never follows a redirect.
+func post(ctx context.Context, address, token string, payload any) PostResult {
+	data, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(data))
 	if err != nil {
 		return PostResult{}
 	}
@@ -62,7 +72,7 @@ func Post(ctx context.Context, base, token, chat, text string) PostResult {
 		Error struct{ Code, Message string }
 	}
 	if json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&reply) == nil {
-		if res.StatusCode == http.StatusCreated {
+		if res.StatusCode/100 == 2 {
 			result.ID = reply.ID
 		} else if res.StatusCode >= 400 && res.StatusCode < 500 {
 			result.Code, result.Message = reply.Error.Code, reply.Error.Message
