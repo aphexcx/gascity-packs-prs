@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A message that comes while its agent's session restarts, or cannot take a
+  paste, is no longer given up as `receipt concluded with pending delivery`.
+  gc keeps such a message in its own queue for the session, so the adapter
+  holds it and looks for it in the session's log. Shown there, it is
+  delivered. If the session works on without it past the hour in which gc
+  refuses a second copy, it is posted once more under a `[possible repeat]`
+  line. If that copy does not show either, or after 24 hours, one mail to the
+  identity's agent names the room, the message and where its text lies.
+- The mail about a waiting message goes to the agent the space is routed to,
+  and to the identity's agent when there is none. Messages queued for one
+  session get one mail. `gc gchat status` counts the held ones as `queued`,
+  apart from the `unresolved`.
 - A city can run a second Google Chat account as a second service, with the new
   pack `gchat-2` (see "A second account" in the README). Every command takes
   `--account NAME`. An answer goes out by the account its message came in by; a
