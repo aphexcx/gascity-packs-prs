@@ -67,11 +67,13 @@ func (p *Processor) queue(id string, d wire.Delivery) error {
 	})
 }
 
-// settleQueued looks for the queued changes in their sessions' logs. It runs
-// outside the gate, because a log is read over HTTP and an arriving message
-// must not wait for it. Each update checks that the change is still the one
-// that was judged.
-func (p *Processor) settleQueued(ctx context.Context) error {
+// SettleQueued looks for the queued changes in their sessions' logs. The app
+// calls it from a worker of its own: a log is read over HTTP and searched, and
+// neither an arriving message nor a retry must wait for that. What it found is
+// applied under the gate, as every other outcome is, and only to a change that
+// is still the one it judged. A change that is to be posted again is left to
+// the next Pass.
+func (p *Processor) SettleQueued(ctx context.Context) error {
 	if !p.lookMu.TryLock() {
 		return nil
 	}
@@ -82,7 +84,7 @@ func (p *Processor) settleQueued(ctx context.Context) error {
 		clear(p.unread)
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, looksTimeout)
+	reading, cancel := context.WithTimeout(ctx, looksTimeout)
 	defer cancel()
 	since := map[string]time.Time{}
 	for _, c := range queued {
@@ -97,7 +99,7 @@ func (p *Processor) settleQueued(ctx context.Context) error {
 		if at, ok := p.looked[s]; ok && p.opts.Now().Sub(at) < lookEvery && !p.opts.Now().Before(at) {
 			continue
 		}
-		log := readLog(p.opts.GC.SessionLog(ctx, s, from))
+		log := readLog(p.opts.GC.SessionLog(reading, s, from))
 		logs[s], p.looked[s] = log, p.opts.Now()
 		if log.err == nil {
 			delete(p.unread, s)
@@ -105,8 +107,19 @@ func (p *Processor) settleQueued(ctx context.Context) error {
 			p.unread[s] = p.looked[s]
 		}
 	}
-	for _, c := range queued {
-		if err := p.judgeQueued(c, logs); err != nil {
+	if ctx.Err() != nil || len(since) > 0 && len(logs) == 0 {
+		return ctx.Err()
+	}
+	verdicts := make([]verdict, len(queued))
+	for i, c := range queued {
+		verdicts[i] = p.judgeQueued(c, logs)
+	}
+	if err := p.enter(ctx); err != nil {
+		return err
+	}
+	defer p.leave()
+	for i, c := range queued {
+		if err := p.settle(c, verdicts[i]); err != nil {
 			return err
 		}
 	}
@@ -128,62 +141,86 @@ func (p *Processor) queuedChanges() []*ledger.ChangeState {
 	return out
 }
 
-// judgeQueued settles one change by the logs read in this pass. A session
-// whose log was not due for a look says nothing either way.
-func (p *Processor) judgeQueued(c *ledger.ChangeState, logs map[string]*sessionLog) error {
+// verdict is what the logs of one pass say of a queued change.
+type verdict struct {
+	// looked: a log of one of its sessions was read, or it names no session.
+	looked bool
+	// missing are its sessions that have not shown it.
+	missing []string
+	// lost: it is time to give up waiting for one of them.
+	lost bool
+}
+
+// judgeQueued reads the logs for one change. A session whose log was not due
+// for a look says nothing either way.
+func (p *Processor) judgeQueued(c *ledger.ChangeState, logs map[string]*sessionLog) verdict {
 	now := p.opts.Now()
 	// gc refuses a second copy of a concluded pending message for as long as
 	// it keeps the receipt, and answers with the first one's.
 	refused := now.Before(c.QueuedAt.Add(p.opts.PendingDeadline + time.Minute))
-	looked := len(c.QueuedFor) == 0
-	lost := looked && !refused
-	var missing []string
+	v := verdict{looked: len(c.QueuedFor) == 0}
+	v.lost = v.looked && !refused
 	for _, s := range c.QueuedFor {
-		log := logs[s]
-		if log != nil {
-			looked = true
+		if log := logs[s]; log != nil {
+			v.looked = true
 			if log.shows(c.Space, c.ID, c.Created) {
 				continue
 			}
 			if !refused && (log.workedPast(c.QueuedAt, workedWithout) || log.err != nil && now.Sub(p.unread[s]) >= workedWithout) {
-				lost = true
+				v.lost = true
 			}
 		}
-		missing = append(missing, s)
+		v.missing = append(v.missing, s)
+	}
+	return v
+}
+
+// settle applies a verdict under the gate.
+func (p *Processor) settle(judged *ledger.ChangeState, v verdict) error {
+	l, err := p.snapshot()
+	if err != nil {
+		return err
+	}
+	c, now := l.Changes[judged.ID], p.opts.Now()
+	if !v.looked || !sameHold(c, judged) {
+		return nil
 	}
 	switch {
-	case !looked:
-		return nil
-	case len(c.QueuedFor) > 0 && len(missing) == 0:
+	case len(c.QueuedFor) > 0 && len(v.missing) == 0:
 		if err := p.noticeResult(c.ID, "delivered", c.QueuedFor, time.Time{}); err != nil {
 			return err
 		}
-		return p.updateQueued(c, func(l *ledger.Ledger, c *ledger.ChangeState) {
+		return p.updateQueued(judged, func(l *ledger.Ledger, c *ledger.ChangeState) {
 			l.Counters["turns:"+c.Space]++
 			c.Status, c.Reason, c.Cause = "committed", "delivered", ""
 			c.QueuedAt, c.QueuedFor, c.NoticeAt = time.Time{}, nil, now
 		})
 	case !now.Before(c.Created.Add(p.opts.RetryBound)):
 		return p.unresolved(c.ID, reasonQueuedUnseen)
-	case lost && c.RepeatOf != "" && c.RepeatOf != c.ReceiptID:
+	case v.lost && c.RepeatOf != "" && c.RepeatOf != c.ReceiptID:
 		return p.unresolved(c.ID, reasonQueuedUnseen)
-	case lost:
+	case v.lost:
 		// The same receipt as before means gc refused the copy: try again.
-		return p.updateQueued(c, func(_ *ledger.Ledger, c *ledger.ChangeState) {
+		return p.updateQueued(judged, func(_ *ledger.Ledger, c *ledger.ChangeState) {
 			c.Status, c.Reason, c.Cause = "intent", reasonRetry, causeQueuedUnseen
 			c.RepeatOf, c.NextAttempt = c.ReceiptID, time.Time{}
 			c.QueuedAt, c.QueuedFor = time.Time{}, nil
 		})
-	case len(missing) < len(c.QueuedFor):
-		return p.updateQueued(c, func(_ *ledger.Ledger, c *ledger.ChangeState) { c.QueuedFor = missing })
+	case len(v.missing) < len(c.QueuedFor):
+		return p.updateQueued(judged, func(_ *ledger.Ledger, c *ledger.ChangeState) { c.QueuedFor = v.missing })
 	}
 	return nil
+}
+
+// sameHold reports whether a change is still in the hold that was judged.
+func sameHold(c, judged *ledger.ChangeState) bool {
+	return c != nil && IsQueued(c) && c.QueuedAt.Equal(judged.QueuedAt) && c.Created.Equal(judged.Created)
 }
 
 // updateQueued changes the record only while it is the one that was judged.
 func (p *Processor) updateQueued(judged *ledger.ChangeState, fn func(*ledger.Ledger, *ledger.ChangeState)) error {
 	return p.update(func(l *ledger.Ledger) {
-		if c := l.Changes[judged.ID]; c != nil && IsQueued(c) && c.QueuedAt.Equal(judged.QueuedAt) && c.Created.Equal(judged.Created) {
+		if c := l.Changes[judged.ID]; sameHold(c, judged) {
 			fn(l, c)
 		}
 	})

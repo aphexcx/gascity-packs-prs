@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"gchat-adapter/internal/fakes/fakegc"
+	"gchat-adapter/internal/gcclient"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/neversilent"
 	"gchat-adapter/internal/wire"
@@ -483,7 +488,11 @@ func TestALateJudgementChangesNothing(t *testing.T) {
 		meanwhile(rf.l.Changes[messageName])
 		rf.opts.LedgerMu.Unlock()
 		before := rf.change(t, messageName)
-		if err := rf.p.judgeQueued(&judged, logs); err != nil {
+		v := rf.p.judgeQueued(&judged, logs)
+		if !v.looked || len(v.missing) != 0 {
+			t.Fatalf("setup: %+v", v)
+		}
+		if err := rf.p.settle(&judged, v); err != nil {
 			t.Fatal(err)
 		}
 		if after := rf.change(t, messageName); after.Status != before.Status || after.Reason != before.Reason {
@@ -492,6 +501,83 @@ func TestALateJudgementChangesNothing(t *testing.T) {
 	}
 	if n := rf.l.Counters["turns:"+space]; n != 0 {
 		t.Errorf("%d turns counted", n)
+	}
+}
+
+// A log is read over HTTP and can be slow. A message that arrives meanwhile is
+// posted at once, and so is a retry that is due.
+func TestASlowLogHoldsUpNothingElse(t *testing.T) {
+	rf := queuedSetup(t)
+	rf.arrive(t, messageName)
+	reading, answer := make(chan struct{}), make(chan struct{})
+	target, err := url.Parse(rf.gc.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := httputil.NewSingleHostReverseProxy(target)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/session/") {
+			rest.ServeHTTP(w, r)
+			return
+		}
+		close(reading)
+		<-answer
+		http.Error(w, "late", http.StatusServiceUnavailable)
+	}))
+	defer slow.Close()
+	rf.opts.GC = gcclient.New(slow.URL, "examplecity")
+	rf.rebuild(t)
+	settled := make(chan error, 1)
+	go func() { settled <- rf.p.SettleQueued(context.Background()) }()
+	<-reading
+	started := time.Now()
+	handle(t, rf.fixture, event("meanwhile", "message.created", secondMessage()))
+	if err := rf.p.Pass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c := rf.change(t, secondMessage().Name); c.Status != "committed" {
+		t.Errorf("a message that arrived during a slow look: %s", c.Status)
+	}
+	if waited := time.Since(started); waited >= looksTimeout {
+		t.Errorf("they waited %s, until the look gave up", waited)
+	}
+	close(answer)
+	if err := <-settled; err != nil {
+		t.Fatal(err)
+	}
+	if c := rf.change(t, messageName); c.Status != "pending" {
+		t.Errorf("the held one: %s", c.Status)
+	}
+}
+
+// What a look found is written under the gate, like every other outcome: a
+// POST or an arriving message is never judged from two sides at once.
+func TestALookIsAppliedUnderTheGate(t *testing.T) {
+	rf := queuedSetup(t)
+	rf.arrive(t, messageName)
+	rf.log(rf.entry(t, userTurn(reminder(messageName))))
+	rf.clock.Add(time.Minute)
+	if err := rf.p.enter(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	settled := make(chan error, 1)
+	go func() { settled <- rf.p.SettleQueued(context.Background()) }()
+	select {
+	case err := <-settled:
+		t.Errorf("settled while a delivery held the gate: %v", err)
+		rf.p.leave()
+		return
+	case <-time.After(300 * time.Millisecond):
+	}
+	if c := rf.change(t, messageName); c.Status != "pending" {
+		t.Errorf("written while a delivery held the gate: %s", c.Status)
+	}
+	rf.p.leave()
+	if err := <-settled; err != nil {
+		t.Fatal(err)
+	}
+	if c := rf.change(t, messageName); c.Status != "committed" {
+		t.Errorf("after the gate opened: %s", c.Status)
 	}
 }
 
