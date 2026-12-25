@@ -1,0 +1,2 @@
+description = "Measured macOS release"
+run = "../check-platform.sh"

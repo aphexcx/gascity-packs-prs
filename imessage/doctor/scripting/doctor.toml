@@ -1,0 +1,2 @@
+description = "Scripting permission without prompting"
+run = "../check-scripting.sh"

@@ -1,0 +1,2 @@
+description = "Read-only schema check"
+run = "../check-store.sh"

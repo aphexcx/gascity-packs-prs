@@ -1,0 +1,2 @@
+description = "Close one chat"
+run = "../close.sh"

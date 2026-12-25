@@ -1,0 +1,2 @@
+description = "Show redacted line and backlog status"
+run = "../status.sh"

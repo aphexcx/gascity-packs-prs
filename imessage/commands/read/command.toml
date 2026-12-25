@@ -1,0 +1,2 @@
+description = "Read bounded history of one opened chat"
+run = "../read.sh"

@@ -1,0 +1,2 @@
+description = "Pinned account and line"
+run = "../check-account.sh"
