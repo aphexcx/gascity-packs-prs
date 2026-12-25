@@ -49,21 +49,28 @@ class WhatALookShows(unittest.TestCase):
 
 
 STATUS_AI = (False, '{"state":"ai","generation":9,"wait_seconds":0.0}')
+FREE, USER = recorded("status_free"), recorded("status_person_has_it")
+STATUS_GONE = (False, '{"state":"unavailable","generation":9,"wait_seconds":0.0}')  # from the program's source, never recorded
 
 
 class FakePC:
-    """Answers from a list, in order, and writes down what was asked. It stands for the laptop; the answers are the laptop's own."""
+    """Answers from a list, in order, and writes down what was asked. It stands for the laptop; the answers are the laptop's own.
+    As the program does, it holds the desktop from an act until it is given back, and meanwhile says nothing of a person."""
 
     def __init__(self, *answers):
-        self.answers, self.asked, self.given_back, self.who_has_it = list(answers), [], 0, [STATUS_AI]
+        self.answers, self.asked, self.given_back, self.who_has_it, self.holds, self.all = list(answers), [], 0, [FREE], False, []
 
     def __call__(self, tool, args):
+        self.all.append("give back" if args.get("release") else tool)
         if (tool, args) == ("ControlStatus", {}):
+            if self.holds:
+                return STATUS_AI
             return self.who_has_it.pop(0) if len(self.who_has_it) > 1 else self.who_has_it[0]
         if (tool, args) == ("ControlStatus", {"release": True}):
-            self.given_back += 1
+            self.given_back, self.holds = self.given_back + 1, False
             return False, '{"state":"ready"}'
         self.asked.append(tool)
+        self.holds = self.holds or tool != "Snapshot"
         return self.answers.pop(0)
 
 
@@ -335,7 +342,7 @@ class WhatTheFreshReaderFound(WithAStopFile):
                 inside.append("the first is still at it")
                 self.waiting = t
                 return recorded("type_cut_off_by_person")
-            return OPEN if tool == "Snapshot" else (False, "{}")
+            return OPEN if tool == "Snapshot" else FREE
         first.call = pc
         with self.assertRaises(careful.Stopped):
             first.act(*self.ACT)
@@ -429,14 +436,13 @@ class WhatTheSecondReadFound(WithAStopFile):
 
 class WhatTheThirdReadFound(WithAStopFile):
     ACT = WhatTheFreshReaderFound.ACT
-    USER, FREE = recorded("status_person_has_it"), recorded("status_free")
 
     def test_a_new_start_after_go_on_waits_for_the_hands_too(self):
         with self.assertRaises(careful.Stopped):
             self.caller(LOCKED).look()
         self.caller().go_on("Sam", "go on")
         c = self.caller(OPEN, TYPED, OPEN)
-        self.pc.who_has_it = [self.USER, self.USER, self.FREE]
+        self.pc.who_has_it = [USER, USER, FREE]
         waited = []
         c.sleep = waited.append
         self.assertEqual(c.act(*self.ACT), TYPED[1])
@@ -447,7 +453,7 @@ class WhatTheThirdReadFound(WithAStopFile):
         c.go_on("Sam", "go on")
         waited = []
         c.sleep = waited.append
-        self.pc.who_has_it = [self.USER, self.FREE, self.USER]
+        self.pc.who_has_it = [USER, FREE, FREE, FREE, USER]  # the act asks three times: before our look, after it, and after the act
         c.act(*self.ACT)
         with self.assertRaises(careful.Stopped):
             c.act(*self.ACT)
@@ -460,7 +466,7 @@ class WhatTheThirdReadFound(WithAStopFile):
                     os.remove(self.file)
                 self.said.clear()
                 c = self.caller(OPEN, TYPED, OPEN)
-                self.pc.who_has_it = [self.USER]
+                self.pc.who_has_it = [USER]
                 waited = []
                 c.sleep = waited.append
                 with self.assertRaises(careful.Stopped):
@@ -473,7 +479,7 @@ class WhatTheThirdReadFound(WithAStopFile):
         c = self.caller(OPEN, TYPED, OPEN)
         c.go_on("Sam", "go on")
         c.sleep = lambda s: None
-        self.pc.who_has_it = [self.USER]
+        self.pc.who_has_it = [USER]
         with self.assertRaises(careful.Stopped):
             c.act(*self.ACT)
         self.assertEqual(self.pc.asked, [])
@@ -522,7 +528,162 @@ class WhatTheLaptopShowed(WithAStopFile):
         c = self.caller(recorded("look_signin_no_picture"))
         with self.assertRaises(careful.Stopped):
             c.look()
-        self.assertEqual(self.said, ["No window is in front: the PC is probably locked or waits for a sign-in. Nothing was pressed or typed. Somebody has to look at the PC and say \"go on\"."])
+        self.assertEqual(self.said, ["No window is in front: the PC is probably locked, waits for a sign-in, or somebody has clicked on the empty desktop. Nothing was pressed or typed. Somebody has to look at the PC and say \"go on\"."])
+
+
+class APersonTheProgramOnlySeesOnceItLetsGo(WithAStopFile):
+    """While the program holds the desktop it sees a touchpad and ordinary keys and says nothing. Once it is given back, they count as a person."""
+    ACT = WhatTheFreshReaderFound.ACT
+
+    def test_the_pc_is_given_back_right_after_every_act_before_we_look(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        c.act(*self.ACT)
+        after = self.pc.all[self.pc.all.index("Type") + 1:]
+        self.assertLess(after.index("give back"), after.index("Snapshot"))
+        self.assertFalse(self.pc.holds)
+
+    def test_a_person_at_work_during_the_act_is_a_stop_right_after_it(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.who_has_it = [FREE, FREE, USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.said, ["Somebody is working at the PC. My last step (Type) may have landed in the wrong place. I have stopped and stay off until somebody says \"go on\"."])
+
+    def test_a_person_who_comes_during_our_look_is_a_stop_before_the_act(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.who_has_it = [FREE, USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, ["Snapshot"])
+        self.assertIn("Nothing was pressed or typed.", self.said[0])
+
+    def test_after_go_on_a_person_who_comes_back_during_our_look_is_not_waited_for(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        c.go_on("Sam", "go on")
+        waited = []
+        c.sleep = waited.append
+        self.pc.who_has_it = [FREE, USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual((waited, self.pc.asked), ([], ["Snapshot"]))
+
+    def test_a_desktop_that_a_broken_run_still_holds_is_given_back_before_we_ask(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.holds, self.pc.who_has_it = True, [USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, [])
+
+    def test_a_pc_that_does_not_let_itself_be_given_back_is_a_stop(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.who_has_it = [STATUS_AI]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual((self.pc.asked, self.said), ([], ["The program on the PC does not tell me whether somebody is at work (ai). Nothing was pressed or typed. I have stopped and stay off until somebody says \"go on\"."]))
+
+
+class WhatTheFourthReadFound(WithAStopFile):
+    ACT = WhatTheFreshReaderFound.ACT
+
+    def test_every_answer_but_a_free_pc_is_a_stop_before_any_tool(self):
+        for name, answer in (("no answer", (True, "Error calling tool 'ControlStatus': something new")), ("no answer", (False, "")), ("no answer", (False, "[]")),
+                             ("no answer", (False, '{"generation":9}')), ("no answer", (True, FREE[1])), ("disabled", (False, '{"state":"disabled","enabled":false}'))):
+            with self.subTest(answer):
+                if os.path.exists(self.file):
+                    os.remove(self.file)
+                self.said.clear()
+                c = self.caller(OPEN, TYPED, OPEN)
+                self.pc.who_has_it = [answer]
+                with self.assertRaises(careful.Stopped):
+                    c.act("App", {})
+                self.assertEqual(self.pc.asked, [])
+                self.assertIn("(%s)" % name, self.said[0])
+
+    def test_a_take_over_that_has_just_begun_is_a_person(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.who_has_it = [(False, '{"state":"takeover_pending"}')]
+        with self.assertRaises(careful.Stopped):
+            c.act("App", {})
+        self.assertIn("Somebody is working at the PC.", self.said[0])
+
+    def test_a_program_that_cannot_work_is_looked_at_and_the_lock_is_named(self):
+        c = self.caller(LOCKED)
+        self.pc.who_has_it = [STATUS_GONE]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.said, ["The PC is locked. Nothing was pressed or typed. Somebody has to unlock it and say \"go on\"."])
+
+    def test_a_program_that_cannot_work_is_a_stop_though_the_screen_looks_open(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.who_has_it = [STATUS_GONE]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, ["Snapshot"])
+        self.assertEqual(self.said, ["The program on the PC cannot work now: the PC is probably locked, or Windows is asking something. Nothing was pressed or typed. Somebody has to look at the PC and say \"go on\"."])
+
+    def test_a_pc_locked_during_the_act_is_named_as_locked(self):
+        c = self.caller(OPEN, TYPED, LOCKED)
+        self.pc.who_has_it = [FREE, FREE, STATUS_GONE]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.said, ["The PC was locked while I worked. My last step (Type) may not have arrived. Somebody has to unlock it and say \"go on\"."])
+
+    def test_after_go_on_a_pc_that_has_just_been_unlocked_is_waited_for(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        c.go_on("Sam", "go on")
+        c.sleep = lambda s: None
+        self.pc.who_has_it = [STATUS_GONE, USER, FREE]
+        self.assertEqual(c.act(*self.ACT), TYPED[1])
+
+    def test_a_go_on_does_not_wait_for_a_person_who_comes_later(self):
+        for later, waits in ((0, 30), (40, 10), (61, 0), (-1000, 30)):  # -1000: the clock was set back
+            with self.subTest(later):
+                if os.path.exists(self.file):
+                    os.remove(self.file)
+                c = self.caller(OPEN, OPEN, TYPED, OPEN)
+                c.clock = lambda: 5000.0
+                c.go_on("Sam", "look")
+                c.look()
+                c = self.caller(OPEN, TYPED, OPEN)  # a new start reads the time from the disk
+                c.clock = lambda: 5000.0 + later
+                waited = []
+                c.sleep = waited.append
+                self.pc.who_has_it = [USER]
+                with self.assertRaises(careful.Stopped):
+                    c.act(*self.ACT)
+                self.assertEqual(len(waited), waits)
+
+    def test_a_go_on_whose_time_cannot_be_read_is_no_wait(self):
+        for text in ("", "soon", "nan", "inf"):
+            with self.subTest(text):
+                if os.path.exists(self.file):
+                    os.remove(self.file)
+                with open(self.file + ".hands", "w") as f:
+                    f.write(text)
+                c = self.caller(OPEN, TYPED, OPEN)
+                waited = []
+                c.sleep = waited.append
+                self.pc.who_has_it = [USER]
+                with self.assertRaises(careful.Stopped):
+                    c.act(*self.ACT)
+                self.assertEqual(waited, [])
+
+    def test_a_person_is_waited_for_after_go_on_also_when_the_disk_refuses_the_time(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        os.mkdir(self.file + ".hands")
+        c.go_on("Sam", "go on")
+        c.sleep = lambda s: None
+        self.pc.who_has_it = [USER, FREE]
+        self.assertEqual(c.act(*self.ACT), TYPED[1])
+
+    def test_an_error_that_quotes_the_programs_words_is_no_stop(self):
+        for text in ("Error calling tool 'Type': the field holds 'USER_CONTROL' and not the text", "Error calling tool 'App': CONTROL_DENIED: no program of this name",
+                     "Error calling tool 'App': no window is called CONTROL_DENIED: user", "Error calling tool 'Type': the field says: USER_CONTROL: user name"):
+            with self.subTest(text):
+                c = self.caller(OPEN, (True, text), OPEN)
+                with self.assertRaises(careful.Failed):
+                    c.act(*self.ACT)
+        self.assertEqual(self.said, [])
 
 
 if __name__ == "__main__":
