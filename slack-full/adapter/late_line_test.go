@@ -262,6 +262,16 @@ func TestEveryMarkTheAdapterWritesIsKnown(t *testing.T) {
 	if got := markLateLine(ts, digest(5*time.Minute), written.Add(2*time.Hour)); got != digest(2*time.Hour) {
 		t.Errorf("a digest marked again = %q", got)
 	}
+	// A message that is only a file has no text of its own to stand behind the mark.
+	for _, anchor := range []string{"", "[reply in thread 1.000001]"} {
+		post := func(body string) string {
+			text, _, _, _, _ := composeChannelReminderText(channelReminderParts{anchor: anchor, body: body, files: "a file", ts: ts, channelID: "C1"}, "", "", 0)
+			return text
+		}
+		if late := post(markLateLine(ts, "", written.Add(5*time.Minute))); !strings.Contains(late, lateLineLead) || lineDigest(late) != lineDigest(post("")) {
+			t.Errorf("a file alone, anchor %q: the late copy %q is another line than %q", anchor, late, post(""))
+		}
+	}
 }
 
 // A name or a line can hold the words of the mark. Only the whole line that the

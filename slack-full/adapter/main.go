@@ -5545,7 +5545,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			if busyEligible && busyAliasSession == "" {
 				finishBusyRemoval = cfg.inboundRecovery.deferBusyRestore(msg.Channel, msg.TS)
 			}
-			if err := cfg.inboundRecovery.hold(pendingChannelInbound{inbound: replayInbound}, receipt, true, busyEligible && busyAliasSession == ""); err != nil {
+			if err := cfg.inboundRecovery.hold(pendingChannelInbound{inbound: replayInbound, stall: stallOf(withheldTwins)}, receipt, true, busyEligible && busyAliasSession == ""); err != nil {
 				log.Printf("inbound HOLD retained with receipt in memory; persistence retry needed: %v", err)
 			}
 			channelHeld = true
@@ -5642,6 +5642,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// hold into inboundRecovery for bounded retry instead of dropping.
 				holdPending := pendingChannelInbound{
 					inbound:      replayInbound,
+					stall:        stallOf(withheldTwins),
 					threadAnchor: anchor,
 					preamble:     preamble,
 					body:         text,
