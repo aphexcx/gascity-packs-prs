@@ -262,15 +262,47 @@ func TestEveryMarkTheAdapterWritesIsKnown(t *testing.T) {
 	if got := markLateLine(ts, digest(5*time.Minute), written.Add(2*time.Hour)); got != digest(2*time.Hour) {
 		t.Errorf("a digest marked again = %q", got)
 	}
-	// A message that is only a file has no text of its own to stand behind the mark.
-	for _, anchor := range []string{"", "[reply in thread 1.000001]"} {
-		post := func(body string) string {
-			text, _, _, _, _ := composeChannelReminderText(channelReminderParts{anchor: anchor, body: body, files: "a file", ts: ts, channelID: "C1"}, "", "", 0)
-			return text
+}
+
+// The mark stands between what comes before a line and the line itself. What the
+// line begins with, or that it is only a file, does not make its late copy another
+// line (gp-xfnj3): else a copy that landed is posted again and called lost.
+func TestALateLineIsTheSameLineWhateverItBeginsWith(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ts, now := slackTSFromTime(written), written.Add(5*time.Minute)
+	lead, _ := lateMark(written, now, lateLineAdvice)
+	_, addressed := parseHandlePrefix("@mayor \n\nplease restart", "@")
+	if addressed != "\n\nplease restart" {
+		t.Fatalf("the line's own text = %q, want it to begin with the blank line", addressed)
+	}
+	for name, p := range map[string]channelReminderParts{
+		"a blank line first":             {body: addressed},
+		"many blank lines first":         {body: "\n\n\n\nplease restart"},
+		"a blank line first, and a file": {body: addressed, files: "a file"},
+		"a file alone":                   {files: "a file"},
+		"blanks and a file":              {body: " \n ", files: "a file"},
+		"text and a file":                {body: "please restart", files: "a file"},
+		"somebody else's mark, a file":   {body: strings.TrimSuffix(markLateLine(slackTSFromTime(written.Add(-time.Hour)), "", now), "\n"), files: "a file"},
+	} {
+		for _, before := range []channelReminderParts{{}, {anchor: "[reply in thread 1.000001]"}, {preamble: "an earlier message\n"}} {
+			for _, peers := range []string{"", "a peer's line"} {
+				post := func(body string) string {
+					text, _, _, _, _ := composeChannelReminderText(channelReminderParts{anchor: before.anchor, preamble: before.preamble, body: body, files: p.files, ts: ts, channelID: "C1"}, peers, "", 0)
+					return text
+				}
+				first, late := post(p.body), post(markLateLine(ts, p.body, now))
+				if strings.Count(late, lead) != 1 || lineDigest(late) != lineDigest(first) {
+					t.Errorf("%s, behind %q %q %q: the late copy %q is another line than %q", name, peers, before.anchor, before.preamble, late, first)
+				}
+				// The hold loop marks the whole text of a line that is ready to post.
+				if held := markLateLine(ts, first, now); lineDigest(held) != lineDigest(first) {
+					t.Errorf("%s, held, behind %q %q %q: %q is another line than %q", name, peers, before.anchor, before.preamble, held, first)
+				}
+			}
 		}
-		if late := post(markLateLine(ts, "", written.Add(5*time.Minute))); !strings.Contains(late, lateLineLead) || lineDigest(late) != lineDigest(post("")) {
-			t.Errorf("a file alone, anchor %q: the late copy %q is another line than %q", anchor, late, post(""))
-		}
+	}
+	if lineDigest(markLateLine(ts, addressed, now)) == lineDigest("please restart") {
+		t.Error("two texts that differ in their blank lines look like one")
 	}
 }
 

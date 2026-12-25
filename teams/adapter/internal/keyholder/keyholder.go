@@ -226,7 +226,9 @@ func Explain(code string) string {
 	case "scope_not_granted":
 		return "Microsoft did not grant a permission this pack asks for (Chat.Read, ChatMessage.Send, User.Read): the consent is missing; sign in again and consent to them"
 	case "scope_not_allowed":
-		return "the key holder does not hand out a permission this pack asks for; the pack and the key holder disagree on the permissions"
+		return "this box's key holder does not hand out a permission that the pack asks for; whoever runs the box adds it to the box's own list first"
+	case "scope_exceeds_setting":
+		return "the account's consent is wider than the box's own list of permissions; whoever runs the box makes the two agree"
 	case "token_refused":
 		return "Microsoft refused the app's request; the key holder's log has Microsoft's code; check the app registration the key holder signs in through"
 	case "endpoint_unavailable":
