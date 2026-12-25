@@ -3,9 +3,11 @@ Before and after every act it looks. A locked or blind screen, a person at the P
 desktop given back, and nothing more called until a person says "go on". The stop lies in a file, so a new start does not lift it, and callers
 on the same file take turns. It runs on our side (Linux or macOS), never on the PC itself. NOT ITS JOB: to know whether "go on" really came from a person. Whoever wires it must never give go_on to the assistant.
 AT THE START OF A JOB the wiring passes the person's request through go_on too: a person whose hands are still on the PC is waited for only
-in the minute after a go_on; at any other moment a person at work is a stop.
+in the minute after a go_on; at any other moment a person at work is a stop, and so is a person who was there since our last step.
 WHY IT GIVES THE PC BACK AFTER EVERY ACT: while the program holds the PC it sees a touchpad and ordinary keys and says nothing of them. Once it
-has let go, what it saw in the last ten seconds counts as a person. Its leave to work stays, so its notice does not come again."""
+has let go, what it saw in the last ten seconds (its idle_timeout_seconds) counts as a person. Its leave to work stays until a person comes.
+HOW IT KNOWS OF A PERSON WHO HAS GONE AGAIN: the program counts every change of who has the PC ("generation"). Holding it and giving it back are
+two; any other count since we left was not us."""
 import contextlib
 import fcntl
 import json
@@ -86,8 +88,8 @@ class Careful:
     def __init__(self, call, say, stop_file):
         self.call, self.say, self.stop_file, self.sleep, self.clock = call, say, stop_file, time.sleep, time.time
         self.stopped = None  # the same stop in memory, for a disk that does not take it
-        self.hands_file = stop_file + ".hands"  # the time of a "go on", until the person's hands are off the PC, for whichever caller acts next
-        self.hands = 0  # the same in memory, for a disk that does not take it
+        self.last_file = stop_file + ".last"  # what the next caller has to know of the last one, see _last
+        self.last = None  # the same in memory, only while the disk does not take it
         with self._turn():
             pass  # a folder that is not there is refused here, not at the first stop
 
@@ -174,53 +176,101 @@ class Careful:
             self._stop("I cannot see the screen%s: Windows is asking something, or the PC is locked. %s%s" % (" any more" if tool else "", done, LOOK_AT_IT))
         return seen
 
-    def _who_has_it(self):
-        """The program's word for who has the PC, "ready" for nobody. What we or a broken run still hold is given back first."""
-        for _ in range(2):
-            is_error, text = self.call("ControlStatus", {})
-            m = None if is_error else re.search(r'"state": ?"([a-z_]+)"', text)
-            state = m.group(1) if m else "no answer"
-            if state != "ai":
-                break
-            self.call("ControlStatus", {"release": True})
-        return state
+    def _last(self):
+        """go_on: the time of the last "go on", 0 once the person's hands are off. left: the program's count when we left the PC; None = not yet."""
+        if self.last is not None:
+            return self.last
+        try:
+            with open(self.last_file, encoding="utf-8") as f:
+                d = json.load(f)
+            return {"go_on": int(d["go_on"]), "left": None if d["left"] is None else int(d["left"])}
+        except FileNotFoundError:
+            return {"go_on": 0, "left": None}
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            return {"go_on": 0, "left": -9}  # nobody can read it: no wait for a person, and no count that fits
 
-    def _wait_left(self):
-        """Seconds a person still has to let go after a "go on"; 0 without one, or when its time cannot be read."""
-        at = self.hands
-        with contextlib.suppress(OSError, ValueError), open(self.hands_file, encoding="utf-8") as f:
-            at = max(at, int(f.read()))
-        return min(HANDS_WAIT, max(0, at + HANDS_WAIT - self.clock()))
+    def _remember(self, **what):
+        new = {**self._last(), **what}
+        try:
+            with open(self.last_file, "w", encoding="utf-8") as f:
+                json.dump(new, f)
+            self.last = None
+        except OSError:
+            self.last = new
+
+    def _ask(self):
+        is_error, text = self.call("ControlStatus", {})
+        try:
+            d = {} if is_error else json.loads(text)
+            return d["state"], int(d["generation"]), d.get("reason")
+        except (ValueError, KeyError, TypeError):
+            return "no answer", None, None
+
+    def _who_has_it(self):
+        """The program's word for who has the PC, and its reason. "ready" is nobody now and nobody since we left; "changed" is nobody now, but
+        somebody since. What we or a broken run still hold is given back first."""
+        left, ours = self._last()["left"], 0
+        state, count, why = self._ask()
+        if state == "ai":
+            self.call("ControlStatus", {"release": True})
+            state, count, why = self._ask()
+            ours = 2  # taken and given back
+        if state == "ready" and left is not None and count != left + ours:
+            return "changed", why
+        if state == "ready" and count != left:
+            self._remember(left=count)
+        return state, why
 
     def _nobody_at_work(self, tool=None):
-        """Asked before our look, after it, and after the act (tool), because the program guards only some of its tools. After a "go on", which may
-        have been typed on this very PC, it waits for the ten quiet seconds the program needs; at any other moment a person at work is a stop."""
-        waits, state = int(self._wait_left()) // 2, self._who_has_it()
-        while state != "ready" and waits:
-            waits -= 1
+        """Asked before our look, after it, after the act (tool) and after the look behind it. After a "go on", which may have been typed on this
+        very PC, it waits for the quiet seconds the program needs; at any other moment a person at work is a stop."""
+        seconds = min(HANDS_WAIT, max(0, self._last()["go_on"] + HANDS_WAIT - self.clock()))
+        state, why = self._who_has_it()
+        for _ in range(int(seconds) // 2):
+            if state == "ready":
+                break
             self.sleep(2)
-            state = self._who_has_it()
-        self.hands = 0
-        with contextlib.suppress(OSError):
-            os.remove(self.hands_file)
+            state, why = self._who_has_it()
+        if self._last()["go_on"]:
+            self._remember(go_on=0)
         if state == "ready":
             return
         done = "My last step (%s) may have landed in the wrong place. " % tool if tool else "Nothing was pressed or typed. "
         if state in ("user", "takeover_pending"):
             self._stop("Somebody is working at the PC. " + done + OFF)
+        if state == "changed":
+            self._stop(("Somebody seems to have been at the PC while I worked, or it was locked for a moment. " if tool else
+                        "Somebody seems to have been at the PC since my last step; or it was locked, or a step of mine broke off. ") + done + OFF)
         if state == "unavailable":
             self._look(tool)  # a lock that shows is said in better words
-            self._stop("The program on the PC cannot work now: the PC is probably locked, or Windows is asking something. " + done + LOOK_AT_IT)
+            because = "It says: %s. " % why if why else "The PC is probably locked, or Windows is asking something. "
+            self._stop("The program on the PC cannot work now. " + because + done + LOOK_AT_IT)
+        if state == "disabled":
+            self._stop("The program on the PC is set not to watch for people, so I cannot work beside one. %sSomebody has to change that setting ([control] enabled) and say \"go on\"." % done)
         self._stop("The program on the PC does not tell me whether somebody is at work (%s). %s%s" % (state, done, OFF))
 
-    def look(self):
+    @contextlib.contextmanager
+    def _at_the_pc(self):
+        """One turn. A call that breaks off leaves the PC to the person at once; the error goes on to whoever called us."""
         with self._turn():
             self._check()
-            return self._look()
+            try:
+                yield
+            except (Stopped, Failed):
+                raise
+            except Exception:
+                with contextlib.suppress(Exception):
+                    self.call("ControlStatus", {"release": True})
+                raise
+
+    def look(self):
+        with self._at_the_pc():
+            seen = self._look()
+            self._who_has_it()  # in the program's setting "strict" a look takes the PC too; a person who was there is said before the next act
+            return seen
 
     def act(self, tool, args):
-        with self._turn():
-            self._check()
+        with self._at_the_pc():
             self._nobody_at_work()
             self._look()
             self._nobody_at_work()
@@ -228,6 +278,7 @@ class Careful:
             self._stop_if_no_control(is_error, text, "my last step (%s) may be half done, " % tool)
             self._nobody_at_work(tool)
             self._look(tool)
+            self._nobody_at_work(tool)
             if is_error:
                 raise Failed(text)
             return text
@@ -239,8 +290,7 @@ class Careful:
         with self._turn():
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.stop_file)  # if this fails the stop holds, and the person hears of it
-            self.stopped, self.hands = None, int(self.clock())
+            self.stopped = None
+            self._remember(go_on=int(self.clock()), left=None)  # whatever the person did there until now is no surprise
             with contextlib.suppress(OSError):
                 self._note(who=who, words=words)
-                with open(self.hands_file, "w", encoding="utf-8") as f:
-                    f.write(str(self.hands))

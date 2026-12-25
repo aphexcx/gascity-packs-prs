@@ -3,6 +3,7 @@ The answers in recorded/ came from Windows-MCP 0.9.1 on a test laptop; the READM
 import fcntl
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -55,22 +56,39 @@ STATUS_GONE = (False, '{"state":"unavailable","generation":9,"wait_seconds":0.0}
 
 class FakePC:
     """Answers from a list, in order, and writes down what was asked. It stands for the laptop; the answers are the laptop's own.
-    As the program does, it holds the desktop from an act until it is given back, and meanwhile says nothing of a person."""
+    As the program does, it holds the desktop from an act until it is given back, says nothing of a person meanwhile, and counts every change of
+    who has the desktop ("generation")."""
 
     def __init__(self, *answers):
         self.answers, self.asked, self.given_back, self.who_has_it, self.holds, self.all = list(answers), [], 0, [FREE], False, []
+        self.state, self.count, self.strict = "ready", 8, False
+
+    def now(self, state):
+        if state != self.state:
+            self.state, self.count = state, self.count + 1
+
+    def somebody_comes_and_goes(self):
+        self.now("user")
+        self.now("ready")
 
     def __call__(self, tool, args):
         self.all.append("give back" if args.get("release") else tool)
         if (tool, args) == ("ControlStatus", {}):
-            if self.holds:
-                return STATUS_AI
-            return self.who_has_it.pop(0) if len(self.who_has_it) > 1 else self.who_has_it[0]
+            error, text = STATUS_AI if self.holds else self.who_has_it.pop(0) if len(self.who_has_it) > 1 else self.who_has_it[0]
+            state = re.search(r'"state": ?"([a-z_]+)"', text)
+            if state and not error:
+                self.now(state.group(1))
+                text = re.sub(r'"generation": ?\d+', '"generation":%d' % self.count, text)
+            return error, text
         if (tool, args) == ("ControlStatus", {"release": True}):
+            if self.holds:
+                self.now("ready")
             self.given_back, self.holds = self.given_back + 1, False
             return False, '{"state":"ready"}'
         self.asked.append(tool)
-        self.holds = self.holds or tool != "Snapshot"
+        if tool != "Snapshot" or self.strict:
+            self.holds = True
+            self.now("ai")
         return self.answers.pop(0)
 
 
@@ -84,6 +102,11 @@ class WithAStopFile(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.file = os.path.join(folder.name, "stopped.json")
         self.said = []
+
+    def start_anew(self):
+        """No stop and no record of an earlier case: else a case could pass by the one before it."""
+        for name in os.listdir(os.path.dirname(self.file)):
+            os.remove(os.path.join(os.path.dirname(self.file), name))
 
     def caller(self, *answers):
         self.pc = FakePC(*answers)
@@ -139,8 +162,7 @@ class APersonWantsThePC(WithAStopFile):
         for name in ("type_refused_key_held", "type_refused_person_has_it", "type_cut_off_by_person"):
             with self.subTest(name):
                 self.said.clear()
-                if os.path.exists(self.file):
-                    os.remove(self.file)
+                self.start_anew()
                 c = self.caller(OPEN, recorded(name))
                 with self.assertRaises(careful.Stopped):
                     c.act("Type", {"loc": [1, 1], "text": "x"})
@@ -204,8 +226,7 @@ class WhatAStopLeavesBehind(WithAStopFile):
     def test_each_stop_gives_the_desktop_back_once(self):
         for answers in ((LOCKED,), (BLIND,), (OPEN, recorded("type_cut_off_by_person"))):
             with self.subTest(answers[-1][1][:40]):
-                if os.path.exists(self.file):
-                    os.remove(self.file)
+                self.start_anew()
                 c = self.caller(*answers)
                 for n in range(3):
                     with self.assertRaises(careful.Stopped):
@@ -248,8 +269,7 @@ class WhatTheFreshReaderFound(WithAStopFile):
     def test_every_word_of_the_program_for_no_control_is_a_stop(self):
         for code in ("CONTROL_DENIED", "TAKEOVER_PENDING", "CONTROL_UNAVAILABLE", "A_CODE_OF_THE_NEXT_VERSION"):
             with self.subTest(code):
-                if os.path.exists(self.file):
-                    os.remove(self.file)
+                self.start_anew()
                 c = self.caller(OPEN, (True, '{"code": "%s", "status": {"state": "ai"}}' % code), OPEN, OPEN, TYPED, OPEN)
                 for n in range(2):
                     with self.assertRaises(careful.Stopped):
@@ -382,8 +402,7 @@ class WhatTheSecondReadFound(WithAStopFile):
     def test_the_programs_words_stop_in_plain_text_too(self):
         for word in ("USER_CONTROL", "CONTROL_DENIED", "TAKEOVER_PENDING", "CONTROL_UNAVAILABLE", "PHYSICAL_INPUT_HELD"):
             with self.subTest(word):
-                if os.path.exists(self.file):
-                    os.remove(self.file)
+                self.start_anew()
                 c = self.caller(OPEN, (True, "Error calling tool 'Type': %s: user" % word), OPEN)
                 with self.assertRaises(careful.Stopped):
                     c.act(*self.ACT)
@@ -453,7 +472,7 @@ class WhatTheThirdReadFound(WithAStopFile):
         c.go_on("Sam", "go on")
         waited = []
         c.sleep = waited.append
-        self.pc.who_has_it = [USER, FREE, FREE, FREE, USER]  # the act asks three times: before our look, after it, and after the act
+        self.pc.who_has_it = [USER, FREE, FREE, FREE, FREE, USER]  # the act asks four times: before each of our looks and after it
         c.act(*self.ACT)
         with self.assertRaises(careful.Stopped):
             c.act(*self.ACT)
@@ -462,8 +481,7 @@ class WhatTheThirdReadFound(WithAStopFile):
     def test_a_person_at_work_is_a_stop_before_any_tool_also_one_the_program_does_not_guard(self):
         for tool in ("App", "Clipboard", "Type"):
             with self.subTest(tool):
-                if os.path.exists(self.file):
-                    os.remove(self.file)
+                self.start_anew()
                 self.said.clear()
                 c = self.caller(OPEN, TYPED, OPEN)
                 self.pc.who_has_it = [USER]
@@ -587,10 +605,9 @@ class WhatTheFourthReadFound(WithAStopFile):
 
     def test_every_answer_but_a_free_pc_is_a_stop_before_any_tool(self):
         for name, answer in (("no answer", (True, "Error calling tool 'ControlStatus': something new")), ("no answer", (False, "")), ("no answer", (False, "[]")),
-                             ("no answer", (False, '{"generation":9}')), ("no answer", (True, FREE[1])), ("disabled", (False, '{"state":"disabled","enabled":false}'))):
+                             ("no answer", (False, '{"generation":9}')), ("no answer", (True, FREE[1])), ("no answer", (False, '{"state":"ready"}')), ("no answer", (False, '{"state":"ready","generation":null}')), ("odd", (False, '{"state":"odd","generation":9}'))):
             with self.subTest(answer):
-                if os.path.exists(self.file):
-                    os.remove(self.file)
+                self.start_anew()
                 self.said.clear()
                 c = self.caller(OPEN, TYPED, OPEN)
                 self.pc.who_has_it = [answer]
@@ -601,7 +618,7 @@ class WhatTheFourthReadFound(WithAStopFile):
 
     def test_a_take_over_that_has_just_begun_is_a_person(self):
         c = self.caller(OPEN, TYPED, OPEN)
-        self.pc.who_has_it = [(False, '{"state":"takeover_pending"}')]
+        self.pc.who_has_it = [(False, '{"state": "takeover_pending", "generation": 9}')]
         with self.assertRaises(careful.Stopped):
             c.act("App", {})
         self.assertIn("Somebody is working at the PC.", self.said[0])
@@ -619,7 +636,23 @@ class WhatTheFourthReadFound(WithAStopFile):
         with self.assertRaises(careful.Stopped):
             c.act(*self.ACT)
         self.assertEqual(self.pc.asked, ["Snapshot"])
-        self.assertEqual(self.said, ["The program on the PC cannot work now: the PC is probably locked, or Windows is asking something. Nothing was pressed or typed. Somebody has to look at the PC and say \"go on\"."])
+        self.assertEqual(self.said, ["The program on the PC cannot work now. The PC is probably locked, or Windows is asking something. Nothing was pressed or typed. Somebody has to look at the PC and say \"go on\"."])
+
+    def test_a_program_that_says_why_it_cannot_work_is_quoted_instead_of_a_guess(self):
+        c = self.caller(OPEN)
+        self.pc.who_has_it = [(False, '{"state":"unavailable","generation":9,"reason":"TimeoutError: the indicator did not show"}')]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertIn("It says: TimeoutError: the indicator did not show. Nothing", self.said[0])
+        self.assertNotIn("locked", self.said[0])
+
+    def test_a_program_set_not_to_watch_for_people_is_a_stop_that_names_the_setting(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.who_has_it = [(False, '{"state":"disabled","generation":0,"enabled":false}')]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, [])
+        self.assertIn("[control] enabled", self.said[0])
 
     def test_a_pc_locked_during_the_act_is_named_as_locked(self):
         c = self.caller(OPEN, TYPED, LOCKED)
@@ -638,8 +671,7 @@ class WhatTheFourthReadFound(WithAStopFile):
     def test_a_go_on_does_not_wait_for_a_person_who_comes_later(self):
         for later, waits in ((0, 30), (40, 10), (61, 0), (-1000, 30)):  # -1000: the clock was set back
             with self.subTest(later):
-                if os.path.exists(self.file):
-                    os.remove(self.file)
+                self.start_anew()
                 c = self.caller(OPEN, OPEN, TYPED, OPEN)
                 c.clock = lambda: 5000.0
                 c.go_on("Sam", "look")
@@ -651,39 +683,179 @@ class WhatTheFourthReadFound(WithAStopFile):
                 self.pc.who_has_it = [USER]
                 with self.assertRaises(careful.Stopped):
                     c.act(*self.ACT)
-                self.assertEqual(len(waited), waits)
+                self.assertEqual(waited, [2] * waits)
 
-    def test_a_go_on_whose_time_cannot_be_read_is_no_wait(self):
-        for text in ("", "soon", "nan", "inf"):
-            with self.subTest(text):
-                if os.path.exists(self.file):
-                    os.remove(self.file)
-                with open(self.file + ".hands", "w") as f:
-                    f.write(text)
-                c = self.caller(OPEN, TYPED, OPEN)
-                waited = []
-                c.sleep = waited.append
-                self.pc.who_has_it = [USER]
-                with self.assertRaises(careful.Stopped):
-                    c.act(*self.ACT)
-                self.assertEqual(waited, [])
+    def test_a_record_nobody_can_read_is_no_wait_and_no_act(self):
+        for text in ("", "soon", "[]", "{}", '{"go_on": NaN, "left": 8}', '{"go_on": Infinity, "left": 8}', '{"go_on": null, "left": 8}', '{"go_on": 0, "left": "x"}'):
+            for who in (USER, FREE):
+                with self.subTest(text, who=who):
+                    self.start_anew()
+                    with open(self.file + ".last", "w") as f:
+                        f.write(text)
+                    c = self.caller(OPEN, TYPED, OPEN, OPEN)
+                    waited = []
+                    c.sleep = waited.append
+                    self.pc.who_has_it = [who]
+                    with self.assertRaises(careful.Stopped):
+                        c.act(*self.ACT)
+                    self.assertEqual((waited, self.pc.asked), ([], []))
 
     def test_a_person_is_waited_for_after_go_on_also_when_the_disk_refuses_the_time(self):
         c = self.caller(OPEN, TYPED, OPEN)
-        os.mkdir(self.file + ".hands")
+        os.mkdir(self.file + ".last")
         c.go_on("Sam", "go on")
         c.sleep = lambda s: None
         self.pc.who_has_it = [USER, FREE]
         self.assertEqual(c.act(*self.ACT), TYPED[1])
 
     def test_an_error_that_quotes_the_programs_words_is_no_stop(self):
-        for text in ("Error calling tool 'Type': the field holds 'USER_CONTROL' and not the text", "Error calling tool 'App': CONTROL_DENIED: no program of this name",
+        for text in ("the field holds USER_CONTROL: user", "Error calling tool 'Type': the field holds 'USER_CONTROL' and not the text", "Error calling tool 'App': CONTROL_DENIED: no program of this name",
                      "Error calling tool 'App': no window is called CONTROL_DENIED: user", "Error calling tool 'Type': the field says: USER_CONTROL: user name"):
             with self.subTest(text):
+                self.start_anew()
                 c = self.caller(OPEN, (True, text), OPEN)
                 with self.assertRaises(careful.Failed):
                     c.act(*self.ACT)
         self.assertEqual(self.said, [])
+
+
+class WhatTheFifthReadFound(WithAStopFile):
+    """The program forgets a person after ten quiet seconds. Its count of changes does not."""
+    ACT = WhatTheFreshReaderFound.ACT
+    WAS_THERE = "Somebody seems to have been at the PC since my last step; or it was locked, or a step of mine broke off. "
+
+    def after_one_act(self, *answers):
+        c = self.caller(OPEN, TYPED, OPEN, *answers)
+        c.act(*self.ACT)
+        self.pc.asked.clear()
+        return c
+
+    def test_a_person_who_came_and_went_between_two_acts_is_a_stop(self):
+        for tool in ("Type", "App"):
+            with self.subTest(tool):
+                self.start_anew()
+                self.said.clear()
+                c = self.after_one_act(OPEN, TYPED, OPEN)
+                self.pc.somebody_comes_and_goes()
+                with self.assertRaises(careful.Stopped):
+                    c.act(tool, {})
+                self.assertEqual((self.pc.asked, self.said), ([], [self.WAS_THERE + "Nothing was pressed or typed. I have stopped and stay off until somebody says \"go on\"."]))
+
+    def test_a_new_start_knows_of_the_person_too(self):
+        self.after_one_act()
+        pc = self.pc
+        pc.somebody_comes_and_goes()
+        with self.assertRaises(careful.Stopped):
+            careful.Careful(pc, self.said.append, self.file).act(*self.ACT)
+        self.assertEqual(pc.asked, [])
+
+    def test_a_look_in_between_does_not_make_us_forget_the_person(self):
+        c = self.after_one_act(OPEN, OPEN, TYPED, OPEN)
+        self.pc.somebody_comes_and_goes()
+        c.look()
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, ["Snapshot"])
+
+    def test_ten_acts_in_a_row_with_nobody_there_are_no_stop(self):
+        for strict in (False, True):
+            with self.subTest(strict=strict):
+                self.start_anew()
+                c = self.caller(*[OPEN, TYPED, OPEN] * 5, OPEN, *[OPEN, TYPED, OPEN] * 5)
+                self.pc.strict = strict
+                for n in range(5):
+                    c.act(*self.ACT)
+                self.assertFalse(self.pc.holds)
+                c.look()
+                self.assertFalse(self.pc.holds, "a look in the setting strict takes the PC and has to give it back")
+                for n in range(5):
+                    c.act(*self.ACT)
+                self.assertEqual(self.said, [])
+
+    def test_a_person_who_touched_right_before_the_act_and_let_the_notice_run_out_is_a_stop_after_it(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        real = self.pc.__class__.__call__
+
+        def pc(tool, args):
+            if tool == "Type":
+                self.pc.somebody_comes_and_goes()  # the program asks with its notice, nobody touches it for ten seconds, and it types
+            return real(self.pc, tool, args)
+        c.call = pc
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.said, ["Somebody seems to have been at the PC while I worked, or it was locked for a moment. My last step (Type) may have landed in the wrong place. I have stopped and stay off until somebody says \"go on\"."])
+
+    def test_a_person_who_comes_during_the_look_behind_the_act_is_a_stop(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        self.pc.who_has_it = [FREE, FREE, FREE, USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+
+    def test_after_go_on_it_does_not_matter_what_the_person_did_there(self):
+        c = self.after_one_act(OPEN, TYPED, OPEN)
+        self.pc.somebody_comes_and_goes()
+        c.go_on("Sam", "now the next one")
+        self.assertEqual(c.act(*self.ACT), TYPED[1])
+
+    def test_a_go_on_that_another_process_used_up_is_used_up_here_too(self):
+        pc = FakePC(OPEN, TYPED, OPEN, OPEN, TYPED, OPEN)
+        a, b = careful.Careful(pc, self.said.append, self.file), careful.Careful(pc, self.said.append, self.file)
+        a.go_on("Sam", "go on")
+        b.act(*self.ACT)
+        waited = []
+        a.sleep = waited.append
+        pc.who_has_it = [USER]
+        with self.assertRaises(careful.Stopped):
+            a.act(*self.ACT)
+        self.assertEqual(waited, [])
+
+    def test_a_record_that_can_no_longer_be_written_does_not_wait_twice(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        c.go_on("Sam", "go on")
+        os.chmod(self.file + ".last", 0o400)
+        waited = []
+        c.sleep = waited.append
+        self.pc.who_has_it = [FREE, USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual((waited, self.pc.asked), ([], ["Snapshot"]))
+
+    def test_a_failed_act_with_a_person_there_is_a_stop_and_no_failure(self):
+        c = self.caller(OPEN, (True, "Error calling tool 'Type': element not found"), OPEN)
+        self.pc.who_has_it = [FREE, FREE, USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+
+    def test_a_call_that_breaks_off_leaves_the_pc_to_the_person_and_is_a_stop_at_the_next_act(self):
+        c = self.caller(OPEN, OPEN, TYPED, OPEN)
+        real = self.pc.__class__.__call__
+
+        def pc(tool, args):
+            if tool == "Type":
+                self.pc.holds = True
+                self.pc.now("ai")
+                raise TimeoutError("the line dropped")
+            return real(self.pc, tool, args)
+        c.call = pc
+        with self.assertRaises(TimeoutError):
+            c.act(*self.ACT)
+        self.assertFalse(self.pc.holds)
+        c.call = self.pc
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, ["Snapshot"])
+        self.assertIn("a step of mine broke off", self.said[0])
+
+    def test_a_line_that_is_dead_altogether_shows_its_own_error(self):
+        def pc(tool, args):
+            raise TimeoutError("the giving back" if args else "the first call")
+        with self.assertRaisesRegex(TimeoutError, "the first call"):
+            careful.Careful(pc, self.said.append, self.file).act(*self.ACT)
+
+    def test_a_word_of_the_program_that_is_the_whole_answer_is_a_stop(self):
+        c = self.caller(OPEN, (True, "USER_CONTROL: user"), OPEN)
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
 
 
 if __name__ == "__main__":

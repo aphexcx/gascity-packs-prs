@@ -6,42 +6,51 @@ An assistant can work on a Windows PC through [Windows-MCP](https://github.com/C
 
 ## What it does
 
-- It looks at the screen before and after every act. Before our look, right before the act and right after it, it asks Windows-MCP whether somebody is working at the PC.
+- It looks at the screen before and after every act. Before and after each of these looks it asks Windows-MCP whether somebody is working at the PC.
 - It gives the PC back after every act. While Windows-MCP holds the PC it sees a touchpad and ordinary keys and says nothing of them. Once it has let go, what it saw in the last ten seconds counts as a person.
+- It notices a person who came and went between two acts. Windows-MCP counts every change of who has the PC, and any change that was not ours is a stop. A PC that was locked in between is one too.
 - It stops when the PC is locked, when Windows asks for more rights, when it cannot see the screen, when Windows-MCP reports a person at the PC or gives no clear answer, and when a person says no.
 - It says a stop once, in plain words, and gives the desktop back to the person.
 - After a stop it calls nothing until a person says "go on", also after a new start. The stop lies in a file.
 - Two callers on the same file take turns.
+- When a call breaks off, it gives the PC back and passes the error on. If it broke off in the middle of a mouse or keyboard act, the next act is a stop.
 
 ## Using it
 
 ```python
-c = Careful(call, say, stop_file)   # call(tool, args) -> (is_error, text); say(line) tells the assistant
+c = Careful(call, say, stop_file)   # call(tool, args) -> (is_error, text), raises when the line breaks; say(line) tells the assistant
 c.go_on("Sam", "fill in the ten orders")   # the person's request, at the start of a job and after a stop
 c.act("Click", {"loc": [1800, 900]})
 ```
 
 **Never give `go_on` to the assistant.** `careful.py` cannot know who calls it. Put it behind a person's message or a button.
 
-In the 60 seconds after a `go_on` it waits for the person's hands to leave the PC. At any other moment a person at work is a stop. Each act costs two looks and five short calls more.
+**Pass every new request of a person through `go_on`,** not only the first. A person who used the PC since the last act is a stop until then. In the 60 seconds after it the caller waits for the person's hands to leave the PC. At any other moment a person at work is a stop.
+
+**One PC, one stop file.** The files beside it (`.last`, `.turn`, `.history`) belong to it. Giving the PC back ends the hold of every program that works through the same Windows-MCP, so nothing else may work there beside this caller.
+
+**The person sees a notice.** Before the first mouse or keyboard act, and again after each time a person had the PC, Windows-MCP shows a ten-second countdown with a way to say no. Such an act takes ten seconds longer.
+
+Each act costs two looks and up to six short calls more.
 
 It runs on Linux and macOS, not on the PC.
 
 ## What it cannot do
 
-1. **Stop in the middle of an act for a touchpad or an ordinary key.** The act that is under way ends first. Then comes the stop, and it says that the last step may have landed in the wrong place. Windows-MCP itself breaks an act off only for a mouse moved far enough and for Ctrl, Alt, Shift and Backspace together. Keep the acts short: Windows-MCP looks back ten seconds, so a touch at the start of a longer act is missed.
+1. **Stop in the middle of an act for a touchpad or an ordinary key.** The act that is under way ends first. Then comes the stop, and it says that the last step may have landed in the wrong place. Windows-MCP itself breaks an act off only for a mouse moved far enough and for Ctrl, Alt, Shift and Backspace together. Keep the acts short: Windows-MCP looks back ten seconds, so a touch at the start of a longer act is missed. The ten seconds are its setting `idle_timeout_seconds`; a smaller number there makes this caller miss more.
 2. **Promise that a touchpad or a finger counts on every PC.** On the test laptop version 0.9.1 typed on through a touchpad, a finger on the touch screen and an ordinary letter key. With this caller, Windows-MCP's own code turns a pointer movement or a key that Windows reports as a person's into a stop. Whether Windows reports a touchpad and a finger that way has not been seen yet.
 3. Hold a stop over a new start when the disk refused the note. The stop's words say so.
 4. Be sure of a lock screen in another language. When it covers the whole screen the caller says "probably locked". By its code Windows-MCP also answers "unavailable" while Windows is locked or asks for rights, and that is a stop in any language. It has not been seen on a PC yet.
 5. Tell a locked PC from a click on the empty desktop when no window is in front. Both are a stop.
+6. Tell a person who has gone again from a fault of Windows-MCP itself. A fault there also changes the count, and that is a stop without need.
 
-Windows-MCP guards mouse, keyboard and form tools itself. In its setting `relaxed`, which the test laptop had, it does not guard the others, among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). The caller asks before each of them, whatever the setting.
+Windows-MCP guards mouse, keyboard and form tools itself. In its setting `relaxed`, which the test laptop had, it does not guard the others, among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). The caller asks before each of them, whatever the setting. The setting `strict` has not been tried on a PC.
 
 ## Tests
 
 ```sh
 python3 -m pytest windows-hands/tests -q
-python3 -B windows-hands/tests/mutants.py    # by hand, about four minutes
+python3 -B windows-hands/tests/mutants.py    # by hand, a few minutes
 ```
 
 `tests/recorded/` holds what Windows-MCP 0.9.1 answered on a test laptop (Windows 10 Pro, English) on 2026-12-25. Taken out for this repository: the time of each answer, and in the UI tree everything below a window except the lock screen's own lines. One program's name in a window title is replaced by an invented one of the same length. `careful.py` reads each one as it read the original.
