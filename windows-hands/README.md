@@ -6,8 +6,9 @@ An assistant can work on a Windows PC through [Windows-MCP](https://github.com/C
 
 ## What it does
 
-- It looks at the screen before and after every act, and asks before every act whether somebody is working at the PC.
-- It stops when the PC is locked, when Windows asks for more rights, when it cannot see the screen, when Windows-MCP reports a person at the PC, and when a person says no.
+- It looks at the screen before and after every act. Before our look, right before the act and right after it, it asks Windows-MCP whether somebody is working at the PC.
+- It gives the PC back after every act. While Windows-MCP holds the PC it sees a touchpad and ordinary keys and says nothing of them. Once it has let go, what it saw in the last ten seconds counts as a person.
+- It stops when the PC is locked, when Windows asks for more rights, when it cannot see the screen, when Windows-MCP reports a person at the PC or gives no clear answer, and when a person says no.
 - It says a stop once, in plain words, and gives the desktop back to the person.
 - After a stop it calls nothing until a person says "go on", also after a new start. The stop lies in a file.
 - Two callers on the same file take turns.
@@ -22,22 +23,19 @@ c.act("Click", {"loc": [1800, 900]})
 
 **Never give `go_on` to the assistant.** `careful.py` cannot know who calls it. Put it behind a person's message or a button.
 
-After a `go_on` it waits up to 60 seconds for the person's hands to leave the PC. At any other moment a person at work is a stop. Each act costs two looks and one question more.
+In the 60 seconds after a `go_on` it waits for the person's hands to leave the PC. At any other moment a person at work is a stop. Each act costs two looks and five short calls more.
 
 It runs on Linux and macOS, not on the PC.
 
 ## What it cannot do
 
-1. **Notice a person whom Windows-MCP does not notice.** On the test laptop version 0.9.1 typed on through a touchpad, a finger on the touch screen and an ordinary letter key. The laptop's pointing stick, Ctrl, Alt, Shift and Backspace did stop it.
-2. Hold a stop over a new start when the disk refused the note. The stop's words say so.
-3. Be sure of a lock screen in another language. When it covers the whole screen the caller says "probably locked". One that is neither named, nor on top, nor blind is not seen.
-4. Guard every tool. Before an act only the answer "user" counts as a person at work, so an error or an empty answer lets the act through. Mouse, keyboard and form tools Windows-MCP itself refuses while a person has the PC. The others it does not refuse in its setting `relaxed`, which the test laptop had: among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). Its setting `strict` covers every tool; that is not tried.
+1. **Stop in the middle of an act for a touchpad or an ordinary key.** The act that is under way ends first. Then comes the stop, and it says that the last step may have landed in the wrong place. Windows-MCP itself breaks an act off only for a mouse moved far enough and for Ctrl, Alt, Shift and Backspace together. Keep the acts short: Windows-MCP looks back ten seconds, so a touch at the start of a longer act is missed.
+2. **Promise that a touchpad or a finger counts on every PC.** On the test laptop version 0.9.1 typed on through a touchpad, a finger on the touch screen and an ordinary letter key. With this caller, Windows-MCP's own code turns a pointer movement or a key that Windows reports as a person's into a stop. Whether Windows reports a touchpad and a finger that way has not been seen yet.
+3. Hold a stop over a new start when the disk refused the note. The stop's words say so.
+4. Be sure of a lock screen in another language. When it covers the whole screen the caller says "probably locked". By its code Windows-MCP also answers "unavailable" while Windows is locked or asks for rights, and that is a stop in any language. It has not been seen on a PC yet.
+5. Tell a locked PC from a click on the empty desktop when no window is in front. Both are a stop.
 
-Three small faults are known and stay for the next change:
-
-- After a `go_on` that only looks follow, the next person at the PC is waited for, up to 60 seconds, and not a stop at once.
-- A failed act whose error happens to quote one of Windows-MCP's words for "a person has it" is said as "Somebody has taken the PC".
-- "No window is in front" also comes when somebody has clicked on the empty desktop: a stop without need.
+Windows-MCP guards mouse, keyboard and form tools itself. In its setting `relaxed`, which the test laptop had, it does not guard the others, among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). The caller asks before each of them, whatever the setting.
 
 ## Tests
 
