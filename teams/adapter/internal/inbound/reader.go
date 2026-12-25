@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -57,6 +58,8 @@ type Reader struct {
 	registered       bool
 	wait             time.Duration // what Microsoft's last refusal asked for
 	now              func() time.Time
+	up               func() time.Duration // how long this process has run, whatever the clock says
+	mark             atomic.Int64         // up at the last good POST or PATCH
 	isRoot           func(fs.FileInfo) bool
 	sync             func(*os.File) error // tests of many hours leave it out
 	s                state
@@ -67,7 +70,9 @@ type Reader struct {
 }
 
 func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
-	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, isRoot: ownedByRoot, sync: (*os.File).Sync,
+	start := time.Now()
+	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, up: func() time.Duration { return time.Since(start) },
+		isRoot: ownedByRoot, sync: (*os.File).Sync,
 		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys},
 		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != ""}}
 }
@@ -87,6 +92,8 @@ func (r *Reader) Status() Status {
 		// However fresh the last good call is.
 		st.NotHearing = "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive"
 		st.Since = st.Expires
+	case st.Confirmed.After(r.now()):
+		st.NotHearing = "The box's clock was set back, so the age of Microsoft's last confirmation is not known; messages may not arrive"
 	case r.silent(st.Confirmed):
 		st.NotHearing = "Microsoft has not confirmed the subscription since " + st.Confirmed.Format(time.RFC3339) + "; messages may not arrive"
 		st.Since = st.Confirmed.Add(quietAfter)

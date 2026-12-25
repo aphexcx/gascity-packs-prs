@@ -1,7 +1,9 @@
 package inbound
 
 import (
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -53,4 +55,108 @@ func TestARequestLongAfterTheLastCallIsAnsweredAtOnce(t *testing.T) {
 			t.Errorf("%v after the last call: %d renewals, want %d, and %d rows left", tc.after, f.count(renew), tc.want, len(f.rows))
 		}
 	}
+}
+
+// moved runs the service on a box clock that the test can move. Microsoft and
+// the key holder keep the true time.
+func (q *quiet) moved(shift *atomic.Int64) {
+	q.stop()
+	q.begin(func() time.Time { return time.Now().Add(time.Duration(shift.Load())) })
+}
+
+// apart is the longest time between two confirmations since then.
+func (q *quiet) apart(from time.Time) time.Duration {
+	last, longest := from, time.Duration(0)
+	for _, c := range append(q.confirmed, confirmation{at: time.Now()}) {
+		if c.at.After(from) {
+			longest = max(longest, c.at.Sub(last))
+		}
+		last = c.at
+	}
+	return longest
+}
+
+// However the box's clock is set, Microsoft hears from the box in time.
+func TestAClockThatIsSet(t *testing.T) {
+	for _, by := range []time.Duration{-10 * time.Minute, -20 * time.Minute, -40 * time.Minute, -2 * time.Hour, 40 * time.Minute} {
+		for _, age := range []time.Duration{5 * time.Minute, 25 * time.Minute} {
+			t.Run(fmt.Sprintf("%v at %v", by, age), func(t *testing.T) {
+				inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+					var shift atomic.Int64
+					q.moved(&shift)
+					q.pass(age - time.Second)
+					q.line()
+					q.pass(time.Second)
+					last := q.confirmed[len(q.confirmed)-1].at
+					shift.Store(int64(by))
+					q.events = nil
+					for i := range 20 {
+						q.pass(5 * time.Minute)
+						if !q.hears() {
+							t.Fatalf("Microsoft was quiet %d minutes after the move, the status said %v", 5*(i+1), q.words())
+						}
+						q.line()
+					}
+					if apart := q.apart(last); apart > 30*time.Minute {
+						t.Errorf("%v without a confirmation", apart)
+					}
+					if n := q.count(renew); n > 6 {
+						t.Errorf("%d renewals in 100 minutes", n)
+					}
+					q.pass(6 * time.Minute)
+					if got := q.arrived(); !slices.Equal(got, numbers(21)) {
+						t.Errorf("gc got %v", got)
+					}
+				})
+			})
+		}
+	}
+}
+
+// The clock is set back while the service is off, for longer than Microsoft's
+// patience. Nobody can say how old the last good call is, so the renewal
+// comes at once and what was written meanwhile is read.
+func TestAClockSetBackWhileTheServiceWasOff(t *testing.T) {
+	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+		var shift atomic.Int64
+		q.moved(&shift)
+		q.pass(time.Minute)
+		q.line()
+		q.pass(6 * time.Minute)
+		q.stop()
+		q.pass(90 * time.Minute)
+		q.line()
+		shift.Store(int64(-3 * time.Hour))
+		q.fail = renew
+		q.moved(&shift)
+		want := "The box's clock was set back, so the age of Microsoft's last confirmation is not known; messages may not arrive"
+		if s := q.words(); s["not_hearing"] != want || s["not_hearing_since"] != nil {
+			t.Errorf("before the renewal the status says %v", s)
+		}
+		q.fail = ""
+		q.pass(time.Minute)
+		if got := q.arrived(); !slices.Equal(got, numbers(2)) || q.words()["not_hearing"] != nil {
+			t.Errorf("gc got %v, status %v", got, q.words())
+		}
+	})
+}
+
+// The clock is set back while a renewal waits for its next try.
+func TestAClockSetBackDoesNotHoldTheNextTry(t *testing.T) {
+	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+		var shift atomic.Int64
+		q.moved(&shift)
+		q.fail = renew
+		q.pass(30 * time.Minute)
+		if len(q.tried) < 2 {
+			t.Fatal("no failed renewal")
+		}
+		shift.Store(int64(-40 * time.Minute))
+		q.fail = ""
+		n := len(q.confirmed)
+		q.pass(time.Minute)
+		if len(q.confirmed) != n+1 {
+			t.Errorf("a minute after Microsoft was back: %d good renewals", len(q.confirmed)-n)
+		}
+	})
 }

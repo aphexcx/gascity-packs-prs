@@ -100,6 +100,8 @@ func setup(t *testing.T) *fixture {
 func (f *fixture) restart() {
 	f.r = New(f.cfg, f.src, slog.New(slog.NewTextHandler(&f.log, nil)))
 	f.r.now = func() time.Time { return f.now }
+	start := f.now
+	f.r.up = func() time.Duration { return f.now.Sub(start) }
 	f.r.keys.endpoint = f.cfg.GraphBase + "/keys"
 }
 func (f *fixture) poll() {
