@@ -33,8 +33,8 @@ func TestPostCompanyMessageRejectsInvalidAsyncCorrelation(t *testing.T) {
 				deliverClient: srv.Client(),
 			}
 			result := g.postCompanyMessage(TargetDelivery{Session: "ollie"}, "hello")
-			if result.disposition != postDefinitive {
-				t.Fatalf("disposition = %v, want definitive rejection", result.disposition)
+			if result.disposition != postUnknown { // gc took it and named no request
+				t.Fatalf("disposition = %v, want an unknown end", result.disposition)
 			}
 		})
 	}
@@ -140,8 +140,14 @@ func TestCompanyAsyncMessageFailureDoesNotEmitDeliveredAck(t *testing.T) {
 	if receipt == nil {
 		t.Fatal("receipt missing")
 	}
-	if receipt.Status != ingressStatusFailed {
-		t.Fatalf("receipt status = %q, want failed", receipt.Status)
+	if receipt.Status != ingressStatusRouting {
+		t.Fatalf("receipt status = %q, want routing: gc's failure does not say that the text is not in the pane", receipt.Status)
+	}
+	h.gw.now = func() time.Time { return time.Now().Add(companyLateNoticeMaxAge + time.Minute) }
+	h.gw.sweepOnce()
+	h.wait()
+	if receipt, err = h.receipts.Get(origin); err != nil || receipt.Status != ingressStatusFailed {
+		t.Fatalf("receipt status = %q err=%v, want failed after a day without proof", statusOf(receipt), err)
 	}
 	calls, replies := spy.snapshot()
 	warned := false
