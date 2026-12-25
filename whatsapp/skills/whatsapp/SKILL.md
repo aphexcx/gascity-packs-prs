@@ -276,7 +276,8 @@ again.
 
 A voice note carries its transcript under `[voice note transcript: <name>]`,
 or a line saying where it was saved and that it was `not transcribed`, with
-the reason. If it was not transcribed, say so and ask them to type it.
+the reason. If it was not transcribed and this city's CLAUDE.md has a rule for
+voice notes, follow that rule. Otherwise say so and ask them to type it.
 
 A reaction arrives as `[reaction <emoji> to <message id>]` and rarely needs
 an answer.
