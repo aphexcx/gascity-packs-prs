@@ -523,11 +523,22 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				td.Session = pt.Session
 				td.City = pt.City
 				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
+				// A view frozen for the old session never describes the new one;
+				// the next POST freezes a view of its own.
+				td.View = nil
 				delete(cur.Targets, key)
 				key = companyBoundTargetKeyPrefix + pt.Session
 			} else if td.City != pt.City {
 				// Same session, city qualifier moved: update the city but keep the
 				// key and IdempotencyKey (gc dedups a re-post to the same session).
+				// The view was frozen for the old city (its whole-command decision
+				// and its turn-rules claim): drop it, re-arming that claim, so the
+				// next POST freezes one for the new city. The receipt keeps it:
+				// nothing else says what the failed attempt's body held.
+				if td.View != nil {
+					td.PastViews = append(td.PastViews, companyPastView{City: td.City, View: td.View})
+				}
+				td = g.dropCompanyView(td)
 				td.City = pt.City
 			}
 			// A same-session re-resolution leaves the IdempotencyKey untouched.

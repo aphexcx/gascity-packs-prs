@@ -247,6 +247,9 @@ gc gchat react --message spaces/<id>/messages/<id> --emoji 👀
 
 When Google refuses a send, reaction, or join, check `google_http_status`, `google_status`, and `google_reason` beside `failure_kind` in the command's JSON output (stderr on failed reactions) or the adapter log; a 403 in a chat that is already joined and readable is not a sign-in fault by itself, so inspect Google's status and reason before concluding whether the refusal is space-specific, policy, scope, or Chat app configuration.
 
+- **A new direct chat that answers `auth`** to an answer or a reaction, or `join` with `not_available` or a 403, is not a broken sign-in: the person's messages reach you, but the chat waits for your Accept.
+- **The way through:** open chat.google.com in your own browser, signed in as yourself, open the message request from the person who wrote, check the person's address and not only the name, press Accept once, then answer with a new message. A colleague needs no owner's yes; a room or a person outside your organization does.
+
 Keep replies short and plain; Chat is conversation, not a report. Markdown
 (`**bold**`, `*italic*`, `` `code` ``, fenced blocks, `- lists`,
 `[links](https://...)`) is converted to Chat's formatting; messages longer
