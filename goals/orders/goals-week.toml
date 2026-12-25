@@ -10,6 +10,6 @@ description = "Once a week, tell the mayor when a goal of the owner's has no lin
 scope = "city"
 trigger = "cooldown"
 interval = "1h"
-# One call to the site (20 seconds) and one mail (a minute) at the most.
+# One call to the site (20 seconds) and one mail (two minutes) at the most.
 timeout = "3m"
 exec = '"$PACK_DIR/bin/run.sh" remind'
