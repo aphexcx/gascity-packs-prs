@@ -351,7 +351,8 @@ to `mentions` for one account leaves its other messages to the other account.
 
 **What the two share** is the folder `<city>/.gc/gchat-accounts`: the services'
 names, account names, Chat user ids, subscriptions and space ids, and for
-thirty days which service told a message and which one last wrote in a thread.
+thirty days which service told or wrote a message and which one last wrote in a thread.
+When a second account comes, the first one writes down its last day.
 It holds no secret, no text and no address, and does not exist in a city with
 one account. Uploads come from the one `upload_root`; received files go to
 `.gc/gchat-2-media`. Two services with the same account name, subscription or
@@ -363,9 +364,8 @@ another limit than the first. Google's cures are the same: that admin marks the
 OAuth client as trusted and ticks "Exempt Trusted apps", or a key holder mints
 the tokens.
 
-**To take it out**, remove the import and reload, then delete
-`.gc/gchat-accounts/gchat-2.json`. The first account then tells every message
-again. Its own folder keeps the sign-in until you revoke it at Google; the two
+**To take it out**, remove the import and reload, then delete the folder
+`.gc/gchat-accounts`. The first account then tells every message again. Its own folder keeps the sign-in until you revoke it at Google; the two
 accounts can share one OAuth client, so revoke as the second user only.
 
 ## Secrets and settings

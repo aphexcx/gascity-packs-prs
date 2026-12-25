@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/fakes/fakegoogle"
+	"gchat-adapter/internal/ledger"
 
 	api "google.golang.org/api/chat/v1"
 )
@@ -85,6 +87,58 @@ func TestTheFirstAccountAnswersOnceASecondIsThere(t *testing.T) {
 
 // The other account must know whose tag it is from the first message on, not
 // from the next look at the folder on.
+// Before the second account existed nothing was written down. The first one
+// does it when they meet, before the second one goes on.
+func TestWhatTheFirstAccountDidAloneIsItsOwn(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, accounts.DefaultService, "one")
+	l := ledger.New()
+	now := time.Now().UTC()
+	l.Spaces["spaces/room"] = &ledger.SpaceState{Kind: "room", Wake: "all", JoinedAt: now.Add(-time.Hour), MessageCursor: now, EventCursor: now}
+	add := func(id, reason string, mine bool, at time.Time) {
+		name := "spaces/room/messages/" + id
+		l.Messages[name] = &ledger.MessageState{Mine: mine, Revision: at}
+		if reason != "" {
+			l.Changes[name] = &ledger.ChangeState{ID: name, Space: "spaces/room", Message: name, Kind: "message.created", Status: "committed", Reason: reason, Created: at}
+		}
+	}
+	add("told", "delivered", false, now)
+	add("mine", "own", true, now)
+	add("sent", "", true, now) // posted, and Google's event of it not seen
+	add("left-alone", "wake_policy", false, now)
+	add("long-ago", "delivered", false, now.Add(-2*alone))
+	for i := range 500 {
+		add(fmt.Sprintf("m%d", i), "delivered", false, now)
+	}
+	if err := l.Save(f.cfg.Endpoints.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.MarkEstablished(f.cfg.SecretsDir); err != nil {
+		t.Fatal(err)
+	}
+	f.startOptions(t, Options{accountsTick: 10 * time.Millisecond})
+	f.health(t, "ready", 10*time.Second)
+	if err := accounts.Open(city, "gchat-2", nil).Announce(accounts.Account{Name: "two", UserID: "users/2", Subscription: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	met := time.Now()
+	for { // the second service goes on when this file is there
+		if _, err := os.Stat(filepath.Join(shared(city), "gchat.json")); err == nil {
+			break
+		}
+		if time.Since(met) > 9*time.Second {
+			t.Fatal("the second service would not have waited so long")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Logf("written down in %s", time.Since(met).Round(time.Millisecond))
+	for id, want := range map[string]string{"told": "gchat", "mine": "gchat", "sent": "gchat", "m499": "gchat", "left-alone": "", "long-ago": ""} {
+		if got, _ := os.ReadFile(filepath.Join(shared(city), "told/room", id)); string(got) != want {
+			t.Errorf("%s is held for %q, want %q", id, got, want)
+		}
+	}
+}
+
 func TestTheUserIDIsToldBeforeTheFirstMessage(t *testing.T) {
 	city := t.TempDir()
 	f := inCity(t, city, "gchat-2", "two")

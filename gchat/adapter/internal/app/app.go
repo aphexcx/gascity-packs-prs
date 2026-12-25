@@ -64,6 +64,8 @@ type application struct {
 	stateDir              string
 	accounts              *accounts.Book
 	clashWarned           atomic.Bool
+	announceMu            sync.Mutex // excludes a second announce, and guards met
+	met                   bool       // the first service knows of a second one
 	cfg                   *config.Config
 	opts                  Options
 	log                   *slog.Logger

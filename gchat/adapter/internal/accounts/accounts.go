@@ -298,7 +298,7 @@ func (b *Book) Wrote(message, thread string, at time.Time, peers []Account) {
 		return
 	}
 	var err error
-	if space, id, ok := split(message); ok {
+	if space, id, ok := split(message); ok && b.read("told/"+space+"/"+id) == "" {
 		_, err = b.claim("told/"+space+"/"+id, b.service)
 	}
 	if space, id, ok := split(thread); ok && !at.IsZero() {
