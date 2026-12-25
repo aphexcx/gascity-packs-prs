@@ -916,5 +916,86 @@ class WhatTheFifthReadFound(WithAStopFile):
             c.act(*self.ACT)
 
 
+class WhatTheTwoReadsOfThePackFound(WithAStopFile):
+    ACT = WhatTheFreshReaderFound.ACT
+
+    def kim(self, *_):
+        """A stop from another process."""
+        careful.Careful(FakePC(), lambda line: None, self.file).stop("Kim said stop.")
+
+    def test_a_stop_while_it_waits_for_a_persons_hands_holds_for_the_act_that_waits(self):
+        for what in ("act", "look"):
+            with self.subTest(what):
+                self.start_anew()
+                c = self.caller(OPEN, TYPED, OPEN)
+                c.go_on("Sam", "go on")
+                self.pc.who_has_it = [USER, USER, FREE]
+                c.sleep = self.kim
+                with self.assertRaisesRegex(careful.Stopped, "Kim said stop"):
+                    c.act(*self.ACT) if what == "act" else c.look()
+                self.assertEqual(self.pc.asked, [])
+
+    def test_a_stop_while_it_waits_ends_the_waiting(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        c.go_on("Sam", "go on")
+        self.pc.who_has_it = [USER]
+        waited = []
+        c.sleep = lambda s: (waited.append(s), self.kim())
+        with self.assertRaisesRegex(careful.Stopped, "Kim said stop"):
+            c.act(*self.ACT)
+        self.assertEqual(len(waited), 1)
+
+    def test_a_stop_during_the_look_before_the_act_holds_for_the_act(self):
+        c = self.caller(OPEN, TYPED, OPEN)
+        pc = c.call
+
+        def call(tool, args):
+            answer = pc(tool, args)
+            if tool == "Snapshot":
+                self.kim()
+            return answer
+        c.call = call
+        with self.assertRaisesRegex(careful.Stopped, "Kim said stop"):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, ["Snapshot"])
+        self.assertFalse(self.pc.holds)
+
+    def test_a_look_waits_for_a_persons_hands_after_a_go_on(self):
+        """The pack begins every call with a look, and the program's own setting makes a look wait for a free PC too."""
+        c = self.caller(OPEN, OPEN, TYPED, OPEN)
+        c.go_on("Sam", "go on")
+        waited = []
+        c.sleep = waited.append
+        self.pc.who_has_it = [USER, USER, FREE]
+        c.look()
+        self.assertEqual((waited, self.pc.asked), ([2, 2], ["Snapshot"]))
+        self.assertEqual(c.act(*self.ACT), TYPED[1])
+        self.assertEqual(self.said, [])
+
+    def test_what_belongs_to_the_window_in_front(self):
+        def look(opened, *branches):
+            rows = "".join("%s        3  Normal       1220       959    131448\n" % o for o in opened)
+            return ("    Focused Window:\n    Name  Depth\n------  -----\nDemo        1  Normal       1220       959    7\n\n    Opened Windows:\n    Name  Depth\n------  -----\n"
+                    + rows + "\n\nUI Tree:\ndesktop\n" + "\n".join(branches))
+        front = careful.Front("Demo", 1, (1220, 959))
+        ours, theirs = '├── window "Demo"\n│   └── text "MARK"', '└── window "Other"\n    └── text "MARK"'
+        self.assertIn("MARK", careful.own_words(look([], ours, theirs), front))
+        self.assertIn("MARK", careful.own_words(look(["Other", "Demo 2"], ours, theirs), front))
+        self.assertIn("MARK", careful.own_words(look([], ours.replace('"Demo"', '" Demo "'), theirs), front))  # the table cuts a title's outer spaces
+        # a window that does not answer is left out of the tree: the branch of that name may then be another one's
+        for text in (look(["Demo"], ours), look([], ours, ours), look(["Other"], theirs), look([])):
+            self.assertEqual(careful.own_words(text, front), "Demo", text)
+
+    def test_a_look_waits_only_after_a_go_on(self):
+        c = self.caller(OPEN, OPEN)
+        c.go_on("Sam", "go on")
+        c.look()
+        waited = []
+        c.sleep = waited.append
+        self.pc.who_has_it = [USER]
+        c.look()
+        self.assertEqual(waited, [])
+
+
 if __name__ == "__main__":
     unittest.main()

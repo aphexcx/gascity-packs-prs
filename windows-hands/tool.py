@@ -2,6 +2,7 @@
 Every look and every act goes through careful.py. Runs on macOS and Linux with Python 3.9 or newer, nothing to install."""
 import argparse
 import contextlib
+import fcntl
 import http.client
 import ipaddress
 import json
@@ -14,6 +15,7 @@ import careful
 import eyes
 import road
 import sheet
+import strip
 import wire
 
 FAILED, STOPPED, WRONG_WINDOW, NOT_SAFE = 6, 7, 8, 9
@@ -22,11 +24,16 @@ IDLE_SECONDS = 30.0
 PORT = 8000  # where the program listens on the PC, its own default
 NOT_BEGUN = "1970-01-01T00:00:00Z"  # older than any message: the request may have come before the set-up
 TASK, WRONG_FIELD = "task.json", "wrong-field.json"
+CARET = 4  # so many columns of the screen a blinking caret may change
 NOTHING_COPIED = "windows-hands: nothing was copied"
 OFFICE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # line breaks of every kind, tabs and the like
+ENDED = "The work on this PC has ended. A new set-up begins it again."
 STEPS = {"click": 2, "type": 3, "empty": 2, "key": 1, "front": 0}  # a step's name and how many words follow it
-KEYS = {"tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"}  # they move and change nothing; others a person names
+KEYS = {"tab", "shift+tab"}  # they need no request. Arrows, home and end do: they change a drop-down, a slider or a date
+NAMED = KEYS | {"enter", "esc", "delete", "backspace", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "ctrl+s", "ctrl+n", "ctrl+f", "ctrl+z",
+                "ctrl+enter", "ctrl+tab", "ctrl+shift+tab"} | {"f%d" % n for n in range(1, 13)}  # what a request can name; nothing else is ever pressed
 LETTERS = 200  # after 30 seconds the program lets go of the PC in the middle of a text
 STEPS_IN_ONE_GO = 6  # a form can move its fields while it is filled, so the eyes look again after each small group
 
@@ -48,6 +55,18 @@ class NotTyped(Exception):
 
 class NotAsTyped(Exception):
     """The field does not hold exactly what was typed."""
+
+
+@contextlib.contextmanager
+def alone(folder):
+    """One look, do or go-on at a time: careful.py takes turns act by act, and between the proof of an empty field and the typing nobody else may
+    click. And no go-on lifts a stop that a running do has not seen yet. A stop never waits here."""
+    with open(os.path.join(folder, "do.lock"), "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise NotSafe("Another look, do or go-on is running on this PC. Wait until it has ended.")
+        yield
 
 
 def home():
@@ -90,35 +109,46 @@ def settings(folder):
 
 
 def task(folder):
-    """What the person's request brought along: texts that must stand on the screen, and keys that may be pressed beside the ones that only move."""
-    return read_json(folder, TASK, {"expect": [], "keys": []})
+    """What the person's request brought along: texts that must stand in the window in front, and keys that may be pressed beside Tab."""
+    return read_json(folder, TASK, {"expect": [], "title": [], "keys": []})
 
 
 class Eye:
     """What careful.py calls. It keeps the newest look, and lets no act through while the window in front is not an agreed one or the words
-    that mark the made-up data cannot be read on the screen. careful.py looks right before every act, so the look is never an old one."""
+    that mark the made-up data cannot be read in it. careful.py looks right before every act, so the look is never an old one."""
 
-    def __init__(self, line, windows, demo, expect=()):
-        self.line, self.windows, self.demo, self.expect = line, windows, demo, expect
-        self.front, self.text, self.picture, self.scale = None, "", None, 1.0
+    def __init__(self, line, windows, demo, expect=(), title=()):
+        self.line, self.windows, self.demo, self.expect, self.title = line, windows, demo, expect, title
+        self.front, self.text, self.picture, self.scale = None, "", None, 1.0  # text: only what belongs to the window in front
+        self.screen, self.strip = (0, 0), None  # how large the first screen is; the newest picture of one line of it
+        self.writes = False  # a step that types, empties or presses a key: each of its acts needs the texts of the task, its first click too
+        self.acts = self.before = 0  # how often something was clicked, typed or pressed, and how often before the step that is under way
 
     def check(self):
         if not self.front or not self.front.name.startswith(tuple(self.windows)):
-            raise WrongWindow("Another window than the agreed ones is in front. I show and touch nothing of it.")
+            raise WrongWindow("Another window than the agreed ones is in front, so there is no picture.")
         if self.demo not in self.text:
-            raise NotSafe("The words that mark the made-up data (%s) are not on the screen." % self.demo)
+            raise NotSafe("The words that mark the made-up data (%s) cannot be read in the window in front." % self.demo)
 
     def __call__(self, tool, args):
         if tool not in ("Snapshot", "ControlStatus") and args.get("mode") != "switch":
             self.check()
-        if tool in ("Type", "Shortcut") and not all(e in self.text for e in self.expect):  # a click is free: it may be what opens the record
-            raise NotSafe("A text that has to stand on the screen for this task is not there (%s)." % ", ".join(e for e in self.expect if e not in self.text))
+            missing = [e for e in self.expect if e not in self.text] + [e for e in self.title if e not in self.front.name]
+            if missing and self.writes:  # a step that only clicks is free: it may be what opens the record
+                raise NotSafe("A text that has to stand in the window in front for this task is not there (%s)." % ", ".join(missing))
+        self.acts += tool in ("App", "Click", "Shortcut", "Type")
         error, text, picture = self.line.call(tool, {"use_vision": True} if tool == "Snapshot" else args)
         if tool == "Snapshot":
-            self.text, self.picture = careful.plain(text), picture
-            self.front = None if error else careful.front_window(self.text)
-            m = re.search(r"Coordinate Scale: ([\d.]+)", text)
+            whole, self.picture = careful.plain(text), picture
+            self.front = None if error else careful.front_window(whole)
+            self.text = careful.own_words(whole, self.front) if self.front else ""
+            head = whole.partition("Active Desktop:")[0]  # below it stand titles, and a title can say anything
+            m = re.search(r"\(0,0,(\d+),(\d+)\) primary", head)
+            self.screen = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+            m = re.search(r"Coordinate Scale: ([\d.]+)", head)
             self.scale = float(m.group(1)) if m else 1.0
+        if tool == "Screenshot":
+            self.strip = picture
         return error, text
 
 
@@ -150,12 +180,6 @@ def stop_note(folder):
     return careful.stop_note(os.path.join(folder, "stopped.json"))
 
 
-def never(chord):
-    """Keys that no request can allow: they leave the agreed window, or they are letters, which only "type" writes."""
-    keys = set(chord.split("+"))
-    return bool(len(chord) < 2 or "win" in keys or ("alt" in keys and keys & {"tab", "esc", "escape"}) or ("ctrl" in keys and keys & {"esc", "escape"}))
-
-
 def plain_chord(chord):
     return chord.lower().replace(" ", "")
 
@@ -172,13 +196,13 @@ def read_steps(words, keys):
             if not (a[0].isdigit() and a[1].isdigit()):
                 raise SystemExit("REFUSED, nothing was done: %s needs two numbers, X and Y of the last picture." % name)
             a[:2] = int(a[0]), int(a[1])
-        if name == "type" and (not a[2] or re.search(r"[\x00-\x1f\x7f]", a[2])):
+        if name == "type" and (not a[2] or CONTROL.search(a[2])):
             raise SystemExit("REFUSED, nothing was done: a text of one line, without tabs, and not an empty one.")
         if name == "type" and len(a[2]) > LETTERS:
             raise SystemExit("REFUSED, nothing was done: %d letters at most in one text." % LETTERS)
         if name == "empty" and w:
             raise SystemExit("REFUSED, nothing was done: empty is the last step of its call. Look whether the field is empty, then type.")
-        if name == "key" and (never(plain_chord(a[0])) or plain_chord(a[0]) not in KEYS | set(keys)):
+        if name == "key" and plain_chord(a[0]) not in KEYS | set(keys):
             raise SystemExit("REFUSED, nothing was done: the person's request does not name the key %s (gc windows-hands go-on --help)." % a[0])
         steps.append((name, a))
     if len(steps) > STEPS_IN_ONE_GO:
@@ -186,7 +210,15 @@ def read_steps(words, keys):
     return steps
 
 
-def do_step(folder, c, eye, name, a):
+def how_far(eye, done, steps):
+    half = ", step %d may be half done" % (done + 1) if eye.acts > eye.before else ""
+    return "%d of %d steps were done%s." % (done, len(steps), half) if steps else ""
+
+
+def do_step(folder, c, eye, ours, name, a):
+    """ours: the note of the do right before this one, when its last typing went wrong."""
+    eye.writes = name in ("type", "empty", "key")
+
     def press(*chords):
         for chord in chords:
             c.act("Shortcut", {"shortcut": chord})
@@ -207,27 +239,42 @@ def do_step(folder, c, eye, name, a):
         c.act("Click", {"loc": at})
         return
     if name == "empty":  # the program's own "clear" does nothing in a field that it cannot read, and says so only in passing
-        ours = read_json(folder, WRONG_FIELD, {})
         if ours.get("at") != a[:2]:
-            raise NotTyped("may only be emptied when the last type went wrong there, at the same X and Y")
+            raise NotTyped("may only be emptied by the very next do after a type that went wrong there, at the same X and Y")
         c.act("Clipboard", {"mode": "set", "text": NOTHING_COPIED})
         c.act("Click", {"loc": at})
         press("home", "shift+end")
         if copied() != ours["held"]:
             raise NotTyped("does not hold any more what the last type left there, so it was not emptied")
         press("delete")
-        forget(folder, WRONG_FIELD)
         return
+
+    def line_of_the_field():
+        c.act("Screenshot", {"region": [0, max(at[1] - 10, 0), eye.screen[0], min(at[1] + 10, eye.screen[1])]})
+        return eye.strip
+
+    if not (at[0] < eye.screen[0] and at[1] < eye.screen[1]):
+        raise NotTyped("lies outside the first screen, where nobody can see whether it is empty, so nothing was typed there")
+    # Empty has to be proved. That nothing can be copied is no proof: a password box gives nothing away either. So all of it is selected, and
+    # the picture of its line must not change: what is there would show as selected.
     c.act("Clipboard", {"mode": "set", "text": NOTHING_COPIED})
     c.act("Click", {"loc": at})
-    press("home", "shift+end")
-    if copied() is not None:
+    press("home")
+    before = line_of_the_field()
+    press("shift+end")
+    try:
+        changed = strip.changed_columns(before, line_of_the_field())
+    except ValueError:
+        raise NotTyped("cannot be seen well enough to say that it is empty, so nothing was typed there")
+    if copied() is not None or changed > CARET:
         raise NotTyped("is not empty, so nothing was typed there")
     c.act("Type", {"loc": at, "text": a[2]})
-    press("shift+home")
+    press("end", "shift+home")  # to the end first: some fields complete by themselves what is typed
     held = copied()
     if held is None:
         raise NotAsTyped("cannot be copied, so nobody has compared it")
+    if len(held) > len(a[2]):  # a form can move between the proof and the typing, which clicks again: then somebody's letters stand there with ours
+        raise NotAsTyped("holds more than what was typed. Only a person may empty it")
     if held != a[2]:
         write_json(folder, WRONG_FIELD, {"at": a[:2], "held": held})
         raise NotAsTyped("does not hold exactly what was typed")
@@ -257,22 +304,25 @@ def work(folder, words):
         eyes.words("STOPPED, nothing was done: " + note[1])
         return STOPPED
     line, _ = connect(folder, s)
-    eye = Eye(line, s["windows"], s["demo"], t["expect"])
+    eye = Eye(line, s["windows"], s["demo"], t["expect"], t["title"])
     c, done = caller(folder, eye), 0
+    ours = read_json(folder, WRONG_FIELD, {}) if steps else {}
+    if steps:
+        forget(folder, WRONG_FIELD)  # it is good for the very next do and never again: later the same words there may be somebody's
     try:
         c.look()
         for name, a in steps:
-            do_step(folder, c, eye, name, a)
-            done += 1
+            do_step(folder, c, eye, ours, name, a)
+            done, eye.before = done + 1, eye.acts
         if steps:
             c.look()
         show(folder, eye)
         return 0
     except careful.Stopped as e:
-        eyes.words("STOPPED after %d of %d steps: %s" % (done, len(steps), e))
+        eyes.words("STOPPED. %s %s" % (how_far(eye, done, steps), e))
         return STOPPED
     except careful.Failed as e:
-        eyes.words("Step %d of %d FAILED, the rest was not done: %s" % (done + 1, len(steps), str(e)[:300]))
+        eyes.words("Step %d of %d FAILED and may be half done, the rest was not done: %s" % (done + 1, len(steps), str(e)[:300]))
         return FAILED
     except (NotTyped, NotAsTyped) as e:
         eyes.words("Step %d of %d: the field %s. The rest was not done. Look at the picture." % (done + 1, len(steps), e))
@@ -280,11 +330,14 @@ def work(folder, words):
             show(folder, eye)
         return FAILED
     except WrongWindow as e:
-        eyes.words("%s %d of %d steps were done." % (e, done, len(steps)))
+        eyes.words("%s %s %s" % (e, "My last step may have landed in it." if eye.acts else "I touched nothing of it.", how_far(eye, done, steps)))
         return WRONG_WINDOW
     except NotSafe as e:  # it may be the real data: only a person lifts this
-        c.stop("%s I have stopped after %d of %d steps. %s" % (e, done, len(steps), careful.LOOK_AT_IT))
-        eyes.words("STOPPED: %s" % stop_note(folder)[1])
+        line = "%s I have stopped. %s %s" % (e, how_far(eye, done, steps), careful.LOOK_AT_IT)
+        c.stop(line)
+        if not stop_note(folder):
+            line += " THIS STOP could not be written down here, so the next call knows nothing of it: switch the program off at the PC."
+        eyes.words("STOPPED: " + line)
         return STOPPED
 
 
@@ -310,6 +363,8 @@ def set_up(folder, a):
         raise SystemExit("REFUSED: --user has to be the plain name of a Windows user on that PC.")
     if min(len(w.strip()) for w in a.window + [a.demo, a.who, a.words]) < 2:
         raise SystemExit("REFUSED: a window's title, --demo, --who and --words cannot be empty.")
+    if any(CONTROL.search(w) for w in a.window + [a.demo, a.who, a.words]):
+        raise SystemExit("REFUSED: a window's title, --demo, --who and --words are one line each, without tabs. They go into the sheet.")
     old = os.path.join(folder, road.KNOWN)
     if os.path.exists(old):
         before = settings(folder)
@@ -317,7 +372,8 @@ def set_up(folder, a):
         os.remove(old)  # the print is read out again: it may be another PC
     s = {"host": a.host, "user": a.user, "port": PORT, "from_mac": a.from_mac, "windows": a.window, "demo": a.demo,
          "alone_and_made_up": {"who": a.who, "words": a.words, "at": careful.now()}}
-    if not stop_note(folder):  # a stop that is there stays, with its time: a new set-up is nobody's go on
+    note = stop_note(folder)
+    if not note or note[1] == ENDED:  # any other stop that is there stays, with its time: a new set-up is nobody's go on
         write_json(folder, "stopped.json", {"at": NOT_BEGUN, "line": "Nobody has asked for anything yet. A person's request begins the work."})
     write_json(folder, "settings.json", s)
     forget(folder, TASK, WRONG_FIELD)
@@ -345,7 +401,7 @@ def state(folder, a):
 def go_on(folder, a):
     s = settings(folder)
     try:
-        said = datetime.fromisoformat(a.when.replace("Z", "+00:00"))
+        said = datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", re.sub(r"[.,]\d+", "", a.when)))  # Python 3.9 takes few forms of a second's parts
         if said.tzinfo is None:
             raise ValueError
     except ValueError:
@@ -355,20 +411,27 @@ def go_on(folder, a):
     if said > datetime.now(timezone.utc) + timedelta(minutes=1):
         raise SystemExit("REFUSED: that message is from the future.")
     keys = [plain_chord(k) for k in a.key]
-    if any(never(k) for k in keys) or any(not e.strip() for e in a.expect):
-        raise SystemExit("REFUSED: --key is no letter and no key that leaves the window, and --expect is not empty.")
+    if any(not e.strip() for e in a.expect + a.expect_title):
+        raise SystemExit("REFUSED: --expect and --expect-title are not empty.")
+    if not set(keys) <= NAMED:
+        raise SystemExit("REFUSED: a request can name these keys and no others: " + ", ".join(sorted(NAMED - KEYS)))
     connect(folder, s)
     # after a stop the texts of the task still hold, because they protect; the keys are a permission and are named anew each time
-    before = task(folder)
-    t = {"expect": a.expect or (before["expect"] if stop_note(folder) else []), "keys": keys}
+    before, note = task(folder), stop_note(folder)
+    kept = before if note and not a.expect and not a.expect_title else {"expect": a.expect, "title": a.expect_title}
+    t = {"expect": kept["expect"], "title": kept["title"], "keys": keys}
     write_json(folder, TASK, t)  # before the stop is lifted: nothing may work with the keys of the request before
+    forget(folder, WRONG_FIELD)  # whatever stands there now, a person has seen it
     try:
         caller(folder, no_call).go_on(a.who, a.words, said)
-    except careful.TooOld as e:
-        write_json(folder, TASK, before)
-        raise SystemExit("REFUSED, still stopped: %s. Only a person who knows of the stop can lift it." % e)
-    print("It may work, in the words of %s. Has to stand on the screen before anything is typed: %s. Keys beside the ones that only move: %s."
-          % (a.who, ", ".join(t["expect"]) or "nothing named", ", ".join(t["keys"]) or "none"))
+    except (careful.TooOld, careful.Busy, OSError) as e:
+        if bool(stop_note(folder)) == bool(note):  # it changed nothing, so the task before stands
+            write_json(folder, TASK, before)
+        if isinstance(e, careful.TooOld):
+            raise SystemExit("REFUSED, still stopped: %s. Only a person who knows of the stop can lift it." % e)
+        raise
+    print("It may work, in the words of %s. Has to stand in the window before anything is typed: %s. Keys beside tab and shift+tab: %s."
+          % (a.who, ", ".join(t["expect"] + ["%s (in the title)" % e for e in t["title"]]) or "nothing named", ", ".join(t["keys"]) or "none"))
     return 0
 
 
@@ -388,8 +451,9 @@ def stop(folder, a):
 
 
 def end(folder, a):
-    caller(folder, no_call).stop("The work on this PC has ended. A new set-up begins it again.")
     s = settings(folder)
+    if not stop_note(folder):  # a person's stop stays as it is, also over the end and a new set-up
+        caller(folder, no_call).stop(ENDED)
     road.Road(folder, s["host"], s["user"], s["port"]).close()
     pictures = os.path.join(folder, "pictures")
     for name in os.listdir(pictures) if os.path.isdir(pictures) else []:
@@ -411,7 +475,7 @@ def arguments():
     q.add_argument("--user", help="the Windows user the program runs as")
     q.add_argument("--from-mac", help="this machine's address in the office's network")
     q.add_argument("--window", action="append", help="how the title of a window begins that may be in front; again for each")
-    q.add_argument("--demo", help="words that stand on the screen only with the made-up data")
+    q.add_argument("--demo", help="words that stand in that window only with the made-up data")
     q.add_argument("--who", help="the person who says that nobody else uses the PC and that its data is made up")
     q.add_argument("--words", help="that person's own words")
     q.add_argument("--print", help="the line SHA256:... that the person at the PC reads out")
@@ -423,8 +487,9 @@ def arguments():
     q.add_argument("--who", required=True)
     q.add_argument("--words", required=True, help="the person's own words, as written")
     q.add_argument("--when", required=True, help="the time of the person's message, with its zone")
-    q.add_argument("--expect", action="append", default=[], help="a text that has to stand on the screen before anything is typed; again for each")
-    q.add_argument("--key", action="append", default=[], help="a key the request allows, like enter or ctrl+s; again for each")
+    q.add_argument("--expect", action="append", default=[], help="a text that has to stand in the window in front before anything is typed; again for each")
+    q.add_argument("--expect-title", action="append", default=[], help="the same, in the title of that window")
+    q.add_argument("--key", action="append", default=[], help="a key the request allows, one of a short list (gc windows-hands go-on --help); again for each")
     q = v.add_parser("stop", help="stop now; anybody may")
     q.add_argument("--who", default="Somebody")
     v.add_parser("end", help="close the road for good and say what comes off the PC")
@@ -436,13 +501,12 @@ def main(words):
     os.umask(0o077)  # everything written here is for this user alone
     folder = home()
     try:
-        if a.verb == "look":
-            return work(folder, [])
-        if a.verb == "do":
-            if not a.steps:
-                raise SystemExit("REFUSED: no steps. gc windows-hands do --help")
-            return work(folder, a.steps)
-        return {"setup": set_up, "state": state, "go-on": go_on, "stop": stop, "end": end}[a.verb](folder, a)
+        if a.verb == "do" and not a.steps:
+            raise SystemExit("REFUSED: no steps. gc windows-hands do --help")
+        if a.verb in ("look", "do", "go-on"):
+            with alone(folder):
+                return go_on(folder, a) if a.verb == "go-on" else work(folder, a.steps if a.verb == "do" else [])
+        return {"setup": set_up, "state": state, "stop": stop, "end": end}[a.verb](folder, a)
     except (NotSafe, road.NoRoad) as e:
         print("NOTHING WAS DONE: %s" % e)
         return NOT_SAFE

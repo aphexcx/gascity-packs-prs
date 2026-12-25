@@ -1,5 +1,6 @@
 """Talks to Windows-MCP (MCP over HTTP) through the socket file at this end of the road. Plain Python 3.9, nothing to install."""
 import base64
+import functools
 import http.client
 import json
 import socket
@@ -10,6 +11,17 @@ WAIT = 60
 
 class Refused(Exception):
     """The program answered that it will not or cannot."""
+
+
+def understood(f):
+    """An answer of another shape than the protocol's is a refusal in words, not a crash."""
+    @functools.wraps(f)
+    def asked(*a, **k):
+        try:
+            return f(*a, **k)
+        except (AttributeError, KeyError, TypeError) as e:
+            raise Refused("an answer that nobody here understands (%s)" % type(e).__name__)
+    return asked
 
 
 class _Socket(http.client.HTTPConnection):
@@ -61,6 +73,7 @@ class Wire:
         finally:
             c.close()
 
+    @understood
     def _ask(self, method, params):
         self.n += 1
         d = self._post({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params})
@@ -68,6 +81,7 @@ class Wire:
             raise Refused(json.dumps(d["error"])[:400])
         return d["result"]
 
+    @understood
     def tools(self):
         names, cursor = set(), None
         while True:
@@ -77,6 +91,7 @@ class Wire:
             if not cursor:
                 return names
 
+    @understood
     def call(self, tool, args):
         """(is_error, text, picture or None)"""
         r = self._ask("tools/call", {"name": tool, "arguments": args})

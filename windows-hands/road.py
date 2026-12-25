@@ -2,6 +2,8 @@
 The program listens on the PC's own loopback and nowhere else. This side holds a key pair whose secret half never leaves it; the PC gets the
 public half. On the PC that key opens one thing, the program's port: no command, no file, no other port. The PC proves itself by the print
 of its own key, which the person at the PC reads out once. On this side the tunnel ends in a socket file that only this user can open."""
+import contextlib
+import fcntl
 import hashlib
 import os
 import re
@@ -74,7 +76,19 @@ class Road:
         """The path of the socket that leads to the program. Opens the tunnel when it is not there."""
         if not os.path.exists(os.path.join(self.folder, KNOWN)):
             raise NoRoad("The PC has not been set up yet: its print is missing (gc windows-hands setup --print).")
+        with self._alone():
+            return self._opened()
+
+    @contextlib.contextmanager
+    def _alone(self):
+        """One that opens or closes at a time. Two at once take each other's sockets away, and then an ssh stays that nobody can reach any more.
+        Never a long wait: each ssh in here has its own limit."""
         self._own_folder()
+        with open(os.path.join(self.short, "lock"), "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+
+    def _opened(self):
         if self.is_open():
             return self.socket
         for old in (self.socket, self.control):
@@ -106,5 +120,8 @@ class Road:
             raise NoRoad("%s is not a folder of ours alone. Somebody has to look at it." % self.short)
 
     def close(self):
-        if os.path.exists(self.control):
-            run(self._ssh("-O", "exit"))
+        if not os.path.isdir(self.short):
+            return  # none was ever opened
+        with self._alone():
+            if os.path.exists(self.control):
+                run(self._ssh("-O", "exit"))
