@@ -15,8 +15,10 @@
   the agent start on it, and the reader now counts that as delivered. A
   message that gc is still working on waits for up to one hour. It is not
   sent again and does not hold up other messages. A message whose end gc
-  cannot tell is counted as unconfirmed. `gc teams status` shows all of these
-  apart from drops.
+  cannot tell is counted as unconfirmed, and so is one of which gc says that
+  only a part landed. Neither is sent again. `gc teams status` shows all of
+  these apart from drops, and its count of drops no longer holds the
+  account's own messages and Teams' system events.
 - A message that gc holds because a draft stands in the agent's input line is
   kept and sent again. The reader used to acknowledge it, so it was lost
   without a count.

@@ -110,10 +110,11 @@ func (r *Reader) handoff(ctx context.Context, key string, msg map[string]any, w 
 	return r.conclude(key, d, reason)
 }
 
-// refusal names an answer that says the message did not get through.
+// refusal names an answer that says the message did not get through. After
+// "partial" the agent has a part of it, so it is not one to send again.
 func (d delivery) refusal() string {
 	switch d.Status {
-	case "delivered", "held", "pending":
+	case "delivered", "held", "partial", "pending":
 		return ""
 	case "failed", "no_route":
 		return "gc " + d.Status

@@ -255,6 +255,106 @@ func TestHeldAfterAWait(t *testing.T) {
 	}
 }
 
+// A repeated or corrected message is two rows and one message in the chat's
+// list. With fewer messages than rows, too, every row waits behind the draft.
+func TestHeldChatKeepsEveryRow(t *testing.T) {
+	type version struct {
+		id     string
+		second int
+	}
+	for name, rows := range map[string][]version{
+		"three in five, one told three times": {{"42", 0}, {"42", 0}, {"42", 0}, {"43", 1}, {"44", 2}},
+		"three in five, two edited once":      {{"42", 0}, {"42", 1}, {"43", 2}, {"43", 3}, {"44", 4}},
+		"seven in nine, one told three times": {{"42", 0}, {"42", 0}, {"42", 0}, {"43", 1}, {"44", 2}, {"45", 3}, {"46", 4}, {"47", 5}, {"48", 6}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.delivery = held
+			for i, v := range rows {
+				m := f.message(v.id)
+				m["lastModifiedDateTime"] = f.now.Add(time.Duration(v.second) * time.Second).Format(time.RFC3339Nano)
+				f.notice(i+1, m, "created")
+				// Graph lists each message once, as it stands now, newest first.
+				f.messages = slices.DeleteFunc(f.messages, func(o object) bool { return o["id"] == v.id })
+				f.messages = slices.Insert(f.messages, 0, m)
+			}
+			f.expect("a draft stands", len(rows), 0, 1, 0, 0)
+			f.restart()
+			f.expect("the draft still stands", len(rows), 0, 1, 0, 0)
+			f.sent, f.delivery = nil, nil
+			f.expect("the draft is gone", 0, 0, 0, 0, 0)
+			var got []string
+			for _, m := range f.sent {
+				got = append(got, m["provider_message_id"].(string))
+			}
+			var want []string
+			for _, v := range slices.Compact(rows) {
+				at := f.now.Add(time.Duration(v.second) * time.Second).Format(time.RFC3339Nano)
+				want = append(want, "teams:"+chat+"/"+v.id+"#"+at)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("handed over %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// gc can say at once, in its answer to the POST, that a part of the text
+// landed. A refusal is posted again after one second and after two more. This
+// is none: a second POST would show the agent the text twice.
+func TestPartialAtOnceIsNeverRepeated(t *testing.T) {
+	t.Parallel()
+	f := setup(t)
+	f.delivery = ended("partial", member1("partial", 40))
+	m := f.message("42")
+	f.notice(1, m, "created")
+	for second := range 4 {
+		f.expect("second "+strconv.Itoa(second), 0, 0, 0, 1, 0)
+		if len(f.sent) != 1 {
+			t.Fatalf("second %d: posted %d times", second, len(f.sent))
+		}
+		f.now = f.now.Add(time.Second)
+	}
+	f.restart()
+	f.notice(2, m, "created")
+	f.expect("told again", 0, 0, 0, 1, 0)
+	if log := f.log.String(); len(f.sent) != 1 || !strings.Contains(log, `"gc partial"`) || strings.Contains(log, "dropped") {
+		t.Fatalf("posted %d times, log %s", len(f.sent), log)
+	}
+}
+
+// Each answer of the agent comes back as a notice. Nobody lost anything by
+// it, nor by a system event, so the status must not call them dropped.
+func TestDroppedCountsOnlyLosses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer  object
+		dropped int
+	}{
+		"gc delivers": {delivered, 0},
+		"gc fails":    {ended("failed", member1("failed", 0)), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := setup(t)
+			f.delivery = tc.answer
+			own := f.message("42")
+			own["from"].(object)["user"].(object)["id"] = "self"
+			f.notice(1, own, "created")
+			event := f.message("43")
+			event["messageType"] = "systemEventMessage"
+			f.notice(2, event, "created")
+			f.notice(3, f.message("44"), "created")
+			f.expect("read", 0, 0, 0, 0, tc.dropped)
+			f.restart()
+			f.expect("after a restart", 0, 0, 0, 0, tc.dropped)
+			if f.r.s.Drops["self"] != 1 || f.r.s.Drops["system event"] != 1 {
+				t.Fatalf("the reader did not see both: %v", f.r.s.Drops)
+			}
+		})
+	}
+}
+
 // A row that was checked once is not checked against the clock again. One that
 // was never checked still is, and an item that failed its check stays out.
 func TestKeptRowIsCheckedOnce(t *testing.T) {

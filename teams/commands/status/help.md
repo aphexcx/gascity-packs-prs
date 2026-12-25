@@ -10,8 +10,9 @@ acknowledgement, and the ingress and reader counts. The reader's counts:
   agent's input line. The messages are kept and sent again.
 - unconfirmed: gc cannot say whether the agent got the message. It is never
   sent again. The service's log gives each reason.
-- dropped: messages that did not reach an agent, and items the reader does
-  not deliver: the account's own messages, system events and notices that
-  fail a check. The service's log gives each reason.
+- dropped: messages that did not reach an agent, and notices that fail a
+  check. The service's log gives each reason. The account's own messages and
+  Teams' system events are not in this number. The log names them too, as
+  `self` and `system event`.
 
 Use --help or -h to display this help.
