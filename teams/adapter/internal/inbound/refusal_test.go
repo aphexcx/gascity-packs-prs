@@ -117,6 +117,7 @@ func TestARefusalNamesItsCause(t *testing.T) {
 		}
 		f.log.Reset()
 		f.events = nil
+		f.r.s.Confirmed = f.now.Add(-answers) // a request that passed would be answered
 		before := f.r.Status().Rejected
 		f.poll()
 		got := strings.TrimSpace(f.log.String())
@@ -170,6 +171,7 @@ func TestAnEmptyNoticeNamesItsKind(t *testing.T) {
 // A request that passes is answered as before, with and without tokens.
 func TestAGoodRequestToConfirmStillPasses(t *testing.T) {
 	f := setup(t)
+	f.now = f.now.Add(answers)
 	f.lifecycleRow(1)
 	_, collection := f.lifecycleRow(2)
 	collection["validationTokens"] = []string{f.jwt(nil)}

@@ -485,7 +485,7 @@ func TestAnswersEveryRequestToConfirm(t *testing.T) {
 	f := setup(t)
 	id := 0
 	for i := range 3 {
-		f.now = f.now.Add(time.Minute)
+		f.now = f.now.Add(answers)
 		f.events = nil
 		for range i + 1 {
 			id++

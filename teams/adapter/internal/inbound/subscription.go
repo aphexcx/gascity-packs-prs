@@ -146,6 +146,12 @@ const (
 	renewAfter = 29 * time.Minute
 	look       = 20 * time.Second
 
+	// A good POST or PATCH answers every request to confirm that is met within
+	// this time. On the test box a request came about 44 minutes after the last
+	// confirmation, so one that comes this early is no news, and the clock
+	// renews 19 minutes later in any case.
+	answers = 10 * time.Minute
+
 	// A failed renewal is not tried again before retryAfter, whatever wakes
 	// the reader, or before the time that Microsoft's answer names.
 	retryAfter   = 30 * time.Second
@@ -238,16 +244,15 @@ func (r *Reader) note(err error) error {
 	return r.save()
 }
 
-// confirm answers Microsoft's request to confirm the subscription. One good
-// renewal answers all requests that lay in the inbox together.
+// confirm answers Microsoft's request to confirm the subscription. A request
+// that waits behind a failing cycle is met again at every read. The last good
+// call has answered it, and all others that lay in the inbox with it.
 func (r *Reader) confirm(ctx context.Context) error {
-	if r.answered {
+	if r.now().Sub(r.s.Confirmed) < answers {
 		return nil
 	}
 	r.s.Owed = true // and stays so when it is too early for another try
-	err := r.maintain(ctx)
-	r.answered = err == nil && !r.s.Owed
-	return err
+	return r.maintain(ctx)
 }
 
 func (r *Reader) retire(ctx context.Context) error {
