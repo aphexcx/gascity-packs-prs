@@ -506,7 +506,7 @@ class WhatTheThirdReadFound(WithAStopFile):
 
 
 class WhatTheLaptopShowed(WithAStopFile):
-    """12/25 04:30Z, the first contact after the reads: another form of the answer, and a third face of a locked PC."""
+    """The first contact after the reads: another form of the answer, and a third face of a locked PC."""
 
     def test_a_look_without_a_picture_comes_as_a_list_and_is_read_too(self):
         _, text = recorded("look_desktop_no_picture")
