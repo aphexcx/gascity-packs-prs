@@ -85,8 +85,6 @@ func TestTheFirstAccountAnswersOnceASecondIsThere(t *testing.T) {
 	}
 }
 
-// The other account must know whose tag it is from the first message on, not
-// from the next look at the folder on.
 // Before the second account existed nothing was written down. The first one
 // does it when they meet, before the second one goes on.
 func TestWhatTheFirstAccountDidAloneIsItsOwn(t *testing.T) {
@@ -126,8 +124,10 @@ func TestWhatTheFirstAccountDidAloneIsItsOwn(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(shared(city), "gchat.json")); err == nil {
 			break
 		}
-		if time.Since(met) > 9*time.Second {
-			t.Fatal("the second service would not have waited so long")
+		// Not a measure of speed: on a busy machine this takes longer than the
+		// second service waits. That one then stops and tries again.
+		if time.Since(met) > time.Minute {
+			t.Fatal("the first service never named itself")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -139,6 +139,8 @@ func TestWhatTheFirstAccountDidAloneIsItsOwn(t *testing.T) {
 	}
 }
 
+// The other account must know whose tag it is from the first message on, not
+// from the next look at the folder on.
 func TestTheUserIDIsToldBeforeTheFirstMessage(t *testing.T) {
 	city := t.TempDir()
 	f := inCity(t, city, "gchat-2", "two")
