@@ -342,7 +342,7 @@ index 7162884..90e7008 100644
        prepare a portable snapshot using https://imsg.sh/linux.html#copy-a-database-from-macos
 diff --git a/Sources/IMsgCore/LineProgram.swift b/Sources/IMsgCore/LineProgram.swift
 new file mode 100644
-index 0000000..7a40000
+index 0000000..1b191ef
 --- /dev/null
 +++ b/Sources/IMsgCore/LineProgram.swift
 @@ -0,0 +1,171 @@
@@ -483,7 +483,7 @@ index 0000000..7a40000
 +    return Answer(submitted: true)
 +  }
 +
-+  private func reading<T>(
++  func reading<T>(
 +    _ path: String, _ request: Request, _ body: (MessageStore) throws -> T
 +  ) throws -> T {
 +    let floor = try required(request.floor, "floor")

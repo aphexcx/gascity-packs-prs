@@ -131,11 +131,95 @@ import Testing
 
   @Test func aReplacedStoreIsRefused() throws {
     let request = try Line.request("watch", path: made.path)
+    try replaceTheStore()
+    #expect(try Line.ask(request).refused == "generation")
+  }
+
+  @Test func aStoreReplacedDuringTheReadIsRefused() throws {
+    let request = try JSONDecoder().decode(
+      LineProgram.Request.self,
+      from: JSONSerialization.data(withJSONObject: Line.request("watch", path: made.path)))
+    let program = LineProgram(sender: LineSender(runner: Line.live))
+    #expect(throws: LineRefusal.self) {
+      try program.reading(made.path, request) { _ in try replaceTheStore() }
+    }
+  }
+
+  func replaceTheStore() throws {
     let url = URL(fileURLWithPath: made.path)
     let copy = url.deletingLastPathComponent().appendingPathComponent("copy")
     try FileManager.default.copyItem(at: url, to: copy)
     _ = try FileManager.default.replaceItemAt(url, withItemAt: copy)
-    #expect(try Line.ask(request).refused == "generation")
+  }
+
+  @Test func openingCreatesNoStore() throws {
+    let missing = made.path + ".missing"
+    #expect(throws: (any Error).self) { try Line.open(missing) }
+    #expect(!FileManager.default.fileExists(atPath: missing))
+  }
+
+  // MARK: one difference is enough
+
+  @Test(arguments: [
+    "chat SET account_id = 'other'", "chat SET account_id = NULL",
+    "chat SET account_login = 'other'", "chat SET last_addressed_handle = 'other'",
+    "message SET account = 'other'", "message SET destination_caller_id = 'other'",
+  ])
+  func aRowThatDiffersInOneColumnIsWithheld(change: String) throws {
+    try made.db.run("UPDATE \(change)")
+    #expect(try watch().rows?.map(\.withheld) == [true, true, true])
+  }
+
+  @Test(arguments: [
+    "account_id = 'other'", "account_id = NULL", "account_login = 'other'",
+    "last_addressed_handle = 'other'", "service_name = 'SMS'", "style = 44", "guid = ''",
+  ])
+  func aChatThatDiffersInOneColumnIsNoTarget(change: String) throws {
+    #expect(try Line.target(Line.open(made.path), "fresh") == "fresh")
+    try made.db.run("UPDATE chat SET \(change) WHERE ROWID = 3")
+    #expect(try Line.target(Line.open(made.path), "fresh") == nil)
+  }
+
+  @Test(arguments: ["message SET service = 'SMS'", "chat SET service_name = 'SMS'"])
+  func aRowOfAnotherServiceNamesNoMember(change: String) throws {
+    #expect(try watch().rows?.first?.members == [MadeUpStore.person])
+    try made.db.run("UPDATE \(change)")
+    #expect(try watch().rows?.first?.members == [])
+  }
+
+  @Test(arguments: ["no text", "text and file", "no members", "another guid", "another style"])
+  func aSendThatDoesNotFitIsRefused(fault: String) throws {
+    var message: [String: Any] = [
+      "epoch": "epoch-1", "style": 45, "members": [MadeUpStore.person], "newest": 6,
+      "text": "made up", "guid": "fresh",
+    ]
+    switch fault {
+    case "no text": message["text"] = nil
+    case "text and file": message["file"] = "/made-up.txt"
+    case "no members":
+      message["members"] = [String]()
+      try made.db.run("DELETE FROM chat_handle_join WHERE chat_id = 3")
+    case "another guid": message["guid"] = "other"
+    default: message["style"] = 43
+    }
+    var request = try Line.request("send", path: made.path)
+    request["chat"] = 3
+    request["message"] = message
+    var scripts = 0
+    let answer = try Line.ask(request) { _, _ in
+      scripts += 1
+      return #"{"submitted":true}"#
+    }
+    #expect(answer.refused == (fault.hasPrefix("another") ? "binding" : "message"))
+    #expect(scripts == 0)
+  }
+
+  @Test(arguments: ["error = 22", "service = 'SMS'"])
+  func aSendOfOursThatFailedLaterComesBack(change: String) throws {
+    try made.db.run("UPDATE message SET is_from_me = 1 WHERE ROWID = 4")
+    #expect(try watch { $0["after"] = 6 }.rows?.isEmpty == true)
+    try made.db.run("UPDATE message SET \(change) WHERE ROWID = 4")
+    #expect(try watch { $0["after"] = 6 }.rows?.map(\.id) == [4])
   }
 
   @Test(arguments: ["chats", "stats", "rpc", "read", "typing", "launch", ""])

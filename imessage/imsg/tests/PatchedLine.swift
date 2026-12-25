@@ -47,6 +47,7 @@ enum Line {
       let id: Int64
       let withheld, mutation: Bool
       let text, event, target: String?
+      let members: [String]?
     }
     let refused, runner, generation: String?
     let submitted, store: Bool?
