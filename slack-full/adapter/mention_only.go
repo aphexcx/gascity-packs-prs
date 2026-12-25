@@ -1291,7 +1291,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				// The copy it waited for was cut off by the shutdown, and may
 				// have posted the line.
 				cfg.channelClaims.forget(key)
-				t.open = &mentionOnlyOpen{since: mentionOnlyNow(), postedAt: mentionOnlyNow()}
+				t.open = &mentionOnlyOpen{since: mentionOnlyNow(), postedAt: mentionOnlyNow(), waited: true}
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}

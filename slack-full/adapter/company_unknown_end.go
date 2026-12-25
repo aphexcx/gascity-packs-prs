@@ -376,6 +376,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	if talk.codex && errors.Is(pane, errNoInputLine) {
 		pane = nil // Codex draws another input line, so that this one is not in sight says nothing
 	}
+	talk.blind = talk.codex || errors.Is(inGC, errQueueUnread)
 	hidden := cmp.Or(inGC, pane)
 	if l.pastItsCopy(inGC) {
 		hidden = pane

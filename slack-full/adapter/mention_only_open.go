@@ -55,6 +55,7 @@ type mentionOnlyOpen struct {
 	unsure           bool // a post before the last one had no known end
 	behindCut        bool // see TargetDelivery.BehindCut
 	told             bool
+	waited           bool   // for another copy's claim: this one knows nothing about the line
 	onRecord         bool   // the receipt says where the line was typed to
 	copied           string // the last post with its marks: what a repost repeats
 }
@@ -117,6 +118,7 @@ func (o *mentionOnlyOpen) look(cfg config, session string, inbound externalInbou
 		if o.typedInto == "" && talk.wasThere(o.typedAt) {
 			o.typedInto = talk.id
 		}
+		o.pastQueue = talk.oldCopy(o.pastQueue, o.typedInto)
 		if talk.pane != paneUnread {
 			o.atSession = talk.has(o.typedInto)
 		}
@@ -188,7 +190,7 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 		}
 		if next {
 			log.Printf("mention-only: session=%s ts=%s the session began anew after the line was posted, trying again typed=%t past_gcs_queue=%t", session, ts, o.typed(), missed)
-			t.request, o.unsure, o.earlierSession, o.inPane = nil, true, true, false
+			t.request, o.unsure, o.earlierSession, o.inPane = nil, !talk.blind, true, false
 			o.notPosted()
 			o.pastQueue = talk.pastQueue(o.pastQueue)
 			return postMentionOnlyWhenDue(cfg, lane, t, inbound)
@@ -489,7 +491,7 @@ func olderMentionOnlyFirst(cfg config, session, ts string) bool {
 	for other, line := range typed {
 		if err != nil {
 			written, ok := ingestionPublishTime(other)
-			if ok && mentionOnlyNow().Sub(written) < companyLateLineAge && (talk.id == "" || talk.id != line.typedInto) {
+			if ok && mentionOnlyNow().Sub(written) < companyLateLineAge && line.typedInto != "" && talk.id != line.typedInto {
 				return true
 			}
 		} else if talk.takesOver(line.typedAt, line.typedInto, mentionOnlyNow()) {

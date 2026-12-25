@@ -80,9 +80,11 @@ func (td *TargetDelivery) endRead() {
 // one it was posted to, once for each. That is no try the session refused to
 // read, so it does not count against the cap on attempts. The line can wait
 // through that conversation too, so only its next post says where it stands.
+// When gc refuses that post, the line is looked for first where a look can show
+// that it is absent. Elsewhere the look would never let it go again.
 func (td *TargetDelivery) toNextConversation(next conversation) {
 	td.Refusals++
-	td.Unsure, td.EarlierSession, td.MayBeInPane = true, true, false
+	td.Unsure, td.EarlierSession, td.MayBeInPane = !next.blind, true, false
 	td.forgetPost()
 	td.PastQueue = next.pastQueue(td.PastQueue)
 }
@@ -94,6 +96,16 @@ func (talk conversation) pastQueue(before string) string {
 		return talk.id
 	}
 	return before
+}
+
+// oldCopy does the same for a typed line that had a post past gc's queue before:
+// what still stands there is the older copy, and the conversation that the line
+// was typed to has had its post.
+func (talk conversation) oldCopy(before, typedInto string) string {
+	if before == "" || talk.id != typedInto {
+		return before
+	}
+	return talk.pastQueue(before)
 }
 
 // forgetPost drops what is known about the last post. It says nothing about the
@@ -116,6 +128,9 @@ type conversation struct {
 	since time.Time // its earliest entry that was read
 	pane  paneSight
 	codex bool // the entries are Codex's
+	// blind: no look can show there that a line is absent. The entries are Codex's,
+	// or gc's queue cannot be read.
+	blind bool
 	// noTranscript: gc has not one entry of an agent whose transcripts it is not
 	// known to serve. Nobody can see there what was read.
 	noTranscript bool
@@ -156,6 +171,7 @@ func (td *TargetDelivery) saw(talk conversation) {
 	if td.TypedInto == "" && talk.wasThere(td.TypedAt) {
 		td.TypedInto = talk.id
 	}
+	td.PastQueue = talk.oldCopy(td.PastQueue, td.TypedInto)
 	if talk.pane != paneUnread {
 		td.AtSession = talk.has(td.TypedInto)
 	}
@@ -217,7 +233,8 @@ func (talk conversation) takesOver(typedAt time.Time, typedInto string, now time
 // queue of the conversation it was typed to. When that one is over, the newer
 // lines have to wait until the older one was posted again. A transcript that
 // names no conversation holds nothing, and one that cannot be read holds
-// newer lines for companyLateLineAge at most.
+// newer lines for companyLateLineAge at most, and none when nobody ever saw
+// where the line was typed to.
 func (g *companyGateway) inItsQueue(r *IngressReceipt, td TargetDelivery) bool {
 	city, apiBase, err := g.companyTargetAPI(td)
 	if err != nil {
@@ -225,7 +242,7 @@ func (g *companyGateway) inItsQueue(r *IngressReceipt, td TargetDelivery) bool {
 	}
 	talk, err := conversationNow(apiBase, city, td.Session, g.now())
 	if err != nil {
-		return (talk.id != "" && talk.id == td.TypedInto) || g.now().Sub(r.ReceivedAt) >= companyLateLineAge
+		return td.TypedInto == "" || talk.id == td.TypedInto || g.now().Sub(r.ReceivedAt) >= companyLateLineAge
 	}
 	return !talk.takesOver(td.TypedAt, td.TypedInto, g.now())
 }

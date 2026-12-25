@@ -4,13 +4,14 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // What a reading of company_read_test.go's rule found (gp-stu6i): lines that
 // changed places, came twice or stayed away when a second thing went wrong at
-// the same time. Each case is played on both roads.
+// the same time. Most cases are played on both roads.
 
 // copies counts the posts that carry a text.
 func (gc *pasteGC) copies(text string) (n int) {
@@ -367,6 +368,19 @@ func TestCodexSeatGetsALineItsLastConversationDidNotRead(t *testing.T) {
 	}
 }
 
+// refuseOnce begins to serve the transcript, and refuses the second post.
+func refuseOnce(gc *pasteGC) {
+	gc.set(func() {
+		gc.transcript = ""
+		gc.refuse = func(n int, _, _ string) string {
+			if n == 2 {
+				return refusedHooksRunning
+			}
+			return ""
+		}
+	})
+}
+
 func codexSeatGetsALine(t *testing.T, lose func(*pasteGC)) {
 	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
 	gc.provider = "codex"
@@ -380,13 +394,13 @@ func codexSeatGetsALine(t *testing.T, lose func(*pasteGC)) {
 	if posts, _ := gc.counts(); posts != 1 {
 		t.Errorf("typed %d times before the next conversation, want 1", posts)
 	}
-	gc.set(func() { gc.transcript = "" })
+	refuseOnce(gc)
 	gc.handoff(h.now())
 	for i := 0; i < 6; i++ {
 		h.sweepAfter(time.Minute)
 	}
-	if posts, landed := gc.counts(); posts != 2 || landed != 1 || h.status(t, origin) != ingressStatusDelivered {
-		t.Errorf("posts=%d landed=%d status=%q, want the next conversation to get it once", posts, landed, h.status(t, origin))
+	if posts, landed := gc.counts(); posts != 3 || landed != 1 || h.status(t, origin) != ingressStatusDelivered {
+		t.Errorf("posts=%d landed=%d status=%q, want one refused post to the next conversation and one that it gets", posts, landed, h.status(t, origin))
 	}
 }
 
@@ -397,11 +411,11 @@ func codexSeatGetsAMention(t *testing.T, lose func(*pasteGC)) {
 	in := l.line("the line of the night")
 	o := l.goOn(l.first(in), in, 16, 30*time.Second)
 	l.mustBeOpen(t, "before the next conversation", o)
-	l.gc.set(func() { l.gc.transcript = "" })
+	refuseOnce(l.gc)
 	l.gc.handoff(l.clock.now())
 	o = l.goOn(o, in, 12, 30*time.Second)
-	if posts, landed := l.gc.counts(); posts != 2 || landed != 1 || len(o.delivered) != 1 {
-		t.Errorf("posts=%d landed=%d delivered=%d, want 2, 1 and 1", posts, landed, len(o.delivered))
+	if posts, landed := l.gc.counts(); posts != 3 || landed != 1 || len(o.delivered) != 1 {
+		t.Errorf("posts=%d landed=%d delivered=%d, want 3, 1 and 1", posts, landed, len(o.delivered))
 	}
 }
 
@@ -524,10 +538,12 @@ func TestLinePastGCsQueueIsTriedUntilItLands(t *testing.T) {
 		refuse  func(int, string, string) string
 		drop    func(int) bool // no answer, and nothing landed
 		handoff bool
+		turn    bool // the conversation's first turn takes 25 minutes
 	}{
 		"refused three times":          {refuse: refusedUpTo(4)},
 		"refused in this conversation": {refuse: refusedUpTo(1000), handoff: true},
 		"no known end":                 {refuse: refusedUpTo(2), drop: func(n int) bool { return n == 2 }},
+		"no known end, in a long turn": {refuse: refusedUpTo(2), drop: func(n int) bool { return n == 2 }, turn: true},
 	} {
 		gc, srv := newPasteGC(t, tc.refuse)
 		gc.drop = tc.drop
@@ -537,8 +553,11 @@ func TestLinePastGCsQueueIsTriedUntilItLands(t *testing.T) {
 		putInGCQueue(t, h.gw.cfg.cityPath, gc.posts[0])
 		h.sweepAfter(time.Minute)
 		gc.handoff(h.now())
+		gc.set(func() { gc.working = tc.turn })
 		for i := 0; i < 30; i++ {
-			h.sweepAfter(time.Minute)
+			if h.sweepAfter(time.Minute); i == 25 {
+				gc.endTurn(h.now())
+			}
 		}
 		if tc.handoff {
 			gc.set(func() { gc.refuse = func(int, string, string) string { return "" } })
@@ -559,7 +578,10 @@ func TestLinePastGCsQueueIsTriedUntilItLands(t *testing.T) {
 		putInGCQueue(t, l.cfg.cityPath, l.gc.posts[0])
 		o = l.goOn(o, in, 2, 30*time.Second)
 		l.gc.handoff(l.clock.now())
-		o = l.goOn(o, in, 60, 30*time.Second)
+		l.gc.set(func() { l.gc.working = tc.turn })
+		o = l.goOn(o, in, 50, 30*time.Second)
+		l.gc.endTurn(l.clock.now())
+		o = l.goOn(o, in, 10, 30*time.Second)
 		if tc.handoff {
 			l.gc.set(func() { l.gc.refuse = func(int, string, string) string { return "" } })
 			l.gc.handoff(l.clock.now())
@@ -667,5 +689,131 @@ func TestTypedLineThatHadToWaitHoldsNoNewerOne(t *testing.T) {
 	h.say(t, "line two")
 	if posts, _ := gc.counts(); posts != 3 {
 		t.Errorf("%d posts, want line two typed behind line one at once", posts)
+	}
+}
+
+// Two lines stand in gc's queue, and gc leaves them there. The second one waits
+// behind the first through a whole conversation. The conversation after that one
+// gets it once: gc's old copy says nothing about the post.
+func TestLineThatWaitedPastGCsQueueIsPostedOnce(t *testing.T) {
+	refuse := func(n int, _, _ string) string {
+		if n == 3 { // line one's post past the queue
+			return refusedHooksRunning
+		}
+		return ""
+	}
+	gc, srv := newPasteGC(t, refuse)
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	gc.leave()
+	h.say(t, "line one")
+	h.advance(time.Second)
+	h.say(t, "line two")
+	putInGCQueue(t, h.gw.cfg.cityPath, gc.posts...)
+	gc.handoff(h.now().Add(time.Second))
+	for i := 0; gc.copies("line one") < 2 && i < 20; i++ {
+		h.sweepAfter(30 * time.Second)
+	}
+	if got := gc.copies("line two"); got != 1 {
+		t.Fatalf("line two was posted %d times, want it to wait behind line one", got)
+	}
+	h.advance(time.Minute)
+	gc.handoff(h.now())
+	gc.set(func() {
+		gc.working = true
+		gc.unread = func(int) bool { return true }
+	})
+	for i := 0; i < 60; i++ {
+		h.sweepAfter(15 * time.Second)
+	}
+	if one, two := gc.copies("line one"), gc.copies("line two"); one != 3 || two != 2 {
+		t.Errorf("line one was posted %d times and line two %d, want 3 and 2: each once for the second conversation", one, two)
+	}
+
+	l := newOpenLane(t, refuse)
+	l.gc.leave()
+	one := l.line("line one")
+	first := l.first(one)
+	l.clock.sleep(l.cfg, time.Second)
+	two := l.line("line two")
+	second := l.first(two)
+	putInGCQueue(t, l.cfg.cityPath, l.gc.posts...)
+	l.gc.handoff(l.clock.now().Add(time.Second))
+	for i := 0; l.gc.copies("line one") < 2 && i < 20; i++ {
+		first = l.goOn(first, one, 1, 30*time.Second)
+	}
+	second = l.goOn(second, two, 1, time.Second)
+	if got := l.gc.copies("line two"); got != 1 {
+		t.Fatalf("mention-only road: line two was posted %d times, want it to wait behind line one", got)
+	}
+	l.clock.sleep(l.cfg, time.Minute)
+	l.gc.handoff(l.clock.now())
+	l.gc.set(func() {
+		l.gc.working = true
+		l.gc.unread = func(int) bool { return true }
+	})
+	for i := 0; i < 40; i++ {
+		first = l.goOn(first, one, 1, 10*time.Second)
+		second = l.goOn(second, two, 1, 10*time.Second)
+	}
+	if one, two := l.gc.copies("line one"), l.gc.copies("line two"); one != 3 || two != 2 {
+		t.Errorf("mention-only road: line one was posted %d times and line two %d, want 3 and 2", one, two)
+	}
+}
+
+// A mention reaches the lane twice. The copy that waited for the other one knows
+// nothing about the line, and does not write over what the other one put on the
+// receipt when the adapter stops.
+func TestWaitingCopyLeavesTheReceiptAlone(t *testing.T) {
+	l := newRestartedLane(t, func(int, string, string) string { return "" })
+	at := l.clock.now()
+	origin := ReceiptOrigin{TeamID: testTeamID, ChannelID: "C1", TS: slackTSFromTime(at)}
+	raw, _ := json.Marshal(humanMessage(origin.TS, "line one"))
+	if created, _, err := l.receipts.Admit(&IngressReceipt{Origin: origin, Event: raw, Status: ingressStatusDelivered, ReceivedAt: at}); err != nil || !created {
+		t.Fatalf("admit: %v %v", created, err)
+	}
+	line := newOpenLane(t, func(int, string, string) string { return "" })
+	line.gc.typedAway(1)
+	line.cfg.draining = &atomic.Bool{}
+	line.lane.durable, line.lane.onOpen = true, func(t mentionOnlyTarget) { l.gw.recordMentionOnlyOpen(origin, t) }
+	in := line.line("line one")
+	o := line.goOn(line.first(in), in, 12, 30*time.Second)
+	line.mustBeOpen(t, "behind the turn", o)
+	line.cfg.draining.Store(true)
+	twin := make(chan mentionOnlyOutcomes, 1)
+	go func() { twin <- line.first(in) }()
+	time.Sleep(20 * time.Millisecond)
+	o = retryMentionOnlyFailed(line.cfg, line.lane, o, in)
+	l.gw.recordMentionOnlyOutcome(origin, nil, o.uncertain, true, false)
+	l.gw.recordMentionOnlyOutcome(origin, nil, (<-twin).uncertain, true, false)
+	r, err := l.receipts.Get(origin)
+	if err != nil || r == nil || len(r.MentionOnlyPending) != 1 {
+		t.Fatalf("receipt = %+v, err=%v, want the line pending", r, err)
+	}
+	if p := r.MentionOnlyPending[0]; p.TypedAt.IsZero() || p.TypedInto != "conversation-1" || !p.Told {
+		t.Errorf("after the waiting copy ended: %+v, want where the line was typed to and that it was told about", p)
+	}
+}
+
+// When the first look for a typed line fails, nobody knows which conversation has
+// it. Newer lines do not wait for that: gc's transcripts can be out of reach for
+// long, and the line stands before them in the queue.
+func TestFailedFirstLookHoldsNoNewerLine(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	gc.transcript = "unreadable"
+	h.say(t, "the older line")
+	h.advance(time.Second)
+	h.say(t, "the newer line")
+	if posts, _ := gc.counts(); posts != 2 {
+		t.Errorf("%d posts, want the newer line typed behind the older one", posts)
+	}
+
+	l := newOpenLane(t, func(int, string, string) string { return "" })
+	l.gc.transcript = "unreadable"
+	l.first(l.line("the older line"))
+	l.clock.sleep(l.cfg, time.Second)
+	l.first(l.line("the newer line"))
+	if posts, _ := l.gc.counts(); posts != 2 {
+		t.Errorf("mention-only road: %d posts, want the newer line typed behind the older one", posts)
 	}
 }

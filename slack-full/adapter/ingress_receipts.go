@@ -446,7 +446,7 @@ type MentionOnlyPendingTarget struct {
 
 // take puts on record what the lane knows about its line now.
 func (pt *MentionOnlyPendingTarget) take(o *mentionOnlyOpen) {
-	if o != nil {
+	if o != nil && !o.waited {
 		pt.TypedAt, pt.TypedInto, pt.PastQueue, pt.Told = o.typedAtOrZero().UTC(), o.typedInto, o.pastQueue, o.told
 	}
 }
