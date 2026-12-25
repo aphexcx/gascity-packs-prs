@@ -287,7 +287,7 @@ func TestSingleBufferedThreadReply_CarriesStoredAnchorWithParent(t *testing.T) {
 	t.Cleanup(gcSrv.Close)
 
 	cfg := coalescingTestConfig(gcSrv.URL, 40*time.Millisecond)
-	anchor := formatThreadReplyAnchor("100.000001", "Afik", "ship it?")
+	anchor := formatThreadReplyAnchor("100.000001", "Example", "ship it?")
 	cfg.coalescer.enqueue("C1", pendingChannelInbound{
 		inbound: externalInboundMessage{
 			ProviderMessageID: "100.000002", ReplyToMessageID: "100.000001",
@@ -306,7 +306,7 @@ func TestSingleBufferedThreadReply_CarriesStoredAnchorWithParent(t *testing.T) {
 
 func TestSpool_RoundTripsReminderParts(t *testing.T) {
 	path := t.TempDir() + "/spool.jsonl"
-	anchor := formatThreadReplyAnchor("1.0", "Afik", "root line")
+	anchor := formatThreadReplyAnchor("1.0", "Example", "root line")
 	if !newInboundSpool(path).spillBatch("C1", []pendingChannelInbound{{
 		inbound:      externalInboundMessage{ProviderMessageID: "1.1", Text: "pre\n---\n\nbody"},
 		threadAnchor: anchor, preamble: "pre\n---\n\n", body: "body",

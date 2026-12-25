@@ -1775,7 +1775,7 @@ def test_mpim_pointer_golden_fixture_parses_if_present(env) -> None:
 #     posted as mrkdwn, so tilde pairs would strike it through.
 # --------------------------------------------------------------------------
 
-_RUNWAY_LINE = "• Total out: ~$58.5k → *~$16.5k left on Sep 30* from a $75k start."
+_RUNWAY_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
 
 def _capture_delegate(env, monkeypatch: pytest.MonkeyPatch) -> dict:

@@ -186,7 +186,7 @@ func TestFailedPeerAttachmentRecovery(t *testing.T) {
 				cfg.coalescer = newInboundCoalescer(time.Hour, nil)
 				cfg.deliveredIDs = newDeliveredIDs()
 				aliases := newTestHandleAliasRegistry(t)
-				env := peerBotEnvelope(t, "message", "E_FILE", "C1", "1792436306.401379", "", "peer file", peerTestPeerBotID, "")
+				env := peerBotEnvelope(t, "message", "E_FILE", "C1", "1700000000.000100", "", "peer file", peerTestPeerBotID, "")
 				var event slackMessageEvent
 				if err := json.Unmarshal(env.Event, &event); err != nil {
 					t.Fatal(err)
@@ -212,11 +212,11 @@ func TestFailedPeerAttachmentRecovery(t *testing.T) {
 				switch next {
 				case "human":
 					// A mention takes the immediate human channel path with the coalescer enabled.
-					processSlackEvent(cfg, aliases, nil, nil, nil, nil, botMentionEnvelope(t, "message", "E_HUMAN", "C1", "1792436307.000002", "", "<@"+testBotUserID+"> next", true), func() {})
+					processSlackEvent(cfg, aliases, nil, nil, nil, nil, botMentionEnvelope(t, "message", "E_HUMAN", "C1", "1700000001.000002", "", "<@"+testBotUserID+"> next", true), func() {})
 				case "peer":
-					processSlackEvent(cfg, aliases, nil, nil, nil, nil, peerBotEnvelope(t, "message", "E_NEXT", "C1", "1792436307.000002", "", "next peer", peerTestPeerBotID, ""), func() {})
+					processSlackEvent(cfg, aliases, nil, nil, nil, nil, peerBotEnvelope(t, "message", "E_NEXT", "C1", "1700000001.000002", "", "next peer", peerTestPeerBotID, ""), func() {})
 				case "batch":
-					msg := externalInboundMessage{Conversation: conversationRef{ConversationID: "C1"}, ProviderMessageID: "1792436307.000002", Text: "next batch"}
+					msg := externalInboundMessage{Conversation: conversationRef{ConversationID: "C1"}, ProviderMessageID: "1700000001.000002", Text: "next batch"}
 					if err := deliverCoalescedBatch(cfg, "C1", []pendingChannelInbound{{inbound: msg, body: msg.Text}}); err != nil {
 						t.Fatal(err)
 					}
@@ -334,7 +334,7 @@ func TestRejectedPeerRecoveryAttachmentCannotPoisonSuccessor(t *testing.T) {
 					dead += len(batch)
 					return true
 				}
-				const path = "/tmp/gc-slack-adapter/inbound/C1234567890/1792436306.401379-image.png"
+				const path = "/tmp/gc-slack-adapter/inbound/C1234567890/1700000000.000100-image.png"
 				msg := externalInboundMessage{Conversation: conversationRef{ConversationID: "C1"},
 					ProviderMessageID: "100.000001", Text: "whole peer post", Actor: externalActor{IsBot: true},
 					Attachments: []externalAttachment{{ProviderID: "F1", URL: "file://" + path, MIMEType: "image/png"}}}

@@ -543,7 +543,7 @@ def test_threaded_inbound_inherits_thread_ts(monkeypatch: pytest.MonkeyPatch) ->
     """gp-i62 repro: threaded inbound + explicit --conversation-id.
 
     Twice on 2026-08-09 an inbound carrying thread context ('in thread
-    1786250478.963679') was answered with reply-current --conversation-id,
+    <its root ts>') was answered with reply-current --conversation-id,
     and the reply landed at CHANNEL level. The reply must inherit the
     inbound's thread root by default.
     """
@@ -558,7 +558,7 @@ def test_threaded_inbound_inherits_thread_ts(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(
         common, "find_latest_inbound_thread_for_session",
-        lambda _sid: ("1786291407.960839", "1786250478.963679", _inbound_conv("C0GASTOWN")))
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0GASTOWN")))
 
     exit_code = rc.main([
         "--session", "gc-test-session",
@@ -566,7 +566,7 @@ def test_threaded_inbound_inherits_thread_ts(monkeypatch: pytest.MonkeyPatch) ->
         "--body", "reply",
     ])
     assert exit_code == 0
-    assert captured["body"]["reply_to_message_id"] == "1786250478.963679"
+    assert captured["body"]["reply_to_message_id"] == "1700000100.000100"
 
 
 def test_unthreaded_inbound_stays_channel_level(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -582,7 +582,7 @@ def test_unthreaded_inbound_stays_channel_level(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(
         common, "find_latest_inbound_thread_for_session",
-        lambda _sid: ("1786291407.960839", "", _inbound_conv("C0GASTOWN")))
+        lambda _sid: ("1700000200.000200", "", _inbound_conv("C0GASTOWN")))
 
     exit_code = rc.main([
         "--session", "gc-test-session",
@@ -608,7 +608,7 @@ def test_thread_not_inherited_across_conversations(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(
         common, "find_latest_inbound_thread_for_session",
-        lambda _sid: ("1786291407.960839", "1786250478.963679", _inbound_conv("C0ELSEWHERE")))
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0ELSEWHERE")))
 
     exit_code = rc.main([
         "--session", "gc-test-session",
@@ -631,7 +631,7 @@ def test_no_thread_flag_forces_channel_level(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(
         common, "find_latest_inbound_thread_for_session",
-        lambda _sid: ("1786291407.960839", "1786250478.963679", _inbound_conv("C0GASTOWN")))
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0GASTOWN")))
 
     exit_code = rc.main([
         "--session", "gc-test-session",
@@ -700,7 +700,7 @@ def test_thread_current_anchors_at_thread_root(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(
         common, "find_latest_inbound_thread_for_session",
-        lambda _sid: ("1786291407.960839", "1786250478.963679", _inbound_conv("C0GASTOWN")))
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0GASTOWN")))
 
     exit_code = rc.main([
         "--session", "gc-test-session",
@@ -709,7 +709,7 @@ def test_thread_current_anchors_at_thread_root(monkeypatch: pytest.MonkeyPatch) 
         "--thread-current",
     ])
     assert exit_code == 0
-    assert captured["body"]["reply_to_message_id"] == "1786250478.963679"
+    assert captured["body"]["reply_to_message_id"] == "1700000100.000100"
 
 
 def test_thread_current_unthreaded_uses_own_ts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -725,7 +725,7 @@ def test_thread_current_unthreaded_uses_own_ts(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(
         common, "find_latest_inbound_thread_for_session",
-        lambda _sid: ("1786291407.960839", "", _inbound_conv("C0GASTOWN")))
+        lambda _sid: ("1700000200.000200", "", _inbound_conv("C0GASTOWN")))
 
     exit_code = rc.main([
         "--session", "gc-test-session",
@@ -734,7 +734,7 @@ def test_thread_current_unthreaded_uses_own_ts(monkeypatch: pytest.MonkeyPatch) 
         "--thread-current",
     ])
     assert exit_code == 0
-    assert captured["body"]["reply_to_message_id"] == "1786291407.960839"
+    assert captured["body"]["reply_to_message_id"] == "1700000200.000200"
 
 
 def test_inheritance_lookup_failure_degrades_to_channel_level(
@@ -883,7 +883,7 @@ def test_inheritance_logs_the_anchor_and_reports_it(
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(
         common, "find_latest_inbound_thread_for_session",
-        lambda _sid: ("1786291407.960839", "1786250478.963679", _inbound_conv("C0GASTOWN")))
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _inbound_conv("C0GASTOWN")))
 
     exit_code = rc.main([
         "--session", "gc-test-session",
@@ -892,8 +892,8 @@ def test_inheritance_logs_the_anchor_and_reports_it(
     ])
     assert exit_code == 0
     streams = capsys.readouterr()
-    assert "inheriting thread 1786250478.963679 from inbound 1786291407.960839" in streams.err
-    assert json.loads(streams.out)["reply_to_message_id"] == "1786250478.963679"
+    assert "inheriting thread 1700000100.000100 from inbound 1700000200.000200" in streams.err
+    assert json.loads(streams.out)["reply_to_message_id"] == "1700000100.000100"
 
 
 # --------------------------------------------------------------------------
@@ -1585,7 +1585,7 @@ def test_kind_room_does_not_hijack_non_company_session(
 # Accidental-mrkdwn guard (gp-o42) — tilde pairs must not strike through.
 # --------------------------------------------------------------------------
 
-_RUNWAY_LINE = "• Total out: ~$58.5k → *~$16.5k left on Sep 30* from a $75k start."
+_RUNWAY_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
 
 def test_body_tildes_are_guarded_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1605,7 +1605,7 @@ def test_body_tildes_are_guarded_by_default(monkeypatch: pytest.MonkeyPatch) -> 
 
     exit_code = rc.main([
         "--session", "gc-test-session",
-        "--conversation-id", "C0BEZ3CQK5X",
+        "--conversation-id", "C0EXAMPLE6",
         "--body", _RUNWAY_LINE,
     ])
     assert exit_code == 0
@@ -1630,7 +1630,7 @@ def test_raw_flag_skips_the_mrkdwn_guard(monkeypatch: pytest.MonkeyPatch) -> Non
 
     exit_code = rc.main([
         "--session", "gc-test-session",
-        "--conversation-id", "C0BEZ3CQK5X",
+        "--conversation-id", "C0EXAMPLE6",
         "--body", _RUNWAY_LINE,
         "--raw",
     ])
@@ -2083,7 +2083,7 @@ def _company_pointer_and_mention_only(
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda _sid: None)
     monkeypatch.setattr(
         common, "mention_only_deliveries_via_adapter",
-        lambda _sid: [_mention_only_delivery("C0B2Y13DRMK", "2.000", "1.000",
+        lambda _sid: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000",
                                              delivery_received_at)])
     monkeypatch.setattr(common, "look_up_binding",
                         lambda _sid: pytest.fail("binding lookup must not run"))
@@ -2107,7 +2107,7 @@ def test_thread_current_newer_mention_only_delivery_beats_company_pointer(
     assert len(legacy_posts) == 1
     url, body = legacy_posts[0]
     assert url == _MO_ADAPTER_BASE + "/publish"
-    assert body["conversation"]["conversation_id"] == "C0B2Y13DRMK"
+    assert body["conversation"]["conversation_id"] == "C0EXAMPLE2"
     assert body["reply_to_message_id"] == "1.000"
     assert "mention-only" in capsys.readouterr().err
 
@@ -2123,7 +2123,7 @@ def test_thread_current_provisional_mention_only_delivery_never_beats_company_po
         pointer_delivered_at="2026-09-10T07:00:00Z",
         delivery_received_at="2026-09-10T08:00:00Z")
     common = rc.common
-    provisional = dict(_mention_only_delivery("C0B2Y13DRMK", "2.000", "1.000", "2026-09-10T08:00:00Z"),
+    provisional = dict(_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T08:00:00Z"),
                        provisional=True)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [provisional])
 
@@ -2156,7 +2156,7 @@ def test_upload_thread_current_refuses_mention_only_room_behind_a_newer_company_
 
     # A strictly newer mention-only delivery is the inbound being answered.
     rc.common.mention_only_deliveries_via_adapter = (
-        lambda _sid: [_mention_only_delivery("C0B2Y13DRMK", "2.000", "1.000", "2026-09-10T10:00:00Z")])
+        lambda _sid: [_mention_only_delivery("C0EXAMPLE2", "2.000", "1.000", "2026-09-10T10:00:00Z")])
     assert upload.main(["--file", str(f), "--session", "ollie-main", "--thread-current"]) == 0
     assert legacy_posts[0][0] == _MO_ADAPTER_BASE + "/publish-file"
     assert legacy_posts[0][1]["reply_to_message_id"] == "1.000"
@@ -2189,7 +2189,7 @@ def test_turn_ts_naming_a_mention_only_delivery_bypasses_company_pointer(
         pointer_delivered_at="2026-09-10T09:00:00Z",
         delivery_received_at="2026-09-10T08:00:00Z")
 
-    code = rc.main(["--session", "ollie-main", "--conversation-id", "C0B2Y13DRMK",
+    code = rc.main(["--session", "ollie-main", "--conversation-id", "C0EXAMPLE2",
                     "--turn-ts", "2.000", "--body", "on it"])
     assert code == 0
     assert company_posts == []

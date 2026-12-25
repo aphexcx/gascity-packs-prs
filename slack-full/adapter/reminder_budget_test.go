@@ -101,11 +101,11 @@ func TestFormatThreadReplyAnchor(t *testing.T) {
 		want                         string
 	}{
 		{"bare", "99.1", "", "", "[reply in thread 99.1]"},
-		{"with parent", "99.1", "Afik", "approve it\nsecond line",
-			`[reply in thread 99.1; parent @Afik: "approve it"]`},
+		{"with parent", "99.1", "Example", "approve it\nsecond line",
+			`[reply in thread 99.1; parent @Example: "approve it"]`},
 		{"no author", "99.1", "", "context here",
 			`[reply in thread 99.1; parent: "context here"]`},
-		{"no thread", "", "Afik", "x", ""},
+		{"no thread", "", "Example", "x", ""},
 	}
 	for _, c := range cases {
 		if got := formatThreadReplyAnchor(c.threadTS, c.author, c.line); got != c.want {

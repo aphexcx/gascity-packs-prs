@@ -224,7 +224,7 @@ func TestReaction_MalformedShapesDropped(t *testing.T) {
 
 func TestReaction_SnippetAndThreadRootFromTargetLookup(t *testing.T) {
 	slackStub, calls := fakeSlackRepliesServer(t, []slackThreadMessage{
-		{User: reactionTestItemAuthor, Text: "should I proceed with the outreach list?", TS: "100.1", ThreadTS: "99.5"},
+		{User: reactionTestItemAuthor, Text: "should I paint the example fence?", TS: "100.1", ThreadTS: "99.5"},
 	})
 	withSlackAPIStub(t, slackStub)
 
@@ -244,7 +244,7 @@ func TestReaction_SnippetAndThreadRootFromTargetLookup(t *testing.T) {
 	if len(msgs) != 1 {
 		t.Fatalf("captured %d inbounds, want 1", len(msgs))
 	}
-	if !strings.Contains(msgs[0].Text, `("should I proceed with the outreach list?")`) {
+	if !strings.Contains(msgs[0].Text, `("should I paint the example fence?")`) {
 		t.Errorf("Text missing target snippet:\n%s", msgs[0].Text)
 	}
 	if msgs[0].ReplyToMessageID != "99.5" {

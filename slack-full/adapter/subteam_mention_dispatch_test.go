@@ -473,7 +473,7 @@ func TestProcessSlackEventUnlabeledSubteamMappedRoutesAsAddressByHandle(t *testi
 		t.Fatalf("aliasReg.Set: %v", err)
 	}
 	subteamMap := newTestSubteamAliasMap(t, map[string]string{
-		"S0B4MUNDZCH": "mayor",
+		"S0EXAMPLE1": "mayor",
 	})
 
 	rawMsg, _ := json.Marshal(slackMessageEvent{
@@ -481,7 +481,7 @@ func TestProcessSlackEventUnlabeledSubteamMappedRoutesAsAddressByHandle(t *testi
 		Channel: "C1",
 		User:    "U1",
 		TS:      slackTSFromTime(time.Now()),
-		Text:    "<!subteam^S0B4MUNDZCH> please check the queue",
+		Text:    "<!subteam^S0EXAMPLE1> please check the queue",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
 
@@ -492,7 +492,7 @@ func TestProcessSlackEventUnlabeledSubteamMappedRoutesAsAddressByHandle(t *testi
 		t.Fatalf("got %d inbound POSTs, want 1", len(inbounds))
 	}
 	if inbounds[0].ExplicitTarget != "mayor" {
-		t.Errorf("ExplicitTarget = %q, want %q (subteam map should resolve S0B4MUNDZCH→mayor)",
+		t.Errorf("ExplicitTarget = %q, want %q (subteam map should resolve S0EXAMPLE1→mayor)",
 			inbounds[0].ExplicitTarget, "mayor")
 	}
 	if inbounds[0].Text != "please check the queue" {
@@ -612,7 +612,7 @@ func TestProcessSlackEventUnlabeledSubteamWithNilMapFallsThrough(t *testing.T) {
 		Channel: "C1",
 		User:    "U1",
 		TS:      slackTSFromTime(time.Now()),
-		Text:    "<!subteam^S0B4MUNDZCH> hi",
+		Text:    "<!subteam^S0EXAMPLE1> hi",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
 
@@ -625,7 +625,7 @@ func TestProcessSlackEventUnlabeledSubteamWithNilMapFallsThrough(t *testing.T) {
 	if inbounds[0].ExplicitTarget != "" {
 		t.Errorf("ExplicitTarget = %q, want empty (nil subteamMap should fall through)", inbounds[0].ExplicitTarget)
 	}
-	if inbounds[0].Text != "<!subteam^S0B4MUNDZCH> hi" {
+	if inbounds[0].Text != "<!subteam^S0EXAMPLE1> hi" {
 		t.Errorf("Text = %q, want full original (nil map = no rewrite)", inbounds[0].Text)
 	}
 }
@@ -662,7 +662,7 @@ func TestProcessSlackEventLabeledSubteamCarriesAddressByHandleReminder(t *testin
 		Channel: "C1",
 		User:    "U1",
 		TS:      slackTSFromTime(time.Now()),
-		Text:    "<!subteam^S0B4MUNDZCH|@mayor> labeled shape",
+		Text:    "<!subteam^S0EXAMPLE1|@mayor> labeled shape",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
 

@@ -325,7 +325,7 @@ func TestCompanyColdNamedSessionWakesThenDelivers(t *testing.T) {
 }
 
 // TestCompanyExactSessionMissingUsesSafeWakeWithoutTemplateOrphan reproduces
-// the Tessa outage: an exact session_name binding has vanished. Self-heal may
+// an outage: an exact session_name binding has vanished. Self-heal may
 // probe the safe named-session wake endpoint (which returns 404 here), but it
 // must never POST the former template to /sessions and create an orphan.
 func TestCompanyExactSessionMissingUsesSafeWakeWithoutTemplateOrphan(t *testing.T) {

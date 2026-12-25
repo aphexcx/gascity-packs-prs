@@ -16,7 +16,7 @@ import (
 // --- inbound: Slack user display-name resolution (hq-uxln9) -----------------
 //
 // gc's extmsg reminder renders Actor.DisplayName verbatim, so forwarding the
-// raw Slack user id (U0AN32RPBFT) left bound sessions reading ids instead of
+// raw Slack user id (U0EXAMPLE1) left bound sessions reading ids instead of
 // names. Ported from slack-mini's hq-fh9 fix: resolve via users.info with an
 // in-memory TTL cache and fall back to the raw id on any failure. The same
 // cache backs inline `<@U…>` mention rewriting in forwarded body text and
@@ -158,8 +158,8 @@ func firstNonEmptyName(values ...string) string {
 	return ""
 }
 
-// slackUserMentionRE matches inline Slack user mentions: `<@U0AN32RPBFT>`
-// or the labeled `<@U0AN32RPBFT|name>` form. W-prefixed ids cover
+// slackUserMentionRE matches inline Slack user mentions: `<@U0EXAMPLE1>`
+// or the labeled `<@U0EXAMPLE1|name>` form. W-prefixed ids cover
 // Enterprise Grid users.
 var slackUserMentionRE = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|([^>]*))?>`)
 

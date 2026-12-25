@@ -675,7 +675,7 @@ func TestMentionOnlyInbound_PartialDownloadPreservesDeliveredPath(t *testing.T) 
 	t.Cleanup(gcSrv.Close)
 	cfg := mentionOnlyTestConfig(t, gcSrv.URL)
 	cfg.inboundFileStore = filepath.Join(t.TempDir(), "gc-slack-adapter", "inbound")
-	const channel, ts = "C1", "1792436306.401379"
+	const channel, ts = "C1", "1700000000.000100"
 	files := []slackFile{
 		{ID: "F1", Name: "downloaded.txt", MIMEType: "text/plain", URLPrivate: filesSrv.URL + "/downloaded"},
 		{ID: "F2", Name: "failed.txt", MIMEType: "text/plain", URLPrivate: filesSrv.URL + "/failed"},

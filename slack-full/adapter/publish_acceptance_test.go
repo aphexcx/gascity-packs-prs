@@ -49,7 +49,7 @@ func TestReadBackInvestorDigest(t *testing.T) {
 		MessageTS string          `json:"message_ts"`
 		ThreadTS  string          `json:"thread_ts"`
 		Response  json.RawMessage `json:"response"`
-	}{Posted: posted, Channel: "C123", MessageTS: "1791976711.647429", ThreadTS: "1787962615.345489"}
+	}{Posted: posted, Channel: "C123", MessageTS: "1700000200.000200", ThreadTS: "1700000100.000100"}
 	fixture.Response, _ = json.Marshal(map[string]any{"ok": true, "has_more": false, "messages": []map[string]any{
 		{"ts": fixture.ThreadTS, "text": "parent", "reply_count": 113},
 		{"ts": fixture.MessageTS, "text": stored},

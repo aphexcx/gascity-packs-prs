@@ -24,7 +24,7 @@ adapter-only diagnostics that bypass gc; peers in a bind-room won't
 see those.
 
 Formatting guard: tildes that would accidentally pair into Slack
-strikethrough (e.g. "~$58.5k … ~$16.5k" — tilde as "approximately") are
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
 neutralized by default with a visually identical substitute (U+223C).
 Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
 tildes, and every other formatting character pass through untouched.

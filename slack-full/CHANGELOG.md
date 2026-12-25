@@ -716,7 +716,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   again advertises the full 40,000-character ceiling. Every publish readback
   uses exact timestamp and canonicalized text equality, including thread
   replies via `conversations.replies`. Bare-domain auto-links (for example,
-  `hou.vc` stored by Slack as `<http://hou.vc|hou.vc>`) confirm without reposting.
+  `example.vc` stored by Slack as `<http://example.vc|example.vc>`) confirm without
+  reposting.
   URL tokens use one boundary rule for full and implicit links: enclosing
   punctuation, formatting runs (including `**` and `__`), sentence punctuation
   and trailing Unicode emoji leave the URL literal and the suffix as prose.
@@ -749,8 +750,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Added
 
-- **Mention-only room bindings** (jg-vobf70, Afik 2026-09-10 for the US
-  fleet channel): `gc slack bind-room <C…> <session> --mentions-only`
+- **Mention-only room bindings** (jg-vobf70, asked for on 2026-09-10 for
+  one busy channel): `gc slack bind-room <C…> <session> --mentions-only`
   registers the session with the adapter (`POST /mention-only`) instead
   of as a gc group participant. The adapter injects a `Slack
   mention-only room delivery` reminder into the session only when a
@@ -921,8 +922,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Changed
 
-- Token-efficiency batch (gp-9e7, Afik-approved 1787421193 with items
-  1–4 in scope per follow-up ruling 1787421279):
+- Token-efficiency batch (gp-9e7, approved with items 1–4 in
+  scope):
   1. **Reaction-event buffering** — reaction notifications (gp-by3)
      never wake a session solo anymore, in rooms or DMs, coalescing
      enabled or not: they buffer in a no-wake side lane of the
@@ -996,7 +997,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   the Slack `thread_ts` in `ReplyToMessageID`, and the reply anchors
   there by default — including when `--conversation-id` names the same
   conversation explicitly, which previously always posted at channel
-  level (live burns 2026-08-09, #gastown + #fundraising). An unthreaded
+  level (live burns 2026-08-09, in two channels). An unthreaded
   inbound keeps the channel-level reply; an explicit target naming a
   *different* conversation never borrows the inbound's thread anchor;
   a failed lookup degrades to channel level with a stderr warning
@@ -1030,8 +1031,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   transport `OSError` now reaches callers in that same currency.
 
 - **A 4xx-refused inbound is never re-posted as-is; transient failures
-  back off** (gp-sgu7; citadel C0AP0KV9S9E 2026-09-08 00:14Z →
-  2026-09-11, C0BKF28CYUE 2026-08-26 → 08-27). The live adapter posted
+  back off** (gp-sgu7; in one channel 2026-09-08 00:14Z →
+  2026-09-11, in another 2026-08-26 → 08-27). The live adapter posted
   one batch gc refused with 422 (`expected required property mime_type
   to be present` on a Slack voice memo) every 8 s for three days —
   34,000+ identical failures — while every later message in the channel
@@ -1113,12 +1114,12 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 - **A delivery the receipt gate HELD is now followed up, and a lost one
   is recovered or dead-lettered — never a silent `HELD` terminal state**
-  (gp-3yg, P0 per Afik 2026-08-29 01:39Z). A hold concludes the same-ts
+  (gp-3yg, P0 since 2026-08-29 01:39Z). A hold concludes the same-ts
   claim — that ruling stands, a re-post into a busy session duplicates
   the message — but until now a hold was also the END of the story: if
   gc's background send never landed, the adapter held no second copy
-  and the only trace was the `HELD` log line. Taylor's C0B0Y964Q1Z
-  message of 2026-08-28 (ts 1787901226) was lost exactly this way and
+  and the only trace was the `HELD` log line. A person's
+  message of 2026-08-28 was lost exactly this way and
   found 19 hours later.
   - gc now records every inbound fan-out's conclusion by receipt id and
     answers `GET /v0/city/{city}/extmsg/inbound/receipts/{receipt_id}`
@@ -1536,7 +1537,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   Alias-dispatch reminders now render the originating channel as
   `#name (Cid)`. Adapter restart required; no script-side changes.
 
-- Peer-bot visibility on the legacy channel path (gp-kop, Afik-approved
+- Peer-bot visibility on the legacy channel path (gp-kop, approved as
   Option A): messages authored by an EXPLICITLY ALLOWLISTED fleet app
   (new `peer_bots.json` registry, `SLACK_PEER_BOTS_PATH`, SIGHUP-
   reloadable) are delivered to the channel-bound session as tagged
@@ -1593,7 +1594,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   reply-current` (legacy and company paths), `publish`,
   `publish-to-channel`, `upload --initial-comment`, and `delegate` now
   neutralize tildes that would pair into unintended Slack strikethrough
-  ("~$58.5k … ~$16.5k" rendered half a runway summary struck through).
+  ("~$40.5k … ~$12.5k" rendered half a summary struck through).
   Slack mrkdwn has no escape sequence, so accidental delimiter tildes
   are substituted with the visually identical U+223C TILDE OPERATOR —
   but only on lines where a pair could actually form: lone tildes keep
@@ -1612,7 +1613,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   deliberately out of scope: its milestone summary, field values, and
   rollup items are rendered as mrkdwn by the Go Block Kit renderer,
   downstream of this Python guard, so a payload carrying
-  "~$58.5k … ~$16.5k" still strikes through (titles are `plain_text`
+  "~$40.5k … ~$12.5k" still strikes through (titles are `plain_text`
   and unaffected). That surface predates this change and guarding it
   would need a second implementation of the heuristic in Go plus a
   `gc-slack-cli` rebuild; tracked as gp-x5bdy.
@@ -1847,7 +1848,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   the Slack `thread_ts` in `ReplyToMessageID`, and the reply anchors
   there by default — including when `--conversation-id` names the same
   conversation explicitly, which previously always posted at channel
-  level (live burns 2026-08-09, #gastown + #fundraising). An unthreaded
+  level (live burns 2026-08-09, in two channels). An unthreaded
   inbound keeps the channel-level reply; an explicit target naming a
   *different* conversation never borrows the inbound's thread anchor;
   a failed lookup degrades to channel level with a stderr warning
@@ -1887,7 +1888,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 - Inbound messages now resolve Slack user ids to display names
   (hq-uxln9, ported from slack-mini's hq-fh9 fix): the sender line in
   gc's injected reminder shows a human name instead of a raw id like
-  `U0AN32RPBFT`, inline `<@U…>` mentions in forwarded body text are
+  `U0EXAMPLE1`, inline `<@U…>` mentions in forwarded body text are
   rewritten to `@display-name`, and thread-context preamble author
   lines resolve the same way. Backed by a users.info lookup with an
   in-memory TTL cache (1h success / 5m negative); any lookup failure
@@ -1895,7 +1896,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   their `<@U…|label>` label when present). Requires the `users:read`
   scope — without it, behavior is unchanged. The alias-dispatch
   (`@handle:`) system-reminder's sender line renders the same way —
-  `by user Afik Cohen (U0…)` instead of the bare id. The
+  `by user Example Person (U0…)` instead of the bare id. The
   operator-curated `slack-user-aliases.json` map is consulted first
   (inverse lookup, id → handle): a curated identity renders as its gc
   handle with no Slack call at all, so locked-down workspaces missing

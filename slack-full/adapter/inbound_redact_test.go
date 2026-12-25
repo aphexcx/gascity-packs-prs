@@ -224,7 +224,7 @@ func TestInboundRedactionPreservesProtocolFields(t *testing.T) {
 	_, secret := redactionDM(t)
 	fileURL := "https://files.slack.com/files-pri/T123-F123/download-file-original-name.txt"
 	event := map[string]any{
-		"channel": "D123", "ts": "1792436306.401379",
+		"channel": "D123", "ts": "1700000000.000100",
 		"metadata": map[string]any{"event_type": "gc_delegation_result", "event_payload": map[string]any{"nonce": "gcs-0123456789abcdef0123", "comment": secret}},
 		"files":    []any{map[string]any{"url_private": fileURL, "url_private_download": fileURL, "title": secret}},
 	}
@@ -234,7 +234,7 @@ func TestInboundRedactionPreservesProtocolFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertInboundRedacted(t, string(got), secret)
-	for _, protocol := range []string{fileURL, "gcs-0123456789abcdef0123", "D123", "1792436306.401379"} {
+	for _, protocol := range []string{fileURL, "gcs-0123456789abcdef0123", "D123", "1700000000.000100"} {
 		if !strings.Contains(string(got), protocol) {
 			t.Fatalf("protocol field changed: %s", protocol)
 		}
@@ -348,8 +348,8 @@ func TestInboundRedactionReplaysOldMentionOnlyReceipt(t *testing.T) {
 
 func TestInboundRedactionWithheldPathsSurviveDeliveryAndSpool(t *testing.T) {
 	_, secret := redactionDM(t)
-	const path = "/tmp/gc-slack-adapter/inbound/C1234567890/1792436306.401379-image.png"
-	msg := externalInboundMessage{ProviderMessageID: "1792436306.401379", Text: secret,
+	const path = "/tmp/gc-slack-adapter/inbound/C1234567890/1700000000.000100-image.png"
+	msg := externalInboundMessage{ProviderMessageID: "1700000000.000100", Text: secret,
 		Attachments: []externalAttachment{{URL: "file://" + path}}}
 	p := withholdAttachments(pendingChannelInbound{inbound: msg}, permanent422())
 	capture := &inboundCapture{}
@@ -401,7 +401,7 @@ func TestInboundRedactionMarkupFilenamePathsRemainUsable(t *testing.T) {
 	t.Cleanup(gcServer.Close)
 	cfg := config{gcAPIBase: gcServer.URL, cityName: "test-city", inboundFileStore: t.TempDir()}
 	files := []slackFile{{ID: "F1", Name: strings.Repeat("report", 8) + "<draft.txt", URLPrivate: fileServer.URL, MIMEType: "text/plain"}}
-	attachments := downloadSlackFiles(cfg, "C1", "1792436306.401379", files)
+	attachments := downloadSlackFiles(cfg, "C1", "1700000000.000100", files)
 	if len(attachments) != 1 {
 		t.Fatalf("downloaded %d files, want 1", len(attachments))
 	}
@@ -410,7 +410,7 @@ func TestInboundRedactionMarkupFilenamePathsRemainUsable(t *testing.T) {
 		t.Fatal("fixture path must require the trusted-path exemption")
 	}
 	_, secret := redactionDM(t)
-	msg := externalInboundMessage{ProviderMessageID: "1792436306.401379", Text: secret, Attachments: attachments}
+	msg := externalInboundMessage{ProviderMessageID: "1700000000.000100", Text: secret, Attachments: attachments}
 	block := formatInboundFilesBlock(files, attachments)
 	channel := msg
 	channel.Text += "\n" + block

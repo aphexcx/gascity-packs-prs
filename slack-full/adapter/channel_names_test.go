@@ -22,11 +22,11 @@ func TestChannelDisplayResolvesAndCaches(t *testing.T) {
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
-		if got := r.URL.Query().Get("channel"); got != "C0BKF28CYUE" {
+		if got := r.URL.Query().Get("channel"); got != "C0EXAMPLE8" {
 			t.Errorf("channel param = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok": true, "channel": {"name": "fundraising-dataroom"}}`))
+		_, _ = w.Write([]byte(`{"ok": true, "channel": {"name": "example-room"}}`))
 	}))
 	t.Cleanup(srv.Close)
 	prev := slackAPIBase
@@ -34,9 +34,9 @@ func TestChannelDisplayResolvesAndCaches(t *testing.T) {
 	t.Cleanup(func() { slackAPIBase = prev })
 
 	cfg := config{slackBotToken: "xoxb-test", channelNames: newChannelNameCache()}
-	want := "#fundraising-dataroom (C0BKF28CYUE)"
+	want := "#example-room (C0EXAMPLE8)"
 	for i := 0; i < 3; i++ {
-		if got := channelDisplay(cfg, "C0BKF28CYUE"); got != want {
+		if got := channelDisplay(cfg, "C0EXAMPLE8"); got != want {
 			t.Fatalf("channelDisplay = %q, want %q", got, want)
 		}
 	}

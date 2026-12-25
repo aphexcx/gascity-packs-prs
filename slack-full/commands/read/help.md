@@ -55,7 +55,7 @@ gc slack read --conversation-id Cxxx --thread-ts 1234.5678 [...]
 
 Slack's `search.messages` API only accepts a **user** token carrying
 `search:read` — a bot token cannot search, period. This pack stays
-bot-token-only by policy (the bot must never act as Afik), so there is
+bot-token-only by policy (the bot must never act as a person), so there is
 deliberately no search verb. Recover history by reading the channels
 you know (`gc slack read --conversation-id ...`), bounding with
 `--oldest`/`--newest` as needed.
@@ -64,14 +64,14 @@ you know (`gc slack read --conversation-id ...`), bounding with
 
 ```bash
 # Catch up on the last 20 messages of a rig channel:
-gc slack read --conversation-id C0B1A0CKEH0 --limit 20
+gc slack read --conversation-id C0EXAMPLE1 --limit 20
 
 # Recover a verdict thread lost during an MCP outage:
-gc slack read --conversation-id C0B1A0CKEH0 --thread-ts 1754323330.000100
+gc slack read --conversation-id C0EXAMPLE1 --thread-ts 1754323330.000100
 
 # Everything since a known ts, with attachments spooled locally:
-gc slack read --conversation-id C0B1A0CKEH0 --oldest 1754300000.000000 --download
+gc slack read --conversation-id C0EXAMPLE1 --oldest 1754300000.000000 --download
 
 # Feed a script:
-gc slack read --conversation-id C0B1A0CKEH0 --limit 200 --json | jq '.messages[].text'
+gc slack read --conversation-id C0EXAMPLE1 --limit 200 --json | jq '.messages[].text'
 ```

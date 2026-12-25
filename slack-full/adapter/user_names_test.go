@@ -36,14 +36,14 @@ func TestResolveUserDisplayNameCachesSuccesses(t *testing.T) {
 			t.Errorf("auth = %q", auth)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"user":{"name":"afik","real_name":"Afik Cohen","profile":{"display_name":"Afik","real_name":"Afik Cohen"}}}`))
+		_, _ = w.Write([]byte(`{"ok":true,"user":{"name":"example","real_name":"Example Person","profile":{"display_name":"Example","real_name":"Example Person"}}}`))
 	})
 
 	cfg := config{slackBotToken: "xoxb-test", userNames: newUserNameCache()}
-	if got := resolveUserDisplayName(cfg, "U123"); got != "Afik" {
-		t.Fatalf("resolved = %q, want Afik (profile.display_name preferred)", got)
+	if got := resolveUserDisplayName(cfg, "U123"); got != "Example" {
+		t.Fatalf("resolved = %q, want Example (profile.display_name preferred)", got)
 	}
-	if got := resolveUserDisplayName(cfg, "U123"); got != "Afik" {
+	if got := resolveUserDisplayName(cfg, "U123"); got != "Example" {
 		t.Fatalf("second resolve = %q", got)
 	}
 	if calls.Load() != 1 {
@@ -90,8 +90,8 @@ func TestResolveUserDisplayNameInertWithoutCacheOrToken(t *testing.T) {
 func TestUserNameCacheExpiry(t *testing.T) {
 	c := newUserNameCache()
 	base := time.Now()
-	c.put("U1", "Afik", base, time.Minute)
-	if name, ok := c.get("U1", base.Add(30*time.Second)); !ok || name != "Afik" {
+	c.put("U1", "Example", base, time.Minute)
+	if name, ok := c.get("U1", base.Add(30*time.Second)); !ok || name != "Example" {
 		t.Fatalf("fresh entry: got %q ok=%v", name, ok)
 	}
 	if _, ok := c.get("U1", base.Add(2*time.Minute)); ok {
@@ -104,9 +104,9 @@ func TestRewriteSlackUserMentions(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("user") {
 		case "U111":
-			_, _ = w.Write([]byte(`{"ok":true,"user":{"profile":{"display_name":"Afik"}}}`))
+			_, _ = w.Write([]byte(`{"ok":true,"user":{"profile":{"display_name":"Example"}}}`))
 		case "W222":
-			_, _ = w.Write([]byte(`{"ok":true,"user":{"profile":{"display_name":"Taylor"}}}`))
+			_, _ = w.Write([]byte(`{"ok":true,"user":{"profile":{"display_name":"Other"}}}`))
 		default:
 			_, _ = w.Write([]byte(`{"ok":false,"error":"user_not_found"}`))
 		}
@@ -118,13 +118,13 @@ func TestRewriteSlackUserMentions(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"resolved mention", "ping <@U111> about the deploy", "ping @Afik about the deploy"},
-		{"enterprise W id", "cc <@W222>", "cc @Taylor"},
-		{"multiple mentions", "<@U111> and <@W222>", "@Afik and @Taylor"},
+		{"resolved mention", "ping <@U111> about the deploy", "ping @Example about the deploy"},
+		{"enterprise W id", "cc <@W222>", "cc @Other"},
+		{"multiple mentions", "<@U111> and <@W222>", "@Example and @Other"},
 		{"labeled fallback on failure", "ask <@U999|bob> later", "ask @bob later"},
 		{"unresolved kept verbatim", "ask <@U999> later", "ask <@U999> later"},
-		{"resolution beats label", "<@U111|stale-label> hi", "@Afik hi"},
-		{"non-user tokens untouched", "<#C123|general> <!subteam^S1|@ops> <@U111>", "<#C123|general> <!subteam^S1|@ops> @Afik"},
+		{"resolution beats label", "<@U111|stale-label> hi", "@Example hi"},
+		{"non-user tokens untouched", "<#C123|general> <!subteam^S1|@ops> <@U111>", "<#C123|general> <!subteam^S1|@ops> @Example"},
 		{"no mentions", "plain text", "plain text"},
 	}
 	for _, tc := range cases {
@@ -151,7 +151,7 @@ func TestPreambleAuthorsResolve(t *testing.T) {
 	withUsersInfoStub(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Query().Get("user") == "U111" {
-			_, _ = w.Write([]byte(`{"ok":true,"user":{"profile":{"display_name":"Afik"}}}`))
+			_, _ = w.Write([]byte(`{"ok":true,"user":{"profile":{"display_name":"Example"}}}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"ok":false,"error":"user_not_found"}`))
@@ -164,7 +164,7 @@ func TestPreambleAuthorsResolve(t *testing.T) {
 		{TS: "2.0", User: "U999", Text: "ack"},
 	}
 	got := formatThreadContextPreamble(replies, "", "3.0", "", resolveName, nil, nil)
-	want := "Thread context (2 earlier messages):\n@Afik: kicking off\n@U999: ack\n\n---\n\n"
+	want := "Thread context (2 earlier messages):\n@Example: kicking off\n@U999: ack\n\n---\n\n"
 	if got != want {
 		t.Errorf("preamble:\ngot:  %q\nwant: %q", got, want)
 	}

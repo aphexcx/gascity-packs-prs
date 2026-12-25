@@ -825,28 +825,28 @@ func TestMpimMissingOwnerTokenAckDegradesCounted(t *testing.T) {
 	}
 }
 
-// ---- item 10: LIVE wire fixture (captured 2026-07-19, workspace T0ARJCFV8QL) --
+// ---- item 10: wire fixture with the shape of a live event ------------------
 
-// TestMpimWireFixtureParse pins the shape of the LIVE message.mpim capture
-// (workspace T0ARJCFV8QL, 2026-07-19, spec test-plan item 10): it proves Slack
-// synthesizes rich_text mention elements in mpim — the assumption the mention
-// extractor rests on — using the real event's app and user ids.
+// TestMpimWireFixtureParse pins the shape of a message.mpim event Slack sent on
+// 2026-07-19 (spec test-plan item 10): it proves Slack synthesizes rich_text
+// mention elements in mpim, the assumption the mention extractor rests on. The
+// fixture keeps the event's shape; its ids, times and words are made up.
 func TestMpimWireFixtureParse(t *testing.T) {
 	f := baseDirectoryFile()
 	f.Agents = []CompanyAgent{
-		{Name: "ollie", AppID: "A0BHQ812PL7", BotUserID: "U0BJ2AA5GMT"},
-		{Name: "olivia", AppID: "A0BJ5N5FNBU", BotUserID: "U0BHZEU1VQT"},
+		{Name: "ollie", AppID: "A0EXAMPLE1", BotUserID: "U0EXAMPLE5"},
+		{Name: "olivia", AppID: "A0EXAMPLE2", BotUserID: "U0EXAMPLE6"},
 	}
 	f.Rooms[0].Members = []string{"ollie", "olivia"}
 	f.Rooms[0].AmbientWake = []string{"ollie"}
 	f.Rooms[0].MentionWake = []string{"ollie", "olivia"}
 	dir, err := ParseCompanyDirectory(marshalDirectory(t, f))
 	if err != nil {
-		t.Fatalf("build live-id directory: %v", err)
+		t.Fatalf("build the fixture's directory: %v", err)
 	}
 	env := readEnvFixture(t, "message_mpim_human.json")
-	if env.APIAppID != "A0BHQ812PL7" {
-		t.Errorf("fixture api_app_id = %q, want live ollie app", env.APIAppID)
+	if env.APIAppID != "A0EXAMPLE1" {
+		t.Errorf("fixture api_app_id = %q, want the fixture's ollie app", env.APIAppID)
 	}
 	var ev slackMessageEvent
 	if err := json.Unmarshal(env.Event, &ev); err != nil {

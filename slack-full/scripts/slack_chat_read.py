@@ -22,7 +22,7 @@ carries ``channels:history``, ``groups:history``, ``im:history``,
 ``files:read`` (attachment downloads). There is deliberately NO
 ``gc slack search``: Slack's ``search.messages`` only accepts a USER
 token with ``search:read``, and this pack is bot-token-only by policy
-— acting under Afik's user identity is forbidden (memory
+— acting under a person's user identity is forbidden (memory
 slack-web-compose-hazard). Scope known channels with ``read`` instead.
 
 The bot must be a member of the conversation it reads — Slack returns

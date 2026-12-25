@@ -496,7 +496,7 @@ func TestIngestionChannelBurstOneMail(t *testing.T) {
 func TestIngestionProofReadsQueuedCommandAttachmentPrompt(t *testing.T) {
 	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	body := "synthetic queued prompt line"
-	r := ingestionTestRecord("1796427685.211689", at, body)
+	r := ingestionTestRecord("1700000500.000500", at, body)
 	reminder := ingestionTestReminder(r, body)
 	raw, err := json.Marshal(map[string]any{
 		"type":      "attachment",

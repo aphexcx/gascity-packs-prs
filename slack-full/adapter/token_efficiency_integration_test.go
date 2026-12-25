@@ -319,14 +319,14 @@ func TestCoalescer_BatchDropsAlreadyDeliveredTS(t *testing.T) {
 	cfg.coalescer.enqueue("C1", pendingChannelInbound{inbound: externalInboundMessage{
 		ProviderMessageID: "100.000001",
 		Conversation:      conversationRef{ConversationID: "C1", Provider: "slack", Kind: "room"},
-		Actor:             externalActor{ID: "U1", DisplayName: "Afik"},
+		Actor:             externalActor{ID: "U1", DisplayName: "Example"},
 		Text:              "raced twin",
 		DedupKey:          "slack-100.000001",
 	}})
 	cfg.coalescer.enqueue("C1", pendingChannelInbound{inbound: externalInboundMessage{
 		ProviderMessageID: "100.000002",
 		Conversation:      conversationRef{ConversationID: "C1", Provider: "slack", Kind: "room"},
-		Actor:             externalActor{ID: "U1", DisplayName: "Afik"},
+		Actor:             externalActor{ID: "U1", DisplayName: "Example"},
 		Text:              "fresh chatter",
 		DedupKey:          "slack-100.000002",
 	}})
@@ -345,7 +345,7 @@ func TestCoalescer_BatchDropsAlreadyDeliveredTS(t *testing.T) {
 	cfg.coalescer.enqueue("C1", pendingChannelInbound{inbound: externalInboundMessage{
 		ProviderMessageID: "100.000001",
 		Conversation:      conversationRef{ConversationID: "C1", Provider: "slack", Kind: "room"},
-		Actor:             externalActor{ID: "U1", DisplayName: "Afik"},
+		Actor:             externalActor{ID: "U1", DisplayName: "Example"},
 		Text:              "raced twin again",
 		DedupKey:          "slack-100.000001",
 	}})

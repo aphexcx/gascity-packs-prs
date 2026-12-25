@@ -17,7 +17,7 @@ import (
 //
 //	{
 //	  "channels": {
-//	    "C0BKF28CYUE": {"mode": "digest", "interval_minutes": 10},
+//	    "C0EXAMPLE8": {"mode": "digest", "interval_minutes": 10},
 //	    "C0AGENDA111": {"mode": "immediate"}
 //	  }
 //	}

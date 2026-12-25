@@ -1,7 +1,7 @@
 # Slack injection: progressive disclosure, 2026-10-25
 
 The PR 62 audit below records the original progressive-disclosure baseline,
-built on Sinan's jg-fc1csv commits `84b8da44`, `910c232b`, `52cbd2f8`.
+built on a sister city's jg-fc1csv commits `84b8da44`, `910c232b`, `52cbd2f8`.
 The **Peer parity** section records the follow-up on merged base `f507f718`.
 It supersedes PR 62's peer omission and bot-only presentation rules. No live
 adapter setting or agent prompt has been changed. Full is the default.
@@ -10,7 +10,7 @@ adapter setting or agent prompt has been changed. Full is the default.
 
 The pre-design bead comment records the live read and two extracted reminders.
 Only those blocks were extracted into ignored lane scratch; mayor transcripts
-were read-only. The source thread is `C0ASAPRETDK / 1792622843.244239`.
+were read-only. The source is one thread in one channel.
 
 | Observation | First reply | Second reply |
 | --- | ---: | ---: |
@@ -77,11 +77,11 @@ Source references at the immutable `52cbd2f8` base:
 ## PR 62 synthesis of the two audits (historical)
 
 Citadel's byte accounting uses 575 blocks from seven days ending
-2026-10-21 23:00 UTC, estimated tokens = UTF-8 bytes / 3.6 / 7. Sinan's audit
-uses a different sample and cl100k_base; its token counts are not added to
-Citadel's. Entries marked “included” are subdivisions, not extra bytes.
+2026-10-21 23:00 UTC, estimated tokens = UTF-8 bytes / 3.6 / 7. The sister
+city's audit uses a different sample and cl100k_base; its token counts are not
+added to Citadel's. Entries marked “included” are subdivisions, not extra bytes.
 
-| Boilerplate class | Citadel bytes/block | Est. tokens/day | Sinan's branch | PR 59 | Synthesis |
+| Boilerplate class | Citadel bytes/block | Est. tokens/day | Sister city's branch | PR 59 | Synthesis |
 | --- | ---: | ---: | --- | --- | --- |
 | Header and framing | 92.00 | 2,099.21 | Unchanged | Recommend shorter gc header | gc follow-up; unchanged here |
 | Author | 22.46 | 512.50 | Keep | Keep | Keep display name and id |
@@ -90,7 +90,7 @@ Citadel's. Entries marked “included” are subdivisions, not extra bytes.
 | Thread context re-quotes | 178.52 | 4,073.33 | Shorter collapsed-priors tail | Recommend session-aware suppression | Minimal: no re-quotes; read thread on demand |
 | New message including peer items | 266.00 | 6,069.37 | Keep; smaller peer clips proposed | Keep | Keep new message; omit buffered peer context |
 | Message id/footer separators | 52.57 | 1,199.40 | Unchanged | Recommend shorter gc label | gc follow-up; unchanged here |
-| Reply line | 107.00 | 2,441.47 | Opt-in `reply-to <ts>` | IDs-only line | Minimal automatically selects Sinan's compact line |
+| Reply line | 107.00 | 2,441.47 | Opt-in `reply-to <ts>` | IDs-only line | Minimal automatically selects the sister city's compact line |
 | Peer wrapper | 19.92 | 454.56 | Keep; shorter prefix proposed | Opt-in shorter wrapper | No buffered block; immediate peer retains provenance |
 | Peer items | Included in message | Included in message | Clips proposed | Keep | Recover buffered peers with channel read |
 | Other, including help/batch directions | 138.98 | 3,171.23 | Anchor/tail cuts above | Shorter batch directions | No per-message how-to; each batch member keeps ids/text |
@@ -122,8 +122,8 @@ separate commit. No `compact_alerts.go` code was taken.
 | Scenario | Bytes over seven days | Estimated tokens/day |
 | --- | ---: | ---: |
 | Recorded baseline, 575 blocks | 518,967 | 20,593.93 |
-| Sinan's three commits, default full reply line | 480,219 | 19,056.31 |
-| Sinan plus optional compact reply line | 433,644 | 17,208.10 |
+| The sister city's three commits, default full reply line | 480,219 | 19,056.31 |
+| The same three commits plus optional compact reply line | 433,644 | 17,208.10 |
 | Minimal production-renderer replay | 321,589 | 12,761.47 |
 
 **ANALYSIS:** minimal projects a 38.03% reduction against the measured baseline,
@@ -292,7 +292,7 @@ that an agent received or remembered the text.
 
 gc owns `<system-reminder>`, `New message in shared conversation slack/...`,
 the outer author prefix and `Message id:` in
-`/Users/tailor512/code/gascity/internal/api/handler_extmsg.go` (renderer at
+gascity's `internal/api/handler_extmsg.go` (renderer at
 line 564 in the referenced integration). Header/framing plus message-id
 account for **144.57 bytes/block, 3,298.61 estimated tokens/day**. Including the
 outer author yields **167.03 bytes/block, 3,811.11 tokens/day**. Citadel's proposed

@@ -12,17 +12,17 @@ import (
 
 // Tests for jg-ure5r8 — peer-bot replies in the thread-context preamble.
 //
-// Measured defect (C0ASAPRETDK thread 1789073983.547099, 9/11): the
-// preamble listed only the human's messages and dropped every reply by
-// the sister city's mayor bot, so the human's short answer to that bot
-// (「yes sling the fix bead」) was read as addressed to us. The blanket
-// `bot_id != ""` filter is replaced by a classifier: own posts still
-// drop, peer bots quote under their display name.
+// Measured defect (one thread, 9/11): the preamble listed only the human's
+// messages and dropped every reply by the sister city's mayor bot, so the
+// human's short answer to that bot (a yes to its question) was read as
+// addressed to us. The blanket `bot_id != ""` filter is replaced by a
+// classifier: own posts still drop, peer bots quote under their display
+// name.
 
 const (
 	tcSelfAppID     = "A_SELF"
 	tcSelfBotUserID = "U_SELF_BOT"
-	tcPeerBotID     = "B0BGYLTM8NT"
+	tcPeerBotID     = "B0EXAMPLE2"
 	tcPeerAppID     = "A_CITADEL"
 	tcPeerBotUserID = "U_CITADEL_BOT"
 	tcOwnBotID      = "B_SELF"
@@ -46,7 +46,7 @@ func citadelShape(ts, text string) slackThreadMessage {
 func ownShape(ts, text string) slackThreadMessage {
 	return slackThreadMessage{
 		User: tcSelfBotUserID, BotID: tcOwnBotID, AppID: tcSelfAppID, TS: ts, Text: text,
-		BotProfile: json.RawMessage(`{"id":"` + tcOwnBotID + `","name":"Sinan Mayor","app_id":"` + tcSelfAppID + `","user_id":"` + tcSelfBotUserID + `"}`),
+		BotProfile: json.RawMessage(`{"id":"` + tcOwnBotID + `","name":"Example Mayor","app_id":"` + tcSelfAppID + `","user_id":"` + tcSelfBotUserID + `"}`),
 	}
 }
 
@@ -74,7 +74,7 @@ func TestPreamblePeerBotHonoursDeliveredCollapse(t *testing.T) {
 	// prior — the budget rule is unchanged by the classifier.
 	replies := []slackThreadMessage{
 		citadelShape("1.0", "already delivered peer post"),
-		{User: "U_AFIK", Text: "reply", TS: "2.0"},
+		{User: "U_EXAMPLE", Text: "reply", TS: "2.0"},
 	}
 	got := formatThreadContextPreamble(replies, "", "3.0", "", nil,
 		func(ts string) bool { return ts == "1.0" }, tcSelfClassifier().classify)
@@ -92,11 +92,11 @@ func TestThreadContext_InboundCarriesPeerBotReplies(t *testing.T) {
 	// identities, as on every real Events API / Socket Mode delivery.
 	currentTS := "100.000005"
 	prior := []slackThreadMessage{
-		{User: "U_AFIK", Text: "this scene takes forever", TS: "100.000001"},
-		citadelShape("100.000002", "Looked. Ask: your word on a fix bead."),
-		{User: "U_AFIK", Text: "yes sling the fix bead", TS: "100.000003"},
+		{User: "U_EXAMPLE", Text: "the blue kite is late", TS: "100.000001"},
+		citadelShape("100.000002", "Checked. May I open a ticket for the kite?"),
+		{User: "U_EXAMPLE", Text: "yes open the kite ticket", TS: "100.000003"},
 		ownShape("100.000004", "our own reflected reply"),
-		{User: "U_AFIK", Text: "@mayor what is that bead?", TS: currentTS},
+		{User: "U_EXAMPLE", Text: "@mayor what is that ticket?", TS: currentTS},
 	}
 	slackStub, calls := fakeSlackRepliesServer(t, prior)
 	withSlackAPIStub(t, slackStub)
@@ -121,10 +121,10 @@ func TestThreadContext_InboundCarriesPeerBotReplies(t *testing.T) {
 	rawMsg, _ := json.Marshal(slackMessageEvent{
 		Type:     "message",
 		Channel:  "C1",
-		User:     "U_AFIK",
+		User:     "U_EXAMPLE",
 		TS:       currentTS,
 		ThreadTS: "100.000001",
-		Text:     "@mayor what is that bead?",
+		Text:     "@mayor what is that ticket?",
 	})
 	env := slackEventEnvelope{
 		Type:           "event_callback",
@@ -143,16 +143,16 @@ func TestThreadContext_InboundCarriesPeerBotReplies(t *testing.T) {
 		t.Fatalf("captured %d inbound messages, want 1", len(msgs))
 	}
 	text := msgs[0].Text
-	if !strings.Contains(text, "@Citadel Mayor (bot): Looked. Ask: your word on a fix bead.") {
+	if !strings.Contains(text, "@Citadel Mayor (bot): Checked. May I open a ticket for the kite?") {
 		t.Fatalf("inbound must quote the peer bot reply under its label; got %q", text)
 	}
-	if !strings.Contains(text, "@U_AFIK: yes sling the fix bead") {
+	if !strings.Contains(text, "@U_EXAMPLE: yes open the kite ticket") {
 		t.Fatalf("human reply after the peer must still quote; got %q", text)
 	}
 	if !strings.Contains(text, "(own bot): our own reflected reply") {
 		t.Fatalf("own history post must be quoted with provenance; got %q", text)
 	}
-	if strings.Index(text, "Citadel Mayor (bot)") > strings.Index(text, "yes sling the fix bead") {
+	if strings.Index(text, "Citadel Mayor (bot)") > strings.Index(text, "yes open the kite ticket") {
 		t.Fatalf("peer reply must precede the human's answer to it; got %q", text)
 	}
 }

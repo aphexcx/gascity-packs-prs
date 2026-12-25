@@ -207,7 +207,7 @@ func TestSocketEnvelopeSlashCommandAckPayload(t *testing.T) {
 
 	payload, _ := json.Marshal(map[string]any{
 		"token": "t", "team_id": "T1", "team_domain": "d", "channel_id": "C77", "channel_name": "ops",
-		"user_id": "U1", "user_name": "afik", "command": "/gc", "text": "status", "api_app_id": "A1",
+		"user_id": "U1", "user_name": "example", "command": "/gc", "text": "status", "api_app_id": "A1",
 		"is_enterprise_install": "false", "response_url": "https://hooks.slack.com/x", "trigger_id": "tr",
 	})
 	out := r.handleEnvelope(context.Background(), acker, socketmode.Request{

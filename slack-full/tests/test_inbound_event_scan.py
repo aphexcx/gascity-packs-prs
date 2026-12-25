@@ -240,16 +240,16 @@ def test_thread_lookup_returns_root_for_threaded_inbound(gc_mock: "GcMock") -> N
     )
     gc_mock.register_transcript_entry(
         conversation_id="C0THREADED",
-        provider_message_id="1786291407.960839",
-        reply_to_message_id="1786250478.963679",
+        provider_message_id="1700000200.000200",
+        reply_to_message_id="1700000100.000100",
     )
 
     match = common.find_latest_inbound_thread_for_session("gc-test-session")
 
     assert match is not None
     mid, thread_root, conv = match
-    assert mid == "1786291407.960839"
-    assert thread_root == "1786250478.963679"
+    assert mid == "1700000200.000200"
+    assert thread_root == "1700000100.000100"
     assert conv["conversation_id"] == "C0THREADED"
 
 
@@ -260,14 +260,14 @@ def test_thread_lookup_returns_empty_root_for_plain_inbound(gc_mock: "GcMock") -
     )
     gc_mock.register_transcript_entry(
         conversation_id="C0PLAIN",
-        provider_message_id="1786291407.960839",
+        provider_message_id="1700000200.000200",
     )
 
     match = common.find_latest_inbound_thread_for_session("gc-test-session")
 
     assert match is not None
     mid, thread_root, conv = match
-    assert mid == "1786291407.960839"
+    assert mid == "1700000200.000200"
     assert thread_root == ""
     assert conv["conversation_id"] == "C0PLAIN"
 
@@ -281,7 +281,7 @@ def test_peer_bot_event_can_be_latest_inbound(gc_mock: "GcMock", peer_label: str
     gc_mock.register_inbound_event(
         target_session="gc-test-session",
         conversation_id="C0HUMAN",
-        actor="afik",
+        actor="example",
         age_seconds=120,
     )
     gc_mock.register_inbound_event(
@@ -307,20 +307,20 @@ def test_reaction_event_never_wins_latest_inbound(gc_mock: "GcMock") -> None:
     gc_mock.register_inbound_event(
         target_session="gc-test-session",
         conversation_id="C0HUMAN",
-        actor="afik",
+        actor="example",
         age_seconds=120,
     )
     gc_mock.register_inbound_event(
         target_session="gc-test-session",
         conversation_id="C0HUMAN",
-        actor="reaction: afik",
+        actor="reaction: example",
         age_seconds=5,
     )
 
     event = common.find_latest_inbound_for_session("gc-test-session")
 
     assert event is not None
-    assert event["payload"]["actor"] == "afik"
+    assert event["payload"]["actor"] == "example"
 
 
 def test_only_peer_bot_events_resolve_normally(gc_mock: "GcMock") -> None:
@@ -351,7 +351,7 @@ def test_thread_lookup_and_default_reply_use_latest_peer(gc_mock: "GcMock", peer
         conversation_id="C0MIXED",
         provider_message_id="1786291000.000100",
         reply_to_message_id="1786290000.000001",
-        actor_display_name="afik",
+        actor_display_name="example",
     )
     gc_mock.register_transcript_entry(
         conversation_id="C0MIXED",

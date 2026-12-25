@@ -327,9 +327,9 @@ func TestRegistrationStartupDelayedPort(t *testing.T) {
 	t.Logf("same adapter PID %d registered after the port opened at +20s", p.cmd.Process.Pid)
 }
 
-// Verbatim response body from the mayor's gp-ktdn-boot-measure/README.md (b),
-// service.log at 2026/11/03 15:35:47 and 20:25:17 on hou-dynasty.
-const measuredCityNotFoundBody = `{"type":"urn:gascity:error:city-not-found","title":"City Not Found","status":404,"detail":"not_found: city not found or not running: hou-dynasty","code":"city-not-found"}`
+// The response body gc gave in two starts on 2026-11-03 (gp-ktdn), with a
+// made-up city name in it.
+const measuredCityNotFoundBody = `{"type":"urn:gascity:error:city-not-found","title":"City Not Found","status":404,"detail":"not_found: city not found or not running: example-city","code":"city-not-found"}`
 
 func TestRegistrationFailureClassification(t *testing.T) {
 	for _, tc := range []struct {
