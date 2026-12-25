@@ -36,7 +36,7 @@ def test_tail_dm_and_clipping(tmp_path):
     fake_gc.write_text("#!/usr/bin/env python3\nprint(" + repr(json.dumps({"messages": messages})) + ")\n")
     fake_gc.chmod(0o700)
     env = {**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
-           "ALLOW": "", "WITHHOLD": ""}
+           "ALLOW": "", "WITHHOLD": "", "GC_CITY_PATH": ""}
     result = subprocess.run([sys.executable, str(PACK / "scripts/slack_tail.py"),
                              "D0DM", "-", "3"], env=env, capture_output=True, text=True, check=True)
     assert secret not in result.stdout
@@ -44,7 +44,7 @@ def test_tail_dm_and_clipping(tmp_path):
     assert "aaaa" not in result.stdout
     assert "short.token-42" not in result.stdout
     assert "[REDACTED:bearer:...n-42]" in result.stdout
-    env["WITHHOLD"] = "U1"
+    env.update(WITHHOLD="U1", ME_ID="U0EXAMPLE1")
     hidden = subprocess.run([sys.executable, str(PACK / "scripts/slack_tail.py"),
                              "D0DM"], env=env, capture_output=True, text=True, check=True)
     assert "[withheld author;" in hidden.stdout
