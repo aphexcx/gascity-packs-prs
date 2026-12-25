@@ -385,14 +385,18 @@ func (a *application) deliveryTick() time.Duration {
 }
 
 // settle looks in the sessions' logs for the messages gc queued and for those
-// whose POST it did not answer. A slow log holds up nothing else: the retries
-// and the mails have their own workers.
+// whose POST it did not answer, and posts the latter again. A slow log holds up
+// nothing else: the retries and the mails have their own workers.
 func (a *application) settle(ctx context.Context, p *inbound.Processor) {
 	t := time.NewTicker(a.deliveryTick())
 	defer t.Stop()
 	var lastLog time.Time
 	for {
-		if err := p.Settle(ctx); err != nil && ctx.Err() == nil && time.Since(lastLog) >= time.Minute {
+		err := p.Settle(ctx)
+		if errors.Is(err, inbound.ErrUnavailable) {
+			a.gcDown.Store(true)
+		}
+		if err != nil && ctx.Err() == nil && time.Since(lastLog) >= time.Minute {
 			a.log.Warn("inbound recovery deferred", "operation", "settle")
 			lastLog = time.Now()
 		}

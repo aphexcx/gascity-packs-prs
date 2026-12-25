@@ -287,10 +287,13 @@ func TestOwnerChangeDeliveryClass(t *testing.T) {
 					for _, body := range []string{"body-001", "body-002"} {
 						doubted := outcome == "unsaved" || outcome == "pre_post_crash" || outcome == "answer_lost"
 						withdrawn := (body == "body-001") == (withdrawal == "member_deleted")
-						accepted, count := 0, 0
+						accepted, copies, count := 0, 0, 0
 						for _, p := range posts {
 							if strings.Contains(p.Message.Text, body) {
 								count++
+								if p.Accepted && marked(p.Message) {
+									copies++
+								}
 								if doubted && marked(p.Message) != (count > 1) {
 									t.Errorf("copy %d of %s after a lost answer is marked: %t", count, body, marked(p.Message))
 								}
@@ -299,8 +302,8 @@ func TestOwnerChangeDeliveryClass(t *testing.T) {
 								}
 							}
 						}
-						if accepted > 1 {
-							t.Errorf("%s accepted %d times", body, accepted)
+						if accepted > 1 || copies > 1 {
+							t.Errorf("%s accepted %d times, and %d times as a marked copy", body, accepted, copies)
 						}
 						if doubted && (count == 1) != withdrawn {
 							t.Errorf("%s after a lost answer: %d POSTs, withdrawn: %t", body, count, withdrawn)

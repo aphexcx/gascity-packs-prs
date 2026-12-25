@@ -36,7 +36,7 @@ printf '%s\n' "$result" | jq -r '
         (if waiting and (.next_attempt // "") != "" then "; next attempt \(.next_attempt)" else "" end) +
         (if waiting and .created != null then "; posts \(.attempts // 0)" else "" end) +
         (if .queued_at then "; held in the gc queue since \(.queued_at)" else "" end) +
-        (if .unanswered_at then "; no answer from gc since \(.unanswered_at)" else "" end) +
+        (if .unanswered_at then "; a POST got no answer from gc at \(.unanswered_at)" else "" end) +
         (if .repeat then "; posted again, marked as a possible repeat" else "" end) +
         (if .raised then "; raised \(.raised)" + (if .raised_to then " to \(.raised_to)" else "" end) else "" end) +
         (if .raised_end then "; ended mail \(.raised_end)" else "" end) +

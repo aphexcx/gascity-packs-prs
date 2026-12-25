@@ -3,9 +3,11 @@ package inbound
 import (
 	"context"
 	"errors"
+	"net"
 	"sort"
 	"time"
 
+	"gchat-adapter/internal/gcclient"
 	"gchat-adapter/internal/ledger"
 )
 
@@ -19,13 +21,13 @@ import (
 //     answer settles the change. A message twice beats a message never;
 //   - RetryBound passes: unresolved, one mail to the identity's agent.
 //
-// Reason says where it stands. reasonUnanswered waits for a look at the log,
-// which SettleUnanswered makes; reasonRetry had its look, and resume posts it.
+// SettleUnanswered looks, and posts right after its look. Nothing else posts a
+// change in doubt: gc can restart between a look and a later POST, and then
+// only a new look keeps it from giving the agent a second copy.
 const (
 	reasonUnanswered = "gc did not answer the POST"
-	// unreadableFor is how long the next copy waits for a log that gc cannot
-	// show. gc is often away when it loses an answer, and after its restart
-	// only that log can say that the agent has the message.
+	// unreadableFor is how long the next copy waits for a log that gc, which
+	// answers again, cannot show.
 	unreadableFor = 2 * time.Minute
 )
 
@@ -35,25 +37,25 @@ func IsUnanswered(c *ledger.ChangeState) bool {
 	return c.Status == "intent" && !c.UnansweredAt.IsZero()
 }
 
-// doubt is what the looks for one life of a change have come to: the end of
-// the latest, and the first of the failed ones since a good one. It is process
-// memory only, so a restart looks again.
-type doubt struct{ life, looked, unread time.Time }
+// doubt is the first of the failed looks for one life of a change since a good
+// one, or since gc was away. It is process memory only.
+type doubt struct{ life, unread time.Time }
 
 // inDoubt keeps a change whose latest POST got no clear answer.
 func (p *Processor) inDoubt(id string) error {
 	if err := p.noticeResult(id, "unreachable", nil, time.Time{}); err != nil {
 		return err
 	}
-	kept := false
+	first := false
 	err := p.update(func(l *ledger.Ledger) {
 		if c := l.Changes[id]; acceptingResult(c) {
+			// saveAttempt marks the doubt itself with a second POST at once.
+			first = c.UnansweredAt.IsZero() || c.UnansweredAt.Equal(c.Posted)
 			c.Cause = causeUnanswered
 			p.awaitLook(c)
-			kept = true
 		}
 	})
-	if err == nil && kept {
+	if err == nil && first {
 		p.opts.Logger.Warn("inbound delivery in doubt; looking for proof before the next POST", "change", id)
 	}
 	return err
@@ -90,9 +92,9 @@ func (p *Processor) Settle(ctx context.Context) error {
 }
 
 // SettleUnanswered looks for the changes in doubt in the logs of the agents
-// their rooms are bound to. A change that is shown is delivered. One that is
-// not is left to the next Pass, which posts it again. One that already had its
-// look and waits its turn is looked for as well, every lookEvery.
+// their rooms are bound to. A change that is shown is delivered, and one that
+// is not is posted again. The logs are read outside the gate, and each change
+// is settled under the gate by itself, so arrivals pass between two POSTs.
 func (p *Processor) SettleUnanswered(ctx context.Context) error {
 	if !p.lookMu.TryLock() {
 		return nil
@@ -105,35 +107,30 @@ func (p *Processor) SettleUnanswered(ctx context.Context) error {
 	reading, cancel := context.WithTimeout(ctx, looksTimeout)
 	defer cancel()
 	look := p.lookInRooms(reading, due)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := p.enter(ctx); err != nil {
-		return err
-	}
-	defer p.leave()
+	read := p.opts.Now()
+	var failures []error
 	for _, c := range due {
-		shown, err := look(c)
-		d := p.doubts[c.ID]
-		d.looked = p.opts.Now()
-		if err == nil {
-			d.unread = time.Time{}
-		} else if d.unread.IsZero() {
-			d.unread = d.looked
-		}
-		p.doubts[c.ID] = d
-		if err != nil && d.looked.Sub(d.unread) < unreadableFor {
-			continue
-		}
-		if err := p.settleDoubt(c, shown); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
+		shown, err := look(c)
+		if !shown && !p.mayRepeat(c, err, read) {
+			if gcAway(err) {
+				failures = append(failures, ErrUnavailable)
+			}
+			continue
+		}
+		if err := p.settleDoubt(ctx, c, shown, read); err != nil {
+			failures = append(failures, err)
+		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // doubtsDue lists the changes in doubt that are due for a look, oldest first,
-// and forgets the looks for all that are not in doubt.
+// and forgets the failed looks for all that are not in doubt. One whose POST is
+// under way has no reason yet. One behind an earlier change of its room is
+// looked for when its turn comes.
 func (p *Processor) doubtsDue() []*ledger.ChangeState {
 	now := p.opts.Now()
 	doubts := map[string]doubt{}
@@ -148,12 +145,7 @@ func (p *Processor) doubtsDue() []*ledger.ChangeState {
 			d = doubt{life: c.Created}
 		}
 		doubts[id] = d
-		waits := c.Reason == "" || p.waits(c, now) // without a reason its POST is under way
-		if c.Reason == reasonRetry {
-			since := now.Sub(d.looked)
-			waits = since >= 0 && since < lookEvery
-		}
-		if !waits {
+		if c.Reason != "" && !p.waits(c, now) && !heldBack(p.opts.Ledger, c) {
 			judged := *c
 			due = append(due, &judged)
 		}
@@ -164,11 +156,41 @@ func (p *Processor) doubtsDue() []*ledger.ChangeState {
 	return due
 }
 
+// mayRepeat judges a look that did not show the change. A good look allows a
+// copy, and so do failed ones for unreadableFor. While gc is not there, no copy
+// could land, and once it is back its log can show the message: that time
+// allows nothing.
+func (p *Processor) mayRepeat(c *ledger.ChangeState, lookErr error, read time.Time) bool {
+	d := p.doubts[c.ID]
+	switch {
+	case lookErr == nil || gcAway(lookErr):
+		d.unread = time.Time{}
+	case d.unread.IsZero():
+		d.unread = read
+	}
+	p.doubts[c.ID] = d
+	if lookErr == nil {
+		return true
+	}
+	if d.unread.IsZero() || read.Sub(d.unread) < unreadableFor {
+		return false
+	}
+	p.opts.Logger.Warn("inbound delivery is posted again without a look; the agent's log cannot be read", "change", c.ID)
+	return true
+}
+
+// gcAway reports a call that found no gc, or a gc without its city.
+func gcAway(err error) bool {
+	var op *net.OpError
+	var answer *gcclient.HTTPError
+	return errors.As(err, &op) && op.Op == "dial" || errors.As(err, &answer) && stoppedCity(answer)
+}
+
 // lookInRooms reads the logs the changes can stand in and returns the answer
 // for each. gc gave no receipt, so no session is named: the log is that of the
 // agent, or session, the room is bound to. One fan-out serves a whole room, so
-// one session that was given the message proves it.
-// A room nobody is bound to has no log to wait for.
+// one session that was given the message proves it. A room nobody is bound to
+// has no log to wait for.
 func (p *Processor) lookInRooms(ctx context.Context, changes []*ledger.ChangeState) func(*ledger.ChangeState) (bool, error) {
 	type room struct {
 		seats []string
@@ -211,9 +233,13 @@ func (p *Processor) lookInRooms(ctx context.Context, changes []*ledger.ChangeSta
 }
 
 // settleDoubt applies a look under the gate. What the log shows holds for the
-// whole life of the change. That it shows nothing holds only for a change that
-// was not posted since.
-func (p *Processor) settleDoubt(judged *ledger.ChangeState, shown bool) error {
+// whole life of the change. That it shows nothing holds for a short time, and
+// only for a change that was not posted since.
+func (p *Processor) settleDoubt(ctx context.Context, judged *ledger.ChangeState, shown bool, read time.Time) error {
+	if err := p.enter(ctx); err != nil {
+		return err
+	}
+	defer p.leave()
 	l, err := p.snapshot()
 	if err != nil {
 		return err
@@ -226,10 +252,10 @@ func (p *Processor) settleDoubt(judged *ledger.ChangeState, shown bool) error {
 		if err := p.noticeResult(c.ID, "delivered", nil, time.Time{}); err != nil {
 			return err
 		}
-	} else if c.Reason != reasonUnanswered || c.Attempts != judged.Attempts || !c.Posted.Equal(judged.Posted) {
+	} else if p.opts.Now().Sub(read) > lookEvery || c.Attempts != judged.Attempts || !c.Posted.Equal(judged.Posted) {
 		return nil
 	}
-	return p.update(func(l *ledger.Ledger) {
+	if err := p.update(func(l *ledger.Ledger) {
 		c := l.Changes[judged.ID]
 		if c == nil || !IsUnanswered(c) || !c.Created.Equal(judged.Created) {
 			return
@@ -239,7 +265,10 @@ func (p *Processor) settleDoubt(judged *ledger.ChangeState, shown bool) error {
 		} else {
 			c.Reason = reasonRetry
 		}
-	})
+	}); err != nil || shown {
+		return err
+	}
+	return p.post(ctx, c.ID, true)
 }
 
 // shownDelivered commits a change that a session's log shows.
