@@ -150,6 +150,22 @@ func TestTheSecondAccountLeavesAnOpenMessageToTheFirst(t *testing.T) {
 				t.Error(err)
 			}
 		}, 0, true, true},
+		{"both are tagged where the first hears only tags", func(first, _ *Book, m *Message) {
+			m.Tagged = []string{"users/1", "users/2"}
+			a := account("one", "users/1")
+			a.Mentions = []string{"spaces/room"}
+			if err := first.Announce(a); err != nil {
+				t.Error(err)
+			}
+		}, 500 * time.Millisecond, false, false},
+		{"the first is tagged in a room it has not listed yet", func(first, _ *Book, m *Message) {
+			m.Tagged = []string{"users/1"}
+			a := account("one", "users/1")
+			a.Spaces = nil
+			if err := first.Announce(a); err != nil {
+				t.Error(err)
+			}
+		}, 500 * time.Millisecond, false, false},
 		{"the first hears only tags there", func(first, _ *Book, _ *Message) {
 			a := account("one", "users/1")
 			a.Mentions = []string{"spaces/room"}

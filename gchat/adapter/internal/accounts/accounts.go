@@ -270,17 +270,22 @@ func (b *Book) meantFor(m Message, self string, peers []Account) *Account {
 			}
 		}
 	}
-	open := len(meant) != 1
-	if open {
+	open := len(meant) == 0
+	if len(meant) != 1 {
 		meant = []string{DefaultService}
 	}
 	space, _, _ := strings.Cut(m.Name, "/messages/")
 	for i := range peers {
-		// An account that is not in the space, or listens there for tags only,
-		// never takes the message.
-		if peers[i].Service == meant[0] && slices.Contains(peers[i].Spaces, space) && !(open && slices.Contains(peers[i].Mentions, space)) && b.now().Sub(peers[i].seen) <= stale {
-			return &peers[i]
+		if peers[i].Service != meant[0] || b.now().Sub(peers[i].seen) > stale {
+			continue
 		}
+		// An account that is not in the space, or listens there for tags only,
+		// never takes a message that names nobody. One that names it, it takes,
+		// also in a space it has not listed yet.
+		if open && (!slices.Contains(peers[i].Spaces, space) || slices.Contains(peers[i].Mentions, space)) {
+			continue
+		}
+		return &peers[i]
 	}
 	return nil
 }
