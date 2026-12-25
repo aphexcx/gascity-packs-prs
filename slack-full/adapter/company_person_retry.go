@@ -195,14 +195,15 @@ func waitsFor(r *IngressReceipt, session string) bool {
 // holdsNewerLines reports a person's line that is on its way to the session
 // and not known to be there. One that may stand in the input line is ahead of
 // the newer ones already. One that is still looked for after ten minutes, and a
-// parked receipt, hold nothing.
+// parked receipt, hold nothing. A line whose next post is under way has no end on
+// record either, but no look planned: it holds them, however old it is.
 func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
 	if r.Status != ingressStatusRouting {
 		return false
 	}
 	for _, td := range r.Targets {
 		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane &&
-			!(td.postUnanswered() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
+			!(td.postUnanswered() && !td.RetryAt.IsZero() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
 			(td.waiting() || td.repeated()) {
 			return true
 		}
