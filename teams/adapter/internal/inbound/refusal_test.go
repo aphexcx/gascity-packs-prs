@@ -117,6 +117,7 @@ func TestARefusalNamesItsCause(t *testing.T) {
 		}
 		f.log.Reset()
 		f.events = nil
+		f.r.s.Confirmed = f.now.Add(-answers) // a request that passed would be answered
 		before := f.r.Status().Rejected
 		f.poll()
 		got := strings.TrimSpace(f.log.String())
@@ -137,6 +138,21 @@ func TestARefusalNamesItsCause(t *testing.T) {
 				t.Errorf("%s, %s: a value from the wire: %s %s", c.kind, c.reason, f.log.String(), status)
 			}
 		}
+	}
+}
+
+// Go reads a field's name in any capitals, and so does the line in the log.
+func TestAFieldInOtherCapitalsIsNamed(t *testing.T) {
+	f := setup(t)
+	item, _ := f.lifecycleRow(1)
+	delete(item, "tenantId")
+	delete(item, "clientState")
+	item["TENANTID"], item["ClientState"] = marker, f.sub["clientState"]
+	f.log.Reset()
+	f.poll()
+	want := `reason="company not ours" kind=lifecycle event=reauthorizationRequired fields="` + strings.Join(fiveFields, " ") + `" token_list=false other_fields=2` + "\n"
+	if !strings.Contains(f.log.String(), want) || strings.Contains(f.log.String(), "TENANTID") {
+		t.Errorf("the log says\n%swant\n%s", f.log.String(), want)
 	}
 }
 
@@ -170,6 +186,7 @@ func TestAnEmptyNoticeNamesItsKind(t *testing.T) {
 // A request that passes is answered as before, with and without tokens.
 func TestAGoodRequestToConfirmStillPasses(t *testing.T) {
 	f := setup(t)
+	f.now = f.now.Add(answers)
 	f.lifecycleRow(1)
 	_, collection := f.lifecycleRow(2)
 	collection["validationTokens"] = []string{f.jwt(nil)}

@@ -43,9 +43,9 @@ type state struct {
 	Owed                                                       bool      // a renewal that has to be tried again
 	Retry                                                      time.Time // and not before this
 	RenewalFailed                                              time.Time
-	RenewalFailure                                             string // fixed words
-	Began                                                      bool   // a chat can have begun in the gap
-	LastExtra                                                  time.Time
+	RenewalFailure                                             string          // fixed words
+	Began                                                      bool            // a chat can have begun in the gap
+	LastExtra                                                  time.Time       // the last discovery for such a chat
 	Unread                                                     map[string]bool // chats to read again, after a gap or a discovery
 }
 

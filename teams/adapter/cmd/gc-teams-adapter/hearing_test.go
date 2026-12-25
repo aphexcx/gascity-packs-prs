@@ -81,6 +81,17 @@ func TestABoxThatDoesNotHearStillSends(t *testing.T) {
 	}
 	takes.Store(true)
 	b.stop()
+	// The wait after the refusal outlives a restart. Half a minute goes by.
+	path := filepath.Join(filepath.Dir(b.socket), "inbound.json")
+	data, err := os.ReadFile(path)
+	var state map[string]any
+	if err != nil || json.Unmarshal(data, &state) != nil || state["Retry"] == nil {
+		t.Fatalf("no wait in the state file: %v", err)
+	}
+	state["Retry"] = time.Time{}
+	if data, err = json.Marshal(state); err != nil || os.WriteFile(path, data, 0o600) != nil {
+		t.Fatalf("the state file was not written: %v", err)
+	}
 	b.startIn("ready")
 	eventually(t, "a subscription", func() bool {
 		_, s := get(t, b.socket, "/status")
