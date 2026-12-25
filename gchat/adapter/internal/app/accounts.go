@@ -137,12 +137,32 @@ func (a *application) clash(err error) error {
 	}
 	var setting *accounts.SettingError
 	if errors.As(err, &setting) && !a.accounts.First() {
+		if setting.User {
+			a.forgetUser()
+		}
 		return err
 	}
 	if !a.clashWarned.Swap(true) {
 		a.log.Warn("the city's Google Chat accounts are not in order", "operation", "accounts", "error", err)
 	}
 	return nil
+}
+
+// forgetUser takes the other account's Google user out of this one's state. It
+// would be read at the next start, before the credential, and refuse a service
+// that has been signed in as its own user since.
+func (a *application) forgetUser() {
+	if !a.loaded.Load() {
+		return
+	}
+	state := a.settings().Endpoints.StateFile // before the ledger's lock: the server has its own
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.chatClient.Store(nil) // the state saved at the end asks it for the user
+	a.l.IdentityUserID, a.l.IdentitySeed, a.l.IdentityDomainID = "", "", ""
+	if err := a.l.Save(state); err != nil {
+		a.log.Warn("the other account's user stays in the state file; this service is refused until it is out", "operation", "accounts")
+	}
 }
 
 func (a *application) accountsTick() time.Duration {

@@ -16,6 +16,7 @@ import (
 	"gchat-adapter/internal/fakes/fakegc"
 	"gchat-adapter/internal/fakes/fakegoogle"
 	"gchat-adapter/internal/ledger"
+	"gchat-adapter/internal/puller"
 	"gchat-adapter/internal/wire"
 
 	api "google.golang.org/api/chat/v1"
@@ -403,6 +404,41 @@ func TestAReactionTheOtherAccountTakesBackIsNotTold(t *testing.T) {
 	if got := told(first); len(got) != 2 || !strings.Contains(got[1], "reaction deleted") {
 		t.Fatalf("a person's reaction: %q", got)
 	}
+}
+
+// While the second service is stopped the first one tells nothing that is the
+// second's: not a message it told, not an edit of one, not what its user writes.
+func TestWhileTheSecondIsStoppedNothingOfItIsTold(t *testing.T) {
+	first, second := pair(t)
+	m := message()
+	m.Annotations = tags(otherIdentity)
+	handle(t, second, event("m", "message.created", m))
+	mine := message()
+	mine.Name, mine.Sender = space+"/messages/mine", &api.User{Name: identity}
+	handle(t, first, event("mine", "message.created", mine))
+	second.opts.Accounts.Stopped()
+
+	edit := *m
+	edit.Text, edit.LastUpdateTime = "hello again", "2026-10-22T10:05:00Z"
+	theirs := message()
+	theirs.Name, theirs.Sender = space+"/messages/theirs", &api.User{Name: otherIdentity, Type: "HUMAN"}
+	reacted := func(kind string, user *api.User) *puller.Event {
+		ev := event(kind, "reaction."+kind, nil)
+		ev.Changes[0].Reaction = &api.Reaction{Name: mine.Name + "/reactions/r", User: user, Emoji: &api.Emoji{Unicode: "👍"}}
+		return ev
+	}
+	for _, ev := range []*puller.Event{
+		event("late", "message.created", m), event("edit", "message.updated", &edit), event("theirs", "message.created", theirs),
+		reacted("created", &api.User{Name: otherIdentity, Type: "HUMAN"}), reacted("deleted", nil),
+	} {
+		handle(t, first, ev)
+	}
+	check(t, first, second, "second: hello")
+	if err := second.opts.Accounts.Announce(accounts.Account{Name: "second", UserID: otherIdentity, Subscription: otherIdentity, Spaces: []string{space}}); err != nil {
+		t.Fatal(err)
+	}
+	handle(t, second, event("edit", "message.updated", &edit))
+	check(t, first, second, "second: hello", "second: edited: hello again")
 }
 
 // Google's event of an own post can be late: then only the send knows its time.

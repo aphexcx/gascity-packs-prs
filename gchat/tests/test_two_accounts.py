@@ -200,7 +200,7 @@ class PickTest(TwoAccountsFixture):
 
     def test_where_the_account_comes_first_the_refusal_says_so(self):
         self.two()
-        for verb, *args in (("status", "--json"), ("state", "reset")):
+        for verb, *args in (("status", "--json"), ("state", "reset"), ("stopwatch", "--json")):
             with self.subTest(verb=verb):
                 result = self.run_command(verb, *args, "--account", "two")
                 self.assertNotEqual(result.returncode, 0)
@@ -371,6 +371,21 @@ class SecretsTest(TwoAccountsFixture):
         self.env = saved
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.went_to(result), "gchat")
+        # Nor does the refused one's check ask the first one, whose name it has.
+        self.requests.clear()
+        for left in ({"idle": "stopped"}, {"idle": "waiting"}, {"minutes": 10}):
+            with self.subTest(left=left):
+                self.announce("gchat-2", "one", [], **left)
+                self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat-2")
+                result = self.run_script(self.root / "packs/gchat-2/doctor/gchat-2/run.sh")
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("the service gchat-2 does not run", result.stderr)
+                self.assertEqual(self.requests, [])
+        # Both run with one name for a moment: each check asks its own service.
+        self.announce("gchat-2", "one", [])
+        for pack in ("gchat", "gchat-2"):
+            self.env["GC_PACK_DIR"] = str(self.root / "packs" / pack)
+            self.assertEqual(self.went_to(self.run_script(self.root / "packs" / pack / "doctor" / pack / "run.sh")), pack)
         self.announce("gchat-2", "two", ["spaces/both", "spaces/only-two"])
         # A route for the first account alone is none for the second.
         gc.write_text(gc.read_text().replace('"Provider":"gchat"', '"Provider":"gchat","AccountID":"one"'))

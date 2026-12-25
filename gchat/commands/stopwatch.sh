@@ -12,4 +12,5 @@ if [ "${1:-}" = --account ]; then
     GC_SERVICE_STATE_ROOT=$GC_CITY_PATH/.gc/services/$gchat_service
     export GC_SERVICE_STATE_ROOT
 fi
+for arg do [ "$arg" != --account ] || gchat_no_account '--account NAME comes first'; done
 exec "$GC_PACK_DIR/commands/stopwatch.py" "$@"

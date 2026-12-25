@@ -87,7 +87,6 @@ type Book struct {
 	warn         func(string)
 
 	mu       sync.Mutex
-	self     Account
 	written  []byte
 	writtenT time.Time
 	pruned   time.Time
@@ -123,7 +122,11 @@ func (b *Book) Alone() bool {
 
 // SettingError is a setting that two services of one city must not share, or
 // a name the shared folder cannot hold. The operator corrects it.
-type SettingError struct{ words string }
+type SettingError struct {
+	words string
+	// User is set when it is the Google user both are signed in as.
+	User bool
+}
 
 func (e *SettingError) Error() string { return e.words }
 
@@ -132,8 +135,21 @@ func Refuse(format string, args ...any) error {
 	return &SettingError{words: fmt.Sprintf(format, args...)}
 }
 
-// Peers returns the city's other Google Chat services, a stopped one too: it
-// tells nothing, and still its user is the city's own (Ours).
+// said returns what a service's file says of it.
+func (b *Book) said(service string) (a Account, ok bool) {
+	path := filepath.Join(b.dir, service+".json")
+	data, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(data, &a) != nil || a.Service != service || !serviceName.MatchString(service) || a.Name == "" {
+		return Account{}, false
+	}
+	if info, err := os.Stat(path); err == nil {
+		a.seen = info.ModTime()
+	}
+	return a, true
+}
+
+// Peers returns the city's other Google Chat services. A stopped one is among
+// them: it still belongs to the city, with its user and with what it told.
 func (b *Book) Peers() []Account {
 	if b == nil {
 		return nil
@@ -148,19 +164,9 @@ func (b *Book) Peers() []Account {
 		if !ok || service == b.service || !entry.Type().IsRegular() {
 			continue
 		}
-		path := filepath.Join(b.dir, entry.Name())
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
+		if a, ok := b.said(service); ok {
+			peers = append(peers, a)
 		}
-		var a Account
-		if json.Unmarshal(data, &a) != nil || a.Service != service || !serviceName.MatchString(service) || a.Name == "" {
-			continue
-		}
-		if info, err := os.Stat(path); err == nil {
-			a.seen = info.ModTime()
-		}
-		peers = append(peers, a)
 	}
 	return peers
 }
@@ -185,8 +191,13 @@ func (b *Book) Announce(self Account) error {
 		}
 		if refused != nil {
 			self.Idle = stopped
-			if Ours(peers, self.UserID) {
-				self.UserID = "" // it is the other service's, not this one's
+		}
+		// Signed in as the other's user, or not yet sure of its own, it is still
+		// the user it last was: what that one wrote is no stranger's.
+		if self.UserID == "" || Ours(peers, self.UserID) {
+			last, _ := b.said(b.service)
+			if self.UserID = last.UserID; Ours(peers, self.UserID) {
+				self.UserID = ""
 			}
 		}
 	}
@@ -205,7 +216,6 @@ func (b *Book) announce(self Account) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.self = self
 	now := b.now()
 	if string(data) != string(b.written) || now.Sub(b.writtenT) >= refresh {
 		if err := os.MkdirAll(b.dir, 0o700); err != nil {
@@ -229,10 +239,7 @@ func (b *Book) Stopped() {
 	if b.First() {
 		return
 	}
-	b.mu.Lock()
-	self := b.self
-	b.mu.Unlock()
-	if self.Service != "" {
+	if self, ok := b.said(b.service); ok {
 		self.Idle = stopped
 		_ = b.announce(self)
 	}
@@ -249,7 +256,7 @@ func clash(self Account, peers []Account) error {
 		case peer.Subscription != "" && peer.Subscription == self.Subscription:
 			return Refuse("service %s reads the same Pub/Sub subscription; give each service its own topic and subscription", peer.Service)
 		case peer.UserID != "" && peer.UserID == self.UserID:
-			return Refuse("service %s is signed in as the same Google user; sign this service in as its own user", peer.Service)
+			return &SettingError{words: fmt.Sprintf("service %s is signed in as the same Google user; sign this service in as its own user", peer.Service), User: true}
 		}
 	}
 	return nil
@@ -279,7 +286,7 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 	}
 	path := "told/" + space + "/" + id
 	if teller := b.read(path); teller != "" {
-		return b.mine(path, teller, peers), nil
+		return b.mine(teller, peers), nil
 	}
 	if meant := b.meantFor(m, self, peers); meant != nil && !b.isSilent(meant.Service) {
 		for deadline := b.now().Add(yieldFor); b.now().Before(deadline); {
@@ -289,7 +296,7 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 			case <-time.After(step):
 			}
 			if teller := b.read(path); teller != "" {
-				return b.mine(path, teller, peers), nil
+				return b.mine(teller, peers), nil
 			}
 		}
 		b.mu.Lock()
@@ -301,25 +308,16 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 		b.warn("the shared accounts folder cannot be written; a message two accounts see can be told twice")
 		return true, nil
 	}
-	return b.mine(path, teller, peers), nil
+	return b.mine(teller, peers), nil
 }
 
-// mine also takes over from a service that is stopped or no longer in the
-// folder, and writes that down: back again, that one does not tell it too.
-func (b *Book) mine(path, teller string, peers []Account) bool {
+// mine also takes over from a service that is no longer in the folder, and not
+// from a stopped one: that one tells the rest when it is back.
+func (b *Book) mine(teller string, peers []Account) bool {
 	b.mu.Lock()
 	delete(b.silent, teller)
 	b.mu.Unlock()
-	if teller == b.service {
-		return true
-	}
-	if slices.ContainsFunc(peers, func(a Account) bool { return a.Service == teller && a.Idle != stopped }) {
-		return false
-	}
-	if b.replace(path, []byte(b.service)) != nil {
-		b.warn("the shared accounts folder cannot be written; a message two accounts see can be told twice")
-	}
-	return true
+	return teller == b.service || !slices.ContainsFunc(peers, func(a Account) bool { return a.Service == teller })
 }
 
 // meantFor is the running peer a message is meant for, or nil: the one account

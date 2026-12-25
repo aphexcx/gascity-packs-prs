@@ -287,13 +287,13 @@ func idle(t *testing.T, city string) string {
 	return said.Idle
 }
 
-// It signs in as the first one's user: only Google's answer shows it, after the
-// start. It ends at once with that sentence, and not as a lost connection.
-func TestASecondServiceSignedInAsTheFirstUserEndsWithItsReason(t *testing.T) {
+// It signs in as the first one's user, as can happen at any sign-in: only the
+// credential shows it, after the start. It ends at once with that sentence, and
+// not as a lost connection. The right sign-in brings it back.
+func TestASecondServiceSignedInAsTheFirstUserComesBackWithItsOwn(t *testing.T) {
 	city := t.TempDir()
 	first := accounts.Open(city, accounts.DefaultService, nil)
 	f := inCity(t, city, "gchat-2", "two")
-	f.replaceIdentityToken(t, "users/1")
 	if err := accounts.Open(city, "gchat-2", nil).Announce(accounts.Account{Name: "two", Subscription: f.cfg.Secrets.Subscription}); err != nil {
 		t.Fatal(err)
 	}
@@ -303,15 +303,73 @@ func TestASecondServiceSignedInAsTheFirstUserEndsWithItsReason(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(city, ".gc/services/gchat"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	err := RunWithOptions(ctx, f.cfg, Options{Logger: quiet(), accountsTick: time.Hour, Notify: func(context.Context, string, string) error { return nil }})
-	var setting *accounts.SettingError
-	if !errors.As(err, &setting) || !strings.Contains(err.Error(), "signed in as the same Google user") {
-		t.Fatalf("it ended with %v", err)
+	signIn := func(user string) error {
+		f.replaceIdentityToken(t, user)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			done <- RunWithOptions(ctx, f.cfg, Options{Logger: quiet(), accountsTick: time.Hour, Notify: func(context.Context, string, string) error { return nil }})
+		}()
+		for {
+			select {
+			case err := <-done:
+				return err
+			case <-time.After(5 * time.Millisecond):
+				l, err := ledger.Load(f.cfg.Endpoints.StateFile, true)
+				if user == "users/2" && err == nil && l.IdentityUserID == user && !l.SpacesListedAt.IsZero() {
+					cancel() // it runs as its own user
+				}
+			}
+		}
 	}
-	if got := idle(t, city); got != "stopped" || accounts.Ours(first.Peers(), "users/1") {
-		t.Fatalf("it left itself %q, and the first reads %+v", got, first.Peers())
+	for i, user := range []string{"users/2", "users/1", "users/2", "users/1", "users/1", "users/2"} {
+		err := signIn(user)
+		if user == "users/2" {
+			if err != nil {
+				t.Fatalf("sign-in %d as its own user: %v", i, err)
+			}
+			continue
+		}
+		var setting *accounts.SettingError
+		if !errors.As(err, &setting) || !strings.Contains(err.Error(), "signed in as the same Google user") {
+			t.Fatalf("sign-in %d as the first one's user ended with %v", i, err)
+		}
+		if peers := first.Peers(); idle(t, city) != "stopped" || accounts.Ours(peers, "users/1") || !accounts.Ours(peers, "users/2") {
+			t.Fatalf("after sign-in %d the first reads %+v", i, peers)
+		}
+	}
+}
+
+// A second copy of the adapter that finds the state file in use ends at once.
+// It must not say that the service, which goes on, is stopped.
+func TestACopyThatFindsTheStateInUseStopsNobody(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, "gchat-2", "two")
+	f.replaceIdentityToken(t, "users/2")
+	f.startOptions(t, Options{accountsTick: time.Hour})
+	f.health(t, "ready", 10*time.Second)
+	if err := RunWithOptions(t.Context(), f.cfg, Options{Logger: quiet(), accountsTick: time.Hour}); err == nil {
+		t.Fatal("two adapters on one state file")
+	}
+	if got := idle(t, city); got != "" {
+		t.Fatalf("the running service is said to be %q", got)
+	}
+}
+
+// Without a media folder it ends before it meets the first one.
+func TestASecondServiceThatFailsAtItsStartIsStopped(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, "gchat-2", "two")
+	if err := accounts.Open(city, "gchat-2", nil).Announce(accounts.Account{Name: "two", Subscription: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Endpoints.MediaDir = ""
+	if err := RunWithOptions(t.Context(), f.cfg, Options{Logger: quiet(), accountsTick: time.Hour}); err == nil {
+		t.Fatal("it runs without a media folder")
+	}
+	if got := idle(t, city); got != "stopped" {
+		t.Fatalf("it left itself %q", got)
 	}
 }
 

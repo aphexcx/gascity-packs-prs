@@ -344,6 +344,9 @@ refused, still waits for the first, or has said nothing for some minutes.
 by a message it told, or by a space it is in. So `gc gchat auth --account NAME`
 still reaches it, and nothing meant for it goes out under the first account's
 name: an answer to its message fails, and a send to a shared space asks which.
+What it told stays with it: an edit of such a message reaches the city when it
+is back. If it was signed in as the first one's Google user, sign it in as its
+own with that same command, and it runs again.
 
 The commands printed in the second account's turns and mails carry its name.
 
