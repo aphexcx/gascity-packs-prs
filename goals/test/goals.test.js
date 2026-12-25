@@ -379,6 +379,18 @@ describe('the hourly pass in between', () => {
     assert.match(await remind(one.io), /told the mayor/);
   });
 
+  it('is back to an hour between two tries once a site that refused answers again', async () => {
+    const clock = { now: FRIDAY };
+    let tries = 0;
+    const one = world({ now: () => clock.now, mail: async () => { tries++; return false; } }, [{ status: 401, text: '{}' }, ok(GOALS)]);
+    await assert.rejects(remind(one.io), /does not take/);
+    clock.now += DAY;
+    await assert.rejects(remind(one.io), /mail to the mayor failed/);
+    clock.now += HOUR;
+    await remind(one.io);
+    assert.equal(tries, 2);
+  });
+
   it('says a reason again when it comes back after a good day', async () => {
     const clock = { now: Date.UTC(2026, 11, 22, 9) };
     const one = world({ now: () => clock.now }, [null, ok(GOALS), null]);
@@ -404,7 +416,7 @@ describe('the hourly pass in between', () => {
     const clock = { now: Date.UTC(2026, 11, 22, 9) };
     const one = world({ now: () => clock.now }, [ok(GOALS)]);
     await remind(one.io);
-    clock.now -= 30 * DAY;
+    clock.now -= 29 * DAY; // a Monday, when no mail is due
     await remind(one.io);
     assert.equal(one.sent.length, 2);
   });
