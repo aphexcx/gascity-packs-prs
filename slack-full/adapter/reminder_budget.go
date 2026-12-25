@@ -140,6 +140,9 @@ func composeChannelReminderText(p channelReminderParts, peerBlock, helpBlock str
 	if helpBlock != "" {
 		full += "\n\n" + helpBlock
 	}
+	if budget > 0 {
+		budget += len(p.body) - budgetLen(p.body)
+	}
 	if budget <= 0 || len(full) <= budget {
 		return full, peerBlock != "", helpBlock != "", true, false
 	}
