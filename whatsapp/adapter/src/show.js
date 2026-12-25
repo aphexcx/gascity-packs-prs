@@ -47,9 +47,9 @@ function savedFiles(line, id) {
 }
 
 // The sender's words, never to be taken for a line of this command: each line
-// marked, and no control byte.
+// marked, and no control byte or sign that turns the reading direction.
 function quoted(text) {
-  return text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((l) => `> ${l.replace(/\p{Cc}/gu, ' ')}`).join('\n');
+  return text.split(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/).map((l) => `> ${l.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ')}`).join('\n');
 }
 
 async function print(line) {

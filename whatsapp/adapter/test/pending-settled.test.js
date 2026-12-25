@@ -392,7 +392,7 @@ test('a failed route lookup for one message does not keep the look from another;
   });
   w.gc.sessionErrors.push(...Array(50).fill({ status: 409 })); // the route is ambiguous
   const unnamed = w.gw.addText(OWNER, 'wamid.UNNAMED', 'one');
-  const named = w.gw.addText(OWNER, 'wamid.NAMED', 'two');
+  const named = w.gw.addText(OTHER, 'wamid.NAMED', 'two'); // in the same chat it would wait for the first
   await w.until(() => ['wamid.UNNAMED', 'wamid.NAMED'].every((pmid) => w.journal.entries.get(rid(pmid))?.accepted), 'both pending answers');
   await w.pump(15000);
   await w.until(() => w.gw.acked.has(named), 'the look at the named session');

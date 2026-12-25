@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased (order and old receipts)
+
+- Two messages of one chat no longer change places. gc answers most posts with
+  `pending` and says a moment later whether the message was typed. The adapter
+  let the next message go on that first answer, so it could land before one that
+  was held or failed and had to be tried again. It now waits until gc has said
+  what became of the first, and reads that every second while a message waits.
+- A waiting message has its own 24 hours. They used to begin with the first
+  message's, so a chat that gc could not type into for a day lost all its
+  messages at once. A message also gets one more try after a time without any,
+  for example when the box was off for a day.
+- After a try with a lost answer, gc's receipt of the try before it is no longer
+  taken for this one's. The adapter used to send a third copy on it, without the
+  mark, or gave the message up as unrouted although it had arrived. It now reads
+  the session's log, and without a find there sends the one marked copy.
+- With `NEVER_SILENT` on, the owner is not told at once that a message failed
+  when an earlier copy of it may have arrived.
+- `gc whatsapp inbound show` and the mail read a line that the first version of
+  the adapter gave up, with its conversation. `show` also takes out the signs
+  that turn the reading direction of a line.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The gateway is not touched.
+
 ## Unreleased (failed messages)
 
 - A message gc says failed, with nothing typed, is tried again until it lands

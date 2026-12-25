@@ -26,6 +26,9 @@ export function safeConversationId(conversationId) {
   return kept.startsWith('.') ? `_${kept}` : kept;
 }
 
+// A line the PR 74 adapter wrote names its conversation by wa_id (journal.js).
+const named = (line) => (line && line.conversation_id === undefined ? { ...line, conversation_id: line.wa_id } : line);
+
 // Every line on disk, a message once, for a reader beside the running adapter:
 // it changes nothing, and a line still being written is left out.
 export function readDeadLetters({ stateDir }) {
@@ -34,7 +37,7 @@ export function readDeadLetters({ stateDir }) {
   try { names = fs.readdirSync(dir); } catch (err) { if (err.code !== 'ENOENT') throw err; }
   const index = new Map();
   for (const name of names.filter((n) => n.endsWith('.jsonl'))) {
-    for (const line of readLines(path.join(dir, name)).lines) if (line?.rid && !index.has(line.rid)) index.set(line.rid, line);
+    for (const line of readLines(path.join(dir, name)).lines.map(named)) if (line?.rid && !index.has(line.rid)) index.set(line.rid, line);
   }
   return [...index.values()];
 }
@@ -49,7 +52,7 @@ export function createDeadLetters({ stateDir }) {
     const file = path.join(dir, name);
     const { lines, tornAt } = readLines(file);
     if (tornAt >= 0) fs.truncateSync(file, tornAt);
-    for (const line of lines) if (line?.rid && !index.has(line.rid)) index.set(line.rid, line);
+    for (const line of lines.map(named)) if (line?.rid && !index.has(line.rid)) index.set(line.rid, line);
   }
 
   return {

@@ -14,7 +14,9 @@
 //                  line the PR 74 adapter wrote carries wa_id instead: that adapter posted the
 //                  delivery under gc conversation wa_id, so the fold reads that wa_id as the
 //                  line's conversation (TOLERATED, never rewritten; gp-g02t).
-//   posted        {rid, at, reposts, boundary, marked}       before each POST /extmsg/inbound
+//   posted        {rid, at, reposts, boundary, marked, waited?}  before each POST /extmsg/inbound
+//                  waited: posted before, and since then behind an earlier message that
+//                  came back; its own time to be given up counts from this line
 //   accepted      {rid, receipt_id, verdict, held?, terminal, sequence, members, via, at}
 //                  held: gc typed nothing because the input line was taken; verdict is then failed
 //   redelivered   {rid, at}                                  before the one marked copy
@@ -62,10 +64,10 @@ function entryFor(fold, rid) {
       posts: 0,
       firstPosted: null,
       lastPosted: null,
+      since: null, // the post its own time to be given up counts from
       accepted: null,
       firstAccepted: null,
       everAccepted: false,
-      everHeld: false,
       everTaken: false,
       mayHaveLanded: false,
       redelivered: false,
@@ -114,6 +116,7 @@ export function applyLine(fold, line) {
       // The copy before this one: only gc's word that nothing landed clears it.
       if (e.last === 'accepted' && !typedNothing(e.accepted)) e.mayHaveLanded = true;
       if (!e.firstPosted) e.firstPosted = line;
+      if (!e.since || line.waited) { e.since = line; e.firstAccepted = null; }
       e.lastPosted = line;
       if (line.marked) e.markedPosted = true;
       e.last = 'posted';
@@ -124,7 +127,6 @@ export function applyLine(fold, line) {
       e.accepted = line;
       if (!e.firstAccepted) e.firstAccepted = line;
       e.everAccepted = true;
-      if (line.held) e.everHeld = true;
       if (!typedNothing(line)) e.everTaken = true;
       if (Array.isArray(line.members) && line.members.length) e.members = line.members;
       e.last = 'accepted';

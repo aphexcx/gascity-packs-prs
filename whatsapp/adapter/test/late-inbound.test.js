@@ -313,15 +313,17 @@ for (const verdict of ['delivered', 'pending']) {
     await w.until(() => w.gc.count(first) === 2, 'retry in flight');
     if (pending) {
       w.advance(2000);
-      await w.until(() => w.gc.count(pair[1]) || w.journal.fold.probes.length, 'admission check');
+      let ticks = 0; // a few more after the check, for a follower that it would let go
+      await w.until(() => w.requests('GET /extmsg/inbound/receipts').length && ticks++ > 5, 'admission check');
     }
+    // A receipt that still runs can end as held or failed: the follower waits.
     const followerBeforeGrace = w.gc.count(pair[1]);
+    const checks = w.requests('GET /extmsg/inbound/receipts').length;
     await w.expirePost();
     await w.until(() => entry().accepted.verdict === verdict || w.gc.count(first) === 3, 'retry recovery');
     assert.deepEqual({
-      queries: w.requests('GET /extmsg/inbound/receipts').length,
-      posts: w.gc.count(first), marked: entry().markedPosted, followerBeforeGrace,
-    }, { queries: 1, posts: 2, marked: false, followerBeforeGrace: pending ? 1 : 0 });
+      checks, posts: w.gc.count(first), marked: entry().markedPosted, followerBeforeGrace,
+    }, { checks: pending ? 1 : 0, posts: 2, marked: false, followerBeforeGrace: 0 });
     assert.deepEqual(entry().members, [sessionId]);
     if (pending) {
       assert.ok(w.gw.held(ids[0]));

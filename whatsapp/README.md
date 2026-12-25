@@ -196,35 +196,48 @@ is read that way (tolerated, never rewritten).
   adapter from before this rule can still act on it.
 - **How long the wait can be.** Later messages of that conversation wait behind
   it, and each then has 24 hours of its own: if gc can never type, the first is
-  given up after 24 hours, the second after 48, the third after 72. A message can
+  given up after 24 hours, the second after 48, the third after 72. The time a
+  message stands behind an earlier one that came back with its mark does not
+  count either. When no try was made for a while, because the box was off or its
+  clock jumped, there is one more try before a message is given up. A message can
   also be given up too soon. The pending deadline counts from the first post, so
   after more than a day without gc a message it first answers `pending` is past
-  that deadline already: it is given up at the first read-back, 5 s later, as
+  that deadline already: it is given up at the first read-back, seconds later, as
   `may have reached you`, unless its receipt has concluded by then.
 - **Blue ticks.** `held`, and `failed` with nothing typed, bring none. But the
   owner can see them before the message is in the session: after a `pending`
-  first answer, where the message still comes, and after `no_route`, where it
+  first answer, where the message usually still comes, and after `no_route`, where it
   reaches nobody.
 - **partial**, and **failed** after some bytes were delivered, reposts plain
   under the same rid, at most three times, then the dead letter `repost_bound`.
   Tries that typed nothing do not count. A MARKED copy that landed in part is
-  not posted again (`in_doubt`). **no_route** dead-letters at once; after a held
-  try it takes the marked copy's path below, since a later try may have landed.
+  not posted again (`in_doubt`). **no_route** dead-letters at once; after an
+  earlier post of the same message the session's log is read first, and a turn
+  found there settles it.
 - **No HTTP answer** (the 30 s client deadline, a reset, a refusal) is never
   re-posted on the ladder: the entry stays `posted` and takes THE IN-DOUBT RULE
   after the grace (deadline + 10 s). The ladder (1, 5, 15, 60 s) re-posts only
   on an HTTP answer gc gives before any fan-out (5xx, 404, 408, 429). A
   deterministic 4xx dead-letters (`rejected`).
 - **Ordered admission.** The adapter journals the whole batch in delivery
-  order. If a later message is waiting after a POST has taken two seconds,
-  a separate check looks for a queued or delivered receipt or a matching
+  order, and a message goes only once the one before it is settled or known to be
+  whole in the session. gc answers most posts with `pending` while it still
+  types, and that can end as `held` or `failed`. So the next message waits until
+  the receipt is concluded, and the receipt is then read every second for the
+  first minute. A concluded receipt that still says `pending` holds nobody back:
+  the copy is in the session, and only its turn was not seen. Nor does a
+  terminal hold. If a later message is waiting after a POST has taken two seconds,
+  a separate check looks for a concluded receipt with a whole copy or a matching
   session turn. Either lets the next POST start while the earlier response
   or recovery is outstanding. Each request in this check has a two-second
   deadline and the check can retry two seconds after it finishes. A failed
   check leaves the order intact. Elapsed time alone never releases a message.
 - **The in-doubt rule.** When receipt members are missing, the adapter asks
   `GET /extmsg/inbound/receipts` with the conversation and provider message
-  ID. A usable receipt follows the usual verdict and polling rules. A 404
+  ID. A usable receipt follows the usual verdict and polling rules. One that
+  began before the unanswered post belongs to an earlier try. When it says that
+  the earlier try typed nothing or a fragment, it decides nothing about the later
+  one: the log and the rules below do. A 404
   or 405 means an older gc. For a paste probe the adapter uses the routed
   session IDs when available, otherwise it resolves the configured agent
   with `GET /session/{agent}`. Recovery never lists sessions.
