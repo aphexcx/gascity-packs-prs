@@ -76,12 +76,10 @@ func (c *Chats) permit(ctx context.Context, permission string) (string, error) {
 	}
 	why := keyholder.Explain(refusal.Code)
 	switch refusal.Code {
-	case "scope_not_allowed":
-		why = "this box's key holder does not hand out this permission; whoever runs the box adds it to the box's own list first"
+	// These two read otherwise for the service's own token, which needs other
+	// permissions and is asked for again without a person.
 	case "scope_not_granted":
 		why = "the account's consent does not include this permission; the company's admin approves it once the box's own list carries it"
-	case "scope_exceeds_setting":
-		why = "the account's consent is wider than the box's own list of permissions; whoever runs the box makes the two agree"
 	case "endpoint_unavailable":
 		why = "the key holder could not reach Microsoft; run the command again later"
 	}
@@ -104,9 +102,9 @@ func (c *Chats) Members(caller context.Context, chat string) MemberList {
 		return MemberList{Reason: err.Error()}
 	}
 	// Microsoft names the account's company on the account's own row. The key
-	// holder's word for it is the second choice.
+	// holder's tenant is the app registration's, which can be another company.
 	account := c.sender.source.Status().Account
-	own := account.Tenant
+	own := ""
 	for _, m := range found {
 		if m.UserID != "" && m.UserID == account.SubjectID && m.CompanyID != "" {
 			own = m.CompanyID
@@ -141,6 +139,9 @@ func checkPeople(people []Person) error {
 	for _, p := range people {
 		switch {
 		case p.SignInName != "" && p.UserID == "" && p.CompanyID == "":
+			if strings.Contains(strings.ToUpper(p.SignInName), "#EXT#") {
+				return errors.New("a guest account in the own company cannot be named")
+			}
 			if !signInName.MatchString(p.SignInName) {
 				return errors.New("a person of the own company is named by sign-in name, such as alex@example.com")
 			}
@@ -234,6 +235,10 @@ type attempt struct {
 	done             func(graph.PostResult) (string, bool)
 }
 
+// clearRefusals lists the answers that surely come before Microsoft did anything. Its
+// pages name no error answers, so every other one leaves the outcome open.
+var clearRefusals = []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusTooManyRequests}
+
 // chatRecord exists from just before the request. Without a ChatID the
 // outcome is unknown.
 type chatRecord struct{ Fingerprint, ChatID string }
@@ -300,7 +305,7 @@ func (c *Chats) once(caller context.Context, a attempt) ChatResult {
 		_ = writeJSON(path, r)
 		return ChatResult{Done: true, ChatID: id}
 	}
-	if res.Status < 400 || res.Status >= 500 || res.Status == http.StatusRequestTimeout {
+	if !slices.Contains(clearRefusals, res.Status) {
 		return ChatResult{Reason: a.unknown}
 	}
 	if !inDoubt {

@@ -147,6 +147,8 @@ func TestMessageWaitsWhileGCIsAway(t *testing.T) {
 func TestMessageInDoubtIsNeverRepeated(t *testing.T) {
 	stuck := member1("pending", 90)
 	stuck["terminal"] = true
+	uncounted := member1("pending", 0)
+	uncounted["expected_bytes"] = 0
 	stuckAll := ended("pending", member1("pending", 90))
 	stuckAll["terminal"] = true
 	for name, answer := range map[string]object{
@@ -157,6 +159,7 @@ func TestMessageInDoubtIsNeverRepeated(t *testing.T) {
 		"truncated":               concluded(ended("partial", member1("partial", 40))),
 		"one of two did not land": concluded(ended("pending", member1("delivered", 90), member1("failed", 0))),
 		"queued elsewhere":        concluded(ended("pending", member1("pending", 0))),
+		"nothing was counted":     concluded(ended("pending", uncounted)),
 		"no word on any terminal": concluded(ended("pending")),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -259,12 +262,10 @@ func TestKeptRowIsCheckedOnce(t *testing.T) {
 	f := setup(t)
 	f.delivery = held
 	item := f.notice(1, f.message("42"), "created")
-	forged := object{}
-	raw, _ := json.Marshal(item)
-	must(t, json.Unmarshal(raw, &forged))
+	forged := f.notice(2, f.message("43"), "created")
 	forged["clientState"] = "wrong"
-	payload := f.rows[0]["payload"].(object)
-	payload["value"] = []object{item, forged}
+	f.rows = f.rows[:1]
+	f.rows[0]["payload"].(object)["value"] = []object{item, forged}
 	f.expect("held", 1, 0, 1, 0, 1)
 	f.now = f.now.Add(2 * time.Hour)
 	f.restart()
@@ -275,7 +276,7 @@ func TestKeptRowIsCheckedOnce(t *testing.T) {
 	f.delivery = nil
 	f.sent = nil
 	f.expect("the draft is gone", 0, 0, 0, 0, 2)
-	if len(f.sent) != 1 || len(f.r.s.Checked) != 0 || len(f.r.s.Rejected) != 0 {
+	if len(f.sent) != 1 || !strings.Contains(f.sent[0]["text"].(string), "/42]") || len(f.r.s.Checked) != 0 || len(f.r.s.Rejected) != 0 {
 		t.Fatalf("delivered %d, checked %v, rejected %v", len(f.sent), f.r.s.Checked, f.r.s.Rejected)
 	}
 }

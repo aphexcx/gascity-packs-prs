@@ -118,6 +118,40 @@ func TestMembersListsIDsAndMarksOtherCompanies(t *testing.T) {
 	}
 }
 
+// The key holder's tenant is the app registration's, which can be another
+// company. Without the account's own row nobody is called own or another.
+func TestMembersWithoutTheAccountsCompanyMarksNobody(t *testing.T) {
+	own := map[string]any{"displayName": "Agent", "userId": "example-user-id", "tenantId": "example-home"}
+	noCompany := map[string]any{"displayName": "Agent", "userId": "example-user-id"}
+	for name, c := range map[string]struct {
+		account map[string]any
+		subject any
+	}{
+		"the account's row has no company": {noCompany, map[string]any{"id": "example-user-id", "user_principal_name": "agent@example.com"}},
+		"the account is not in the list":   {nil, map[string]any{"id": "example-user-id", "user_principal_name": "agent@example.com"}},
+		"the key holder names no user id":  {own, "agent@example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, g := startChatBox(t)
+			b.kh.SetInfo(map[string]any{"signed_in": true, "tenant": "example-app", "subject": c.subject})
+			b.stop()
+			b.start()
+			list := []any{
+				map[string]any{"displayName": "Stranger", "userId": "example-stranger", "tenantId": "example-app"},
+				map[string]any{"displayName": "Colleague", "userId": "example-colleague", "tenantId": "example-home"},
+			}
+			if c.account != nil {
+				list = append(list, c.account)
+			}
+			g.SetMembers(list)
+			out, errOut, code := b.verb("members", "--conversation-id", groupChat)
+			if code != 0 || strings.Contains(out, "\town") || strings.Contains(out, "\tanother") || strings.Count(out, "\tnot known\t") != len(list) {
+				t.Errorf("exit %d %q\n%s", code, errOut, out)
+			}
+		})
+	}
+}
+
 func TestMembersReadsEveryPageAndNeverFollowsAnotherAddress(t *testing.T) {
 	t.Parallel()
 	var b *box
@@ -336,6 +370,8 @@ func TestAClearRefusalStartsNothingAndFreesTheKey(t *testing.T) {
 		words  []string
 	}{
 		{404, []string{"HTTP 404", "NotFound", "No such user", "nothing was started", "--outsider"}},
+		{400, []string{"HTTP 400", "nothing was started"}},
+		{401, []string{"HTTP 401", "nothing was started"}},
 		{403, []string{"HTTP 403", "NotFound", "No such user", "nothing was started"}},
 		{429, []string{"HTTP 429", "7s", "nothing was started"}},
 	} {
@@ -358,6 +394,34 @@ func TestAClearRefusalStartsNothingAndFreesTheKey(t *testing.T) {
 	g.Answer(nil)
 	if out, errOut, code := b.verb("start-chat", start...); code != 0 || !strings.HasPrefix(out, "19:") {
 		t.Errorf("the key stayed taken: exit %d %q", code, errOut)
+	}
+}
+
+// Microsoft lists no error answers for a start. Only the answers that surely
+// come before any work free the key.
+func TestAnUnclearRefusalKeepsTheKey(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{405, 409, 410, 412, 422, 423, 424, 499} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			b, g := startChatBox(t)
+			for _, args := range [][]string{
+				{"start-chat", "--idempotency-key", "start", "--member", "alex@contoso.com", "--member", "sam@contoso.com"},
+				{"add-member", "--idempotency-key", "add", "--conversation-id", groupChat, "--member", "alex@contoso.com"},
+			} {
+				g.Answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
+				calls := len(g.Calls())
+				for round := range 2 {
+					_, errOut, code := b.verb(args[0], args[1:]...)
+					if code != 1 || !strings.Contains(errOut, "outcome is unknown") || strings.Contains(errOut, "nothing was") || strings.Contains(errOut, "nobody was") {
+						t.Errorf("%s round %d: exit %d %q", args[0], round, code, errOut)
+					}
+					g.Answer(nil)
+				}
+				if n := len(g.Calls()) - calls; n != 1 {
+					t.Errorf("%s: asked Microsoft %d times", args[0], n)
+				}
+			}
+		})
 	}
 }
 
@@ -524,6 +588,19 @@ func TestWithoutASignInNothingIsStarted(t *testing.T) {
 	}
 }
 
+// The company approved a permission before the box's list carried it. The key
+// holder then refuses every token, and the status has to say why.
+func TestTheStatusNamesAnApprovalWiderThanTheList(t *testing.T) {
+	b, _ := startChatBox(t)
+	b.stop()
+	b.kh.Answer(fakekeyholder.Answer{Status: 403, Code: "scope_exceeds_setting"})
+	b.startIn("needs-sign-in")
+	_, status := get(t, b.socket, "/status")
+	if reason := fmt.Sprint(status["reason"]); !strings.Contains(reason, "consent is wider than the box's own list of permissions") {
+		t.Errorf("the status says %q", reason)
+	}
+}
+
 func TestTwoCallersWithOneKeyStartOneGroup(t *testing.T) {
 	b, g := startChatBox(t)
 	type answer struct {
@@ -547,8 +624,9 @@ func TestPeopleMustBeNamedMicrosoftsWay(t *testing.T) {
 	n := b.kh.Mints()
 	id, company, _ := strings.Cut(b.federated(), "/")
 	for _, bad := range []string{"robin@example.net", id, id + "/", "/" + company, id + "/example.net", id + "/" + company + "/x"} {
+		// Exit 2: the command itself refuses, before it asks the service.
 		_, errOut, code := b.verb("start-chat", "--outsider", bad)
-		if code == 0 || !strings.Contains(errOut, "user id and company id") || !strings.Contains(errOut, "gc teams members") {
+		if code != 2 || !strings.Contains(errOut, "user id and company id") || !strings.Contains(errOut, "gc teams members") {
 			t.Errorf("--outsider %q: exit %d %q", bad, code, errOut)
 		}
 	}
@@ -571,11 +649,36 @@ func TestPeopleMustBeNamedMicrosoftsWay(t *testing.T) {
 	}
 }
 
+// A guest's sign-in name reads like one of the own company.
+func TestAGuestAccountIsRefusedBeforeMicrosoft(t *testing.T) {
+	b, g := startChatBox(t)
+	n := b.kh.Mints()
+	for _, guest := range []string{"robin_example.net#EXT#@contoso.onmicrosoft.com", "robin_example.net#ext#@contoso.onmicrosoft.com"} {
+		for _, args := range [][]string{{"start-chat"}, {"add-member", "--conversation-id", groupChat}} {
+			_, errOut, code := b.verb(args[0], append(args[1:], "--member", guest)...)
+			if code != 1 || !strings.Contains(errOut, "a guest account in the own company cannot be named") {
+				t.Errorf("%s %s: exit %d %q", args[0], guest, code, errOut)
+			}
+		}
+	}
+	if b.kh.Mints() != n || len(g.Calls()) != 0 {
+		t.Error("a guest's name reached the key holder or Microsoft")
+	}
+	if out, errOut, code := b.verb("start-chat", "--member", "robin#1@contoso.com"); code != 0 {
+		t.Errorf("a # alone is no guest: exit %d %q %q", code, out, errOut)
+	}
+}
+
 // The service holds the rule itself, whoever calls it.
 func TestTheServiceChecksPeopleItself(t *testing.T) {
 	b, g := startChatBox(t)
 	n := b.kh.Mints()
+	id, company, _ := strings.Cut(b.federated(), "/")
 	for _, person := range []map[string]any{
+		{"user_id": id},
+		{"company_id": company},
+		{"user_id": id, "company_id": "example.net"},
+		{"user_id": "robin@example.net", "company_id": company},
 		{"user_id": "robin@example.net", "company_id": "example.net"},
 		{"sign_in_name": "alex@contoso.com", "company_id": "example.net"},
 		{},

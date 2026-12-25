@@ -302,7 +302,8 @@ tests compare the adapter's requests with the pages' own examples, listed in
 | Least delegated permission: `Chat.Create` to start, `ChatMember.ReadWrite` to add. `Chat.Read` is among those that list members. | Asks for each alone, when the command runs. |
 | "Every user who will participate in the chat, including the user who initiates the create request, must be specified in this list." | Puts the account first. |
 | "Out-of-tenant external users must be assigned with `owner` role." Example 7 names one by user id with `tenantId`. No example names one by mail address. | `--outsider` takes both ids and nothing else. |
-| "In-tenant guest users must be assigned the `guest` role." | Not built. `--member` always gives `owner`. |
+| "In-tenant guest users must be assigned the `guest` role." | Not built. `--member` always gives `owner`, and a sign-in name with `#EXT#` is refused before the request. |
+| It names no error answers for a start or an add. | Only 400, 401, 403, 404 and 429 free the key. Any other answer leaves the outcome unknown. |
 | "If a one-on-one chat already exists, this operation returns the existing chat and doesn't create a new one." | After a lost answer the caller may ask for a one-to-one chat again. |
 | It gives no such rule for a group and names no request id. | After a lost answer the same key never asks for a group again. |
 | Adding answers 201 with a `Location` header. The example without `visibleHistoryStartDateTime` is titled "sharing no chat history". | Leaves that field out. |
