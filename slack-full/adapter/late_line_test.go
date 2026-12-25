@@ -306,6 +306,100 @@ func TestALateLineIsTheSameLineWhateverItBeginsWith(t *testing.T) {
 	}
 }
 
+// earlierInThread is what a reply shows of its thread, longer than the marks of
+// two lines.
+var earlierInThread = "Thread context (9 earlier messages):\n" + strings.Repeat("@example: an earlier message of this thread\n", 9) + "\n---\n\n"
+
+// The reminder budget measures a line without its mark (gp-xfnj3). Else a late
+// copy has room for less of its thread, of its peers' lines or of the reply how-to
+// than the copy before it. That makes it another line: it is posted again although
+// the first copy landed, and it is called lost.
+func TestTheLateMarkTakesNoRoomInTheBudget(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ts := slackTSFromTime(written)
+	for name, post := range map[string]func(budget int, body string) string{
+		"a reply in a thread": func(budget int, body string) string {
+			text, _, _, _, _ := composeChannelReminderText(channelReminderParts{anchor: "[reply in thread 1.000001]", preamble: earlierInThread, body: body, files: "a file"}, "a peer's line", "the reply how-to", budget)
+			return text
+		},
+		"a line behind lines of peers": func(budget int, body string) string {
+			peers := []peerContextItem{{Label: "example", TS: "1.000001", Text: "the first"}, {Label: "example", TS: "1.000002", Text: "the second"}, {Label: "example", TS: "1.000003", Text: "the third"}}
+			text, _ := peerRecovery(config{reminderTextBudget: budget, peerContext: newPeerContextBuffer()}, "C1", body, peers)
+			return text
+		},
+	} {
+		var others []int
+		for budget := 200; budget < 1000; budget++ {
+			first := lineDigest(post(budget, lateLineText))
+			for _, age := range []time.Duration{5 * time.Minute, 26 * time.Hour} {
+				if lineDigest(post(budget, markLateLine(ts, lateLineText, written.Add(age)))) != first {
+					others = append(others, budget)
+					break
+				}
+			}
+		}
+		if len(others) > 0 {
+			t.Errorf("%s: the late copy is another line at %d of 800 budgets, from %d to %d", name, len(others), others[0], others[len(others)-1])
+		}
+	}
+}
+
+// The same on the road itself: nobody vouched for the first copy of a buffered
+// reply, and the hold loop puts the line together again, now with a mark.
+func TestAHeldReplyShowsTheThreadItsFirstCopyShowed(t *testing.T) {
+	withBudget := func(budget int) (config, *gcRouterStub) {
+		cfg, gc := lateLineConfig(t, "full")
+		cfg.reminderTextBudget, cfg.replyHelp = budget, newOncePerChannel()
+		if err := installInboundRecovery(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg, gc
+	}
+	reply := testPending("C1", "", lateLineText)
+	reply.inbound.ReplyToMessageID = "1700000000.000100"
+	reply.threadAnchor, reply.preamble, reply.body = "[reply in thread 1700000000.000100]", earlierInThread, lateLineText
+	for _, budget := range []int{350, 450, 500, 550, 600, 650, 750} {
+		// Not late yet, and late for the hold loop, which looks 20 seconds on.
+		reply.inbound.ProviderMessageID = slackTSFromTime(time.Now().Add(-lateLineAge + 18*time.Second))
+		cfg, gc := withBudget(budget)
+		if err := deliverCoalescedBatch(cfg, "C1", []pendingChannelInbound{reply}); err != nil {
+			t.Fatal(err)
+		}
+		first := onlyInbound(t, gc)
+		cfg, gc = withBudget(budget)
+		late := sendHeld(t, cfg, gc, func(r *inboundRecovery) error { return r.hold(reply, deliveryReceipt{}, false) })
+		if strings.Contains(first, lateLineLead) || strings.Count(late, lateLineLead) != 1 {
+			t.Fatalf("budget %d: the first copy %q and the held one %q, want a mark on the second only", budget, first, late)
+		}
+		if lineDigest(late) != lineDigest(first) {
+			t.Errorf("budget %d: the held copy is another line, %d bytes with its mark after %d", budget, len(late), len(first))
+		}
+	}
+}
+
+// A digest is given the reply how-to by its length without the marks of its lines.
+func TestTheMarksOfADigestDoNotPushOutTheReplyHowTo(t *testing.T) {
+	for budget := 250; budget <= 700; budget += 50 {
+		howTo := func(age time.Duration) bool {
+			cfg, gc := lateLineConfig(t, "full")
+			cfg.reminderTextBudget, cfg.replyHelp = budget, newOncePerChannel()
+			written := time.Now().Add(-age)
+			batch := []pendingChannelInbound{testPending("C1", slackTSFromTime(written), lateLineText), testPending("C1", slackTSFromTime(written.Add(time.Second)), "and the other one")}
+			if err := deliverCoalescedBatch(cfg, "C1", batch); err != nil {
+				t.Fatal(err)
+			}
+			got := onlyInbound(t, gc)
+			if want := map[bool]int{true: 2}[age > lateLineAge]; strings.Count(got, lateLineLead) != want {
+				t.Fatalf("digest = %q, want %d marks", got, want)
+			}
+			return strings.Contains(got, replyHelpBlock(cfg, "C1"))
+		}
+		if first, late := howTo(time.Minute), howTo(26*time.Minute); first != late {
+			t.Errorf("budget %d: the reply how-to is in the first copy: %t, in the late one: %t", budget, first, late)
+		}
+	}
+}
+
 // A name or a line can hold the words of the mark. Only the whole line that the
 // adapter writes is one: the rest is somebody's text, and it counts.
 func TestWordsOfTheMarkInANameOrALineAreNoMark(t *testing.T) {
