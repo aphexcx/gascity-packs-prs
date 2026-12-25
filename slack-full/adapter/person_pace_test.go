@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -303,5 +305,37 @@ func TestTheStallMailAndTheHoldNoticeAreOne(t *testing.T) {
 		if len(phases) != tc.notices {
 			t.Errorf("%s: hold notices = %q, want %d", name, phases, tc.notices)
 		}
+	}
+}
+
+// A line that was told stays told when another road takes it to the hold loop: its
+// copy with a mention, whose post failed too, or the copy for the one session of a
+// room that missed it.
+func TestAToldLineStaysToldOnItsWayToTheHoldLoop(t *testing.T) {
+	told := &stallRun{}
+	told.told.Store(true)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "gc is down", http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+	cfg := recoveryTestConfig(t, down.URL)
+	if err := installInboundRecovery(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	r, c := cfg.inboundRecovery, cfg.coalescer
+	ts := slackTSFromTime(time.Now())
+	line := testPending("C1", ts, "a line")
+	line.stall = told
+	c.restore("C1", []pendingChannelInbound{line})
+	enterBackoff(c, "C1", 3)
+	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, botMentionEnvelope(t, "app_mention", "Ev1", "C1", ts, "", "<@UBOT> a line", true), func() {})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.state.Entries["C1|"+ts]; !ok || e.stall != told {
+		t.Errorf("held = %t: the line forgot its run on the way of its mention copy", ok)
+	}
+	r.holdRoomMembersLocked(inboundRecoveryEntry{Inbound: testPending("C2", "100.000001", "a line").inbound, stall: told}, []string{"s2"})
+	if e, ok := r.state.Entries["C2|100.000001|alias:s2"]; !ok || e.stall != told {
+		t.Errorf("held = %t: the line forgot its run on the way to one session", ok)
 	}
 }

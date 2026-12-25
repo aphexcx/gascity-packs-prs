@@ -62,8 +62,11 @@ func lateMark(written, now time.Time, advice string) (lead, mark string) {
 // lineDigest identifies a line's text in a session. Two copies of a line differ
 // in their marks only, so the marks do not count.
 func lineDigest(text string) string {
-	if strings.Contains(text, lateLineMark) {
+	if at := lateMarkLine.FindStringIndex(text); at != nil {
 		text = lateMarkLine.ReplaceAllString(text, "${1}")
+		if at[0] == 0 {
+			text = strings.TrimPrefix(text, "\n\n") // a file alone: only behind a mark it stands apart
+		}
 	}
 	return ingestionDigest(text)
 }

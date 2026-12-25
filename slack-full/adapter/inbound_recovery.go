@@ -1008,7 +1008,7 @@ func (r *inboundRecovery) holdRoomMembersLocked(e inboundRecoveryEntry, missed [
 		child := inboundRecoveryEntry{
 			Inbound: msg, TrustedFilePaths: e.TrustedFilePaths, RoomRetry: true,
 			AliasSessionID: id, AliasBody: body, TargetSessions: []string{id},
-			OriginalReceiptID: e.OriginalReceiptID, HeldAt: e.HeldAt, NextAttemptAt: r.now(),
+			OriginalReceiptID: e.OriginalReceiptID, HeldAt: e.HeldAt, NextAttemptAt: r.now(), stall: e.stall,
 		}
 		if e.PendingReceiptID != "" {
 			child.PendingReceipt, child.PendingReceiptID = true, e.PendingReceiptID
