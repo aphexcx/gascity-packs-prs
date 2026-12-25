@@ -368,8 +368,9 @@ func (g *companyGateway) leaveTarget(r *IngressReceipt, td TargetDelivery, now t
 }
 
 // awaitResults waits for all accepted posts side by side. It ends when a line
-// of this pass is due for its next step, or that step would wait for the
-// others too. They stay accepted, and the next pass asks again.
+// of this pass is due for its next step, or the sweep for the next look for its
+// session, or that step would wait for the others too. They stay accepted, and the
+// next pass asks again.
 func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) {
 	if len(awaiting) > 0 {
 		g.recordLeft(r, surface, hydration, results, removeKeys)
@@ -382,11 +383,15 @@ func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, hydrati
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	for _, td := range results {
-		if td.waiting() {
-			var stop context.CancelFunc
-			ctx, stop = context.WithTimeout(ctx, td.RetryAt.Sub(g.now()))
-			defer stop()
+		due := td.RetryAt
+		if td.lacksSession() {
+			due = g.nextSessionTry(td)
+		} else if !td.waiting() {
+			continue
 		}
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, due.Sub(g.now()))
+		defer stop()
 	}
 	done := make(chan settled, len(awaiting))
 	for _, key := range awaiting {
