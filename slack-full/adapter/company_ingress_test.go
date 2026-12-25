@@ -273,6 +273,9 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 	h.dirStore = dirStore
 	h.bindStore = bindStore
 	h.gw = newCompanyGateway(cfg, dirStore, bindStore, receipts)
+	// A pass tells about a late or ended line beside itself, and records that. The
+	// test's folder is removed only when that is done.
+	t.Cleanup(h.gw.deliverWG.Wait)
 	// Default: hydration returns a deterministic "unavailable" bundle so the
 	// common integration tests never touch Slack. Bot/peer/hydration tests
 	// override h.gw.hydrate / h.gw.authors explicitly.
@@ -367,7 +370,7 @@ func TestCompanyCrashBeforeDeliveryDeliversExactlyOnce(t *testing.T) {
 
 // ---- acceptance 8: crash after submit before record -> same idempotency key -
 
-func TestCompanyCrashAfterSubmitBeforeRecordSameKey(t *testing.T) {
+func TestCompanyCrashAfterSubmitBeforeRecordIsNotPostedBlind(t *testing.T) {
 	gc := newFakeGC(t)
 	df := baseDirectoryFile()
 	bf := baseBindingsFile()
@@ -404,16 +407,13 @@ func TestCompanyCrashAfterSubmitBeforeRecordSameKey(t *testing.T) {
 	h.gw.deliverReceipt(baseOrigin())
 	h.wait()
 
-	calls := gc.sessionCalls()
-	if len(calls) != 2 {
-		t.Fatalf("total deliveries = %d, want 2 (redelivery after crash)", len(calls))
+	// gc has the line and this session has no transcript to look into, so
+	// nobody can say yet whether it landed: it waits, and is not posted again.
+	if got := len(gc.sessionCalls()); got != 1 {
+		t.Fatalf("total deliveries = %d, want still 1", got)
 	}
-	if calls[0].idemKey == "" || calls[0].idemKey != calls[1].idemKey {
-		t.Errorf("idempotency keys differ across crash: %q vs %q", calls[0].idemKey, calls[1].idemKey)
-	}
-	wantKey := companyIdempotencyKey(receiptID(baseOrigin()), "ollie-main")
-	if calls[1].idemKey != wantKey {
-		t.Errorf("idempotency key = %q, want %q", calls[1].idemKey, wantKey)
+	if r, _ := h.receipts.Get(baseOrigin()); r == nil || r.Status != ingressStatusRouting {
+		t.Fatalf("status = %v, want routing", statusOf(r))
 	}
 }
 
@@ -572,7 +572,7 @@ func TestCompanyAmbientRoutingEndToEnd(t *testing.T) {
 	if !strings.Contains(calls[0].body, "\n- Uhuman (human): ") {
 		t.Errorf("reminder body missing ambient kind: %q", calls[0].body)
 	}
-	if !strings.Contains(calls[0].body, "<system-reminder>\nSlack "+testChannelID+":\n\n") {
+	if !strings.Contains(calls[0].body, "\nSlack "+testChannelID+":\n\n") { // below the mark of a late copy
 		t.Errorf("reminder body missing the room's channel: %q", calls[0].body)
 	}
 	if !strings.Contains(calls[0].body, companyReminderTrustLine) {
@@ -1117,11 +1117,11 @@ func TestCompanyAttemptsCapExhausted(t *testing.T) {
 
 func TestCompanyRouteFreezeDrivesRecordedTargetsAfterDirectoryShrink(t *testing.T) {
 	gc := newFakeGC(t)
-	// First delivery attempt 5xx (retryable -> target stays pending); the
-	// redrive attempt succeeds.
+	// gc does not take the first post (the target stays pending); the redrive
+	// attempt succeeds.
 	gc.respStatus = func(reqNum int) int {
 		if reqNum == 0 {
-			return http.StatusBadGateway // 502
+			return http.StatusServiceUnavailable
 		}
 		return http.StatusOK
 	}
@@ -1156,6 +1156,7 @@ func TestCompanyRouteFreezeDrivesRecordedTargetsAfterDirectoryShrink(t *testing.
 		t.Fatalf("reload shrunk directory: %v", err)
 	}
 
+	h.gw.now = func() time.Time { return time.Now().Add(time.Minute) } // its next try is due
 	h.gw.deliverReceipt(origin)
 	h.wait()
 	got, _ := h.receipts.Get(origin)
@@ -1163,7 +1164,7 @@ func TestCompanyRouteFreezeDrivesRecordedTargetsAfterDirectoryShrink(t *testing.
 		t.Fatalf("status = %v, want delivered (frozen route driven, not no_delivery)", statusOf(got))
 	}
 	if n := len(gc.sessionCalls()); n != 2 {
-		t.Errorf("session POSTs = %d, want 2 (initial 502 + successful redrive)", n)
+		t.Errorf("session POSTs = %d, want 2 (initial 503 + successful redrive)", n)
 	}
 }
 

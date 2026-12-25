@@ -211,6 +211,15 @@ func (s *Server) clients() (*chat.Client, *gcclient.Client) {
 }
 func (s *Server) configuration() config.Config { s.mu.RLock(); defer s.mu.RUnlock(); return s.cfg }
 
+// Config is the configuration in force, which a settings reload replaces.
+func (s *Server) Config() config.Config { return s.configuration() }
+
+// hint is config.Hint for a text the agent reads in an answer.
+func (s *Server) hint(text string) string {
+	cfg := s.configuration()
+	return cfg.Hint(text)
+}
+
 // ownerBook is the one answer to who is an owner, with cfg's settings.
 func (s *Server) ownerBook(cfg config.Config) *owners.Book {
 	if s.opts.Owners != nil {
@@ -1454,7 +1463,7 @@ func Registration(cfg *config.Config, base string) (wire.Registration, error) {
 	if cfg == nil || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return wire.Registration{}, errors.New("registrar: absolute gc callback URL required")
 	}
-	return wire.Registration{Provider: "gchat", AccountID: cfg.Identity().Name, CallbackURL: base, Capabilities: wire.Capabilities{SupportsAttachments: true, MaxMessageLength: 32000}, ReplyInstructions: "gc gchat reply-current --to {message_ts} --body-file <path>"}, nil
+	return wire.Registration{Provider: "gchat", AccountID: cfg.Identity().Name, CallbackURL: base, Capabilities: wire.Capabilities{SupportsAttachments: true, MaxMessageLength: 32000}, ReplyInstructions: cfg.Hint("gc gchat reply-current --to {message_ts} --body-file <path>")}, nil
 }
 
 // Register retries with bounded backoff until successful or canceled. The base
@@ -2114,7 +2123,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			s.ObserveGCError(err)
 			// The replay is already durable. Report its state even if this
 			// pass could not finish (possibly on another message).
-			result["pass_error"] = "delivery pass could not complete; check gc gchat status"
+			result["pass_error"] = s.hint("delivery pass could not complete; check gc gchat status")
 		}
 		// As with settle, allow a short local-only read after the delivery
 		// budget expires. This never permits another POST or an unbounded wait.
@@ -2125,7 +2134,8 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			problem(w, 500, err)
 			return
 		}
-		result["status"], result["reason"] = inbound.ReplayResult(l.Changes[v.ID])
+		status, reason := inbound.ReplayResult(l.Changes[v.ID])
+		result["status"], result["reason"] = status, s.hint(reason)
 	}
 	respond(w, 200, result)
 }
@@ -2225,5 +2235,5 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	if v.Action == "reset" {
 		reason = "state reset; messages written before the reset history bound will not be delivered (gc gchat read still reads them); use state restore to keep them"
 	}
-	respond(w, 200, map[string]string{"state": s.Health().State, "reason": reason})
+	respond(w, 200, map[string]string{"state": s.Health().State, "reason": s.hint(reason)})
 }

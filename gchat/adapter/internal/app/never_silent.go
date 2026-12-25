@@ -34,6 +34,7 @@ func (a *application) newNeverSilent() (*neversilent.Engine, error) {
 		HealthFile: a.cfg.NeverSilent.HealthFile, City: a.cfg.Secrets.CityName, Channel: "gchat",
 		OperatorContext: a.cfg.NeverSilent.OperatorContext, OperatorAgent: a.cfg.NeverSilent.OperatorAgent, GC: os.Getenv("GC_BIN"),
 		Log:        func(s string) { a.log.Warn(s) },
+		Hint:       func(s string) string { cfg := a.settings(); return cfg.Hint(s) },
 		Guard:      a.checkStateLock,
 		OwnerReady: func() bool { return a.ownerNoticeClient() != nil },
 		SendLocal: func(ctx context.Context, m neversilent.Message, line string) error {

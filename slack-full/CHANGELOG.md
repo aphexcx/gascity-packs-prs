@@ -71,6 +71,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A person's line is tried until it lands, and lands once** (gp-57rt3). For
+  seats and mention-only sessions. gc could refuse a line because the session's
+  pane was busy for a moment, and the line was lost on that first answer. And
+  when a post got no answer in 15 seconds, the adapter posted it again up to
+  twelve times, although gc often delivered the first one, so sessions got one
+  line several times. Now a refused line is posted again until it lands, in the
+  order the lines were written. After a post with no known end the adapter
+  first looks for the line in gc's queue, the session's input line and its
+  transcript, and posts again only when it is in none of them. So it does after
+  a refusal in words it does not know, such as those of a later gc. A copy that
+  lands late says when it was written. After ten minutes a second reader is
+  told by mail (`SLACK_COMPANY_LATE_LINE_READERS`), and the message carries a
+  warning sign.
+  The adapter's network code no longer sends a post a second time by itself
+  when a connection drops. See
+  [Lines for seats and mention-only sessions](README.md#lines-for-seats-and-mention-only-sessions).
+  A line with an unknown end now needs `--include-failed` in
+  `gc slack company-redrive`.
+- **What the reviews of that change found** (gp-pxpqs). A look into a session
+  took a line for delivered when somebody had written its receipt id, or its
+  whole reminder, into a message; it now goes by the first lines of the line's
+  own reminder. On the mention-only road in company rooms a newer line could go
+  ahead of an older one after a restart, a first post that landed late could be
+  missed and the line posted again, and a restart began the ten minutes to the
+  mail again. A line that gc refuses for a day now ends on both roads, with a
+  mail. A name that fits several sessions, and a closed session, end a line at
+  once. `gc slack company-status --open` lists the lines that are not done, to be
+  read before going back to an older adapter.
+- **The open ends of that change** (gp-df84w). On the mention-only road a line
+  whose posts all ended unknown was posted for ever; it now ends after a day, a
+  bot's after ten minutes, and somebody is told once. A closed session, a name
+  that fits several and an unknown name end a line there at the first answer. A
+  line that waited behind an older one all day is tried before it is given up. A
+  line behind the cut of a shortened hook output was posted again as if it were
+  nowhere, and one whose text was cut off there counted as landed: a person's
+  line is now posted again and says `You may have this already`, and a bot's ends
+  with a mail. After a restart a line that the mention copy may have posted is
+  looked for first, and mentions that come in during the start no longer go ahead
+  of older lines or of each other, however long the start takes. The look into a
+  session knows a company line in the compact form, by the turn reference in its
+  Reply line and under the long and the short labels, and in the form before
+  it, by its receipt id. A reminder it cannot place proves
+  nothing; it no longer counts as a sign that the line is absent.
+- **A line that is posted again still holds the newer ones** (gp-awlz0). In
+  company rooms and seats a line that gc had refused for more than ten minutes
+  held no newer line back while it was posted once more, so a newer one could go
+  ahead of it, and each of the two got a mail of its own.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post
