@@ -82,6 +82,41 @@ func TestAMessageBothSeeIsToldOnceForGood(t *testing.T) {
 	}
 }
 
+// Every process that asks at the same moment must hear the same name.
+func TestARaceForAMessageHasOneWinner(t *testing.T) {
+	city := t.TempDir()
+	if err := Open(city, "gchat-2", nil).Announce(account("two", "users/2")); err != nil {
+		t.Fatal(err)
+	}
+	const racers = 8
+	for i := range 60 {
+		var ready, done sync.WaitGroup
+		start := make(chan struct{})
+		heard := make([]string, racers)
+		for n := range racers {
+			ready.Add(1)
+			done.Go(func() {
+				b := Open(city, fmt.Sprintf("service-%d", n), nil)
+				ready.Done()
+				<-start
+				holds, err := b.claim(fmt.Sprintf("told/room/m%d", i), b.service)
+				if err != nil {
+					t.Error(err)
+				}
+				heard[n] = holds
+			})
+		}
+		ready.Wait()
+		close(start)
+		done.Wait()
+		for _, name := range heard {
+			if name == "" || name != heard[0] {
+				t.Fatalf("message %d: they heard %q", i, heard)
+			}
+		}
+	}
+}
+
 func TestTheAccountItIsMeantForTellsIt(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
