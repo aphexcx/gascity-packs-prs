@@ -27,7 +27,9 @@ c.act("Click", {"loc": [1800, 900]})
 
 **Pass every new request of a person through `go_on`,** not only the first. A person who used the PC since the last act is a stop until then. In the 60 seconds after it the caller waits for the person's hands to leave the PC. Once it has found the PC free, a person at work is a stop.
 
-**One PC, one stop file.** The files beside it (`.last`, `.turn`, `.history`) belong to it. Giving the PC back ends the hold of every program that works through the same Windows-MCP, so nothing else may work there beside this caller.
+**One PC, one stop file.** The files beside it (`.last`, `.turn`, `.history`) belong to it. Giving the PC back ends the hold of every program that works through the same Windows-MCP, so nothing else may work there beside this caller. A program that does work there without this caller comes back by itself once nobody has touched the PC for `idle_timeout_seconds`, 30 seconds with the settings below: only this caller stays stopped.
+
+**Set two things on the PC,** and start Windows-MCP anew after it: `WINDOWS_MCP_CONTROL_POLICY=strict` and `WINDOWS_MCP_CONTROL_IDLE_TIMEOUT=30`. Windows-MCP then guards every tool, lets go of the PC when one act takes more than 30 seconds, and looks back just as far, so a touch at the start of a long act is no longer missed. The price: after a `go_on` typed on that same PC the caller starts only when nobody has touched it for 30 seconds, and an act of more than 30 seconds is a stop without need. This was tried with Windows-MCP's own code and a stand-in for Windows, not on a PC yet.
 
 **The person sees a notice.** Before the first mouse or keyboard act, and again after each time a person had the PC, Windows-MCP shows a ten-second countdown with a way to say no. Such an act takes ten seconds longer.
 
@@ -37,7 +39,7 @@ It runs on Linux and macOS, not on the PC.
 
 ## What it cannot do
 
-1. **Stop in the middle of an act for a touchpad or an ordinary key.** The act that is under way ends first. Then comes the stop, and it says that the last step may have landed in the wrong place. Windows-MCP itself breaks an act off only for a mouse moved far enough and for Ctrl, Alt, Shift and Backspace together. Keep the acts short: Windows-MCP looks back ten seconds, so a touch at the start of a longer act is missed. The ten seconds are its setting `idle_timeout_seconds`; a smaller number there makes this caller miss more.
+1. **Stop in the middle of an act for a touchpad or an ordinary key.** The act that is under way ends first. Then comes the stop, and it says that the last step may have landed in the wrong place. Windows-MCP itself breaks an act off only for a mouse moved far enough and for Ctrl, Alt, Shift and Backspace together. Without the two settings above keep the acts short: Windows-MCP then looks back ten seconds, so a touch at the start of a longer act is missed. The ten seconds are its setting `idle_timeout_seconds`; a smaller number there makes this caller miss more.
 2. **Promise that a touchpad or a finger counts on every PC.** On the test laptop version 0.9.1 typed on through a touchpad, a finger on the touch screen and an ordinary letter key. With this caller, Windows-MCP's own code turns a pointer movement or a key that Windows reports as a person's into a stop. Whether Windows reports a touchpad and a finger that way has not been seen yet.
 3. Hold a stop over a new start when the disk refused the note. The stop's words say so.
 4. Be sure of a lock screen in another language. When it covers the whole screen the caller says "probably locked". By its code Windows-MCP also answers "unavailable" while Windows is locked or asks for rights, and that is a stop in any language. It has not been seen on a PC yet.
@@ -45,7 +47,7 @@ It runs on Linux and macOS, not on the PC.
 6. Tell a person who has gone again from a fault of Windows-MCP itself. A fault there also changes the count, and that is a stop without need. So does a mouse or keyboard act of more than 30 seconds, after which Windows-MCP lets go of the PC by itself.
 7. Notice a person who came between two acts if Windows-MCP was also started anew in that time and its count happens to stand at the same number again.
 
-Windows-MCP guards mouse, keyboard and form tools itself. In its setting `relaxed`, which the test laptop had, it does not guard the others, among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). The caller asks before each of them, whatever the setting. The setting `strict` has not been tried on a PC.
+Windows-MCP guards mouse, keyboard and form tools itself. In its setting `relaxed`, which the test laptop had, it does not guard the others, among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). The caller asks before each of them, whatever the setting.
 
 ## Tests
 
