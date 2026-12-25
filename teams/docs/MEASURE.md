@@ -248,6 +248,26 @@ reader. Paths below are relative to the repository root.
   positions while a row is outstanding. If gc takes a POST but its answer
   never arrives, the reader can only retry with the same message and
   deduplication keys. A second notification is possible in that window.
+* gc's receipt, read in gc's source at `7826259f`
+  (`internal/extmsg/inbound_receipt_store.go`, `inbound_delivery.go` and
+  `inbound_member.go`). `GET .../receipts/{id}` answers a `state` of
+  `pending`, `concluded` or `unknown`, with a `delivery` only when concluded.
+  A running receipt never expires. A concluded one is kept for an hour. So
+  `delivery.status: pending` is gc's last word, not a reason to wait: the
+  text landed, and gc did not see the agent take the turn. When every
+  member's `delivered_bytes` equal its `expected_bytes` and nothing is marked
+  `terminal`, the reader counts the message as delivered, as
+  `gchat/adapter/internal/inbound/inbound.go:617-684` does.
+* A wait never delivers twice. The delivery key is the hash of chat, message
+  and version. The receipt is on disk under that key before the reader does
+  anything else, and while it is there the reader only asks for the receipt.
+  gc has its own guard: a second POST with the same `provider_message_id`
+  gets the running receipt back and starts nothing
+  (`internal/api/handler_extmsg.go`, `extmsgClaimInboundFanout`). The reader
+  sends a message again only after `held`, which gc answers when nothing
+  reached a terminal.
+* A row that stays keeps the result of its first check. Its tokens can expire
+  while the message waits behind a draft, and the reader would then drop it.
 * F5. Renew by PATCH. A second POST for the same resource and changes
   would give 409. Keep the retiring clientState hash for the four-hour
   retry period. Retiring an old hook after a box moves is an operator

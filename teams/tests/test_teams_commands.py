@@ -320,8 +320,17 @@ class StatusCommandTest(ProxyFixture):
                                  "held": 2, "dropped": 3, "rejected": 1, "expires": "soon",
                                  "last_notice": "earlier", "last_ack": "later"}})
         output = self.run_status().stdout
-        for detail in ("enrolled", "held 2", "dropped 3", "soon", "earlier", "later"):
+        for detail in ("enrolled", "held 2", "dropped 3", "soon", "earlier", "later",
+                       # An adapter older than this pack does not send the first three.
+                       "Reader: 0 waiting at gc, 0 chats behind a draft, 0 unconfirmed, 1 dropped."):
             self.assertIn(detail, output)
+
+    def test_inbound_status_tells_waiting_from_dropped(self):
+        self.respond("/status", {"state": "ready", "inbound": {"enabled": True, "enrolled": True, "held": 2,
+                                 "dropped": 3, "waiting": 4, "kept": 5, "unconfirmed": 6, "rejected": 7}})
+        output = self.run_status().stdout
+        self.assertIn("Ingress: held 2, dropped 3.\n", output)
+        self.assertIn("Reader: 4 waiting at gc, 5 chats behind a draft, 6 unconfirmed, 7 dropped.\n", output)
 
     def test_needs_sign_in_shows_the_app_and_the_lapse(self):
         self.respond("/status", {"state": "needs-sign-in", "reason": "the key holder refused the sign-in (sign_in_lapsed)",

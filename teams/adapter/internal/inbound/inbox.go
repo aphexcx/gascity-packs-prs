@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -147,9 +148,14 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		}
 		return nil
 	}
-	valid, err := r.validate(ctx, tokens)
-	if err != nil {
-		return err
+	// A row can stay longer than its tokens live. What was good once stays good.
+	checked := r.s.Checked[v.ID]
+	valid := checked
+	if !checked {
+		var err error
+		if valid, err = r.validate(ctx, tokens); err != nil {
+			return err
+		}
 	}
 	for i, raw := range v.Payload.Value {
 		if r.s.Rejected[v.ID][i] {
@@ -157,7 +163,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		}
 		reject := func(reason string) { r.reject(v.ID, i, reason) }
 		var n notice
-		if json.Unmarshal(raw, &n) != nil || !r.matches(n.ClientState) {
+		if json.Unmarshal(raw, &n) != nil || (!checked && !r.matches(n.ClientState)) {
 			reject("clientState")
 			continue
 		}
@@ -177,11 +183,16 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 				return err
 			}
 			if m.ID != "" {
+				m.row = v.ID
 				batch[m.ChatID] = append(batch[m.ChatID], m)
 			}
 		default:
 			reject("kind")
 		}
+	}
+	// Only now has every item been looked at.
+	if valid {
+		r.s.Checked[v.ID] = true
 	}
 	return nil
 }
@@ -194,12 +205,22 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 	batch := map[string][]message{}
 	pending := map[int64]bool{}
 	defer func() {
-		if err != nil && len(r.s.Rejected) != 0 {
+		if err != nil && len(r.s.Rejected)+len(r.s.Checked) != 0 {
 			if saveErr := r.save(); saveErr != nil {
 				err = saveErr
 			}
 		}
 	}()
+	// Ask first about what gc was still working on. A message it holds after
+	// all goes back to its row and its chat, and is sent again below.
+	for key := range r.s.Waiting {
+		if err := r.receipt(ctx, key); err != nil && err != errHeld {
+			return err
+		}
+	}
+	for chat := range r.s.Kept {
+		batch[chat] = nil
+	}
 	for _, life := range []bool{true, false} {
 		for _, v := range rows {
 			if (v.Kind == "lifecycle") != life {
@@ -217,15 +238,28 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 			}
 		}
 	}
-	if err := r.reconcile(ctx, batch); err != nil {
+	stay, err := r.reconcile(ctx, batch)
+	if err != nil {
 		return err
+	}
+	// A row with a message that gc holds is read again. One with a message
+	// that gc still works on only waits for its ack.
+	for id := range stay {
+		delete(pending, id)
+	}
+	for _, w := range r.s.Waiting {
+		for _, id := range w.Rows {
+			stay[id] = true
+		}
 	}
 	// A lost ack answer or crash after this save can only repeat the ack.
 	r.s.Rows = pending
-	r.s.Rejected = nil
+	maps.DeleteFunc(r.s.Rejected, func(id int64, _ map[int]bool) bool { return !stay[id] })
+	maps.DeleteFunc(r.s.Checked, func(id int64, _ bool) bool { return !stay[id] })
 	if err := r.save(); err != nil {
 		return err
 	}
+	rows = slices.DeleteFunc(rows, func(v row) bool { return stay[v.ID] })
 	for len(rows) > 0 {
 		n := min(500, len(rows))
 		ids := make([]int64, n)
@@ -250,7 +284,8 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 
 // Reserve the daily scan before any network I/O. A new gap within that
 // window can catch up known chats once, without another discovery poll.
-func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) error {
+// It returns the rows of the messages that gc holds.
+func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map[int64]bool, error) {
 	s := &r.s
 	now := r.now()
 	daily := now.Sub(s.LastDaily) >= 24*time.Hour
@@ -269,7 +304,7 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) erro
 			}
 		}
 		if err := r.save(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if daily {
@@ -281,15 +316,30 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) erro
 			}
 			return nil
 		}); err != nil {
-			return err
+			return nil, err
 		}
 	}
+	rows := map[int64]bool{}
 	for chat, live := range batch {
-		if err := r.catchUp(ctx, chat, live); err != nil {
-			return err
+		switch err := r.catchUp(ctx, chat, live); err {
+		case nil:
+			delete(s.Kept, chat)
+		case errHeld:
+			// The rest of this chat waits behind that message. Others go on.
+			if !s.Kept[chat] {
+				r.log.Warn("Teams chat waits behind a draft in the agent's input line")
+			}
+			s.Kept[chat] = true
+			for _, m := range live {
+				if _, done := s.Results[m.deliveryKey()]; !done {
+					rows[m.row] = true
+				}
+			}
+		default:
+			return nil, err
 		}
 	}
-	return nil
+	return rows, nil
 }
 
 func (r *Reader) catchUp(ctx context.Context, chat string, live []message) error {

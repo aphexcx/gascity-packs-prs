@@ -10,6 +10,16 @@
   teams status` says `enrolled` at once. Before, the reader looked every 30
   seconds and the status changed only at the end of its first full read, so
   the box looked as if it needed a second restart.
+- A message that reaches a busy agent is no longer counted as dropped. gc
+  answers `pending` when the whole text is in the terminal and it did not see
+  the agent start on it, and the reader now counts that as delivered. A
+  message that gc is still working on waits for up to one hour. It is not
+  sent again and does not hold up other messages. A message whose end gc
+  cannot tell is counted as unconfirmed. `gc teams status` shows all of these
+  apart from drops.
+- A message that gc holds because a draft stands in the agent's input line is
+  kept and sent again. The reader used to acknowledge it, so it was lost
+  without a count.
 - Added `gc teams members`, `gc teams start-chat` and `gc teams add-member`.
   The first lists a chat's members with their user and company ids. The other
   two start a one-to-one or group chat and add a person to a group. Each asks
