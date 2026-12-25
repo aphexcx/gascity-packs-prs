@@ -1,0 +1,4 @@
+{
+ "isError": true,
+ "text": "{\"code\": \"USER_CONTROL\", \"status\": {\"state\": \"user\", \"generation\": 7, \"wait_seconds\": 9.596917200000007, \"enabled\": true, \"policy\": \"relaxed\", \"idle_timeout_seconds\": 10.0}}"
+}
