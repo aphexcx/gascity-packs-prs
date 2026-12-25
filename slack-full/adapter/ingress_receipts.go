@@ -227,7 +227,7 @@ type TargetDelivery struct {
 	RetryAt  time.Time `json:"retry_at,omitzero"`
 	// PostedAt is the time of the last post while its end is not known; it is
 	// on disk before the post is made. FirstPostAt is the time of the first
-	// one. MayBeInPane: gc said the text may stand in the input line, so the
+	// one, or of the first try that ended before it (triesBegan). MayBeInPane: gc said the text may stand in the input line, so the
 	// line is never posted again (company_unknown_end.go).
 	// RefusedAt: gc named the end of that post, but not in words that prove
 	// that nothing was pasted. Unsure: an earlier post had no known end.
@@ -249,6 +249,12 @@ type TargetDelivery struct {
 	AtSession      bool      `json:"at_session,omitempty"`
 	EarlierSession bool      `json:"earlier_session,omitempty"`
 	PastQueue      string    `json:"past_queue,omitempty"`
+	// Waited: a person's line could not go to the session when it came. It stood
+	// behind an older one, or a try of it did not get it there. From then on it
+	// holds the newer lines until its end is known, also while gc has a post of
+	// it (holdsNewerLines). A line that went out at once holds nothing in that
+	// time: most land, and each would add gc's whole answer time to the next.
+	Waited bool `json:"waited,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.

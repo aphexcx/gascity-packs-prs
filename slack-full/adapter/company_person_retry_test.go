@@ -108,6 +108,9 @@ type pasteGC struct {
 	// pageFrom is when the newest page of every transcript begins, with an entry
 	// of its own; what is older stands on the page before. Zero: there is one page.
 	pageFrom time.Time
+
+	record   func(session string) int // the status of a session's own record; nil answers 404
+	onStream func(n int)              // runs when the adapter begins to wait for the end of the n-th post
 }
 
 // codexEntries writes entries as Codex does and gc serves them: no entry names
@@ -251,6 +254,9 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/events/stream"):
 		id := "req-" + r.URL.Query().Get("after_seq")
 		n, _ := strconv.Atoi(r.URL.Query().Get("after_seq"))
+		if gc.onStream != nil {
+			gc.onStream(n)
+		}
 		gc.mu.Lock()
 		why, bad := gc.failed[id]
 		silent := gc.silent != nil && gc.silent(n)
@@ -295,6 +301,8 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 			pane = emptyInputLine
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"last_output": pane})
+	case isGuardGET(r) && gc.record != nil:
+		w.WriteHeader(gc.record(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -893,6 +901,7 @@ func TestARefusedLineHoldsTheNewerOnesWhileItIsPostedAgain(t *testing.T) {
 		return refusedHooksRunning
 	})
 	h = newPersonRetryHarness(t, srv.URL, gc)
+	h.gw.after = noTimer
 	first = h.say(t, "line one")
 	for i := 0; i < 14; i++ {
 		h.sweepAfter(time.Minute)

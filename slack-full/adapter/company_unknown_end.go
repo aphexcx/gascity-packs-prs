@@ -89,7 +89,7 @@ func (td *TargetDelivery) endRefused(detail string, known bool, now time.Time) p
 	if td.FirstPostAt.IsZero() && td.Attempts > td.Refusals+1 {
 		td.Unsure = true // an older adapter posted it before and did not record how that ended
 	}
-	pace := companyPersonRetryPace[min(td.Refusals, len(companyPersonRetryPace)-1)]
+	pace := td.refusalPace()
 	td.Refusals++
 	if known && !td.Unsure {
 		td.PostedAt, td.RetryAt = time.Time{}, now.Add(pace)
@@ -97,6 +97,11 @@ func (td *TargetDelivery) endRefused(detail string, known bool, now time.Time) p
 	}
 	td.RefusedAt, td.RetryAt = now, now.Add(companyRefusedSettled)
 	return postUnknown
+}
+
+// refusalPace is the wait before the next try of a line that was refused now.
+func (td TargetDelivery) refusalPace() time.Duration {
+	return companyPersonRetryPace[min(td.Refusals, len(companyPersonRetryPace)-1)]
 }
 
 // refusedForADay reports a person's line that gc has refused until it was a day
@@ -147,17 +152,24 @@ func (td *TargetDelivery) adoptOlderRecord() {
 	}
 }
 
+// triesBegan notes the time of the first post, or of the first try that could have
+// been one. After earlier tries nobody knows it, and the line's own time stands in.
+func (td *TargetDelivery) triesBegan(r *IngressReceipt, now time.Time, earlier int) {
+	if !td.FirstPostAt.IsZero() {
+		return
+	}
+	td.FirstPostAt = now
+	if written, ok := ingestionPublishTime(r.Origin.TS); ok && earlier > 0 {
+		td.FirstPostAt = written
+	}
+}
+
 // persistPost puts a post on record before it is made, so that a crash leaves
 // an unknown end and not a line that looks untried. It reports false when the
 // record already holds a final result.
 func (g *companyGateway) persistPost(r *IngressReceipt, key string, td *TargetDelivery) (bool, error) {
 	now := g.now().UTC()
-	if td.FirstPostAt.IsZero() {
-		td.FirstPostAt = now
-		if written, ok := ingestionPublishTime(r.Origin.TS); ok && td.Attempts > 0 {
-			td.FirstPostAt = written
-		}
-	}
+	td.triesBegan(r, now, td.Attempts)
 	td.Attempts++
 	td.forgetPost()
 	td.PostedAt, td.UpdatedAt = now, now

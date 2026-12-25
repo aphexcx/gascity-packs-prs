@@ -674,11 +674,12 @@ line:
 
 - **gc put nothing into the session** (a prompt's hooks run there, the composer
   cannot be read or holds another text, other messages keep gc busy, gc is down
-  or answers 409, 429 or 503). The line is posted again, at most 30 seconds
-  apart, until it lands, for a day at most. Newer lines of the same session wait
-  behind it, also after a restart. Two answers end it at once, because waiting
-  does not help: the name fits several sessions, or the session is closed. On
-  the mention-only road so does a third: gc knows no session of that name.
+  or answers 409, 429 or 503), or the adapter could not record the turn and
+  posted nothing. The line is posted again, at most 30 seconds apart, until it
+  lands, for a day at most. Newer lines of the same session wait behind it, also
+  after a restart. Two answers end it at once, because waiting does not help: the
+  name fits several sessions, or the session is closed. On the mention-only road
+  so does a third: gc knows no session of that name.
 - **gc refused it in words the adapter does not know**, or refused it after an
   earlier post with no known end. The adapter looks for the line first, half a
   minute after the refusal, and posts it again when it finds it nowhere.
@@ -688,6 +689,12 @@ line:
   and a half minutes after the post on.
 - **gc says it pasted the text**, but not that it was submitted. It is never
   posted again, and holds no newer line back.
+
+A person's line that could not go to the session when it came keeps its place in
+company rooms, DMs and group DMs: the newer ones wait until it is typed or its end
+is known, also while it has no session yet and while gc has a post of it. A line
+that goes out at once holds nothing. If gc takes a newer one and then refuses the older, the
+older lands later and says when it was written.
 
 A look reads gc's own queue (`.gc/nudges/state.json`), then the session's input
 line, then its transcript. Found in the transcript, the line is delivered. Found

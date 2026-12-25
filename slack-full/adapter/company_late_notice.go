@@ -253,7 +253,7 @@ func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLi
 		channel: r.Origin.ChannelID, ts: r.Origin.TS, thread: r.ThreadRootTS,
 		detail: td.Detail, behind: g.linesBehind(r, td),
 		stopped: td.Status == companyTargetFailed, inPane: td.MayBeInPane,
-		unknown:   strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) || td.postUnanswered(),
+		unknown:   strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) || td.lookedFor(),
 		behindCut: td.BehindCut, bot: isPeerKind(td.Kind),
 		typed: td.typed(), atSession: td.AtSession,
 	}

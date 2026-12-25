@@ -645,3 +645,27 @@ func TestLineIsNotPostedPastGCsQueueIntoATypedText(t *testing.T) {
 		t.Errorf("posts=%d landed=%d status=%q, want 2, 1 and delivered", posts, landed, h.status(t, origin))
 	}
 }
+
+// A line that had to wait holds the newer ones until gc typed it. Then it stands
+// before them in the session's queue, and they are typed behind it.
+func TestTypedLineThatHadToWaitHoldsNoNewerOne(t *testing.T) {
+	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+		if n == 1 {
+			return refusedHooksRunning
+		}
+		return ""
+	})
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	gc.working = true
+	typedOnly(gc)
+	one := h.say(t, "line one")
+	h.sweepAfter(30 * time.Second)
+	if posts, _ := gc.counts(); posts != 2 || !h.target(t, one).Waited || !h.target(t, one).typed() {
+		t.Fatalf("posts=%d, line one is %+v, want it typed after it had to wait", posts, h.target(t, one))
+	}
+	h.advance(time.Second)
+	h.say(t, "line two")
+	if posts, _ := gc.counts(); posts != 3 {
+		t.Errorf("%d posts, want line two typed behind line one at once", posts)
+	}
+}
