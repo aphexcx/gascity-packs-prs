@@ -496,6 +496,47 @@ def summarize_publish_receipt(
     return summary
 
 
+def format_own_app_fallback_notice(result: Any, *, conversation_id: str = "") -> str:
+    """Plain one-sentence stderr notice when a seat's own-app post fell back."""
+    delivered, _ = interpret_publish_receipt(result)
+    if delivered is not True:
+        return ""
+    receipt = _publish_receipt(result)
+    metadata = receipt.get("Metadata") or receipt.get("metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    own_app_err = str(metadata.get("own_app") or "").strip()
+    if not own_app_err or str(metadata.get("posted_as") or "").strip() != "switchboard":
+        return ""
+    agent = (
+        str(metadata.get("own_app_agent") or "").strip()
+        or os.environ.get("GC_SESSION_NAME", "").strip()
+        or "this seat"
+    )
+    conv = receipt.get("Conversation") or receipt.get("conversation") or {}
+    chan = conversation_id or (
+        str(conv.get("ConversationID") or conv.get("conversation_id") or "")
+        if isinstance(conv, dict) else ""
+    )
+    if own_app_err == "session_lookup_failed":
+        return ("posted on the mayor's app: gc did not say in time which session this is, "
+                "so if it has an app of its own, that app was not used (session_lookup_failed)")
+    if own_app_err in ("not_in_channel", "channel_not_found"):
+        where = f" of {chan}" if chan else ""
+        return f"posted on the mayor's app: {agent}'s own app is not a member{where}"
+    if own_app_err == "missing_scope":
+        return f"posted on the mayor's app: {agent}'s own app lacks the required Slack scope (missing_scope)"
+    where = f" to {chan}" if chan else ""
+    return f"posted on the mayor's app: {agent}'s own app could not post{where} ({own_app_err})"
+
+
+def emit_own_app_fallback_notice(result: Any, *, conversation_id: str = "") -> None:
+    """Print the own-app fallback notice to stderr when applicable."""
+    notice = format_own_app_fallback_notice(result, conversation_id=conversation_id)
+    if notice:
+        print(notice, file=sys.stderr)
+
+
 def summarize_company_post_report(report: Any) -> dict[str, Any]:
     """Terse send receipt for the company-turn reply path (gp-9e7 item 4
     fix round 4a).

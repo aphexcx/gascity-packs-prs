@@ -310,8 +310,8 @@ func TestInboundRedactionReplaysOldCompanyReceipt(t *testing.T) {
 	assertInboundRedacted(t, string(receipt.Hydration), secret)
 	// The DM and group-DM renderers also consume frozen pre-upgrade bundles.
 	for name, body := range map[string]string{
-		"dm":   renderCompanyDMReminder("agent", secret, origin.TS, origin.TS, hydration, nil),
-		"mpim": renderCompanyMpimReminder("agent", secret, origin.TS, origin.TS, hydration, nil),
+		"dm":   renderCompanyDMReminder(companyReminderInput{Text: secret, OriginTS: origin.TS, ThreadRootTS: origin.TS, Hydration: hydration}),
+		"mpim": renderCompanyMpimReminder(companyReminderInput{Text: secret, OriginTS: origin.TS, ThreadRootTS: origin.TS, Hydration: hydration}),
 	} {
 		t.Run(name, func(t *testing.T) { assertInboundRedacted(t, body, secret) })
 	}

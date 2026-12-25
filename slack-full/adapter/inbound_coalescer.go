@@ -128,6 +128,17 @@ const overCapRetryCeiling = time.Second
 // (thread preamble, mention rewrite, and files block already applied).
 type pendingChannelInbound struct {
 	inbound externalInboundMessage
+	// ctxView is the channel context the parts were rendered against
+	// (channel_context_reset.go). In memory only: a spooled or replayed
+	// entry carries none and records nothing in the context record.
+	ctxView channelContextView
+	// parentQuoted / parentAnchored name the thread whose parent line the
+	// preamble quotes / the anchor carries ("" when it shows none).
+	parentQuoted   string
+	parentAnchored string
+	// anchorWithParent is the anchor carrying the parent line, for when the
+	// reminder budget drops the quoted parent ("" when not stripped).
+	anchorWithParent string
 	// reaction marks a no-wake reaction notification (gp-9e7 item 1):
 	// admitted via admitReaction, merged into the channel's batch at
 	// take time, and returned to the reaction side-buffer — never
@@ -3212,6 +3223,9 @@ func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbo
 // delivers its envelope byte-identical to the immediate path so the
 // common case has zero format churn.
 func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInbound) error {
+	// soleQuoted / soleAnchored: the parent a single-entry delivery showed,
+	// in its quote or its anchor, after the reminder budget's fit.
+	var soleQuoted, soleAnchored string
 	sort.SliceStable(batch, func(i, j int) bool {
 		return batch[i].inbound.ProviderMessageID < batch[j].inbound.ProviderMessageID
 	})
@@ -3330,7 +3344,20 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 				p.anchor = formatThreadReplyAnchor(rt, "", "")
 			}
 		}
+		soleQuoted, soleAnchored = batch[0].parentQuoted, batch[0].parentAnchored
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+		if batch[0].parentQuoted != "" && batch[0].anchorWithParent != "" && !rootQuoteKept(composed, p.preamble) {
+			// The budget dropped the quoted parent: the protected anchor
+			// carries its line instead, and the root is not recorded as shown.
+			p.anchor = batch[0].anchorWithParent
+			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+			// Kept in locals: a failed delivery restores the entry as it was,
+			// and its retry decides again.
+			soleAnchored = batch[0].parentQuoted
+			if !rootQuoteKept(composed, p.preamble) {
+				soleQuoted = ""
+			}
+		}
 		text = composed
 		env.injectionWindows = selectedInjectionWindows(batch[0].inbound, p.preamble, p.preambleLean, composed)
 		if firstHelp && !usedHelp {
@@ -3462,6 +3489,21 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		tss = append(tss, p.inbound.ProviderMessageID)
 	}
 	cfg.deliveredIDs.record("", channel, tss...)
+	cfg.channelReplyGuard.observe(receipt)
+	// The context record: each entry under the view it rendered against;
+	// a multi-entry delivery prints no anchors, so only a quoted parent
+	// counts as shown there. Then learn the sessions gc named.
+	for _, p := range batch {
+		quoted, parent := p.parentQuoted, p.parentQuoted
+		if len(batch) == 1 {
+			quoted, parent = soleQuoted, soleQuoted
+			if parent == "" {
+				parent = soleAnchored
+			}
+		}
+		cfg.channelContext.settle(p.ctxView, nil, parent, shownTSs(p.inbound.ProviderMessageID, quoted)...)
+	}
+	cfg.channelContext.settle(channelContextView{channel: channel}, receiptHandoffSessions(receipt), "")
 	recordRecoveredPeers(cfg, peerItems)
 	cfg.postFailures.clear(channel)
 	log.Printf("inbound (coalesced): chan=%s batch=%d newest_ts=%s text=%dch %s",
@@ -3514,26 +3556,23 @@ func (o *oncePerChannel) unmark(channel string) {
 	delete(o.seen, channel)
 }
 
-// replyHelpBlock is the full per-channel reply how-to, delivered once
-// per channel per adapter lifetime. Keep the command shapes in sync
-// with scripts/slack_chat_reply_current.py and slack_chat_react.py —
+// replyHelpBlock is the per-channel reply command, delivered once per
+// channel per adapter lifetime: the channel-bound command line alone, for a
+// session whose prompt lacks the slack-v0 fragment that carries it and
+// whose per-message line is the compact "reply-to <ts>". The react line it
+// once carried left out the ids the fragment requires, so it is gone. Keep
+// the command shape in sync with scripts/slack_chat_reply_current.py —
 // tests/test_reply_template_contract.py pins the flags.
 func replyHelpBlock(cfg config, channel string) string {
-	display := neutralizeMarkupBoundaries(channelDisplay(cfg, channel))
 	return fmt.Sprintf(
-		"[channel %s — full reply how-to, sent once per channel per adapter session]\n"+
-			"To reply: write your reply to a file, then run:\n"+
-			"  gc slack reply-current --conversation-id %s --reply-to <ts> --body-file <file>\n"+
-			"--reply-to <ts> replies in that message's thread; a top-level message's own ts starts its thread. --no-thread forces a top-level post.\n"+
-			"If delivered is null (unknown), the reply may have landed, so read the thread and never resend.\n"+
-			"To react: gc slack react --emoji <name>",
-		display, neutralizeMarkupBoundaries(channel))
+		"Reply: gc slack reply-current --conversation-id %s --reply-to <ts> --body-file <file>",
+		neutralizeMarkupBoundaries(channel))
 }
 
 // slackReplyInstructionsTemplate is the one-line per-message reply
 // instruction registered with gc (extmsg ReplyInstructionsProvider).
 // gc substitutes {conversation_id} and {thread_ts} per reminder; the
-// full how-to arrives once per channel via replyHelpBlock. Keep the
+// slack-v0 fragment explains the flags. Keep the
 // command shape in sync with scripts/slack_chat_reply_current.py —
 // tests/test_reply_template_contract.py pins the flags.
 //

@@ -664,9 +664,21 @@ type mentionOnlyInput struct {
 type mentionOnlyTarget struct {
 	binding mentionOnlyBinding
 	reason  string
+	// claimSessionID, when non-empty, overrides binding.SessionID in the
+	// per-(session, channel, ts) claim key so a binding registered by name
+	// and an own_threads row recorded by session id contend on one key.
+	claimSessionID string
 	// request is set while gc's acceptance of this target's injection is
 	// unconfirmed: the retry ladder asks about it instead of posting again.
 	request *mentionOnlyAcceptance
+}
+
+func (t mentionOnlyTarget) claimKey(channel, ts string) string {
+	sid := t.claimSessionID
+	if sid == "" {
+		sid = t.binding.SessionID
+	}
+	return mentionOnlyDeliveryClaimKey(sid, channel, ts)
 }
 
 // selectMentionOnlyTargets applies the delivery rules documented at the
@@ -1155,7 +1167,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 	channel := inbound.Conversation.ConversationID
 	ts := inbound.ProviderMessageID
 	for _, t := range targets {
-		key := mentionOnlyDeliveryClaimKey(t.binding.SessionID, channel, ts)
+		key := t.claimKey(channel, ts)
 		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
 		var p mentionOnlyPost
 		if t.request != nil {
@@ -1293,7 +1305,7 @@ func markMentionOnlyMiss(cfg config, channel, ts, sessionID string) {
 // ⚠️ and lane.onLost say the state is unknown.
 func concludeMentionOnlyUnknown(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, why string) {
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
-	cfg.channelClaims.commit(mentionOnlyDeliveryClaimKey(t.binding.SessionID, channel, ts))
+	cfg.channelClaims.commit(t.claimKey(channel, ts))
 	markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
 	log.Printf("mention-only: UNVERIFIED session=%s chan=%s ts=%s %s — not re-posting; the record stays provisional and the message carries ⚠️",
 		t.binding.SessionID, channel, ts, why)

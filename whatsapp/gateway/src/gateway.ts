@@ -65,8 +65,13 @@ export const INVITE_SECONDS = DAY;
 export const ENROLL_SECONDS = 3 * DAY;
 /** An unknown sender hears the canned line at most once per this. */
 export const CANNED_EVERY_SECONDS = 7 * DAY;
-/** Invite-code texts a stranger may send per day; the sixth is ignored, a right code included. */
+/**
+ * Invite-code texts a stranger may send per day, the 24 hours from the first. A fifth that does
+ * not bind locks the user id for the rest of the day: no code binds, a right one included.
+ */
 export const MAX_CODE_ATTEMPTS = 5;
+/** A locked user id's codes are told so at most once per this; its other texts hear nothing. */
+export const LOCKED_LINE_EVERY_SECONDS = 3600;
 /**
  * A send claim with no wamid this old reads as outcome unknown, never in flight: the Worker that
  * held it died somewhere between the claim and the record, maybe after Meta took the message.
@@ -75,10 +80,16 @@ export const SEND_CLAIM_STALE_SECONDS = 60;
 const SENDS_KEEP_SECONDS = 30 * DAY;
 const SPENT_CODES_KEEP_SECONDS = 7 * DAY;
 const ENROLL_CODES_KEEP_SECONDS = 30 * DAY;
-/** A status no send claimed within this is the gateway's own (the welcome, the canned line) or lost. */
+/** A status no send claimed within this is the gateway's own (its lines to a user id) or lost. */
 const ORPHAN_SECONDS = DAY;
-/** The gateway's own texts (the welcome, the canned line) must not hold Meta's answer long. */
+/** The gateway's own texts (the welcome, the canned line, a code's answer) must not hold Meta's answer long. */
 const TELL_TIMEOUT_MS = 8000;
+/** The answer to a counted code text that did not join its sender while another try is left. */
+const WRONG_CODE_LINE =
+  "That code didn't work. Press Get my code on your page once more and send the six digits it shows. A new code replaces the old one, and each lasts a day.";
+/** The answer when none is left: to the fifth, and to a code sent while the user id is locked. */
+const TOO_MANY_CODES_LINE =
+  "That was too many tries from this phone. Codes work again 24 hours after your first try. Until then, please ask the person who set this up for you.";
 /**
  * Statements per D1 batch. A payload that needs more is written in several batches, in order,
  * and a batch boundary never falls inside one message's statements (its bind, its code, its
@@ -136,7 +147,15 @@ const decoder = new TextDecoder();
 
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const ENROLL_CODE = /^[0-9A-HJKMNP-TV-Z]{16}$/;
-const INVITE_TEXT = /^\s*(\d{6})\s*$/;
+/**
+ * A text that is an invite code and nothing else: six digits, with at most one space, no-break
+ * space or dash between the third and the fourth (the page shows a code in two halves, and people
+ * copy it as it stands), and around them white space and the invisible direction marks a copy can
+ * bring along (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). The dashes are the
+ * hyphen-minus and U+2010 to U+2014; the no-break spaces are U+00A0 and U+202F.
+ */
+const INVITE_TEXT =
+  /^[\s\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*(\d{3})[ \u00a0\u202f\u2010-\u2014-]?(\d{3})[\s\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]*$/;
 
 function randomBytes(n: number): Uint8Array {
   return crypto.getRandomValues(new Uint8Array(n));
@@ -166,7 +185,8 @@ function newInviteCode(): string {
 
 function inviteCodeIn(m: InboundMessage): string | null {
   if (m.type !== "text" || m.text === null) return null;
-  return INVITE_TEXT.exec(m.text)?.[1] ?? null;
+  const halves = INVITE_TEXT.exec(m.text);
+  return halves ? `${halves[1]}${halves[2]}` : null;
 }
 
 function cleanName(v: unknown): string | null {
@@ -310,9 +330,10 @@ const route = (id: string, stamp: string) =>
      LIMIT 1)`;
 /**
  * A stranger: a user id no binding answers to, writing after the id's last unbind. Its live code
- * binds; any other text hears the canned line. A message under a known id that no span holds
- * (stamped before the binding's invite text, or after the notice that replaced the id, or at or
- * before the id's unbind) is no stranger's: it reaches no city, binds nothing and is counted.
+ * binds, a code that does not is answered, and any other text hears the canned line. A message
+ * under a known id that no span holds (stamped before the binding's invite text, or after the
+ * notice that replaced the id, or at or before the id's unbind) is no stranger's: it reaches no
+ * city, binds nothing, hears nothing and is counted.
  */
 const stranger = (id: string, stamp: string) =>
   `(${id} IS NOT NULL AND ${holder(id)} IS NULL AND ${stamp} > COALESCE(${floorOf(id)}, -1))`;
@@ -392,14 +413,29 @@ function parseSend(body: Obj): SendRequest {
   }
 }
 
+/** What a stranger's text may be answered with, by the statements that decide it: one answer a text. */
+type Reply =
+  /** `index`'s one changed row means "send this stranger the canned line now". */
+  | { kind: "canned"; id: string; index: number }
+  /**
+   * A code text. `bind`'s one changed row means it bound an owner, told at id. Else `attempt`
+   * returns which of the day's attempts it was and whether it is told that codes are locked
+   * (Attempt), or no row when it counted none: a redelivery, or no stranger's text.
+   */
+  | { kind: "code"; id: string; wamid: string; attempt: number; bind: number };
+
+interface Attempt {
+  code_attempts: number;
+  /** 1 when this text is the one told that codes are locked, 0 when it is not. */
+  told_locked: number;
+}
+
 interface Plan {
   statements: D1PreparedStatement[];
   /** The index where each group starts: one message's (or one status's) statements, never split. */
   groupStarts: number[];
-  /** Statement indexes whose one changed row means "the text whose wamid this is bound an owner, told at id". */
-  binds: Array<{ index: number; id: string; wamid: string }>;
-  /** Statement indexes whose one changed row means "send this stranger the canned line now". */
-  canned: Array<{ index: number; id: string }>;
+  /** What may be answered, in the order the texts are planned. */
+  replies: Reply[];
   /** Statement indexes whose one changed row means "a message that reached no city and is no stranger's, counted". */
   unrouted: number[];
   /** Number-change notices naming no previous user id: they link nothing, and the owner needs a new invite. */
@@ -518,8 +554,8 @@ export function createGateway(deps: Deps) {
       if (n > 0) plan.statements.push(bumpStatement(name, n));
     }
     // Write in batches cut only at group boundaries. On a failure the batches already committed
-    // stand (each message's rows are whole), their welcomes and canned lines still go below, and
-    // Meta gets 500: its redelivery finds those rows and writes only the rest.
+    // stand (each message's rows are whole), their texts are still answered below, and Meta gets
+    // 500: its redelivery finds those rows and writes only the rest.
     const results: D1Result[] = [];
     let failed = false;
     for (const [from, to] of batchRanges(plan)) {
@@ -535,22 +571,34 @@ export function createGateway(deps: Deps) {
     if (deps.wake) await (await import("./wake-client.js")).wakeDeliveries(deps,
       [...batch.messages.map((message) => message.wamid), ...batch.statuses.map((status) => status.wamid)]);
     // Best effort from here: a failed send is counted, never a 5xx to Meta.
+    let bound = 0;
     let welcomed = 0;
     let canned = 0;
-    for (const b of plan.binds) {
-      if (!committed(b.index)) continue;
-      // The welcome goes to the binding's current user id, read after the commit (a link waiting
-      // from the bound id may have re-keyed it).
-      const bound = await db
-        .prepare("SELECT c.name, p.user_id FROM phones p JOIN cities c ON c.id = p.city_id WHERE p.bound_wamid = ?")
-        .bind(b.wamid)
-        .first<{ name: string; user_id: string | null }>();
-      if (await tell(bound?.user_id ?? b.id, `You're connected to ${bound?.name ?? "your city"}'s mayor. Say hi.`, "welcome")) welcomed += 1;
-    }
-    for (const c of plan.canned) {
-      if (!committed(c.index)) continue;
-      if (await tell(c.id, `This number serves ${cfg.displayName} cities. Ask your city for an invite code.`, "canned")) {
-        canned += 1;
+    let codeAnswers = 0;
+    for (const r of plan.replies) {
+      if (r.kind === "canned") {
+        if (!committed(r.index)) continue;
+        const line = `This is ${cfg.displayName} Computer. To connect, send the six-digit code from your page: press Get my code there.`;
+        if (await tell(r.id, line, "canned")) canned += 1;
+      } else if (committed(r.bind)) {
+        bound += 1;
+        // The welcome goes to the binding's current user id, read after the commit (a link waiting
+        // from the bound id may have re-keyed it). A read that fails costs it the city's name, never
+        // the payload's other answers: no redelivery would send them.
+        const owner = await db
+          .prepare("SELECT c.name, p.user_id FROM phones p JOIN cities c ON c.id = p.city_id WHERE p.bound_wamid = ?")
+          .bind(r.wamid)
+          .first<{ name: string; user_id: string | null }>()
+          .catch((e: unknown) => {
+            log({ event: "welcome_read_failed", error: errorName(e) });
+            return null;
+          });
+        const whose = owner ? `${owner.name}'s` : "your";
+        if (await tell(owner?.user_id ?? r.id, `You're connected to ${whose} AI super employee. Say hi.`, "welcome")) welcomed += 1;
+      } else {
+        const tried = (results[r.attempt]?.results as Attempt[] | undefined)?.[0];
+        if (!tried || (tried.code_attempts >= MAX_CODE_ATTEMPTS && !tried.told_locked)) continue;
+        if (await tell(r.id, tried.told_locked ? TOO_MANY_CODES_LINE : WRONG_CODE_LINE, "code_answer")) codeAnswers += 1;
       }
     }
     if (failed) return fail(500, "store_failed");
@@ -562,10 +610,11 @@ export function createGateway(deps: Deps) {
       ignored: batch.ignored,
       orphaned_statuses: plan.orphanedStatuses,
       stale: plan.stale,
-      bound: plan.binds.filter((b) => committed(b.index)).length,
+      bound,
       unrouted: plan.unrouted.filter(committed).length,
       welcomed,
       canned,
+      code_answers: codeAnswers,
     });
     return json({ ok: true });
   }
@@ -587,8 +636,8 @@ export function createGateway(deps: Deps) {
     return ranges;
   }
 
-  /** One gateway-authored text (the welcome, the canned line) to a user id, in `recipient`. Never throws. */
-  async function tell(id: string, text: string, kind: "welcome" | "canned"): Promise<boolean> {
+  /** One gateway-authored text (the welcome, the canned line, a code's answer) to a user id, in `recipient`. Never throws. */
+  async function tell(id: string, text: string, kind: "welcome" | "canned" | "code_answer"): Promise<boolean> {
     try {
       await graphSend({ ...graph(), timeoutMs: TELL_TIMEOUT_MS }, sendBody(id, { type: "text", text }));
       return true;
@@ -607,8 +656,7 @@ export function createGateway(deps: Deps) {
     const plan: Plan = {
       statements: [],
       groupStarts: [],
-      binds: [],
-      canned: [],
+      replies: [],
       unrouted: [],
       noPreviousId: 0,
       orphanedStatuses: 0,
@@ -679,7 +727,7 @@ export function createGateway(deps: Deps) {
       const stamp = m.timestamp ?? now;
       const body = JSON.stringify(m.raw);
       const owned = owners[i] !== undefined;
-      // Only a user id binds, hears the welcome or the canned line, or counts a code attempt:
+      // Only a user id binds, hears one of the gateway's own lines, or counts a code attempt:
       // every send goes to a user id (design note, section 2, point 3).
       const code = owned || user === null ? null : inviteCodeIn(m);
       if (wa !== null && m.fromUserId !== null && !m.change) {
@@ -697,25 +745,31 @@ export function createGateway(deps: Deps) {
         );
       }
       if (code !== null && user !== null) {
-        // A stranger's code attempt: counted per day and once per wamid (a redelivery of any text
-        // already counted is not a second attempt), then the bind, conditional on a code that was
-        // live when Meta stamped the text and on the attempt count, never on this read. The wamid
-        // is recorded after the count, so the count reads it unrecorded the first time only. A
-        // stranger is keyed by its user id.
-        push(
+        // A stranger's code attempt: counted per day, then the bind, conditional on a code that was
+        // live when Meta stamped the text and on the attempt count, never on this read. Both run
+        // once per wamid, which is recorded after them: a redelivery of a text already decided is no
+        // second attempt and binds nothing, so what its sender was told stands. A stranger is keyed
+        // by its user id. Which attempt it was is returned, for its answer when it binds nothing:
+        // decided here, in the transaction, as the bind is. last_code_wamid is the code text last
+        // told that codes are locked (the day's fifth, then at most one an hour); the time it was
+        // told is its own row's in code_attempt_wamids.
+        const attempt = push(
           db
             .prepare(
               `INSERT INTO unknown_senders (sender_key, code_attempts, attempts_since)
-               SELECT ?1, 1, ?2 WHERE ${stranger("?1", "?5")}
+               SELECT ?1, 1, ?2 WHERE ${stranger("?1", "?5")} AND NOT EXISTS (SELECT 1 FROM code_attempt_wamids WHERE wamid = ?4)
                ON CONFLICT (sender_key) DO UPDATE SET
-                 code_attempts = CASE WHEN EXISTS (SELECT 1 FROM code_attempt_wamids WHERE wamid = ?4) THEN code_attempts
-                                      WHEN attempts_since <= ?3 THEN 1 ELSE code_attempts + 1 END,
-                 attempts_since = CASE WHEN EXISTS (SELECT 1 FROM code_attempt_wamids WHERE wamid = ?4) THEN attempts_since
-                                       WHEN attempts_since <= ?3 THEN ?2 ELSE attempts_since END`,
+                 code_attempts = CASE WHEN attempts_since <= ?3 THEN 1 ELSE code_attempts + 1 END,
+                 attempts_since = CASE WHEN attempts_since <= ?3 THEN ?2 ELSE attempts_since END,
+                 last_code_wamid = CASE
+                   WHEN attempts_since <= ?3 OR code_attempts + 1 < ?6 THEN NULL
+                   WHEN EXISTS (SELECT 1 FROM code_attempt_wamids w
+                                WHERE w.wamid = unknown_senders.last_code_wamid AND w.counted_at > ?7) THEN last_code_wamid
+                   ELSE ?4 END
+               RETURNING code_attempts, last_code_wamid IS ?4 AS told_locked`,
             )
-            .bind(user, now, now - DAY, m.wamid, stamp),
+            .bind(user, now, now - DAY, m.wamid, stamp, MAX_CODE_ATTEMPTS, now - LOCKED_LINE_EVERY_SECONDS),
         );
-        push(db.prepare("INSERT OR IGNORE INTO code_attempt_wamids (wamid, counted_at) VALUES (?1, ?2)").bind(m.wamid, now));
         // The bind: only a stranger's user id, one no binding answers to now (by its own id or a
         // chain of links, so a previous id of a standing binding never binds a second one) and
         // Meta stamped after the id's last unbind (a text the owner sent while bound elsewhere is
@@ -726,7 +780,7 @@ export function createGateway(deps: Deps) {
         // that owner is bound and no one else shows it, so a key taken from one would outlive the
         // owner and be handed to whoever binds on that number next. It answers to the id from this
         // text's stamp. The rows below find it by the wamid that bound it.
-        const bindIndex = push(
+        const bind = push(
           db
             .prepare(
               `INSERT INTO phones (conversation_id, wa_id, user_id, username, city_id, profile_name, bound_at, bound_wamid, last_inbound_at, bound_stamp)
@@ -734,12 +788,14 @@ export function createGateway(deps: Deps) {
                FROM invite_codes i
                WHERE i.code = ?8 AND i.used_at IS NULL AND i.expires_at > ?7
                  AND COALESCE((SELECT code_attempts FROM unknown_senders WHERE sender_key = ?2), 0) <= ?9
+                 AND NOT EXISTS (SELECT 1 FROM code_attempt_wamids WHERE wamid = ?6)
                  AND NOT EXISTS (SELECT 1 FROM phones p WHERE p.conversation_id = ?2)
                  AND ${stranger("?2", "?10")}
                ON CONFLICT DO NOTHING`,
             )
             .bind(wa, user, m.username, m.profileName, now, m.wamid, at, code, MAX_CODE_ATTEMPTS, stamp),
         );
+        push(db.prepare("INSERT OR IGNORE INTO code_attempt_wamids (wamid, counted_at) VALUES (?1, ?2)").bind(m.wamid, now));
         push(
           db
             .prepare(
@@ -748,6 +804,9 @@ export function createGateway(deps: Deps) {
             )
             .bind(now, code, m.wamid),
         );
+        // The box finds the invite's own settings (consent, hours, zone) by the code in the joined
+        // text, so it is handed the bare six digits, however the person wrote them.
+        const joinedBody = JSON.stringify({ ...m.raw, text: { ...(isObj(m.raw.text) ? m.raw.text : {}), body: code } });
         push(
           db
             .prepare(
@@ -755,12 +814,12 @@ export function createGateway(deps: Deps) {
                  (city_id, received_at, kind, wamid, status, wa_id, user_id, username, conversation_id, profile_name, body)
                SELECT city_id, ?1, 'joined', ?2, '', ?3, ?4, ?5, conversation_id, ?6, ?7 FROM phones WHERE bound_wamid = ?2`,
             )
-            .bind(now, m.wamid, wa, user, m.username, m.profileName, body),
+            .bind(now, m.wamid, wa, user, m.username, m.profileName, joinedBody),
         );
         // A link already waiting from the bound id (its notice landed before this text) is reached
         // now: the new binding is re-keyed along it, as a notice's own landing would.
         push(db.prepare(REKEY).bind(user));
-        plan.binds.push({ index: bindIndex, id: user, wamid: m.wamid });
+        plan.replies.push({ kind: "code", id: user, wamid: m.wamid, attempt, bind });
       }
       // The message itself, routed to the binding answering to its user id when Meta stamped it,
       // as the tables stand inside this transaction (point 1). After a bind by this very text its
@@ -863,21 +922,24 @@ export function createGateway(deps: Deps) {
         }
         if (previousUserId === null) plan.noPreviousId += 1;
       }
-      if (!owned && !m.change && user !== null) {
+      if (!owned && !m.change && user !== null && code === null) {
         // A stranger hears the canned line at its user id at most once per 7 days, claimed before
-        // it is sent. A number change is Meta's notice, not the user writing: never answered. A
-        // message naming no user id hears nothing: the gateway sends only to user ids.
+        // it is sent. A code text has an answer of its own, so it neither hears the canned line
+        // nor claims it; nor does any text of a locked user id, which the line would ask for a
+        // code that cannot bind. A number change is Meta's notice, not the user writing: never
+        // answered. A message naming no user id hears nothing: the gateway sends only to user ids.
         const cannedIndex = push(
           db
             .prepare(
               `INSERT INTO unknown_senders (sender_key, last_replied_at)
                SELECT ?1, ?2 WHERE ${stranger("?1", "?4")}
                ON CONFLICT (sender_key) DO UPDATE SET last_replied_at = excluded.last_replied_at
-               WHERE unknown_senders.last_replied_at IS NULL OR unknown_senders.last_replied_at <= ?3`,
+               WHERE (unknown_senders.last_replied_at IS NULL OR unknown_senders.last_replied_at <= ?3)
+                 AND NOT (unknown_senders.code_attempts >= ?5 AND unknown_senders.attempts_since > ?6)`,
             )
-            .bind(user, now, now - CANNED_EVERY_SECONDS, stamp),
+            .bind(user, now, now - CANNED_EVERY_SECONDS, stamp, MAX_CODE_ATTEMPTS, now - DAY),
         );
-        plan.canned.push({ index: cannedIndex, id: user });
+        plan.replies.push({ kind: "canned", id: user, index: cannedIndex });
       }
     }
     for (const s of statuses) {
