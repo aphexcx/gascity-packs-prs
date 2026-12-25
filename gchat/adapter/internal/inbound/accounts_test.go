@@ -159,11 +159,12 @@ func TestWhatOneAccountWritesIsNotToldByTheOther(t *testing.T) {
 
 func TestOnlyTheAccountThatTellsAMessageReactsToIt(t *testing.T) {
 	for name, known := range map[string]bool{"a new room": false, "a known room": true} {
-		t.Run(name, func(t *testing.T) { onlyTheTellerReacts(t, known) })
+		t.Run(name, func(t *testing.T) { onlyTheTellerReacts(t, known, "second", otherIdentity) })
+		t.Run(name+", both tagged", func(t *testing.T) { onlyTheTellerReacts(t, known, "example", identity, otherIdentity) })
 	}
 }
 
-func onlyTheTellerReacts(t *testing.T, known bool) {
+func onlyTheTellerReacts(t *testing.T, known bool, teller string, tagged ...string) {
 	t.Helper()
 	first, second := pair(t)
 	reactions := make(chan string, 8)
@@ -188,7 +189,7 @@ func onlyTheTellerReacts(t *testing.T, known bool) {
 	}
 	m := message()
 	m.CreateTime = time.Now().UTC().Format(time.RFC3339Nano)
-	m.Annotations = tags(otherIdentity)
+	m.Annotations = tags(tagged...)
 	done := make(chan struct{})
 	go func() { defer close(done); handle(t, first, event("a", "message.created", m)) }()
 	time.Sleep(200 * time.Millisecond)
@@ -198,8 +199,8 @@ func onlyTheTellerReacts(t *testing.T, known bool) {
 	if len(reactions) != 1 {
 		t.Fatalf("%d accounts reacted", len(reactions))
 	}
-	if got := <-reactions; got != "second "+messageName {
-		t.Fatalf("%s reacted, and the second tells the message", got)
+	if got := <-reactions; got != teller+" "+messageName {
+		t.Fatalf("%s reacted, and %s tells the message", got, teller)
 	}
 }
 
