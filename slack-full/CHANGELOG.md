@@ -114,6 +114,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reply line and under the long and the short labels, and in the form before
   it, by its receipt id. A reminder it cannot place proves
   nothing; it no longer counts as a sign that the line is absent.
+- **A line that is posted again still holds the newer ones** (gp-awlz0). In
+  company rooms and seats a line that gc had refused for more than ten minutes
+  held no newer line back while it was posted once more, so a newer one could go
+  ahead of it, and each of the two got a mail of its own.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post
