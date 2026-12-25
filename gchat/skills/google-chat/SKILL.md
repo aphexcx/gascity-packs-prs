@@ -37,10 +37,19 @@ sender, its text, and the reply command.
   delivered; `gc gchat read` shows them.
 - **`[catch-up]` or `[catch-up: ...]`** at the top means the message arrived while the adapter was
   down and was recovered from history. Answer it if it still needs an answer.
+- **`[possible repeat]`** at the top means the message was queued for you once
+  before and your session did not show it. If you already acted on it, do not
+  act on it again. The line gives the time the message was sent.
 - A space set to `mentions` delivers messages that @mention you and a
   person's reply in a thread where you posted earlier (`gc gchat spaces`
   shows each space's setting; `gc gchat spaces --space spaces/<id> --wake
   mentions` changes it, `--wake all` restores it).
+
+**Two accounts.** Some cities have a second Google Chat account beside the
+first. The reply command in a turn then already names the right one
+(`--account NAME`); run it as printed. For a new message to a space both
+accounts are in, add `--account NAME` yourself: without it the command is
+refused and gives you both names. `gc gchat status` shows both accounts.
 
 ## When to speak
 
@@ -247,6 +256,9 @@ gc gchat react --message spaces/<id>/messages/<id> --emoji 👀
 
 When Google refuses a send, reaction, or join, check `google_http_status`, `google_status`, and `google_reason` beside `failure_kind` in the command's JSON output (stderr on failed reactions) or the adapter log; a 403 in a chat that is already joined and readable is not a sign-in fault by itself, so inspect Google's status and reason before concluding whether the refusal is space-specific, policy, scope, or Chat app configuration.
 
+- **A new direct chat that answers `auth`** to an answer or a reaction, or `join` with `not_available` or a 403, is not a broken sign-in: the person's messages reach you, but the chat waits for your Accept.
+- **The way through:** open chat.google.com in your own browser, signed in as yourself, open the message request from the person who wrote, check the person's address and not only the name, press Accept once, then answer with a new message. A colleague needs no owner's yes; a room or a person outside your organization does.
+
 Keep replies short and plain; Chat is conversation, not a report. Markdown
 (`**bold**`, `*italic*`, `` `code` ``, fenced blocks, `- lists`,
 `[links](https://...)`) is converted to Chat's formatting; messages longer
@@ -308,7 +320,8 @@ how many wait behind it.
   --since ...` command the mail gives, and answer it in Chat if it still
   needs an answer.
 - **See what is waiting:** `gc gchat status` lists every delivery still
-  waiting or unresolved, with its age and cause.
+  waiting or unresolved, with its age and cause. `held in the gc queue` means
+  gc will hand the message over; `unresolved` means the adapter has stopped.
 - **Settle an unresolved one** (the mail says so; a message mailed while it
   waited gets one more mail if it ends this way, and then the adapter will
   not deliver it again on its own): `gc gchat resolve ID

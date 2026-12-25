@@ -16,7 +16,6 @@ from pathlib import Path
 PACK_DIR = Path(__file__).resolve().parents[1]
 COALESCER_GO = PACK_DIR / "adapter" / "inbound_coalescer.go"
 REPLY_CURRENT_PY = PACK_DIR / "scripts" / "slack_chat_reply_current.py"
-REACT_PY = PACK_DIR / "scripts" / "slack_chat_react.py"
 
 
 def _go_source() -> str:
@@ -53,14 +52,14 @@ def test_help_block_flags_exist_on_reply_current_and_react() -> None:
     block = match.group(1)
 
     assert "gc slack reply-current" in block
-    assert "gc slack react" in block
+    # The react line left out the ids the slack-v0 fragment requires
+    # ("Never react without both values"), so the block no longer has one.
+    assert "gc slack react" not in block
 
     reply_flags = {f for f in re.findall(r"--[a-z-]+", block) if f != "--emoji"}
     known_reply = _argparse_flags(REPLY_CURRENT_PY)
     missing = reply_flags - known_reply
     assert not missing, f"help block names flags reply-current does not parse: {missing}"
-
-    assert "--emoji" in _argparse_flags(REACT_PY), "help block instructs `gc slack react --emoji`"
 
 
 def test_template_is_single_line() -> None:

@@ -90,6 +90,26 @@ touched.
 A box gets this with a new pin of the pack and a restart of its `whatsapp`
 service. The gateway is not touched.
 
+## Unreleased (gp-dlr3)
+
+- The skill and the prompt fragment now give one first answer to an owner:
+  a reaction at once, and words such as "on it" only when the reaction is
+  refused. The older line that asked for words, even if only "on it", is
+  gone.
+## Unreleased (dy-senwnr)
+
+- A voice note can arrive with its words from the machine's own command,
+  `~/.local/bin/voice-text`. It is asked only when the command is there and
+  the city's `CLAUDE.md` holds the line that begins
+  `# BEGIN teale voice notes`; both are read at each note. When it gives no
+  words, the message carries its reason and no second service gets the
+  recording; the same when a file that cannot be read leaves it open whether
+  both hold. Any other city works as before, ElevenLabs included.
+- The skill sends a mayor whose note was not transcribed to the city's own
+  rule for voice notes, where there is one.
+
+No migration. No deployment is included in this change.
+
 ## Unreleased (gp-s0eb8)
 
 - The gateway takes an invite code the way people send it: six digits with a

@@ -105,6 +105,7 @@ export function loadConfig() {
     transcribeTimeoutMs: intEnv('WHATSAPP_TRANSCRIBE_TIMEOUT_MS', 180000),
     mediaDownloadTimeoutMs: intEnv('WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS', 120000),
     scribeURL: getenv('WHATSAPP_SCRIBE_URL', 'https://api.elevenlabs.io/v1/speech-to-text'),
+    voiceText: path.join(os.homedir(), '.local', 'bin', 'voice-text'),
     callbackURL: '',
   };
   const missing = ['cityName', 'gcAPIBase', 'gatewayURL'].filter((k) => !cfg[k]);
@@ -307,6 +308,8 @@ export async function main() {
     minFreeBytes: cfg.mediaMinFreeBytes,
     scribeURL: cfg.scribeURL,
     transcribeTimeoutMs: cfg.transcribeTimeoutMs,
+    cityDir: cfg.cityDir,
+    voiceText: cfg.voiceText,
   });
   const media = { hydrate: (args) => mediaStore.hydrate(args), describe: (results) => describeAttachments(results) };
   const notices = createNeverSilent({

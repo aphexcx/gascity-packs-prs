@@ -68,6 +68,7 @@ const (
 	wakeReasonUnknownBot           = "unknown_bot"            // unknown bot / webhook / integration
 	wakeReasonNoAmbientMembers     = "no_ambient_members"     // unmentioned human, room has no ambient wake set
 	wakeReasonMentionedNoEligible  = "mentioned_no_eligible"  // mentioned agents are not member+eligible
+	wakeReasonPeerTurnLimit        = "peer_turn_limit"        // seats woke each other peerTurnLimit times with no human turn between
 	// DM no-delivery reasons (Phase 4). A DM that wakes nobody carries one
 	// of these on the terminal receipt so the denial is machine-readable
 	// (policy denials must never be silent drops).

@@ -128,6 +128,20 @@ const overCapRetryCeiling = time.Second
 // (thread preamble, mention rewrite, and files block already applied).
 type pendingChannelInbound struct {
 	inbound externalInboundMessage
+	// stall is the run of failed posts this line waits in, nil for none. In
+	// memory only.
+	stall *stallRun
+	// ctxView is the channel context the parts were rendered against
+	// (channel_context_reset.go). In memory only: a spooled or replayed
+	// entry carries none and records nothing in the context record.
+	ctxView channelContextView
+	// parentQuoted / parentAnchored name the thread whose parent line the
+	// preamble quotes / the anchor carries ("" when it shows none).
+	parentQuoted   string
+	parentAnchored string
+	// anchorWithParent is the anchor carrying the parent line, for when the
+	// reminder budget drops the quoted parent ("" when not stripped).
+	anchorWithParent string
 	// reaction marks a no-wake reaction notification (gp-9e7 item 1):
 	// admitted via admitReaction, merged into the channel's batch at
 	// take time, and returned to the reaction side-buffer — never
@@ -328,6 +342,9 @@ type inboundCoalescer struct {
 	// which the last "urgent flush-ahead deferred" line was logged, so
 	// a mention stream during an outage logs once per backoff step.
 	urgentDeferredAt map[string]time.Duration
+	// stalled mails the operator that gc does not take a channel's lines, once
+	// for each stallRun. nil means no mail. Called without mu held.
+	stalled func(channel string, held int, oldest string) error
 	// parkedDeadLetters holds entries the rejection ladder retired whose
 	// dead-letter write the hook did NOT confirm (gp-sgu7, codex r1
 	// finding 1): they sit OUT of the delivery path — never re-posted to
@@ -1205,19 +1222,25 @@ func (c *inboundCoalescer) inBackoffLocked(channel string) bool {
 // urgent twin returned after a failed mention — codex r8 finding 1:
 // every restore replaced the deadline with now+delay, so repeated
 // failed mentions postponed the buffer forever); now nothing else
-// touches it. Logs once per backoff STATE change (contract 3: the
+// moves it out, and scheduleLocked alone pulls it in for a person's
+// line. Logs once per backoff STATE change (contract 3: the
 // first failure, each doubling, once more at the cap), naming the
-// caller's `what`. Called before restore(), whose scheduleLocked then
-// places the retry at the new deadline. Returns the count.
-func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, what string) int {
+// caller's `what`. Called before restore() of the same lines, whose
+// scheduleLocked then places the retry at the new deadline. Returns the count.
+func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, what string, lines []pendingChannelInbound) int {
 	c.mu.Lock()
+	c.failedAgainLocked(lines)
 	c.transientFailures[channel]++
 	n := c.transientFailures[channel]
 	delay, worthy := backoffLogWorthy(c.windowFor(channel), n)
 	c.retryNotBefore[channel] = time.Now().Add(delay)
 	c.mu.Unlock()
 	if worthy {
-		log.Printf("coalesce: chan=%s %s — transient failure #%d, retry in %s%s: %v", channel, what, n, delay, backoffCapSuffix(delay), cause)
+		sooner := ""
+		if delay > personRetryPause {
+			sooner = fmt.Sprintf(" (%s while a person's line waits)", personRetryPause)
+		}
+		log.Printf("coalesce: chan=%s %s — transient failure #%d, retry in %s%s%s: %v", channel, what, n, delay, sooner, backoffCapSuffix(delay), cause)
 	}
 	return n
 }
@@ -1330,7 +1353,9 @@ func (c *inboundCoalescer) disarmLocked(channel string) bool {
 //     restore after a failure therefore lands on the deadline
 //     noteTransientFailure just set; a restore WITHOUT a new failure
 //     (an urgent twin handed back, reactions returned to their lane)
-//     keeps the deadline exactly where it is.
+//     keeps the deadline exactly where it is;
+//   - a person's line in the buffer pulls that deadline in to
+//     personRetryPause (gp-57rt3). It never moves out here.
 //
 // A target that already passed (the timer is about to fire, or a hand
 // of the clock) is not moved: the callback's own take is the delivery.
@@ -1354,6 +1379,10 @@ func (c *inboundCoalescer) scheduleLocked(channel string, at time.Time) (time.Ti
 	}
 	now := time.Now()
 	nb, backingOff := c.retryNotBefore[channel]
+	if soon := now.Add(personRetryPause); backingOff && nb.After(soon) && c.hasPersonPendingLocked(channel) {
+		nb, target = soon, soon
+		c.retryNotBefore[channel] = soon
+	}
 	if target.IsZero() {
 		if backingOff && nb.After(now) {
 			target = nb
@@ -2019,8 +2048,9 @@ func (c *inboundCoalescer) post(channel string, batch []pendingChannelInbound) e
 			c.failed(channel, submitted, err)
 			c.restore(channel, remaining)
 		} else {
-			c.noteTransientFailure(channel, err, fmt.Sprintf("batch of %d failed, %d entries restored", len(seg), len(seg)+len(remaining)))
-			c.restore(channel, append(seg, remaining...))
+			all := append(seg, remaining...)
+			c.noteTransientFailure(channel, err, fmt.Sprintf("batch of %d failed, %d entries restored", len(seg), len(all)), all)
+			c.restore(channel, all)
 		}
 		return err
 	}
@@ -2178,7 +2208,11 @@ func (c *inboundCoalescer) restore(channel string, batch []pendingChannelInbound
 			c.pending[channel] = append(msgs, c.pending[channel]...)
 		}
 		c.scheduleLocked(channel, time.Time{})
+		tell := c.stallNewsLocked(channel)
 		c.mu.Unlock()
+		if tell != nil {
+			go tell()
+		}
 	}
 	if c.spillOwned(channel, owed) {
 		for _, p := range owed {
@@ -2259,7 +2293,7 @@ func (c *inboundCoalescer) failed(channel string, batch []pendingChannelInbound,
 		return
 	}
 	if !permanentDeliveryFailure(cause) {
-		c.noteTransientFailure(channel, cause, fmt.Sprintf("batch of %d failed, restored", len(batch)))
+		c.noteTransientFailure(channel, cause, fmt.Sprintf("batch of %d failed, restored", len(batch)), batch)
 		c.restore(channel, batch)
 		return
 	}
@@ -2341,7 +2375,7 @@ func (c *inboundCoalescer) failed(channel string, batch []pendingChannelInbound,
 		// A transient failure here is a failure like any other: the
 		// channel enters its backoff so the reaction overflow honors a
 		// deadline (codex r5 finding 2).
-		c.noteTransientFailure(channel, err, fmt.Sprintf("reaction group of %d failed behind the isolated singles, returned to the side lane", len(reactions)))
+		c.noteTransientFailure(channel, err, fmt.Sprintf("reaction group of %d failed behind the isolated singles, returned to the side lane", len(reactions)), reactions)
 		c.restore(channel, reactions)
 	}
 }
@@ -2381,7 +2415,7 @@ func (c *inboundCoalescer) isolate(channel string, msgs, rest []pendingChannelIn
 			}
 			all := append(untested, rest...)
 			c.noteTransientFailure(channel, err, fmt.Sprintf("isolation paused after %d/%d single(s); %d entries restored uncharged (the %d untested resume as single probes, never re-batched)",
-				i, len(msgs), len(all), len(untested)))
+				i, len(msgs), len(all), len(untested)), all)
 			c.restore(channel, all)
 			return true, refused
 		}
@@ -2423,6 +2457,7 @@ func (c *inboundCoalescer) charge(channel string, p pendingChannelInbound, cause
 		}
 		return
 	}
+	p.stall = nil // gc answered: a later outage is another run, also when this line is tried again
 	ts := p.inbound.ProviderMessageID
 	now := time.Now()
 	// ONE critical section reconciles the deletion tombstone and records
@@ -3212,6 +3247,9 @@ func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbo
 // delivers its envelope byte-identical to the immediate path so the
 // common case has zero format churn.
 func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInbound) error {
+	// soleQuoted / soleAnchored: the parent a single-entry delivery showed,
+	// in its quote or its anchor, after the reminder budget's fit.
+	var soleQuoted, soleAnchored string
 	sort.SliceStable(batch, func(i, j int) bool {
 		return batch[i].inbound.ProviderMessageID < batch[j].inbound.ProviderMessageID
 	})
@@ -3280,6 +3318,13 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 	if len(batch) == 0 {
 		return nil
 	}
+	owned := batch
+	if !cfg.recoveryReplay { // the hold loop marks its own copies
+		batch = make([]pendingChannelInbound, 0, len(owned))
+		for _, p := range owned {
+			batch = append(batch, p.markLate(time.Now()))
+		}
+	}
 	env := batch[len(batch)-1].inbound
 	peerItems, peerDropped := cfg.peerContext.flush(channel)
 	firstHelp := injectionReplyHelp(cfg, channel)
@@ -3330,7 +3375,20 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 				p.anchor = formatThreadReplyAnchor(rt, "", "")
 			}
 		}
+		soleQuoted, soleAnchored = batch[0].parentQuoted, batch[0].parentAnchored
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+		if batch[0].parentQuoted != "" && batch[0].anchorWithParent != "" && !rootQuoteKept(composed, p.preamble) {
+			// The budget dropped the quoted parent: the protected anchor
+			// carries its line instead, and the root is not recorded as shown.
+			p.anchor = batch[0].anchorWithParent
+			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
+			// Kept in locals: a failed delivery restores the entry as it was,
+			// and its retry decides again.
+			soleAnchored = batch[0].parentQuoted
+			if !rootQuoteKept(composed, p.preamble) {
+				soleQuoted = ""
+			}
+		}
 		text = composed
 		env.injectionWindows = selectedInjectionWindows(batch[0].inbound, p.preamble, p.preambleLean, composed)
 		if firstHelp && !usedHelp {
@@ -3389,7 +3447,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		// Follow the hold up (gp-3yg). The batch envelope is re-posted
 		// as one unit with the same dedup key; the per-message entries
 		// are what a standing loss writes to the dead-letter file.
-		heldCfg, heldEnv, heldBatch := cfg, env, append([]pendingChannelInbound(nil), batch...)
+		heldCfg, heldEnv, heldBatch := cfg, env, append([]pendingChannelInbound(nil), owned...)
 		// A recovered peer is now owned by this held envelope. Preserve
 		// its whole original entry if follow-up and the repost both fail.
 		for _, item := range peerItems {
@@ -3452,7 +3510,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		}
 		// The ladder judges what was POSTed, not what was handed in
 		// (codex r5 finding 1): report the filtered batch with the cause.
-		return &submittedDeliveryError{submitted: batch, err: err}
+		return &submittedDeliveryError{submitted: owned, err: err}
 	}
 	for _, key := range ownedClaims {
 		cfg.channelClaims.commit(key)
@@ -3462,6 +3520,21 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		tss = append(tss, p.inbound.ProviderMessageID)
 	}
 	cfg.deliveredIDs.record("", channel, tss...)
+	cfg.channelReplyGuard.observe(receipt)
+	// The context record: each entry under the view it rendered against;
+	// a multi-entry delivery prints no anchors, so only a quoted parent
+	// counts as shown there. Then learn the sessions gc named.
+	for _, p := range batch {
+		quoted, parent := p.parentQuoted, p.parentQuoted
+		if len(batch) == 1 {
+			quoted, parent = soleQuoted, soleQuoted
+			if parent == "" {
+				parent = soleAnchored
+			}
+		}
+		cfg.channelContext.settle(p.ctxView, nil, parent, shownTSs(p.inbound.ProviderMessageID, quoted)...)
+	}
+	cfg.channelContext.settle(channelContextView{channel: channel}, receiptHandoffSessions(receipt), "")
 	recordRecoveredPeers(cfg, peerItems)
 	cfg.postFailures.clear(channel)
 	log.Printf("inbound (coalesced): chan=%s batch=%d newest_ts=%s text=%dch %s",
@@ -3514,26 +3587,23 @@ func (o *oncePerChannel) unmark(channel string) {
 	delete(o.seen, channel)
 }
 
-// replyHelpBlock is the full per-channel reply how-to, delivered once
-// per channel per adapter lifetime. Keep the command shapes in sync
-// with scripts/slack_chat_reply_current.py and slack_chat_react.py —
+// replyHelpBlock is the per-channel reply command, delivered once per
+// channel per adapter lifetime: the channel-bound command line alone, for a
+// session whose prompt lacks the slack-v0 fragment that carries it and
+// whose per-message line is the compact "reply-to <ts>". The react line it
+// once carried left out the ids the fragment requires, so it is gone. Keep
+// the command shape in sync with scripts/slack_chat_reply_current.py —
 // tests/test_reply_template_contract.py pins the flags.
 func replyHelpBlock(cfg config, channel string) string {
-	display := neutralizeMarkupBoundaries(channelDisplay(cfg, channel))
 	return fmt.Sprintf(
-		"[channel %s — full reply how-to, sent once per channel per adapter session]\n"+
-			"To reply: write your reply to a file, then run:\n"+
-			"  gc slack reply-current --conversation-id %s --reply-to <ts> --body-file <file>\n"+
-			"--reply-to <ts> replies in that message's thread; a top-level message's own ts starts its thread. --no-thread forces a top-level post.\n"+
-			"If delivered is null (unknown), the reply may have landed, so read the thread and never resend.\n"+
-			"To react: gc slack react --emoji <name>",
-		display, neutralizeMarkupBoundaries(channel))
+		"Reply: gc slack reply-current --conversation-id %s --reply-to <ts> --body-file <file>",
+		neutralizeMarkupBoundaries(channel))
 }
 
 // slackReplyInstructionsTemplate is the one-line per-message reply
 // instruction registered with gc (extmsg ReplyInstructionsProvider).
 // gc substitutes {conversation_id} and {thread_ts} per reminder; the
-// full how-to arrives once per channel via replyHelpBlock. Keep the
+// slack-v0 fragment explains the flags. Keep the
 // command shape in sync with scripts/slack_chat_reply_current.py —
 // tests/test_reply_template_contract.py pins the flags.
 //

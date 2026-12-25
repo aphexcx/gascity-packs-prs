@@ -20,8 +20,8 @@
 // extension from the mime type), so a re-hydrate of the same message (a
 // restart, the in-doubt rule's marked copy) finds the file and, when its
 // hash matches, reuses it without a second download. An audio transcript
-// is cached beside it as <file>.transcript.txt (0600), so Scribe is asked
-// once per file.
+// is cached beside it as <file>.transcript.txt (0600), so the words of a
+// file are asked for once.
 //
 // THE LIMITS (WHATSAPP_MEDIA_* in index.js, mirroring wecom's): maxBytes
 // per file (default 100MB), quotaBytes over the whole store (default
@@ -30,7 +30,17 @@
 // save with a note; nothing is ever deleted to make room (the store is
 // append-only; pruning is a human's decision).
 //
-// TRANSCRIPTS. Audio, a voice note included, goes through ElevenLabs
+// TRANSCRIPTS. On a box where voice notes are switched on, audio goes to the
+// box's own command, ~/.local/bin/voice-text, and nowhere else: when it gives
+// no words the block carries its reason, and no second service gets the
+// recording. Switched on means that the command is there AND that the city's
+// CLAUDE.md holds a line that begins "# BEGIN teale voice notes". The command
+// is placed before the owner has been told that a service writes the notes
+// out, the line only after. Both are read at each note. When one of the two
+// cannot be read and the other does not say "off", the note is not
+// transcribed: a file fault never sends a recording to the other service.
+//
+// Everywhere else audio, a voice note included, goes through ElevenLabs
 // Scribe (model scribe_v1, multipart, header xi-api-key) with the key from
 // apiKey() when given, else $ELEVENLABS_API_KEY, else
 // ~/.config/elevenlabs/api-key, read per call. Without a key, or on any
@@ -42,6 +52,7 @@
 // four digits only), a wamid (it encodes the phone), a path (it holds the
 // conversation id), message text, a caption, a transcript, or the key.
 
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -295,6 +306,68 @@ export async function transcribeWithScribe(buffer, filename, { apiKey, url, time
   return transcript;
 }
 
+// --- voice-text ----------------------------------------------------------------
+
+// True or false, or throws when the switch cannot be read. A file that is not
+// there is a clear "off", and one "off" is enough.
+function voiceNotesOn(command, cityDir) {
+  if (!command || !cityDir) return false;
+  let fault;
+  for (const on of [
+    () => fs.statSync(command).isFile(),
+    () => /^# BEGIN teale voice notes/m.test(fs.readFileSync(path.join(cityDir, 'CLAUDE.md'), 'utf8')),
+  ]) {
+    try {
+      if (!on()) return false;
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
+      fault = err;
+    }
+  }
+  if (!fault) return true;
+  throw Object.assign(new Error('the city\'s switch for voice notes could not be read'), { logged: `voice-text switch ${fault.code ?? 'error'}` });
+}
+
+const VOICE_TEXT_DRAIN_MS = 1000;
+
+// The words of one saved file. Exit 0 prints one JSON line with them; every
+// other end prints "NOT TRANSCRIBED: <reason>". At the limit SIGTERM: the
+// command ends its own call and says so. SIGKILL only when it does not, since
+// a note still waiting holds back the later messages of its conversation. For
+// the same reason the wait is for the command's own end (`exit`): a program
+// that it started can live on and hold the output pipe, and then `close` does
+// not come. What the command printed gets a second more to be read.
+function transcribeWithVoiceText(file, { command, timeoutMs, graceMs }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, [file], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const timers = [
+      setTimeout(() => child.kill('SIGTERM'), timeoutMs),
+      setTimeout(() => child.kill('SIGKILL'), timeoutMs + graceMs),
+    ];
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (s) => { out += s; });
+    const fail = (how, reason = 'voice-text gave no answer that can be used') => {
+      timers.forEach(clearTimeout);
+      reject(Object.assign(new Error(reason), { logged: `voice-text ${how}` }));
+    };
+    child.on('error', (err) => fail(err.code ?? 'did not start'));
+    const ended = (code, signal) => {
+      child.stdout.destroy();
+      if (code !== 0) return fail(`exit ${code ?? signal}`, /^NOT TRANSCRIBED: (.+)$/m.exec(out)?.[1]);
+      let text;
+      try { text = JSON.parse(out).text; } catch { /* not the one JSON line */ }
+      if (typeof text !== 'string') return fail('exit 0');
+      timers.forEach(clearTimeout);
+      return resolve(text.trim());
+    };
+    child.on('close', ended);
+    // setImmediate: a loop that was held up reads the pipe before it gives up.
+    child.on('exit', (code, signal) => {
+      timers.push(setTimeout(() => setImmediate(ended, code, signal), VOICE_TEXT_DRAIN_MS));
+    });
+  });
+}
+
 // --- hydration -----------------------------------------------------------------
 
 function describeGatewayError(err) {
@@ -328,22 +401,28 @@ export function createMedia({
   apiKey,
   scribeURL = 'https://api.elevenlabs.io/v1/speech-to-text',
   transcribeTimeoutMs = 180000,
+  cityDir,
+  voiceText,
+  voiceTextGraceMs = 5000,
   statfs = fs.statfsSync,
   fetchImpl = fetch,
 }) {
   const quota = createStoreQuota({ dir: mediaDir, quotaBytes, minFreeBytes, statfs });
   const keyOf = typeof apiKey === 'function' ? apiKey : () => resolveElevenLabsKey();
 
-  // The transcript for saved audio: the cache beside the file, else Scribe
-  // (or the injected transcribe), cached on success. Returns {transcript}
-  // or {transcriptNote}.
+  // The transcript for saved audio: the cache beside the file, else
+  // voice-text where voice notes are switched on, else Scribe (or the
+  // injected transcribe), cached on success. Returns {transcript} or
+  // {transcriptNote}.
   async function transcriptFor(bytes, dest, name, mime, who) {
     const cacheFile = `${dest}${TRANSCRIPT_SUFFIX}`;
     const cached = readStored(cacheFile);
     if (cached) return { transcript: cached.toString('utf8') };
     let transcript;
     try {
-      if (typeof transcribe === 'function') {
+      if (voiceNotesOn(voiceText, cityDir)) {
+        transcript = await transcribeWithVoiceText(dest, { command: voiceText, timeoutMs: transcribeTimeoutMs, graceMs: voiceTextGraceMs });
+      } else if (typeof transcribe === 'function') {
         transcript = String(await transcribe(bytes, name) ?? '').trim();
       } else {
         const key = String(keyOf() ?? '').trim();
@@ -354,7 +433,7 @@ export function createMedia({
       }
     } catch (err) {
       const reason = err?.noKey ? 'no key' : oneLine(err?.message ?? err, 120);
-      log(`media ${who}: not transcribed (${reason})`);
+      log(`media ${who}: not transcribed (${err?.logged ?? reason})`);
       return { transcriptNote: reason };
     }
     if (!transcript) return { transcriptNote: 'empty transcript' };
