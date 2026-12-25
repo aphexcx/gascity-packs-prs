@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1056,10 +1058,12 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	removeKeys := make(map[string]bool)
 	awaiting := make([]string, 0, len(r.Targets))
 	awaitingSleeping := make(map[string]bool)
-	for key, td := range r.Targets {
+	for _, key := range slices.Sorted(maps.Keys(r.Targets)) {
+		td := r.Targets[key]
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
+		g.recordLeft(r, "company", hydration, results, removeKeys)
 		if g.heldBack(r, key, &td, now) {
 			results[key] = td
 			continue
@@ -1125,6 +1129,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "render view write: " + verr.Error()
+			td.notPosted(now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company: render view write receipt=%s session=%s: %v", id, td.Session, verr)
@@ -1141,6 +1146,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "current-turn pointer write: " + perr.Error()
+			td.notPosted(now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
@@ -2582,11 +2588,6 @@ func sweepEligible(r *IngressReceipt, now time.Time, window time.Duration) bool 
 	// found no free slot, and one lost with the process.
 	for _, td := range r.Targets {
 		if td.waiting() && !now.Before(td.RetryAt) {
-			return true
-		}
-		// A try that ended before a post planned no next one. The line holds the
-		// newer ones, so it does not wait for the stale window.
-		if td.Status == companyTargetPending && td.Waited && td.RequestID == "" && !td.waiting() {
 			return true
 		}
 	}

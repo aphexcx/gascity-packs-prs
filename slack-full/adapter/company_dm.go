@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -275,10 +277,12 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 	removeKeys := make(map[string]bool)
 	awaiting := make([]string, 0, len(r.Targets))
 	awaitingSleeping := make(map[string]bool)
-	for key, td := range r.Targets {
+	for _, key := range slices.Sorted(maps.Keys(r.Targets)) {
+		td := r.Targets[key]
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
+		g.recordLeft(r, "company dm", hydration, results, removeKeys)
 		if g.heldBack(r, key, &td, now) {
 			results[key] = td
 			continue
@@ -333,6 +337,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "render view write: " + verr.Error()
+			td.notPosted(now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company dm: render view write receipt=%s session=%s: %v", id, td.Session, verr)
@@ -348,6 +353,7 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "current-turn pointer write: " + perr.Error()
+			td.notPosted(now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company dm: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
