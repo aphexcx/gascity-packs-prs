@@ -217,15 +217,26 @@ type ChangeState struct {
 	// unresolved. It is for status and the raise mail; no retry reads it.
 	// Reason "retry" stays the mark of a clean retry.
 	Cause string `json:"cause,omitempty"`
+	// QueuedAt marks a pending change whose receipt concluded with the text in
+	// gc's own queue for a session, not in a terminal: it is when the adapter
+	// learned so. QueuedFor names the sessions that have not shown it yet; the
+	// adapter looks for it in their logs. RepeatOf is the receipt of the first
+	// copy once the adapter posts the message again, marked as a possible
+	// repeat. Older readers ignore the three and poll the receipt.
+	QueuedAt  time.Time `json:"queued_at,omitzero"`
+	QueuedFor []string  `json:"queued_for,omitempty"`
+	RepeatOf  string    `json:"repeat_of,omitempty"`
 	// Fragment marks a change gc answered, on any POST of its current life,
 	// that a fragment of the message is in a terminal ("partial", or "held"
 	// with a "partial" member). Such a change is not POSTed after its fourth
 	// POST, or after that answer when it came later, whatever gc answers to
 	// its other POSTs. A replay clears it.
 	Fragment bool `json:"fragment,omitempty"`
-	// Raised is when the city's agent was first told about this change. It
-	// is set only after the mail was sent.
-	Raised time.Time `json:"raised,omitzero"`
+	// Raised is when an agent was first told about this change. It is set only
+	// after the mail was sent. RaisedTo is the room's seat that got the mail,
+	// empty for the identity's agent.
+	Raised   time.Time `json:"raised,omitzero"`
+	RaisedTo string    `json:"raised_to,omitempty"`
 	// RaisedEnd is when the city's agent was told that this change ended
 	// unresolved. A change is mailed at most twice in one life (a replay
 	// starts a new one): once while it waits and once when it ends, the second only when the end is not the retry bound
@@ -648,6 +659,7 @@ func (l *Ledger) Clone() *Ledger {
 		for _, change := range records {
 			if change != nil {
 				change.Members = slices.Clone(change.Members)
+				change.QueuedFor = slices.Clone(change.QueuedFor)
 			}
 		}
 	}

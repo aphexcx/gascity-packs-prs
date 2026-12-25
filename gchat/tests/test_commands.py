@@ -456,6 +456,22 @@ class ProxyCommandsTest(ProxyFixture):
         self.assertNotIn("stuck", result.stdout)
         self.assertNotIn("age", result.stdout)
 
+    def test_status_text_tells_a_held_line_from_a_lost_one(self):
+        self.respond("/status", {"health": {"state": "ready"}, "pending": 1, "unresolved": 1, "queued": 1,
+            "deliveries": [{"id": "held-id", "status": "pending", "reason": "queued by gc for the agent's session",
+                            "queued_at": "2026-11-10T20:22:58Z", "raised": "2026-11-10T20:25:00Z", "raised_to": "front-desk", "repeat": True},
+                           {"id": "lost-id", "status": "unresolved", "reason": "gc queued the message and the agent's session never showed it"}]})
+        result = self.run_command("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("queued: 1 of the pending (held by gc for the agent, not lost)", result.stdout)
+        held, = [line for line in result.stdout.splitlines() if "held-id" in line]
+        lost, = [line for line in result.stdout.splitlines() if "lost-id" in line]
+        for want in ("pending", "held in the gc queue since 2026-11-10T20:22:58Z", "posted again, marked as a possible repeat",
+                     "raised 2026-11-10T20:25:00Z to front-desk"):
+            self.assertIn(want, held)
+        self.assertIn("unresolved", lost)
+        self.assertNotIn("held in", lost)
+
     def test_status_text_names_window_and_held_acts(self):
         self.respond("/status", {"health": {"state": "ready"}, "coalesce_window": "8s", "held_acts": 3})
         result = self.run_command("status")

@@ -459,6 +459,7 @@ func validSpace(space string) bool {
 	parts := strings.Split(space, "/")
 	return len(parts) == 2 && parts[0] == "spaces" && parts[1] != "" && parts[1] != "." && parts[1] != ".."
 }
+
 var errSpaceNotInInventory = errors.New("space not found in identity inventory")
 
 func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
@@ -1964,9 +1965,12 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		RaisedEnd   time.Time `json:"raised_end,omitzero"`
 		Fragment    bool      `json:"fragment,omitempty"`
 		Members     int       `json:"members,omitempty"`
+		QueuedAt    time.Time `json:"queued_at,omitzero"`
+		RaisedTo    string    `json:"raised_to,omitempty"`
+		Repeat      bool      `json:"repeat,omitempty"`
 	}
 	deliveries := make([]delivery, 0)
-	inFlight, stuck, held := 0, 0, 0
+	inFlight, stuck, held, queued := 0, 0, 0, 0
 	now := time.Now()
 	for _, change := range l.Changes {
 		if change.Status == "intent" && !change.HeldUntil.IsZero() {
@@ -1985,6 +1989,10 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		row := delivery{ID: change.ID, Status: change.Status, Reason: change.Reason, ReceiptID: change.ReceiptID, Created: change.Created,
 			Cause: change.Cause, Attempts: change.Attempts, NextAttempt: change.NextAttempt, Raised: change.Raised, RaisedEnd: change.RaisedEnd, Fragment: change.Fragment}
 		row.Members = len(change.Members)
+		row.QueuedAt, row.RaisedTo, row.Repeat = change.QueuedAt, change.RaisedTo, change.RepeatOf != ""
+		if inbound.IsQueued(change) {
+			queued++
+		}
 		if !change.Created.IsZero() {
 			age := max(now.Sub(change.Created), 0)
 			seconds := int64(age / time.Second)
@@ -2003,7 +2011,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	status := map[string]any{"health": s.Health(), "subscription": l.Subscription, "spaces": spaces, "backlog": backlog, "counters": l.Counters, "unresolved": len(l.Unresolved), "unrecorded": pending, "quarantine": len(l.Quarantine), "last_event_time": lastEvent}
-	status["pending"], status["deliveries"], status["stuck"] = inFlight, deliveries, stuck
+	status["pending"], status["deliveries"], status["stuck"], status["queued"] = inFlight, deliveries, stuck, queued
 	status["jev_api_key"] = "not set"
 	s.mu.RLock()
 	if s.cfg.Acknowledgement.Key != "" {
@@ -2068,6 +2076,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			// The fragment mark bounds the POSTs of one life too.
 			c.Raised, c.RaisedEnd = time.Time{}, time.Time{}
 			c.NextAttempt, c.Posted, c.Cause, c.Fragment = time.Time{}, time.Time{}, "", false
+			c.QueuedAt, c.QueuedFor, c.RepeatOf, c.RaisedTo = time.Time{}, nil, "", ""
 		} else {
 			c.Status = "committed"
 			c.Reason = "operator accepted"
