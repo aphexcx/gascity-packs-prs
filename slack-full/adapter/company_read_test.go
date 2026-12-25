@@ -185,3 +185,89 @@ func TestWhatShowsThatTheInputQueueWasRead(t *testing.T) {
 		}
 	}
 }
+
+// (c) A line no turn has read five minutes after it came in is told about in one
+// mail to the mayor, also when the adapter starts anew. The mail tells a line that
+// waits behind a live session's turn from one that no session has. Only the
+// second kind gets the warning sign.
+func TestUnreadLineIsOneMailToTheMayor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		arm         func(gc *pasteGC)
+		says, never string
+		signs       int
+	}{
+		"in a live session's queue": {func(gc *pasteGC) { typedOnly(gc); gc.working = true }, "waits in the input queue", "no live session", 0},
+		"between two sessions":      {func(gc *pasteGC) { gc.leave() }, "no live session is known to have it", "waits in the input queue", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+			tc.arm(gc)
+			h := newPersonRetryHarness(t, srv.URL, gc)
+			spy, acks := &noticeSpy{}, &ackSpy{}
+			watch := func() {
+				h.watchNotices(spy, acks)
+				h.gw.cfg.companyLateLineReaders = map[string]string{"*": "mayor"}
+			}
+			watch()
+			origin := h.say(t, "are you there")
+			for i := 0; i < 9; i++ {
+				h.sweepAfter(30 * time.Second)
+			}
+			if sent := spy.all(); len(sent) != 0 {
+				t.Fatalf("%d mail(s) before five minutes, want none", len(sent))
+			}
+			for i := 0; i < 3; i++ {
+				h.sweepAfter(30 * time.Second)
+			}
+			sent := spy.all()
+			if len(sent) != 1 || sent[0].To != "mayor" || !sent[0].Wake {
+				t.Fatalf("mails = %+v, want one that wakes the mayor", sent)
+			}
+			for _, want := range []string{origin.ChannelID, origin.TS, tc.says} {
+				if !strings.Contains(sent[0].Body, want) {
+					t.Errorf("the mail does not say %q:\n%s", want, sent[0].Body)
+				}
+			}
+			if strings.Contains(sent[0].Body, tc.never) || strings.Contains(sent[0].Body, "are you there") {
+				t.Errorf("the mail says %q or repeats the line's text:\n%s", tc.never, sent[0].Body)
+			}
+
+			h.reopen(t, srv.URL, 4)
+			h.gw.now, h.gw.cfg.cityPath = h.now, t.TempDir()
+			watch()
+			if err := h.gw.recoverPending(); err != nil {
+				t.Fatal(err)
+			}
+			h.openBarrier()
+			h.wait()
+			for i := 0; i < 20; i++ {
+				h.sweepAfter(time.Minute)
+			}
+			if n := len(spy.all()); n != 1 {
+				t.Fatalf("%d mails after a restart and twenty more minutes, want still 1", n)
+			}
+			if got := signs(acks); len(got) != tc.signs {
+				t.Fatalf("warning signs = %v, want %d", got, tc.signs)
+			}
+			h.mustNotBeDelivered(t, "at the end", origin)
+		})
+	}
+}
+
+// A line gc refused for some minutes and then typed is not told about before the
+// session had a moment to show it.
+func TestLineTypedLateHasAMomentToBeRead(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	typedOnly(gc)
+	gc.working = true
+	h := newPersonRetryHarness(t, srv.URL, gc)
+	r := &IngressReceipt{ID: "in-x", ReceivedAt: h.now().Add(-time.Hour)}
+	td := TargetDelivery{Session: "ollie-main", Kind: wakeKindTargeted, Status: companyTargetPending, PostedAt: h.now(), TypedAt: h.now(), RetryAt: h.now()}
+	r.Targets = map[string]TargetDelivery{"a": td}
+	if due, late := lateTargets(r, h.now().Add(10*time.Second)); len(due) != 0 || late {
+		t.Errorf("ten seconds after it was typed: due = %d, late = %t, want nobody told and no sign", len(due), late)
+	}
+	if due, _ := lateTargets(r, h.now().Add(2*time.Minute)); len(due) != 1 {
+		t.Errorf("two minutes after it was typed: due = %d, want 1", len(due))
+	}
+}

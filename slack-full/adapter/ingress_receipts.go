@@ -241,10 +241,12 @@ type TargetDelivery struct {
 	BehindCut   bool      `json:"behind_cut,omitempty"`
 	// TypedAt: gc typed the text of the last post, and the session's transcript
 	// has not shown it yet. TypedInto names the conversation it was typed to.
-	// EarlierSession: a copy was posted to a conversation that is over
-	// (company_typed.go).
+	// AtSession: a live conversation was at the pane when the line was last looked
+	// for, so the line stands in its queue. EarlierSession: a copy was posted to a
+	// conversation that is over (company_typed.go).
 	TypedAt        time.Time `json:"typed_at,omitzero"`
 	TypedInto      string    `json:"typed_into,omitempty"`
+	AtSession      bool      `json:"at_session,omitempty"`
 	EarlierSession bool      `json:"earlier_session,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing

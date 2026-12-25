@@ -49,6 +49,7 @@ func (g *companyGateway) takeSuccess(r *IngressReceipt, surface string, td *Targ
 	if talk.id != "" {
 		td.TypedInto = talk.id
 	}
+	td.sawPane(talk)
 	if where == lineLanded {
 		td.endRead()
 		return
@@ -68,12 +69,30 @@ func (td *TargetDelivery) endRead() {
 func (td *TargetDelivery) toNextConversation(next conversation) {
 	td.Refusals++
 	td.Unsure, td.EarlierSession = true, true
-	td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto = time.Time{}, time.Time{}, time.Time{}, next.id
+	td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto, td.AtSession = time.Time{}, time.Time{}, time.Time{}, next.id, false
 }
 
-// conversation names what a transcript belongs to. A handoff starts another one
-// under the same session.
-type conversation struct{ id string }
+// conversation names what a transcript belongs to, and says what the pane
+// showed. A handoff starts another one under the same session.
+type conversation struct {
+	id   string
+	pane paneSight
+}
+
+type paneSight int
+
+const (
+	paneUnread    paneSight = iota // it could not be read, or was not
+	paneNoInput                    // no input line: nobody is there, or a dialog covers it
+	paneInputLine                  // a live conversation
+)
+
+// sawPane keeps what a look at the pane says about a typed line.
+func (td *TargetDelivery) sawPane(talk conversation) {
+	if talk.pane != paneUnread {
+		td.AtSession = talk.pane == paneInputLine
+	}
+}
 
 func conversationOf(messages []json.RawMessage) conversation {
 	for _, raw := range messages {
@@ -81,7 +100,7 @@ func conversationOf(messages []json.RawMessage) conversation {
 			SessionID string `json:"sessionId"`
 		}
 		if json.Unmarshal(raw, &e) == nil && e.SessionID != "" {
-			return conversation{e.SessionID}
+			return conversation{id: e.SessionID}
 		}
 	}
 	return conversation{}

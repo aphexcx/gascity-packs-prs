@@ -195,8 +195,11 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 		// read when the turn ends
 		limit = companyLateNoticeMaxAge
 	}
-	if td.typed() && td.TypedInto == "" {
-		td.TypedInto = talk.id
+	if td.typed() {
+		td.sawPane(talk)
+		if td.TypedInto == "" {
+			td.TypedInto = talk.id
+		}
 	}
 	td.UpdatedAt = now
 	td.BehindCut = td.BehindCut || where == lineHidden
@@ -214,7 +217,7 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	case notSeen:
 		log.Printf("company: a line with no known end is not seen in the session, trying again receipt=%s session=%s behind_a_cut=%t", r.ID, td.Session, where == lineHidden)
 		td.Unsure = td.Unsure || td.RefusedAt.IsZero()
-		td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto = time.Time{}, time.Time{}, time.Time{}, ""
+		td.PostedAt, td.RefusedAt, td.TypedAt, td.TypedInto, td.AtSession = time.Time{}, time.Time{}, time.Time{}, "", false
 		return true
 	case age >= limit && !began.Before(busy):
 		log.Printf("company: gave up on a line with no known end receipt=%s session=%s look=%v detail=%q", r.ID, td.Session, err, td.Detail)
@@ -255,7 +258,7 @@ func (g *companyGateway) findLine(r *IngressReceipt, td TargetDelivery) (lineWhe
 	}
 	var talk conversation
 	look := lineLook{apiBase: apiBase, city: city, session: td.Session, now: g.now(), matchFrom: td.FirstPostAt, coverFrom: td.PostedAt,
-		match: companyLineMatch(r, td), talk: &talk}
+		match: companyLineMatch(r, td), talk: &talk, typed: !td.TypedAt.IsZero()}
 	if look.matchFrom.IsZero() { // posted by an adapter that did not record it
 		if written, ok := ingestionPublishTime(r.Origin.TS); ok {
 			look.matchFrom, look.coverFrom = written, written
@@ -286,8 +289,10 @@ type lineLook struct {
 	// maybe, when set, recognizes a text that may be the line: with one, not
 	// finding the line proves nothing.
 	maybe func(text string) bool
-	// talk, when set, is told which conversation was read.
-	talk *conversation
+	// talk, when set, is told which conversation was read, and for a typed line
+	// what the pane showed.
+	talk  *conversation
+	typed bool
 }
 
 // findInSession looks for a line in what a session was given to read. The
@@ -304,7 +309,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	})
 	messages, behindCut := flattenTranscriptPages(pages), false
 	if l.talk != nil {
-		*l.talk = conversationOf(messages)
+		l.talk.id = conversationOf(messages).id
 	}
 	for _, raw := range messages {
 		in, ok := readTranscriptInput(raw)
@@ -339,8 +344,41 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 }
 
 // notWaiting says where the line may still wait to be read, or why that cannot
-// be told; nil when it waits nowhere.
+// be told; nil when it waits nowhere. The pane is read for a typed line in every
+// case: who is there matters at once.
 func (l lineLook) notWaiting(ctx context.Context, cfg config) error {
+	why := l.notWithGC(cfg)
+	if why != nil && (!l.typed || errors.Is(why, errInGCQueue)) {
+		return why
+	}
+	pane := inputLineClear(ctx, l.apiBase, l.city, l.session)
+	if l.talk != nil {
+		l.talk.pane = paneOf(pane)
+	}
+	if why != nil {
+		return why
+	}
+	return pane
+}
+
+var (
+	errInGCQueue   = errors.New("the line waits in gc's queue")
+	errNoInputLine = errors.New("the session's input line is not in sight")
+	errPaneUnread  = errors.New("the session's pane")
+)
+
+func paneOf(err error) paneSight {
+	switch {
+	case errors.Is(err, errPaneUnread):
+		return paneUnread
+	case errors.Is(err, errNoInputLine):
+		return paneNoInput
+	}
+	return paneInputLine
+}
+
+// notWithGC says why gc may still have the line; nil when it has not.
+func (l lineLook) notWithGC(cfg config) error {
 	if l.now.Before(l.idle) {
 		return errors.New("gc may still deliver the post")
 	}
@@ -350,9 +388,9 @@ func (l lineLook) notWaiting(ctx context.Context, cfg config) error {
 	if waits, err := lineInGCQueue(cfg.cityPath, l.match); err != nil {
 		return err
 	} else if waits {
-		return errors.New("the line waits in gc's queue")
+		return errInGCQueue
 	}
-	return inputLineClear(ctx, l.apiBase, l.city, l.session)
+	return nil
 }
 
 var terminalCodes = regexp.MustCompile("\x1b\\[[0-9;?]*[ -/]*[@-~]")
@@ -365,13 +403,13 @@ func inputLineClear(ctx context.Context, apiBase, city, session string) error {
 	b, err := ingestionRead(ctx, fmt.Sprintf("%s/v0/city/%s/session/%s?peek=true&peek_lines=60",
 		apiBase, url.PathEscape(city), url.PathEscape(session)), ingestionReadLimit)
 	if err != nil {
-		return fmt.Errorf("the session's pane: %w", err)
+		return fmt.Errorf("%w: %w", errPaneUnread, err)
 	}
 	var record struct {
 		LastOutput string `json:"last_output"`
 	}
 	if err := json.Unmarshal(b, &record); err != nil {
-		return fmt.Errorf("the session's pane: %w", err)
+		return fmt.Errorf("%w: %w", errPaneUnread, err)
 	}
 	lines := strings.Split(terminalCodes.ReplaceAllString(record.LastOutput, ""), "\n")
 	first := -1
@@ -381,7 +419,7 @@ func inputLineClear(ctx context.Context, apiBase, city, session string) error {
 		}
 	}
 	if first < 0 {
-		return errors.New("the session's input line is not in sight")
+		return errNoInputLine
 	}
 	for _, line := range lines[first:] {
 		if strings.Contains(line, "────") {
