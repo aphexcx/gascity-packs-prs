@@ -81,6 +81,7 @@ for (const [name, error, change] of [
   }],
   ['the only account is not connected', undefined, f => { f.account.connectionStatus = () => 'disconnected'; }],
   ['the live account is not the pinned one', /identity/, f => { f.args.accountID = 'pinned-elsewhere'; }],
+  ['the live account has no id', /identity/, f => { f.account.id = () => ''; f.args.accountID = ''; }],
   ['the operation is unknown', /identity/, f => { f.args.op = 'other'; }],
   ['the app gives another chat', /chat/, f => { f.chat.id = () => 'another-guid'; }],
   ['the chat is on another account', /chat/, f => {

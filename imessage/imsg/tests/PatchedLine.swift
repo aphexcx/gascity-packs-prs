@@ -44,10 +44,12 @@ enum Line {
 
   struct Answer: Decodable {
     struct Row: Decodable {
+      struct File: Decodable { let name: String }
       let id: Int64
       let withheld, mutation: Bool
       let text, event, target: String?
       let members: [String]?
+      let files: [File]?
     }
     let refused, runner, generation: String?
     let submitted, store: Bool?

@@ -34,6 +34,18 @@ import Testing
     #expect(answer.rows?.isEmpty == true)
   }
 
+  @Test func aRowWithoutADateIsEarly() throws {
+    try made.db.run("UPDATE message SET date = NULL WHERE ROWID = 6")
+    let answer = try watch()
+    #expect(answer.early == 1)
+    #expect(answer.first == 6)
+  }
+
+  @Test func aRowAlsoJoinedToAnUnnamedChatIsWithheld() throws {
+    try made.db.run("INSERT INTO chat_message_join VALUES (NULL, 4)")
+    #expect(try watch().rows?.map(\.withheld) == [true, false, true])
+  }
+
   @Test func aReviewedRowIsPassedAndNeverShownAgain() throws {
     let answer = try watch {
       var floor = $0["floor"] as? [String: Any]
@@ -152,6 +164,39 @@ import Testing
     _ = try FileManager.default.replaceItemAt(url, withItemAt: copy)
   }
 
+  @Test func aLinkIsNoStore() throws {
+    let link = made.path + ".link"
+    try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: made.path)
+    #expect(try Line.ask(["op": "inspect", "store": made.path]).store == true)
+    #expect(try Line.ask(["op": "inspect", "store": link]).store == false)
+  }
+
+  @Test func openingNeedsAWholePath() {
+    #expect(throws: LineRefusal.self) { try Line.open("made-up.sqlite") }
+  }
+
+  @Test func oneReadSeesOneStateOfTheStore() throws {
+    let store = try Line.open(made.path)
+    try made.message("newer", "newer", chat: 3, date: MadeUpStore.floorDate)
+    #expect(try store.sequence("message") == 6)
+    #expect(try Line.open(made.path).sequence("message") == 7)
+  }
+
+  @Test func theStoreMayNotNameFunctionsOfItsOwn() throws {
+    let trusted = try Line.open(made.path).withConnection { try $0.scalar("PRAGMA trusted_schema") }
+    #expect(trusted as? Int64 == 0)
+  }
+
+  @Test(arguments: ["row", "chat"])
+  func aFloorBelowZeroIsNoFloor(name: String) throws {
+    let answer = try watch {
+      var floor = $0["floor"] as? [String: Any]
+      floor?[name] = -1
+      $0["floor"] = floor
+    }
+    #expect(answer.refused == "floor")
+  }
+
   @Test func openingCreatesNoStore() throws {
     let missing = made.path + ".missing"
     #expect(throws: (any Error).self) { try Line.open(missing) }
@@ -181,10 +226,15 @@ import Testing
   }
 
   @Test(arguments: ["message SET service = 'SMS'", "chat SET service_name = 'SMS'"])
-  func aRowOfAnotherServiceNamesNoMember(change: String) throws {
-    #expect(try watch().rows?.first?.members == [MadeUpStore.person])
+  func aRowOfAnotherServiceNamesNoMemberAndNoFile(change: String) throws {
+    try made.db.run("INSERT INTO message_attachment_join VALUES (4, 1)")
+    let row = try #require(try watch().rows?.first)
+    #expect(row.members == [MadeUpStore.person])
+    #expect(row.files?.map(\.name) == ["HIDDEN.txt"])
     try made.db.run("UPDATE \(change)")
-    #expect(try watch().rows?.first?.members == [])
+    let other = try #require(try watch().rows?.first)
+    #expect(other.members == [])
+    #expect(other.files?.isEmpty == true)
   }
 
   @Test(arguments: ["no text", "text and file", "no members", "another guid", "another style"])
