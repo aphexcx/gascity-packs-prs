@@ -28,6 +28,7 @@ func withdrawalCases() []withdrawalCase {
 	}
 	rows = append(rows,
 		withdrawalCase{"merged_owner_deleted", "merged", "interrupted", "owner_deleted"},
+		withdrawalCase{"merged_owner_deleted_unconcluded", "merged", "unconcluded", "owner_deleted"},
 		withdrawalCase{"merged_member_edited", "merged", "interrupted", "member_edited"},
 		withdrawalCase{"folded_edited", "folded", "interrupted", "member_edited"},
 		withdrawalCase{"single", "single", "interrupted", "member_deleted"})
@@ -140,7 +141,7 @@ func storedWithdrawal(t *testing.T, row withdrawalCase) (*windowFixture, string,
 		case "held", "unconcluded":
 			f.gc.SetReceipt(c.ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending", Terminal: row.Prior == "held"}})
 			_ = f.p.Poll(context.Background())
-			wantReason = reasonUnconcluded
+			wantReason = reasonQueued
 			if row.Prior == "held" {
 				wantReason = reasonHeld
 			}
@@ -153,7 +154,7 @@ func storedWithdrawal(t *testing.T, row withdrawalCase) (*windowFixture, string,
 	ownerReload(t, f)
 	c = f.l.Changes[ownerID]
 	wantStatus := "unresolved"
-	if row.Prior == "pending" {
+	if row.Prior == "pending" || row.Prior == "unconcluded" {
 		wantStatus = "pending"
 	}
 	if c.Status != wantStatus || c.Reason != wantReason {
@@ -184,7 +185,7 @@ func TestWithdrawalReachesEveryStoredCopy(t *testing.T) {
 			f, id, withdrawn, reason, cause := storedWithdrawal(t, row)
 			c := f.l.Changes[id]
 			status := "unresolved"
-			if row.Prior == "pending" {
+			if row.Prior == "pending" || row.Prior == "unconcluded" {
 				status = "pending"
 			}
 			if c.Status != status || c.Reason != reason || c.Cause != cause {
@@ -217,6 +218,10 @@ func TestWithdrawalReachesEveryStoredCopy(t *testing.T) {
 				f.gc.SetReceipt(c.ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "failed"}})
 			}
 			f.gc.CityNotRunning = false
+			if row.Prior == "unconcluded" {
+				// Past gc's hour the lost turn is posted once more.
+				f.now = f.now.Add(f.p.opts.PendingDeadline + time.Minute)
+			}
 			for i := 0; i < 3; i++ {
 				f.now = f.now.Add(10 * time.Second)
 				_ = f.p.Poll(context.Background())
@@ -225,6 +230,16 @@ func TestWithdrawalReachesEveryStoredCopy(t *testing.T) {
 				if strings.Contains(post.Text, withdrawn) {
 					t.Errorf("withdrawn text POSTed after withdrawal: %q", post.Text)
 				}
+			}
+			marked := 0
+			for _, post := range f.gc.Inbound()[start:] {
+				if strings.HasPrefix(post.Text, "[possible repeat]") {
+					marked++
+				}
+			}
+			// The members that are left go once more, whoever owns the turn now.
+			if want := row.Prior == "unconcluded" && row.Form == "merged"; (marked == 1) != want || marked > 1 {
+				t.Errorf("%d marked copies after the withdrawal, prior %s, form %s", marked, row.Prior, row.Form)
 			}
 			t.Logf("ROW %s prior=%s reason=%q owner_event_empty=%v replay_copy_empty=%v later_posts=%d", row.Name, status, reason, c.Event == "", f.l.Unresolved[id] == nil || f.l.Unresolved[id].Event == "", len(f.gc.Inbound())-start)
 		})

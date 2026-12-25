@@ -1,6 +1,7 @@
 package inbound
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,7 +64,16 @@ func (p *Processor) raise(ctx context.Context) {
 		if c == nil || !p.dueRaise(current, c, now) {
 			continue
 		}
-		if err := p.opts.Raise(ctx, p.report(current, c, now)); err != nil {
+		// A message that waits is news for the seat that owns the room. One that
+		// ended is for the identity's agent, except that a withdrawal only ends
+		// what an earlier mail said, wherever that one went.
+		to := ""
+		if c.Status != "unresolved" {
+			to = p.seat(ctx, current, c.Space)
+		} else if c.Cause == causeWithdrawn {
+			to = c.RaisedTo
+		}
+		if err := p.opts.Raise(ctx, p.report(current, c, now, to)); err != nil {
 			p.raiseTried[c.ID] = p.opts.Now()
 			cause := RaiseFailure("mail_exit")
 			var failure RaiseFailure
@@ -92,7 +102,7 @@ func (p *Processor) raise(ctx context.Context) {
 				}
 				marked = true
 				if record.Raised.IsZero() {
-					record.Raised = at
+					record.Raised, record.RaisedTo = at, to
 				}
 				if ended && record.RaisedEnd.IsZero() {
 					record.RaisedEnd = at
@@ -120,9 +130,11 @@ func (p *Processor) raise(ctx context.Context) {
 //     earlier one is named in the mail of the first of them whose mail
 //     covers it (covers), not mailed on its own; the live order test decides
 //     it, never the stored cause word. A pending change holds nothing back
-//     and is mailed on its own.
+//     and is mailed on its own, but the changes gc has queued for one room's
+//     seat wait for one thing: the first of them is mailed for all.
 //   - Once when it ends unresolved with a cause, unless its waiting mail, in
-//     this life, named the retry bound that ended it. A withdrawn message is
+//     this life, named the retry bound that ended it to the same agent: a
+//     waiting mail to the room's seat told the identity's agent nothing. A withdrawn message is
 //     mailed only to end a waiting mail of this life, which said it would
 //     still arrive. An unresolved row from before causes is never mailed.
 func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Time) bool {
@@ -134,7 +146,7 @@ func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Ti
 		if !c.Raised.IsZero() || now.Sub(WaitingSince(c)) < p.opts.StuckAfter {
 			return false
 		}
-		return c.Status == "pending" || !coveredAhead(l, c)
+		return (c.Status == "pending" && !IsQueued(c)) || !coveredAhead(l, c)
 	case "unresolved":
 		if c.Cause == "" || !c.RaisedEnd.IsZero() {
 			return false
@@ -142,7 +154,7 @@ func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Ti
 		if c.Cause == causeWithdrawn {
 			return waitingMailed(c)
 		}
-		return !waitingMailed(c) || c.Reason != reasonRetryBound
+		return !waitingMailed(c) || c.Reason != reasonRetryBound || c.RaisedTo != ""
 	}
 	return false
 }
@@ -164,13 +176,19 @@ func WaitingSince(c *ledger.ChangeState) time.Time {
 	return c.Created
 }
 
-// coveredAhead reports whether an earlier change of c's space in intent will
+// waitsAlike reports whether two changes of one space wait for the same thing:
+// both in intent, or both in gc's queue for the room's seat.
+func waitsAlike(a, b *ledger.ChangeState) bool {
+	return a.Space == b.Space && a.ID != b.ID && ((a.Status == "intent" && b.Status == "intent") || (IsQueued(a) && IsQueued(b)))
+}
+
+// coveredAhead reports whether an earlier change that waits as c does will
 // name c in its mail, or did: one never mailed (it is older than c, so it is
 // due first) or one mailed in its current life. A replayed change mailed only
 // in an earlier life covers nothing, so the changes behind it are mailed.
 func coveredAhead(l *ledger.Ledger, c *ledger.ChangeState) bool {
 	for _, other := range l.Changes {
-		if other.Space == c.Space && other.ID != c.ID && other.Status == "intent" && earlier(other, c) && (other.Raised.IsZero() || waitingMailed(other)) {
+		if waitsAlike(other, c) && earlier(other, c) && (other.Raised.IsZero() || waitingMailed(other)) {
 			return true
 		}
 	}
@@ -186,12 +204,12 @@ func (p *Processor) dueRaise(l *ledger.Ledger, c *ledger.ChangeState, now time.T
 	return !ok || now.Sub(tried) >= raiseRetry
 }
 
-// behind counts the changes of c's space that are in intent and later than
-// c: the messages that wait for c to land.
+// behind counts the later changes that wait as c does: for c to land, or
+// with it in gc's queue.
 func behind(l *ledger.Ledger, c *ledger.ChangeState) int {
 	n := 0
 	for _, other := range l.Changes {
-		if other.Space == c.Space && other.ID != c.ID && other.Status == "intent" && earlier(c, other) {
+		if waitsAlike(other, c) && earlier(c, other) {
 			n++
 		}
 	}
@@ -215,18 +233,24 @@ var causeMeaning = map[string]string{
 	causeBehindEarlier:      "an earlier message of the same space has not landed yet",
 	causeHeld:               "gc holds the delivery and needs an operator; check the agent's session before a replay",
 	causeWithdrawn:          "the sender deleted or edited the message in Chat before it was delivered",
+	causeQueuedUnseen:       "gc took the message into its queue for the agent's session, and that session's log does not show it",
 	causeUnknown:            "the outcome is not known; the reason says why",
 }
 
 // report writes the mail for one change. It names ids, times and commands
 // only: never the message's text, the sender or gc's error text, because a
-// Chat message reaches the agent only as a framed turn.
-func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Time) Raise {
+// Chat message reaches the agent only as a framed turn. to is the room's seat,
+// or empty for the identity's agent.
+func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Time, to string) Raise {
 	thread := ""
 	if m := l.Messages[c.Message]; m != nil {
 		thread = m.Thread
 	}
-	waiting := c.Status != "unresolved"
+	waiting, queued := c.Status != "unresolved", IsQueued(c)
+	earlierMail := "An earlier mail"
+	if c.RaisedTo != "" && c.RaisedTo != to {
+		earlierMail += " to " + c.RaisedTo
+	}
 	// The one mail that follows a waiting mail, when the message ended.
 	second := !waiting && !c.Raised.IsZero()
 	// A head released from behind an earlier message keeps that word until
@@ -239,14 +263,14 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	case waiting:
 		b.WriteString("A Google Chat message has not reached the agent yet. The gchat adapter keeps it and keeps trying.\n\n")
 	case second && c.Cause == causeWithdrawn:
-		b.WriteString("An earlier mail said this Google Chat message was waiting and would still be delivered. Its sender withdrew it: the message was deleted or edited in Chat, and the gchat adapter will not deliver it. An edit arrives as its own message.\n\n")
+		b.WriteString(earlierMail + " said this Google Chat message was waiting and would still be delivered. Its sender withdrew it: the message was deleted or edited in Chat, and the gchat adapter will not deliver it. An edit arrives as its own message.\n\n")
 	case second:
 		ended := "It has ended unresolved"
 		if !waitingMailed(c) {
 			// The waiting mail was of the life before a replay.
 			ended = "It was replayed since (gc gchat resolve --replay), and the replay has ended unresolved"
 		}
-		b.WriteString("An earlier mail said this Google Chat message was waiting and would still be delivered. " + ended + ": the gchat adapter has stopped trying and will not deliver it again on its own. Whether it reached the agent is in the cause and reason below. It waits for an operator.\n\n")
+		b.WriteString(earlierMail + " said this Google Chat message was waiting and would still be delivered. " + ended + ": the gchat adapter has stopped trying and will not deliver it again on its own. Whether it reached the agent is in the cause and reason below. It waits for an operator.\n\n")
 	default:
 		b.WriteString("A Google Chat message did not reach the agent, and the gchat adapter has stopped trying. It waits for an operator.\n\n")
 	}
@@ -258,6 +282,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	line("Delivery ID", c.ID)
 	line("Recorded", c.Created.UTC().Format(time.RFC3339))
 	switch {
+	case queued:
+		line("State", "in gc's queue for the agent's session since "+c.QueuedAt.UTC().Format(time.RFC3339)+" (held, not lost)")
 	case c.Status == "pending":
 		line("State", "waiting for gc's receipt (pending)")
 	case waiting:
@@ -266,6 +292,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 		line("State", "unresolved")
 	}
 	switch {
+	case queued:
+		line("Cause", "none (gc hands the message over at the session's next safe moment, as when a restart is done)")
 	case c.Cause == "" && c.Status == "pending":
 		line("Cause", "none (gc has the message and has not concluded its delivery)")
 	case c.Cause == "" || staleBehind:
@@ -295,11 +323,19 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	if waiting {
 		line("POSTs made", strconv.Itoa(c.Attempts))
 		bound := stop + " (" + hours(p.opts.RetryBound) + " after it was recorded)"
-		if c.Status == "pending" {
+		if queued && c.RepeatOf == "" {
+			line("Posted once more", "after "+c.QueuedAt.Add(p.opts.PendingDeadline+time.Minute).UTC().Format(time.RFC3339)+", with a line that it may be a repeat, if the session works on and its log still does not show the message")
+		} else if c.Status == "pending" && !queued {
 			line("Receipt awaited until", sentAt(c).Add(p.opts.PendingDeadline).UTC().Format(time.RFC3339))
 			bound += ", if gc then answers that it was not delivered"
 		}
 		line("Retrying until", bound)
+	}
+	if n := behind(l, c); queued && n > 0 {
+		line("Queued with it", fmt.Sprintf("%d later messages of this space, the count when this mail was sent; gc gchat status lists them", n))
+	}
+	if !waiting && c.Cause != causeWithdrawn {
+		line("Where its text lies", "in Google Chat (the read command below), and in the adapter's ledger "+cmp.Or(p.opts.LedgerPath, p.opts.Config.Endpoints.StateFile)+" under this delivery ID")
 	}
 	if c.Status == "intent" {
 		// The head of its space: the later messages of the space wait for it.
@@ -327,13 +363,19 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	b.WriteString("If it is not there (an edit or a reaction on an older message), run the same command without --since.\n")
 	b.WriteString("Every delivery the adapter holds: gc gchat status\n")
 	if waiting {
-		if c.Status == "pending" {
+		if queued {
+			b.WriteString("gc has the message. It ")
+		} else if c.Status == "pending" {
 			b.WriteString("gc has the message, and it may already be in the agent's session. If gc reports that it was not delivered, the adapter tries again, and the message ")
 		} else {
 			b.WriteString("The message ")
 		}
 		b.WriteString("will still be delivered to the agent when its session clears, with the same delivery ID. An agent that acts on it now from Chat history must not act on it again when it arrives.\n")
-		b.WriteString("No further mail is sent while it waits. If it ends unresolved for a reason other than this bound, one more mail says so. If it has not landed by " + stop + ", gc gchat status lists it for gc gchat resolve.\n")
+		if to != "" {
+			b.WriteString("No further mail is sent while it waits. If it ends undelivered, one mail goes to " + p.opts.Config.Identity().Agent + ", and gc gchat status lists it for gc gchat resolve.\n")
+		} else {
+			b.WriteString("No further mail is sent while it waits. If it ends unresolved for a reason other than this bound, one more mail says so. If it has not landed by " + stop + ", gc gchat status lists it for gc gchat resolve.\n")
+		}
 	} else if c.Cause == causeWithdrawn {
 		b.WriteString("Nothing to deliver. gc gchat resolve " + c.ID + " --accept clears it from gc gchat status.\n")
 	} else {
@@ -345,5 +387,5 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 		b.WriteString("  gc gchat resolve " + c.ID + " --replay posts it again. A replay can duplicate a turn whose first outcome is unknown.\n")
 	}
 	b.WriteString("\nThis mail never carries the message's text or its sender; read them in Chat with the command above.\n")
-	return Raise{ID: c.ID, Space: c.Space, Thread: thread, Message: c.Message, Body: b.String(), Ended: !waiting, Recorded: c.Created}
+	return Raise{ID: c.ID, Space: c.Space, Thread: thread, Message: c.Message, Body: b.String(), To: to, Ended: !waiting, Recorded: c.Created}
 }

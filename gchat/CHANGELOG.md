@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- A message that comes while its agent's session restarts, or cannot take a
+  paste, is no longer given up as `receipt concluded with pending delivery`.
+  gc keeps such a message in its own queue for the session, so the adapter
+  holds it and looks for it in the session's log. Shown there, it is
+  delivered. If the session works on without it past the hour in which gc
+  refuses a second copy, it is posted once more under a `[possible repeat]`
+  line. If that copy does not show either, or after 24 hours, one mail to the
+  identity's agent names the room, the message and where its text lies.
+- The mail about a waiting message goes to the agent the space is routed to,
+  and to the identity's agent when there is none. Messages queued for one
+  session get one mail. `gc gchat status` counts the held ones as `queued`,
+  apart from the `unresolved`.
 - When Google refuses an answer, a file, a reaction or `join` in a person's first direct chat because the chat still waits for one press of Accept in Google Chat, the command says so and names the steps, in place of a bare `auth` or `not_available`. This holds for a direct chat with a message in it and no answer ever out, and not for a refusal Google marks as a scope, a policy or an API that is off. The failure kinds, `join`'s result words and the calls to Google are unchanged. A sentence of Google's not known for such a chat is logged with names, addresses and ids masked. The Google Chat skill names the sign and the way through.
 - A finished send keeps no post text in the state file, only a SHA-256 digest of it. The text goes in the save that ends the send; a send still to be posted or recorded keeps it. Once it is gone, a retry with the same key must bring the same text to post or record what is left; another text is refused as `permanent`. Records finished before this change stay as they are.
 - A Markdown link in a message reads `label: address`, or the bare address
