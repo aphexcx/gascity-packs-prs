@@ -70,8 +70,10 @@ def read_json(folder, name, without):
 
 
 def write_json(folder, name, what):
-    with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+    path = os.path.join(folder, name)
+    with open(path + ".new", "w", encoding="utf-8") as f:
         json.dump(what, f, indent=1)
+    os.replace(path + ".new", path)
 
 
 def forget(folder, *names):
@@ -357,12 +359,14 @@ def go_on(folder, a):
         raise SystemExit("REFUSED: --key is no letter and no key that leaves the window, and --expect is not empty.")
     connect(folder, s)
     # after a stop the texts of the task still hold, because they protect; the keys are a permission and are named anew each time
-    t = {"expect": a.expect or (task(folder)["expect"] if stop_note(folder) else []), "keys": keys}
+    before = task(folder)
+    t = {"expect": a.expect or (before["expect"] if stop_note(folder) else []), "keys": keys}
+    write_json(folder, TASK, t)  # before the stop is lifted: nothing may work with the keys of the request before
     try:
         caller(folder, no_call).go_on(a.who, a.words, said)
     except careful.TooOld as e:
+        write_json(folder, TASK, before)
         raise SystemExit("REFUSED, still stopped: %s. Only a person who knows of the stop can lift it." % e)
-    write_json(folder, TASK, t)
     print("It may work, in the words of %s. Has to stand on the screen before anything is typed: %s. Keys beside the ones that only move: %s."
           % (a.who, ", ".join(t["expect"]) or "nothing named", ", ".join(t["keys"]) or "none"))
     return 0
