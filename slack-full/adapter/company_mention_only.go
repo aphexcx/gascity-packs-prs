@@ -475,7 +475,7 @@ func (g *companyGateway) recordMentionOnlyOpen(origin ReceiptOrigin, t mentionOn
 			pending := slices.Clone(cur.MentionOnlyPending)
 			for i := range pending {
 				if t.binding.matchesSession(pending[i].SessionID) {
-					pending[i].TypedAt, pending[i].TypedInto, pending[i].Told = t.open.typedAt, t.open.typedInto, t.open.told
+					pending[i].TypedAt, pending[i].TypedInto, pending[i].Told = t.open.typedAt.UTC(), t.open.typedInto, t.open.told
 				}
 			}
 			cur.MentionOnlyPending = pending

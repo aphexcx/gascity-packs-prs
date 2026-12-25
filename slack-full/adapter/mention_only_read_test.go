@@ -169,6 +169,13 @@ func TestMentionOnlyUnreadLineIsOneMail(t *testing.T) {
 		if sent := l.mails.all(); len(sent) != 1 {
 			t.Fatalf("durable=%t: %d mails after the stop, want still 1", durable, len(sent))
 		}
+		// The next start would not know of a sign, and not take it off again.
+		mentionOnlyFailures.mu.Lock()
+		signed := len(mentionOnlyFailures.m)
+		mentionOnlyFailures.mu.Unlock()
+		if signed != 0 {
+			t.Errorf("durable=%t: the stop put a warning sign on a line the next start goes on with", durable)
+		}
 		run := adapterRun
 		adapterRun = "another run"
 		step()

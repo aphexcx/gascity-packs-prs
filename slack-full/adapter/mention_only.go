@@ -1152,16 +1152,22 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 		o.add(deliverMentionOnlyOutcomes(cfg, again, inbound, lane))
 	}
 	stopped := cfg.draining != nil && cfg.draining.Load()
+	// The next start goes on with a line that was typed: the lane by the receipt,
+	// or the observer of ingested lines, which finds it in the journal. It would
+	// not know of a sign that this run set, and not take it off again.
+	carriedOn := func(t mentionOnlyTarget) bool {
+		observed := cfg.inboundJournal != nil && !ingestionObserverDisabled()
+		return stopped && t.open != nil && t.open.typed() && (lane.durable || observed)
+	}
 	for _, t := range o.uncertain {
-		markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
+		if !carriedOn(t) {
+			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
+		}
 		cfg.channelClaims.forget(t.claimKey(channel, ts)) // a waiting twin ends too
 	}
 	for _, t := range append(slices.Clone(o.failed), o.uncertain...) {
-		// The next start goes on with it: the lane by the receipt, or the
-		// observer of ingested lines, which finds a typed one in the journal.
-		observed := t.open != nil && t.open.typed() && cfg.inboundJournal != nil && !ingestionObserverDisabled()
-		if stopped && (lane.durable || observed) {
-			lane.lost(t)
+		if carriedOn(t) || (stopped && lane.durable) {
+			lane.lost(t) // the next start goes on with it
 			continue
 		}
 		lane.ended(cfg, t, inbound, t.detail, t.open != nil && !t.open.postedAt.IsZero())
