@@ -1,0 +1,2 @@
+description = "Say what is set, whether it may work, and who has the PC"
+run = "run.sh"

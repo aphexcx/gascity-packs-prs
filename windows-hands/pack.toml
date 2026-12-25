@@ -1,0 +1,12 @@
+# windows-hands: an assistant works on ONE Windows PC, through Windows-MCP on
+# that PC. The limit of this version: a PC that nobody else uses while the
+# assistant works, with made-up data only. README.md says why, and what the
+# commands enforce of it.
+#
+# No service: each command opens the road when it needs it (an SSH tunnel
+# inside the office's own network) and the road stays until "end".
+[pack]
+name = "windows-hands"
+version = "0.1.0"
+schema = 2
+description = "An assistant's hands on one Windows PC of its own, with made-up data only: it looks, clicks and types, and stops when a person wants the PC."

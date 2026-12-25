@@ -1,0 +1,2 @@
+description = "Take one picture of the PC's screen"
+run = "run.sh"

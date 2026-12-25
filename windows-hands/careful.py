@@ -5,7 +5,9 @@ on the same file take turns. It runs on our side (Linux or macOS), never on the 
 AT THE START OF A JOB the wiring passes the person's request through go_on too: a person whose hands are still on the PC is waited for only
 in the minute after a go_on; at any other moment a person at work is a stop, and so is a person who was there since our last step.
 WHY IT GIVES THE PC BACK AFTER EVERY ACT: while the program holds the PC it sees a touchpad and ordinary keys and says nothing of them. Once it
-has let go, what it saw in the last ten seconds (its idle_timeout_seconds) counts as a person. Its leave to work stays until a person comes.
+has let go, by its code what it saw in the last idle_timeout_seconds counts as a person. ON A REAL LAPTOP THAT DID NOT HOLD FOR A FINGER: ten taps
+on the touch screen while it held the PC left no trace (2026-12-25). A touch between two acts is noticed; for a touchpad inside an act it is not
+known yet. Its leave to work stays until a person comes.
 HOW IT KNOWS OF A PERSON WHO HAS GONE AGAIN: the program counts every change of who has the PC ("generation"). Holding it and giving it back are
 two; any other count since we left was not us."""
 import contextlib
@@ -146,6 +148,11 @@ class Careful:
                 step()
         raise Stopped(line)
 
+    def stop(self, line):
+        """A person's stop, from any process and at any moment. It waits for no turn: an act that is under way ends, and the next one finds the note."""
+        with contextlib.suppress(Stopped):
+            self._stop(line)
+
     def _stop_if_no_control(self, is_error, text, half=""):
         m = is_error and NO_CONTROL.search(text)
         if not m:
@@ -177,7 +184,7 @@ class Careful:
         return seen
 
     def _last(self):
-        """go_on: the time of the last "go on", 0 once the person's hands are off. left: the program's count when we left the PC; None = not yet."""
+        """go_on: the time of the last "go on"; it counts only while left is None. left: the program's count when we left the PC; None = not yet."""
         if self.last is not None:
             return self.last
         try:
@@ -234,8 +241,6 @@ class Careful:
                 break
             self.sleep(2)
             state, why = self._who_has_it()
-        if self._last()["go_on"]:
-            self._remember(go_on=0)
         if state == "ready":
             return
         done = "My last step (%s) may have landed in the wrong place. " % tool if tool else "Nothing was pressed or typed. "

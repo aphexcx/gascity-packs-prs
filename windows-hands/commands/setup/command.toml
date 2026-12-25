@@ -1,0 +1,2 @@
+description = "Set up the one PC: a person's step, in two parts"
+run = "run.sh"

@@ -899,6 +899,8 @@ class WhatTheFifthReadFound(WithAStopFile):
         os.rmdir(self.file + ".last")
         c.act(*self.ACT)
         self.pc.somebody_comes_and_goes()
+        with self.assertRaises(careful.Stopped):  # what the memory held before the disk came back knows nothing of our last act
+            c.act(*self.ACT)
         careful.Careful(self.pc, self.said.append, self.file).go_on("Sam", "said to another process")
         self.assertEqual(c.act(*self.ACT), TYPED[1])
 

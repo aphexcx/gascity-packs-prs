@@ -1,0 +1,413 @@
+"""What gc windows-hands lets through and what it does not, over a stand-in for the PC (fake_pc.py)."""
+import contextlib
+import io
+import os
+import re
+import stat
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parent), str(HERE)]
+
+import careful  # noqa: E402
+import eyes  # noqa: E402
+import road  # noqa: E402
+import tool  # noqa: E402
+from fake_pc import FakePC  # noqa: E402
+
+SETUP = {"--host": "192.168.1.40", "--user": "Hands", "--from-mac": "192.168.1.20", "--window": "Demo Clinic", "--demo": "DEMO DATA",
+         "--who": "Sam", "--words": "nobody else uses it, all made up"}
+
+
+def later(seconds=0):
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.pc = FakePC()
+        self.addCleanup(self.pc.close)
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.folder = Path(t.name, "state")
+        for p in (mock.patch.dict(os.environ, GC_PACK_STATE_DIR=str(self.folder)), mock.patch.object(road.Road, "open", lambda r: self.pc.path),
+                  mock.patch.object(road.Road, "close", lambda r: None), mock.patch.object(careful.time, "sleep", lambda s: None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_tool(self, *words):
+        """(exit code, everything it printed)"""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
+                code = tool.main(list(words))
+            except SystemExit as e:
+                return "refused", str(e.code) + out.getvalue()
+        return code, out.getvalue()
+
+    def set_up(self, **other):
+        words = {**SETUP, **{"--" + k.replace("_", "-"): v for k, v in other.items()}}
+        return self.run_tool("setup", *["%s=%s" % (k, v) for k, v in words.items() if v is not None])
+
+    def go_on(self, *more):
+        return self.run_tool("go-on", "--who", "Sam", "--words", "register one", "--when", later(1), *more)
+
+    def ready(self, *more):
+        self.assertEqual(self.set_up()[0], 0)
+        self.assertEqual(self.go_on(*more)[0], 0)
+        self.pc.calls.clear()
+
+
+class SetUp(Case):
+    def test_every_word_of_the_person_is_needed(self):
+        for name in SETUP:
+            code, said = self.set_up(**{name[2:].replace("-", "_"): None})
+            self.assertEqual(code, "refused")
+            self.assertIn(name, said)
+        self.assertFalse((self.folder / "settings.json").exists())
+
+    def test_only_an_office_network(self):
+        for address in ("8.8.8.8", "100.64.1.2", "127.0.0.1", "pc.example.com", "fe80::1", "-oProxyCommand=x"):
+            self.assertEqual(self.set_up(host=address)[0], "refused", address)
+            self.assertEqual(self.set_up(from_mac=address)[0], "refused", address)
+
+    def test_a_user_that_is_no_plain_name(self):
+        for user in ("a b", "x'; whoami", "-l", "a@b", ""):
+            self.assertEqual(self.set_up(user=user)[0], "refused", user)
+
+    def test_an_empty_mark_would_let_everything_through(self):
+        for name in ("demo", "window", "words", "who"):
+            self.assertEqual(self.set_up(**{name: "  "})[0], "refused", name)
+
+    def test_the_sheet_holds_the_public_half_only(self):
+        self.assertEqual(self.set_up()[0], 0)
+        sheet = (self.folder / "for-the-pc.md").read_text(encoding="utf-8")
+        self.assertIn((self.folder / "road-key.pub").read_text().split()[1], sheet)
+        self.assertNotIn("PRIVATE KEY", sheet)
+        self.assertNotRegex(sheet, r"%\(|%[sd]")
+        self.assertIn("AllowUsers hands@192.168.1.20", sheet)
+        self.assertEqual(sheet.count("-RemoteAddress 192.168.1.20"), 2)
+        self.assertEqual(stat.S_IMODE((self.folder / "road-key").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.folder.stat().st_mode), 0o700)
+
+    def test_nothing_works_before_a_person_asked(self):
+        self.set_up()
+        for words in (["look"], ["do", "click", "5", "5"]):
+            code, said = self.run_tool(*words)
+            self.assertEqual(code, tool.STOPPED)
+            self.assertIn("Nobody has asked", said)
+        self.assertEqual(self.pc.calls, [])
+
+    def test_a_new_set_up_wants_the_print_again(self):
+        self.set_up()
+        (self.folder / road.KNOWN).write_text("the PC before\n")
+        self.set_up()
+        self.assertFalse((self.folder / road.KNOWN).exists())
+
+    def test_no_set_up_at_all(self):
+        for words in (["look"], ["state"], ["stop"], ["end"], ["go-on", "--who", "S", "--words", "w", "--when", later()]):
+            self.assertEqual(self.run_tool(*words)[0], tool.NOT_SAFE, words)
+
+
+class GoOn(Case):
+    def test_an_older_message_does_not_lift_a_stop(self):
+        self.ready()
+        self.run_tool("stop", "--who", "Kim")
+        code, said = self.run_tool("go-on", "--who", "Sam", "--words", "register one", "--when", later(-60))
+        self.assertEqual(code, "refused")
+        self.assertIn("older than the stop", said)
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+    def test_a_request_from_before_the_set_up_begins_the_work(self):
+        self.set_up()
+        self.assertEqual(self.run_tool("go-on", "--who", "Sam", "--words", "register one", "--when", later(-3600))[0], 0)
+
+    def test_a_new_set_up_lifts_no_stop(self):
+        self.ready()
+        self.run_tool("stop", "--who", "Kim")
+        self.set_up()
+        self.assertIn("Kim said stop", self.run_tool("look")[1])
+        self.assertEqual(self.run_tool("go-on", "--who", "Sam", "--words", "register one", "--when", later(-60))[0], "refused")
+
+    def test_times_that_say_nothing(self):
+        self.set_up()
+        for when in ("", "now", "2026-12-25T09:00:02", later(3600)):
+            self.assertEqual(self.run_tool("go-on", "--who", "Sam", "--words", "go", "--when", when)[0], "refused", when)
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+    def test_not_without_a_name_and_words(self):
+        self.set_up()
+        for who, words in ((" ", "go"), ("Sam", " ")):
+            self.assertEqual(self.run_tool("go-on", "--who", who, "--words", words, "--when", later(1))[0], "refused")
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+
+class ThePCAsItHasToBe(Case):
+    def refused(self, word):
+        for words in (["look"], ["do", "click", "5", "5"]):
+            code, said = self.run_tool(*words)
+            self.assertEqual(code, tool.NOT_SAFE)
+            self.assertIn(word, said)
+        self.assertEqual([t for t, _ in self.pc.calls if t != "ControlStatus"], [])
+
+    def test_a_strong_tool_on_offer(self):
+        self.ready()
+        self.pc.tools.append("PowerShell")
+        self.refused("PowerShell")
+
+    def test_settings_that_do_not_watch_for_people(self):
+        self.ready()
+        for name, bad in (("policy", "relaxed"), ("idle", 10.0), ("enabled", False)):
+            good = getattr(self.pc, name)
+            setattr(self.pc, name, bad)
+            self.refused("strict")
+            setattr(self.pc, name, good)
+
+
+class Looking(Case):
+    def test_a_picture_for_this_user_only(self):
+        self.ready()
+        code, said = self.run_tool("look")
+        self.assertEqual(code, 0)
+        path = Path(re.fullmatch(r"picture: (.*)\n", said).group(1))
+        self.assertEqual(path.read_bytes(), b"\x89PNG the screen")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_only_the_newest_pictures_stay(self):
+        self.ready()
+        with mock.patch.object(tool, "PICTURES_KEPT", 2):
+            paths = [self.run_tool("look")[1].split()[1] for _ in range(4)]
+        self.assertEqual(sorted(str(p) for p in (self.folder / "pictures").iterdir()), paths[2:])
+
+    def test_another_window_is_not_shown(self):
+        self.ready()
+        self.pc.front = "Inbox - Demo Clinic"  # a title that holds the agreed words only further back
+        code, said = self.run_tool("look")
+        self.assertEqual(code, tool.WRONG_WINDOW)
+        self.assertNotIn("Inbox", said)
+        self.assertFalse((self.folder / "pictures").exists())
+
+    def test_the_pc_is_given_back(self):
+        self.ready()
+        self.run_tool("look")
+        self.assertEqual(self.pc.state, "ready")
+
+
+class Doing(Case):
+    def test_types_and_compares(self):
+        self.ready()
+        code, _ = self.run_tool("do", "type", "50", "50", '1-1/4" valve & {co}', "type", "50", "100", "ada")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.pc.fields, {(100, 100): '1-1/4" valve & {co}', (100, 200): "ada", (100, 300): ""})
+
+    def test_a_field_that_holds_something_is_left_alone(self):
+        """On the laptop 695.09 typed into a field that held it already became 695.009, and in a real program it would be somebody's record."""
+        self.ready()
+        for held in ("695.09", " "):
+            self.pc.fields[(100, 100)] = held
+            code, said = self.run_tool("do", "type", "50", "50", "695.09", "type", "50", "100", "next")
+            self.assertEqual(code, tool.FAILED)
+            self.assertIn("Step 1 of 2: the field is not empty, so nothing was typed there", said)
+            self.assertIn("picture:", said)
+            self.assertEqual((self.pc.fields[(100, 100)], self.pc.fields[(100, 200)]), (held, ""))
+        self.assertNotIn("Type", [t for t, _ in self.pc.acts()])
+
+    def test_a_field_that_took_other_letters(self):
+        self.ready()
+        typed = self.pc.on_type
+        self.pc.on_type = lambda a: typed({**a, "text": a["text"].replace("1", "l")})
+        code, said = self.run_tool("do", "type", "50", "50", "OI81957")
+        self.assertEqual(code, tool.FAILED)
+        self.assertIn("does not hold exactly what was typed", said)
+
+    def test_only_our_own_wrong_typing_can_be_emptied(self):
+        self.ready()
+        self.pc.fields[(100, 200)] = "somebody's record"
+        self.assertEqual(self.run_tool("do", "empty", "50", "100")[0], tool.FAILED)
+        typed = self.pc.on_type
+        self.pc.on_type = lambda a: typed({**a, "text": "x"})
+        self.assertEqual(self.run_tool("do", "type", "50", "50", "ada")[0], tool.FAILED)
+        self.pc.on_type = typed
+        self.assertEqual(self.run_tool("do", "empty", "50", "100")[0], tool.FAILED)
+        self.assertEqual(self.pc.fields[(100, 200)], "somebody's record")
+        self.assertEqual(self.run_tool("do", "empty", "50", "50")[0], 0)
+        self.assertEqual(self.pc.fields[(100, 100)], "")
+        self.assertEqual(self.run_tool("do", "type", "50", "50", "ada")[0], 0)
+        self.assertEqual(self.run_tool("do", "empty", "50", "50")[0], tool.FAILED)  # right now, so it is a record like any other
+        self.assertEqual(self.pc.fields[(100, 100)], "ada")
+
+    def test_a_field_that_cannot_be_copied_is_not_called_right(self):
+        self.ready()
+        self.pc.can_copy = False
+        code, said = self.run_tool("do", "type", "50", "50", "ada")
+        self.assertEqual(code, tool.FAILED)
+        self.assertIn("nobody has compared it", said)
+
+    def test_what_is_refused_before_anything_is_done(self):
+        self.ready()
+        for words in ("", "jump", "click 1", "click a b", "type 1 2", "empty 1 2 type 1 2 x", "key enter", "key delete", "key ctrl+s", "key a", "key tab " * 7):
+            self.assertEqual(self.run_tool("do", *words.split())[0], "refused", words)
+        for text in ("", "two\nlines", "a\ttab", "x" * 201):
+            self.assertEqual(self.run_tool("do", "type", "1", "2", text)[0], "refused", repr(text))
+        self.assertEqual(self.pc.calls, [])
+
+    def test_keys_that_no_request_can_allow(self):
+        self.set_up()
+        for key in ("win+r", "Alt+Tab", "ctrl+shift+esc", "WIN", "alt + esc", "a", ""):
+            self.assertEqual(self.go_on("--key", key)[0], "refused", key)
+
+    def test_the_text_that_has_to_stand_there(self):
+        self.ready("--expect", "Test Patient", "--expect", "Tooth 14", "--key", "enter")
+        self.pc.seen = "DEMO DATA, Test Patient, Tooth 14"
+        self.assertEqual(self.run_tool("do", "type", "50", "50", "ada", "key", "enter")[0], 0)
+        self.pc.seen = "DEMO DATA, Test Patient"
+        self.assertEqual(self.run_tool("do", "click", "9", "9")[0], 0)  # a click may be what opens the record
+        self.pc.calls.clear()
+        code, said = self.run_tool("do", "key", "enter")
+        self.assertEqual((code, self.pc.acts()), (tool.STOPPED, []))
+        self.assertIn("(Tooth 14)", said)
+        self.pc.seen = "DEMO DATA, Test Patient, Tooth 14"
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+    def test_a_go_on_keeps_the_task_and_a_new_task_replaces_it(self):
+        self.ready("--expect", "Test Patient", "--key", "enter")
+        self.run_tool("stop")
+        self.assertIn("Test Patient", self.go_on()[1])
+        said = self.go_on("--key", "ctrl+s")[1]
+        self.assertNotIn("Test Patient", said)
+        self.assertNotIn("enter", said)
+
+    def test_six_steps_and_the_keys_of_the_request(self):
+        self.ready("--key", "ctrl+s", "--key", "Enter", "--key", "ctrl+tab", "--key", "esc")
+        self.assertEqual(self.run_tool("do", *"key tab key ctrl+s key enter key ctrl+tab key esc click 5 6".split())[0], 0)
+        self.assertEqual(self.pc.acts()[-1], ("Click", {"loc": [10, 12]}))
+
+    def test_nothing_is_pressed_in_another_window(self):
+        self.ready()
+        self.pc.front = "Notepad"
+        code, said = self.run_tool("do", "click", "5", "5")
+        self.assertEqual((code, self.pc.acts()), (tool.WRONG_WINDOW, []))
+        self.assertIn("0 of 1", said)
+
+    def test_a_window_that_comes_in_the_middle(self):
+        self.ready()
+        self.pc.before[1] = [lambda: setattr(self.pc, "front", "Notepad")]
+        code, said = self.run_tool("do", "click", "5", "5", "click", "6", "6")
+        self.assertEqual((code, len(self.pc.acts())), (tool.WRONG_WINDOW, 1))
+        self.assertIn("1 of 2", said)
+
+    def test_front_brings_the_agreed_window(self):
+        self.ready()
+        self.pc.front = "Notepad"
+        self.assertEqual(self.run_tool("do", "front", "click", "5", "5")[0], 0)
+        self.assertEqual(self.pc.acts()[0], ("App", {"mode": "switch", "name": "Demo Clinic"}))
+
+    def test_without_the_mark_of_the_made_up_data_it_stops_for_good(self):
+        self.ready()
+        self.pc.seen = "Mrs Real"
+        code, said = self.run_tool("do", "click", "5", "5")
+        self.assertEqual((code, self.pc.acts()), (tool.STOPPED, []))
+        self.assertNotIn("Mrs Real", said)
+        self.pc.seen = "DEMO DATA"
+        self.pc.calls.clear()
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+        self.assertEqual(self.pc.calls, [])
+        self.assertEqual(list(self.folder.glob("pictures/*")), [])
+
+
+class Stopping(Case):
+    def test_a_person_at_the_pc(self):
+        self.ready()
+        self.pc.before[1] = [lambda: self.pc.now("user")]
+        code, _ = self.run_tool("do", "click", "5", "5", "click", "6", "6")
+        self.assertEqual((code, len(self.pc.acts())), (tool.STOPPED, 1))
+        self.pc.now("ready")
+        self.pc.calls.clear()
+        self.assertEqual(self.run_tool("do", "click", "5", "5")[0], tool.STOPPED)
+        self.assertEqual(self.pc.calls, [])
+
+    def test_a_stop_from_somewhere_else_in_the_middle(self):
+        self.ready()
+        c = tool.caller(str(self.folder), tool.no_call)
+        self.pc.before[1] = [lambda: c.stop("Kim said stop.")]
+        code, said = self.run_tool("do", "click", "5", "5", "click", "6", "6")
+        self.assertEqual((code, len(self.pc.acts())), (tool.STOPPED, 1))
+        self.assertIn("Kim said stop", said)
+
+    def test_a_stop_holds_without_the_pc(self):
+        self.ready()
+        with mock.patch.object(road.Road, "open", side_effect=road.NoRoad("off")):
+            code, said = self.run_tool("stop")
+        self.assertEqual(code, 0)
+        self.assertIn("could not be reached", said)
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+    def test_a_stop_that_cannot_be_written_is_not_called_one(self):
+        self.ready()
+        with mock.patch.object(careful.Careful, "_write", side_effect=OSError("full")):
+            code, said = self.run_tool("stop")
+        self.assertEqual(code, tool.NOT_SAFE)
+        self.assertIn("at the PC", said)
+
+    def test_the_line_breaks_in_the_middle(self):
+        self.ready()
+        self.pc.before[1] = [lambda: "the line breaks"]
+        code, said = self.run_tool("do", "click", "5", "5")
+        self.assertEqual(code, tool.NOT_SAFE)
+        self.assertIn("look before anything else", said)
+
+    def test_the_end(self):
+        self.ready()
+        self.run_tool("look")
+        self.assertEqual(self.run_tool("end")[0], 0)
+        self.assertEqual([p.name for p in self.folder.iterdir() if "road" in p.name], [])
+        self.assertEqual(list((self.folder / "pictures").iterdir()), [])
+        self.assertIn("THE ROAD IS GONE", (self.folder / "off-the-pc.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+
+class WhoseEyes(Case):
+    def test_everything_of_the_screen_goes_through_the_eyes(self):
+        """With other eyes nothing of the screen may reach the assistant: neither a title, nor a text, nor the path of a picture."""
+        self.ready()
+        self.pc.front = "Demo Clinic - Mrs Example"
+
+        def scenes():
+            yield ["look"]
+            yield ["do", "type", "50", "50", "ada"]
+            self.pc.fields[(100, 200)] = "old"
+            yield ["do", "type", "50", "100", "ada"]
+            self.pc.on_shortcut = lambda a: 1 / 0
+            yield ["do", "key", "tab"]
+            yield ["state"]
+            self.pc.seen = "other"
+            yield ["look"]
+            yield ["state"]
+
+        seen = []
+        with mock.patch.object(eyes, "picture", seen.append), mock.patch.object(eyes, "words", seen.append):
+            for words in scenes():
+                _, said = self.run_tool(*words)
+                for bad in ("Mrs Example", "picture", "STOPPED", "FAILED"):
+                    self.assertNotIn(bad, said, words)
+        self.assertEqual(len(seen), 8, seen)
+
+
+class ThePack(unittest.TestCase):
+    def test_every_command_is_there_and_says_its_own_name(self):
+        verbs = {"setup", "state", "look", "do", "go-on", "stop", "end"}
+        self.assertEqual({p.name for p in (HERE.parent / "commands").iterdir()}, verbs)
+        for verb in verbs:
+            folder = HERE.parent / "commands" / verb
+            self.assertIn('/tool.py" %s "$@"' % verb, (folder / "run.sh").read_text())
+            self.assertTrue(os.access(folder / "run.sh", os.X_OK))
+            self.assertIn("Usage: gc windows-hands %s" % verb, (folder / "help.md").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()
