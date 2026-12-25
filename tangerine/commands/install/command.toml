@@ -1,0 +1,2 @@
+description = "Build the pinned Tangerine release and set up its store in this city"
+run = "run.sh"

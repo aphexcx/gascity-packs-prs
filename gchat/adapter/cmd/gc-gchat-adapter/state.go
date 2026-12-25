@@ -56,7 +56,7 @@ func runState(ctx context.Context, args []string, stdout, stderr io.Writer, gete
 			return 1
 		}
 	} else {
-		fmt.Fprintln(stderr, "warning: "+resetWarning)
+		fmt.Fprintln(stderr, "warning: "+cfg.Hint(resetWarning))
 	}
 	if err := changeState(ctx, cfg, action, backup, force); err != nil {
 		fmt.Fprintln(stderr, err)

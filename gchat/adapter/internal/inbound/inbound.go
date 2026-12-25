@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/catchup/queue"
 	"gchat-adapter/internal/chat"
@@ -37,7 +39,9 @@ import (
 )
 
 type Options struct {
-	Ack         *ack.Service
+	Ack *ack.Service
+	// Accounts knows the city's other Google Chat services; nil means none.
+	Accounts    *accounts.Book
 	NeverSilent *neversilent.Engine
 	Config      *config.Config
 	Ledger      *ledger.Ledger
@@ -111,6 +115,9 @@ type Raise struct {
 	Thread  string
 	Message string
 	Body    string
+	// To is the seat that owns the room, for a mail about a message that
+	// still waits. It is empty for the identity's agent.
+	To string
 	// Ended marks a mail that says the message ended unresolved. It has its
 	// own dedup key: a waiting mail of the same message may have reached gc
 	// with its result lost, and gc drops a mail whose key is still live.
@@ -125,12 +132,16 @@ type Raise struct {
 // so a send whose result was lost stays one mail at gc. A replay's life has
 // keys of its own: gc drops a send whose key is still live, and a key of the
 // earlier life must not drop a mail of the replay (gp-t542). The hash keeps
-// the change ID out of the key.
+// the change ID out of the key. A mail to the room's seat has its own key, so
+// a failed one does not drop the same mail to the identity's agent.
 func (r Raise) DedupKey() string {
 	sum := sha256.Sum256([]byte(r.ID + "\x00" + r.Recorded.UTC().Format(time.RFC3339Nano)))
 	key := fmt.Sprintf("delivery:%x", sum)
 	if r.Ended {
 		key += ":ended"
+	}
+	if r.To != "" {
+		key += ":seat"
 	}
 	return key
 }
@@ -150,6 +161,11 @@ type Processor struct {
 	windowChanged chan struct{}
 	windowWait    func(context.Context, time.Duration, <-chan struct{}) error
 	recoverHeld   map[string]bool
+	// lookMu serializes the looks at the logs of sessions with queued changes.
+	// looked is the end of the latest look at each, unread the first of the
+	// failed looks since a good one; process memory only.
+	lookMu         sync.Mutex
+	looked, unread map[string]time.Time
 	// ownThreadScan is ownThreadReply, the scan of the ledger for the
 	// identity's earlier post in a thread; tests count its calls.
 	ownThreadScan func(*ledger.Ledger, *api.Message) bool
@@ -206,7 +222,7 @@ func New(opts Options) (*Processor, error) {
 		opts.Save = func(l *ledger.Ledger) error { return l.Save(opts.LedgerPath) }
 	}
 	p := &Processor{opts: opts, gate: make(chan struct{}, 1), wait: wait, raiseTried: map[string]time.Time{}, unanswered: make(map[string]time.Time),
-		windowChanged: make(chan struct{}, 1), windowWait: windowWait, recoverHeld: map[string]bool{}, ownThreadScan: ownThreadReply}
+		windowChanged: make(chan struct{}, 1), windowWait: windowWait, recoverHeld: map[string]bool{}, looked: map[string]time.Time{}, unread: map[string]time.Time{}, ownThreadScan: ownThreadReply}
 	opts.LedgerMu.Lock()
 	for id, c := range opts.Ledger.Changes {
 		if isHeld(c) {
@@ -242,10 +258,11 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 	if id == "" {
 		return nil
 	}
+	peers := p.opts.Accounts.Peers()
 	var deferred map[int]func()
 	for i, c := range ev.Changes {
 		m := c.Message
-		if c.Kind != "message.created" || m == nil || m.Sender == nil || m.Sender.Type == "BOT" || m.Sender.Name == id {
+		if c.Kind != "message.created" || m == nil || m.Sender == nil || m.Sender.Type == "BOT" || m.Sender.Name == id || accounts.Ours(peers, m.Sender.Name) {
 			continue
 		}
 		p.opts.LedgerMu.Lock()
@@ -298,7 +315,9 @@ func (p *Processor) observeArrivals(ev *puller.Event) map[int]func() {
 			}
 			p.opts.Ack.Observe(in)
 		}
-		if admitted {
+		// With a second account, only the one that tells the city of the
+		// message reacts to it, so the reaction waits for that decision.
+		if admitted && len(peers) == 0 {
 			go observe()
 		} else {
 			if deferred == nil {
@@ -387,14 +406,17 @@ func (p *Processor) handle(ctx context.Context, ev *puller.Event, catchUp bool, 
 	return puller.Ack, nil
 }
 
-// Poll performs one recovery pass. The app calls it every five seconds, also
-// after startup. Concluded receipts are honored even past the pending deadline;
+// Poll performs one recovery pass with the work around it, one after the
+// other. The app runs the three parts in workers of their own, every five
+// seconds: SettleQueued, Pass and RaiseDue. Concluded receipts are honored even past the pending deadline;
 // lookup failures past that deadline get one persisted grace pass. Changes are
 // taken oldest first, so the changes of one space follow each other in one
-// pass once the first lands. After the pass, outside the gate, Poll raises
-// what is due (see Options.Raise); a raise failure is logged, not returned.
+// pass once the first lands. Before the pass Poll looks for the changes gc
+// queued (SettleQueued), so a lost one is posted in the same call. After the
+// pass, outside the gate, Poll raises what is due (see Options.Raise); a raise
+// failure is logged, not returned.
 func (p *Processor) Poll(ctx context.Context) error {
-	err := p.Pass(ctx)
+	err := errors.Join(p.SettleQueued(ctx), p.Pass(ctx))
 	p.raise(ctx)
 	return err
 }
@@ -435,7 +457,7 @@ func (p *Processor) Pass(ctx context.Context) error {
 	p.cleanupMediaPass(ctx, l)
 	ids := make([]string, 0)
 	for id, c := range l.Changes {
-		if c.Status == "pending" || c.Status == "intent" {
+		if (c.Status == "pending" && !IsQueued(c)) || c.Status == "intent" {
 			ids = append(ids, id)
 		}
 	}
@@ -513,13 +535,15 @@ const receiptLookupGrace = "receipt lookup failed beyond deadline; retry pending
 
 // Durable reasons this file judges by, beside the many it only reports.
 const (
-	reasonRetry       = "retry"
-	reasonWithdrawn   = "message deleted or superseded before retry"
-	reasonExhausted   = "delivery retries exhausted"
-	reasonRetryBound  = "not delivered within the retry bound"
-	reasonHeld        = "gc holds the delivery; operator attention"
-	reasonUnconcluded = "receipt concluded with pending delivery"
-	reasonLanded      = "landed_unconfirmed"
+	reasonRetry      = "retry"
+	reasonWithdrawn  = "message deleted or superseded before retry"
+	reasonExhausted  = "delivery retries exhausted"
+	reasonRetryBound = "not delivered within the retry bound"
+	reasonHeld       = "gc holds the delivery; operator attention"
+	reasonLanded     = "landed_unconfirmed"
+	reasonQueued     = "queued by gc for the agent's session"
+	// The end of a queued change; see queued.go.
+	reasonQueuedUnseen = "gc queued the message and the agent's session never showed it"
 )
 
 // The closed set of ChangeState.Cause. A waiting change has one of the first
@@ -531,8 +555,13 @@ const (
 	causeBehindEarlier      = "behind_earlier"
 	causeHeld               = "held"
 	causeWithdrawn          = "withdrawn"
+	causeQueuedUnseen       = "queued_unseen"
 	causeUnknown            = "unknown"
 )
+
+// causeOtherAccount is on a change recorded as local because another Google
+// Chat account of this city tells of it, or wrote it.
+const causeOtherAccount = "other_account"
 
 // earlier is the order of changes: by recorded time, then by ID.
 func earlier(a, b *ledger.ChangeState) bool {
@@ -604,6 +633,8 @@ func unresolvedCause(reason, waiting string) string {
 		return causeWithdrawn
 	case reasonHeld:
 		return causeHeld
+	case reasonQueuedUnseen:
+		return causeQueuedUnseen
 	case reasonRetryBound, reasonExhausted:
 		if waiting != "" {
 			return waiting
@@ -617,7 +648,8 @@ func unresolvedCause(reason, waiting string) string {
 // concludedPending judges a receipt that concluded with the status pending.
 // A terminal hold is for an operator. A paste every member took whole, with
 // no terminal hold, landed: gc vouches the whole message is in the terminal,
-// not that the agent read it. Anything else stays unresolved.
+// not that the agent read it. Anything else is in gc's own queue for the
+// session, which gc says nothing more about: queue holds it.
 func (p *Processor) concludedPending(id string, d wire.Delivery) error {
 	if err := p.noticeResult(id, "pending", deliverySessions(d), time.Time{}); err != nil {
 		return err
@@ -642,7 +674,7 @@ func (p *Processor) concludedPending(id string, d wire.Delivery) error {
 		return p.unresolved(id, reasonHeld)
 	}
 	if !landedWhole(d) {
-		return p.unresolved(id, reasonUnconcluded)
+		return p.queue(id, d)
 	}
 	if err := p.noticeResult(id, "delivered", deliverySessions(d), time.Time{}); err != nil {
 		return err
@@ -676,7 +708,7 @@ func landedWhole(d wire.Delivery) bool {
 
 func noticeWholePaste(d wire.Delivery) bool {
 	for _, m := range d.Members {
-		if m.Status != "delivered" && (m.Status != "pending" || m.ExpectedBytes <= 0 || m.DeliveredBytes != m.ExpectedBytes) {
+		if !tookWhole(m) {
 			return false
 		}
 	}
@@ -965,6 +997,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	}
 	previous := l.Messages[m.Name]
 	base := l.Changes[m.Name]
+	peers := p.opts.Accounts.Peers()
 	revision := m.CreateTime
 	if m.LastUpdateTime != "" {
 		revision = m.LastUpdateTime
@@ -1004,7 +1037,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	if previous != nil && (previous.Deleted || (base != nil && c.Kind != "message.deleted" && (c.Kind == "message.created" || !updated.After(previous.Revision)))) {
 		return nil
 	}
-	if observe != nil {
+	if observe != nil && len(peers) == 0 {
 		go observe()
 	}
 	if c.Kind == "message.updated" {
@@ -1055,15 +1088,22 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	// which only its first forwarded revision can start (the gate below).
 	forwarded, lined := false, false
 	for _, change := range l.Changes {
-		if change.Message == m.Name && strings.HasPrefix(change.OriginalKind(), "message.") && change.Reason != "local" && change.Reason != "own" && change.Reason != "wake_policy" && change.Reason != "before_history_floor" && !strings.HasPrefix(change.Reason, "space unavailable") {
+		if change.Message == m.Name && forCity(change) {
 			forwarded, lined = true, lined || change.ThreadLine
 		}
 	}
 	local := ""
+	cause := ""
 	if state.Mine {
 		local = "own"
+		if c.Kind != "message.deleted" {
+			posted, _ := time.Parse(time.RFC3339Nano, m.CreateTime)
+			p.opts.Accounts.Wrote(m.Name, state.Thread, posted)
+		}
 	} else if c.Kind == "message.deleted" && !forwarded {
 		local = "local"
+	} else if m.Sender != nil && accounts.Ours(peers, m.Sender.Name) {
+		local, cause = "local", causeOtherAccount
 	}
 	s, err := p.space(ctx, c.Space, m.Space)
 	if err != nil {
@@ -1133,6 +1173,17 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 			local = "wake_policy"
 		}
 	}
+	if local == "" {
+		told, err := p.opts.Accounts.Tell(ctx, accounts.Message{Name: m.Name, Thread: state.Thread, Tagged: tagged(m)}, p.identity(), peers)
+		if err != nil {
+			return err
+		}
+		if !told {
+			local, cause = "local", causeOtherAccount
+		} else if observe != nil && len(peers) != 0 {
+			go observe()
+		}
+	}
 	if local == "" && c.Kind != "message.deleted" {
 		w.Text, w.Attachments = NormalizeContent(ctx, p.opts.Chat, p.opts.Config.Endpoints, m, p.mediaStore())
 	}
@@ -1162,14 +1213,38 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		}
 		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, func(l *ledger.Ledger) {
 			claimEvent(l)
-			if c := l.Changes[id]; c != nil && threadReply {
-				c.ThreadLine = true
+			if c := l.Changes[id]; c != nil {
+				c.ThreadLine = c.ThreadLine || threadReply
+				if cause != "" {
+					c.Cause = cause
+				}
 			}
 		})
 	}); err != nil {
 		return err
 	}
 	return p.admit(ctx, c, id, catchUp)
+}
+
+// forCity reports a message that was, or will be, told to the city.
+func forCity(c *ledger.ChangeState) bool {
+	return strings.HasPrefix(c.OriginalKind(), "message.") && c.Reason != "local" && c.Reason != "own" && c.Reason != "wake_policy" && c.Reason != "before_history_floor" && !strings.HasPrefix(c.Reason, "space unavailable")
+}
+
+// Kept lists the messages since a time that this account wrote or told.
+func Kept(l *ledger.Ledger, since time.Time) []string {
+	kept := map[string]bool{}
+	for name, m := range l.Messages {
+		if m.Mine && ownPostTime(l, name, m).After(since) {
+			kept[name] = true
+		}
+	}
+	for _, c := range l.Changes {
+		if forCity(c) && c.Created.After(since) {
+			kept[c.Message] = true
+		}
+	}
+	return slices.Collect(maps.Keys(kept))
 }
 
 func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool) error {
@@ -1202,6 +1277,11 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 		if m.Thread != nil {
 			state.Thread = m.Thread.Name
 		}
+	}
+	if state.Mine {
+		// The turn's reply line names this post, which can be older than the
+		// other account.
+		p.opts.Accounts.Wrote(parent, "", time.Time{})
 	}
 	s, err := p.space(ctx, c.Space, nil)
 	if err != nil {
@@ -1243,7 +1323,8 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 		}
 	}
 	local := ""
-	if !state.Mine {
+	// The actor, not r.User: Google leaves the user out when a reaction is taken away.
+	if !state.Mine || accounts.Ours(p.opts.Accounts.Peers(), w.Actor.ID) {
 		local = "local"
 	}
 	if err := p.record(c, id, w, state, s, local, catchUp, ""); err != nil {
@@ -1471,6 +1552,9 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 		stored := w
 		for repost := false; ; repost = true {
 			w.Text = p.framesNow(ctx, l, c, stored)
+			if c.RepeatOf != "" {
+				w.Text = repeatLine(l, c) + w.Text
+			}
 			if life, seen := p.unanswered[id]; seen && life.Equal(c.Created) && !repost {
 				return p.unresolved(id, "interrupted POST; delivery unknown")
 			}
@@ -1794,7 +1878,7 @@ func (p *Processor) unresolved(id, reason string) error {
 		}
 		c := l.Changes[id]
 		definite := strings.HasPrefix(reason, "gc rejected the POST:")
-		if c != nil && c.Reason == "retry" && !c.Fragment && (c.Cause == causeNotDelivered || c.Cause == causeDraftDeferred || c.Cause == causePendingInteraction || c.Cause == causeBehindEarlier) {
+		if c != nil && c.Reason == "retry" && !c.Fragment && c.RepeatOf == "" && (c.Cause == causeNotDelivered || c.Cause == causeDraftDeferred || c.Cause == causePendingInteraction || c.Cause == causeBehindEarlier) {
 			definite = true
 		}
 		if err := p.noticeStop(id, definite); err != nil {
@@ -1834,6 +1918,7 @@ func markUnresolved(l *ledger.Ledger, id string, c *ledger.ChangeState, reason s
 	c.Reason = reason
 	c.Cause = unresolvedCause(reason, c.Cause)
 	c.NextAttempt = time.Time{}
+	c.QueuedAt, c.QueuedFor = time.Time{}, nil
 	l.Unresolved[id] = c
 }
 
@@ -1858,13 +1943,17 @@ func wait(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func mentions(m *api.Message, id string) bool {
+func mentions(m *api.Message, id string) bool { return slices.Contains(tagged(m), id) }
+
+// tagged is everyone the message tags, as users/ID.
+func tagged(m *api.Message) []string {
+	var users []string
 	for _, a := range m.Annotations {
-		if a != nil && a.Type == "USER_MENTION" && a.UserMention != nil && a.UserMention.User != nil && a.UserMention.User.Name == id {
-			return true
+		if a != nil && a.Type == "USER_MENTION" && a.UserMention != nil && a.UserMention.User != nil {
+			users = append(users, a.UserMention.User.Name)
 		}
 	}
-	return false
+	return users
 }
 
 // ownThreadReply reports a person's message in a thread where the identity
