@@ -177,14 +177,24 @@ func (c *Chats) Start(caller context.Context, people []Person, group bool, name,
 	if err != nil {
 		return ChatResult{Reason: err.Error() + nothing}
 	}
-	a := attempt{key: key, permission: "Chat.Create", nothing: nothing, repeatable: !group,
+	a := attempt{key: key, permission: "Chat.Create", nothing: nothing, repeatable: !group, people: people,
 		unknown: "the outcome is unknown: Microsoft may have started the group, and the adapter does not ask again, because a second request makes a second group. " +
 			"Ask someone you named, or whoever can open the account, to look in Teams for it. Use a new key only when it is not there",
 		request: []any{"start", group, name, people}}
 	if !group {
 		a.unknown = "the outcome is unknown. Two people have only one such chat, so run the same command again: Microsoft hands back the chat if it exists"
 	}
-	a.ask = func(ctx context.Context, tok, account string) graph.PostResult {
+	var account string
+	a.prepare = func(ctx context.Context) error {
+		// The key holder names the account of the token it just gave.
+		info, err := c.holder.Info(ctx)
+		if err == nil && info.SubjectID == "" {
+			err = errors.New("the key holder does not say which Teams account is signed in")
+		}
+		account = info.SubjectID
+		return err
+	}
+	a.ask = func(ctx context.Context, tok string) graph.PostResult {
 		return graph.StartChat(ctx, c.sender.base, tok, account, people, group, name)
 	}
 	a.done = func(r graph.PostResult) (string, bool) { return r.ID, validChat(r.ID) }
@@ -201,11 +211,12 @@ func (c *Chats) Add(caller context.Context, chat string, people []Person, key st
 	if err != nil {
 		return ChatResult{Reason: err.Error() + nothing}
 	}
-	return c.once(caller, attempt{key: key, permission: "ChatMember.ReadWrite", nothing: nothing,
+	return c.once(caller, attempt{key: key, permission: "ChatMember.ReadWrite", nothing: nothing, people: people,
 		unknown: "the outcome is unknown: Microsoft may have added the person, and the adapter does not ask again. " +
 			"Look with gc teams members --conversation-id " + chat + ". Use a new key only when the person is not there",
 		request: []any{"add", chat, people},
-		ask: func(ctx context.Context, tok, _ string) graph.PostResult {
+		prepare: func(context.Context) error { return nil },
+		ask: func(ctx context.Context, tok string) graph.PostResult {
 			return graph.AddMember(ctx, c.sender.base, tok, chat, people[0])
 		},
 		done: func(r graph.PostResult) (string, bool) { return chat, r.Status == http.StatusCreated }})
@@ -217,7 +228,9 @@ type attempt struct {
 	nothing, unknown string // how a refusal ends, and what to do in doubt
 	repeatable       bool   // Microsoft hands back what the first request made
 	request          any
-	ask              func(ctx context.Context, tok, account string) graph.PostResult
+	people           []Person
+	prepare          func(context.Context) error
+	ask              func(ctx context.Context, tok string) graph.PostResult
 	done             func(graph.PostResult) (string, bool)
 }
 
@@ -236,34 +249,35 @@ func (c *Chats) once(caller context.Context, a attempt) ChatResult {
 	case c.turn <- struct{}{}:
 		defer func() { <-c.turn }()
 	case <-prepare.Done():
-		return refuse("another start or add is still waiting for Microsoft; run the same command again with the same key")
+		// The one that waits may be an earlier command with this key.
+		return ChatResult{Reason: "an earlier start or add is still waiting for Microsoft, and this command asked for nothing; run it again with the same key to learn the outcome"}
 	}
 	path := filepath.Join(c.dir, digest(a.key)+".json")
 	request, _ := json.Marshal(a.request)
 	fingerprint := digest(string(request))
 	var r chatRecord
 	raw, err := os.ReadFile(path)
+	inDoubt := !errors.Is(err, os.ErrNotExist)
 	if err == nil {
 		err = json.Unmarshal(raw, &r)
 	}
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil || r.Fingerprint == "":
-		return ChatResult{Reason: "the record of this key cannot be read; " + a.unknown}
-	case r.Fingerprint != fingerprint:
+	case !inDoubt:
+	case err == nil && r.Fingerprint != "" && r.Fingerprint != fingerprint:
 		return refuse("this key belongs to another start or add")
-	case r.ChatID != "":
+	case err == nil && r.Fingerprint != "" && r.ChatID != "":
 		return ChatResult{Done: true, ChatID: r.ChatID}
-	case !a.repeatable:
+	case !a.repeatable: // an unreadable record is in doubt too
 		return ChatResult{Reason: a.unknown}
+	default:
+		a.nothing = "; the outcome of the earlier request with this key is still unknown"
 	}
 	tok, err := c.permit(prepare, a.permission)
+	if err == nil {
+		err = a.prepare(prepare)
+	}
 	if err != nil {
 		return refuse(err.Error())
-	}
-	account := c.sender.Account(prepare)
-	if account == "" {
-		return refuse("cannot tell which Teams account is signed in; see gc teams status")
 	}
 	if prepare.Err() != nil {
 		return refuse("there was no time left to ask Microsoft; run the same command again")
@@ -275,23 +289,25 @@ func (c *Chats) once(caller context.Context, a attempt) ChatResult {
 	// From here on the caller may leave: the answer still has to be kept.
 	ctx, stop := context.WithTimeout(c.service, askBudget)
 	defer stop()
-	res := a.ask(ctx, tok, account)
+	res := a.ask(ctx, tok)
 	if id, ok := a.done(res); ok {
 		r.ChatID = id
-		if err := writeJSON(path, r); err != nil {
-			return ChatResult{Done: true, ChatID: id, Reason: "the record of this key was not kept"}
-		}
+		// If this write fails the record stays in doubt, and the key asks for
+		// nothing more. The caller has the answer now.
+		_ = writeJSON(path, r)
 		return ChatResult{Done: true, ChatID: id}
 	}
 	if res.Status < 400 || res.Status >= 500 || res.Status == http.StatusRequestTimeout {
 		return ChatResult{Reason: a.unknown}
 	}
-	_ = os.Remove(path) // left behind, it reads as unknown, which is only too careful
+	if !inDoubt {
+		_ = os.Remove(path) // left behind, it reads as unknown, which is only too careful
+	}
 	reason := strings.TrimSpace(fmt.Sprintf("Graph HTTP %d %s %s", res.Status, res.Code, res.Message))
 	switch {
 	case res.Status == http.StatusTooManyRequests:
 		reason = fmt.Sprintf("%s; wait %s before you run it again", reason, max(time.Second, res.RetryAfter).Round(time.Second))
-	case res.Status != http.StatusUnauthorized && strings.Contains(string(request), "sign_in_name"):
+	case slices.ContainsFunc(a.people, func(p Person) bool { return p.SignInName != "" }):
 		reason += "; a sign-in name works only for the own company, a person of another company needs --outsider"
 	}
 	return refuse(reason)

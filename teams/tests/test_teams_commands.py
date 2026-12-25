@@ -271,6 +271,13 @@ class ChatCommandTest(ProxyFixture):
             self.assertIn("HTTP 404", result.stderr)
             self.assertIn("older than this pack", result.stderr)
 
+    def test_an_answer_without_an_outcome_says_so(self):
+        for answer in ({}, {"done": True}):
+            self.respond("/commands/add-member", answer)
+            result = self.run_verb("add-member", "--conversation-id", "19:chat@thread.v2", "--member", "alex@example.com")
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("run the same command again with the same key", result.stderr)
+
     def test_a_start_the_service_never_answered_is_unknown_and_names_its_key(self):
         self.respond("/commands/start-chat", {"error": "bad gateway"}, 502)
         result = self.run_verb("start-chat", "--member", "alex@example.com", "--idempotency-key", "example-key")
