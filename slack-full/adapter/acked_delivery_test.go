@@ -557,19 +557,26 @@ func startRealAdapter(t *testing.T, cityDir string, gcMock *mockAckedGC, slackMo
 		}
 	})
 
+	// The adapter opens its two listeners side by side, so either may answer
+	// first. While it starts, /healthz answers 200 "starting" and every other
+	// path 503, so wait for "ok" on both addresses before a test posts.
 	deadline := time.Now().Add(10 * time.Second)
+	waiting := []string{p.internalURL, p.publicURL}
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(p.internalURL + "/healthz")
+		resp, err := http.Get(waiting[0] + "/healthz")
 		if err == nil {
-			_, _ = io.ReadAll(resp.Body)
+			body, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return p
+			if resp.StatusCode == http.StatusOK && bytes.HasPrefix(body, []byte("ok\n")) {
+				if waiting = waiting[1:]; len(waiting) == 0 {
+					return p
+				}
+				continue
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("adapter failed to become healthy:\n%s", p.logBuf.String())
+	t.Fatalf("adapter failed to become healthy on %s:\n%s", waiting[0], p.logBuf.String())
 	return nil
 }
 
