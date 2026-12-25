@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/http/httptrace"
 	"net/url"
 	"slices"
@@ -134,6 +135,7 @@ func (r *Reader) subscribe(ctx context.Context, method, path string, body map[st
 	}
 	s.Subscription, s.Expires = answer.ID, answer.ExpirationDateTime
 	s.Confirmed, s.TokenEnds, s.Owed, s.Retry = r.wall(), ends, false, time.Time{}
+	r.mark.Store(int64(r.up()))
 	return r.save()
 }
 
@@ -145,6 +147,12 @@ const (
 	// page names the end of the token as a reason to ask.
 	renewAfter = 29 * time.Minute
 	look       = 20 * time.Second
+
+	// A good POST or PATCH answers every request to confirm that is met within
+	// this time. On the test box a request came about 44 minutes after the last
+	// confirmation, so one that comes this early is no news, and the clock
+	// renews 19 minutes later in any case.
+	answers = 10 * time.Minute
 
 	// A failed renewal is not tried again before retryAfter, whatever wakes
 	// the reader, or before the time that Microsoft's answer names.
@@ -162,9 +170,20 @@ const (
 	quietAfter = 45 * time.Minute
 )
 
+// age is the time since the last good POST or PATCH. The box's clock can be
+// set back, so the running time of this process counts too. A call that lies
+// ahead of the clock can be of any age.
+func (r *Reader) age(confirmed time.Time) time.Duration {
+	age := r.now().Sub(confirmed)
+	if age < 0 {
+		return math.MaxInt64
+	}
+	return max(age, r.up()-time.Duration(r.mark.Load()))
+}
+
 // silent says that the last good POST or PATCH is too old, or that there is
 // none.
-func (r *Reader) silent(confirmed time.Time) bool { return r.now().Sub(confirmed) > quietAfter }
+func (r *Reader) silent(confirmed time.Time) bool { return r.age(confirmed) > quietAfter }
 
 // missed has the chats read for what was written while Microsoft was quiet.
 func (r *Reader) missed() { r.s.Gap, r.s.Began = true, true }
@@ -184,16 +203,28 @@ func (r *Reader) wall() time.Time { return r.now().UTC().Round(0) }
 func (r *Reader) due() bool {
 	s := &r.s
 	ends := r.source.Status().ExpiresAt
-	age := r.now().Sub(s.Confirmed)
+	age := r.age(s.Confirmed)
 	// Microsoft may grant less than was asked for. A date that stays near is
 	// no reason for a renewal at every look.
 	near := s.Expires.Sub(r.now()) <= 2*time.Hour && age >= 5*time.Minute
 	return s.Owed || (!ends.IsZero() && !ends.Equal(s.TokenEnds)) || age >= renewAfter || near
 }
 
+// early says that the last call failed and its wait is not over. A failure
+// that lies ahead of the clock, or a wait that is too long, comes from a clock
+// that was wrong.
+func (r *Reader) early() bool {
+	wait := r.s.Retry.Sub(r.now())
+	return wait > 0 && wait <= longestRetry && !r.s.RenewalFailed.After(r.now())
+}
+
 func (r *Reader) maintain(ctx context.Context) error {
 	s := &r.s
 	if s.Subscription == "" || !s.Expires.After(r.now()) {
+		r.missed() // for as long as there was none
+		if r.early() {
+			return errRemote // nothing arrives before there is a new one
+		}
 		return r.replace(ctx)
 	}
 	if !r.registered {
@@ -201,9 +232,7 @@ func (r *Reader) maintain(ctx context.Context) error {
 			return err
 		}
 	}
-	// A wait that is too long comes from a clock that was wrong.
-	wait := s.Retry.Sub(r.now())
-	if !r.due() || (wait > 0 && wait <= longestRetry) {
+	if !r.due() || r.early() {
 		return nil
 	}
 	// One PATCH with a new date confirms and renews. Microsoft asks not to
@@ -221,11 +250,11 @@ func (r *Reader) maintain(ctx context.Context) error {
 	// The subscription still stands, and messages may be waiting. Go on
 	// reading. A later cycle tries again, in a new process too.
 	s.Owed = true
-	s.Retry = r.wall().Add(min(max(r.wait, retryAfter), longestRetry))
 	return r.note(err)
 }
 
-// note writes down a failed POST or PATCH in fixed words.
+// note writes down a failed POST or PATCH in fixed words, and the time before
+// which there is no next one.
 func (r *Reader) note(err error) error {
 	why := "no answer"
 	if code, ok := err.(responseCode); ok {
@@ -234,20 +263,20 @@ func (r *Reader) note(err error) error {
 		why = err.Error()
 	}
 	r.s.RenewalFailed, r.s.RenewalFailure = r.wall(), why
+	r.s.Retry = r.s.RenewalFailed.Add(min(max(r.wait, retryAfter), longestRetry))
 	r.log.Warn("Teams subscription not renewed", "answer", why)
 	return r.save()
 }
 
-// confirm answers Microsoft's request to confirm the subscription. One good
-// renewal answers all requests that lay in the inbox together.
+// confirm answers Microsoft's request to confirm the subscription. A request
+// that waits behind a failing cycle is met again at every read. The last good
+// call has answered it, and all others that lay in the inbox with it.
 func (r *Reader) confirm(ctx context.Context) error {
-	if r.answered {
+	if r.age(r.s.Confirmed) < answers {
 		return nil
 	}
 	r.s.Owed = true // and stays so when it is too early for another try
-	err := r.maintain(ctx)
-	r.answered = err == nil && !r.s.Owed
-	return err
+	return r.maintain(ctx)
 }
 
 func (r *Reader) retire(ctx context.Context) error {

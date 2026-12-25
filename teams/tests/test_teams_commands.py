@@ -444,11 +444,16 @@ class DoctorTest(ProxyFixture):
         result = self.run_doctor()
         self.assertEqual(result.returncode, 2)
         self.assertIn("the service is initializing; expected ready: asking", result.stderr)
-        reason = "Microsoft has not confirmed the subscription since 2030-01-02T03:04:05Z; messages may not arrive"
-        self.respond("/status", {"state": "not-hearing", "reason": reason})
-        result = self.run_doctor()
-        self.assertEqual(result.returncode, 2)
-        self.assertIn(f"the service is not-hearing; expected ready: {reason}", result.stderr)
+        for reason in (
+            "Microsoft has not confirmed the subscription since 2030-01-02T03:04:05Z; messages may not arrive",
+            "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive",
+            "The box's clock was set back, so the age of Microsoft's last confirmation is not known; messages may not arrive",
+        ):
+            with self.subTest(reason=reason):
+                self.respond("/status", {"state": "not-hearing", "reason": reason})
+                result = self.run_doctor()
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"the service is not-hearing; expected ready: {reason}", result.stderr)
         self.respond("/status", {"state": "ready"})
         result = self.run_doctor()
         self.assertEqual(result.returncode, 0, result.stderr)

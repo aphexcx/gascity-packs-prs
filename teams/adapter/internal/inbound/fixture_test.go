@@ -56,6 +56,7 @@ type fixture struct {
 	after                         string        // the Retry-After of a failure
 	drop                          string        // the connection ends without an answer
 	grant                         time.Duration // Microsoft allows no more than this
+	gone                          bool          // Microsoft does not know the subscription any more
 	began                         []object      // the messages of a second chat, once there is one
 	refusal                       string
 	pending                       bool
@@ -99,6 +100,8 @@ func setup(t *testing.T) *fixture {
 func (f *fixture) restart() {
 	f.r = New(f.cfg, f.src, slog.New(slog.NewTextHandler(&f.log, nil)))
 	f.r.now = func() time.Time { return f.now }
+	start := f.now
+	f.r.up = func() time.Duration { return f.now.Sub(start) }
 	f.r.keys.endpoint = f.cfg.GraphBase + "/keys"
 }
 func (f *fixture) poll() {
@@ -225,6 +228,10 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		send(object{"id": "sub", "expirationDateTime": f.sub["expirationDateTime"]})
 	case "PATCH /v1.0/subscriptions/sub":
+		if f.gone {
+			w.WriteHeader(404)
+			return
+		}
 		var patch object
 		decode(&patch)
 		for key, v := range patch {
