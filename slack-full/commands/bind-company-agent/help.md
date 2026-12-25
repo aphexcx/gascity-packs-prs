@@ -26,4 +26,16 @@ Rebind (replaces the existing entry, still one binding for the pair):
       --agent ollie \
       --session ollie-backup
 
+Let a second session post through the agent's app without waking it:
+
+  gc slack bind-company-agent \
+      --agent ollie \
+      --session ollie-desk \
+      --posts-only
+
+The row belongs to no room, so it takes no --room and no --city. The command
+refuses a session that already has a room or direct-message row: that row
+wakes it and names its app. The adapter reads the row on SIGHUP or at its next
+start.
+
 Routes to: scripts/slack_company_directory.py bind-company-agent

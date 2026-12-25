@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import urllib.request
@@ -68,6 +69,26 @@ def only_test_servers(monkeypatch, tmp_path_factory):
         refused.extend(child_log.read_text().splitlines())
     if refused:
         pytest.fail(f"blocked {len(refused)} unexpected connection(s): {refused}")
+
+
+@pytest.fixture
+def adapter_handles(monkeypatch):
+    """Stand in for the adapter's own @handle rewrite: (its map, the URLs asked)."""
+    handles, asked = {}, []
+    other = urllib.request.urlopen
+
+    def urlopen(req, *args, **kwargs):
+        url = getattr(req, "full_url", req)
+        if not url.endswith("/internal/mentions"):
+            return other(req, *args, **kwargs)
+        assert req.get_method() == "POST" and req.get_header("X-gc-request")
+        asked.append(url)
+        text = re.sub(r"(^|[^A-Za-z0-9._-])@([A-Za-z0-9._-]+)",
+                      lambda m: m[1] + handles.get(m[2], "@" + m[2]), json.loads(req.data)["text"])
+        return io.BytesIO(json.dumps({"text": text}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return handles, asked
 
 
 @pytest.fixture

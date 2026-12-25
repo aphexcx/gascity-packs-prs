@@ -403,11 +403,10 @@ def _maybe_company_reply(args: argparse.Namespace) -> int | None:
     active company current-turn pointer we divert by the turn ``kind``:
 
       * ``peer_delegation`` → post a delegation result into the human root
-        thread (``gc_delegation_result`` gate, requester the only live mention);
-      * ``peer_result`` → post a synthesis into the root with no live mentions;
+        thread (``gc_delegation_result`` gate, behind a mention of the requester);
+      * ``peer_result`` → post a synthesis into the root;
       * ``ambient`` / ``thread_ambient`` / ``targeted`` / ``peer_input`` →
-        post an ordinary reply into the room's thread root with no live
-        mentions.
+        post an ordinary reply into the room's thread root.
 
     Explicit targets outside that pointer use ordinary resolution when bound
     to this session, and fail with both destinations otherwise. Implicit
@@ -776,6 +775,13 @@ def main(argv: list[str]) -> int:
             if refusal:
                 if not common.session_is_mention_only_in(session_id, conv["conversation_id"]):
                     if result is None:
+                        if (args.conversation_id and conv["kind"] == "room"
+                                and "extmsg-group-not-found" in refusal):
+                            refusal += (
+                                " For a company room, use gc slack reply-current --turn-ref <ref> "
+                                "with the ref from that room's reminder. A company binding alone "
+                                "does not create a gc messaging group."
+                            )
                         raise common.GCAPIError(refusal)
                     # Not a mention-only room: the auth receipt stands as
                     # gc's answer (reported below like any failed receipt).
@@ -819,6 +825,7 @@ def main(argv: list[str]) -> int:
             idempotency_key=idempotency_key,
         ), indent=2))
 
+    common.emit_own_app_fallback_notice(result, conversation_id=conv["conversation_id"])
     return common.publish_receipt_exit_code(result)
 
 

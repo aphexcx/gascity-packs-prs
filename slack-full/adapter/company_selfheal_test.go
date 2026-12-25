@@ -63,7 +63,10 @@ func roomOrigin(ts string) ReceiptOrigin {
 // isGuardGET reports a session-existence guard probe (GET /session/{s}, not the
 // /messages POST).
 func isGuardGET(r *http.Request) bool {
-	return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/session/") && !strings.HasSuffix(r.URL.Path, "/messages")
+	// The context-mark read (company_context_reset.go) GETs the same path
+	// under its own tag; it is not the existence guard.
+	return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/session/") && !strings.HasSuffix(r.URL.Path, "/messages") &&
+		r.Header.Get("X-GC-Request") != companyContextRequestTag
 }
 
 // ---- item: stale-frozen-target re-resolution (petra, end-to-end) -----------
