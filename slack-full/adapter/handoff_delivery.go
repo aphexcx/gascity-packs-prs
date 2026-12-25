@@ -461,21 +461,18 @@ func ingestionMatchesDeferredSessionBlock(block, wantSHA string) bool {
 // ingestionTranscriptProof checks chronological transcript entries for proof of
 // r. In an ending/restarting conversation, a queued_command attachment only
 // counts if that same conversation subsequently completes a turn (end_turn or
-// stop_sequence) after it. Any copy of a held line proves it (r.Posted).
+// stop_sequence) after it.
 func ingestionTranscriptProof(messages []json.RawMessage, r inboundJournalRecord) *ingestionEvidence {
 	info := analyzeTranscript(messages)
-	for _, c := range append([]postedCopy{{r.MessageTS, r.ThreadTS, r.PayloadSHA256}}, r.Posted...) {
-		r.MessageTS, r.ThreadTS, r.PayloadSHA256 = c.MessageTS, c.ThreadTS, c.SHA256
-		for idx, raw := range messages {
-			proof, kind, convID := ingestionEntryProof(raw, r)
-			if proof == nil {
-				continue
-			}
-			if kind == "queued_command" && info.endingFor(convID) && !info.completedTurnAfter(convID, idx) {
-				continue
-			}
-			return proof
+	for idx, raw := range messages {
+		proof, kind, convID := ingestionEntryProof(raw, r)
+		if proof == nil {
+			continue
 		}
+		if kind == "queued_command" && info.endingFor(convID) && !info.completedTurnAfter(convID, idx) {
+			continue
+		}
+		return proof
 	}
 	return nil
 }
@@ -912,12 +909,6 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 	if len(targets) == 0 && e.AliasSessionID != "" {
 		targets = []string{e.AliasSessionID}
 	}
-	posted := e.Posted
-	if e.Inbound.Text == deletedBySenderNotice || len(targets) > 1 {
-		// The session still has to hear of a deletion. And one of several
-		// sessions can have an earlier copy that another one missed.
-		posted = nil
-	}
 	return inboundJournalRecord{
 		Provider:       provider,
 		Channel:        msg.Conversation.ConversationID,
@@ -926,7 +917,6 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 		ReceiptID:      e.OriginalReceiptID,
 		ProofKind:      proofKind,
 		PayloadSHA256:  lineDigest(payload),
-		Posted:         posted,
 		Windows:        windows,
 		StartedAt:      startedAt,
 		DeliveredAt:    deliveredAt,

@@ -104,19 +104,35 @@ func (r *inboundRecovery) arrivedUnseen(key string, e inboundRecoveryEntry) bool
 }
 
 // findPostedLine looks for a held line in the transcripts of the sessions. All
-// of them must have it, or one copy would hide another session's loss.
+// of them must have it, or one copy would hide another session's loss. That is
+// why this look, and no other, takes the earlier copies too: the others end a
+// line at the first session that has it. A deleted message has none, because the
+// session still has to hear of the deletion.
 func findPostedLine(cfg config, now func() time.Time, e inboundRecoveryEntry, sessions []string) (proof *ingestionEvidence) {
 	if len(sessions) > maxPostedLooks {
 		return nil
 	}
 	observer := &ingestionObserver{cfg: cfg, now: now}
-	probe := recoveryIngestionProbe(cfg, e)
+	probes := []inboundJournalRecord{recoveryIngestionProbe(cfg, e)}
+	if e.Inbound.Text != deletedBySenderNotice {
+		for _, c := range e.Posted {
+			p := probes[0]
+			p.MessageTS, p.ThreadTS, p.PayloadSHA256 = c.MessageTS, c.ThreadTS, c.SHA256
+			probes = append(probes, p)
+		}
+	}
 	for _, session := range sessions {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		messages, _ := observer.fetchTranscript(ctx, session) // the pages read before an error count
 		cancel()
-		probe.TargetSessions, probe.CanonicalSessionID = []string{session}, observer.resolved[session]
-		if proof = ingestionTranscriptProof(messages, probe); proof == nil {
+		proof = nil
+		for _, probe := range probes {
+			probe.TargetSessions, probe.CanonicalSessionID = []string{session}, observer.resolved[session]
+			if proof = ingestionTranscriptProof(messages, probe); proof != nil {
+				break
+			}
+		}
+		if proof == nil {
 			return nil
 		}
 	}

@@ -412,7 +412,7 @@ type inboundRecoveryEntry struct {
 	Parts                     *recoveryParts         `json:"parts,omitempty"`
 	LegacyUncertain           bool                   `json:"legacy_uncertain,omitempty"`
 	Submission                *recoverySubmission    `json:"submission,omitempty"`
-	Posted                    []postedCopy           `json:"posted_copies,omitempty"` // copies before Submission, with another text
+	Posted                    []postedCopy           `json:"posted_copies,omitempty"` // copies before Submission, for findPostedLine
 	ComposerHold              *deliveryComposerHold  `json:"composer_hold,omitempty"`
 	AliasSessionID            string                 `json:"alias_session_id,omitempty"`
 	AliasHandle               string                 `json:"alias_handle,omitempty"`

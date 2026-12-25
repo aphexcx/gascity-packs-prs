@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 // called it lost (gp-xfnj3).
 func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 	const root = "1700000000.000100"
+	const butNotInS2 = ", but not in the channel's other session"
 	const slow, unvouched, noRoute = "", `{"delivery":{"receipt_id":"r1","status":"failed"}}`, `{"delivery":{"receipt_id":"r2","status":"no_route"}}`
 	type beside func(cfg *config, line *pendingChannelInbound, at func(second int) string) []pendingChannelInbound
 	nothing := func(*config, *pendingChannelInbound, func(int) string) []pendingChannelInbound { return nil }
@@ -55,6 +57,8 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 		"in a digest, it never landed":                                                           {digest, unvouched, 0},
 		"a direct message whose first post got no answer, behind a peer's line":                  {nil, noRoute, time.Second},
 		"a direct message whose first post got no answer, behind a peer's line, it never landed": {nil, noRoute, 0},
+		"behind a peer's line, not vouched for" + butNotInS2:                                     {peer, unvouched, time.Second},
+		"a direct message whose first post got no answer, behind a peer's line" + butNotInS2:     {nil, noRoute, time.Second},
 	} {
 		t.Run(name, func(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Second)
@@ -63,14 +67,15 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 			var first externalInboundMessage
 			posts := map[string]int{}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if strings.HasSuffix(req.URL.Path, "/transcript") {
+				if session, ok := strings.CutSuffix(req.URL.Path, "/transcript"); ok {
+					session = path.Base(session)
 					messages := []any{}
-					if tc.shown > 0 && now.Sub(start) >= tc.shown {
+					if session == "s1" && tc.shown > 0 && now.Sub(start) >= tc.shown {
 						text := channelReminder(extmsgEnvelopeShort, "C1", first.Text, first.ProviderMessageID, first.ReplyToMessageID)
 						messages = append(messages, map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1",
 							"timestamp": start.Add(tc.shown), "message": map[string]any{"role": "user", "content": text}})
 					}
-					json.NewEncoder(w).Encode(map[string]any{"id": "s1", "format": "raw", "messages": messages})
+					json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
 					return
 				}
 				body, _ := io.ReadAll(req.Body)
@@ -110,7 +115,13 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 			if err := installInboundRecovery(&cfg); err != nil {
 				t.Fatal(err)
 			}
-			knowSessions(t, cfg, "C1", "s1")
+			arrived := tc.shown > 0
+			if strings.HasSuffix(name, butNotInS2) {
+				knowSessions(t, cfg, "C1", "s1", "s2")
+				arrived = false
+			} else {
+				knowSessions(t, cfg, "C1", "s1")
+			}
 			r := cfg.inboundRecovery
 			r.now = func() time.Time { return now }
 			if batch == nil {
@@ -146,17 +157,18 @@ func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
 				now = now.Add(20 * time.Second)
 				r.tick(false)
 			}
-			if held == 0 || tc.shown > 0 && len(waiting()) > 0 || tc.shown == 0 && len(waiting()) != held {
+			if held == 0 || arrived && len(waiting()) > 0 || !arrived && len(waiting()) != held {
 				t.Errorf("of %d held lines %d are not known as delivered after %s: %q, posted again %v", held, len(waiting()), now.Sub(start), waiting(), posts)
 			}
 		})
 	}
 }
 
-// The looks that go by gc's answers end a line at the first session that has it.
-// With several sessions an earlier copy in one of them says nothing about the
-// others: a line that one of them missed must not end without a word.
-func TestAnEarlierCopyInOneSessionDoesNotSpeakForAnother(t *testing.T) {
+// The looks that go by gc's answers end a line at the first session that has it,
+// and gc can name one session of a channel that has two. An earlier copy says
+// nothing about the other: a line that it missed must not end without a word. So
+// these looks do not take the earlier copies, whatever sessions gc named.
+func TestAnEarlierCopyDoesNotEndALineByTheSessionsThatGCNamed(t *testing.T) {
 	r, now := round2Recovery(t)
 	msg := testPending("C1", slackTSFromTime(*now), lateLineText).inbound
 	first := msg
@@ -173,8 +185,8 @@ func TestAnEarlierCopyInOneSessionDoesNotSpeakForAnother(t *testing.T) {
 		r.state.Entries[recoveryKey(msg)] = e
 		o := &ingestionObserver{cfg: config{inboundRecovery: r}, now: r.now}
 		o.settleRecoveryBySessionProof(context.Background(), map[string][]json.RawMessage{"s1": {raw}, "s2": {}}, map[string]error{})
-		if settled := !r.state.Entries[recoveryKey(msg)].DeliveredAt.IsZero(); settled != (len(sessions) == 1) {
-			t.Errorf("sent to %q, and s1 has the first copy: the line is settled = %t", sessions, settled)
+		if !r.state.Entries[recoveryKey(msg)].DeliveredAt.IsZero() {
+			t.Errorf("gc named %q, and s1 has the first copy: the line is settled", sessions)
 		}
 	}
 }
@@ -210,8 +222,12 @@ func TestTheEarlierCopiesOfALineAreKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"id": "s1", "format": "raw", "messages": []json.RawMessage{raw}})
+	}))
+	defer srv.Close()
 	found := func(r *inboundRecovery) bool {
-		return ingestionTranscriptProof([]json.RawMessage{raw}, recoveryIngestionProbe(config{}, r.state.Entries[key])) != nil
+		return findPostedLine(config{gcAPIBase: srv.URL, cityName: "test-city"}, func() time.Time { return *now }, r.state.Entries[key], []string{"s1"}) != nil
 	}
 	for from, state := range map[string]string{"the state file": r.path, "the history": r.path + ".lost"} {
 		again, err := newInboundRecovery(state, r.deadDir)
