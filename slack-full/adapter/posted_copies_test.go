@@ -1,0 +1,182 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The hold loop posts a line by itself, so its text can differ from the first
+// copy's: without the lines of peers or of the same digest that stood beside it,
+// or with another anchor. Once gc had answered such a copy, the adapter looked for
+// that one only. When the first one had landed it went on posting the line and
+// called it lost (gp-xfnj3).
+func TestALineIsFoundByTheFirstCopyThatWasPosted(t *testing.T) {
+	const root = "1700000000.000100"
+	const slow, unvouched, noRoute = "", `{"delivery":{"receipt_id":"r1","status":"failed"}}`, `{"delivery":{"receipt_id":"r2","status":"no_route"}}`
+	type beside func(cfg *config, line *pendingChannelInbound, at func(second int) string) []pendingChannelInbound
+	nothing := func(*config, *pendingChannelInbound, func(int) string) []pendingChannelInbound { return nil }
+	peer := func(cfg *config, _ *pendingChannelInbound, at func(int) string) []pendingChannelInbound {
+		cfg.peerContext.add(peerContextItem{Label: "example", Channel: "C1", TS: at(-1), Text: "a peer's line", inbound: testPending("C1", at(-1), "a peer's line").inbound})
+		return nil
+	}
+	digest := func(_ *config, _ *pendingChannelInbound, at func(int) string) []pendingChannelInbound {
+		return []pendingChannelInbound{testPending("C1", at(1), "a newer line")}
+	}
+	parent := func(cfg *config, line *pendingChannelInbound, _ func(int) string) []pendingChannelInbound {
+		cfg.reminderTextBudget = 350
+		line.inbound.ReplyToMessageID = root
+		line.preamble = strings.Replace(earlierInThread, "\n", "\n@example: the first message\n", 1)
+		line.threadAnchor, line.parentQuoted = "[reply in thread "+root+"]", root
+		line.anchorWithParent = "[reply in thread " + root + "; parent @example: \"the first message\"]"
+		return nil
+	}
+	for name, tc := range map[string]struct {
+		beside beside
+		second string        // gc's answer to the second copy
+		shown  time.Duration // when the transcript shows the first copy, 0 = never
+	}{
+		"alone, the second copy got no answer":           {nothing, slow, time.Second},
+		"alone, the second copy not vouched for":         {nothing, unvouched, time.Second},
+		"parent named, no answer":                        {parent, slow, time.Second},
+		"parent named, not vouched for":                  {parent, unvouched, time.Second},
+		"parent named, no route before it shows":         {parent, noRoute, time.Minute},
+		"behind a peer's line, not vouched for":          {peer, unvouched, time.Second},
+		"behind a peer's line, no route before it shows": {peer, noRoute, time.Minute},
+		"in a digest, not vouched for":                   {digest, unvouched, time.Second},
+		"in a digest, no route before it shows":          {digest, noRoute, time.Minute},
+		"parent named, it never landed":                  {parent, unvouched, 0},
+		"behind a peer's line, it never landed":          {peer, unvouched, 0},
+		"in a digest, it never landed":                   {digest, unvouched, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now().UTC().Truncate(time.Second)
+			at := func(second int) string { return slackTSFromTime(start.Add(time.Duration(second) * time.Second)) }
+			now := start
+			var first externalInboundMessage
+			posts := map[string]int{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if strings.HasSuffix(req.URL.Path, "/transcript") {
+					messages := []any{}
+					if tc.shown > 0 && now.Sub(start) >= tc.shown {
+						text := channelReminder(extmsgEnvelopeShort, "C1", first.Text, first.ProviderMessageID, first.ReplyToMessageID)
+						messages = append(messages, map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1",
+							"timestamp": start.Add(tc.shown), "message": map[string]any{"role": "user", "content": text}})
+					}
+					json.NewEncoder(w).Encode(map[string]any{"id": "s1", "format": "raw", "messages": messages})
+					return
+				}
+				body, _ := io.ReadAll(req.Body)
+				var env struct {
+					Message externalInboundMessage `json:"message"`
+				}
+				if err := json.Unmarshal(body, &env); err != nil || env.Message.ProviderMessageID == "" {
+					return
+				}
+				answer := noRoute
+				if first.ProviderMessageID == "" {
+					first, answer = env.Message, unvouched
+				} else if posts[env.Message.ProviderMessageID]++; posts[env.Message.ProviderMessageID] == 1 {
+					answer = tc.second
+				}
+				if answer == slow {
+					http.Error(w, "too slow", http.StatusGatewayTimeout)
+					return
+				}
+				io.WriteString(w, answer)
+			}))
+			defer srv.Close()
+			cfg := recoveryTestConfig(t, srv.URL)
+			cfg.peerContext = newPeerContextBuffer()
+			line := testPending("C1", at(0), lateLineText)
+			line.body = lateLineText
+			others := tc.beside(&cfg, &line, at)
+			batch := append([]pendingChannelInbound{line}, others...)
+			if err := installInboundRecovery(&cfg); err != nil {
+				t.Fatal(err)
+			}
+			knowSessions(t, cfg, "C1", "s1")
+			r := cfg.inboundRecovery
+			r.now = func() time.Time { return now }
+			err := deliverCoalescedBatch(cfg, "C1", batch)
+			if err == nil {
+				t.Fatal("the first copy was vouched for")
+			}
+			for _, p := range batch {
+				cfg.coalescer.charge("C1", p, err)
+			}
+			waiting := func() (keys []string) {
+				for key, e := range r.state.Entries {
+					if e.DeliveredAt.IsZero() {
+						keys = append(keys, key)
+					}
+				}
+				return keys
+			}
+			held := len(waiting())
+			for now.Sub(start) < 32*time.Minute && len(waiting()) > 0 {
+				now = now.Add(20 * time.Second)
+				r.tick(false)
+			}
+			if held == 0 || tc.shown > 0 && len(waiting()) > 0 || tc.shown == 0 && len(waiting()) != held {
+				t.Errorf("of %d held lines %d are not known as delivered after %s: %q, posted again %v", held, len(waiting()), now.Sub(start), waiting(), posts)
+			}
+		})
+	}
+}
+
+// The earlier copies outlast a restart, by the state file and by the history of
+// dead letters. They stop counting when the sender deletes the message: a session
+// that has the old text still has to hear of it.
+func TestTheEarlierCopiesOfALineAreKept(t *testing.T) {
+	r, now := round2Recovery(t)
+	msg := testPending("C1", slackTSFromTime(*now), lateLineText).inbound
+	key := recoveryKey(msg)
+	copyWith := func(before string) *recoverySubmission {
+		posted := msg
+		posted.Text = before + lateLineText
+		return captureRecoverySubmission(posted)
+	}
+	e := inboundRecoveryEntry{Inbound: msg, HeldAt: *now, DeadLetteredAt: *now, TargetSessions: []string{"s1"}, Reason: "not vouched for"}
+	for _, before := range []string{"a peer's line\n\n", "", "", "another peer's line\n\n", "a peer's line\n\n", ""} {
+		e.submitted(copyWith(before))
+	}
+	if len(e.Posted) != 3 {
+		t.Errorf("%d earlier copies are kept, want each of the three texts once: %+v", len(e.Posted), e.Posted)
+	}
+	r.state.Entries[key] = e
+	if err := r.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.writeDead(e, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1", "timestamp": now.Add(time.Second),
+		"message": map[string]any{"role": "user", "content": channelReminder(extmsgEnvelopeShort, "C1", "a peer's line\n\n"+lateLineText, msg.ProviderMessageID, "")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := func(r *inboundRecovery) bool {
+		return ingestionTranscriptProof([]json.RawMessage{raw}, recoveryIngestionProbe(config{}, r.state.Entries[key])) != nil
+	}
+	for from, state := range map[string]string{"the state file": r.path, "the history": r.path + ".lost"} {
+		again, err := newInboundRecovery(state, r.deadDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := again.importDeadLetters(); err != nil {
+			t.Fatal(err)
+		}
+		if !found(again) {
+			t.Errorf("after a restart from %s the first copy is not known: %+v", from, again.state.Entries[key].Posted)
+		}
+		again.redact("C1", msg.ProviderMessageID)
+		if found(again) {
+			t.Errorf("from %s: the old text of a deleted message counts, and the session never hears of the deletion", from)
+		}
+	}
+}

@@ -83,7 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A line that had arrived no longer holds up the next ones** (gp-57rt3). gc can
   deliver a line after the post ran out of time, and then answers the next post
   with `no_route`. The adapter tried for 30 minutes, held every newer line back
-  and called the line lost. It now looks into the session's transcript first.
+  and called the line lost. It now looks into the session's transcript first, and
+  knows the line there by any copy it posted (gp-xfnj3): a later copy can lack the
+  lines of other bots or of the same digest that stood beside the first one.
 - **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
   for its port and as long for the lock file beside the spool, and reads no state
   before it has both. A new adapter whose port was still held quit and stayed
