@@ -1,0 +1,2 @@
+description = "List a Teams chat's members with their user and company ids"
+run = "../members.sh"

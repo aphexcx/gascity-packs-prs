@@ -142,7 +142,8 @@ func (p *Processor) raise(ctx context.Context) {
 //     seat wait for one thing: the first of them is mailed for all.
 //   - Once when it ends unresolved with a cause, unless its waiting mail, in
 //     this life, named the retry bound that ended it to the same agent: a
-//     waiting mail to the room's seat told the identity's agent nothing. A withdrawn message is
+//     waiting mail to the room's seat told the identity's agent nothing. The end
+//     of a message in doubt is news too: the agent may have it. A withdrawn message is
 //     mailed only to end a waiting mail of this life, which said it would
 //     still arrive. An unresolved row from before causes is never mailed.
 func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Time) bool {
@@ -162,7 +163,7 @@ func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Ti
 		if c.Cause == causeWithdrawn {
 			return waitingMailed(c)
 		}
-		return !waitingMailed(c) || c.Reason != reasonRetryBound || c.RaisedTo != ""
+		return !waitingMailed(c) || c.Reason != reasonRetryBound || c.RaisedTo != "" || !c.UnansweredAt.IsZero()
 	}
 	return false
 }
@@ -242,6 +243,7 @@ var causeMeaning = map[string]string{
 	causeHeld:               "gc holds the delivery and needs an operator; check the agent's session before a replay",
 	causeWithdrawn:          "the sender deleted or edited the message in Chat before it was delivered",
 	causeQueuedUnseen:       "gc took the message into its queue for the agent's session, and that session's log does not show it",
+	causeUnanswered:         "gc did not answer a POST of the message, so the agent may already have it",
 	causeUnknown:            "the outcome is not known; the reason says why",
 }
 
@@ -254,7 +256,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	if m := l.Messages[c.Message]; m != nil {
 		thread = m.Thread
 	}
-	waiting, queued := c.Status != "unresolved", IsQueued(c)
+	waiting, queued, doubted := c.Status != "unresolved", IsQueued(c), IsUnanswered(c)
+	unknown := !waiting && !c.UnansweredAt.IsZero()
 	earlierMail := "An earlier mail"
 	if c.RaisedTo != "" && c.RaisedTo != to {
 		earlierMail += " to " + c.RaisedTo
@@ -268,6 +271,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	var b strings.Builder
 	line := func(key, value string) { fmt.Fprintf(&b, "%s: %s\n", key, value) }
 	switch {
+	case doubted:
+		b.WriteString("The gchat adapter posted a Google Chat message, and gc did not answer: the agent may already have it or not. The adapter keeps it, looks for it in the agent's session, and posts it again if it is not there.\n\n")
 	case waiting:
 		b.WriteString("A Google Chat message has not reached the agent yet. The gchat adapter keeps it and keeps trying.\n\n")
 	case second && c.Cause == causeWithdrawn:
@@ -279,6 +284,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 			ended = "It was replayed since (gc gchat resolve --replay), and the replay has ended unresolved"
 		}
 		b.WriteString(earlierMail + " said this Google Chat message was waiting and would still be delivered. " + ended + ": the gchat adapter has stopped trying and will not deliver it again on its own. Whether it reached the agent is in the cause and reason below. It waits for an operator.\n\n")
+	case unknown:
+		b.WriteString("gc did not answer a POST of a Google Chat message, so the agent may already have it, and nothing shows it. The gchat adapter has stopped trying. It waits for an operator.\n\n")
 	default:
 		b.WriteString("A Google Chat message did not reach the agent, and the gchat adapter has stopped trying. It waits for an operator.\n\n")
 	}
@@ -294,6 +301,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 		line("State", "in gc's queue for the agent's session since "+c.QueuedAt.UTC().Format(time.RFC3339)+" (held, not lost)")
 	case c.Status == "pending":
 		line("State", "waiting for gc's receipt (pending)")
+	case doubted:
+		line("State", "posted, without a clear answer from gc since "+c.UnansweredAt.UTC().Format(time.RFC3339)+" (intent)")
 	case waiting:
 		line("State", "waiting to be posted to gc (intent)")
 	default:
@@ -324,6 +333,9 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	if !waiting {
 		line("Reason", c.Reason)
 	}
+	if unknown {
+		line("Unanswered", "gc did not answer a POST at "+c.UnansweredAt.UTC().Format(time.RFC3339)+", so the agent may already have the message, whatever the cause says of a later copy")
+	}
 	line("Age", now.Sub(c.Created).Round(time.Second).String())
 	if notice := p.opts.NeverSilent.OwnerLine(c.Space); notice != "" {
 		fmt.Fprintf(&b, "The owner was told: %q\n", notice)
@@ -336,6 +348,9 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 		} else if c.Status == "pending" && !queued {
 			line("Receipt awaited until", sentAt(c).Add(p.opts.PendingDeadline).UTC().Format(time.RFC3339))
 			bound += ", if gc then answers that it was not delivered"
+		}
+		if doubted {
+			line("Posted again", "when the agent's session does not show it, under a first line [possible repeat]")
 		}
 		line("Retrying until", bound)
 	}
@@ -375,6 +390,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 			b.WriteString("gc has the message. It ")
 		} else if c.Status == "pending" {
 			b.WriteString("gc has the message, and it may already be in the agent's session. If gc reports that it was not delivered, the adapter tries again, and the message ")
+		} else if doubted {
+			b.WriteString("The agent may already have the message. If not, it ")
 		} else {
 			b.WriteString("The message ")
 		}

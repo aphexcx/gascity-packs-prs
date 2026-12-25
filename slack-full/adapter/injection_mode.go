@@ -162,7 +162,7 @@ func peerRecovery(cfg config, channel, text string, items []peerContextItem) (st
 	result := text + notice(len(items))
 	for i := range items {
 		candidate := formatPeerContextBlock(items[:i+1], 0) + "\n\n" + text + notice(len(items)-i-1)
-		if cfg.reminderTextBudget > 0 && len(candidate) > cfg.reminderTextBudget {
+		if cfg.reminderTextBudget > 0 && budgetLen(candidate) > cfg.reminderTextBudget {
 			if used > 0 {
 				break
 			}

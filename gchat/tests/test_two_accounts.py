@@ -153,6 +153,18 @@ class PickTest(TwoAccountsFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Health: ready", result.stdout)
 
+    def test_status_shows_which_account_waits_for_an_answer_of_gc(self):
+        self.two()
+        self.responses[f"{self.prefix}/svc/gchat/status"] = (200, {"health": {"state": "ready"}, "unanswered": 0})
+        self.responses[f"{self.prefix}/svc/gchat-2/status"] = (200, {"health": {"state": "ready"}, "pending": 1, "unanswered": 1, "deliveries": [
+            {"id": "waiting-id", "status": "intent", "cause": "unanswered", "unanswered_at": "2026-11-10T20:22:58Z", "created": "2026-11-10T20:20:58Z"}]})
+        result = self.run_command("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, second = result.stdout.split("(This was the account one.)")
+        self.assertNotIn("unanswered", first)
+        self.assertIn("unanswered: 1 of the pending", second)
+        self.assertIn("a POST got no answer from gc at 2026-11-10T20:22:58Z", second)
+
     def test_a_second_service_that_does_not_run_takes_nothing_from_the_first(self):
         self.two()
         self.responses[f"{self.prefix}/svc/gchat/status"] = (200, {"health": {"state": "ready"}})

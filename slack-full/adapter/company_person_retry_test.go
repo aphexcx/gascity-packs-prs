@@ -93,6 +93,9 @@ type pasteGC struct {
 	sessions   []string        // of the posts
 	postedAt   []time.Time     // of the posts
 	hooks      []hookOutput    // what every session's prompt hooks put out
+
+	record   func(session string) int // the status of a session's own record; nil answers 404
+	onStream func(n int)              // runs when the adapter begins to wait for the end of the n-th post
 }
 
 // hookOutput is a prompt hook's output: shown is what the session was given of
@@ -168,6 +171,9 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/events/stream"):
 		id := "req-" + r.URL.Query().Get("after_seq")
 		n, _ := strconv.Atoi(r.URL.Query().Get("after_seq"))
+		if gc.onStream != nil {
+			gc.onStream(n)
+		}
 		gc.mu.Lock()
 		why, bad := gc.failed[id]
 		silent := gc.silent != nil && gc.silent(n)
@@ -206,6 +212,8 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 			pane = emptyInputLine
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"last_output": pane})
+	case isGuardGET(r) && gc.record != nil:
+		w.WriteHeader(gc.record(r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
@@ -771,6 +779,7 @@ func TestARefusedLineHoldsTheNewerOnesWhileItIsPostedAgain(t *testing.T) {
 		return refusedHooksRunning
 	})
 	h = newPersonRetryHarness(t, srv.URL, gc)
+	h.gw.after = noTimer
 	first = h.say(t, "line one")
 	for i := 0; i < 14; i++ {
 		h.sweepAfter(time.Minute)

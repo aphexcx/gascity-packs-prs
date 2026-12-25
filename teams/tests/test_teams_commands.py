@@ -187,6 +187,10 @@ class ProxyFixture(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps(response).encode())
 
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.do_GET()
+
             def log_message(self, *args):
                 pass
 
@@ -209,6 +213,77 @@ SEND_USAGE = {
     "reply-current": "Usage: gc teams reply-current --to <item> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
     "publish": "Usage: gc teams publish --conversation-id <chatId> (--body TEXT | --body-file PATH) [--idempotency-key KEY]",
 }
+
+CHAT_USAGE = {
+    "members": "Usage: gc teams members --conversation-id <chatId>",
+    "start-chat": "Usage: gc teams start-chat (--member <sign-in name> | --outsider <user id>/<company id>)... "
+                  "[--name TEXT] [--group] [--idempotency-key KEY]",
+    "add-member": "Usage: gc teams add-member --conversation-id <chatId> "
+                  "(--member <sign-in name> | --outsider <user id>/<company id>) [--idempotency-key KEY]",
+}
+
+
+class ChatCommandTest(ProxyFixture):
+    def run_verb(self, verb, *args):
+        return subprocess.run(["sh", str(PACK / "commands" / f"{verb}.sh"), *args],
+                              env=self.env, text=True, capture_output=True, timeout=10)
+
+    def test_bad_arguments_print_usage_without_calling_the_proxy(self):
+        chat = ["--conversation-id", "19:chat@thread.v2"]
+        alex, sam = ["--member", "alex@example.com"], ["--member", "sam@example.com"]
+        for verb, args in (
+            ("members", []),
+            ("members", [*chat, "extra"]),
+            ("members", [*chat, *alex]),
+            ("members", ["--conversation-id", "../me"]),
+            ("members", ["--conversation-id"]),
+            ("start-chat", []),
+            ("start-chat", ["--name", "Plans"]),
+            ("start-chat", ["--name", "Plans", *alex]),
+            ("start-chat", [*chat, *alex]),
+            ("start-chat", [*alex, "--member", ""]),
+            ("start-chat", [*alex, "--group", "yes"]),
+            ("start-chat", [*alex, "--name", "a", "--name", "b", *sam]),
+            ("add-member", chat),
+            ("add-member", alex),
+            ("add-member", [*chat, *alex, *sam]),
+            ("add-member", [*chat, *alex, "--group"]),
+            ("add-member", ["--conversation-id", "bad chat", *alex]),
+        ):
+            with self.subTest(verb=verb, args=args):
+                result = self.run_verb(verb, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(CHAT_USAGE[verb], result.stderr)
+                self.assertEqual(result.stdout, "")
+        self.assertEqual(self.requests, [])
+
+    def test_help_prints_usage(self):
+        for verb, usage in CHAT_USAGE.items():
+            result = self.run_verb(verb, "--help")
+            self.assertEqual((result.returncode, result.stdout), (0, usage + "\n"))
+
+    def test_an_adapter_older_than_the_pack_is_named(self):
+        # An adapter without these verbs answers Go's plain 404.
+        for verb, args in (("members", ["--conversation-id", "19:chat@thread.v2"]),
+                           ("start-chat", ["--member", "alex@example.com"])):
+            result = self.run_verb(verb, *args)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("HTTP 404", result.stderr)
+            self.assertIn("older than this pack", result.stderr)
+
+    def test_an_answer_without_an_outcome_says_so(self):
+        for answer in ({}, {"done": True}, "not an answer of the adapter"):
+            self.respond("/commands/add-member", answer)
+            result = self.run_verb("add-member", "--conversation-id", "19:chat@thread.v2", "--member", "alex@example.com")
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("run the same command again with the same key", result.stderr)
+
+    def test_a_start_the_service_never_answered_is_unknown_and_names_its_key(self):
+        self.respond("/commands/start-chat", {"error": "bad gateway"}, 502)
+        result = self.run_verb("start-chat", "--member", "alex@example.com", "--idempotency-key", "example-key")
+        self.assertEqual(result.returncode, 1)
+        for words in ("HTTP 502", "outcome is unknown", "--idempotency-key example-key"):
+            self.assertIn(words, result.stderr)
 
 
 class SendCommandTest(ProxyFixture):
@@ -245,8 +320,31 @@ class StatusCommandTest(ProxyFixture):
                                  "held": 2, "dropped": 3, "rejected": 1, "expires": "soon",
                                  "last_notice": "earlier", "last_ack": "later"}})
         output = self.run_status().stdout
-        for detail in ("enrolled", "held 2", "dropped 3", "soon", "earlier", "later"):
+        for detail in ("enrolled", "held 2", "dropped 3", "soon", "earlier", "later",
+                       # An adapter older than this pack does not send the first three.
+                       "Reader: 0 waiting at gc, 0 chats behind a draft, 0 unconfirmed, 1 dropped."):
             self.assertIn(detail, output)
+
+    def test_a_box_that_does_not_hear(self):
+        reason = "Microsoft has not confirmed the subscription since 2030-01-02T03:04:05Z; messages may not arrive"
+        inbound = {"enabled": True, "enrolled": True, "retrying": True, "expires": "2030-01-03T02:04:05Z",
+                   "last_confirmed": "2030-01-02T03:04:05Z", "renewal_failed_at": "2030-01-02T04:00:00Z",
+                   "renewal_failure": "HTTP 503", "not_hearing": reason}
+        self.respond("/status", {"state": "not-hearing", "reason": reason, "inbound": inbound})
+        output = self.run_status().stdout
+        self.assertTrue(output.startswith(f"State: not-hearing — {reason}\n"), output)
+        self.assertIn("Inbound: enrolled, retrying, subscription expires 2030-01-03T02:04:05Z\n"
+                      "Confirmed with Microsoft: 2030-01-02T03:04:05Z, "
+                      "last failed renewal: 2030-01-02T04:00:00Z (HTTP 503)\n", output)
+        self.respond("/status", {"state": "ready", "inbound": {"enabled": True, "enrolled": True}})
+        self.assertIn("Confirmed with Microsoft: none, last failed renewal: none\n", self.run_status().stdout)
+
+    def test_inbound_status_tells_waiting_from_dropped(self):
+        self.respond("/status", {"state": "ready", "inbound": {"enabled": True, "enrolled": True, "held": 2,
+                                 "dropped": 3, "waiting": 4, "kept": 5, "unconfirmed": 6, "rejected": 7}})
+        output = self.run_status().stdout
+        self.assertIn("Ingress: held 2, dropped 3.\n", output)
+        self.assertIn("Reader: 4 waiting at gc, 5 chats behind a draft, 6 unconfirmed, 7 dropped.\n", output)
 
     def test_needs_sign_in_shows_the_app_and_the_lapse(self):
         self.respond("/status", {"state": "needs-sign-in", "reason": "the key holder refused the sign-in (sign_in_lapsed)",
@@ -345,7 +443,12 @@ class DoctorTest(ProxyFixture):
         self.respond("/status", {"state": "initializing", "reason": "asking"})
         result = self.run_doctor()
         self.assertEqual(result.returncode, 2)
-        self.assertIn("the service is initializing; expected ready", result.stderr)
+        self.assertIn("the service is initializing; expected ready: asking", result.stderr)
+        reason = "Microsoft has not confirmed the subscription since 2030-01-02T03:04:05Z; messages may not arrive"
+        self.respond("/status", {"state": "not-hearing", "reason": reason})
+        result = self.run_doctor()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f"the service is not-hearing; expected ready: {reason}", result.stderr)
         self.respond("/status", {"state": "ready"})
         result = self.run_doctor()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -360,7 +463,8 @@ class DoctorTest(ProxyFixture):
 class CommandHelpTest(unittest.TestCase):
     def test_every_command_has_gc_help_with_its_options(self):
         commands = sorted(c.parent.name for c in (PACK / "commands").glob("*/command.toml"))
-        self.assertEqual(commands, ["auth", "enroll", "publish", "reply-current", "status"])
+        self.assertEqual(commands, ["add-member", "auth", "enroll", "members", "publish", "reply-current",
+                                    "start-chat", "status"])
         for name in commands:
             with self.subTest(command=name):
                 declared = tomllib.loads((PACK / "commands" / name / "command.toml").read_text())
@@ -370,7 +474,7 @@ class CommandHelpTest(unittest.TestCase):
                 usage = {"auth": "Usage: gc teams auth --check",
                          "enroll": "Usage: gc teams enroll --code <code> --name <box name>",
                          "status": "Usage: gc teams status [--json]",
-                         **SEND_USAGE}[name]
+                         **SEND_USAGE, **CHAT_USAGE}[name]
                 self.assertEqual(text.splitlines()[0], usage)
 
 
