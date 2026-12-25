@@ -588,8 +588,8 @@ func TestPersonLineSaysWhenItWasWritten(t *testing.T) {
 	}{
 		{"at once", 0, 0, ""},
 		{"a try later", 1, 20 * time.Second, "This message was written at %s, 20 seconds ago. The session could not take it until now."},
-		{"minutes later", 9, 30 * time.Second, "LATE COPY, not a new message. It was written at %s, 4 minutes ago. Check whether it still holds before you act on it."},
-		{"hours later", 1, 3 * time.Hour, "LATE COPY, not a new message. It was written at %s, 3 hours ago. Check whether it still holds before you act on it."},
+		{"minutes later", 9, 30 * time.Second, "LATE COPY, not a new message. It was written at %s, more than 3 minutes ago. Check whether it still holds before you act on it."},
+		{"hours later", 1, 3 * time.Hour, "LATE COPY, not a new message. It was written at %s, more than 3 hours ago. Check whether it still holds before you act on it."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gc, srv := newPasteGC(t, func(n int, _, _ string) string {
@@ -749,6 +749,37 @@ func TestLineFoundNowhereIsOnRecordAsWaitingAtOnce(t *testing.T) {
 	}
 	if r, _ = h.receipts.Get(second); !holdsNewerLines(r, session, h.now()) {
 		t.Fatalf("on record it does not hold the newer lines: %+v", r.Targets)
+	}
+}
+
+// While a refused line is posted once more, nobody knows yet how that post ends.
+// That is no line that is looked for: also after ten minutes it holds the newer
+// ones, or one of them goes ahead of it in that moment.
+func TestARefusedLineHoldsTheNewerOnesWhileItIsPostedAgain(t *testing.T) {
+	var h *personRetryHarness
+	var first ReceiptOrigin
+	var letGo []string
+	gc, srv := newPasteGC(t, func(n int, _, _ string) string {
+		if n > 1 { // gc has the post, and the adapter has no answer yet
+			r, err := h.receipts.Get(first)
+			if err != nil || r == nil {
+				t.Errorf("receipt = %+v, err=%v", r, err)
+			} else if !holdsNewerLines(r, "\x00ollie-main", h.now()) {
+				letGo = append(letGo, h.now().Sub(r.ReceivedAt).Round(time.Minute).String())
+			}
+		}
+		return refusedHooksRunning
+	})
+	h = newPersonRetryHarness(t, srv.URL, gc)
+	first = h.say(t, "line one")
+	for i := 0; i < 14; i++ {
+		h.sweepAfter(time.Minute)
+	}
+	if posts, _ := gc.counts(); posts < 14 {
+		t.Fatalf("%d posts, want one with every sweep", posts)
+	}
+	if len(letGo) != 0 {
+		t.Errorf("while the line was posted again it held nothing, at the ages %v", letGo)
 	}
 }
 

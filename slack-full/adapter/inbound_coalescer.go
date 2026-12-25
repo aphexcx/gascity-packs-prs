@@ -128,6 +128,9 @@ const overCapRetryCeiling = time.Second
 // (thread preamble, mention rewrite, and files block already applied).
 type pendingChannelInbound struct {
 	inbound externalInboundMessage
+	// stall is the run of failed posts this line waits in, nil for none. In
+	// memory only.
+	stall *stallRun
 	// ctxView is the channel context the parts were rendered against
 	// (channel_context_reset.go). In memory only: a spooled or replayed
 	// entry carries none and records nothing in the context record.
@@ -339,6 +342,9 @@ type inboundCoalescer struct {
 	// which the last "urgent flush-ahead deferred" line was logged, so
 	// a mention stream during an outage logs once per backoff step.
 	urgentDeferredAt map[string]time.Duration
+	// stalled mails the operator that gc does not take a channel's lines, once
+	// for each stallRun. nil means no mail. Called without mu held.
+	stalled func(channel string, held int, oldest string) error
 	// parkedDeadLetters holds entries the rejection ladder retired whose
 	// dead-letter write the hook did NOT confirm (gp-sgu7, codex r1
 	// finding 1): they sit OUT of the delivery path — never re-posted to
@@ -1216,19 +1222,25 @@ func (c *inboundCoalescer) inBackoffLocked(channel string) bool {
 // urgent twin returned after a failed mention — codex r8 finding 1:
 // every restore replaced the deadline with now+delay, so repeated
 // failed mentions postponed the buffer forever); now nothing else
-// touches it. Logs once per backoff STATE change (contract 3: the
+// moves it out, and scheduleLocked alone pulls it in for a person's
+// line. Logs once per backoff STATE change (contract 3: the
 // first failure, each doubling, once more at the cap), naming the
-// caller's `what`. Called before restore(), whose scheduleLocked then
-// places the retry at the new deadline. Returns the count.
-func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, what string) int {
+// caller's `what`. Called before restore() of the same lines, whose
+// scheduleLocked then places the retry at the new deadline. Returns the count.
+func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, what string, lines []pendingChannelInbound) int {
 	c.mu.Lock()
+	c.failedAgainLocked(lines)
 	c.transientFailures[channel]++
 	n := c.transientFailures[channel]
 	delay, worthy := backoffLogWorthy(c.windowFor(channel), n)
 	c.retryNotBefore[channel] = time.Now().Add(delay)
 	c.mu.Unlock()
 	if worthy {
-		log.Printf("coalesce: chan=%s %s — transient failure #%d, retry in %s%s: %v", channel, what, n, delay, backoffCapSuffix(delay), cause)
+		sooner := ""
+		if delay > personRetryPause {
+			sooner = fmt.Sprintf(" (%s while a person's line waits)", personRetryPause)
+		}
+		log.Printf("coalesce: chan=%s %s — transient failure #%d, retry in %s%s%s: %v", channel, what, n, delay, sooner, backoffCapSuffix(delay), cause)
 	}
 	return n
 }
@@ -1341,7 +1353,9 @@ func (c *inboundCoalescer) disarmLocked(channel string) bool {
 //     restore after a failure therefore lands on the deadline
 //     noteTransientFailure just set; a restore WITHOUT a new failure
 //     (an urgent twin handed back, reactions returned to their lane)
-//     keeps the deadline exactly where it is.
+//     keeps the deadline exactly where it is;
+//   - a person's line in the buffer pulls that deadline in to
+//     personRetryPause (gp-57rt3). It never moves out here.
 //
 // A target that already passed (the timer is about to fire, or a hand
 // of the clock) is not moved: the callback's own take is the delivery.
@@ -1365,6 +1379,10 @@ func (c *inboundCoalescer) scheduleLocked(channel string, at time.Time) (time.Ti
 	}
 	now := time.Now()
 	nb, backingOff := c.retryNotBefore[channel]
+	if soon := now.Add(personRetryPause); backingOff && nb.After(soon) && c.hasPersonPendingLocked(channel) {
+		nb, target = soon, soon
+		c.retryNotBefore[channel] = soon
+	}
 	if target.IsZero() {
 		if backingOff && nb.After(now) {
 			target = nb
@@ -2030,8 +2048,9 @@ func (c *inboundCoalescer) post(channel string, batch []pendingChannelInbound) e
 			c.failed(channel, submitted, err)
 			c.restore(channel, remaining)
 		} else {
-			c.noteTransientFailure(channel, err, fmt.Sprintf("batch of %d failed, %d entries restored", len(seg), len(seg)+len(remaining)))
-			c.restore(channel, append(seg, remaining...))
+			all := append(seg, remaining...)
+			c.noteTransientFailure(channel, err, fmt.Sprintf("batch of %d failed, %d entries restored", len(seg), len(all)), all)
+			c.restore(channel, all)
 		}
 		return err
 	}
@@ -2189,7 +2208,11 @@ func (c *inboundCoalescer) restore(channel string, batch []pendingChannelInbound
 			c.pending[channel] = append(msgs, c.pending[channel]...)
 		}
 		c.scheduleLocked(channel, time.Time{})
+		tell := c.stallNewsLocked(channel)
 		c.mu.Unlock()
+		if tell != nil {
+			go tell()
+		}
 	}
 	if c.spillOwned(channel, owed) {
 		for _, p := range owed {
@@ -2270,7 +2293,7 @@ func (c *inboundCoalescer) failed(channel string, batch []pendingChannelInbound,
 		return
 	}
 	if !permanentDeliveryFailure(cause) {
-		c.noteTransientFailure(channel, cause, fmt.Sprintf("batch of %d failed, restored", len(batch)))
+		c.noteTransientFailure(channel, cause, fmt.Sprintf("batch of %d failed, restored", len(batch)), batch)
 		c.restore(channel, batch)
 		return
 	}
@@ -2352,7 +2375,7 @@ func (c *inboundCoalescer) failed(channel string, batch []pendingChannelInbound,
 		// A transient failure here is a failure like any other: the
 		// channel enters its backoff so the reaction overflow honors a
 		// deadline (codex r5 finding 2).
-		c.noteTransientFailure(channel, err, fmt.Sprintf("reaction group of %d failed behind the isolated singles, returned to the side lane", len(reactions)))
+		c.noteTransientFailure(channel, err, fmt.Sprintf("reaction group of %d failed behind the isolated singles, returned to the side lane", len(reactions)), reactions)
 		c.restore(channel, reactions)
 	}
 }
@@ -2392,7 +2415,7 @@ func (c *inboundCoalescer) isolate(channel string, msgs, rest []pendingChannelIn
 			}
 			all := append(untested, rest...)
 			c.noteTransientFailure(channel, err, fmt.Sprintf("isolation paused after %d/%d single(s); %d entries restored uncharged (the %d untested resume as single probes, never re-batched)",
-				i, len(msgs), len(all), len(untested)))
+				i, len(msgs), len(all), len(untested)), all)
 			c.restore(channel, all)
 			return true, refused
 		}
@@ -2434,6 +2457,7 @@ func (c *inboundCoalescer) charge(channel string, p pendingChannelInbound, cause
 		}
 		return
 	}
+	p.stall = nil // gc answered: a later outage is another run, also when this line is tried again
 	ts := p.inbound.ProviderMessageID
 	now := time.Now()
 	// ONE critical section reconciles the deletion tombstone and records
@@ -3294,6 +3318,13 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 	if len(batch) == 0 {
 		return nil
 	}
+	owned := batch
+	if !cfg.recoveryReplay { // the hold loop marks its own copies
+		batch = make([]pendingChannelInbound, 0, len(owned))
+		for _, p := range owned {
+			batch = append(batch, p.markLate(time.Now()))
+		}
+	}
 	env := batch[len(batch)-1].inbound
 	peerItems, peerDropped := cfg.peerContext.flush(channel)
 	firstHelp := injectionReplyHelp(cfg, channel)
@@ -3416,7 +3447,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		// Follow the hold up (gp-3yg). The batch envelope is re-posted
 		// as one unit with the same dedup key; the per-message entries
 		// are what a standing loss writes to the dead-letter file.
-		heldCfg, heldEnv, heldBatch := cfg, env, append([]pendingChannelInbound(nil), batch...)
+		heldCfg, heldEnv, heldBatch := cfg, env, append([]pendingChannelInbound(nil), owned...)
 		// A recovered peer is now owned by this held envelope. Preserve
 		// its whole original entry if follow-up and the repost both fail.
 		for _, item := range peerItems {
@@ -3479,7 +3510,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		}
 		// The ladder judges what was POSTed, not what was handed in
 		// (codex r5 finding 1): report the filtered batch with the cause.
-		return &submittedDeliveryError{submitted: batch, err: err}
+		return &submittedDeliveryError{submitted: owned, err: err}
 	}
 	for _, key := range ownedClaims {
 		cfg.channelClaims.commit(key)
