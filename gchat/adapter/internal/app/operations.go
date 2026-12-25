@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -227,8 +228,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// raiseDelivery mails the identity's agent about one stuck or unresolved
-// inbound delivery, the way the notifier sends, but synchronously: the
+// raiseDelivery mails the seat a raise names, else the identity's agent, about
+// one stuck or unresolved inbound delivery. It sends the way the notifier
+// does, but synchronously: the
 // processor records the raise only when this returns nil. The dedup key is
 // inbound.Raise.DedupKey under the city and identity: one per life of the
 // change and kind of mail, so a send whose result was lost is one mail at gc,
@@ -252,12 +254,13 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 		return a.opts.Notify(mailCtx, subject, r.Body)
 	}
 	identity := a.cfg.Identity()
+	agent := cmp.Or(r.To, identity.Agent)
 	key := fmt.Sprintf("gchat:%s:%s:%s", a.cfg.Secrets.CityName, identity.Name, r.DedupKey())
 	bin := os.Getenv("GC_BIN")
 	if bin == "" {
 		bin = "gc"
 	}
-	cmd := exec.CommandContext(mailCtx, bin, "mail", "send", identity.Agent, "--dedup", key, "--notify", "--json", "-s", subject, "-m", r.Body)
+	cmd := exec.CommandContext(mailCtx, bin, "mail", "send", agent, "--dedup", key, "--notify", "--json", "-s", subject, "-m", r.Body)
 	// A descendant can outlive gc with an inherited output descriptor.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
@@ -286,7 +289,7 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 		}
 		wakeCtx, cancelWake := context.WithTimeout(ctx, wakeLimit)
 		defer cancelWake()
-		if err := exec.CommandContext(wakeCtx, bin, "session", "nudge", identity.Agent, "gchat: a delivery notice is waiting in your mail").Run(); err != nil {
+		if err := exec.CommandContext(wakeCtx, bin, "session", "nudge", agent, "gchat: a delivery notice is waiting in your mail").Run(); err != nil {
 			if wakeCtx.Err() == context.DeadlineExceeded {
 				return inbound.RaiseFailure("wake_timeout")
 			}

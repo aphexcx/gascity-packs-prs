@@ -158,6 +158,7 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 			}
 		}
 	})
+	workers.Go(func() { a.settleQueued(ctx, proc) })
 	workers.Go(func() { _ = proc.RunWindows(ctx) })
 	workers.Go(func() { fatal <- a.catchup(ctx, r, m, &caught) })
 	monitor := time.NewTicker(time.Second)
@@ -385,6 +386,26 @@ func (a *application) deliveryTick() time.Duration {
 		return a.opts.pollInterval
 	}
 	return 5 * time.Second
+}
+
+// settleQueued looks for the messages gc queued in their sessions' logs. A
+// slow log holds up nothing else: the retries and the mails have their own
+// workers.
+func (a *application) settleQueued(ctx context.Context, p *inbound.Processor) {
+	t := time.NewTicker(a.deliveryTick())
+	defer t.Stop()
+	var lastLog time.Time
+	for {
+		if err := p.SettleQueued(ctx); err != nil && ctx.Err() == nil && time.Since(lastLog) >= time.Minute {
+			a.log.Warn("inbound recovery deferred", "operation", "settle")
+			lastLog = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func (a *application) poll(ctx context.Context, p *inbound.Processor, fatal chan<- error) {

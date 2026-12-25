@@ -42,7 +42,8 @@ printf '%s\n' "$result" | jq -r '
     (if .coalesce_window then "Coalescing: \(.coalesce_window); held acts: \(.held_acts // 0)" else empty end),
     (if .never_silent then "Never silent: \(.never_silent | tojson)" else empty end),
     "Backlog: \(.backlog // 0); pending: \(.pending // 0); unresolved: \(.unresolved // 0); unrecorded: \(.unrecorded // 0); quarantine: \(.quarantine // 0)" +
-        (if .stuck != null then "; stuck: \(.stuck)" else "" end),
+        (if .stuck != null then "; stuck: \(.stuck)" else "" end) +
+        (if (.queued // 0) > 0 then "; queued: \(.queued) of the pending (held by gc for the agent, not lost)" else "" end),
     (if .subscription_retry then "Subscription retry: \(.subscription_retry | tojson)" else empty end),
     "Counters:", ((.counters // {}) | to_entries | sort_by(.key)[] | "  \(.key): \(.value)"),
     "Deliveries (only unresolved IDs can be resolved):",
@@ -52,7 +53,9 @@ printf '%s\n' "$result" | jq -r '
         (if (.cause // "") != "" then "; cause \(.cause)" else "" end) +
         (if waiting and (.next_attempt // "") != "" then "; next attempt \(.next_attempt)" else "" end) +
         (if waiting and .created != null then "; posts \(.attempts // 0)" else "" end) +
-        (if .raised then "; raised \(.raised)" else "" end) +
+        (if .queued_at then "; held in the gc queue since \(.queued_at)" else "" end) +
+        (if .repeat then "; posted again, marked as a possible repeat" else "" end) +
+        (if .raised then "; raised \(.raised)" + (if .raised_to then " to \(.raised_to)" else "" end) else "" end) +
         (if .raised_end then "; ended mail \(.raised_end)" else "" end) +
         (if .fragment then "; fragment in input box" else "" end)),
     "Spaces:", ((.spaces // {}) | to_entries | sort_by(.key)[] |
