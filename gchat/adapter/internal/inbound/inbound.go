@@ -128,12 +128,16 @@ type Raise struct {
 // so a send whose result was lost stays one mail at gc. A replay's life has
 // keys of its own: gc drops a send whose key is still live, and a key of the
 // earlier life must not drop a mail of the replay (gp-t542). The hash keeps
-// the change ID out of the key.
+// the change ID out of the key. A mail to the room's seat has its own key, so
+// a failed one does not drop the same mail to the identity's agent.
 func (r Raise) DedupKey() string {
 	sum := sha256.Sum256([]byte(r.ID + "\x00" + r.Recorded.UTC().Format(time.RFC3339Nano)))
 	key := fmt.Sprintf("delivery:%x", sum)
 	if r.Ended {
 		key += ":ended"
+	}
+	if r.To != "" {
+		key += ":seat"
 	}
 	return key
 }

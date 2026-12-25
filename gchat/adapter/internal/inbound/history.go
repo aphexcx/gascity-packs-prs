@@ -160,6 +160,7 @@ func preserveHistoryNotice(l *ledger.Ledger, cfg *config.Config, c *ledger.Chang
 	c.ProvenanceFramed = true
 	c.Status, c.Cause = "unresolved", causeUnknown
 	c.NextAttempt = time.Time{}
+	c.QueuedAt, c.QueuedFor = time.Time{}, nil
 	l.Unresolved[c.ID] = c
 	return true
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -226,29 +227,15 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// raiseDelivery mails about one stuck or unresolved inbound delivery: the
-// seat that owns the room when the mail names one and gc takes the mail for
-// it, else the identity's agent. A mail that timed out may have been sent, so
-// it is tried again to the same seat, under the same dedup key.
-func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error {
-	agent := a.cfg.Identity().Agent
-	if r.To != "" && r.To != agent {
-		err := a.mailDelivery(ctx, r, r.To)
-		if err != inbound.RaiseFailure("mail_exit") {
-			return err
-		}
-		a.log.Warn("the room's seat takes no mail; the identity's agent gets it", "change", r.ID)
-	}
-	return a.mailDelivery(ctx, r, agent)
-}
-
-// mailDelivery sends the way the notifier does, but synchronously: the
+// raiseDelivery mails the seat a raise names, else the identity's agent, about
+// one stuck or unresolved inbound delivery. It sends the way the notifier
+// does, but synchronously: the
 // processor records the raise only when this returns nil. The dedup key is
 // inbound.Raise.DedupKey under the city and identity: one per life of the
 // change and kind of mail, so a send whose result was lost is one mail at gc,
 // a mail that says the message ended has its own key, and a replay's mails
 // are never dropped for a key of the life before it.
-func (a *application) mailDelivery(ctx context.Context, r inbound.Raise, agent string) error {
+func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error {
 	const mailTimeout = 120 * time.Second
 	const wakeTimeout = 60 * time.Second
 	mailLimit, wakeLimit := a.opts.mailTimeout, a.opts.wakeTimeout
@@ -265,6 +252,7 @@ func (a *application) mailDelivery(ctx context.Context, r inbound.Raise, agent s
 		return a.opts.Notify(mailCtx, subject, r.Body)
 	}
 	identity := a.cfg.Identity()
+	agent := cmp.Or(r.To, identity.Agent)
 	key := fmt.Sprintf("gchat:%s:%s:%s", a.cfg.Secrets.CityName, identity.Name, r.DedupKey())
 	bin := os.Getenv("GC_BIN")
 	if bin == "" {
