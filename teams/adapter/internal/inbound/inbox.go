@@ -61,14 +61,23 @@ func (v row) about(raw json.RawMessage) []any {
 	var item map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &item)
 	var present []string
+	others := len(item)
 	for _, name := range lifecycleFields {
-		if _, ok := item[name]; ok {
+		there := false
+		for field := range item {
+			// The decoder above takes a name in any capitals.
+			if strings.EqualFold(field, name) {
+				there = true
+				others--
+			}
+		}
+		if there {
 			present = append(present, name)
 		}
 	}
 	list := v.Payload.ValidationTokens
 	return []any{"kind", v.Kind, "event", event, "fields", strings.Join(present, " "),
-		"token_list", len(list) != 0 && string(list) != "null", "other_fields", len(item) - len(present)}
+		"token_list", len(list) != 0 && string(list) != "null", "other_fields", others}
 }
 
 func validID(id string) bool { return idPattern.MatchString(id) && id != "." && id != ".." }

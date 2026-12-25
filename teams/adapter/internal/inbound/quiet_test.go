@@ -72,11 +72,13 @@ const patience = time.Hour
 // synctest bubble.
 type quiet struct {
 	*fixture
+	turn      sync.Mutex // the test has it, except while it lets time pass
 	holder    *holder
 	until     time.Time
 	confirmed []confirmation
 	tried     []time.Time
 	hang      string // Microsoft takes this call and never answers
+	hung      int    // so many of them
 	wakes     bool   // the wake socket works from the next connection on
 	wake      func()
 	lines     int
@@ -90,17 +92,21 @@ type quiet struct {
 func (q *quiet) RoundTrip(req *http.Request) (*http.Response, error) {
 	event := req.Method + " " + req.URL.Path
 	rec := httptest.NewRecorder()
+	q.turn.Lock()
+	if event == q.hang {
+		q.hung++
+		q.turn.Unlock()
+		httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	defer q.turn.Unlock()
 	if event == "GET /v1/wake" {
 		if q.wakes {
 			return q.socket(req)
 		}
 		rec.WriteHeader(http.StatusServiceUnavailable) // the safety read alone
 		return rec.Result(), nil
-	}
-	if event == q.hang {
-		httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
-		<-req.Context().Done()
-		return nil, req.Context().Err()
 	}
 	q.now = time.Now()
 	q.serve(rec, req)
@@ -167,6 +173,7 @@ func inQuiet(t *testing.T, first, life time.Duration, test func(*quiet)) {
 		q.cfg = config.Config{StateFile: filepath.Join(dir, "state.json"), GraphBase: "https://graph.invalid", GatewayURL: "https://ingress.invalid",
 			Credential: filepath.Join(dir, "credential"), City: "test", GCBase: "https://gc.invalid", Owners: filepath.Join(dir, "owners.json")}
 		must(t, Enroll(t.Context(), q.cfg, "one-time", "box"))
+		q.turn.Lock()
 		q.start()
 		defer func() { q.stop() }()
 		test(q)
@@ -191,8 +198,10 @@ func (q *quiet) begin(now func() time.Time) {
 
 // pass lets the service run for d and leaves it at rest.
 func (q *quiet) pass(d time.Duration) {
+	q.turn.Unlock()
 	time.Sleep(d)
 	synctest.Wait()
+	q.turn.Lock()
 	q.now = time.Now()
 }
 
@@ -411,8 +420,8 @@ func TestAStopIsNoFailedRenewal(t *testing.T) {
 		q.pass(28 * time.Minute)
 		q.hang = renew
 		q.pass(time.Minute + 25*time.Second)
-		if q.count(renew) != 0 || q.words()["last_confirmed"] == nil {
-			t.Fatal("not in the call")
+		if q.hung != 1 || q.words()["last_confirmed"] == nil {
+			t.Fatalf("not in the call: %d calls were taken", q.hung)
 		}
 		q.stop()
 		if s := q.words(); s["renewal_failure"] != nil || strings.Contains(q.log.String(), "not renewed") {

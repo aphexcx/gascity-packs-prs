@@ -236,8 +236,10 @@ reader. Paths below are relative to the repository root.
   any new quiet chats waits for the next daily scan, except after a time in
   which Microsoft sent nothing because the subscription was not confirmed.
   A chat can have begun in it, so its end adds one discovery, at most one
-  between two daily scans.
-  The [Teams rule](https://learn.microsoft.com/graph/teams-concept-overview)
+  between two daily scans. That one is made once Microsoft has confirmed the
+  subscription again, and is spent when the list was read to its end. One
+  that failed is tried again.
+  The [Teams rule](https://learn.microsoft.com/graph/api/resources/teams-api-overview#polling-requirements)
   says “If your app polls to see whether a resource has changed, you can
   only do that once per day.” It also says “You're allowed to GET the
   same resource multiple times a day, as long as it's not polling.”
