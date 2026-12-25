@@ -327,8 +327,8 @@ this version took it and never served it).
 5. `gc reload`, then `gc gchat auth --account NAME`, `gc gchat auth --account
    NAME --check` and `gc doctor`.
 
-**Which account a command is for.** Every command takes `--account NAME`.
-Without it:
+**Which account a command is for.** Every command takes `--account NAME`; for
+`auth`, `state`, `status` and `stopwatch` it comes first. Without it:
 
 - an answer or a reaction goes out by the account that told the city of the
   message;
@@ -337,6 +337,13 @@ Without it:
 - `read`, `resolve` and `spaces --space` follow the same two rules, and every
   other command, `join` too, means the first account. A command that falls back to the
   first account says so on stderr. `status` shows both, the first one first.
+
+A second service that does not run takes nothing from the first: one that was
+refused, still waits for the first, or has said nothing for some minutes.
+`status` names it in one line, and a command means it only by `--account NAME`,
+by a message it told, or by a space it is in. So `gc gchat auth --account NAME`
+still reaches it, and nothing meant for it goes out under the first account's
+name: an answer to its message fails, and a send to a shared space asks which.
 
 The commands printed in the second account's turns and mails carry its name.
 
@@ -352,7 +359,8 @@ to `mentions` for one account leaves its other messages to the other account.
 **What the two share** is the folder `<city>/.gc/gchat-accounts`: the services'
 names, account names, Chat user ids, subscriptions and space ids, and for
 thirty days which service told or wrote a message and which one last wrote in a thread.
-When a second account comes, the first one writes down its last day.
+When a second account comes, the first one writes down its last day, and goes on
+writing for as long as the folder is there, also while the second one is down.
 It holds no secret, no text and no address, and does not exist in a city with
 one account. Uploads come from the one `upload_root`; received files go to
 `.gc/gchat-2-media`. Two services with the same account name, subscription or

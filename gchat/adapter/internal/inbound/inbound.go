@@ -1098,7 +1098,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		local = "own"
 		if c.Kind != "message.deleted" {
 			posted, _ := time.Parse(time.RFC3339Nano, m.CreateTime)
-			p.opts.Accounts.Wrote(m.Name, state.Thread, posted, peers)
+			p.opts.Accounts.Wrote(m.Name, state.Thread, posted)
 		}
 	} else if c.Kind == "message.deleted" && !forwarded {
 		local = "local"
@@ -1235,7 +1235,7 @@ func forCity(c *ledger.ChangeState) bool {
 func Kept(l *ledger.Ledger, since time.Time) []string {
 	kept := map[string]bool{}
 	for name, m := range l.Messages {
-		if m.Mine && m.Revision.After(since) {
+		if m.Mine && ownPostTime(l, name, m).After(since) {
 			kept[name] = true
 		}
 	}
@@ -1281,7 +1281,7 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 	if state.Mine {
 		// The turn's reply line names this post, which can be older than the
 		// other account.
-		p.opts.Accounts.Wrote(parent, "", time.Time{}, p.opts.Accounts.Peers())
+		p.opts.Accounts.Wrote(parent, "", time.Time{})
 	}
 	s, err := p.space(ctx, c.Space, nil)
 	if err != nil {
@@ -1323,7 +1323,8 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 		}
 	}
 	local := ""
-	if !state.Mine || r.User != nil && accounts.Ours(p.opts.Accounts.Peers(), r.User.Name) {
+	// The actor, not r.User: Google leaves the user out when a reaction is taken away.
+	if !state.Mine || accounts.Ours(p.opts.Accounts.Peers(), w.Actor.ID) {
 		local = "local"
 	}
 	if err := p.record(c, id, w, state, s, local, catchUp, ""); err != nil {

@@ -8,9 +8,8 @@ if [ "${1:-}" = --account ]; then
     [ -n "${2:-}" ] || gchat_no_account '--account requires a value'
     gchat_pick other "$2" '' ''
     shift 2
-    if [ "$gchat_service" != gchat ]; then
-        GC_SERVICE_STATE_ROOT=$GC_CITY_PATH/.gc/services/$gchat_service
-        export GC_SERVICE_STATE_ROOT
-    fi
+    # Also for the first one: this shell can hold the other one's folder.
+    GC_SERVICE_STATE_ROOT=$GC_CITY_PATH/.gc/services/$gchat_service
+    export GC_SERVICE_STATE_ROOT
 fi
 exec "$GC_PACK_DIR/commands/stopwatch.py" "$@"

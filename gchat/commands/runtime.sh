@@ -31,6 +31,25 @@ GC_GCHAT_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GC_CITY_PATH GC_SERVICE_SOCKET GC_SE
     unset gchat_saved_value gchat_key gchat_override_keys
 }
 
+# gchat_own_paths drops every inherited path that leads into the folder of
+# another service of this city: a shell that was set up for one account must not
+# turn a command for the other one on the first one's files.
+gchat_own_paths() {
+    [ -d "${GC_CITY_PATH:-}/.gc/services" ] || return 0
+    gchat_services=$(CDPATH='' cd -- "$GC_CITY_PATH/.gc/services" && pwd -P)
+    for gchat_key in GC_GCHAT_ADAPTER_ENV GC_SERVICE_SECRETS_DIR GCHAT_STATE_FILE GCHAT_MEDIA_DIR; do
+        # The key is from the fixed list above.
+        eval "gchat_path=\${$gchat_key-}"
+        [ -n "$gchat_path" ] || continue
+        while [ ! -d "$gchat_path" ]; do gchat_path=$(dirname -- "$gchat_path"); done
+        case $(CDPATH='' cd -- "$gchat_path" && pwd -P)/ in
+            "$gchat_services/$gchat_service"/*) ;;
+            "$gchat_services"/?*) unset "$gchat_key" ;;
+        esac
+    done
+    unset gchat_services gchat_path gchat_key
+}
+
 gchat_load_env() {
     # The second account's files are named by its service alone: a path this
     # shell inherited is the first one's.

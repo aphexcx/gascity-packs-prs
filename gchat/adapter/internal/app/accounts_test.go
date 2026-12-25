@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,13 +12,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/fakes/fakegoogle"
+	"gchat-adapter/internal/inbound"
 	"gchat-adapter/internal/ledger"
+	"gchat-adapter/internal/neversilent"
+	"gchat-adapter/internal/server"
 
 	api "google.golang.org/api/chat/v1"
 )
@@ -120,9 +125,14 @@ func TestWhatTheFirstAccountDidAloneIsItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	met := time.Now()
-	for { // the second service goes on when this file is there
-		if _, err := os.Stat(filepath.Join(shared(city), "gchat.json")); err == nil {
+	seen := false
+	for second := accounts.Open(city, "gchat-2", nil); ; { // the second service goes on when the first says it is ready
+		if peers := second.Peers(); len(peers) == 1 && peers[0].Runs() {
 			break
+		} else if len(peers) == 1 {
+			seen = true
+		} else if told, _ := os.ReadDir(filepath.Join(shared(city), "told/room")); len(told) != 0 && len(second.Peers()) == 0 {
+			t.Fatal("it writes its past down before it is in the folder")
 		}
 		// Not a measure of speed: on a busy machine this takes longer than the
 		// second service waits. That one then stops and tries again.
@@ -132,6 +142,9 @@ func TestWhatTheFirstAccountDidAloneIsItsOwn(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Logf("written down in %s", time.Since(met).Round(time.Millisecond))
+	if !seen {
+		t.Error("it never said that it is not ready")
+	}
 	for id, want := range map[string]string{"told": "gchat", "mine": "gchat", "sent": "gchat", "m499": "gchat", "left-alone": "", "long-ago": ""} {
 		if got, _ := os.ReadFile(filepath.Join(shared(city), "told/room", id)); string(got) != want {
 			t.Errorf("%s is held for %q, want %q", id, got, want)
@@ -182,6 +195,9 @@ func TestASecondServiceThatSharesASettingStopsBeforeItReachesGC(t *testing.T) {
 			}
 			if f.registered() {
 				t.Fatal("it registered at gc first, over the first service")
+			}
+			if got := idle(t, city); got != "stopped" {
+				t.Fatalf("refused, it left itself %q in the folder", got)
 			}
 		})
 	}
@@ -237,6 +253,18 @@ func TestASecondServiceDoesNotStartBesideAnOlderAdapter(t *testing.T) {
 	if f.registered() {
 		t.Fatal("it registered at gc")
 	}
+	if got := idle(t, city); got != "stopped" {
+		t.Fatalf("refused, it left itself %q in the folder", got)
+	}
+	// It is tried again for ever. While it waits, no command counts it.
+	waits := make(chan error, 1)
+	go func() { waits <- run() }()
+	for deadline := time.Now().Add(2 * time.Second); idle(t, city) != "waiting"; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("it never said that it waits")
+		}
+	}
+	<-waits
 	if err := older.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -245,5 +273,128 @@ func TestASecondServiceDoesNotStartBesideAnOlderAdapter(t *testing.T) {
 	}
 	if !f.registered() {
 		t.Fatal("it did not start while the first one is down")
+	}
+}
+
+// idle reads what the second service's file says of it: "", waiting or stopped.
+func idle(t *testing.T, city string) string {
+	t.Helper()
+	var said struct{ Idle string }
+	data, err := os.ReadFile(filepath.Join(shared(city), "gchat-2.json"))
+	if err != nil || json.Unmarshal(data, &said) != nil {
+		t.Fatalf("the second service's file: %v %s", err, data)
+	}
+	return said.Idle
+}
+
+// It signs in as the first one's user: only Google's answer shows it, after the
+// start. It ends at once with that sentence, and not as a lost connection.
+func TestASecondServiceSignedInAsTheFirstUserEndsWithItsReason(t *testing.T) {
+	city := t.TempDir()
+	first := accounts.Open(city, accounts.DefaultService, nil)
+	f := inCity(t, city, "gchat-2", "two")
+	f.replaceIdentityToken(t, "users/1")
+	if err := accounts.Open(city, "gchat-2", nil).Announce(accounts.Account{Name: "two", Subscription: f.cfg.Secrets.Subscription}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Announce(accounts.Account{Name: "one", UserID: "users/1", Subscription: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(city, ".gc/services/gchat"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	err := RunWithOptions(ctx, f.cfg, Options{Logger: quiet(), accountsTick: time.Hour, Notify: func(context.Context, string, string) error { return nil }})
+	var setting *accounts.SettingError
+	if !errors.As(err, &setting) || !strings.Contains(err.Error(), "signed in as the same Google user") {
+		t.Fatalf("it ended with %v", err)
+	}
+	if got := idle(t, city); got != "stopped" || len(first.Peers()) != 0 {
+		t.Fatalf("it left itself %q, and the first counts %+v", got, first.Peers())
+	}
+}
+
+func TestTheFirstAccountNamesItsSpacesAtItsStart(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, accounts.DefaultService, "one")
+	f.replaceIdentityToken(t, "users/1")
+	f.google.Configure(func(g *fakegoogle.Server) {
+		g.Spaces["spaces/all"] = &api.Space{Name: "spaces/all", SpaceType: "SPACE"}
+		g.Memberships["spaces/all/members/1"] = &api.Membership{State: "JOINED", CreateTime: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}
+	})
+	second := accounts.Open(city, "gchat-2", nil)
+	if err := second.Announce(accounts.Account{Name: "two", UserID: "users/2", Subscription: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	f.startOptions(t, Options{accountsTick: time.Hour})
+	f.health(t, "ready", 10*time.Second)
+	if peers := second.Peers(); len(peers) != 1 || !slices.Equal(peers[0].Spaces, []string{"spaces/all"}) {
+		t.Fatalf("ready, and the folder says %+v", peers)
+	}
+}
+
+// A settings reload replaces the configuration while a mail is written.
+func TestAMailReadsTheSettingsInForce(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, "gchat-2", "two")
+	s, err := server.New(server.Options{Config: f.cfg, Ledger: ledger.New(), LedgerMu: &sync.Mutex{}, LedgerPath: f.cfg.Endpoints.StateFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &application{cfg: f.cfg, log: quiet(), s: s}
+	var body string
+	a.opts.Notify = func(_ context.Context, _, b string) error { body = b; return nil }
+	next := *f.cfg
+	next.Settings.Identities = []config.Identity{{Name: "renamed", Agent: "mayor"}}
+	a.s.SetConfig(next)
+	if err := a.raiseDelivery(t.Context(), inbound.Raise{ID: "x", Body: "see gc gchat status"}); err != nil || body != "see gc gchat status --account renamed" {
+		t.Fatalf("mailed %q, %v", body, err)
+	}
+}
+
+// The second service makes the folder a moment before its file is in it. What
+// the first one did alone is written down in that moment, too.
+func TestTheFolderAloneMakesTheFirstWriteItsPast(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, accounts.DefaultService, "one")
+	l := ledger.New()
+	l.Messages["spaces/room/messages/mine"] = &ledger.MessageState{Mine: true, Revision: time.Now()}
+	if err := l.Save(f.cfg.Endpoints.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.MarkEstablished(f.cfg.SecretsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(shared(city), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.startOptions(t, Options{accountsTick: time.Hour})
+	f.health(t, "ready", 10*time.Second)
+	if got, err := os.ReadFile(filepath.Join(shared(city), "told/room/mine")); string(got) != "gchat" {
+		t.Fatalf("held for %q, %v", got, err)
+	}
+}
+
+// The outage mail to the operator names a command: the one for this account.
+func TestTheOutageMailNamesTheAccount(t *testing.T) {
+	f := inCity(t, t.TempDir(), "gchat-2", "two")
+	args := filepath.Join(t.TempDir(), "args")
+	bin := filepath.Join(t.TempDir(), "gc")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+args+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GC_BIN", bin)
+	f.cfg.NeverSilent.Enabled, f.cfg.NeverSilent.OperatorContext = true, "example-operator"
+	a := &application{cfg: f.cfg, log: quiet()}
+	engine, err := a.newNeverSilent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(engine.Track(neversilent.Message{ID: "m", Conversation: "spaces/x", Created: time.Now()}), engine.Stop("m", true), engine.Poll(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(args); !strings.Contains(string(got), "status: gc gchat status --account two --json") {
+		t.Fatalf("mailed with %q, %v", got, err)
 	}
 }

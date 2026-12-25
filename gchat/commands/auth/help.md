@@ -4,4 +4,4 @@ Without --check, run consent at the city machine. --check refreshes and validate
 
 Use --help or -h to display this help.
 
-In a city with two Google Chat accounts --account NAME picks one; see "A second account" in the pack's README.
+In a city with two Google Chat accounts --account NAME, as the first argument, picks one; see "A second account" in the pack's README.

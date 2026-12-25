@@ -10,20 +10,25 @@ gchat_accounts_dir=${GC_CITY_PATH:+$GC_CITY_PATH/.gc/gchat-accounts}
 
 gchat_no_account() { printf '%s\n' "gc gchat: $*" >&2; exit 1; }
 
-# One line for each account: its service, a tab, its name; the first account
-# (the service gchat) sorts first. $1 is a space it must be in, or empty.
+# One line for each account: its service, a tab, its name, and after another tab
+# "idle" when it does not run. The first account (the service gchat) sorts first
+# and always counts. A second one keeps its line when it was refused, still waits
+# for the first, or has said nothing for some minutes, as after a crash: then it
+# is meant only by its name, by a message it told, or by a space it is in.
+# $1 is a space it must be in, or empty.
 gchat_accounts() {
     [ -n "$gchat_accounts_dir" ] && [ -d "$gchat_accounts_dir" ] || return 0
     gchat_read_accounts "$1" | LC_ALL=C sort
 }
 gchat_account_lines() {
-    jq -r --arg space "$gchat_space_asked" '
+    jq -r --arg space "$gchat_space_asked" --arg fresh "$gchat_fresh" '
         . as $a | select(($a.service | test("^[A-Za-z0-9][A-Za-z0-9_-]*$")) and (input_filename | endswith("/" + $a.service + ".json"))) |
         select($space == "" or ((.spaces // []) | index($space))) |
-        [.service, .account] | @tsv' "$@" 2>/dev/null
+        [.service, .account, (if .service == "gchat" or ((.idle // "") == "" and ($fresh | split("\n") | index(input_filename) != null)) then "" else "idle" end)] | @tsv' "$@" 2>/dev/null
 }
 gchat_read_accounts() {
     gchat_space_asked=$1
+    gchat_fresh=$(find "$gchat_accounts_dir" -maxdepth 1 -name '*.json' -mmin -3)
     set -- "$gchat_accounts_dir"/*.json
     if [ ! -f "$1" ]; then
         :
@@ -36,12 +41,13 @@ gchat_read_accounts() {
     # The first service writes its file within seconds of its start. Until
     # then it counts as one that can be meant, under its service's name.
     if [ -d "$GC_CITY_PATH/.gc/services/gchat" ] && [ ! -f "$gchat_accounts_dir/gchat.json" ]; then
-        printf 'gchat\tgchat\n'
+        printf 'gchat\tgchat\t\n'
     fi
 }
 gchat_count() { printf '%s\n' "$1" | grep -c . || :; }
 gchat_names() { printf '%s\n' "$1" | cut -f2 | paste -sd, - | sed 's/,/, /g'; }
 gchat_line() { printf '%s\n' "$gchat_all" | awk -F '\t' -v column="$1" -v value="$2" '$column == value'; }
+gchat_running() { printf '%s\n' "$1" | awk -F '\t' '$1 != "" && $3 == ""'; }
 
 # The account that told the city of message $1, or nothing.
 gchat_teller() {
@@ -53,8 +59,9 @@ gchat_teller() {
 
 # gchat_pick send|other ACCOUNT MESSAGE SPACE sets gchat_service. The account
 # given wins; then the one that told the city of the message; then the only
-# one in the space. A send that could still mean two is refused. Every other
-# command then means the first account, as when the city had one, and says so.
+# one in the space; then, for a space that none is known in, the only one that
+# runs. A send that could still mean two is refused. Every other command then
+# means the first account, as when the city had one, and says so.
 gchat_pick() {
     gchat_all=$(gchat_accounts '')
     if [ -z "$gchat_all" ]; then
@@ -69,12 +76,18 @@ gchat_pick() {
     if [ -n "$2" ]; then
         gchat_found=$(gchat_line 2 "$2")
         [ -n "$gchat_found" ] || gchat_no_account "no Google Chat account is called $2 here; the accounts are: $(gchat_names "$gchat_all")"
-    elif [ "$(gchat_count "$gchat_all")" -eq 1 ]; then
-        gchat_found=$gchat_all
+        # A refused service can hold the name of the one that runs.
+        [ "$(gchat_count "$gchat_found")" -eq 1 ] || gchat_found=$(gchat_running "$gchat_found")
     else
         gchat_found=$(gchat_teller "$gchat_message")
+        gchat_in=0
         if [ -z "$gchat_found" ] && [ -n "$gchat_space" ]; then
             gchat_found=$(gchat_accounts "$gchat_space")
+            gchat_in=$(gchat_count "$gchat_found")
+            [ "$gchat_in" -eq 1 ] || gchat_found=
+        fi
+        if [ -z "$gchat_found" ] && [ "$gchat_in" -eq 0 ]; then
+            gchat_found=$(gchat_running "$gchat_all")
             [ "$(gchat_count "$gchat_found")" -eq 1 ] || gchat_found=
         fi
         if [ -z "$gchat_found" ]; then

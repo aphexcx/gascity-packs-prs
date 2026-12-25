@@ -8,6 +8,7 @@ if [ "${1:-}" = --account ]; then
     account=$2
     shift 2
 fi
+for arg do [ "$arg" != --account ] || gchat_die '--account NAME comes first'; done
 case ${1:-} in
     '') ;;
     --json) [ "$#" -eq 1 ] || gchat_die 'usage: status [--account NAME] [--json]' ;;
@@ -21,10 +22,12 @@ if [ -z "$account" ] && [ -z "${1:-}" ]; then
         gchat_failed=0
         IFS='
 '
-        for gchat_name in $(printf '%s\n' "$gchat_all" | cut -f2); do
+        for gchat_name in $(gchat_running "$gchat_all" | cut -f2); do
             sh "$GC_PACK_DIR/commands/status.sh" --account "$gchat_name" || gchat_failed=1
             printf '%s\n\n' "(This was the account $gchat_name.)"
         done
+        # Not a failure of the accounts that run.
+        printf '%s\n' "$gchat_all" | awk -F '\t' '$3 != "" { print "The account " $2 " of the service " $1 " does not run: it was refused, waits for the first one, or has stopped. See gc service list and its log." }'
         exit "$gchat_failed"
     fi
 fi

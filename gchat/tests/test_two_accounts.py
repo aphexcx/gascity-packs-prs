@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 import tomllib
 import unittest
 
@@ -34,9 +35,12 @@ class TwoAccountsFixture(ProxyFixture):
             for route in ("commands/publish", "commands/upload"):
                 self.responses[f"{self.prefix}/svc/{service}/{route}"] = (200, SENT)
 
-    def announce(self, service, account, spaces):
-        (self.shared / f"{service}.json").write_text(json.dumps(
-            {"service": service, "account": account, "user_id": "users/1", "subscription": "s", "spaces": spaces}))
+    def announce(self, service, account, spaces, idle=None, minutes=0):
+        file = self.shared / f"{service}.json"
+        file.write_text(json.dumps({"service": service, "account": account, "user_id": "users/1", "subscription": "s", "spaces": spaces}
+                                   | ({"idle": idle} if idle else {})))
+        said = time.time() - 60 * minutes
+        os.utime(file, (said, said))
 
     def went_to(self, result):
         """The service that got the one request of a command."""
@@ -149,6 +153,60 @@ class PickTest(TwoAccountsFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Health: ready", result.stdout)
 
+    def test_a_second_service_that_does_not_run_takes_nothing_from_the_first(self):
+        self.two()
+        self.responses[f"{self.prefix}/svc/gchat/status"] = (200, {"health": {"state": "ready"}})
+        for why, account, left in (("refused, with the first one's name", "one", {"idle": "stopped"}), ("refused", "two", {"idle": "stopped"}),
+                                   ("it still waits for the first", "two", {"idle": "waiting"}), ("it crashed", "two", {"minutes": 10}),
+                                   ("it crashed with the first one's name", "one", {"minutes": 10})):
+            with self.subTest(why=why):
+                self.announce("gchat-2", account, ["spaces/both", "spaces/only-two"], **left)
+                self.requests.clear()
+                result = self.run_command("status")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.went_to(result), "gchat")
+                self.assertTrue(result.stdout.startswith("Health: ready"), result.stdout)
+                self.assertIn(f"The account {account} of the service gchat-2 does not run", result.stdout)
+                for verb, *args in (("publish", "--conversation-id", "spaces/new", "--body", "x"), ("publish", "--conversation-id", "spaces/only-one", "--body", "x"),
+                                    ("publish", "--account", "one", "--conversation-id", "spaces/both", "--body", "x"),
+                                    ("reply-current", "--to", TOLD_BY_ONE, "--body", "x"), ("spaces", "--account", "one"), ("spaces",)):
+                    with self.subTest(verb=verb, args=args):
+                        self.assertEqual(self.went_to(self.run_command(verb, *args)), "gchat")
+                # What it told or alone could see is not answered under the first one's name.
+                for args in (("--to", TOLD_BY_TWO), ("--conversation-id", "spaces/only-two")):
+                    with self.subTest(args=args):
+                        self.assertEqual(self.went_to(self.run_command("publish", *args, "--body", "x")), "gchat-2")
+                result = self.run_command("publish", "--conversation-id", "spaces/both", "--body", "x")
+                self.assertIn("Nothing was sent; add --account NAME", result.stderr)
+                self.assertEqual(self.requests, [])
+                if account == "two":  # its sign-in is how it can come back
+                    self.assertEqual(self.went_to(self.run_command("spaces", "--account", "two")), "gchat-2")
+
+    def test_two_running_services_with_one_name_are_refused(self):
+        self.two()
+        self.announce("gchat-2", "one", ["spaces/both"])
+        result = self.run_command("spaces", "--account", "one")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("two services use this account name", result.stderr)
+
+    def test_an_account_flag_without_a_name_picks_nobody(self):
+        self.two()
+        for args in (("--add", "--account"), ("--account", "--add"), ("--account", "-h"), ("--account",)):
+            with self.subTest(args=args):
+                result = self.run_command("owners", *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--account requires a value", result.stderr)
+                self.assertEqual(self.requests, [])
+
+    def test_where_the_account_comes_first_the_refusal_says_so(self):
+        self.two()
+        for verb, *args in (("status", "--json"), ("state", "reset")):
+            with self.subTest(verb=verb):
+                result = self.run_command(verb, *args, "--account", "two")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--account NAME comes first", result.stderr)
+                self.assertEqual(self.requests, [])
+
     def test_a_first_service_that_has_not_spoken_yet_can_still_be_meant(self):
         self.two()
         (self.shared / "gchat.json").unlink()
@@ -218,9 +276,10 @@ class SecretsTest(TwoAccountsFixture):
         auth = self.pack / "commands/auth.sh"
         inherited = {"GC_SERVICE_SECRETS_DIR": str(self.secrets("gchat")), "GC_GCHAT_ADAPTER_ENV": str(self.secrets("gchat") / "env"),
                      "GCHAT_STATE_FILE": str(self.secrets("gchat").parent / "state.json")}
-        for extra in ({}, inherited):
+        theirs = {key: value.replace("/services/gchat/", "/services/gchat-2/") for key, value in inherited.items()}
+        for extra in ({}, inherited, theirs, {"GC_GCHAT_ADAPTER_ENV": theirs["GC_GCHAT_ADAPTER_ENV"]}, {"GCHAT_STATE_FILE": theirs["GCHAT_STATE_FILE"]}):
             for account, service in (("one", "gchat"), ("two", "gchat-2")):
-                with self.subTest(account=account, inherited=bool(extra)):
+                with self.subTest(account=account, inherited=extra):
                     saved, self.env = self.env, self.env | extra
                     result = self.run_script(auth, "--account", account, "--check")
                     self.env = saved
@@ -228,11 +287,23 @@ class SecretsTest(TwoAccountsFixture):
                     self.assertIn(f"project=project-of-{service}\n", result.stdout)
                     self.assertIn(f"secrets={self.secrets(service)}\n", result.stdout)
                     self.assertIn("args=auth --check\n", result.stdout)
-                    if account == "two":
+                    if account == "two" or extra != inherited:  # nothing of the other account's
                         self.assertIn("env=\nstate=\n", result.stdout)
         result = self.run_script(auth)  # the 16-hour sign-in of the first account stays the same command
         self.assertIn("project=project-of-gchat\n", result.stdout)
         self.assertIn("this is about the account one", result.stderr)
+        # Without a name, a secrets file in the environment says whose sign-in it is.
+        self.env = self.env | theirs
+        self.assertIn("project=project-of-gchat-2\n", self.run_script(auth).stdout)
+        result = self.run_script(auth, "--check", "--account", "one")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--account NAME comes first", result.stderr)
+
+    def test_auth_reaches_an_account_that_was_refused(self):
+        self.two()
+        self.announce("gchat-2", "two", [], idle="stopped")
+        result = self.run_script(self.pack / "commands/auth.sh", "--account", "two")
+        self.assertIn("project=project-of-gchat-2\n", result.stdout, result.stderr)
 
     def test_the_second_service_ignores_paths_the_supervisor_inherited(self):
         run = self.pack / "adapter/run.sh"
@@ -251,13 +322,21 @@ class SecretsTest(TwoAccountsFixture):
     def test_stopwatch_reads_the_account_it_names(self):
         self.two()
         self.env["PATH"] = os.environ["PATH"]
-        for account, service in (("one", "gchat"), ("two", "gchat-2")):
-            with self.subTest(account=account):
-                shutil.copyfile(PACK / "pack.toml", self.pack / "pack.toml")
-                log = self.city / ".gc/services" / service / "stopwatch-2026-12.jsonl"
-                log.write_text("not json\n")
-                result = self.run_script(self.pack / "commands/stopwatch.sh", "--account", account, "--help")
-                self.assertEqual(result.returncode, 0, result.stderr)
+        shutil.copyfile(PACK / "pack.toml", self.pack / "pack.toml")
+        services = {"one": self.city / ".gc/services/gchat", "two": self.city / ".gc/services/gchat-2"}
+        for account, folder in services.items():
+            (folder / "stopwatch-2026-12.jsonl").write_text(json.dumps(
+                {"event": "inbound", "channel": "gchat", "conversation": f"spaces/of-{account}", "message": "m", "release": f"of-{account}", "at": "2026-12-01T10:00:01Z",
+                 "message_at": "2026-12-01T10:00:00Z"}) + "\n")
+        for inherited in (None, *services.values()):
+            for account in services:
+                with self.subTest(account=account, inherited=inherited):
+                    env = self.env | ({"GC_SERVICE_STATE_ROOT": str(inherited)} if inherited else {})
+                    result = subprocess.run(["sh", str(self.pack / "commands/stopwatch.sh"), "--account", account, "--json"],
+                                            env=env, text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"of-{account}", result.stdout)
+                    self.assertEqual(result.stdout.count("of-"), 1, result.stdout)
 
     def test_each_doctor_checks_its_own_service(self):
         self.two()
@@ -273,6 +352,15 @@ class SecretsTest(TwoAccountsFixture):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.went_to(result), service)
                 self.assertTrue(result.stdout.startswith(service + ": secrets valid"), result.stdout)
+        # The first one's check stays its own: beside a refused service with its name, and with the other's files in the shell.
+        self.announce("gchat-2", "one", [], idle="stopped")
+        self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat")
+        saved, self.env = self.env, self.env | {"GC_GCHAT_ADAPTER_ENV": str(self.secrets("gchat-2") / "env")}
+        result = self.run_script(self.root / "packs/gchat/doctor/gchat/run.sh")
+        self.env = saved
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.went_to(result), "gchat")
+        self.announce("gchat-2", "two", ["spaces/both", "spaces/only-two"])
         # A route for the first account alone is none for the second.
         gc.write_text(gc.read_text().replace('"Provider":"gchat"', '"Provider":"gchat","AccountID":"one"'))
         self.env["GC_PACK_DIR"] = str(self.root / "packs/gchat")

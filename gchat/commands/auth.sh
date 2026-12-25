@@ -12,9 +12,11 @@ if [ "${1:-}" = --account ]; then
     account=$2
     shift 2
 fi
-# A secrets file given by the environment says by itself whose sign-in it is.
+for arg do [ "$arg" != --account ] || gchat_no_account '--account NAME comes first'; done
+# Without a name, a secrets file in the environment says whose sign-in it is.
 if [ -n "$account" ] || [ -z "${GC_GCHAT_ADAPTER_ENV:-}${GC_SERVICE_SECRETS_DIR:-}" ]; then
     gchat_pick other "$account" '' ''
+    gchat_own_paths
 fi
 gchat_load_env
 # With a key holder (GCHAT_TOKEN_SOURCE=keyholder) there is nothing to sign in
