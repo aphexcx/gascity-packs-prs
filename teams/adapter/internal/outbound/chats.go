@@ -264,6 +264,9 @@ func (c *Chats) once(caller context.Context, a attempt) ChatResult {
 	switch {
 	case !inDoubt:
 	case err == nil && r.Fingerprint != "" && r.Fingerprint != fingerprint:
+		if r.ChatID == "" {
+			a.nothing = ", and the outcome of that one is unknown; this command asked for nothing. Run that one again as it was, with the same key, to read how to look"
+		}
 		return refuse("this key belongs to another start or add")
 	case err == nil && r.Fingerprint != "" && r.ChatID != "":
 		return ChatResult{Done: true, ChatID: r.ChatID}
@@ -292,8 +295,8 @@ func (c *Chats) once(caller context.Context, a attempt) ChatResult {
 	res := a.ask(ctx, tok)
 	if id, ok := a.done(res); ok {
 		r.ChatID = id
-		// If this write fails the record stays in doubt, and the key asks for
-		// nothing more. The caller has the answer now.
+		// If this write fails the record stays in doubt, which is only too
+		// careful. The caller has the answer now.
 		_ = writeJSON(path, r)
 		return ChatResult{Done: true, ChatID: id}
 	}
@@ -307,7 +310,7 @@ func (c *Chats) once(caller context.Context, a attempt) ChatResult {
 	switch {
 	case res.Status == http.StatusTooManyRequests:
 		reason = fmt.Sprintf("%s; wait %s before you run it again", reason, max(time.Second, res.RetryAfter).Round(time.Second))
-	case slices.ContainsFunc(a.people, func(p Person) bool { return p.SignInName != "" }):
+	case res.Status != http.StatusUnauthorized && slices.ContainsFunc(a.people, func(p Person) bool { return p.SignInName != "" }):
 		reason += "; a sign-in name works only for the own company, a person of another company needs --outsider"
 	}
 	return refuse(reason)

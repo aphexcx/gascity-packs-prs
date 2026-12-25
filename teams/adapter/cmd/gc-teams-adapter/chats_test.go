@@ -624,6 +624,17 @@ func TestARepeatDuringTheRequestNeverSaysNothingHappened(t *testing.T) {
 	}
 }
 
+func TestAChangedCommandWithALostKeyStillSaysUnknown(t *testing.T) {
+	b, g := startChatBox(t)
+	g.Answer(lost["broken connection"])
+	b.verb("start-chat", "--idempotency-key", "k", "--member", "alex@contoso.com", "--member", "sam@contoso.com")
+	_, errOut, code := b.verb("start-chat", "--idempotency-key", "k", "--member", "sam@contoso.com", "--member", "alex@contoso.com")
+	if code != 1 || strings.Contains(errOut, "nothing was started") || !strings.Contains(errOut, "belongs to another") ||
+		!strings.Contains(errOut, "unknown") || len(g.Calls()) != 1 {
+		t.Errorf("exit %d %q, %d calls", code, errOut, len(g.Calls()))
+	}
+}
+
 func TestARefusalDoesNotSettleAnEarlierLostStart(t *testing.T) {
 	b, g := startChatBox(t)
 	start := []string{"--idempotency-key", "k", "--member", "alex@contoso.com"}
