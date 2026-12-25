@@ -3,10 +3,10 @@ Usage: gc teams status [--json]
 Prints the adapter's state (`initializing`, `needs-sign-in`, `ready` or `not-hearing`) with its reason, the account the box's key holder signs in as, and the client id and tenant of the app registration it signs in through, as the key holder reports them. --json prints the service's /status answer as it is.
 
 `not-hearing` stands in place of `ready` when the sign-in is good and messages
-from people may not arrive: Microsoft last confirmed the subscription more
-than 45 minutes ago, there is no live subscription, or the box's clock was set
-back and the next renewal is still to come. Sending goes on. `gc doctor` fails
-with the same reason.
+from people may not arrive: Microsoft has not confirmed a subscription yet or
+last did so more than 45 minutes ago, there is no live subscription, or the
+box's clock was set back and the next renewal is still to come. Sending goes
+on. `gc doctor` fails with the same reason.
 
 Also reports inbound enrollment, subscription expiry, last notice and
 acknowledgement, and the ingress and reader counts. The line `Confirmed with

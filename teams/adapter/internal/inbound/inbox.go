@@ -112,6 +112,7 @@ func (r *Reader) inbox(ctx context.Context) ([]row, error) {
 				return nil, errRemote
 			}
 			after = v.ID
+			r.top = max(r.top, v.ID)
 			rows = append(rows, v)
 		}
 		if after != page.Cursor {
@@ -120,14 +121,14 @@ func (r *Reader) inbox(ctx context.Context) ([]row, error) {
 	}
 }
 
-func (r *Reader) lifecycle(ctx context.Context, n notice, reject func(string)) error {
+func (r *Reader) lifecycle(ctx context.Context, row int64, n notice, reject func(string)) error {
 	if n.SubscriptionID == "" || n.SubscriptionID != r.s.Subscription {
 		reject("obsolete subscription")
 		return nil
 	}
 	switch n.LifecycleEvent {
 	case "reauthorizationRequired":
-		return r.confirm(ctx)
+		return r.confirm(ctx, row)
 	case "subscriptionRemoved":
 		return r.replace(ctx)
 	default:
@@ -229,7 +230,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		}
 		switch v.Kind {
 		case "lifecycle":
-			if err := r.lifecycle(ctx, n, reject); err != nil {
+			if err := r.lifecycle(ctx, v.ID, n, reject); err != nil {
 				return err
 			}
 		case "notification":

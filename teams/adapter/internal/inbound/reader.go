@@ -60,6 +60,8 @@ type Reader struct {
 	now              func() time.Time
 	up               func() time.Duration // how long this process has run, whatever the clock says
 	mark             atomic.Int64         // up at the last good POST or PATCH
+	top              int64                // the highest row that was read from the inbox
+	answered         int64                // top at the last good POST or PATCH, -1 before the first one of this process
 	relist           time.Duration        // no list of chats before up is this, after one that failed
 	isRoot           func(fs.FileInfo) bool
 	sync             func(*os.File) error // tests of many hours leave it out
@@ -73,7 +75,7 @@ type Reader struct {
 func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
 	start := time.Now()
 	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, up: func() time.Duration { return time.Since(start) },
-		isRoot: ownedByRoot, sync: (*os.File).Sync,
+		answered: -1, isRoot: ownedByRoot, sync: (*os.File).Sync,
 		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys},
 		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != ""}}
 }
