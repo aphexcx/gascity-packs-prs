@@ -2,6 +2,7 @@ package inbound
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/config"
+	"gchat-adapter/internal/fakes/fakegc"
 	"gchat-adapter/internal/fakes/fakegoogle"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/wire"
@@ -296,5 +298,86 @@ func TestOneAccountTellsAsBeforeAndWritesNothing(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Join(city, ".gc")); len(left) != 0 {
 		t.Fatalf("a city with one account got %v", left)
+	}
+}
+
+// queuedPair is pair with one gc, one agent's session and one clock for both.
+func queuedPair(t *testing.T) (first, second *retryFixture) {
+	t.Helper()
+	one, two := pair(t)
+	two.gc, two.opts.GC = one.gc, one.opts.GC
+	clock := &retryClock{now: retryStart}
+	one.gc.Configure(func(s *fakegc.Server) {
+		s.Now = clock.Now
+		s.SessionLogs = map[string][]json.RawMessage{seatSession: {}}
+		s.Seats = map[string]string{space: seatName}
+	})
+	join := func(f *fixture) *retryFixture {
+		rf := &retryFixture{fixture: f, clock: clock, raises: &raiseLog{}}
+		rf.opts.Now, rf.opts.RetryDelay, rf.opts.Raise = clock.Now, time.Second, rf.raises.raise
+		rf.rebuild(t)
+		return rf
+	}
+	return join(one), join(two)
+}
+
+// A message gc queued stays with the account that told of it: only that one
+// looks for it, posts the second copy when it is lost, and mails about it.
+func TestAQueuedMessageStaysWithTheAccountThatToldIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, tagged, account string
+		shown                 bool
+	}{
+		{"the first's, and the session shows it", identity, "example", true},
+		{"the second's, and the session shows it", otherIdentity, "second", true},
+		{"the first's, and it is lost", identity, "example", false},
+		{"the second's, and it is lost", otherIdentity, "second", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, other := queuedPair(t)
+			if tc.account == "second" {
+				teller, other = other, teller
+			}
+			m := message()
+			m.Annotations = tags(tc.tagged)
+			teller.script(wire.Delivery{Status: "pending"})
+			handle(t, teller.fixture, event("a", "message.created", m))
+			handle(t, other.fixture, event("b", "message.created", m))
+			teller.conclude(t, m.Name, queuedFor(seatSession))
+			if c := teller.change(t, m.Name); !IsQueued(&c) {
+				t.Fatalf("not held: %s %q", c.Status, c.Reason)
+			}
+			for minute := range 70 {
+				if tc.shown && minute == 5 {
+					teller.log(teller.entry(t, userTurn(reminder(m.Name))))
+				}
+				teller.log(teller.entry(t, working()))
+				teller.clock.Add(time.Minute)
+				other.poll(t)
+				teller.poll(t)
+			}
+			posts := teller.gc.Inbound()
+			if want := map[bool]int{true: 1, false: 2}[tc.shown]; len(posts) != want {
+				t.Fatalf("%d posts of one message, want %d", len(posts), want)
+			}
+			for i, post := range posts {
+				if post.Conversation.AccountID != tc.account || strings.HasPrefix(post.Text, "[possible repeat]") != (i == 1) {
+					t.Errorf("post %d by %s: %q", i, post.Conversation.AccountID, post.Text)
+				}
+			}
+			if c := teller.change(t, m.Name); c.Status != "committed" || c.Reason != "delivered" {
+				t.Errorf("the teller ended with %s %q", c.Status, c.Reason)
+			}
+			if c := other.change(t, m.Name); c.Status != "committed" || c.Cause != causeOtherAccount {
+				t.Errorf("the other account holds %s %q %q", c.Status, c.Reason, c.Cause)
+			}
+			if mails := teller.raises.list(); len(mails) != 1 || mails[0].To != seatName {
+				t.Errorf("the teller's mails: %+v", mails)
+			}
+			if mails := other.raises.list(); len(mails) != 0 {
+				t.Errorf("the other account mailed too: %+v", mails)
+			}
+		})
 	}
 }
