@@ -50,10 +50,10 @@ def test_each_wrapper_reaches_the_program(tmp_path, through_a_link):
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GC_PACK_STATE_DIR": str(tmp_path / "state"), "GC_BIN": "/no-real-gc"}
     order = tomllib.loads((pack / "orders/goals-week.toml").read_text())["order"]["exec"]
     runs = {
-        "list": ([str(pack / "commands/list/run.sh")], 1, "no id"),
+        "list": ([str(pack / "commands/list/run.sh")], 1, "The hourly pass has not left this box's id yet"),
         "line": ([str(pack / "commands/line/run.sh"), "--goal", "1"], 1, "Run gc goals list first"),
         "zone": ([str(pack / "commands/zone/run.sh"), "Asia/Tokyo"], 0, "Kept: Asia/Tokyo"),
-        "pass": (["sh", "-c", order], 1, "no id"),
+        "pass": (["sh", "-c", order], 1, "goals: This box has no id"),
     }
     for name, (command, code, words) in runs.items():
         result = subprocess.run(command, env={**env, "PACK_DIR": str(pack)}, input="A line.\n", capture_output=True, text=True, timeout=60)
@@ -68,6 +68,26 @@ def test_every_command_that_is_written_down_is_one_the_pack_has():
         said = set(re.findall(r"gc goals ([a-z]+)", " ".join(text.split())))
         assert said == verbs, name
         assert "boxboxbox-goals" not in text, name
+
+
+def test_every_flag_that_is_written_down_is_one_the_command_takes():
+    program = (PACK / "src/goals.js").read_text()
+    taken = set(re.findall(r"'(--[a-z]+)'", re.search(r"\[([^\]]+)\]\.includes\(flag\)", program)[1]))
+    flags = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
+    assert taken == {"--goal", "--now"}
+    for path in (PACK / "commands").glob("*/help.md"):
+        assert set(flags.findall(path.read_text())) == (taken if path.parent.name == "line" else set()), path
+    assert set(flags.findall(SKILL)) == taken
+    # The README gives gc's own flags too, so there only the command itself is read.
+    for name, text in {"readme": README, "program": program}.items():
+        said = re.findall(r"gc goals line (-[^`\n]*)", text)
+        assert said and set(flags.findall(" ".join(said))) == taken, name
+
+
+def test_what_is_pasted_to_put_the_pack_on_does_not_ask_before_the_first_pass():
+    block = re.search(r"^## On\n.*?```sh\n(.*?)```", README, re.S | re.M)[1]
+    assert "gc import add" in block and "gc goals zone" in block
+    assert "gc goals list" not in block
 
 
 def test_the_skill_is_the_mayors_and_loads_on_the_mail_and_on_a_goal():
@@ -96,7 +116,10 @@ RULED = {
     "a room is a room": "A room is a room even when only the owner has spoken there",
     "rooms by owner-context": "only when the owner has talked about them there themselves, and no further than `owner-context` allows",
     "consultant and partner": "Never tell a consultant or a partner a goal, a line or a figure, in a room or alone, unless the owner has said yes to it in the group where that person is",
+    "no private matter": "no customer's or employee's private matter",
+    "in doubt, wait": "When you cannot tell, wait until the owner writes to you",
     "anybody else": "To anybody else who asks, say in one sentence that the owner's goals are the owner's to tell",
+    "an employee, a program": "An employee is anybody else, and so is a program",
     "the night": "When it is night where the owner is, keep the lines now and send the message in their morning",
     "two weeks": "two weeks in a row",
     "the zone is asked": "Never guess the place, not from a phone number, a name or a language",

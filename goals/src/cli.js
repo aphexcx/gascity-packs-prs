@@ -12,6 +12,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { text as allOf } from 'node:stream/consumers';
 import { boxOf, isZone, remind, run } from './goals.js';
 import { BOX, freshJti, keyFrom } from './wire.js';
 
@@ -91,7 +92,8 @@ async function main(args) {
     // Only the assistant's commands may take the id out of the file: the pass writes it there.
     box: passes ? (BOX.test(id) ? id : '') : boxOf(id, read(files.state)),
     zone: isZone(zone) ? zone : '', writeZone: text => write(files.zone, `${text}\n`),
-    stdin: () => (process.stdin.isTTY ? '' : readFileSync(0, 'utf8')),
+    // Read as it comes: a read at once ends in EAGAIN while a pipe's writer is still at work.
+    stdin: () => (process.stdin.isTTY ? '' : allOf(process.stdin)),
     readState: () => read(files.state), writeState: text => write(files.state, text),
     readShown: () => read(files.shown), writeShown: text => write(files.shown, text),
   };

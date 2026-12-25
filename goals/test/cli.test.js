@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, createPrivateKey, createPublicKey, verify } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,7 +25,7 @@ let limit = null;
 AbortSignal.timeout = ms => { limit = ms; return timeout.call(AbortSignal, ms); };
 globalThis.fetch = async (url, init) => {
   const { signal, body, ...rest } = init;
-  appendFileSync(at + '/calls', JSON.stringify({ url, ...rest, limit: signal instanceof AbortSignal ? limit : null }) + '\n');
+  appendFileSync(at + '/calls', JSON.stringify({ url, ...rest, body: Buffer.from(body ?? '').toString('utf8'), limit: signal instanceof AbortSignal ? limit : null }) + '\n');
   if (process.env.SITE_ANSWER === 'none') throw new TypeError('fetch failed');
   if (init.method === 'POST') return new Response('{"result":"kept"}');
   return new Response(process.env.SITE_ANSWER ?? readFileSync(at + '/goals', 'utf8'));
@@ -37,8 +38,22 @@ exit "\${GC_EXIT:-0}"
 `;
 const GOALS = { week: '2026-12-21', goals: [{ id: '0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10', words: 'Get paid sooner', figure: null, lines: [] }] };
 const FRIDAY = '2026-12-25T15:00:00Z';
+const SEED = '11'.repeat(32);
+const PUBLIC = createPublicKey(createPrivateKey({ key: Buffer.from(`302e020100300506032b657004220420${SEED}`, 'hex'), format: 'der', type: 'pkcs8' }));
+const hex = data => createHash('sha256').update(data).digest('hex');
 
-function box({ key = '11'.repeat(32), bin = 'gc' } = {}) {
+/** Opens the grant of a call as the site does: the signature first, then each claim against the call itself. */
+function assertGrant(call, at) {
+  const [payload, signature] = call.headers['X-City-Grant'].split('.').map(part => Buffer.from(part, 'base64url'));
+  assert.equal(verify(null, payload, PUBLIC, signature), true, 'signed with the key of the box');
+  const { jti } = JSON.parse(payload);
+  assert.match(jti, /^[\w-]{22}$/);
+  const iat = Date.parse(at) / 1000;
+  const req = hex(`${call.method}\n${new URL(call.url).pathname}\n${hex(call.body)}`);
+  assert.equal(payload.toString(), JSON.stringify({ aud: 'dynasty-goals.v1', city: 'test-box', iat, exp: iat + 120, jti, req }));
+}
+
+function box({ key = SEED, bin = 'gc' } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'goals-')));
   for (const dir of ['bin', 'city', 'gc/keys']) mkdirSync(join(home, dir), { recursive: true });
   writeFileSync(join(home, 'site.mjs'), SITE);
@@ -47,17 +62,23 @@ function box({ key = '11'.repeat(32), bin = 'gc' } = {}) {
   writeFileSync(join(home, 'goals'), JSON.stringify(GOALS));
   if (key) writeFileSync(join(home, 'gc/keys/city.ed25519'), key, { mode: 0o600 });
   const state = join(home, 'city/.gc/runtime/packs/goals');
-  const run = (args, env = {}, input = '') => {
+  const envOf = env => {
     const base = {
       PATH: `${join(home, 'bin')}:${process.env.PATH}`, HOME: home, GC_HOME: join(home, 'gc'), GC_CITY: join(home, 'city'),
       GC_PACK_STATE_DIR: state, STAND_IN: home, BOXBOXBOX_CITY_KID: 'test-box', NODE_OPTIONS: `--import=${join(home, 'site.mjs')}`, ...env,
     };
     for (const name of Object.keys(base)) if (base[name] === undefined) delete base[name];
-    const done = spawnSync('sh', [join(ROOT, 'bin/run.sh'), ...args], { env: base, input, encoding: 'utf8', timeout: 30_000 });
+    return base;
+  };
+  const start = (args, env = {}, input = '') => {
+    const done = spawnSync('sh', args, { env: envOf(env), input, encoding: 'utf8', timeout: 30_000 });
     return { code: done.status, out: done.stdout, err: done.stderr };
   };
+  const run = (args, env, input) => start([join(ROOT, 'bin/run.sh'), ...args], env, input);
+  /** A shell's own lines, in which gc goals is this pack's program. */
+  const shell = (lines, env) => start(['-c', `gc() { [ "$1" = goals ] || exit 9; shift; sh '${join(ROOT, 'bin/run.sh')}' "$@"; }\n${lines}`], env);
   const lines = name => (existsSync(join(home, name)) ? readFileSync(join(home, name), 'utf8').trim().split('\n') : []);
-  return { home, state, run, calls: () => lines('calls').map(line => JSON.parse(line)), mails: () => lines('mails'), spawns: () => lines('spawns').map(line => JSON.parse(line)) };
+  return { home, state, run, shell, envOf, calls: () => lines('calls').map(line => JSON.parse(line)), mails: () => lines('mails'), spawns: () => lines('spawns').map(line => JSON.parse(line)) };
 }
 
 describe('the program', () => {
@@ -77,6 +98,49 @@ describe('the program', () => {
       assert.deepEqual(Object.keys(call.headers), call.method === 'POST' ? ['X-City-Grant', 'Content-Type'] : ['X-City-Grant']);
     }
     assert.equal(new Set(calls.map(call => call.headers['X-City-Grant'])).size, 3, 'each call is signed anew');
+  });
+
+  // With a grant that does not fit its call the site refuses every box.
+  it('signs each call for what it is: this box, this second, two minutes, and the method, the address and the body that are sent', () => {
+    const one = box();
+    one.run(['remind'], { AT: FRIDAY });
+    one.run(['list'], { AT: FRIDAY });
+    one.run(['line', '--goal', '1'], { AT: FRIDAY }, 'Two calls are booked.\n');
+    const calls = one.calls();
+    assert.deepEqual(calls.map(call => [call.method, call.body]), [['GET', ''], ['GET', ''], ['GET', ''],
+      ['POST', `{"goal":"${GOALS.goals[0].id}","words":"Two calls are booked.","now":null}`]]);
+    for (const call of calls) assertGrant(call, FRIDAY);
+  });
+
+  it('does what the skill gives as an example, word for word', () => {
+    const one = box();
+    writeFileSync(join(one.home, 'goals'), JSON.stringify({ ...GOALS, goals: [{ ...GOALS.goals[0], figure: { unit: 'open invoices', start: '42', reach: '10' } }] }));
+    const skill = readFileSync(join(ROOT, 'skills/goals/SKILL.md'), 'utf8');
+    const done = [...skill.matchAll(/^```bash\n([^]*?)^```$/gm)].map(([, lines]) => one.shell(lines, { AT: FRIDAY }));
+    assert.deepEqual(done.map(({ code, err }) => [code, err]), [[0, ''], [0, ''], [0, '']]);
+    assert.match(done[0].out, /1\. Get paid sooner/);
+    assert.match(done[1].out, /^Kept on goal 1/);
+    assert.match(done[2].out, /^Kept: Asia\/Tokyo/);
+    const { words, now } = JSON.parse(one.calls().at(-1).body);
+    assert.deepEqual([words.startsWith('11 were paid after a reminder.'), now], [true, '31']);
+  });
+
+  // A pipe whose writer is slower than this program's own start.
+  it('waits for a line that comes late', () => {
+    const one = box();
+    one.run(['list']);
+    const done = one.shell("(sleep 2; echo 'Two calls are booked.') | gc goals line --goal 1");
+    assert.deepEqual([done.code, done.err], [0, '']);
+    assert.match(one.calls().at(-1).body, /Two calls are booked/);
+  });
+
+  // gc runs the order with no terminal: input that never comes must hold nothing.
+  it('never waits for input in the pass', async () => {
+    const one = box();
+    const child = spawn('sh', [join(ROOT, 'bin/run.sh'), 'remind'], { env: one.envOf({ AT: FRIDAY }), stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
+    assert.equal(await new Promise(done => { child.once('exit', done); }), 0, 'it ends while its input is still open');
+    child.stdin.destroy();
+    assert.equal(one.mails().filter(word => word === 'send').length, 1);
   });
 
   it("mails the city's own mayor once, asks for a turn, and hands gc a word against a second copy", () => {
@@ -139,11 +203,16 @@ describe('the program', () => {
 
   it("finds the box's id for the assistant's own command where the pass left it, and the pass never does", () => {
     const one = box();
+    const session = { BOXBOXBOX_CITY_KID: undefined };
+    // Before the first pass the box has an id, and only the session does not know it yet.
+    const early = one.run(['list'], session);
+    assert.deepEqual([early.code, early.out, one.calls()], [1, '', []]);
+    assert.match(early.err, /^The hourly pass has not left this box's id yet\. Run this again two minutes after/);
     one.run(['remind'], { AT: FRIDAY });
-    assert.match(one.run(['list'], { BOXBOXBOX_CITY_KID: undefined }).out, /Get paid sooner/);
+    assert.match(one.run(['list'], session).out, /Get paid sooner/);
     const asked = one.calls().length;
-    const pass = one.run(['remind'], { BOXBOXBOX_CITY_KID: undefined });
-    assert.match(pass.err, /no id/);
+    const pass = one.run(['remind'], session);
+    assert.match(pass.err, /^goals: This box has no id/);
     assert.equal(one.calls().length, asked);
   });
 

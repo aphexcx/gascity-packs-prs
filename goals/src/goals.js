@@ -72,17 +72,22 @@ const NOT_TAKEN = [400, 401, 403, 404, 409, 429, 503];
 const NOT_KEPT = 'The line is not kept.';
 const UNKNOWN = 'The site gave no clear answer, so the line may or may not be kept. Run gc goals list to see.';
 
+/** To the pass, which has the id from gc's own environment. */
+const NO_ID = "This box has no id on the site's registry, so it cannot ask for goals.";
+/** To a session, which has the id only from the last pass. */
+const NO_ID_YET = "The hourly pass has not left this box's id yet. Run this again two minutes after the pack went on. If it still says so after an hour, the pass has not run, or the box has no id on the site's registry: gc's log of the order goals-week says which.";
+
 /** One signed call; what the site answered, or null when no whole answer came. */
-async function ask(io, method, body) {
-  if (io.box === '') throw new Stop("This box has no id on the site's registry, so it cannot ask for goals.");
+async function ask(io, method, body, noId = NO_ID_YET) {
+  if (io.box === '') throw new Stop(noId);
   const key = io.key();
   if (text(key)) throw new Stop(`The box cannot sign its call: ${key}.`);
   const { url, grant } = callOf(key, io.box, method, body, io.now(), io.jti());
   return io.send(method, url, grant, body);
 }
 
-async function fetchGoals(io) {
-  const answer = await ask(io, 'GET', Buffer.alloc(0));
+async function fetchGoals(io, noId) {
+  const answer = await ask(io, 'GET', Buffer.alloc(0), noId);
   const goals = answer?.status === 200 ? readGoals(answer.text) : null;
   if (!goals) throw new Stop(answer?.status === 401 ? REFUSED : LATER, answer?.status ?? null);
   return goals;
@@ -104,7 +109,7 @@ async function writeLine(args, io) {
   const now = flags.get('--now') ?? null;
   if (!/^[1-9]$/.test(number)) throw new Stop(USAGE);
   if (now !== null && !/^[0-9]{1,12}(\.[0-9]{1,2})?$/.test(now)) throw new Stop(`Give --now as a plain number, as 1200 or 4.5. ${NOT_KEPT}`);
-  const words = io.stdin().trim();
+  const words = (await io.stdin()).trim();
   if (words === '' || /\p{Cc}/u.test(words)) throw new Stop(`Give one line of words on standard input. ${NOT_KEPT}`);
   if (words.length > LINE_MAX) throw new Stop(`The line has ${words.length} characters, and the owner's page takes ${LINE_MAX}. ${NOT_KEPT}`);
   // The number is the one the last list showed: the owner may have ended a goal since, and moved the others up.
@@ -175,23 +180,24 @@ export const isDue = (now, zone) => now - mondayOf(now) >= DUE_AFTER && !isNight
 
 /**
  * What the pass keeps. box: the id it was made under. askedAt: its last call.
- * refused: that call's answer was a 401 or a 404, so the site has nothing for
- * this box today. week: the last week that is done with. said: the reason it
- * told last, until a pass goes well.
+ * refusals: how many calls in a row, up to that one, were answered with a 401
+ * or a 404. One can come by while the site changes; after two the site has
+ * nothing for this box today. week: the last week that is done with. said: the
+ * reason it told last, until a pass goes well.
  */
 function load(from) {
   const value = parse(from);
   const o = isObject(value) ? value : {};
   return {
     box: text(o.box) && BOX.test(o.box) ? o.box : '', askedAt: typeof o.askedAt === 'number' ? o.askedAt : 0,
-    refused: o.refused === true, week: text(o.week) ? o.week : '', said: text(o.said) ? o.said : '',
+    refusals: typeof o.refusals === 'number' ? o.refusals : 0, week: text(o.week) ? o.week : '', said: text(o.said) ? o.said : '',
   };
 }
 /** The box's id for the assistant's commands: the environment's, else the one the last pass left. */
 export const boxOf = (env, state) => (env ? (BOX.test(env) ? env : '') : load(state).box);
 
 const SUBJECT = "Your owner's goals: this week's line is due";
-const MAIL = `This week's line on your owner's goals is due. Use the \`goals\` skill: run gc goals list, write one honest line on each goal that has none this week, then tell the owner in one message for all goals.
+const MAIL = `This week's line on your owner's goals is due. Use the \`goals\` skill: run gc goals list, write one honest line on each goal that has none this week, then tell the owner, one to one, in one message for all goals.
 If you read this in a later week, write that week's line instead.`;
 
 /**
@@ -214,18 +220,18 @@ export async function remind(io) {
   const week = new Date(mondayOf(now)).toISOString().slice(0, 10);
   const owed = isDue(now, io.zone) && state.week !== week;
   const asked = now >= state.askedAt && now - state.askedAt < DAY;
-  if (asked && (!owed || state.refused)) return '';
+  if (asked && (!owed || state.refusals >= 2)) return '';
   // Kept before the call, so a call that fails counts for the day as well.
   keep({ askedAt: now });
   let goals;
   try {
-    goals = await fetchGoals(io);
+    goals = await fetchGoals(io, NO_ID);
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
-    keep({ refused: error.status === 401 || error.status === 404 });
+    keep({ refusals: error.status === 401 || error.status === 404 ? state.refusals + 1 : 0 });
     return failed(error.message);
   }
-  keep({ refused: false });
+  keep({ refusals: 0 });
   // At the week's edge the two clocks may stand in two weeks: then there is nothing to tell.
   if (!owed || goals.week !== week) {
     keep({ said: '' });
