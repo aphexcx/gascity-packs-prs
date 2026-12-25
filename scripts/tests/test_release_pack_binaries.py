@@ -17,7 +17,7 @@ def release_repo(tmp_path):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     shutil.copy(SCRIPT, repo / "scripts")
-    for pack in ("gchat", "slack-full"):
+    for pack in ("gchat", "slack-full", "teams"):
         (repo / pack / "adapter").mkdir(parents=True)
         (repo / pack / "cli").mkdir()
         (repo / pack / "pack.toml").write_text('[pack]\nversion = "1.2.3"\n')
@@ -74,6 +74,7 @@ elif sys.argv[1] == "api":
 @pytest.mark.parametrize("pack,binaries", [
     ("gchat", {"gc-gchat-adapter"}),
     ("slack-full", {"gc-slack-adapter", "gc-slack-cli"}),
+    ("teams", {"gc-teams-adapter"}),
 ])
 def test_both_architectures_checksums_and_pack_version(release_repo, pack, binaries):
     repo, git, commit, run, invocations = release_repo
@@ -102,6 +103,17 @@ def test_both_architectures_checksums_and_pack_version(release_repo, pack, binar
         assert int(size) == asset.stat().st_size
         assert digest == hashlib.sha256(asset.read_bytes()).hexdigest()
         assert asset.with_suffix(".sha256").read_text() == f"{digest}  {binary}\n"
+
+
+def test_teams_builds_the_command_the_pack_really_has(release_repo):
+    _, _, _, run, invocations = release_repo
+    result = run("teams")
+    assert result.returncode == 0, result.stderr
+    # The stub Go accepts any package, so pin the module and the package here.
+    for call in invocations():
+        assert Path(call["cwd"]).parts[-2:] == ("teams", "adapter")
+        assert call["args"][-1] == "./cmd/gc-teams-adapter"
+    assert (SCRIPT.parents[1] / "teams/adapter/cmd/gc-teams-adapter/main.go").is_file()
 
 
 def test_explicit_commit_uses_that_snapshot(release_repo):
@@ -157,6 +169,7 @@ def test_publish_targets_source_commit_with_all_assets(release_repo, os_args):
 @pytest.mark.parametrize("pack,binaries", [
     ("gchat", {"gc-gchat-adapter"}),
     ("slack-full", {"gc-slack-adapter", "gc-slack-cli"}),
+    ("teams", {"gc-teams-adapter"}),
 ])
 def test_darwin_builds_apple_silicon_only_under_darwin_tags(release_repo, pack, binaries):
     repo, git, commit, run, invocations = release_repo

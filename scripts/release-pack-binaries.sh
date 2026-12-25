@@ -3,7 +3,7 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: scripts/release-pack-binaries.sh {gchat|slack-full} [--os linux|darwin] [--commit SHA] [--publish]' >&2
+  echo 'Usage: scripts/release-pack-binaries.sh {gchat|slack-full|teams} [--os linux|darwin] [--commit SHA] [--publish]' >&2
 }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -11,7 +11,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 pack=$1
 shift
 case "$pack" in
-  gchat|slack-full) ;;
+  gchat|slack-full|teams) ;;
   *) usage; exit 2 ;;
 esac
 source_ref=HEAD
@@ -97,6 +97,11 @@ case "$pack" in
     binaries=(gc-slack-adapter gc-slack-cli)
     modules=(adapter cli)
     packages=(. .)
+    ;;
+  teams)
+    binaries=(gc-teams-adapter)
+    modules=(adapter)
+    packages=(./cmd/gc-teams-adapter)
     ;;
 esac
 
