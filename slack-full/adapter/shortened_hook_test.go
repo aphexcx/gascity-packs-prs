@@ -103,7 +103,7 @@ func personLineCutAt(t *testing.T, cutAt string) {
 	if posts, landed := gc.counts(); posts != 2 || landed != 1 || h.status(t, origin) != ingressStatusDelivered {
 		t.Fatalf("posts=%d landed=%d receipt=%q, want a second copy that landed", posts, landed, h.status(t, origin))
 	}
-	if mark := strings.Split(gc.landed[0], "\n")[1]; !strings.HasPrefix(mark, lateCopyMark) || !strings.HasSuffix(mark, shownMark) {
+	if mark := strings.Split(gc.landed[0], "\n")[1]; !strings.HasPrefix(mark, lateLineMark) || !strings.HasSuffix(mark, shownMark) {
 		t.Errorf("the second copy begins with %q, want it to say that it may be one", mark)
 	}
 	if stands, _ := h.lineMatchOf(t, origin).in(pasted(gc.landed[0])); !stands {
@@ -321,7 +321,7 @@ func TestMentionOnlyLineBehindAShortenedHookOutput(t *testing.T) {
 			if stopped() || posts != 2 || landed != 1 || len(o.delivered) != 1 {
 				t.Fatalf("posts=%d landed=%d delivered=%d, want a second copy that landed", posts, landed, len(o.delivered))
 			}
-			if mark := strings.Split(l.gc.landed[0], "\n")[1]; !strings.HasPrefix(mark, lateCopyMark) || !strings.HasSuffix(mark, shownMark) {
+			if mark := strings.Split(l.gc.landed[0], "\n")[1]; !strings.HasPrefix(mark, lateLineMark) || !strings.HasSuffix(mark, shownMark) {
 				t.Errorf("the second copy begins with %q, want it to say that it may be one", mark)
 			}
 			if sent := l.mails.all(); len(sent) != 0 {

@@ -374,6 +374,29 @@ func lookPastAHeader(t *testing.T, compactForm companyForm, env extmsgEnvelope) 
 	}
 }
 
+// After an update a session still holds late copies in the words of the adapter
+// before it, which named the exact minutes. Each is still the line it is a copy of.
+func TestALateCopyInTheFormerWordsIsTheSameLine(t *testing.T) {
+	const former = "LATE COPY, not a new message. It was written at 1970-01-01T00:01:40Z, 4 minutes ago. Check whether it still holds before you act on it.\n"
+	line, td, another := lookedFor()
+	named := companyHydration{RootProvenance: "human", ContextStatus: companyContextAvailable, Names: map[string]string{"U1": "[OOO] Bob"}}
+	for name, form := range compactForms {
+		own := form(line, td, "order twelve more", named)
+		late := strings.Replace(own, "<system-reminder>\n", "<system-reminder>\n"+former, 1)
+		for where, text := range map[string]string{
+			"pasted":                pasted(late),
+			"queued behind another": queuedBlock(form(another, td, "a", named), late),
+		} {
+			if got := lookInto(t, line, td, text); got != lineLanded {
+				t.Errorf("%s, %s: got %d, want landed", name, where, got)
+			}
+		}
+		if lineDigest(late) != lineDigest(own) {
+			t.Errorf("%s: the digest counts the former words", name)
+		}
+	}
+}
+
 // gc's own reminder for the same channel has the same first line, and may have no
 // Reply command at all. It is whole and another message's, so it hides nothing.
 func TestLookIsNotStoppedByGCsOwnReminder(t *testing.T) {

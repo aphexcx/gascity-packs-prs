@@ -37,6 +37,7 @@ type inboundJournal struct {
 	coverageDays        map[string]string  // latest self-contained source for each message/target pair
 	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
 	onSessionAct        func(ingestionSessionAct)
+	channelDeliveries   map[string]channelDelivery // the last delivery of each channel
 }
 
 type inboundJournalRecord struct {
@@ -99,7 +100,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 	if msg.injectionDirect {
 		r.ProofKind, payload = "session", msg.Text
 	}
-	r.PayloadSHA256 = ingestionDigest(payload)
+	r.PayloadSHA256 = lineDigest(payload)
 	r.Phase = "accepted"
 	if len(phase) > 0 {
 		r.Phase = phase[0]
@@ -233,6 +234,7 @@ func (j *inboundJournal) append(r inboundJournalRecord) error {
 	if r.SessionAct != nil {
 		j.cacheSessionActLocked(*r.SessionAct)
 	}
+	j.noteChannelSessionsLocked(r)
 	if r.AlertBatch != nil {
 		switch r.Phase {
 		case "ingestion_batch":

@@ -113,7 +113,7 @@ var queuedReminderStart = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] `)
 // senderLine is an item that begins as a compact reminder, down to its sender's
 // line. A name can begin with a word in brackets, and that line is no item's start.
 // The same header elsewhere is somebody's text and takes no item's start away.
-var senderLine = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] \n*(?:(?:` + regexp.QuoteMeta(lateCopyMark) + `|` + regexp.QuoteMeta(triedAgainMark) + `)[^\n]*\n)?` +
+var senderLine = regexp.MustCompile(`(?m)^- \[[^\]\s]+\] \n*(?:(?:` + regexp.QuoteMeta(lateLineMark) + `|` + regexp.QuoteMeta(triedAgainMark) + `)[^\n]*\n)?` +
 	`(?:New message in shared conversation|[A-Z]\w*) [^ \n]+:\n\n(- )[^\n]* \((?:human|agent)[^\n]*\): `)
 
 // queuedStarts finds where the items of gc's queued block start.
@@ -169,7 +169,7 @@ func (m lineMatch) inReminder(text string) (stands, may bool) {
 func withoutLateMark(reminder string) string {
 	reminder = strings.TrimLeft(reminder, "\n")
 	first, rest, _ := strings.Cut(reminder, "\n")
-	if strings.HasPrefix(first, lateCopyMark) || strings.HasPrefix(first, triedAgainMark) {
+	if strings.HasPrefix(first, lateLineMark) || strings.HasPrefix(first, triedAgainMark) {
 		return rest
 	}
 	return reminder
