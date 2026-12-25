@@ -211,6 +211,15 @@ func (s *Server) clients() (*chat.Client, *gcclient.Client) {
 }
 func (s *Server) configuration() config.Config { s.mu.RLock(); defer s.mu.RUnlock(); return s.cfg }
 
+// Config is the configuration in force, which a settings reload replaces.
+func (s *Server) Config() config.Config { return s.configuration() }
+
+// hint is config.Hint for a text the agent reads in an answer.
+func (s *Server) hint(text string) string {
+	cfg := s.configuration()
+	return cfg.Hint(text)
+}
+
 // ownerBook is the one answer to who is an owner, with cfg's settings.
 func (s *Server) ownerBook(cfg config.Config) *owners.Book {
 	if s.opts.Owners != nil {
@@ -459,6 +468,7 @@ func validSpace(space string) bool {
 	parts := strings.Split(space, "/")
 	return len(parts) == 2 && parts[0] == "spaces" && parts[1] != "" && parts[1] != "." && parts[1] != ".."
 }
+
 var errSpaceNotInInventory = errors.New("space not found in identity inventory")
 
 func (s *Server) failure(p wire.PublishRequest, err error) wire.PublishReceipt {
@@ -1453,7 +1463,7 @@ func Registration(cfg *config.Config, base string) (wire.Registration, error) {
 	if cfg == nil || err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return wire.Registration{}, errors.New("registrar: absolute gc callback URL required")
 	}
-	return wire.Registration{Provider: "gchat", AccountID: cfg.Identity().Name, CallbackURL: base, Capabilities: wire.Capabilities{SupportsAttachments: true, MaxMessageLength: 32000}, ReplyInstructions: "gc gchat reply-current --to {message_ts} --body-file <path>"}, nil
+	return wire.Registration{Provider: "gchat", AccountID: cfg.Identity().Name, CallbackURL: base, Capabilities: wire.Capabilities{SupportsAttachments: true, MaxMessageLength: 32000}, ReplyInstructions: cfg.Hint("gc gchat reply-current --to {message_ts} --body-file <path>")}, nil
 }
 
 // Register retries with bounded backoff until successful or canceled. The base
@@ -1964,9 +1974,12 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		RaisedEnd   time.Time `json:"raised_end,omitzero"`
 		Fragment    bool      `json:"fragment,omitempty"`
 		Members     int       `json:"members,omitempty"`
+		QueuedAt    time.Time `json:"queued_at,omitzero"`
+		RaisedTo    string    `json:"raised_to,omitempty"`
+		Repeat      bool      `json:"repeat,omitempty"`
 	}
 	deliveries := make([]delivery, 0)
-	inFlight, stuck, held := 0, 0, 0
+	inFlight, stuck, held, queued := 0, 0, 0, 0
 	now := time.Now()
 	for _, change := range l.Changes {
 		if change.Status == "intent" && !change.HeldUntil.IsZero() {
@@ -1985,6 +1998,10 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		row := delivery{ID: change.ID, Status: change.Status, Reason: change.Reason, ReceiptID: change.ReceiptID, Created: change.Created,
 			Cause: change.Cause, Attempts: change.Attempts, NextAttempt: change.NextAttempt, Raised: change.Raised, RaisedEnd: change.RaisedEnd, Fragment: change.Fragment}
 		row.Members = len(change.Members)
+		row.QueuedAt, row.RaisedTo, row.Repeat = change.QueuedAt, change.RaisedTo, change.RepeatOf != ""
+		if inbound.IsQueued(change) {
+			queued++
+		}
 		if !change.Created.IsZero() {
 			age := max(now.Sub(change.Created), 0)
 			seconds := int64(age / time.Second)
@@ -2003,7 +2020,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	status := map[string]any{"health": s.Health(), "subscription": l.Subscription, "spaces": spaces, "backlog": backlog, "counters": l.Counters, "unresolved": len(l.Unresolved), "unrecorded": pending, "quarantine": len(l.Quarantine), "last_event_time": lastEvent}
-	status["pending"], status["deliveries"], status["stuck"] = inFlight, deliveries, stuck
+	status["pending"], status["deliveries"], status["stuck"], status["queued"] = inFlight, deliveries, stuck, queued
 	status["jev_api_key"] = "not set"
 	s.mu.RLock()
 	if s.cfg.Acknowledgement.Key != "" {
@@ -2068,6 +2085,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			// The fragment mark bounds the POSTs of one life too.
 			c.Raised, c.RaisedEnd = time.Time{}, time.Time{}
 			c.NextAttempt, c.Posted, c.Cause, c.Fragment = time.Time{}, time.Time{}, "", false
+			c.QueuedAt, c.QueuedFor, c.RepeatOf, c.RaisedTo = time.Time{}, nil, "", ""
 		} else {
 			c.Status = "committed"
 			c.Reason = "operator accepted"
@@ -2105,7 +2123,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			s.ObserveGCError(err)
 			// The replay is already durable. Report its state even if this
 			// pass could not finish (possibly on another message).
-			result["pass_error"] = "delivery pass could not complete; check gc gchat status"
+			result["pass_error"] = s.hint("delivery pass could not complete; check gc gchat status")
 		}
 		// As with settle, allow a short local-only read after the delivery
 		// budget expires. This never permits another POST or an unbounded wait.
@@ -2116,7 +2134,8 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 			problem(w, 500, err)
 			return
 		}
-		result["status"], result["reason"] = inbound.ReplayResult(l.Changes[v.ID])
+		status, reason := inbound.ReplayResult(l.Changes[v.ID])
+		result["status"], result["reason"] = status, s.hint(reason)
 	}
 	respond(w, 200, result)
 }
@@ -2216,5 +2235,5 @@ func (s *Server) state(w http.ResponseWriter, r *http.Request) {
 	if v.Action == "reset" {
 		reason = "state reset; messages written before the reset history bound will not be delivered (gc gchat read still reads them); use state restore to keep them"
 	}
-	respond(w, 200, map[string]string{"state": s.Health().State, "reason": reason})
+	respond(w, 200, map[string]string{"state": s.Health().State, "reason": s.hint(reason)})
 }

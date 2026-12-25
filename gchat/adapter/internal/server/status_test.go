@@ -118,6 +118,35 @@ func TestStatusDeliveryRowsShowAgeCauseAndStuck(t *testing.T) {
 	}
 }
 
+// A line gc holds for the agent and a line that was lost are told apart.
+func TestStatusTellsAHeldLineFromALostOne(t *testing.T) {
+	f := setup(t)
+	at := time.Now().UTC().Add(-time.Minute)
+	f.mu.Lock()
+	f.l.Changes["held-id"] = &ledger.ChangeState{ID: "held-id", Status: "pending", Created: at, QueuedAt: at, QueuedFor: []string{"private-session"}, RepeatOf: "receipt-example", Raised: at, RaisedTo: "front-desk"}
+	f.l.Changes["plain-id"] = &ledger.ChangeState{ID: "plain-id", Status: "pending", Created: at}
+	lost := &ledger.ChangeState{ID: "lost-id", Status: "unresolved", Created: at, Cause: "queued_unseen"}
+	f.l.Changes[lost.ID], f.l.Unresolved[lost.ID] = lost, lost
+	f.mu.Unlock()
+	_, raw, _ := f.call(t, "/status", nil)
+	var status struct {
+		Queued, Pending, Unresolved int
+		Deliveries                  []map[string]any
+	}
+	if err := json.Unmarshal(raw, &status); err != nil || status.Queued != 1 || status.Pending != 2 || status.Unresolved != 1 {
+		t.Fatalf("%v: %s", err, raw)
+	}
+	for _, row := range status.Deliveries {
+		held := row["id"] == "held-id"
+		if (row["repeat"] == true) != held || (row["raised_to"] == "front-desk") != held || (row["queued_at"] != nil) != held {
+			t.Errorf("row %v", row)
+		}
+	}
+	if bytes.Contains(raw, []byte("private-session")) {
+		t.Errorf("status names a session: %s", raw)
+	}
+}
+
 func TestReplayClearsRetryStateAndMailMarks(t *testing.T) {
 	f := setup(t)
 	f.s.SetPoll(func(context.Context) error { return nil })
@@ -126,7 +155,8 @@ func TestReplayClearsRetryStateAndMailMarks(t *testing.T) {
 	b, _ := json.Marshal(m)
 	raised := time.Now().UTC().Add(-time.Hour)
 	c := &ledger.ChangeState{ID: id, Space: "spaces/room", Message: id, Status: "unresolved", Reason: "not delivered within the retry bound", Event: string(b), Attempts: 1400,
-		Created: time.Now().Add(-25 * time.Hour), NextAttempt: time.Now().Add(time.Minute), Posted: time.Now().Add(-time.Minute), Cause: "draft_deferred", Fragment: true, Raised: raised, RaisedEnd: raised}
+		Created: time.Now().Add(-25 * time.Hour), NextAttempt: time.Now().Add(time.Minute), Posted: time.Now().Add(-time.Minute), Cause: "draft_deferred", Fragment: true, Raised: raised, RaisedEnd: raised, RaisedTo: "front-desk",
+		QueuedAt: raised, QueuedFor: []string{"example-session"}, RepeatOf: "receipt-example"}
 	f.mu.Lock()
 	f.l.Changes[id] = c
 	copy := *c
@@ -138,7 +168,8 @@ func TestReplayClearsRetryStateAndMailMarks(t *testing.T) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	got := f.l.Changes[id]
-	if got.Status != "intent" || got.Attempts != 0 || !got.NextAttempt.IsZero() || !got.Posted.IsZero() || got.Cause != "" || got.Fragment || !got.Raised.IsZero() || !got.RaisedEnd.IsZero() || time.Since(got.Created) > time.Minute {
+	if got.Status != "intent" || got.Attempts != 0 || !got.NextAttempt.IsZero() || !got.Posted.IsZero() || got.Cause != "" || got.Fragment || !got.Raised.IsZero() || !got.RaisedEnd.IsZero() || time.Since(got.Created) > time.Minute ||
+		!got.QueuedAt.IsZero() || got.QueuedFor != nil || got.RepeatOf != "" || got.RaisedTo != "" {
 		t.Fatalf("replay: %+v", got)
 	}
 }

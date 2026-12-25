@@ -37,10 +37,19 @@ sender, its text, and the reply command.
   delivered; `gc gchat read` shows them.
 - **`[catch-up]` or `[catch-up: ...]`** at the top means the message arrived while the adapter was
   down and was recovered from history. Answer it if it still needs an answer.
+- **`[possible repeat]`** at the top means the message was queued for you once
+  before and your session did not show it. If you already acted on it, do not
+  act on it again. The line gives the time the message was sent.
 - A space set to `mentions` delivers messages that @mention you and a
   person's reply in a thread where you posted earlier (`gc gchat spaces`
   shows each space's setting; `gc gchat spaces --space spaces/<id> --wake
   mentions` changes it, `--wake all` restores it).
+
+**Two accounts.** Some cities have a second Google Chat account beside the
+first. The reply command in a turn then already names the right one
+(`--account NAME`); run it as printed. For a new message to a space both
+accounts are in, add `--account NAME` yourself: without it the command is
+refused and gives you both names. `gc gchat status` shows both accounts.
 
 ## When to speak
 
@@ -311,7 +320,8 @@ how many wait behind it.
   --since ...` command the mail gives, and answer it in Chat if it still
   needs an answer.
 - **See what is waiting:** `gc gchat status` lists every delivery still
-  waiting or unresolved, with its age and cause.
+  waiting or unresolved, with its age and cause. `held in the gc queue` means
+  gc will hand the message over; `unresolved` means the adapter has stopped.
 - **Settle an unresolved one** (the mail says so; a message mailed while it
   waited gets one more mail if it ends this way, and then the adapter will
   not deliver it again on its own): `gc gchat resolve ID

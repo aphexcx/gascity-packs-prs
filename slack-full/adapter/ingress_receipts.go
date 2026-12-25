@@ -220,6 +220,25 @@ type TargetDelivery struct {
 	// recovery watches the event stream and must never POST the message again.
 	RequestID   string `json:"request_id,omitempty"`
 	EventCursor string `json:"event_cursor,omitempty"`
+	// Refusals counts the tries gc refused before it pasted anything. RetryAt
+	// is set while the line waits for its next try; RequestID then names the
+	// refused one, whose result is known, and only a newer try replaces it.
+	Refusals int       `json:"refusals,omitempty"`
+	RetryAt  time.Time `json:"retry_at,omitzero"`
+	// PostedAt is the time of the last post while its end is not known; it is
+	// on disk before the post is made. FirstPostAt is the time of the first
+	// one. MayBeInPane: gc said the text may stand in the input line, so the
+	// line is never posted again (company_unknown_end.go).
+	// RefusedAt: gc named the end of that post, but not in words that prove
+	// that nothing was pasted. Unsure: an earlier post had no known end.
+	// BehindCut: a copy may stand in the part of a prompt hook's output that
+	// the session was not given (lineHidden).
+	PostedAt    time.Time `json:"posted_at,omitzero"`
+	FirstPostAt time.Time `json:"first_post_at,omitzero"`
+	RefusedAt   time.Time `json:"refused_at,omitzero"`
+	MayBeInPane bool      `json:"may_be_in_pane,omitempty"`
+	Unsure      bool      `json:"unsure,omitempty"`
+	BehindCut   bool      `json:"behind_cut,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.
@@ -308,6 +327,13 @@ type IngressReceipt struct {
 	ThreadParticipantAgent string                    `json:"thread_participant_agent,omitempty"`
 	Targets                map[string]TargetDelivery `json:"targets,omitempty"`
 	Reason                 string                    `json:"reason,omitempty"` // parked/no_delivery/failed detail
+	// LateNoticed says, by session, what was told about its late line:
+	// lateToldWaiting or lateToldEnded. LateWarned says that the message
+	// carries the warning sign, and NoticeDue that a mail or a sign is still
+	// owed, also on a receipt that is done (company_late_notice.go).
+	LateNoticed map[string]string `json:"late_noticed,omitempty"`
+	LateWarned  bool              `json:"late_warned,omitempty"`
+	NoticeDue   bool              `json:"notice_due,omitempty"`
 	// Hydration is the frozen context bundle (verified human root +
 	// bounded untrusted excerpt) fetched ONCE at first delivery so redrives
 	// re-render byte-identical reminders under the same Idempotency-Key
@@ -371,6 +397,13 @@ type IngressReceipt struct {
 type MentionOnlyLaneIntent struct {
 	AppID     string `json:"app_id,omitempty"`
 	BotUserID string `json:"bot_user_id,omitempty"`
+	// Run is the run of the adapter that admitted the message. A line of
+	// another run may have been posted: the message's app_mention copy does
+	// not wait for the receipt.
+	Run string `json:"run,omitempty"`
+	// NothingPosted: that run could not finish its selection, and has posted
+	// the line to nobody who is not in MentionOnlyPending.
+	NothingPosted bool `json:"nothing_posted,omitempty"`
 }
 
 // MentionOnlyPendingTarget is one undelivered mention-only injection: the
@@ -379,6 +412,14 @@ type MentionOnlyLaneIntent struct {
 type MentionOnlyPendingTarget struct {
 	SessionID string `json:"session_id"`
 	Reason    string `json:"reason"`
+	// NotThere: the last run ended knowing that the line is not in the
+	// session. Without it the next start looks before it posts.
+	NotThere bool `json:"not_there,omitempty"`
+	// BehindCut: see TargetDelivery.BehindCut.
+	BehindCut bool `json:"behind_cut,omitempty"`
+	// Run is the run of the adapter that wrote the entry. A line of this run
+	// is still the lane's, so nobody has to look for it.
+	Run string `json:"run,omitempty"`
 }
 
 // NewIngressReceiptStore opens (creating if needed) the receipt directory
@@ -858,7 +899,7 @@ func (s *IngressReceiptStore) SweepAndPending(retention time.Duration) (pending,
 			// visible-ack cursor for in-pass healing (fold of the former
 			// TerminalAcksNeedingHeal second scan).
 			live[r.ID] = true
-			if r.AckState == ackStateEyes || r.AckState == ackStateWarned {
+			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.NoticeDue {
 				healNeeded = append(healNeeded, r)
 			}
 			dmCounts.tally(r)      // survives the sweep → counted on the gauge

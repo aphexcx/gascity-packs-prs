@@ -389,6 +389,82 @@ def test_company_status_renders_groups_snapshots_stale_and_receipts(
     assert calls[0]["url"].startswith("/internal/company/receipts")
 
 
+def _receipt(mod, name: str, *, minutes: int, **fields) -> None:
+    ob = mod.outbound
+    from datetime import timedelta
+    at = ob._rfc3339(ob._now() - timedelta(minutes=minutes))
+    ob.ingress_dir().mkdir(parents=True, exist_ok=True)
+    (ob.ingress_dir() / f"in-{name}.json").write_text(json.dumps({
+        "id": f"in-{name}", "received_at": at, "status": "routing",
+        "event": {"text": "a secret"}, **fields}))
+
+
+def test_company_status_open_lists_what_is_not_done(monkeypatch, capsys) -> None:
+    mod = _mod()
+    monkeypatch.setattr(mod, "_internal_request", lambda *a, **k: pytest.fail("the adapter was asked"))
+    posted, planned = "2026-12-24T08:00:00Z", "2026-12-24T08:00:30Z"
+
+    def target(**fields):
+        return {"targets": {"s ollie": {"session": "ollie", "status": "pending", **fields}}}
+    _receipt(mod, "a", minutes=90, **target(retry_at=planned, detail="gc said a secret"))
+    _receipt(mod, "b", minutes=80, **target(retry_at=planned, detail="waiting_behind_an_older_line"))
+    _receipt(mod, "c", minutes=70, **target(posted_at=posted, retry_at=planned))
+    _receipt(mod, "d", minutes=60, **target(posted_at=posted, refused_at=posted, retry_at=planned))
+    _receipt(mod, "e", minutes=50, **target(posted_at=posted, may_be_in_pane=True, retry_at=planned))
+    _receipt(mod, "f", minutes=40, **target(posted_at=posted, request_id="r1"))
+    _receipt(mod, "g", minutes=30, **target())
+    _receipt(mod, "h", minutes=20, status="received")
+    _receipt(mod, "i", minutes=15, status="delivered", mention_only_pending=[
+        {"session_id": "m1", "not_there": True}, {"session_id": "m2"}])
+    _receipt(mod, "j", minutes=12, status="delivered", mention_only_lane={"app_id": "A1"})
+    # Done with, or too old for any adapter to take up again.
+    _receipt(mod, "k", minutes=5, status="delivered", targets={
+        "s ollie": {"session": "ollie", "status": "delivered", "posted_at": posted}})
+    _receipt(mod, "l", minutes=25 * 60, status="failed", mention_only_pending=[{"session_id": "m1"}])
+
+    assert mod.main(["company-status", "--open"]) == 0
+    printed = capsys.readouterr().out
+    assert "secret" not in printed
+    out = json.loads(printed)
+    assert out["count"] == len(out["open"]) == 11
+    assert [(o["receipt"], o["road"], o["session"], o["state"], o["age_minutes"]) for o in out["open"]] == [
+        ("in-a", "company", "ollie", "refused, tried again", 90),
+        ("in-b", "company", "ollie", "waits behind an older line", 80),
+        ("in-c", "company", "ollie", "nobody knows whether it landed", 70),
+        ("in-d", "company", "ollie", "refused, looked for first", 60),
+        ("in-e", "company", "ollie", "may stand in the input line", 50),
+        ("in-f", "company", "ollie", "accepted, no result yet", 40),
+        ("in-g", "company", "ollie", "not posted yet", 30),
+        ("in-h", "company", "", "no session chosen yet", 20),
+        ("in-i", "mention-only", "m1", "refused or waiting, tried again", 15),
+        ("in-i", "mention-only", "m2", "nobody knows whether it landed", 15),
+        ("in-j", "mention-only", "", "no session chosen yet", 12),
+    ]
+
+
+def test_company_status_open_never_says_nothing_when_it_cannot_tell(monkeypatch, capsys) -> None:
+    mod = _mod()
+    assert mod.main(["company-status", "--open"]) == 1  # no receipts folder at all
+    assert "error" in capsys.readouterr().err
+    mod.outbound.ingress_dir().mkdir(parents=True)
+    assert mod.main(["company-status", "--open"]) == 0
+    folder = mod.outbound.ingress_dir()
+    empty = {"folder": str(folder), "count": 0, "open": [], "set_aside": 0}
+    assert json.loads(capsys.readouterr().out) == empty
+    # The adapter renames a receipt that it cannot read.
+    (folder / "in-w.json-0a1b2c.corrupt").write_text("{")
+    assert mod.main(["company-status", "--open"]) == 0
+    assert json.loads(capsys.readouterr().out) == {**empty, "set_aside": 1}
+    (mod.outbound.ingress_dir() / "in-x.json").write_text("{")
+    assert mod.main(["company-status", "--open"]) == 1
+    assert "in-x.json" in capsys.readouterr().err
+    # A link to nothing is there, and its receipt cannot be read.
+    (folder / "in-x.json").unlink()
+    (folder / "in-y.json").symlink_to(folder / "gone")
+    assert mod.main(["company-status", "--open"]) == 1
+    assert "in-y.json" in capsys.readouterr().err
+
+
 def test_company_status_scopes_receipt_query_with_origin(monkeypatch, capsys) -> None:
     mod = _mod()
     calls = _mock_conn(mod, monkeypatch, [(200, {"receipts": []}), (200, {"company": {}})])

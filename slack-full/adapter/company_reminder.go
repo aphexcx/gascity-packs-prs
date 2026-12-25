@@ -19,9 +19,11 @@ import (
 // with its reason beside it; nothing else is kept.
 //
 // Determinism: a redrive under the same Idempotency-Key must render the same
-// bytes (gc hashes the body with the key and answers 422 to a mismatch), so
-// the renderer reads only frozen inputs — the receipt's hydration (with the
-// author names resolved when it froze) and the target's frozen view.
+// bytes, so the renderer reads only frozen inputs — the receipt's hydration (with
+// the author names resolved when it froze) and the target's frozen view. Only the
+// mark of a late copy comes before them and names its age (markWrittenAt). gc does
+// not know the key of a session message; a route of gc's that does would answer
+// 422 to such a copy.
 
 // companyReminderTrustLine is K4. Kept: company rooms carry text from people
 // outside the operator's team and from other agents, read by seats that can
@@ -138,6 +140,22 @@ func renderCompanyMpimReminder(in companyReminderInput) string {
 	return renderCompanyCompactReminder(companySurfaceMpim, in)
 }
 
+// companyReplyStart begins the last line of a company reminder. A look into a
+// session recognizes a line by it, and by the header and the message line of the
+// envelope (companyLineMatch, extmsgEnvelopes): whoever changes one of them changes
+// what the look knows, and a line it does not know is posted twice.
+const companyReplyStart = "Reply: "
+
+// companyReplyLine binds the answer to the turn, with the turn's reference alone
+// or with the whole command around it.
+func companyReplyLine(turnRef string, command bool) string {
+	ref := "--turn-ref " + neutralizeMarkupBoundaries(turnRef)
+	if command {
+		return companyReplyStart + "gc slack reply-current " + ref + " --body-file <file>\n"
+	}
+	return companyReplyStart + ref + "\n"
+}
+
 // renderCompanyCompactReminder builds the system-reminder. Every interpolated
 // field passes through neutralizeMarkupBoundaries so a Slack member cannot
 // forge a </system-reminder> boundary.
@@ -203,19 +221,20 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	b.WriteString("<system-reminder>\n")
 	// gc's short envelope labels (extmsg_envelope.go), the form the main
 	// session's reminders carry once the adapter registers envelope_format.
-	fmt.Fprintf(&b, "Slack %s:\n\n", neutralizeMarkupBoundaries(channel))
-	fmt.Fprintf(&b, "- %s (%s): %s\n\n",
+	b.WriteString(extmsgEnvelopeShort.header("slack", neutralizeMarkupBoundaries(channel)))
+	fmt.Fprintf(&b, "%s (%s): %s",
 		neutralizeMarkupBoundaries(author),
 		companyReminderKindSlot(in.Kind),
 		neutralizeMarkupBoundaries(slot),
 	)
 	if originTS != "" {
-		fmt.Fprintf(&b, "ts=%s", neutralizeMarkupBoundaries(originTS))
+		thread := ""
 		if inThread {
-			fmt.Fprintf(&b, " (thread=%s)", neutralizeMarkupBoundaries(rootTS))
+			thread = neutralizeMarkupBoundaries(rootTS)
 		}
-		b.WriteString("\n\n")
+		b.WriteString(extmsgEnvelopeShort.footer(neutralizeMarkupBoundaries(originTS), thread))
 	}
+	b.WriteString("\n\n")
 	if in.Kind == wakeKindPeerResult {
 		// K3: kept for peer_result only — whether to synthesize now depends
 		// on delegation state that only the adapter holds at that turn.
@@ -240,14 +259,10 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	// the command around it is in the slack-v0 fragment and in K5. A seat
 	// whose prompt lacks the fragment (View.FullReply, from the gateway's
 	// start check) keeps the whole command on every reminder.
-	fullReply := in.View != nil && in.View.FullReply
-	switch {
-	case turnRef != "" && fullReply:
-		fmt.Fprintf(&b, "Reply: gc slack reply-current --turn-ref %s --body-file <file>\n", neutralizeMarkupBoundaries(turnRef))
-	case turnRef != "":
-		fmt.Fprintf(&b, "Reply: --turn-ref %s\n", neutralizeMarkupBoundaries(turnRef))
-	default:
-		b.WriteString("Reply: gc slack reply-current --body-file <file>\n")
+	if turnRef != "" {
+		b.WriteString(companyReplyLine(turnRef, in.View != nil && in.View.FullReply))
+	} else {
+		b.WriteString(companyReplyStart + "gc slack reply-current --body-file <file>\n")
 	}
 	b.WriteString("</system-reminder>")
 	return b.String()
@@ -513,7 +528,11 @@ func (g *companyGateway) freezeCompanyTargetView(r *IngressReceipt, key string, 
 	err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		applied = false
 		stored, ok := cur.Targets[key]
-		if !ok || !canFreezeCompanyView(stored) || stored.Session != td.Session || stored.IdempotencyKey != oldKey {
+		open := stored
+		if stored.waiting() {
+			open.RequestID = "" // of a post that is over; heldBack dropped it from td alone
+		}
+		if !ok || !canFreezeCompanyView(open) || stored.Session != td.Session || stored.IdempotencyKey != oldKey {
 			return
 		}
 		if !rekey && stored.View != nil {

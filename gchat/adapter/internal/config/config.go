@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
+	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/owners"
 	"gchat-adapter/internal/redact"
@@ -116,7 +118,10 @@ type Config struct {
 	Settings        Settings
 	Endpoints       Endpoints
 	SecretsDir      string
-	NeverSilent     struct {
+	// City is the city's folder; Service is this adapter's service in it,
+	// accounts.DefaultService unless it runs from another service's folder.
+	City, Service string
+	NeverSilent   struct {
 		Enabled                                    bool
 		HealthFile, OperatorContext, OperatorAgent string
 	}
@@ -216,6 +221,7 @@ func Load(envFile, settingsFile, secretsDir string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.City, c.Service = city, serviceOf(secretsDir)
 	setting := func(key string) string {
 		if v, present := os.LookupEnv(key); present {
 			return v
@@ -231,7 +237,8 @@ func Load(envFile, settingsFile, secretsDir string) (*Config, error) {
 	c.NeverSilent.OperatorAgent = setting("NEVER_SILENT_OPERATOR_AGENT")
 	mediaDir := c.Settings.Media.InboundDir
 	if mediaDir == "" {
-		mediaDir = filepath.Join(city, ".gc", "gchat-media", "inbound")
+		// Each service cleans up its own store, so no two share one.
+		mediaDir = filepath.Join(city, ".gc", c.Service+"-media", "inbound")
 	}
 	uploadRoot := c.Settings.Media.UploadRoot
 	if uploadRoot == "" {
@@ -268,7 +275,72 @@ func Load(envFile, settingsFile, secretsDir string) (*Config, error) {
 	if endpoint("GCHAT_STATE_FILE", "") != "" && !filepath.IsAbs(c.Endpoints.StateFile) {
 		c.Endpoints.StateFile = filepath.Join(filepath.Dir(envFile), c.Endpoints.StateFile)
 	}
+	if err := c.ownFilesOnly(envFile); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+// ownFilesOnly refuses a secret or state file in the folder of another service
+// of the city: two accounts would then share a sign-in, or one would take the
+// other's token for its own.
+func (c *Config) ownFilesOnly(envFile string) error {
+	// The folder this service runs from says where the others are, whatever
+	// GC_CITY_PATH was inherited.
+	city, _, ok := serviceLayout(c.SecretsDir)
+	if !ok {
+		city = c.City
+	}
+	services := realPath(filepath.Join(city, ".gc", "services"))
+	for _, file := range []struct{ what, path string }{
+		{"the secrets file itself", envFile},
+		{"GCHAT_OAUTH_CLIENT_FILE", c.Secrets.OAuthClientFile},
+		{"GCHAT_KEYHOLDER_SOCKET", c.Secrets.KeyholderSocket},
+		{"the token file", c.Identity().TokenFile},
+		{"GCHAT_STATE_FILE", c.Endpoints.StateFile},
+	} {
+		if file.path == "" {
+			continue
+		}
+		rel, err := filepath.Rel(services, realPath(file.path))
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if owner, _, inside := strings.Cut(rel, string(filepath.Separator)); inside && owner != c.Service {
+			return fmt.Errorf("secrets %s: %s points into the folder of the service %s; the service %s needs a file of its own", envFile, file.what, owner, c.Service)
+		}
+	}
+	return nil
+}
+
+// realPath follows the links of the part of a path that exists.
+func realPath(path string) string {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return path
+	}
+	for rest := ""; ; {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return filepath.Join(real, rest)
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return filepath.Join(path, rest)
+		}
+		path, rest = parent, filepath.Join(filepath.Base(path), rest)
+	}
+}
+
+var commandHint = regexp.MustCompile(`\bgc gchat ([a-z]+(?:-[a-z]+)*)`)
+
+// Hint adds the account to every command a text of the adapter's own tells the
+// agent to run. The default service's texts stay as they are: its commands
+// need no account.
+func (c *Config) Hint(text string) string {
+	if c.Service == "" || c.Service == accounts.DefaultService {
+		return text
+	}
+	return commandHint.ReplaceAllString(text, "gc gchat $1 --account "+c.Identity().Name)
 }
 
 // validate refuses an endpoint override that would put a credential or an
@@ -422,6 +494,9 @@ func (c *Config) validateSettings(mediaMaxBytes int64, mediaMaxAttachments int, 
 			return fmt.Errorf("space[%d].wake must be all or mentions", i)
 		}
 	}
+	if n := len(c.Settings.Identities); n > 1 {
+		return fmt.Errorf("%d [[identity]] blocks, but one adapter serves one Google Chat account; run a second account as a second service (the gchat README, \"A second account\")", n)
+	}
 	for i, identity := range c.Settings.Identities {
 		if strings.TrimSpace(identity.Name) == "" {
 			return fmt.Errorf("identity[%d].name is required", i)
@@ -517,18 +592,33 @@ func cityPath(secretsDir string) (string, error) {
 	if city := os.Getenv("GC_CITY_PATH"); city != "" {
 		return city, nil
 	}
-	path := filepath.Clean(secretsDir)
-	for _, part := range []string{"secrets", "gchat", "services", ".gc"} {
-		if filepath.Base(path) != part {
-			cwd, err := os.Getwd()
-			if err != nil {
-				return "", fmt.Errorf("resolve city path: %w", err)
-			}
-			return cwd, nil
-		}
-		path = filepath.Dir(path)
+	if city, _, ok := serviceLayout(secretsDir); ok {
+		return city, nil
 	}
-	return path, nil
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("resolve city path: %w", err)
+	}
+	return cwd, nil
+}
+
+// serviceLayout reads <city>/.gc/services/<service>/secrets.
+func serviceLayout(secretsDir string) (city, service string, ok bool) {
+	root, secrets := filepath.Split(filepath.Clean(secretsDir))
+	services, service := filepath.Split(filepath.Clean(root))
+	runtime, last := filepath.Split(filepath.Clean(services))
+	city, dot := filepath.Split(filepath.Clean(runtime))
+	if secrets != "secrets" || last != "services" || dot != ".gc" {
+		return "", "", false
+	}
+	return filepath.Clean(city), service, true
+}
+
+func serviceOf(secretsDir string) string {
+	if _, service, ok := serviceLayout(secretsDir); ok {
+		return service
+	}
+	return accounts.DefaultService
 }
 
 // splitList is a comma-separated list, trimmed, without empties.

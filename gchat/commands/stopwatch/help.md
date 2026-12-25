@@ -12,3 +12,5 @@ TIME must include a timezone. `--json` prints the same numbers as JSON.
 Reply matching stays within the conversation and thread; one reply answers all
 waiting messages there. Malformed lines, including a torn last append, are skipped.
 The command never contacts a channel and never deletes journals.
+
+In a city with two Google Chat accounts `gc gchat stopwatch --account NAME ...` reads that account's journals; `--account` comes first.
