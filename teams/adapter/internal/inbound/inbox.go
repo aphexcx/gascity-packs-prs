@@ -328,17 +328,25 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 	return nil
 }
 
+// wanted says that a chat can have begun while Microsoft was quiet, and that
+// the one more discovery between two daily ones is still to be made. It waits
+// until Microsoft tells the box of new chats again.
+func (r *Reader) wanted() bool {
+	s := &r.s
+	return s.Began && !s.LastExtra.After(s.LastDaily) && !r.silent(s.Confirmed)
+}
+
 // Reserve the daily scan before any network I/O. A new gap within that
 // window can catch up known chats once. Only a time without notices, in which
-// a chat can have begun, adds one more discovery before the next daily one.
+// a chat can have begun, adds one more discovery before the next daily one. It
+// is spent when the list was read to its end.
 // The chats to read are kept on disk until each is read: gc or Graph can fail
 // in between. It returns the rows of the messages that gc holds.
 func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map[int64]bool, error) {
 	s := &r.s
 	now := r.now()
 	daily := now.Sub(s.LastDaily) >= 24*time.Hour
-	discover := daily || (s.Began && !s.LastExtra.After(s.LastDaily))
-	if s.Gap || discover {
+	if s.Gap || daily {
 		if s.Gap {
 			s.LastGap = now
 			for id := range s.Cursor {
@@ -347,22 +355,28 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 		}
 		if daily {
 			s.LastDaily = now
-		} else if discover {
-			s.LastExtra = now
 		}
-		s.Gap, s.Began = false, false
+		s.Gap = false
 		if err := r.save(); err != nil {
 			return nil, err
 		}
 	}
-	if discover {
+	if daily || (r.wanted() && r.up() >= r.relist) {
 		if err := pages(ctx, r, "me/chats", func(c struct{ ID string }) error {
 			if validID(c.ID) {
 				s.Unread[c.ID] = true
 			}
 			return nil
 		}); err != nil {
-			return nil, err
+			// The chats that are known go on. A wake does not bring the next
+			// try forward.
+			r.relist = r.up() + retryAfter
+			r.log.Warn("Teams chats not listed")
+		} else {
+			s.Began = false
+			if !daily {
+				s.LastExtra = now
+			}
 		}
 		if err := r.save(); err != nil {
 			return nil, err
