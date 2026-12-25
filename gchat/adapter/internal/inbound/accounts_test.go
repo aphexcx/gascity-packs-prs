@@ -195,12 +195,20 @@ func onlyTheTellerReacts(t *testing.T, known bool, teller string, tagged ...stri
 	time.Sleep(200 * time.Millisecond)
 	handle(t, second, event("b", "message.created", m))
 	<-done
-	time.Sleep(200 * time.Millisecond)
-	if len(reactions) != 1 {
-		t.Fatalf("%d accounts reacted", len(reactions))
+	// The reaction has goroutines of its own: wait for one, then see that no
+	// second one follows.
+	select {
+	case got := <-reactions:
+		if got != teller+" "+messageName {
+			t.Fatalf("%s reacted, and %s tells the message", got, teller)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("nobody reacted")
 	}
-	if got := <-reactions; got != teller+" "+messageName {
-		t.Fatalf("%s reacted, and %s tells the message", got, teller)
+	select {
+	case got := <-reactions:
+		t.Fatalf("%s reacted too", got)
+	case <-time.After(500 * time.Millisecond):
 	}
 }
 
