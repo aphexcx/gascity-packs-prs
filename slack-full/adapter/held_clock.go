@@ -40,7 +40,7 @@ func (r *inboundRecovery) heldClockActive(e inboundRecoveryEntry, now time.Time)
 	}
 	// Explicit permission to replay older history is for that operator
 	// request. It never extends the automatic clock.
-	return e.DeadLetteredAt.IsZero() || (r.replayMaxAge > 0 && now.Sub(e.DeadLetteredAt) <= r.replayMaxAge)
+	return e.DeadLetteredAt.IsZero() || !r.pastReplayAge(e.Inbound.ProviderMessageID, e.DeadLetteredAt, now)
 }
 
 var errOfferState = errors.New("could not persist state before recovery offer")

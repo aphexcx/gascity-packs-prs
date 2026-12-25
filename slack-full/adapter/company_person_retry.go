@@ -62,11 +62,8 @@ var companyPersonRetryPace = []time.Duration{5 * time.Second, 10 * time.Second, 
 
 const (
 	companyDetailBehindOlderLine = "waiting_behind_an_older_line"
-	// companyLateCopyAge is the age from which a copy is called late.
-	companyLateCopyAge = 3 * time.Minute
-
-	// The beginnings of the line that markLateCopy puts before a reminder.
-	lateCopyMark   = "LATE COPY, not a new message."
+	// The line that markLateCopy puts before a reminder begins with lateLineMark,
+	// or with this while the copy is not late yet.
 	triedAgainMark = "This message was written at"
 )
 
@@ -195,14 +192,15 @@ func waitsFor(r *IngressReceipt, session string) bool {
 // holdsNewerLines reports a person's line that is on its way to the session
 // and not known to be there. One that may stand in the input line is ahead of
 // the newer ones already. One that is still looked for after ten minutes, and a
-// parked receipt, hold nothing.
+// parked receipt, hold nothing. A line whose next post is under way has no end on
+// record either, but no look planned: it holds them, however old it is.
 func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
 	if r.Status != ingressStatusRouting {
 		return false
 	}
 	for _, td := range r.Targets {
 		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane &&
-			!(td.postUnanswered() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
+			!(td.postUnanswered() && !td.RetryAt.IsZero() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
 			(td.waiting() || td.repeated()) {
 			return true
 		}
@@ -315,25 +313,22 @@ func markLateCopy(ts, body string, retried, twice bool, now time.Time) string {
 		return body
 	}
 	age := now.Sub(written)
-	at := written.Format(time.RFC3339)
-	var mark, advice string
-	switch {
-	case age >= companyLateCopyAge:
-		mark, advice = lateCopyMark+" It was written at", "Check whether it still holds before you act on it."
-	case retried || twice:
-		mark, advice = triedAgainMark, "The session could not take it until now."
-	default:
+	late := age >= lateLineAge
+	if !late && !retried && !twice {
 		return body
 	}
-	if twice {
-		advice = "You may have this already: look before you act on it."
+	advice := "The session could not take it until now."
+	switch {
+	case twice:
+		advice = lateLineTwice
+	case late:
+		advice = lateLineAdvice
 	}
-	mark += fmt.Sprintf(" %s, %s ago. %s", at, ageInWords(age), advice)
-	const open = "<system-reminder>\n"
-	if rest, ok := strings.CutPrefix(body, open); ok {
-		return open + mark + "\n" + rest
+	mark := fmt.Sprintf("%s %s, %s ago. %s", triedAgainMark, written.Format(time.RFC3339), ageInWords(age), advice)
+	if late {
+		_, mark = lateMark(written, now, advice)
 	}
-	return mark + "\n" + body
+	return prefixReminder(body, mark)
 }
 
 func ageInWords(d time.Duration) string {

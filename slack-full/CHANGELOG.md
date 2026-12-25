@@ -71,6 +71,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An old line no longer looks new** (gp-57rt3). A copy that reaches a session
+  more than three minutes after the line was written says before its text when
+  that was, how long ago it is, and that it is not a new message. Before, only a
+  replayed dead letter was marked, with the time it was given up. The replay
+  limit of 24 hours now counts from the writing of the line.
+- **A person's line is tried again within 30 seconds** (gp-57rt3, gp-1xi0) when
+  gc did not take it. The pause grew to five minutes for a buffered line and to
+  fifteen for a held one. The second failure in a row is mailed once, with the
+  channel and the number of lines. An alias copy keeps the slow steps.
+- **A line that had arrived no longer holds up the next ones** (gp-57rt3). gc can
+  deliver a line after the post ran out of time, and then answers the next post
+  with `no_route`. The adapter tried for 30 minutes, held every newer line back
+  and called the line lost. It now looks into the session's transcript first.
+- **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
+  for its port and as long for the lock file beside the spool, and reads no state
+  before it has both. A new adapter whose port was still held quit and stayed
+  down. The port alone does not say that the old one is gone: it comes free
+  before the last lines are in the spool. An older version takes no such lock, so
+  the first start after this update can still come too early for them. With the
+  spool switched off, or where the lock file cannot be made, a start waits for
+  the port only.
+- **Fewer mails about lines that are over** (gp-57rt3). A hold notice that could
+  not be sent is dropped once the line is two hours old, was answered in Slack,
+  or its outcome is known. A lost line gives one mail: both senders use one key,
+  and the hold's outcome report no longer repeats it. A line that its session
+  answered gives none.
+- **The cap of 500 threads raises fewer false alarms** (gp-57rt3). It dropped
+  threads that were owed a read, said that their replies were never read, and did
+  not deliver one that was there. They now stay until they are read or ten reads
+  failed. Past 1,000 threads the oldest still goes, with the alarm.
 - **A person's line is tried until it lands, and lands once** (gp-57rt3). For
   seats and mention-only sessions. gc could refuse a line because the session's
   pane was busy for a moment, and the line was lost on that first answer. And
@@ -114,6 +144,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Reply line and under the long and the short labels, and in the form before
   it, by its receipt id. A reminder it cannot place proves
   nothing; it no longer counts as a sign that the line is absent.
+- **A line that is posted again still holds the newer ones** (gp-awlz0). In
+  company rooms and seats a line that gc had refused for more than ten minutes
+  held no newer line back while it was posted once more, so a newer one could go
+  ahead of it, and each of the two got a mail of its own.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post
