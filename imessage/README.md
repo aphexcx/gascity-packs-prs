@@ -1,9 +1,12 @@
 # iMessage
 
-The core uses a read-only SQLite reader and a sender restricted to an
-already-running Mac process. Only stand-ins have been tested. The account
-mapping, schema, scripting permissions and delivery behavior on an actual Mac
-remain unverified. Do not install or grant permissions before operator approval.
+The adapter reads and sends through `imsg-line`, a small program built from the
+open-source tool [imsg](https://github.com/openclaw/imsg) with a patch of this
+pack. The patch puts the account check and the floor for old messages and old
+chats inside the program. It has run on made-up stores only and has never sent.
+The account mapping, schema, scripting permissions and delivery behavior on an
+actual Mac remain unverified. Do not install or grant permissions before
+operator approval.
 
 ## Contract
 
@@ -63,7 +66,8 @@ restart. One supervised writer owns this directory.
 | File | Contents |
 | --- | --- |
 | `pin.json` | `account` (login), `accountID` (exact native ID independently verified by the founder), `line`, `minute` (ISO minute with explicit offset) |
-| `policy.json` | `version` (measured macOS build), `founders`, `company`, `opening`, `proofChat`, optional `contacts` mapping direct chat IDs to handles, `types` (MIME list), `maxBytes`, `zone` (IANA), local hours `from` inclusive and `until` exclusive, positive limits `day`, `chatHour`, `firstDay`, `firstWeek`, `gapMs`, `unsureDay`, `proofDelayMs` and `staleMs` |
+| `policy.json` | `version` (measured macOS build), `founders`, `company`, `opening`, `proofChat`, optional `contacts` mapping direct chat IDs to handles, `types` (MIME list), `maxBytes`, `zone` (IANA), local hours `from` inclusive and `until` exclusive, positive limits `day`, `chatHour`, `firstDay`, `firstWeek`, `gapMs`, `unsureDay`, `proofDelayMs` and `staleMs`, and `program`, the sha256 of the build of `imsg-line` that may run |
+| `imsg-line` | The built program. No other user may write it. The adapter compares its digest before every start and refuses any other build. |
 | `arm.json` | Copy of the pin fields plus `word`, current boot and application instance `epoch`, and `mode` of `watched` or `normal`. Only the mayor writes this after the founder confirms both permissions. Use watched for the first direct reply. |
 | `state.json`, `established.json` | Atomic journal, ledger, cursor, floor, opened chats and startup marker. `rejected` is cumulative. Installation checks `unreviewed` and any newly found early dates. `refused` keeps row IDs only. Back up together. Missing established state or corruption requires investigation. |
 | `tripwire.json` | Durable stop. Only the mayor may remove it after investigating with a founder and receiving their word. Never reset a cursor on a new store generation. |
@@ -73,6 +77,10 @@ mayor clears the wire, the next poll skips that row permanently and processes
 the remaining messages in order. This also works before the first opening.
 The mayor does not edit the cursor or select a row. A changed store still
 stops the reader.
+
+If the store doctor adds `program-missing`, `program-changed` or
+`program-unpinned`, the program did not start. Nothing is read or sent until the
+mayor puts the recorded build back or records a new one.
 
 Omit `proofChat` to bind the first newly opened founder DM at installation.
 For uploads, include an `extensions` map from each permitted MIME type to a
@@ -91,6 +99,42 @@ If the native ID cannot be verified, leave the line disarmed. A stored alias
 cannot prove which identity a recipient saw. These checks prevent mistakes
 by cooperating processes that share one user. They do not isolate them.
 
+## The program
+
+imsg is pinned to the tag v0.22.3, commit
+`44083727c6179bd30695b5180ea09c42aec21117`, under the MIT license in
+`imsg/LICENSE`. `imsg/line.patch` is the whole difference. On a Mac with Xcode,
+run `imsg/build.sh SCRATCH` with the name of a new folder. It refuses any other
+commit before it applies the patch, builds in that folder with one locked
+dependency (SQLite.swift), and prints the digest. It installs nothing. After
+approval, put `imsg-line` in the private directory with mode 700 and record the
+digest as `program` in `policy.json`. A build on another machine or in another
+folder can have another digest.
+
+One process serves one request: JSON on standard input, JSON on standard output.
+Message text is never a process argument.
+
+| Limit | Where the patch holds it |
+| --- | --- |
+| Account | `LineSender.swift`. One script finds the running app by its process number and compares the process, the one connected iMessage account, the chat, the chat's account and every member. Then it sends once. It never starts the app and never asks for a permission. |
+| Old rows and old chats | `StoreFloor.swift`. A store opens only with an explicit path and three floors: message row, date and chat row. Temporary views stand in front of the tables, so every query in the program sees only what is above all three. A row above the row floor that is in an old chat or on another account comes out as a number and a date. |
+| No second road | `LineRows.swift` and `LineProgram.swift`. The target needs its row number, a unique identifier, the pinned account, login and line, and the exact members. imsg's recovery through an old chat's account, its send to a person without a chat, its first-service choice and its SMS fallback are not compiled. |
+| Nothing else | `Package.swift` lists the files that are compiled. The chat list, statistics, search, contacts, bridge, launcher, read receipts and typing are not on it. The program knows six operations: inspect, watch, rows of one chat, count of early dates, target and send. |
+
+In front of the program the adapter keeps three checks. It compares the digest.
+It reads the arm and the wire again just before a send. It checks the type, size
+and folder of a received file before it reads the bytes, because those rules are
+in this pack's policy. An outgoing file stays a private copy in the adapter's own
+directory. imsg would copy it into the Messages folder, which this pack does not
+write to.
+
+The app and the store need two grants, Full Disk Access and Automation. We expect
+macOS to give both to the program at the head of the process chain that starts
+the service. That is the gc supervisor, not `imsg-line`, Node or the script
+runner. Such a grant covers everything that the supervisor starts. A script run
+from a terminal uses that terminal's grants. This is unverified. The installation
+checks both grants after the clicks.
+
 ## Operator checkpoints
 
 Only the mayor runs the following scripts from this pack, after approval
@@ -98,10 +142,11 @@ and a founder's switch to the dedicated account. Each requires an interactive
 terminal and an explicit yes before contacting the app or store. Stop on any
 failed or ambiguous check. Never invoke the system sender as a workaround.
 
-1. Run `node operator/measure.mjs` after provisioning the private settings.
-   It prints the build, checks whether the current identity is readable and
-   compares it with the pin. It counts older dates above an established floor
-   without reading bodies. A missing grant or floor defers that count.
+1. Provision the private settings, the built `imsg-line` and its digest. Then
+   run `node operator/measure.mjs`. It prints the build, checks whether the
+   current identity is readable and compares it with the pin. It counts older
+   dates above an established floor without reading bodies. A missing grant or
+   floor defers that count.
 2. With the pack imported and route included, run `node operator/install.mjs`.
    Check the grants before and after the founder's permission clicks. Restart
    the supervised service disarmed. After the founder opens a fresh DM,
@@ -117,13 +162,21 @@ failed or ambiguous check. Never invoke the system sender as a workaround.
    the measure. Do not retry. Test the file and same-key cases separately
    only after both measures, with the same guards.
 
+Two questions about macOS 27 stay open until these steps answer them. Do the
+sends of this program work at all? Direct mode answers it. Is the silent failure
+of group sends gone? Group mode answers it, on every member's phone. A third
+question comes with the first file: does a private file arrive? imsg's authors
+report that a file outside the Messages folder failed with error 25. If ours
+fails too, stop. A copy into that folder needs its own approval.
+
 ## Reader and sender
 
 `createAdapter` receives a reader, sender, gc client, private directory and
 clock. The reader supplies these operations.
 
 * `inspect()` returns the measured build, permission and running flags,
-  process epoch, account check, store generation and latest sequence.
+  process epoch, account check, store generation, latest sequence and the
+  name of the script runner in the program.
   It reads no message body. The alias comes from the founder's pin and
   is checked against store metadata, never inferred from script success.
 * `watch({after, since, generation})` returns ordered new rows and mutations,
@@ -176,4 +229,13 @@ and caps. A missing pin prevents all checks.
 ## Tests
 
 Run `node --test` in `imessage/adapter/test` or `python3 -m pytest tests -q`
-in `imessage`. The suite uses no production files or Apple services.
+in `imessage`. The suite uses no production files or Apple services. It runs the
+floor's SQL and the script text out of the patch, and a stand-in for the rest of
+the program.
+
+On a Mac with Xcode, `imsg/test.sh SCRATCH` proves the limits on imsg's own code.
+It asks the same questions of the unpatched source, where every test must fail,
+and of the patched source, where every test must pass. Then it runs the door
+tests against the patched program. That test program has another name and holds a
+script runner that only writes to a file, so it cannot send. CI does not run this
+script.

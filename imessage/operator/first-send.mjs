@@ -29,7 +29,8 @@ await session(async ({ ask, confirm, disk, reader, gc }) => {
   check(group || word === arm.word, 'word');
   await confirm('Recheck the active account and the exact bound target without sending.');
   const meta = await reader.inspect();
-  const target = reader.target(chat, { generation: state.generation, chatFloor: state.chatFloor });
+  const target = reader.target(chat, { after: state.floor, since: state.floorAt, floorNanos: state.floorNanos,
+    generation: state.generation, chatFloor: state.chatFloor });
   check(meta.running && meta.scripting && same(meta, disk.pin) && target.accountID === meta.accountID &&
     JSON.stringify(target.members) === JSON.stringify(c.members), 'binding');
   await confirm('Send exactly one approved text through the guarded publish verb now. Do not retry on uncertainty.');

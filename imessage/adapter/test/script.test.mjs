@@ -1,14 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import vm from 'node:vm';
+import { automation as code } from './patch.mjs';
 
 // Interpret only the constant JS expression, in a VM with synthetic native objects.
 // No system interpreter is invoked and no source from the upstream tool is run.
-const source = fs.readFileSync(new URL('../door/settings.mjs', import.meta.url), 'utf8');
-const code = source.split('const automation = String.raw' + String.fromCharCode(96))[1]
-  .split(String.fromCharCode(96))[0];
-
 function runtime() {
   const sent = [];
   const account = { id: () => 'test-native', enabled: () => true,
@@ -73,4 +69,43 @@ test('no buddy recovery or send on ambiguous account, stale target, membership o
     catch (e) { assert.match(e.message, /identity|chat|membership/); }
     assert.equal(f.sent.length, 0);
   }
+});
+
+// One thing is wrong at a time and every other stand-in is complete, so only the
+// check for that thing can refuse.
+const like = (account, patch) => ({ ...account, ...patch });
+for (const [name, error, change] of [
+  ['the only account is disabled', undefined, f => { f.account.enabled = () => false; }],
+  ['the only account is not iMessage', undefined, f => {
+    f.app.accounts = () => [like(f.account, { serviceType: () => 'SMS' })];
+  }],
+  ['the only account is not connected', undefined, f => { f.account.connectionStatus = () => 'disconnected'; }],
+  ['the live account is not the pinned one', /identity/, f => { f.args.accountID = 'pinned-elsewhere'; }],
+  ['the operation is unknown', /identity/, f => { f.args.op = 'other'; }],
+  ['the app gives another chat', /chat/, f => { f.chat.id = () => 'another-guid'; }],
+  ['the chat is on another account', /chat/, f => {
+    f.chat.account = () => like(f.account, { id: () => 'old-native' });
+  }],
+  ['the chat is on another service', /chat/, f => {
+    f.chat.account = () => like(f.account, { serviceType: () => 'SMS' });
+  }],
+  ['a member was added', /membership/, f => {
+    f.chat.participants = () => ['member-test', 'new-member'].map(id => ({ handle: () => id }));
+  }],
+]) {
+  test('the script refuses when ' + name, () => {
+    const f = runtime();
+    change(f);
+    if (error) assert.throws(() => f.execute(), error);
+    else assert.equal(f.execute().accountID, null);
+    assert.equal(f.sent.length, 0);
+  });
+}
+
+test('an account that cannot send does not make the pinned one ambiguous', () => {
+  const f = runtime();
+  f.app.accounts = () => [f.account, like(f.account, { enabled: () => false }),
+    like(f.account, { serviceType: () => 'SMS' }), like(f.account, { connectionStatus: () => 'offline' })];
+  assert.equal(f.execute().submitted, true);
+  assert.equal(f.sent.length, 1);
 });

@@ -8,7 +8,8 @@ await session(async ({ confirm, reader, disk, ask, gc }) => {
   await confirm('Have the founder grant Full Disk Access and Automation, remove session automation and relaunch the permission holder. Check both grants and the account again.');
   const live = await reader.inspect();
   report(live);
-  check(live.store && live.scripting && live.running && present(live.epoch)
+  // A test build holds another script runner and can never send.
+  check(live.runner === 'system' && live.store && live.scripting && live.running && present(live.epoch)
     && same(live, disk.pin) && live.accountID === disk.pin.accountID, 'permission or account');
   await confirm('Start the configured private service. It will watch new rows continuously with sending disabled. Have the founder open a new direct chat after startup.');
   gc('service', 'restart', 'imessage');

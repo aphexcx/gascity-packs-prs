@@ -4,20 +4,24 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { createAdapter } from '../core.mjs';
+import { program } from '../door/program.mjs';
+import { hash, storage } from '../state.mjs';
 import { fixture } from './fake.mjs';
+import { chosen, testBuild } from './program.mjs';
 
 async function prepare(t) {
   const { createDoor } = await import('../door/reader.mjs');
   const f = fixture(t);
   const dbFile = path.join(f.dir, 'made-up.sqlite');
   const db = new DatabaseSync(dbFile);
+  db.exec('PRAGMA synchronous=OFF');
   t.after(() => db.close());
   db.exec(
-    'CREATE TABLE chat (id INTEGER PRIMARY KEY AUTOINCREMENT, guid, display_name, account_login, account_id, last_addressed_handle, service_name, style);' +
-    'CREATE TABLE handle (id TEXT); CREATE TABLE chat_handle_join (chat_id, handle_id);' +
-    'CREATE TABLE chat_message_join (chat_id, message_id);' +
-    'CREATE TABLE message (id INTEGER PRIMARY KEY AUTOINCREMENT, guid, date INTEGER, text, service, is_from_me, handle_id, error, is_sent, is_delivered, date_edited, date_retracted, associated_message_guid, associated_message_type, associated_message_emoji, thread_originator_guid, account, destination_caller_id);' +
-    'CREATE TABLE attachment (filename, mime_type, total_bytes); CREATE TABLE message_attachment_join (message_id, attachment_id);');
+    'CREATE TABLE chat (id INTEGER PRIMARY KEY AUTOINCREMENT, guid, display_name, account_login, account_id, last_addressed_handle, service_name, style INTEGER);' +
+    'CREATE TABLE handle (id TEXT); CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);' +
+    'CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER);' +
+    'CREATE TABLE message (id INTEGER PRIMARY KEY AUTOINCREMENT, guid, date INTEGER, text, service, is_from_me INTEGER, handle_id INTEGER, error INTEGER, is_sent INTEGER, is_delivered INTEGER, date_edited INTEGER, date_retracted INTEGER, associated_message_guid, associated_message_type INTEGER, associated_message_emoji, thread_originator_guid, account, destination_caller_id);' +
+    'CREATE TABLE attachment (filename, mime_type, total_bytes INTEGER, transfer_name, uti, is_sticker INTEGER); CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);');
   const handle = f.policy.founders[0];
   db.prepare('INSERT INTO handle VALUES (?)').run(handle);
   const accountID = 'iMessage;+;' + f.pin.account;
@@ -47,10 +51,11 @@ async function prepare(t) {
     inspect: () => ({ ...f.meta, accountID }),
     send: request => {
       f.sent.push(request);
-      add(Number(request.chat), request.text, { mine: true });
+      add(Number(request.chat), request.text ?? null, { mine: true });
     },
   };
-  const options = { dbFile, script, pin: f.pin, policy: f.policy, mediaRoot: f.dir, waitMs: 0 };
+  const options = { program: chosen({ dbFile, script }), build: () => f.meta.version,
+    disk: storage(f.dir, { settingsOnly: true }), dir: f.dir, mediaRoot: f.dir, waitMs: 0 };
   function restart() {
     const door = createDoor(options);
     return { door, a: createAdapter({ ...f.options, ...door }) };
@@ -58,7 +63,7 @@ async function prepare(t) {
   const { a, door } = restart();
   await a.poll();
   assert.equal(f.posts.length, 0);
-  return { f, db, dbFile, add, chat, old, a, door, script, restart };
+  return { f, db, dbFile, add, chat, old, a, door, script, restart, options };
 }
 
 const send = id => ({ chat: String(id), key: 'test-key', text: 'private payload', word: 'arm-test' });
@@ -326,4 +331,226 @@ test('operator scripts are separate, require explicit consent and contain no liv
     assert.match(code, /confirm\(/);
     assert.doesNotMatch(code, /execSync|child_process/);
   }
+});
+
+// A made-up program: it writes down how it was started and answers with the given text.
+function madeUpProgram(f, answer = {}) {
+  const file = path.join(f.dir, 'made-up-program');
+  const log = path.join(f.dir, 'started.json');
+  fs.writeFileSync(file, [
+    '#!' + process.execPath, 'const fs = require("fs");',
+    'const started = [process.argv.slice(2), fs.readFileSync(0, "utf8")];',
+    'fs.appendFileSync(' + JSON.stringify(log) + ', JSON.stringify(started) + "\\n");',
+    'process.stdout.write(' + JSON.stringify(JSON.stringify(answer)) + ');', '',
+  ].join('\n'), { mode: 0o700 });
+  const starts = () => fs.existsSync(log)
+    ? fs.readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  return { file, starts, sha256: hash(fs.readFileSync(file)) };
+}
+
+test('only the recorded build is started, and a private text is never an argument', t => {
+  const f = fixture(t);
+  const { file, starts, sha256 } = madeUpProgram(f, { ok: true });
+  const at = (more = {}) => program({ file, sha256, store: '/made/up', ...more });
+  assert.equal(at().fault(), undefined);
+  assert.deepEqual(at().call({ op: 'send', text: 'private payload' }), { ok: true });
+  assert.deepEqual(starts(), [[[], JSON.stringify({ op: 'send', text: 'private payload', store: '/made/up' })]]);
+  for (const [cause, wrong] of [
+    ['program-unpinned', at({ sha256: undefined })],
+    ['program-changed', at({ sha256: hash('another build') })],
+    ['program-missing', at({ file: file + '-gone' })],
+  ]) {
+    assert.equal(wrong.fault(), cause);
+    assert.throws(() => wrong.call({ op: 'inspect' }), new RegExp(cause));
+  }
+  fs.chmodSync(file, 0o722);
+  assert.throws(() => at().call({ op: 'inspect' }), /program-changed/);
+  assert.equal(starts().length, 1);
+});
+
+test('without the recorded build nothing is read and the store row is red', async t => {
+  const { f, chat, add, options, restart } = await prepare(t);
+  options.program = { fault: () => 'program-changed', call: () => assert.fail('started') };
+  const { a, door } = restart();
+  add(chat('fresh'), f.policy.opening);
+  await a.poll();
+  assert.equal((await a.doctor()).store, 'red');
+  assert.equal(door.fault(), 'program-changed');
+  assert.equal(f.posts.length, 0);
+});
+
+test('a test send refuses a build that names the script runner of the system', t => {
+  const f = fixture(t);
+  const { file, starts } = madeUpProgram(f, { runner: 'system', submitted: true });
+  const build = testBuild({ file, dbFile: path.join(f.dir, 'made-up.sqlite'),
+    script: { inspect: () => f.meta, send: () => assert.fail('sent') } });
+  assert.throws(() => build.call({ op: 'send' }), /not the file runner/);
+  assert.deepEqual(starts().map(([, input]) => JSON.parse(input).op), ['inspect']);
+});
+
+// One opened chat and the request that the core would hand over for it.
+async function ready(t) {
+  const made = await prepare(t);
+  const { f, chat, add, a } = made;
+  const id = chat('fresh');
+  const newest = add(id, f.policy.opening);
+  await a.poll();
+  const s = f.read('state');
+  const bounds = { after: s.floor, since: s.floorAt, floorNanos: s.floorNanos, chatFloor: s.chatFloor,
+    generation: s.generation };
+  const request = { chat: String(id), kind: 'dm', members: [f.policy.founders[0]], epoch: f.arm.epoch,
+    text: 'private payload', key: 'one-key', after: Number(newest), binding: 'fresh', bounds };
+  return { ...made, id, request };
+}
+
+test('the hand-over itself works once everything agrees', async t => {
+  const { f, door, request } = await ready(t);
+  await door.sender(request);
+  assert.deepEqual([f.sent.length, f.sent[0].guid, f.sent[0].text], [1, 'fresh', 'private payload']);
+});
+
+for (const [name, change] of Object.entries({
+  'another epoch in the arm': f => f.write('arm', { ...f.arm, accountID: f.pin.accountID, epoch: 'later' }),
+  'another account in the arm': f => f.write('arm', { ...f.arm, accountID: 'foreign' }),
+  'a wire': f => f.write('tripwire', { kind: 'test', reads: false }),
+  'a changed pin': f => f.write('pin', { ...f.pin, line: 'other-line' }),
+})) {
+  test('the last look at the private files stops the hand-over: ' + name, async t => {
+    const { f, door, request } = await ready(t);
+    change(f);
+    await assert.rejects(door.sender(request));
+    assert.equal(f.sent.length, 0);
+  });
+}
+
+for (const [name, change] of Object.entries({
+  members: r => { r.members = ['someone-else']; },
+  chat: r => { r.binding = 'another-guid'; },
+  kind: r => { r.kind = 'group'; },
+  'no text and no file': r => { delete r.text; },
+  'newer row': r => { r.after--; },
+  generation: r => { r.bounds.generation = 'replaced'; },
+  'no chat floor': r => { delete r.bounds.chatFloor; },
+  'a chat at the floor': r => { r.bounds.chatFloor = Number(r.chat); },
+})) {
+  test('the program checks the store again in the same call as the send: ' + name, async t => {
+    const { f, door, request } = await ready(t);
+    change(request);
+    await assert.rejects(door.sender(request));
+    assert.equal(f.sent.length, 0);
+  });
+}
+
+test('a chat from before the floor is no target, even on the pinned account', async t => {
+  const { f, db, old, door, request } = await ready(t);
+  db.prepare('UPDATE chat SET account_login=? WHERE ROWID=?').run(f.pin.account, old);
+  assert.throws(() => door.reader.target(String(old), request.bounds), /target/);
+  assert.equal(door.reader.target(request.chat, request.bounds).guid, 'fresh');
+});
+
+for (const column of ['account_id', 'account_login', 'last_addressed_handle', 'service_name', 'guid', 'style']) {
+  test('a chat that differs in one thing is no target: ' + column, async t => {
+    const { f, db, id, door, request } = await ready(t);
+    assert.equal(door.reader.target(request.chat, request.bounds).guid, 'fresh');
+    db.prepare('UPDATE chat SET ' + column + '=? WHERE ROWID=?').run(column === 'guid' ? '' : 'different', id);
+    assert.throws(() => door.reader.target(request.chat, request.bounds), /target/);
+    await assert.rejects(door.sender(request), /target/);
+    assert.equal(f.sent.length, 0);
+  });
+}
+
+for (const [name, sql] of Object.entries({
+  'native id of the chat': "UPDATE chat SET account_id='different'",
+  'login of the chat': "UPDATE chat SET account_login='different'",
+  'line of the chat': "UPDATE chat SET last_addressed_handle='different'",
+  'login of the message': "UPDATE message SET account='different'",
+  'line of the message': "UPDATE message SET destination_caller_id='different'",
+})) {
+  test('a row that differs in one thing stays withheld: ' + name, async t => {
+    const { f, db, add, id, a, door, request } = await ready(t);
+    add(id, 'withheld body');
+    const read = () => door.reader.history({ ...request.bounds, chat: String(id) });
+    assert.deepEqual(read().map(row => [row.text, row.account]), [['withheld body', f.pin.account]]);
+    db.exec(sql);
+    assert.deepEqual(read().map(row => [row.text, row.account]), [[undefined, null]]);
+    await a.poll();
+    assert.equal(f.read('tripwire').reads, true);
+    assert.doesNotMatch(JSON.stringify([f.posts, f.read('state')]), /withheld body/);
+  });
+}
+
+test('a chat without members is never sent into', async t => {
+  const { f, db, id, door, request } = await ready(t);
+  db.prepare('DELETE FROM chat_handle_join WHERE chat_id=?').run(id);
+  await assert.rejects(door.sender({ ...request, members: [] }), /message/);
+  assert.equal(f.sent.length, 0);
+});
+
+test('a chat of another service is closed, not read', async t => {
+  const { f, db, add, id, a } = await ready(t);
+  db.prepare("UPDATE chat SET service_name='SMS' WHERE ROWID=?").run(id);
+  add(id, 'withheld body');
+  await a.poll();
+  assert.deepEqual(a.list(), []);
+  assert.doesNotMatch(JSON.stringify(f.posts), /withheld body/);
+});
+
+test('no text of a withheld row leaves the program', async t => {
+  const { f, add, old, id, a, options } = await ready(t);
+  const { call } = options.program;
+  const answers = [];
+  options.program.call = request => {
+    const answer = call(request);
+    answers.push(answer);
+    return answer;
+  };
+  add(old, 'withheld old chat');
+  add(id, 'withheld account', { account: 'unverified' });
+  add(id, 'withheld line', { line: 'mismatch' });
+  await a.poll();
+  assert.equal(f.read('tripwire').reads, true);
+  assert.equal(answers.find(x => x.rows).rows.filter(row => row.withheld).length, 3);
+  assert.doesNotMatch(JSON.stringify(answers), /withheld (old|account|line)/);
+});
+
+test('a received file arrives whole, and a wrong type, size or place is withheld', async t => {
+  const { f, db, add, id, door, request } = await ready(t);
+  const inside = path.join(f.dir, 'inside.txt');
+  const outside = f.dir + '-outside.txt';
+  const link = path.join(f.dir, 'link.txt');
+  fs.writeFileSync(inside, 'inside');
+  fs.writeFileSync(outside, 'inside');
+  t.after(() => fs.unlinkSync(outside));
+  fs.symlinkSync(outside, link);
+  const attach = (name, type, size) => {
+    const row = add(id, 'with a file');
+    const file = db.prepare('INSERT INTO attachment VALUES (?,?,?,?,?,0)')
+      .run(name, type, size, 'made-up', 'made-up').lastInsertRowid;
+    db.prepare('INSERT INTO message_attachment_join VALUES (?,?)').run(row, file);
+  };
+  attach(inside, 'text/plain', 6);
+  attach(inside, 'text/html', 6);
+  attach(inside, 'text/plain', 7);
+  attach(outside, 'text/plain', 6);
+  attach(link, 'text/plain', 6);
+  const rows = door.reader.history({ ...request.bounds, chat: String(id) });
+  assert.deepEqual(rows.map(row => row.files),
+    [[{ type: 'text/plain', data: Buffer.from('inside').toString('base64') }], [{}], [{}], [{}], [{}]]);
+  assert.equal(rows[0].fileHash, hash('inside'));
+});
+
+test('an outgoing file goes as a private copy under the name of its key', async t => {
+  const { f, request, options, restart } = await ready(t);
+  Object.assign(f.policy, { extensions: { 'text/plain': 'txt' } });
+  f.write('policy', f.policy);
+  options.disk = storage(f.dir, { settingsOnly: true });
+  const file = { type: 'text/plain', data: 'eA==' };
+  const { door } = restart();
+  await assert.rejects(door.sender({ ...request, text: undefined, file, fileHash: hash('y') }), /file/);
+  await door.sender({ ...request, text: undefined, file, fileHash: hash('x') });
+  const [{ file: sent, text }] = f.sent;
+  assert.equal(text, undefined);
+  assert.equal(path.dirname(sent), f.dir);
+  assert.equal(fs.readFileSync(sent, 'utf8'), 'x');
+  assert.equal(fs.statSync(sent).mode & 0o777, 0o600);
 });

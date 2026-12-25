@@ -26,8 +26,9 @@ async function execute() {
     const rows = await request(root() + '/doctor');
     const color = rows[verb];
     check(['green', 'yellow', 'red'].includes(color), 'row');
-    if (verb === 'account' && ['messages-closed', 'scripting-permission'].includes(rows.accountCause))
-      console.log(verb, color, rows.accountCause);
+    const cause = { account: rows.accountCause, store: rows.storeCause }[verb];
+    if (['messages-closed', 'scripting-permission', 'program-missing', 'program-changed',
+      'program-unpinned'].includes(cause)) console.log(verb, color, cause);
     else console.log(verb, color);
     return { green: 0, yellow: 1, red: 2 }[color];
   }

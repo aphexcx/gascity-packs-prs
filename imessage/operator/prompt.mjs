@@ -10,7 +10,9 @@ export async function session(work) {
     check(process.stdin.isTTY && process.stdout.isTTY && process.platform === 'darwin', 'terminal');
     const dir = path.join(process.env.GC_CITY_PATH, '.gc', 'imessage');
     const disk = storage(dir, { settingsOnly: true });
-    const { reader } = macDoor(dir, disk);
+    const { reader, fault } = macDoor(dir, disk);
+    if (fault()) console.error('The program refused to start:', fault());
+    check(!fault(), 'program');
     const ask = async label => {
       const value = (await terminal.question(label + ' ')).trim();
       check(present(value), 'required');
@@ -32,5 +34,5 @@ export async function session(work) {
 
 export function report(m) {
   console.log(JSON.stringify({ version: m.version, running: !!m.running, store: !!m.store,
-    scripting: !!m.scripting, accountReadable: present(m.accountID), matchesPin: present(m.account) }));
+    scripting: !!m.scripting, runner: m.runner, accountReadable: present(m.accountID), matchesPin: present(m.account) }));
 }
