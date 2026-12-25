@@ -126,7 +126,7 @@ func (c *Client) bindings(ctx context.Context, conv wire.Conversation) ([]bindin
 }
 
 // read GETs a path of the city and decodes an answer of at most limit bytes.
-// Its errors name the status only, never the answer's text.
+// Its errors name the status, and whether the city runs, never the answer's text.
 func (c *Client) read(ctx context.Context, path string, limit int64, result any) (int64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v0/city/"+url.PathEscape(c.city)+"/"+path, nil)
 	if err != nil {
@@ -139,7 +139,13 @@ func (c *Client) read(ctx context.Context, path string, limit int64, result any)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, &HTTPError{StatusCode: resp.StatusCode}
+		answer := &HTTPError{StatusCode: resp.StatusCode}
+		var problem Problem
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if json.Unmarshal(body, &problem) == nil && problem.Code == "city-not-found" {
+			answer.Problem = &Problem{Code: problem.Code}
+		}
+		return 0, answer
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {

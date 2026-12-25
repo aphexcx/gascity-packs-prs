@@ -142,7 +142,8 @@ func (p *Processor) raise(ctx context.Context) {
 //     seat wait for one thing: the first of them is mailed for all.
 //   - Once when it ends unresolved with a cause, unless its waiting mail, in
 //     this life, named the retry bound that ended it to the same agent: a
-//     waiting mail to the room's seat told the identity's agent nothing. A withdrawn message is
+//     waiting mail to the room's seat told the identity's agent nothing. The end
+//     of a message in doubt is news too: the agent may have it. A withdrawn message is
 //     mailed only to end a waiting mail of this life, which said it would
 //     still arrive. An unresolved row from before causes is never mailed.
 func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Time) bool {
@@ -162,7 +163,7 @@ func (p *Processor) mailDue(l *ledger.Ledger, c *ledger.ChangeState, now time.Ti
 		if c.Cause == causeWithdrawn {
 			return waitingMailed(c)
 		}
-		return !waitingMailed(c) || c.Reason != reasonRetryBound || c.RaisedTo != ""
+		return !waitingMailed(c) || c.Reason != reasonRetryBound || c.RaisedTo != "" || !c.UnansweredAt.IsZero()
 	}
 	return false
 }
@@ -256,6 +257,7 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 		thread = m.Thread
 	}
 	waiting, queued, doubted := c.Status != "unresolved", IsQueued(c), IsUnanswered(c)
+	unknown := !waiting && !c.UnansweredAt.IsZero()
 	earlierMail := "An earlier mail"
 	if c.RaisedTo != "" && c.RaisedTo != to {
 		earlierMail += " to " + c.RaisedTo
@@ -282,8 +284,8 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 			ended = "It was replayed since (gc gchat resolve --replay), and the replay has ended unresolved"
 		}
 		b.WriteString(earlierMail + " said this Google Chat message was waiting and would still be delivered. " + ended + ": the gchat adapter has stopped trying and will not deliver it again on its own. Whether it reached the agent is in the cause and reason below. It waits for an operator.\n\n")
-	case c.Cause == causeUnanswered:
-		b.WriteString("gc answered no POST of a Google Chat message, and nothing shows whether the agent has it. The gchat adapter has stopped trying. It waits for an operator.\n\n")
+	case unknown:
+		b.WriteString("gc did not answer a POST of a Google Chat message, so the agent may already have it, and nothing shows it. The gchat adapter has stopped trying. It waits for an operator.\n\n")
 	default:
 		b.WriteString("A Google Chat message did not reach the agent, and the gchat adapter has stopped trying. It waits for an operator.\n\n")
 	}
@@ -330,6 +332,9 @@ func (p *Processor) report(l *ledger.Ledger, c *ledger.ChangeState, now time.Tim
 	}
 	if !waiting {
 		line("Reason", c.Reason)
+	}
+	if unknown {
+		line("Unanswered", "gc did not answer a POST at "+c.UnansweredAt.UTC().Format(time.RFC3339)+", so the agent may already have the message, whatever the cause says of a later copy")
 	}
 	line("Age", now.Sub(c.Created).Round(time.Second).String())
 	if notice := p.opts.NeverSilent.OwnerLine(c.Space); notice != "" {

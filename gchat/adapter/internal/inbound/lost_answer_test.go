@@ -1,9 +1,11 @@
 package inbound
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -158,7 +160,8 @@ func TestLostAnswerIsPostedAgainAndSaysSo(t *testing.T) {
 // While gc answers nothing, the message is tried again with waits that grow to
 // a minute, one mail goes to the room's seat, and it lands when gc is back.
 func TestAnUnansweredMessageOutlivesASilentGC(t *testing.T) {
-	rf := lostSetup(t)
+	var logs bytes.Buffer
+	rf := lostSetup(t, func(o *Options) { o.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
 	var at []time.Time
 	silent := notTaken
 	silent.After = func(*httptest.ResponseRecorder) { at = append(at, rf.clock.Now()) }
@@ -176,6 +179,9 @@ func TestAnUnansweredMessageOutlivesASilentGC(t *testing.T) {
 		if gap > time.Minute+10*time.Second || i > 10 && gap < time.Minute || gap+5*time.Second < before {
 			t.Fatalf("POST %d came %v after the one before, that one after %v", i, gap, before)
 		}
+	}
+	if n := strings.Count(logs.String(), "in doubt"); n != 1 {
+		t.Fatalf("logged %d times", n)
 	}
 	mails := rf.raises.list()
 	if len(mails) != 1 || mails[0].To != seatName || mails[0].Ended {
@@ -414,31 +420,83 @@ func TestARefusedRepeatStaysARefusal(t *testing.T) {
 	if c.Status != "unresolved" || c.Reason != "gc rejected the POST: HTTP 422 validation-failed" || len(rf.posts(messageName)) != 2 {
 		t.Fatalf("%s %q after %d POSTs", c.Status, c.Reason, len(rf.posts(messageName)))
 	}
-	if got := rf.raises.list(); len(got) != 1 || !got[0].Ended || got[0].To != "" {
+	got := rf.raises.list()
+	if len(got) != 1 || !got[0].Ended || got[0].To != "" {
 		t.Fatalf("mails: %+v", got)
+	}
+	if !strings.Contains(got[0].Body, "may already have") || strings.Contains(got[0].Body, "did not reach the agent") {
+		t.Fatalf("the mail hides that the first copy is unknown:\n%s", got[0].Body)
+	}
+}
+
+// An owner is told at once only of a message that surely did not arrive. A
+// refused repeat says nothing of the first copy, after a restart neither.
+func TestARefusedRepeatIsNoSureFailure(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		rf := lostSetup(t)
+		lines, dir := 0, t.TempDir()
+		notices := func() *neversilent.Engine {
+			ns, err := neversilent.New(neversilent.Options{Enabled: true, Path: filepath.Join(dir, "state.json"), Now: rf.clock.Now,
+				Post: func(context.Context, neversilent.Message, string) error { lines++; return nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ns
+		}
+		rf.opts.NeverSilent = notices()
+		rf.rebuild(t)
+		if err := rf.opts.NeverSilent.Track(neversilent.Message{ID: messageName, Conversation: space, Created: rf.clock.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		postSteps(rf, notTaken, fakegc.PostStep{HTTPStatus: 422})
+		handle(t, rf.fixture, event("lost", "message.created", message()))
+		rf.pass(20 * time.Second)
+		if c := rf.change(t, messageName); c.Status != "unresolved" {
+			t.Fatalf("%s %q", c.Status, c.Reason)
+		}
+		if restart {
+			rf.opts.NeverSilent = notices()
+			rf.restart(t)
+			rf.poll(t)
+		}
+		if err := rf.opts.NeverSilent.Poll(context.Background()); err != nil || lines != 0 {
+			t.Fatalf("restart %t: told %d times at once, %v", restart, lines, err)
+		}
 	}
 }
 
 // A day without an answer and without proof ends it, as every waiting message:
 // one mail to the identity's agent says where the text lies.
 func TestADayWithoutAnyProofEndsInOneMail(t *testing.T) {
+	t.Run("the room has a seat of its own", func(t *testing.T) { checkADayWithoutProof(t, seatName) })
+	t.Run("its seat is the identity's agent", func(t *testing.T) { checkADayWithoutProof(t, "") })
+}
+
+func checkADayWithoutProof(t *testing.T, seat string) {
 	rf := lostSetup(t)
+	if seat == "" {
+		rf.gc.Configure(func(s *fakegc.Server) {
+			s.Seats[space] = "mayor"
+			s.SessionLogs["mayor"] = []json.RawMessage{}
+		})
+	}
 	postSteps(rf, slices.Repeat([]fakegc.PostStep{notTaken}, 5000)...)
 	handle(t, rf.fixture, event("lost", "message.created", message()))
-	for rf.clock.Now().Before(retryStart.Add(24*time.Hour - 10*time.Minute)) {
-		rf.clock.Add(10 * time.Minute)
+	for rf.clock.Now().Before(retryStart.Add(24*time.Hour - 30*time.Minute)) {
+		rf.clock.Add(30 * time.Minute)
 		_ = rf.p.Poll(context.Background())
 	}
 	if c := rf.change(t, messageName); c.Status != "intent" {
 		t.Fatalf("within the day: %s %q", c.Status, c.Reason)
 	}
-	rf.pass(12 * time.Minute)
+	rf.clock.Add(28 * time.Minute)
+	rf.pass(3 * time.Minute)
 	c := rf.change(t, messageName)
 	if c.Status != "unresolved" || c.Reason != "not delivered within the retry bound" || c.Cause != "unanswered" {
 		t.Fatalf("%s %q, cause %q", c.Status, c.Reason, c.Cause)
 	}
 	got := rf.raises.list()
-	if len(got) != 2 || got[0].Ended || got[0].To != seatName || !got[1].Ended || got[1].To != "" {
+	if len(got) != 2 || got[0].Ended || got[0].To != seat || !got[1].Ended || got[1].To != "" {
 		t.Fatalf("mails: %+v", got)
 	}
 	for _, want := range []string{"unanswered", "Where its text lies", "gc gchat resolve " + messageName + " --accept"} {
@@ -448,21 +506,26 @@ func TestADayWithoutAnyProofEndsInOneMail(t *testing.T) {
 	}
 }
 
-// gc refuses every repeat for a day, and the first copy is still unknown: the
-// end does not say that nothing was delivered. A room whose history is retired
-// before the mail about it went out keeps that mail.
+// gc defers every repeat for a day, and the first copy is still unknown. The end
+// keeps gc's last word, which says what to clear, and the mail tells of the
+// unanswered POST beside it. A room whose history is retired before that mail
+// went out keeps it.
 func TestTheEndOfADoubtNamesTheUnansweredPost(t *testing.T) {
 	rf := lostSetup(t)
 	postSteps(rf, notTaken)
 	rf.script(repeat(200, failedWith(draftDeferred))...)
 	handle(t, rf.fixture, event("lost", "message.created", message()))
 	rf.raises.setFail(errors.New("mail refused"))
-	for rf.clock.Now().Before(retryStart.Add(24*time.Hour + 20*time.Minute)) {
-		rf.clock.Add(10 * time.Minute)
+	for rf.clock.Now().Before(retryStart.Add(24*time.Hour + 40*time.Minute)) {
+		rf.clock.Add(20 * time.Minute)
 		_ = rf.p.Poll(context.Background())
 	}
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Cause != causeUnanswered || c.Reason != reasonRetryBound {
+	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Cause != causeDraftDeferred || c.Reason != reasonRetryBound {
 		t.Fatalf("%s %q, cause %q", c.Status, c.Reason, c.Cause)
+	}
+	mails := rf.raises.list()
+	if last := mails[len(mails)-1]; !last.Ended || !strings.Contains(last.Body, causeMeaning[causeDraftDeferred]) || !strings.Contains(last.Body, "may already have") {
+		t.Fatalf("the end mail:\n%s", last.Body)
 	}
 	rf.l.HistoryFloor = rf.clock.Now()
 	RetireSpaceHistory(rf.l, rf.opts.Config, space, nil)
@@ -497,8 +560,115 @@ func TestARepeatWaitsForALogThatCannotBeRead(t *testing.T) {
 	rf.wantDelivered(t, messageName, 1)
 }
 
-// The two minutes are waited once, not before every copy: a gc that stays away
-// shows no log either, and the message must land soon after gc is back.
+// gc is away for longer than a copy waits for a log. Nothing is posted then,
+// by whichever worker: a POST could not land, and once gc is back the log can
+// say that the agent has the message. gc forgot it with its restart.
+func TestAfterAnOutageTheLogIsReadBeforeACopyGoesOut(t *testing.T) {
+	for _, order := range []string{"look, then pass", "pass, then look"} {
+		t.Run(order, func(t *testing.T) {
+			rf := lostSetup(t)
+			postSteps(rf, taken)
+			handle(t, rf.fixture, event("lost", "message.created", message()))
+			rf.seatIsGiven(t, messageName)
+			rf.gc.Restart(nil)
+			away := func(away bool) { rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = away }) }
+			away(true)
+			for range 40 {
+				rf.clock.Add(5 * time.Second)
+				// The service must know, to say so and to register again.
+				if err := rf.p.SettleUnanswered(context.Background()); !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("the look without a gc: %v", err)
+				}
+				if order == "pass, then look" {
+					_ = rf.p.Pass(context.Background())
+				}
+			}
+			away(false)
+			_ = rf.p.Pass(context.Background())
+			if n := len(rf.posts(messageName)); n != 1 {
+				t.Fatalf("%d POSTs of a message the log shows", n)
+			}
+			rf.pass(time.Minute)
+			rf.wantDelivered(t, messageName, 1)
+		})
+	}
+}
+
+// gc is back, and its first answers about the log fail: the wait for the log
+// starts there, not with the outage.
+func TestTheWaitForALogStartsWhenGCIsBack(t *testing.T) {
+	rf := lostSetup(t)
+	postSteps(rf, taken)
+	handle(t, rf.fixture, event("lost", "message.created", message()))
+	rf.gc.Restart(nil)
+	rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = true })
+	rf.pass(10 * time.Minute)
+	rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning, s.SessionLogs = false, nil })
+	rf.pass(time.Minute)
+	rf.gc.Configure(func(s *fakegc.Server) { s.SessionLogs = map[string][]json.RawMessage{seatName: {}} })
+	rf.seatIsGiven(t, messageName)
+	rf.pass(time.Minute)
+	rf.wantDelivered(t, messageName, 1)
+}
+
+// A day during which gc is away ends the message too.
+func TestADayWithoutGCEndsTheDoubt(t *testing.T) {
+	rf := lostSetup(t)
+	postSteps(rf, notTaken)
+	handle(t, rf.fixture, event("lost", "message.created", message()))
+	rf.gc.Configure(func(s *fakegc.Server) { s.CityNotRunning = true })
+	rf.clock.Add(24 * time.Hour)
+	_ = rf.p.Poll(context.Background())
+	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != reasonRetryBound || len(rf.posts(messageName)) != 1 {
+		t.Fatalf("%s %q after %d POSTs", c.Status, c.Reason, len(rf.posts(messageName)))
+	}
+}
+
+// Another room's POST holds the gate while the look's answer gets old. The
+// first copy can have come since: it is looked for again before a copy goes.
+func TestAnOldLookAllowsNoCopy(t *testing.T) {
+	rf := lostSetup(t)
+	postSteps(rf, taken)
+	handle(t, rf.fixture, event("lost", "message.created", message()))
+	rf.gc.Restart(nil)
+	rf.clock.Add(time.Minute)
+	if err := rf.p.enter(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reads := func() (n int) { rf.gc.Configure(func(s *fakegc.Server) { n = s.LogReads }); return }
+	before, done := reads(), make(chan error, 1)
+	go func() { done <- rf.p.SettleUnanswered(context.Background()) }()
+	for deadline := time.Now().Add(5 * time.Second); reads() == before && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the look is over, and waits for the gate
+	rf.clock.Add(2 * time.Minute)
+	rf.seatIsGiven(t, messageName)
+	rf.p.leave()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	rf.pass(time.Minute)
+	rf.wantDelivered(t, messageName, 1)
+}
+
+// gc says that a fragment is in the terminal, and answers no POST after it.
+// Each copy can add another fragment, so the limit of four POSTs holds.
+func TestAFragmentBoundsThePostsOfADoubt(t *testing.T) {
+	rf := lostSetup(t)
+	postSteps(rf, append([]fakegc.PostStep{notTaken, {}}, slices.Repeat([]fakegc.PostStep{taken}, 100)...)...)
+	rf.script(repeat(100, wire.Delivery{Status: "partial"})...)
+	handle(t, rf.fixture, event("lost", "message.created", message()))
+	rf.pass(10 * time.Minute)
+	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != reasonExhausted || !c.Fragment || len(rf.posts(messageName)) != firstPOSTs {
+		t.Fatalf("%s %q, fragment %t, after %d POSTs", c.Status, c.Reason, c.Fragment, len(rf.posts(messageName)))
+	}
+	if got := rf.raises.list(); len(got) == 0 || !got[len(got)-1].Ended || !strings.Contains(got[len(got)-1].Body, "clear the fragment first") {
+		t.Fatalf("mails: %+v", got)
+	}
+}
+
+// The two minutes are waited once, not before every copy.
 func TestALogThatStaysUnreadableIsWaitedForOnce(t *testing.T) {
 	rf := lostSetup(t)
 	rf.gc.Configure(func(s *fakegc.Server) { s.SessionLogs = nil })
@@ -528,22 +698,30 @@ func TestARepeatToARoomWithoutASeatDoesNotWait(t *testing.T) {
 	rf.wantDelivered(t, messageName, 2)
 }
 
-// The first copy can still come after a repeat was allowed, while the repeat
-// waits behind an earlier message of the room. Then it is not posted.
-func TestARepeatThatWaitsItsTurnIsStillLookedFor(t *testing.T) {
+// The first copy can come while the message waits behind an earlier one of its
+// room. It is looked for when its turn comes, and not posted.
+func TestARepeatThatWaitsItsTurnIsLookedForThen(t *testing.T) {
 	rf := lostSetup(t)
 	postSteps(rf, fakegc.PostStep{}, notTaken)
 	rf.script(append([]wire.Delivery{{Status: "pending"}}, repeat(100, failedWith(draftDeferred))...)...)
 	handle(t, rf.fixture, event("first", "message.created", message()))
 	handle(t, rf.fixture, event("lost", "message.created", secondMessage()))
 	rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: failedWith(draftDeferred)})
+	if err := rf.p.Pass(t.Context()); err != nil { // the refusal is known before the second is due
+		t.Fatal(err)
+	}
 	rf.pass(10 * time.Minute)
 	if c := rf.change(t, secondMessage().Name); c.Status != "intent" || len(rf.posts(secondMessage().Name)) != 1 {
 		t.Fatalf("while the first message is refused: %s %q, %d POSTs", c.Status, c.Reason, len(rf.posts(secondMessage().Name)))
 	}
 	rf.seatIsGiven(t, secondMessage().Name)
-	rf.pass(time.Minute)
+	rf.gc.Restart(nil)
+	rf.script()
+	rf.pass(2 * time.Minute)
 	rf.wantDelivered(t, secondMessage().Name, 1)
+	if c := rf.change(t, messageName); c.Status != "committed" {
+		t.Fatalf("the first message: %s %q", c.Status, c.Reason)
+	}
 }
 
 // An owner who asked for it (never silent) hears after three minutes that the

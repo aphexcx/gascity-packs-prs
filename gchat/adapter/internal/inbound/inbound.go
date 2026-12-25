@@ -226,10 +226,6 @@ func New(opts Options) (*Processor, error) {
 		if isHeld(c) {
 			p.recoverHeld[id] = true
 		}
-		// The first copy can have come while no adapter ran: look again.
-		if IsUnanswered(c) && c.Reason == reasonRetry {
-			c.Reason = reasonUnanswered
-		}
 	}
 	opts.LedgerMu.Unlock()
 	return p, nil
@@ -1412,9 +1408,12 @@ func (p *Processor) recordWith(c puller.Change, id string, w wire.InboundMessage
 // each call makes at most one POST, none before NextAttempt: Poll drives it,
 // and a Pub/Sub redelivery takes the same path. A change never overtakes an
 // earlier change of its space that is in intent (heldBack) and ends at
-// RetryBound. A change in doubt is posted only after a look for it, one POST
-// for each look (unanswered.go).
-func (p *Processor) resume(ctx context.Context, id string) error {
+// RetryBound. It never posts a change in doubt (unanswered.go).
+func (p *Processor) resume(ctx context.Context, id string) error { return p.post(ctx, id, false) }
+
+// post is resume, and with looked also the one POST of a change in doubt that
+// a look has just allowed.
+func (p *Processor) post(ctx context.Context, id string, looked bool) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1428,6 +1427,16 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 			return nil
 		}
 		if isHeld(c) {
+			return nil
+		}
+		if c.Attempts > 0 && c.Reason != reasonRetry && c.Reason != reasonUnanswered {
+			// The adapter stopped before that POST's answer. A later revision
+			// cannot tell us whether it landed.
+			return p.inDoubt(id)
+		}
+		now := p.opts.Now()
+		bound := !now.Before(c.Created.Add(p.opts.RetryBound))
+		if IsUnanswered(c) && !bound && !(looked && c.Reason == reasonRetry) {
 			return nil
 		}
 		// The refresh below rewrites the snapshot's record; the save compares
@@ -1456,16 +1465,12 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 			}
 			continue
 		}
-		// A later revision cannot tell us whether an unanswered POST landed.
-		// Without a reason the adapter stopped before that POST's answer.
-		if c.Attempts > 0 && c.Reason != reasonRetry {
-			if c.Reason == reasonUnanswered {
-				return nil
-			}
-			return p.inDoubt(id)
-		}
 		if superseded(l, c) {
 			return p.unresolved(id, reasonWithdrawn)
+		}
+		if IsUnanswered(c) && c.Fragment && c.Attempts >= firstPOSTs {
+			// Without an answer, outcome did not see the fourth POST.
+			return p.unresolved(id, reasonExhausted)
 		}
 		if c.Reason == reasonRetry && c.Attempts >= firstPOSTs && c.Cause == "" {
 			// Written by adapter 0.5.0 between the save that put a fourth "not
@@ -1474,8 +1479,7 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 			// cause. End it as 0.5.0 would have, never POST it again.
 			return p.unresolved(id, reasonExhausted)
 		}
-		now := p.opts.Now()
-		if !now.Before(c.Created.Add(p.opts.RetryBound)) {
+		if bound {
 			return p.unresolved(id, reasonRetryBound)
 		}
 		if heldBack(l, c) {
@@ -1552,7 +1556,7 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 					if err := p.inDoubt(id); err != nil {
 						return err
 					}
-					return errUnavailable
+					return ErrUnavailable
 				}
 				kind := "other"
 				if (answered && (responseErr.StatusCode >= 500 || stoppedCity(responseErr))) || (op != nil && op.Op == "dial") {
@@ -1569,7 +1573,7 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 				}); err != nil {
 					return err
 				}
-				return errUnavailable
+				return ErrUnavailable
 			}
 			if answered && responseErr.StatusCode >= 400 && responseErr.StatusCode < 500 {
 				// The status and machine-readable code describe a definite rejection.
@@ -1598,7 +1602,8 @@ func (p *Processor) resume(ctx context.Context, id string) error {
 	}
 }
 
-var errUnavailable = errors.New("inbound: gc temporarily unavailable; retry POST")
+// ErrUnavailable is a POST or a look that found no gc. The change is kept.
+var ErrUnavailable = errors.New("inbound: gc temporarily unavailable; retry POST")
 
 func stoppedCity(err *gcclient.HTTPError) bool {
 	return err.StatusCode == 404 && (err.Code() == "city-not-found" ||
@@ -1791,7 +1796,7 @@ func (p *Processor) unresolved(id, reason string) error {
 			return err
 		}
 		c := l.Changes[id]
-		definite := strings.HasPrefix(reason, "gc rejected the POST:")
+		definite := strings.HasPrefix(reason, "gc rejected the POST:") && c != nil && c.UnansweredAt.IsZero()
 		if c != nil && c.Reason == "retry" && !c.Fragment && c.RepeatOf == "" && c.UnansweredAt.IsZero() && (c.Cause == causeNotDelivered || c.Cause == causeDraftDeferred || c.Cause == causePendingInteraction || c.Cause == causeBehindEarlier) {
 			definite = true
 		}
@@ -1830,11 +1835,11 @@ func markUnresolved(l *ledger.Ledger, id string, c *ledger.ChangeState, reason s
 	c.Status = "unresolved"
 	c.Reason = reason
 	c.Cause = unresolvedCause(reason, c.Cause)
-	if reason == reasonRetryBound && !c.UnansweredAt.IsZero() {
-		c.Cause = causeUnanswered // whatever gc said of the later copies
-	}
 	c.NextAttempt = time.Time{}
-	c.QueuedAt, c.QueuedFor, c.UnansweredAt = time.Time{}, nil, time.Time{}
+	c.QueuedAt, c.QueuedFor = time.Time{}, nil
+	if reason == reasonWithdrawn {
+		c.UnansweredAt = time.Time{} // nothing is left to look for
+	}
 	l.Unresolved[id] = c
 }
 
