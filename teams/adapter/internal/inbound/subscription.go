@@ -3,8 +3,10 @@ package inbound
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"teams-adapter/internal/graph"
@@ -84,10 +86,19 @@ func (r *Reader) replace(ctx context.Context) error {
 		"encryptionCertificate":   base64.StdEncoding.EncodeToString(s.Certificate),
 		"encryptionCertificateId": digest(s.Certificate),
 	}
-	return r.subscribe(ctx, "POST", "subscriptions", body)
+	err := r.subscribe(ctx, "POST", "subscriptions", body)
+	if err != nil && ctx.Err() == nil {
+		if err := r.note(err); err != nil {
+			return err
+		}
+	}
+	return err
 }
 
 func (r *Reader) subscribe(ctx context.Context, method, path string, body map[string]any) error {
+	// Read before the call: if the token changes in between, the next look
+	// sends one renewal too many and never one too few.
+	ends := r.source.Status().ExpiresAt
 	body["expirationDateTime"] = r.now().UTC().Add(23 * time.Hour).Format(time.RFC3339)
 	var answer struct {
 		ID                 string
@@ -97,13 +108,42 @@ func (r *Reader) subscribe(ctx context.Context, method, path string, body map[st
 		return err
 	}
 	if answer.ID == "" || !answer.ExpirationDateTime.After(r.now()) {
-		return errRemote
+		return errUnusable
 	}
-	r.s.Subscription, r.s.Expires = answer.ID, answer.ExpirationDateTime
+	s := &r.s
+	s.Subscription, s.Expires = answer.ID, answer.ExpirationDateTime
+	s.Confirmed, s.TokenEnds, s.Owed = r.wall(), ends, false
 	return r.save()
 }
 
-func (r *Reader) maintain(ctx context.Context, force bool) error {
+const (
+	// Microsoft wants a confirmation before the access token ends, whatever
+	// the subscription's own date says, and pauses delivery without one. Each
+	// newer token is therefore followed by a renewal. This is the net under
+	// that rule: with a look every 20 seconds, none is older than 30 minutes.
+	renewAfter = 29 * time.Minute
+	look       = 20 * time.Second
+)
+
+var errUnusable = errors.New("answer without a subscription")
+
+// wall is the time without Go's monotonic reading, which stands still while
+// a machine sleeps.
+func (r *Reader) wall() time.Time { return r.now().UTC().Round(0) }
+
+// due says that Microsoft has to hear from the box now: a renewal is owed, a
+// newer token is there, or the last good call or the end is near enough.
+func (r *Reader) due() bool {
+	s := &r.s
+	ends := r.source.Status().ExpiresAt
+	age := r.now().Sub(s.Confirmed)
+	// Microsoft may grant less than was asked for. A date that stays near is
+	// no reason for a renewal at every look.
+	near := s.Expires.Sub(r.now()) <= 2*time.Hour && age >= 5*time.Minute
+	return s.Owed || (!ends.IsZero() && !ends.Equal(s.TokenEnds)) || age >= renewAfter || near
+}
+
+func (r *Reader) maintain(ctx context.Context) error {
 	s := &r.s
 	if s.Subscription == "" || !s.Expires.After(r.now()) {
 		return r.replace(ctx)
@@ -113,14 +153,50 @@ func (r *Reader) maintain(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	if force || s.Expires.Sub(r.now()) <= 2*time.Hour {
-		err := r.subscribe(ctx, "PATCH", "subscriptions/"+url.PathEscape(s.Subscription), map[string]any{})
-		if err == responseCode(404) {
-			return r.replace(ctx)
-		}
+	if r.failed || !r.due() {
+		return nil
+	}
+	// One PATCH with a new date confirms and renews. Microsoft asks not to
+	// mix it with /reauthorize, so that one is never sent.
+	// Messages wait behind this call, so it gets half a minute.
+	call, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err := r.subscribe(call, "PATCH", "subscriptions/"+url.PathEscape(s.Subscription), map[string]any{})
+	cancel()
+	if err == responseCode(404) {
+		return r.replace(ctx)
+	}
+	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	return nil
+	// The subscription still stands, and messages may be waiting. Go on
+	// reading. The next cycle tries again, in a new process too.
+	r.failed, s.Owed = true, true
+	return r.note(err)
+}
+
+// note writes down a failed POST or PATCH in fixed words.
+func (r *Reader) note(err error) error {
+	why := "no answer"
+	if code, ok := err.(responseCode); ok {
+		why = "HTTP " + strconv.Itoa(int(code))
+	} else if err == errUnusable {
+		why = err.Error()
+	}
+	r.s.RenewalFailed, r.s.RenewalFailure = r.wall(), why
+	r.log.Warn("Teams subscription not renewed", "answer", why)
+	return r.save()
+}
+
+// confirm answers Microsoft's request to confirm the subscription. One good
+// renewal answers all requests that lay in the inbox together.
+func (r *Reader) confirm(ctx context.Context) error {
+	if r.answered || r.failed {
+		return nil // after a failure one is owed already
+	}
+	r.s.Owed = true
+	err := r.maintain(ctx)
+	r.answered = err == nil && !r.failed
+	return err
 }
 
 func (r *Reader) retire(ctx context.Context) error {

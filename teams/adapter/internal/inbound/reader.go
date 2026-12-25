@@ -23,6 +23,9 @@ type Status struct {
 	Enabled     bool      `json:"enabled"`
 	Enrolled    bool      `json:"enrolled"`
 	Expires     time.Time `json:"expires,omitzero"`
+	Confirmed   time.Time `json:"last_confirmed,omitzero"`    // the last good POST or PATCH
+	FailedAt    time.Time `json:"renewal_failed_at,omitzero"` // the last failed one
+	Failure     string    `json:"renewal_failure,omitempty"`
 	LastNotice  time.Time `json:"last_notice,omitzero"`
 	LastAck     time.Time `json:"last_ack,omitzero"`
 	Held        int       `json:"held"`
@@ -49,6 +52,7 @@ type Reader struct {
 	path, me, bearer string
 	account          token.Account
 	registered       bool
+	failed, answered bool // this cycle's renewal
 	now              func() time.Time
 	isRoot           func(fs.FileInfo) bool
 	s                state
@@ -75,8 +79,10 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if !st.Enabled {
 		return nil
 	}
+	r.failed = false
 	defer func() {
-		st.Stalled = err != nil
+		st.Stalled = err != nil || r.s.Owed
+		st.Confirmed, st.FailedAt, st.Failure = r.s.Confirmed, r.s.RenewalFailed, r.s.RenewalFailure
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
 		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
 		st.Rejected = 0
@@ -113,7 +119,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err = r.identify(ctx); err != nil {
 		return err
 	}
-	if err = r.maintain(ctx, false); err != nil {
+	if err = r.maintain(ctx); err != nil {
 		return err
 	}
 	if r.now().Sub(r.s.LastRead) > 4*time.Hour && !r.s.LastGap.After(r.s.LastRead) {
@@ -168,11 +174,28 @@ func (r *Reader) Run(ctx context.Context) {
 		if err != nil {
 			r.log.Warn("Teams inbound will retry")
 		}
+		r.rest(ctx, wake)
+	}
+}
+
+// rest waits for the next cycle: a wake, the pause, or a renewal that is due.
+// One that has failed waits for the pause.
+func (r *Reader) rest(ctx context.Context, wake <-chan struct{}) {
+	pause := time.After(r.Status().pause())
+	ticker := time.NewTicker(look)
+	defer ticker.Stop()
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-wake:
-		case <-time.After(r.Status().pause()):
+			return
+		case <-pause:
+			return
+		case <-ticker.C:
+			if !r.Status().Stalled && r.due() {
+				return
+			}
 		}
 	}
 }

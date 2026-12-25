@@ -39,6 +39,10 @@ type state struct {
 	Kept                                                       map[string]bool    // chats with a message gc holds
 	Checked                                                    map[int64]bool     // rows whose tokens were good
 	Unconfirmed                                                int
+	Confirmed, TokenEnds                                       time.Time // the last good POST or PATCH, and the end of its token
+	Owed                                                       bool      // a renewal that has to be tried again
+	RenewalFailed                                              time.Time
+	RenewalFailure                                             string // fixed words
 }
 
 func writePrivate(path string, data []byte) error {

@@ -53,6 +53,8 @@ type fixture struct {
 	rows, sent, messages, members []object
 	fail                          string
 	failCode                      int
+	drop                          string        // the connection ends without an answer
+	grant                         time.Duration // Microsoft allows no more than this
 	refusal                       string
 	pending                       bool
 	delivery, receipt             object // gc's word on the POST and on its receipt
@@ -109,6 +111,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Unlock()
 	if event == f.hold {
 		<-f.release
+	}
+	if event == f.drop {
+		panic(http.ErrAbortHandler)
 	}
 	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	if event == f.fail {
@@ -217,6 +222,9 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		decode(&patch)
 		for key, v := range patch {
 			f.sub[key] = v
+		}
+		if f.grant != 0 {
+			patch["expirationDateTime"] = f.now.Add(f.grant).Format(time.RFC3339)
 		}
 		send(object{"id": "sub", "expirationDateTime": patch["expirationDateTime"]})
 	case "GET /v1.0/me/chats":
