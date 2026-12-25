@@ -17,7 +17,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { ref } from './inbound.js';
-import { lastFour, writeFileAtomic } from './ledger.js';
+import { DEFAULT_MARGIN_MS, lastFour, WINDOW_MS, writeFileAtomic } from './ledger.js';
 import { inboundAtMs } from './render.js';
 
 const QUIET_MS = 60 * 1000;
@@ -28,29 +28,56 @@ const LINES = 20;
 const TYPES = { text: 'text', image: 'picture', audio: 'voice note', video: 'video', document: 'document', sticker: 'sticker', location: 'location', reaction: 'reaction' };
 const exec = promisify(execFile);
 
-// The chat sets the name: one line, and short.
+export function utc(ms) {
+  const at = new Date(ms);
+  return Number.isNaN(at.getTime()) ? 'at an unknown time' : `${at.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+// What one line is, for the mail and the command. It never throws: one line
+// that cannot be read must not keep the others from being told. notice is set
+// for what no owner wrote. The chat sets the name: one line, and short.
+// oldAt: at that time the owner's 24-hour reply window was over, unless they
+// had written since.
 export function describe(line) {
   const envelope = line.envelope ?? {};
   const name = String(envelope.profile_name ?? '').replace(/[\s\p{C}]+/gu, ' ').trim().slice(0, NAME_CHARS) || `...${lastFour(line.conversation_id)}`;
-  const kind = envelope.kind === 'status' ? 'notice of a failed delivery' : envelope.kind === 'joined' ? 'joined' : TYPES[envelope.message?.type] ?? 'message';
-  const sent = `${new Date(inboundAtMs(envelope)).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
-  return { ref: ref(line.rid), name, kind, sent, lost: line.reached === 'no' };
+  const notice = envelope.kind === 'status' ? `notice: a message to ${name} was not delivered` : envelope.kind === 'joined' ? `notice: ${name} joined` : '';
+  const kind = TYPES[envelope.message?.type] ?? 'message';
+  let sentAt = NaN;
+  try { sentAt = inboundAtMs(envelope); } catch { /* a time no calendar holds */ }
+  return {
+    ref: ref(line.rid), name, notice, kind, sent: utc(sentAt), lost: line.reached === 'no',
+    oldAt: (now) => !(now - sentAt < WINDOW_MS - DEFAULT_MARGIN_MS),
+  };
 }
 
 export function compose(lines) {
-  const all = lines.map(describe);
-  const lost = all.filter((m) => m.lost);
-  const perhaps = all.filter((m) => !m.lost);
+  const all = lines.map((line) => ({ ...describe(line), givenUpAt: line.at }));
+  const owners = all.filter((m) => !m.notice);
+  const notices = all.filter((m) => m.notice);
+  const lost = owners.filter((m) => m.lost);
+  const perhaps = owners.filter((m) => !m.lost);
   const more = (list) => (list.length > LINES ? [`and ${list.length - LINES} more: gc whatsapp inbound show`] : []);
-  const count = (n) => `${n} message${n === 1 ? '' : 's'} from an owner`;
-  const body = ['The WhatsApp adapter has stopped trying to give you the messages below. The owner has not been told.'];
+  const body = ['The WhatsApp adapter has stopped trying to give you what is listed below. The owner has not been told.'];
   if (lost.length) {
     body.push('', 'YOU HAVE NOT SEEN THESE. Read each with its command, then answer late.',
       ...lost.slice(0, LINES).map((m) => `- from ${m.name}, sent ${m.sent}, ${m.kind}: gc whatsapp inbound show ${m.ref}`), ...more(lost));
   }
   if (perhaps.length) body.push('', `PERHAPS SEEN ALREADY, so look before you answer, and never answer twice: gc whatsapp inbound show ${perhaps.slice(0, LINES).map((m) => m.ref).join(' ')}`, ...more(perhaps));
+  if (owners.some((m) => m.oldAt(m.givenUpAt))) {
+    body.push('', 'A reply to a message that is a day old is refused with window_closed unless the owner has written since. The command says what to do then.');
+  }
+  if (notices.length) {
+    body.push('', 'NOTICES, not messages from an owner: there is no reply to give. Read each with its command.',
+      ...notices.slice(0, LINES).map((m) => `- ${m.notice}, ${m.sent}${m.lost ? '' : ' (perhaps seen already)'}: gc whatsapp inbound show ${m.ref}`), ...more(notices));
+  }
+  const headline = (list, one, many) => {
+    const never = list.filter((m) => m.lost).length;
+    const n = never || list.length;
+    return `${n} ${n === 1 ? one : many} ${never ? 'never reached you' : 'may not have reached you'}`;
+  };
   return {
-    subject: `whatsapp adapter: ${lost.length ? `${count(lost.length)} never reached you` : `${count(perhaps.length)} may not have reached you`}`,
+    subject: `whatsapp adapter: ${owners.length ? headline(owners, 'message from an owner', 'messages from an owner') : headline(notices, 'notice', 'notices')}`,
     body: `${body.join('\n')}\n`,
   };
 }

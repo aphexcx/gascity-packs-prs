@@ -186,17 +186,20 @@ is read that way (tolerated, never rewritten).
   read back; `gc whatsapp inbound resolve <rid> --delivered|--dead` is the only
   way out.
 - **held** means the session's input line already held text: gc typed nothing
-  and asks for the message to be kept. The adapter posts the same copy again
-  after 1, 5 and 15 s and then every minute, until it lands or 24 hours have
-  passed since the first post (dead letter `held_deadline`). Later messages of
-  that conversation wait behind it, and the owner sees no blue ticks before it
-  lands. The journal line reads `failed` with `held: true`, so an adapter from
-  before this rule can still act on it.
-- **failed / partial** reposts plain under the same rid, at most three times,
-  then the dead letter `repost_bound`. A MARKED copy that failed with nothing
-  typed is tried again like a held one. **no_route** dead-letters at once; after
-  a held try it takes the marked copy's path below, since a later try may have
-  landed.
+  and asks for the message to be kept. **failed** with no byte delivered means
+  that gc could not reach the session, for example while it restarts. In both
+  cases nothing was typed, so the adapter posts the same copy again, with its
+  mark if it had one, after 1, 5 and 15 s and then every minute, until it lands
+  or 24 hours have passed since gc's first answer (dead letter
+  `held_deadline`); a gc that was away uses none of that time. Later messages of
+  that conversation wait behind it, and the owner sees no blue ticks for such an
+  answer. For a held copy the journal line reads `failed` with `held: true`, so
+  an adapter from before this rule can still act on it.
+- **partial**, and **failed** after some bytes were delivered, reposts plain
+  under the same rid, at most three times, then the dead letter `repost_bound`.
+  Tries that typed nothing do not count. A MARKED copy that landed in part is
+  not posted again (`in_doubt`). **no_route** dead-letters at once; after a held
+  try it takes the marked copy's path below, since a later try may have landed.
 - **No HTTP answer** (the 30 s client deadline, a reset, a refusal) is never
   re-posted on the ladder: the entry stays `posted` and takes THE IN-DOUBT RULE
   after the grace (deadline + 10 s). The ladder (1, 5, 15, 60 s) re-posts only
@@ -255,8 +258,11 @@ is read that way (tolerated, never rewritten).
   minutes after the first at the latest, one mail goes to the routed agent
   (`gc mail send <agent> --notify --dedup <key>`): a line for each message that
   never arrived, with sender, time and `gc whatsapp inbound show <ref>`, and
-  one line for those that may have arrived. It carries no message text, and
-  the owner is told nothing. What has been told stands in
+  one line for those that may have arrived. A failed-delivery notice or a join
+  is listed apart and never counted as a message from an owner. The mail
+  carries no message text, and the owner is told nothing. A message given up
+  after a day is past the reply window unless the owner has written since: the
+  mail and the command both say so. What has been told stands in
   `given-up-mail.json`. Dead letters from before this rule, which carry no
   `last_step`, are not mailed.
   While the input line is taken, the mail waits in the inbox as well.
@@ -419,7 +425,7 @@ update or nothing.
 
 Set `NEVER_SILENT=on` to enable notices for newly admitted human messages addressed to the mayor. It is off by default. Edits, deletions, reactions, bots and recovery traffic do not start notices. A busy mayor is never reported just for taking time to reply.
 
-The adapter knows `not_delivered` when it stops trying, or observes three continuous minutes of definite delivery failures or connection/dial errors, city-not-found responses or server errors. A successful HTTP response saying pending resets the failure wait. An uncertain stopped delivery raises operator mail immediately but waits three minutes without a session reply or reaction before telling the owner.
+The adapter knows `not_delivered` when it stops trying, or observes three continuous minutes of definite delivery failures or connection/dial errors, city-not-found responses or server errors. A successful HTTP response saying pending resets the failure wait, except the answer to a repeat of a message that just failed: there the wait runs on until the receipt concludes. An uncertain stopped delivery raises operator mail immediately but waits three minutes without a session reply or reaction before telling the owner.
 
 The other causes are `no_seat`, `seat_at_cap` and `session_down`. They require delivery (including a concluded pending receipt with every member's whole message pasted), three minutes without words or a reaction from the addressed session, and fresh health evidence. A reaction from the session counts even when the adapter's acknowledgement placed the same one first; the acknowledgement alone never does. Set `MAYOR_HEALTH_FILE` to override `<city>/.gc/mayor-health.json`. The JSON contains `state` (ok, no_seat, seat_at_cap or session_down), RFC 3339 `since` and `checked_at`, and optional RFC 3339 `resets_at`. Missing, malformed, unrecognized or more than five-minute-old health reads unknown.
 

@@ -1,8 +1,9 @@
-// gc answers "held" when the session's input line already holds text: it typed
-// nothing, and asks for the message to be kept and tried again. The adapter
-// keeps the same copy and tries until it lands, for at most the 24 hours of
-// the pending deadline. A second, marked copy gc could not type is tried
-// again the same way.
+// gc answers "held" when the session's input line already holds text, and
+// "failed" with no byte delivered when it could not reach the session, for
+// example while that restarts. Either way it typed nothing. The adapter keeps
+// the same copy and tries until it lands, for at most 24 hours from gc's first
+// answer. A second, marked copy gc could not type is tried again the same way.
+// A copy that landed in part keeps the bound of three repeats.
 //
 // The engine runs in process on the fakes, on a clock the test steps.
 
@@ -16,6 +17,7 @@ import { createGatewayClient } from '../src/gateway.js';
 import { createGcClient } from '../src/gc.js';
 import { createInbound, verdictOf } from '../src/inbound.js';
 import { openJournal } from '../src/journal.js';
+import { createNeverSilent } from '../src/never-silent.js';
 import { CITY, createTestClock, CREDENTIAL, rid, sleep, startFakeGateway, startFakeGc, tempDir } from './fakes.js';
 
 const OWNER = 'example-owner';
@@ -30,8 +32,10 @@ const FAILED = { verdict: 'failed', paste: false, deliveredBytes: 0 };
 // Concluded, still pending, and nobody saw a turn begin.
 const PENDING = { verdict: 'pending', concludedPending: true, paste: false, deliveredBytes: 0 };
 const TAKEN = { logPaste: true };
+const FRAGMENT = { verdict: 'partial', deliveredBytes: 3 };
+const NOTHING_TYPED = [['held', HELD], ['failed', FAILED]];
 
-async function setup(t, policy) {
+async function setup(t, policy, { alarm = false } = {}) {
   const dir = tempDir('wa-held-');
   const clock = createTestClock(dir);
   const gw = await startFakeGateway({ clock });
@@ -42,9 +46,14 @@ async function setup(t, policy) {
   const elapsed = () => clock.now() - t0;
   gc.policy = (pmid, message, index) => policy({ pmid, index, ms: elapsed() });
   const stateDir = path.join(dir, '.gc', 'whatsapp');
-  const w = { gw, gc, elapsed, logs: [], notices: [] };
+  const w = { gw, gc, elapsed, logs: [], notices: [], ownerLines: [] };
   let open = 0; // the engine's requests to gc without an answer yet
   const fetchImpl = async (...args) => { open += 1; try { return await fetch(...args); } finally { open -= 1; } };
+  // never-silent as a box that switched it on runs it; else what it is told.
+  const neverSilent = alarm && createNeverSilent({
+    enabled: true, stateDir, clock: clock.now, sendLocal: async () => {}, post: async () => { w.ownerLines.push(elapsed()); },
+  });
+  const heard = { track() {}, forget() {}, act() {}, stop: (id, definite) => w.notices.push(['stop', definite]), result: (id, kind) => w.notices.push(kind) };
   w.start = () => {
     w.journal = openJournal({ stateDir, clock: clock.now });
     w.deadLetters = createDeadLetters({ stateDir });
@@ -53,7 +62,7 @@ async function setup(t, policy) {
       gateway: createGatewayClient({ url: gw.url, credential: CREDENTIAL }),
       gc: createGcClient({ base: gc.url, city: CITY, fetchImpl }),
       log: (line) => w.logs.push(line),
-      notices: { track() {}, forget() {}, act() {}, stop: (id, definite) => w.notices.push(['stop', definite]), result: (id, kind) => w.notices.push(kind) },
+      notices: neverSilent || heard,
     });
   };
   w.stop = () => { w.engine.stop(); w.journal.close(); };
@@ -81,6 +90,7 @@ async function setup(t, policy) {
     for (const end = elapsed() + ms; elapsed() < end;) {
       clock.advance(Math.min(stepMs, end - elapsed()));
       await quiet();
+      if (neverSilent) await neverSilent.poll();
     }
   };
   w.entry = (pmid = ONE) => w.journal.entries.get(rid(pmid));
@@ -88,8 +98,8 @@ async function setup(t, policy) {
   return w;
 }
 
-test('held for ten minutes, then taken: the same copy is tried until it lands, once, with no mark', async (t) => {
-  const w = await setup(t, ({ ms }) => (ms < 10 * MINUTE ? HELD : TAKEN));
+for (const [name, answer] of NOTHING_TYPED) test(`${name} for ten minutes, then taken: the same copy is tried until it lands, once, with no mark`, async (t) => {
+  const w = await setup(t, ({ ms }) => (ms < 10 * MINUTE ? answer : TAKEN));
   const id = w.gw.addText(OWNER, ONE, 'fixture');
   await w.run(12 * MINUTE);
   assert.equal(w.gc.pastes.length, 1, 'it reached the session, once');
@@ -101,12 +111,15 @@ test('held for ten minutes, then taken: the same copy is tried until it lands, o
   assert.ok(gaps.length < 20, `and no storm: ${gaps.length} repeats`);
 });
 
-test('gc says held only when its receipt is read back: kept and tried again the same way', async (t) => {
-  const w = await setup(t, ({ ms }) => (ms < 5 * MINUTE ? { ...HELD, verdict: 'pending' } : TAKEN));
+// A gc that answers each try with pending, and the outcome only when its
+// receipt is read back: neither the owner's phone nor the alarm may take a
+// repeat for news.
+for (const [name, answer] of NOTHING_TYPED) test(`gc says ${name} only when its receipt is read back: kept and tried again the same way`, async (t) => {
+  const w = await setup(t, ({ ms }) => (ms < 5 * MINUTE ? { ...answer, verdict: 'pending' } : TAKEN), { alarm: true });
   const id = w.gw.addText(OWNER, ONE, 'fixture');
   for (let i = 0; i < 80; i++) {
     for (const r of w.gc.receipts.values()) {
-      if (r.state === 'pending') w.gc.conclude(r.receipt_id, { status: 'held', delivered_bytes: 0, expected_bytes: 7, members: [{ session_id: 's-mayor', status: 'held', delivered_bytes: 0, expected_bytes: 7 }] });
+      if (r.state === 'pending') w.gc.conclude(r.receipt_id, { status: name, delivered_bytes: 0, expected_bytes: 7, members: [{ session_id: 's-mayor', status: name, delivered_bytes: 0, expected_bytes: 7 }] });
     }
     await w.run(5000);
   }
@@ -114,19 +127,22 @@ test('gc says held only when its receipt is read back: kept and tried again the 
   assert.equal(w.gc.posts.some(marked), false);
   assert.equal(w.deadLetters.count(), 0);
   assert.equal(w.gw.acked.has(id), true);
+  assert.deepEqual(w.gw.reads, [ONE], 'one read receipt, not one a try');
+  assert.equal(w.ownerLines.length, name === 'failed' ? 1 : 0, 'a line to the owner is for a message that failed');
+  if (name === 'failed') assert.ok(w.ownerLines[0] >= 3 * MINUTE && w.ownerLines[0] < 4 * MINUTE, `at ${w.ownerLines[0]} ms`);
 });
 
-test('messages behind a held one wait their turn and arrive in order', async (t) => {
-  const w = await setup(t, ({ ms }) => (ms < 3 * MINUTE ? HELD : TAKEN));
+for (const [name, answer] of NOTHING_TYPED) test(`messages behind a ${name} one wait their turn and arrive in order`, async (t) => {
+  const w = await setup(t, ({ ms }) => (ms < 3 * MINUTE ? answer : TAKEN));
   for (const pmid of [ONE, 'example-two', 'example-three']) w.gw.addText(OWNER, pmid, 'fixture');
   await w.run(2 * MINUTE);
-  assert.deepEqual([...new Set(w.gc.posts.map((p) => p.pmid))], [ONE], 'only the first is tried while it is held');
+  assert.deepEqual([...new Set(w.gc.posts.map((p) => p.pmid))], [ONE], 'only the first is tried until it lands');
   await w.run(3 * MINUTE);
   assert.deepEqual(w.gc.pastes.map((p) => p.pmid), [ONE, 'example-two', 'example-three']);
 });
 
-test('a restart in the middle of a hold goes on with the same copy', async (t) => {
-  const w = await setup(t, ({ ms }) => (ms < 5 * MINUTE ? HELD : TAKEN));
+for (const [name, answer] of NOTHING_TYPED) test(`${name}, and the adapter restarts in the middle: it goes on with the same copy`, async (t) => {
+  const w = await setup(t, ({ ms }) => (ms < 5 * MINUTE ? answer : TAKEN));
   w.gw.addText(OWNER, ONE, 'fixture');
   await w.run(2 * MINUTE);
   w.stop();
@@ -137,20 +153,37 @@ test('a restart in the middle of a hold goes on with the same copy', async (t) =
   assert.equal(w.deadLetters.count(), 0);
 });
 
-test('held for 24 hours: given up, and the file says nothing was typed', async (t) => {
-  const w = await setup(t, () => HELD);
+for (const [name, answer] of NOTHING_TYPED) test(`${name} for 24 hours: given up once, and the file says nothing was typed`, async (t) => {
+  const w = await setup(t, () => answer);
   const id = w.gw.addText(OWNER, ONE, 'fixture');
-  await w.run(23 * HOUR, 10 * MINUTE);
+  await w.run(23 * HOUR, HOUR);
   assert.equal(w.deadLetters.count(), 0, 'not before the 24 hours');
-  await w.run(90 * MINUTE, 10 * MINUTE);
+  await w.run(2 * HOUR, 30 * MINUTE);
+  assert.equal(w.deadLetters.count(), 1);
   const [line] = w.deadLetters.entries();
-  assert.equal(line?.reason, 'held_deadline');
-  assert.deepEqual([line.last_step, line.reached], ['held', 'no']);
+  assert.equal(line.reason, 'held_deadline');
+  assert.deepEqual([line.last_step, line.reached], [name, 'no']);
+  assert.match(line.detail, new RegExp(`24 hours after gc's first answer.*${name}`), 'the words fit both answers');
   assert.equal(w.gc.pastes.length, 0);
   assert.equal(w.gw.acked.has(id), true, 'and the gateway is told');
+  assert.deepEqual(w.notices.filter(Array.isArray), [['stop', true]], 'an alarm hears that it did not arrive, not that it may have');
 });
 
-for (const [name, answer] of [['held', HELD], ['failed with nothing typed', FAILED]]) {
+for (const [name, answer] of NOTHING_TYPED) test(`${name} is gc's first answer after a day away: the 24 hours start there, not at the first post`, async (t) => {
+  let back = Infinity;
+  const w = await setup(t, ({ ms }) => (ms < back ? answer : TAKEN));
+  w.gw.addText(OWNER, ONE, 'fixture');
+  await w.gc.down();
+  await w.run(25 * HOUR, HOUR);
+  assert.equal(w.entry().posts > 0 && w.gc.count(ONE) === 0, true, 'posted, and refused at the door');
+  await w.gc.up();
+  back = w.elapsed() + 10 * MINUTE;
+  await w.run(12 * MINUTE);
+  assert.equal(w.deadLetters.count(), 0);
+  assert.equal(w.gc.pastes.length, 1);
+});
+
+for (const [name, answer] of NOTHING_TYPED) {
   test(`the marked copy is ${name}: it is tried again until it lands`, async (t) => {
     // The first copy: pending, seen by nobody; gc forgets it after an hour.
     const w = await setup(t, ({ index, ms }) => (index === 0 ? PENDING : ms < 70 * MINUTE ? answer : TAKEN));
@@ -186,11 +219,11 @@ for (const [name, plan, settled] of [
   });
 }
 
-test('the owner sees the message as read only once it is in the session', async (t) => {
-  const w = await setup(t, ({ ms }) => (ms < MINUTE ? HELD : TAKEN));
+for (const [name, answer] of NOTHING_TYPED) test(`${name}, then taken: the owner sees the message as read only once it is in the session`, async (t) => {
+  const w = await setup(t, ({ ms }) => (ms < MINUTE ? answer : TAKEN));
   w.gw.addText(OWNER, ONE, 'fixture');
   await w.run(45000);
-  assert.deepEqual(w.gw.reads, [], 'no blue ticks while gc holds it');
+  assert.deepEqual(w.gw.reads, [], 'no blue ticks before that');
   await w.run(2 * MINUTE);
   assert.deepEqual(w.gw.reads, [ONE]);
 });
@@ -204,6 +237,46 @@ test('a hold starts no never-silent failure clock: a line to the owner is for a 
   assert.equal(w.notices.at(-1), 'delivered');
 });
 
+// Never-silent, off unless a box switches it on, tells the owner of a message
+// that failed for three minutes without a break.
+test('with the alarm on, a message that lands within three minutes of failing leaves the owner in peace', async (t) => {
+  const w = await setup(t, ({ ms }) => (ms < 2 * MINUTE ? FAILED : TAKEN), { alarm: true });
+  w.gw.addText(OWNER, ONE, 'fixture');
+  await w.run(10 * MINUTE);
+  assert.equal(w.gc.pastes.length, 1);
+  assert.deepEqual(w.ownerLines, []);
+});
+
+test('with the alarm on, a message that fails for a day is one line to the owner, after three minutes, and none at the end', async (t) => {
+  const w = await setup(t, () => FAILED, { alarm: true });
+  w.gw.addText(OWNER, ONE, 'fixture');
+  await w.run(10 * MINUTE);
+  await w.run(25 * HOUR, HOUR);
+  assert.equal(w.deadLetters.count(), 1);
+  assert.equal(w.ownerLines.length, 1);
+  assert.ok(w.ownerLines[0] >= 3 * MINUTE && w.ownerLines[0] < 4 * MINUTE, `at ${w.ownerLines[0]} ms`);
+});
+
+test('tries that typed nothing do not use up the three repeats of a copy that landed in part', async (t) => {
+  const w = await setup(t, ({ index, ms }) => (index > 0 && ms < 5 * MINUTE ? FAILED : FRAGMENT));
+  w.gw.addText(OWNER, ONE, 'fixture');
+  await w.run(10 * MINUTE);
+  assert.equal(w.gc.pastes.length, 4, 'the fragment and three repeats');
+  assert.deepEqual(w.deadLetters.entries().map((l) => [l.reason, l.last_step, l.reached]), [['repost_bound', 'partial', 'perhaps']]);
+});
+
+test('failed, then a try whose answer is lost: from there on every copy carries the mark', async (t) => {
+  const w = await setup(t, ({ index, ms }) => (index === 1 ? { ...FAILED, emptyBody: true } : ms < 5 * MINUTE ? FAILED : TAKEN));
+  w.gc.messageReceipts = false; // else gc would name the failed try
+  w.gw.addText(OWNER, ONE, 'fixture');
+  await w.run(8 * MINUTE);
+  const posts = w.gc.postsFor(ONE).map(marked);
+  assert.deepEqual(posts.slice(0, 3), [false, false, true]);
+  assert.ok(posts.length > 4 && posts.slice(2).every(Boolean), `${posts}; ${w.logs.slice(-6).join('; ')}`);
+  assert.equal(w.gc.pastes.length, 1);
+  assert.equal(w.deadLetters.count(), 0);
+});
+
 test('the journal keeps a held answer as a failure, which an adapter without this rule can still act on', async (t) => {
   const w = await setup(t, () => HELD);
   w.gw.addText(OWNER, ONE, 'fixture');
@@ -214,9 +287,12 @@ test('the journal keeps a held answer as a failure, which an adapter without thi
 
 // What the dead-letter file says of each way to give up: gc's last word, and
 // whether a copy may have reached the session.
-for (const [name, policy, reason, step, reached] of [
-  ['failed four times', () => FAILED, 'repost_bound', 'failed', 'no'],
-  ['a fragment, then failures', ({ index }) => (index === 0 ? { verdict: 'partial', deliveredBytes: 3 } : FAILED), 'repost_bound', 'failed', 'perhaps'],
+for (const [name, policy, reason, step, reached, hours = 0] of [
+  ['a fragment four times', () => FRAGMENT, 'repost_bound', 'partial', 'perhaps'],
+  ['failed four times, with some bytes in the session', () => ({ ...FRAGMENT, verdict: 'failed' }), 'repost_bound', 'failed', 'perhaps'],
+  ['a fragment, then failures for a day', ({ index }) => (index === 0 ? FRAGMENT : FAILED), 'held_deadline', 'failed', 'perhaps', 25],
+  ['failed, then refused by gc', ({ index }) => (index === 0 ? FAILED : { status: 422 }), 'rejected', 'rejected', 'no'],
+  ['failed, then nobody routed', ({ index }) => (index === 0 ? FAILED : { noMembers: true }), 'no_route', 'no_route', 'no'],
   ['refused by gc', () => ({ status: 422 }), 'rejected', 'rejected', 'no'],
   ['nobody routed', () => ({ noMembers: true }), 'no_route', 'no_route', 'no'],
   ['pending, forgotten, pending again', () => PENDING, 'in_doubt', 'pending', 'perhaps'],
@@ -231,8 +307,10 @@ for (const [name, policy, reason, step, reached] of [
       await w.run(MINUTE, 10000);
       if (step === 'pending') w.gc.restart();
     }
+    if (hours) await w.run(hours * HOUR, HOUR);
     const [line] = w.deadLetters.entries();
     assert.deepEqual([line?.reason, line?.last_step, line?.reached], [reason, step, reached]);
+    if (hours) assert.deepEqual(w.notices.at(-1), ['stop', false], 'an alarm hears that it may have arrived');
   });
 }
 

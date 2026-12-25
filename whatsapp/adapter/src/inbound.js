@@ -22,7 +22,7 @@ import { killPoint } from './clock.js';
 import { readWholeInbox } from './gateway.js';
 import { recordField } from './gc.js';
 import { isRetryableAnswer, isTransient, ladderDelay } from './http.js';
-import { ackOwed, entryState } from './journal.js';
+import { ackOwed, entryState, typedNothing } from './journal.js';
 import { toMs } from './ledger.js';
 import { pasteFound, probeShape } from './evidence.js';
 import {
@@ -665,7 +665,10 @@ export function createInbound({
     const e = entries().get(rid);
     const delivery = answer?.delivery;
     const { verdict, terminal, held } = verdictOf(delivery);
-    observeDelivery(rid, delivery, terminal);
+    // A repeat that gc has only taken in (pending) is no news for the alarm:
+    // its failure clock runs on until the receipt concludes.
+    const repeating = verdict === 'pending' && !terminal && typedNothing(e.accepted);
+    if (!repeating) observeDelivery(rid, delivery, terminal);
     const transcriptEntry = answer?.TranscriptEntry;
     const sequence = recordField(transcriptEntry, 'Sequence');
     if (verdict === 'unsupported') {
@@ -675,7 +678,8 @@ export function createInbound({
       nextAt.set(rid, (e.lastPosted?.at ?? clock()) + graceMs);
       return;
     }
-    const firstAcceptance = !held && (!e.everAccepted || Boolean(e.accepted?.held));
+    const landedNowhere = held || (verdict === 'failed' && definiteFailure(delivery));
+    const firstAcceptance = !landedNowhere && !e.everTaken;
     const watermarkBefore = journal.watermarks.get(e.conversationId)?.sequence;
     journal.append({
       t: 'accepted',
@@ -700,8 +704,8 @@ export function createInbound({
       journal.append({ t: 'watermark', conversation_id: e.conversationId, ...wm });
     }
     // On gc's first acceptance the owner sees the read receipt (the blue
-    // ticks and the typing indicator), and not while gc holds the message.
-    // Best effort: it changes no state.
+    // ticks and the typing indicator), and not on an answer that says nothing
+    // was typed. Best effort: it changes no state.
     if (firstAcceptance && e.kind === 'message') {
       gateway.read(pmidOfRid(rid)).catch((err) => log(`${ref(rid)}: read receipt failed (${err.message})`));
     }
@@ -757,13 +761,6 @@ export function createInbound({
 
   // --- the chain step --------------------------------------------------------
 
-  // gc's last answer proves that this copy put nothing into the session, so
-  // the same copy may go again: every held copy, and a marked one that failed
-  // whole. An unmarked copy that failed keeps its bound of reposts.
-  function nothingTyped(e) {
-    return Boolean(e.accepted?.held || (e.markedPosted && e.accepted?.never_silent_definite_failure));
-  }
-
   async function advance(rid) {
     const e = entries().get(rid);
     const state = entryState(e);
@@ -782,9 +779,12 @@ export function createInbound({
         return postEntry(rid, { marked: true, reposts: e.lastPosted?.reposts ?? 0 });
       case 'accepted:failed':
       case 'accepted:partial': {
-        if (nothingTyped(e)) {
-          if (now - (e.firstPosted?.at ?? now) >= PENDING_DEADLINE_MS) {
-            return deadLetter(rid, 'held_deadline', { detail: `gc could not type ${e.redelivered ? 'the marked copy' : 'the message'} into the session for 24 hours after the first post` });
+        // Held, or failed whole: the same copy may go again, with its mark or
+        // without one, for 24 hours from gc's first answer: a gc that was away
+        // used none of them. REPOST_BOUND is for a copy that landed in part.
+        if (typedNothing(e.accepted)) {
+          if (now - (e.firstAccepted.at ?? now) >= PENDING_DEADLINE_MS) {
+            return deadLetter(rid, 'held_deadline', { detail: `gc still could not type ${e.redelivered ? 'the marked copy' : 'the message'} into the session 24 hours after gc's first answer (its last: ${e.accepted.held ? 'held' : 'failed'})` });
           }
           const again = (e.accepted.at ?? 0) + ladderDelay(e.posts - 1);
           if (now < again) { nextAt.set(rid, again); return undefined; }
@@ -1032,7 +1032,7 @@ export function createInbound({
   // --- the dead letter: AN ACKNOWLEDGEMENT OWED (THE GATE r7's SECOND RULE) ------
 
   function definiteStop(e, reason) {
-    return reason === 'rejected' || reason === 'no_route' || (reason === 'repost_bound' && e.accepted?.never_silent_definite_failure === true);
+    return reason === 'rejected' || reason === 'no_route' || (reason === 'held_deadline' && lastWord(e, reason).reached === 'no');
   }
 
   // The reason alone does not tell a lost message from one that arrived. What

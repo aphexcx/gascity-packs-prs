@@ -41,6 +41,9 @@ import path from 'node:path';
 export const JOURNAL_FILE = 'inbound_journal.jsonl';
 export const PROBE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
+// gc's word on an accepted line that this copy put nothing into the session.
+export const typedNothing = (line) => Boolean(line?.held || line?.never_silent_definite_failure);
+
 const ridTypes = new Set(['received', 'posted', 'accepted', 'redelivered', 'held_terminal', 'dead', 'acknowledged']);
 
 export function emptyFold() {
@@ -60,8 +63,10 @@ function entryFor(fold, rid) {
       firstPosted: null,
       lastPosted: null,
       accepted: null,
+      firstAccepted: null,
       everAccepted: false,
       everHeld: false,
+      everTaken: false,
       mayHaveLanded: false,
       redelivered: false,
       markedPosted: false,
@@ -107,7 +112,7 @@ export function applyLine(fold, line) {
       const e = entryFor(fold, line.rid);
       e.posts += 1;
       // The copy before this one: only gc's word that nothing landed clears it.
-      if (e.last === 'accepted' && !e.accepted.never_silent_definite_failure) e.mayHaveLanded = true;
+      if (e.last === 'accepted' && !typedNothing(e.accepted)) e.mayHaveLanded = true;
       if (!e.firstPosted) e.firstPosted = line;
       e.lastPosted = line;
       if (line.marked) e.markedPosted = true;
@@ -117,8 +122,10 @@ export function applyLine(fold, line) {
     case 'accepted': {
       const e = entryFor(fold, line.rid);
       e.accepted = line;
+      if (!e.firstAccepted) e.firstAccepted = line;
       e.everAccepted = true;
       if (line.held) e.everHeld = true;
+      if (!typedNothing(line)) e.everTaken = true;
       if (Array.isArray(line.members) && line.members.length) e.members = line.members;
       e.last = 'accepted';
       // An accepted-pending line with terminal true IS held_terminal to the

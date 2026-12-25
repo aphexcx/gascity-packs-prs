@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased (failed messages)
+
+- A message gc says failed, with nothing typed, is tried again until it lands
+  or 24 hours have passed, as a held one is. Until now it was given up after
+  four tries in 21 seconds, so a session that took longer to restart lost it.
+  For both the 24 hours now count from gc's first answer, not from the first
+  post, so a gc that was away for a day still gets its tries.
+  A copy that landed in part keeps its bound of three repeats, and tries that
+  typed nothing do not count towards it.
+- The owner sees no blue ticks on such an answer, and one read receipt for a
+  message however often it is tried. A gc that answers each try with pending
+  used to cause one a try while it held a message.
+- With `NEVER_SILENT` on, the owner hears of a failing message after three
+  minutes, no longer after 21 seconds, and not at all when it lands before.
+- A message given up after a day can be past the 24-hour reply window. The
+  mail, `gc whatsapp inbound show` and the skill now say so, and what to do.
+- `gc whatsapp inbound show` prints each line of a message after `> ` and
+  without control characters, finds a saved file in the folder the adapter's
+  env file names, and offers no reply to a notice.
+- The mail lists notices apart from messages, and one line with an unreadable
+  time no longer stops it.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The gateway is not touched.
+
 ## Unreleased (held messages)
 
 - gc's answer `held` is understood: the session's input line already held text,
