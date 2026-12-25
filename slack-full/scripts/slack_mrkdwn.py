@@ -1,13 +1,13 @@
 """Guard outbound Slack text against accidental mrkdwn strikethrough.
 
 Slack's mrkdwn pairs tilde characters into strikethrough, and the pairing
-is looser than any documented rule: a body containing "~$58.5k … ~$16.5k"
-(tilde as "approximately") rendered half the message struck through
-(gp-o42, C0BEZ3CQK5X ts=1787203992.825369). Slack offers NO escape
-sequence for formatting characters — a backslash renders literally and
-``mrkdwn: false`` would also kill intentional *bold* and bullets — so the
-only way to make a tilde inert is to substitute a visually equivalent
-codepoint that Slack's parser does not treat as a delimiter.
+is looser than any documented rule: a body containing "~$40.5k … ~$12.5k"
+(tilde as "approximately") renders half the message struck through
+(gp-o42). Slack offers NO escape sequence for formatting characters — a
+backslash renders literally and ``mrkdwn: false`` would also kill
+intentional *bold* and bullets — so the only way to make a tilde inert is
+to substitute a visually equivalent codepoint that Slack's parser does not
+treat as a delimiter.
 
 The guard is deliberately conservative about which bytes it touches:
 
@@ -27,8 +27,8 @@ The guard is deliberately conservative about which bytes it touches:
   alternative under DOTALL. It has never been checked against a live
   Slack fixture. The alternative is unanchored, so ANY triple-backtick,
   including one mid-sentence in prose, suspends the guard for the rest
-  of the message — a line reading "type ``` then code, runway ~$58.5k
-  to ~$16.5k" passes through with both ASCII tildes intact. Every other
+  of the message — a line reading "type ``` then code, runway ~$40.5k
+  to ~$12.5k" passes through with both ASCII tildes intact. Every other
   decision here fails toward substituting (worst case: a cosmetic
   U+223C in text that was fine); this one fails the other way, toward
   leaving a pairable ASCII tilde, which is the gp-o42 bug itself. It is
@@ -50,7 +50,7 @@ The guard is deliberately conservative about which bytes it touches:
   followed by end/whitespace/punctuation; the span stays on one line
   and contains no other tilde.
   Per the gp-o42 directive, a tilde immediately preceding a digit or a
-  currency symbol (optionally signed: ``~-$13.5k``, ``~.5``) reads as
+  currency symbol (optionally signed: ``~-$2.5k``, ``~.5``) reads as
   "approximately" and is NEVER a delimiter, so it never opens a pair.
 * Everything else becomes U+223C TILDE OPERATOR — near-identical glyph,
   guaranteed inert. Callers that need exact bytes end-to-end should use
@@ -94,7 +94,7 @@ _CLOSER_FOLLOWERS = set(" \t.,;:!?)]}'\"*_\r")
 
 def _never_delimiter(line: str, i: int) -> bool:
     """A tilde reading as "approximately": ~ before an optionally-signed
-    digit/currency/decimal (``~$58.5k``, ``~-$13.5k``, ``~9/2``, ``~.5``)."""
+    digit/currency/decimal (``~$40.5k``, ``~-$2.5k``, ``~9/2``, ``~.5``)."""
     rest = line[i + 1:]
     if rest[:1] in ("-", "+"):
         rest = rest[1:]

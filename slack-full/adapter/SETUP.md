@@ -342,8 +342,8 @@ with `SLACK_PEER_BOTS_PATH`) supplies the allowlist and friendly labels:
 {
   "peers": [
     {"label": "citadel", "bot_id": "B0XXXXXXXXX", "wake": true},
-    {"label": "sinan", "app_id": "A0XXXXXXXXX"},
-    {"label": "boomtown", "bot_user_id": "U0XXXXXXXXX"}
+    {"label": "third-city", "app_id": "A0XXXXXXXXX"},
+    {"label": "another-city", "bot_user_id": "U0XXXXXXXXX"}
   ]
 }
 ```

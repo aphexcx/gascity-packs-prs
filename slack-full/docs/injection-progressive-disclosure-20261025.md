@@ -79,7 +79,7 @@ Source references at the immutable `52cbd2f8` base:
 Citadel's byte accounting uses 575 blocks from seven days ending
 2026-10-21 23:00 UTC, estimated tokens = UTF-8 bytes / 3.6 / 7. The sister
 city's audit uses a different sample and cl100k_base; its token counts are not
-Citadel's. Entries marked “included” are subdivisions, not extra bytes.
+added to Citadel's. Entries marked “included” are subdivisions, not extra bytes.
 
 | Boilerplate class | Citadel bytes/block | Est. tokens/day | Sister city's branch | PR 59 | Synthesis |
 | --- | ---: | ---: | --- | --- | --- |

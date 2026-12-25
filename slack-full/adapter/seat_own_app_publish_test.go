@@ -155,7 +155,7 @@ func standardSeatDirectory() companyDirectoryFile {
 		},
 		Rooms: []CompanyRoom{
 			{
-				Name:        "dynasty",
+				Name:        "example-room",
 				TeamID:      testTeamID,
 				ChannelID:   "C_COMP_1",
 				Members:     []string{"boxes-intake", "cards"},
@@ -196,8 +196,8 @@ type recordedSlackPost struct {
 // and treat missing row / no directory / bad token / conflicting rows as non-seat.
 func TestSeatPublish_ResolvesViaDMBindingsAndGCSessionRecord(t *testing.T) {
 	gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-		"ci-wisp-octavia": {
-			"id":           "ci-wisp-octavia",
+		"ci-wisp-example": {
+			"id":           "ci-wisp-example",
 			"alias":        "boxes.intake",
 			"session_name": "boxes__intake",
 		},
@@ -211,9 +211,9 @@ func TestSeatPublish_ResolvesViaDMBindingsAndGCSessionRecord(t *testing.T) {
 	}
 	sdir := writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken})
 	fix := newSeatPublishFixture(t, gcSrv.URL, &df, nil, &dmf, sdir)
-	if err := fix.ident.Set("ci-wisp-octavia", identityRecord{
-		Username:  "Octavia",
-		IconURL:   "https://example.test/octavia.png",
+	if err := fix.ident.Set("ci-wisp-example", identityRecord{
+		Username:  "Example Seat",
+		IconURL:   "https://example.test/example-seat.png",
 		IconEmoji: ":owl:",
 	}); err != nil {
 		t.Fatal(err)
@@ -245,7 +245,7 @@ func TestSeatPublish_ResolvesViaDMBindingsAndGCSessionRecord(t *testing.T) {
 	withSlackAPIStub(t, slackSrv)
 
 	handler := handlePublish(fix.cfg, fix.ident, nil, fix.dedup)
-	body := `{"session_id":"ci-wisp-octavia","conversation":{"conversation_id":"C0123","kind":"room"},"text":"hello from seat"}`
+	body := `{"session_id":"ci-wisp-example","conversation":{"conversation_id":"C0123","kind":"room"},"text":"hello from seat"}`
 	w := httptest.NewRecorder()
 	handler(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
 	if w.Code != http.StatusOK {
@@ -281,8 +281,8 @@ func TestSeatPublish_ResolvesViaDMBindingsAndGCSessionRecord(t *testing.T) {
 	}
 	// Item 5(a): confirmed own-app text post writes the thread's row for the posting session.
 	posters, known := fix.cfg.ownThreads.posters("C0123", "1700.000100")
-	if !known || len(posters) != 1 || posters[0] != "ci-wisp-octavia" {
-		t.Errorf("ownThreads posters = %v (known=%v), want [ci-wisp-octavia]", posters, known)
+	if !known || len(posters) != 1 || posters[0] != "ci-wisp-example" {
+		t.Errorf("ownThreads posters = %v (known=%v), want [ci-wisp-example]", posters, known)
 	}
 }
 
@@ -298,7 +298,7 @@ func TestSeatPublish_ResolvesViaCompanyBindings(t *testing.T) {
 	bf := companyBindingsFile{
 		SchemaVersion: 1,
 		Bindings: []CompanyBinding{
-			{Room: "dynasty", Agent: "cards", Session: "cards"},
+			{Room: "example-room", Agent: "cards", Session: "cards"},
 		},
 	}
 	sdir := writeSecretsTokens(t, map[string]string{"cards": seatTestCardsToken})
@@ -348,7 +348,7 @@ func TestSeatPublish_NonSeatCasesStayOnSwitchboard(t *testing.T) {
 		},
 		{
 			name:      "no loaded directory",
-			sessionID: "ci-wisp-octavia",
+			sessionID: "ci-wisp-example",
 			setup: func(t *testing.T, gcURL string) seatPublishFixture {
 				sdir := writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken})
 				return newSeatPublishFixture(t, gcURL, nil, nil, nil, sdir)
@@ -356,7 +356,7 @@ func TestSeatPublish_NonSeatCasesStayOnSwitchboard(t *testing.T) {
 		},
 		{
 			name:      "unloadable token (lax mode)",
-			sessionID: "ci-wisp-octavia",
+			sessionID: "ci-wisp-example",
 			setup: func(t *testing.T, gcURL string) seatPublishFixture {
 				df := standardSeatDirectory()
 				dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
@@ -366,11 +366,11 @@ func TestSeatPublish_NonSeatCasesStayOnSwitchboard(t *testing.T) {
 		},
 		{
 			name:      "conflicting rows naming two agents",
-			sessionID: "ci-wisp-octavia",
+			sessionID: "ci-wisp-example",
 			setup: func(t *testing.T, gcURL string) seatPublishFixture {
 				df := standardSeatDirectory()
 				dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
-				bf := companyBindingsFile{SchemaVersion: 1, Bindings: []CompanyBinding{{Room: "dynasty", Agent: "cards", Session: "boxes-intake"}}}
+				bf := companyBindingsFile{SchemaVersion: 1, Bindings: []CompanyBinding{{Room: "example-room", Agent: "cards", Session: "boxes-intake"}}}
 				sdir := writeSecretsTokens(t, map[string]string{
 					"boxes-intake": seatTestBoxesToken,
 					"cards":        seatTestCardsToken,
@@ -381,7 +381,7 @@ func TestSeatPublish_NonSeatCasesStayOnSwitchboard(t *testing.T) {
 	}
 
 	gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-		"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+		"ci-wisp-example": {"id": "ci-wisp-example", "alias": "boxes-intake", "session_name": "boxes-intake"},
 		"ci-wisp-worker":  {"id": "ci-wisp-worker", "alias": "worker", "session_name": "worker"},
 	})
 
@@ -434,7 +434,7 @@ func TestSeatPublish_NonSeatCasesStayOnSwitchboard(t *testing.T) {
 // Item 2: switchboard readback fails -> receipt stays unconfirmed and no own_threads row is written.
 func TestSeatPublish_OwnAppUnconfirmedReadbackWritesNoThreadRow(t *testing.T) {
 	gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-		"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+		"ci-wisp-example": {"id": "ci-wisp-example", "alias": "boxes-intake", "session_name": "boxes-intake"},
 	})
 	df := standardSeatDirectory()
 	dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
@@ -457,7 +457,7 @@ func TestSeatPublish_OwnAppUnconfirmedReadbackWritesNoThreadRow(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	handlePublish(fix.cfg, fix.ident, nil, fix.dedup)(w, httptest.NewRequest(http.MethodPost, "/publish",
-		strings.NewReader(`{"session_id":"ci-wisp-octavia","conversation":{"conversation_id":"C0123","kind":"room"},"text":"blind channel"}`)))
+		strings.NewReader(`{"session_id":"ci-wisp-example","conversation":{"conversation_id":"C0123","kind":"room"},"text":"blind channel"}`)))
 	var receipt publishReceipt
 	_ = json.Unmarshal(w.Body.Bytes(), &receipt)
 	if !receipt.Delivered || publishReadbackConfirmed(receipt) {
@@ -485,13 +485,13 @@ func TestSeatPublish_OwnAppOKFalseFallsBackOnceToSwitchboard(t *testing.T) {
 		t.Run(tc.errWord, func(t *testing.T) {
 			logs := captureLogs(t)
 			gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-				"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+				"ci-wisp-example": {"id": "ci-wisp-example", "alias": "boxes-intake", "session_name": "boxes-intake"},
 			})
 			df := standardSeatDirectory()
 			dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
 			sdir := writeSecretsTokens(t, map[string]string{"boxes-intake": seatTestBoxesToken})
 			fix := newSeatPublishFixture(t, gcSrv.URL, &df, nil, &dmf, sdir)
-			_ = fix.ident.Set("ci-wisp-octavia", identityRecord{Username: "Octavia", IconURL: "https://example.test/octavia.png"})
+			_ = fix.ident.Set("ci-wisp-example", identityRecord{Username: "Example Seat", IconURL: "https://example.test/example-seat.png"})
 
 			var posts []recordedSlackPost
 			slackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -518,7 +518,7 @@ func TestSeatPublish_OwnAppOKFalseFallsBackOnceToSwitchboard(t *testing.T) {
 
 			w := httptest.NewRecorder()
 			handlePublish(fix.cfg, fix.ident, nil, fix.dedup)(w, httptest.NewRequest(http.MethodPost, "/publish",
-				strings.NewReader(`{"session_id":"ci-wisp-octavia","conversation":{"conversation_id":"C0123","kind":"room"},"text":"fallback msg"}`)))
+				strings.NewReader(`{"session_id":"ci-wisp-example","conversation":{"conversation_id":"C0123","kind":"room"},"text":"fallback msg"}`)))
 			var receipt publishReceipt
 			_ = json.Unmarshal(w.Body.Bytes(), &receipt)
 
@@ -528,8 +528,8 @@ func TestSeatPublish_OwnAppOKFalseFallsBackOnceToSwitchboard(t *testing.T) {
 			if posts[0].auth != "Bearer "+seatTestBoxesToken || posts[0].req.Username != "" {
 				t.Errorf("post[0] = %+v, want seat token with no override", posts[0])
 			}
-			if posts[1].auth != "Bearer "+seatTestSwitchboardToken || posts[1].req.Username != "Octavia" || posts[1].req.IconURL != "https://example.test/octavia.png" {
-				t.Errorf("post[1] = %+v, want switchboard token with Octavia override", posts[1])
+			if posts[1].auth != "Bearer "+seatTestSwitchboardToken || posts[1].req.Username != "Example Seat" || posts[1].req.IconURL != "https://example.test/example-seat.png" {
+				t.Errorf("post[1] = %+v, want switchboard token with the Example Seat override", posts[1])
 			}
 			if receipt.Metadata["posted_as"] != "switchboard" || receipt.Metadata["posted_app_id"] != seatTestSwitchboardAppID || receipt.Metadata["own_app"] != tc.errWord {
 				t.Errorf("metadata = %v, want posted_as=switchboard posted_app_id=%s own_app=%s", receipt.Metadata, seatTestSwitchboardAppID, tc.errWord)
@@ -551,7 +551,7 @@ func TestSeatPublish_OwnAppUnknownOutcomeNoFallback(t *testing.T) {
 	for _, kind := range []string{"transport_close", "bad_json"} {
 		t.Run(kind, func(t *testing.T) {
 			gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-				"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+				"ci-wisp-example": {"id": "ci-wisp-example", "alias": "boxes-intake", "session_name": "boxes-intake"},
 			})
 			df := standardSeatDirectory()
 			dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
@@ -583,7 +583,7 @@ func TestSeatPublish_OwnAppUnknownOutcomeNoFallback(t *testing.T) {
 
 			w := httptest.NewRecorder()
 			handlePublish(fix.cfg, fix.ident, nil, fix.dedup)(w, httptest.NewRequest(http.MethodPost, "/publish",
-				strings.NewReader(`{"session_id":"ci-wisp-octavia","conversation":{"conversation_id":"C0123","kind":"room"},"text":"uncertain"}`)))
+				strings.NewReader(`{"session_id":"ci-wisp-example","conversation":{"conversation_id":"C0123","kind":"room"},"text":"uncertain"}`)))
 			var receipt publishReceipt
 			_ = json.Unmarshal(w.Body.Bytes(), &receipt)
 
@@ -606,7 +606,7 @@ func TestSeatPublish_IdempotentReplayPreservesOriginalApp(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-				"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+				"ci-wisp-example": {"id": "ci-wisp-example", "alias": "boxes-intake", "session_name": "boxes-intake"},
 			})
 			df := standardSeatDirectory()
 			dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
@@ -634,7 +634,7 @@ func TestSeatPublish_IdempotentReplayPreservesOriginalApp(t *testing.T) {
 			withSlackAPIStub(t, slackSrv)
 
 			handler := handlePublish(fix.cfg, fix.ident, nil, fix.dedup)
-			reqBody := `{"idempotency_key":"idem-1","session_id":"ci-wisp-octavia","conversation":{"conversation_id":"C0123","kind":"room"},"text":"replay me"}`
+			reqBody := `{"idempotency_key":"idem-1","session_id":"ci-wisp-example","conversation":{"conversation_id":"C0123","kind":"room"},"text":"replay me"}`
 			w1 := httptest.NewRecorder()
 			handler(w1, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(reqBody)))
 			callsAfterFirst := postCalls
@@ -678,7 +678,7 @@ func newFileUploadCounts() *fileUploadCounts {
 
 func TestSeatPublishFile_AllScenarios(t *testing.T) {
 	gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-		"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+		"ci-wisp-example": {"id": "ci-wisp-example", "alias": "boxes-intake", "session_name": "boxes-intake"},
 	})
 	df := standardSeatDirectory()
 	dmf := dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "boxes-intake", Session: "boxes-intake"}}}
@@ -729,7 +729,7 @@ func TestSeatPublishFile_AllScenarios(t *testing.T) {
 		withSlackAPIStub(t, slackSrv)
 
 		body, _ := json.Marshal(publishFileRequest{
-			SessionID:    "ci-wisp-octavia",
+			SessionID:    "ci-wisp-example",
 			Conversation: conversationRef{ConversationID: "C0123", Kind: "room"},
 			FilePath:     fpath,
 		})
@@ -790,7 +790,7 @@ func TestSeatPublishFile_AllScenarios(t *testing.T) {
 		withSlackAPIStub(t, slackSrv)
 
 		body, _ := json.Marshal(publishFileRequest{
-			SessionID:    "ci-wisp-octavia",
+			SessionID:    "ci-wisp-example",
 			Conversation: conversationRef{ConversationID: "C0123", Kind: "room"},
 			FilePath:     fpath,
 		})
@@ -859,7 +859,7 @@ func TestSeatPublishFile_AllScenarios(t *testing.T) {
 		withSlackAPIStub(t, slackSrv)
 
 		body, _ := json.Marshal(publishFileRequest{
-			SessionID:    "ci-wisp-octavia",
+			SessionID:    "ci-wisp-example",
 			Conversation: conversationRef{ConversationID: "C0123", Kind: "room"},
 			FilePath:     fpath,
 		})
@@ -916,7 +916,7 @@ func TestSeatPublishFile_AllScenarios(t *testing.T) {
 		withSlackAPIStub(t, slackSrv)
 
 		body, _ := json.Marshal(publishFileRequest{
-			SessionID:    "ci-wisp-octavia",
+			SessionID:    "ci-wisp-example",
 			Conversation: conversationRef{ConversationID: "C0123", Kind: "room"},
 			FilePath:     fpath,
 		})
@@ -940,7 +940,7 @@ func TestSeatPublishFile_AllScenarios(t *testing.T) {
 // refused upload falls back once to the switchboard like any other refusal.
 func TestSeatPublishFile_RefusalWithoutErrorWordIsNotDelivered(t *testing.T) {
 	gcSrv := newSessionInfoGCStub(t, map[string]map[string]string{
-		"ci-wisp-octavia": {"id": "ci-wisp-octavia", "alias": "boxes-intake", "session_name": "boxes-intake"},
+		"ci-wisp-example": {"id": "ci-wisp-example", "alias": "boxes-intake", "session_name": "boxes-intake"},
 		"ci-wisp-plain":   {"id": "ci-wisp-plain", "alias": "plain", "session_name": "plain"},
 	})
 	df := standardSeatDirectory()
@@ -963,8 +963,8 @@ func TestSeatPublishFile_RefusalWithoutErrorWordIsNotDelivered(t *testing.T) {
 			wantOwnApp    string
 		}{
 			{name: "ordinary session", session: "ci-wisp-plain", refused: []string{swAuth}},
-			{name: "seat falls back once", session: "ci-wisp-octavia", refused: []string{seatAuth}, wantDelivered: true, wantSeatCalls: 1, wantOwnApp: "unknown"},
-			{name: "seat and switchboard both refused", session: "ci-wisp-octavia", refused: []string{seatAuth, swAuth}, wantSeatCalls: 1, wantOwnApp: "unknown"},
+			{name: "seat falls back once", session: "ci-wisp-example", refused: []string{seatAuth}, wantDelivered: true, wantSeatCalls: 1, wantOwnApp: "unknown"},
+			{name: "seat and switchboard both refused", session: "ci-wisp-example", refused: []string{seatAuth, swAuth}, wantSeatCalls: 1, wantOwnApp: "unknown"},
 		} {
 			t.Run(strings.TrimPrefix(step, "/")+"/"+tc.name, func(t *testing.T) {
 				fix := newSeatPublishFixture(t, gcSrv.URL, &df, nil, &dmf, sdir)
@@ -1208,19 +1208,19 @@ func TestSeatOwnThread_UntaggedReplyInNonCompanyRoom(t *testing.T) {
 		gc := &mentionOnlyGCStub{}
 		baseHandler := gc.handler()
 		gcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/session/ci-wisp-octavia") {
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/session/ci-wisp-example") {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprint(w, `{"id":"ci-wisp-octavia","alias":"boxes-intake","session_name":"boxes-intake"}`)
+				_, _ = fmt.Fprint(w, `{"id":"ci-wisp-example","alias":"boxes-intake","session_name":"boxes-intake"}`)
 				return
 			}
 			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/session/boxes-intake") {
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprint(w, `{"id":"ci-wisp-octavia","alias":"boxes-intake","session_name":"boxes-intake"}`)
+				_, _ = fmt.Fprint(w, `{"id":"ci-wisp-example","alias":"boxes-intake","session_name":"boxes-intake"}`)
 				return
 			}
 			if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/extmsg/bindings") {
 				w.Header().Set("Content-Type", "application/json")
-				if seatIsGCParticipant && (r.URL.Query().Get("session_id") == "ci-wisp-octavia" || r.URL.Query().Get("session_id") == "boxes-intake") {
+				if seatIsGCParticipant && (r.URL.Query().Get("session_id") == "ci-wisp-example" || r.URL.Query().Get("session_id") == "boxes-intake") {
 					_, _ = fmt.Fprint(w, `{"items":[{"Status":"active","Conversation":{"Provider":"slack","ConversationID":"C_NONCOMP"}}]}`)
 					return
 				}
@@ -1256,20 +1256,20 @@ func TestSeatOwnThread_UntaggedReplyInNonCompanyRoom(t *testing.T) {
 		fix := newSeatPublishFixture(t, gcSrv.URL, &df, nil, &dmf, sdir)
 		cfg.companyGateway = fix.cfg.companyGateway
 		cfg.companySecretsDir = sdir
-		cfg.ownThreads.record("C_NONCOMP", "100.000800", "ci-wisp-octavia")
+		cfg.ownThreads.record("C_NONCOMP", "100.000800", "ci-wisp-example")
 		return cfg, gc
 	}
 
 	t.Run("(i) seat with no binding, mayor has mention-only binding", func(t *testing.T) {
 		cfg, gc := setupSeatMentionOnly(t, true, false, false)
-		env := plainRoomEnvelope(t, "Ev-i", "C_NONCOMP", "100.000801", "100.000800", "reply to octavia")
+		env := plainRoomEnvelope(t, "Ev-i", "C_NONCOMP", "100.000801", "100.000800", "reply to the seat")
 		processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
 
 		_, injections := gc.snapshot()
-		if len(injections) != 1 || injections[0].sessionID != "ci-wisp-octavia" {
-			t.Fatalf("injections = %+v, want 1 injection to ci-wisp-octavia (none to mayor)", injections)
+		if len(injections) != 1 || injections[0].sessionID != "ci-wisp-example" {
+			t.Fatalf("injections = %+v, want 1 injection to ci-wisp-example (none to mayor)", injections)
 		}
-		got := cfg.mentionOnlyDeliveries.forSession("ci-wisp-octavia")
+		got := cfg.mentionOnlyDeliveries.forSession("ci-wisp-example")
 		if len(got) != 1 || got[0].Reason != mentionOnlyReasonOwnThread || got[0].ThreadTS != "100.000800" {
 			t.Errorf("delivery log = %+v, want own_thread record", got)
 		}
@@ -1281,8 +1281,8 @@ func TestSeatOwnThread_UntaggedReplyInNonCompanyRoom(t *testing.T) {
 		processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
 
 		_, injections := gc.snapshot()
-		if len(injections) != 1 || injections[0].sessionID != "ci-wisp-octavia" {
-			t.Fatalf("injections = %+v, want 1 injection to ci-wisp-octavia", injections)
+		if len(injections) != 1 || injections[0].sessionID != "ci-wisp-example" {
+			t.Fatalf("injections = %+v, want 1 injection to ci-wisp-example", injections)
 		}
 		got := cfg.mentionOnlyDeliveries.forSession("boxes-intake")
 		if len(got) != 1 || got[0].Reason != mentionOnlyReasonOwnThread {
@@ -1324,7 +1324,7 @@ func TestSeatOwnThread_UntaggedReplyInNonCompanyRoom(t *testing.T) {
 			SchemaVersion: 1,
 			Agents:        []CompanyAgent{{Name: "boxes-intake", AppID: seatTestBoxesAppID, BotUserID: seatTestBoxesBotUser}},
 			Rooms: []CompanyRoom{{
-				Name:        "dynasty",
+				Name:        "example-room",
 				TeamID:      testTeamID,
 				ChannelID:   testChannelID,
 				Members:     []string{"boxes-intake"},
@@ -1334,7 +1334,7 @@ func TestSeatOwnThread_UntaggedReplyInNonCompanyRoom(t *testing.T) {
 		}
 		bf := companyBindingsFile{
 			SchemaVersion: 1,
-			Bindings:      []CompanyBinding{{Room: "dynasty", Agent: "boxes-intake", Session: "boxes-intake"}},
+			Bindings:      []CompanyBinding{{Room: "example-room", Agent: "boxes-intake", Session: "boxes-intake"}},
 		}
 		h := newCompanyHarness(t, gc.server.URL, &df, &bf, 4)
 		h.gw.authors = fakeAuthorResolver{byBot: map[string]companyBotInfo{
@@ -1397,7 +1397,7 @@ func TestPeerBot_DirectorySeatAppTaggingSwitchboardIsDropped(t *testing.T) {
 			declaredApp: seatTestBoxesAppID,
 			botID:       "B0BOXES",
 			resolver: &stubAuthorResolver{
-				info:    companyBotInfo{UserID: seatTestBoxesBotUser, AppID: seatTestBoxesAppID, Name: "Octavia"},
+				info:    companyBotInfo{UserID: seatTestBoxesBotUser, AppID: seatTestBoxesAppID, Name: "Example Seat"},
 				outcome: botResolveOK,
 			},
 		},
@@ -1406,7 +1406,7 @@ func TestPeerBot_DirectorySeatAppTaggingSwitchboardIsDropped(t *testing.T) {
 			declaredApp: "",
 			botID:       "B0BOXES",
 			resolver: &stubAuthorResolver{
-				info:    companyBotInfo{UserID: seatTestBoxesBotUser, AppID: seatTestBoxesAppID, Name: "Octavia"},
+				info:    companyBotInfo{UserID: seatTestBoxesBotUser, AppID: seatTestBoxesAppID, Name: "Example Seat"},
 				outcome: botResolveOK,
 			},
 		},
