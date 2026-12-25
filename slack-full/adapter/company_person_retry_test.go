@@ -596,8 +596,8 @@ func TestPersonLineSaysWhenItWasWritten(t *testing.T) {
 	}{
 		{"at once", 0, 0, ""},
 		{"a try later", 1, 20 * time.Second, "This message was written at %s, 20 seconds ago. The session could not take it until now."},
-		{"minutes later", 9, 30 * time.Second, "LATE COPY, not a new message. It was written at %s, 4 minutes ago. Check whether it still holds before you act on it."},
-		{"hours later", 1, 3 * time.Hour, "LATE COPY, not a new message. It was written at %s, 3 hours ago. Check whether it still holds before you act on it."},
+		{"minutes later", 9, 30 * time.Second, "LATE COPY, not a new message. It was written at %s, more than 3 minutes ago. Check whether it still holds before you act on it."},
+		{"hours later", 1, 3 * time.Hour, "LATE COPY, not a new message. It was written at %s, more than 3 hours ago. Check whether it still holds before you act on it."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gc, srv := newPasteGC(t, func(n int, _, _ string) string {

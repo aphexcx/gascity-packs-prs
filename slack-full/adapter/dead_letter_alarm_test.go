@@ -19,7 +19,9 @@ import (
 const alarmFake = `#!/bin/sh
 set -eu
 cd "$ALARM_FIXTURE"
-if [ "$1" = "--city" ]; then road=local; key=$7; else road=operator; key=$7; fi
+if [ "$1" = "--city" ]; then road=local; else road=operator; fi
+key=; last=
+for arg in "$@"; do if [ "$last" = --dedup ]; then key=$arg; fi; last=$arg; done
 printf '%s\0' "$@" >> "$road.args"
 printf '\0' >> "$road.args"
 mode=$(cat "$road.mode")
@@ -724,7 +726,7 @@ func TestDeadLetterAlarmWords(t *testing.T) {
 				dead = e.HeldAt
 			}
 			lbody := strings.Join([]string{"channel: C1", "thread_ts: 99.1", "message_ts: 100.1", "held_since: " + e.HeldAt.UTC().Format(time.RFC3339), "dead_lettered_at: " + dead.UTC().Format(time.RFC3339), "state: " + row.state, "composer: " + row.composer, "operator: configured", "look: gc slack status", "redrive: gc slack inbound-redrive --conversation-id C1", "only after you have read this message in Slack and answered it yourself (this delivers nothing and closes the alarm): gc slack inbound-redrive --conversation-id C1 --acknowledge 100.1"}, "\n")
-			local := []string{"--city", f.cfg.cityPath, "mail", "send", "mayor", "--dedup", "slack-dead:" + ingestionDigest("C1|100.1"), "--notify", "--json", "-s", "slack: a message did not reach the session", "-m", lbody}
+			local := []string{"--city", f.cfg.cityPath, "mail", "send", "mayor", "--dedup", "dead-letter:C1.jsonl:100.1", "--notify", "--json", "-s", "slack: a message did not reach the session", "-m", lbody}
 			if got := f.one("local"); !slices.Equal(got, local) {
 				t.Error("local arguments or body differ")
 			}
