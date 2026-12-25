@@ -20,15 +20,26 @@ import (
 )
 
 type Status struct {
-	Enabled    bool      `json:"enabled"`
-	Enrolled   bool      `json:"enrolled"`
-	Expires    time.Time `json:"expires,omitzero"`
-	LastNotice time.Time `json:"last_notice,omitzero"`
-	LastAck    time.Time `json:"last_ack,omitzero"`
-	Held       int       `json:"held"`
-	Dropped    int       `json:"dropped"`
-	Rejected   int       `json:"rejected"`
-	Stalled    bool      `json:"retrying"`
+	Enabled     bool      `json:"enabled"`
+	Enrolled    bool      `json:"enrolled"`
+	Expires     time.Time `json:"expires,omitzero"`
+	LastNotice  time.Time `json:"last_notice,omitzero"`
+	LastAck     time.Time `json:"last_ack,omitzero"`
+	Held        int       `json:"held"`
+	Dropped     int       `json:"dropped"`
+	Waiting     int       `json:"waiting"`     // messages gc is still working on
+	Kept        int       `json:"kept"`        // chats with a message gc holds
+	Unconfirmed int       `json:"unconfirmed"` // gc cannot say whether they were read
+	Rejected    int       `json:"rejected"`
+	Stalled     bool      `json:"retrying"`
+}
+
+// pause is the longest wait before the next read. A wake can end it sooner.
+func (s Status) pause() time.Duration {
+	if s.Stalled || s.Waiting+s.Kept > 0 {
+		return 30 * time.Second
+	}
+	return 5 * time.Minute
 }
 
 type Reader struct {
@@ -67,6 +78,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	defer func() {
 		st.Stalled = err != nil
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
+		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
 		st.Rejected = 0
 		for _, count := range r.s.Drops {
 			st.Rejected += count
@@ -150,16 +162,14 @@ func (r *Reader) Run(ctx context.Context) {
 			r.enrollment(ctx)
 			continue
 		}
-		delay := 5 * time.Minute
 		if err != nil {
 			r.log.Warn("Teams inbound will retry")
-			delay = 30 * time.Second
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-wake:
-		case <-time.After(delay):
+		case <-time.After(r.Status().pause()):
 		}
 	}
 }

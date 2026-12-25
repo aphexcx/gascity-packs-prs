@@ -55,6 +55,7 @@ type fixture struct {
 	failCode                      int
 	refusal                       string
 	pending                       bool
+	delivery, receipt             object // gc's word on the POST and on its receipt
 	single                        object
 	mu                            sync.Mutex // Run reads and listens at once
 	hold                          string     // this request waits for release
@@ -225,10 +226,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET /v1.0/chats/" + chat + "/members":
 		send(object{"value": f.members})
 	case "GET /v1.0/chats/" + chat + "/messages":
-		if !strings.HasPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ") {
+		after, ok := strings.CutPrefix(r.URL.Query().Get("$filter"), "lastModifiedDateTime gt ")
+		cursor, err := time.Parse(time.RFC3339Nano, after)
+		if !ok || err != nil {
 			f.t.Error("missing cursor")
 		}
-		send(object{"value": f.messages})
+		send(object{"value": slices.DeleteFunc(slices.Clone(f.messages), func(m object) bool {
+			at, err := time.Parse(time.RFC3339Nano, m["lastModifiedDateTime"].(string))
+			return err != nil || !at.After(cursor)
+		})})
 	case "GET /v1.0/chats/" + chat + "/messages/42":
 		send(f.single)
 	case "GET /keys":
@@ -248,11 +254,15 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "private body", code)
 			case "old":
 				send(object{"Message": body.Message, "TargetSessionID": "", "TargetAgentName": "", "TranscriptEntry": nil})
-			case "receipt", "pending":
+			case "receipt":
 				send(object{"delivery": object{"status": "pending", "receipt_id": "receipt"}})
 			default:
 				send(object{"delivery": object{"status": f.refusal}})
 			}
+			return
+		}
+		if f.delivery != nil && body.Message["conversation"].(object)["conversation_id"] == chat {
+			send(object{"Message": body.Message, "delivery": f.delivery})
 			return
 		}
 		if f.pending {
@@ -261,15 +271,14 @@ func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
 	case "GET /v0/city/test/extmsg/inbound/receipts/receipt":
-		if f.refusal == "receipt" || f.refusal == "pending" {
-			status := "failed"
-			if f.refusal == "pending" {
-				status = "pending"
-			}
-			send(object{"delivery": object{"status": status}})
-			return
+		switch {
+		case f.receipt != nil:
+			send(f.receipt)
+		case f.refusal == "receipt":
+			send(concluded(ended("failed", member1("failed", 0))))
+		default:
+			send(concluded(delivered))
 		}
-		send(object{"delivery": object{"status": "delivered", "receipt_id": "receipt"}})
 	default:
 		f.t.Errorf("unexpected %s", event)
 		w.WriteHeader(404)

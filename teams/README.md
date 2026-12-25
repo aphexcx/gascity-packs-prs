@@ -82,7 +82,8 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
   app registration it signs in through, and a lapse the key holder recorded.
   Outbound status includes sent and queued counts and the last error.
   Inbound status shows enrollment, subscription expiry, last notice and ack,
-  held and dropped POSTs at the ingress and local drops.
+  held and dropped POSTs at the ingress, and what the reader has waiting at
+  gc, keeps behind a draft, could not confirm and dropped.
 - `gc doctor` runs the `teams` row: the secrets file and its key, `auth
   --check`, and the service's state, which must be `ready`.
 
@@ -227,11 +228,12 @@ on PATH or populate the Go module cache before starting the service.
 
 On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
-subscription, chat cursors, drop counts and the last 16,384 delivery
-results. Preserve this file across restarts and moves. The reader registers
-the clientState hash before subscribing to creates, edits and deletes in
-the signed-in user's chats. It requests 23 hours and renews with two hours
-left. A replacement keeps the old hash registered for four hours.
+subscription, chat cursors, drop counts, the receipts of messages that gc
+is still working on and the last 16,384 delivery results. Preserve this
+file across restarts and moves. The reader registers the clientState hash
+before subscribing to creates, edits and deletes in the signed-in user's
+chats. It requests 23 hours and renews with two hours left. A replacement
+keeps the old hash registered for four hours.
 
 The box checks the state, signed validation tokens and content signature,
 decrypts locally and sends plain text to gc with an item of the form
@@ -256,10 +258,25 @@ reader fetches the named resource from Graph.
 The reader retries a gc refusal or an individual Graph 403 or 404 after
 one second and again after two seconds. If refused again it logs the
 reason (for example, `gc no_route`), counts the drop and acknowledges
-the row once every item has a durable outcome. For a pending delivery,
-it checks the receipt for up to five attempts over 15 seconds. Service
-outages and failed acknowledgements leave work for a later cycle.
-See [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
+the row once every item has a durable outcome. Service outages and failed
+acknowledgements leave work for a later cycle.
+
+gc can take a message and answer before it has finished. The reader then
+goes by gc's own word:
+
+| gc says | The reader | `gc teams status` |
+| --- | --- | --- |
+| still at work | asks for the receipt again in every cycle, for up to one hour, and never sends the message again. Other messages go on. | `waiting at gc`, after the hour `unconfirmed` |
+| finished, with the whole text in every terminal. The agent may have been too busy to be seen starting on it. | acknowledges the message as delivered | not counted |
+| held: a draft stands in the agent's input line and nothing was delivered | keeps the message and the later ones of that chat, and sends them again until gc takes them. Other chats go on. | `chats behind a draft` |
+| finished, but part of the text or its submission is in doubt. Or gc started again and lost the receipt. | acknowledges the message and never sends it again, because the agent could get it twice | `unconfirmed` |
+| not delivered | counts the drop and acknowledges the message | `dropped` |
+
+While a message waits at gc or a chat stands behind a draft, a cycle comes
+every 30 seconds, not every five minutes. The ingress keeps the row of such
+a message unacknowledged, for up to 72 hours. After that the reader finds a
+kept message in the chat's history. See
+[T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 
 ## What the customer's admin does
 

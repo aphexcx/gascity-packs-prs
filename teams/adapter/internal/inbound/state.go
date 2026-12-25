@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,10 @@ type state struct {
 	Rows                                                       map[int64]bool
 	Rejected                                                   map[int64]map[int]bool
 	Drops                                                      map[string]int
+	Waiting                                                    map[string]waiting // by delivery key
+	Kept                                                       map[string]bool    // chats with a message gc holds
+	Checked                                                    map[int64]bool     // rows whose tokens were good
+	Unconfirmed                                                int
 }
 
 func writePrivate(path string, data []byte) error {
@@ -109,12 +114,33 @@ func (r *Reader) load() error {
 	if err != nil {
 		return err
 	}
+	s.resume(r.now())
 	r.s = s
 	if err = r.save(); err != nil {
 		return err
 	}
 	r.key = key
 	return nil
+}
+
+// resume completes a state file from a version that kept only the receipt of
+// a message gc was still working on.
+func (s *state) resume(now time.Time) {
+	if s.Waiting == nil {
+		s.Waiting = map[string]waiting{}
+	}
+	if s.Kept == nil {
+		s.Kept = map[string]bool{}
+	}
+	if s.Checked == nil {
+		s.Checked = map[int64]bool{}
+	}
+	for key, result := range s.Results {
+		id, pending := strings.CutPrefix(result, pendingPrefix)
+		if _, ok := s.Waiting[key]; pending && !ok {
+			s.Waiting[key] = waiting{Receipt: id, Since: now}
+		}
+	}
 }
 
 func (r *Reader) save() error {
@@ -133,6 +159,9 @@ func (r *Reader) remember(key, result string) error {
 		s.Order = append(s.Order, key)
 	}
 	s.Results[key] = result
+	if !strings.HasPrefix(result, pendingPrefix) {
+		delete(s.Waiting, key)
+	}
 	if len(s.Order) > maxVersions {
 		delete(s.Results, s.Order[0])
 		s.Order = s.Order[1:]

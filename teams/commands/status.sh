@@ -26,7 +26,8 @@ printf '%s\n' "$result" | jq -r '
      elif .enrolled != true then "Inbound: not enrolled (run gc teams enroll)"
      else "Inbound: enrolled\(if .retrying then ", retrying" else "" end), subscription expires \(.expires // "unknown")",
           "Last notice: \(.last_notice // "none"), last ack: \(.last_ack // "none")",
-          "Ingress: held \(.held), dropped \(.dropped). Reader rejected \(.rejected)."
+          "Ingress: held \(.held), dropped \(.dropped).",
+          "Reader: \(.waiting // 0) waiting at gc, \(.kept // 0) chats behind a draft, \(.unconfirmed // 0) unconfirmed, \(.rejected // 0) dropped."
      end),
     (.outbound | select(. != null) |
         "Outbound: \(.sent) sent, \(.queued) queued",
