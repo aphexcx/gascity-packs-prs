@@ -557,9 +557,9 @@ func startRealAdapter(t *testing.T, cityDir string, gcMock *mockAckedGC, slackMo
 		}
 	})
 
-	// The adapter opens its two listeners side by side, so either may answer
-	// first. While it starts, /healthz answers 200 "starting" and every other
-	// path 503, so wait for "ok" on both addresses before a test posts.
+	// A test may post to the public address as soon as this returns. While the
+	// adapter starts, /healthz answers 200 "starting" and every other path 503,
+	// so wait for "ok" on both addresses, in whatever order they open.
 	deadline := time.Now().Add(10 * time.Second)
 	waiting := []string{p.internalURL, p.publicURL}
 	for time.Now().Before(deadline) {
