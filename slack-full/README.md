@@ -536,8 +536,9 @@ rooms (each line of a digest by itself), held or replayed lines and lines carrie
 to a session's next conversation, in both reminder forms. The age is named in
 steps (3, 10 and 30 minutes, then hours and days), so the text rarely changes
 between two tries: gc finishes its own stuck paste only when the next post has the
-same text. The mark does not count when the adapter looks for a copy in a session.
-Reactions carry no mark.
+same text. The mark does not count when the adapter looks for a copy in a session,
+nor against the reminder budget: a late copy has as much room for context as the
+copy before it, and is longer by its mark. Reactions carry no mark.
 
 **Lines gc does not take.** When a post of buffered lines fails, the channel
 tries again after its window, and the pause doubles up to five minutes. While a

@@ -428,6 +428,7 @@ is cut at a UTF-8 boundary with `… [truncated]` and counts as fitted.
 
 `SLACK_REMINDER_TEXT_BUDGET` (default 3,500 bytes; 0 disables) subtracts the
 protected anchor, new body and files to determine available context space.
+The mark of a late line does not count, so a late copy can exceed the budget by it.
 When that protected unit alone exhausts the budget, context instead receives
 `SLACK_REMINDER_CONTEXT_FLOOR` (default 1,200 bytes; positive integer). Small
 context therefore rides whole under an oversized new post. The new message
