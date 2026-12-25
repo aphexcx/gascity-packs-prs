@@ -23,8 +23,10 @@ const (
 
 // SessionLog reads a session's own log as its provider wrote it, oldest entry
 // first, back to the given time. gc's default format leaves out what a session
-// took in mid-turn, so this asks for the raw one. An answer in another format
-// (a session without a log) is an error: a terminal's picture proves nothing.
+// took in mid-turn, so this asks for the raw one. gc answers an empty raw log
+// both for a session that has written nothing and for one whose log it cannot
+// find. The first is silent, the second says nothing: a session that runs has
+// written, so its empty log is an error.
 func (c *Client) SessionLog(ctx context.Context, session string, since time.Time) ([]json.RawMessage, error) {
 	var log []json.RawMessage
 	budget, before := int64(sessionLogBytes), ""
@@ -47,6 +49,17 @@ func (c *Client) SessionLog(ctx context.Context, session string, since time.Time
 		}
 		if page.Format != "raw" {
 			return nil, errors.New("gc GET session transcript: no raw log")
+		}
+		if before == "" && len(page.Messages) == 0 {
+			var state struct {
+				Running bool `json:"running"`
+			}
+			if _, err := c.read(ctx, "session/"+url.PathEscape(session), 1<<20, &state); err != nil {
+				return nil, err
+			}
+			if state.Running {
+				return nil, errors.New("gc GET session transcript: a running session without a log")
+			}
 		}
 		budget -= n
 		log = append(page.Messages, log...)
@@ -73,12 +86,13 @@ func startsBefore(entries []json.RawMessage, since time.Time) bool {
 	return false
 }
 
-// Seat names the agent or session bound to a conversation, or "" for none.
+// Seat names the agent or session bound to a conversation, or "" for none. A
+// binding that holds only a session's ID names nobody a mail can go to.
 func (c *Client) Seat(ctx context.Context, conv wire.Conversation) (string, error) {
 	q := url.Values{"scope_id": {conv.ScopeID}, "provider": {conv.Provider}, "account_id": {conv.AccountID}, "kind": {conv.Kind}, "conversation_id": {conv.ConversationID}}
 	var list struct {
 		Items []struct {
-			AgentName, SessionName, SessionID, Status string
+			AgentName, SessionName, Status string
 		} `json:"items"`
 	}
 	if _, err := c.read(ctx, "extmsg/bindings?"+q.Encode(), 1<<20, &list); err != nil {
@@ -86,7 +100,7 @@ func (c *Client) Seat(ctx context.Context, conv wire.Conversation) (string, erro
 	}
 	for _, b := range list.Items {
 		if b.Status == "active" {
-			return cmp.Or(b.AgentName, b.SessionName, b.SessionID), nil
+			return cmp.Or(b.AgentName, b.SessionName), nil
 		}
 	}
 	return "", nil

@@ -723,9 +723,10 @@ holds the message (`queued by gc for the agent's session`) and looks for it in
 that session's own log, at most twice a minute:
 
 - **The log shows the message:** it is delivered. Only text the agent was
-  given counts: a turn, a message taken in mid-turn, a prompt hook's output,
-  or a tool's result. A hook's output that was cut to a preview does not show
-  what was cut.
+  given counts: a turn, a message taken in mid-turn, or a prompt hook's
+  output. If the client cut that output to a preview, the message counts once
+  the agent has opened the rest. What a sender writes proves nothing: the
+  adapter goes by marks that gc strips from every message.
 - **The log does not show it** 61 minutes after the adapter learned that gc
   had it queued, and the session has worked for ten minutes without it, or its
   log could not be read for ten minutes: the message is posted once more. gc refuses a second copy
@@ -738,7 +739,8 @@ that session's own log, at most twice a minute:
 The hold is in the ledger (`queued_at`, `queued_for`, `repeat_of`), so a
 restart of the adapter or of gc and a handoff of the session keep it. An older
 adapter ignores these fields: it polls the receipt and gives the message up as
-before, so look at `queued` in the status before a roll back.
+before, and it posts a waiting second copy without the `[possible repeat]`
+line. Look at `queued` in the status before a roll back.
 
 `status` shows each delivery's age and cause, and for a waiting one its next
 attempt and the number of POSTs, plus the waiting and end mail times and any

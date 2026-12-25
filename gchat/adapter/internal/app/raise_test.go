@@ -71,9 +71,8 @@ func TestDeliveryRaiseUsesTheNotifyHookAndReportsItsFailure(t *testing.T) {
 	}
 }
 
-// A mail about a waiting message goes to the seat that owns its room. A seat
-// that takes no mail costs nobody the news: the identity's agent gets it. A
-// mail that timed out may have gone out, so no second agent gets it.
+// A mail about a waiting message goes to the seat it names, and so does the
+// wake. A failure is reported as such: the processor picks who is mailed next.
 func TestDeliveryRaiseGoesToTheRoomsSeat(t *testing.T) {
 	for _, tc := range []struct {
 		name, script, to string
@@ -81,7 +80,7 @@ func TestDeliveryRaiseGoesToTheRoomsSeat(t *testing.T) {
 		err              error
 	}{
 		{"the seat takes it", "", "front-desk", []string{"mail:front-desk"}, nil},
-		{"the seat has no mailbox", `[ "$1:$3" != mail:front-desk ] || exit 1`, "front-desk", []string{"mail:front-desk", "mail:support"}, nil},
+		{"the seat has no mailbox", `[ "$1:$3" != mail:front-desk ] || exit 1`, "front-desk", []string{"mail:front-desk"}, inbound.RaiseFailure("mail_exit")},
 		{"the mail times out", `[ "$1:$3" != mail:front-desk ] || exec sleep 5`, "front-desk", []string{"mail:front-desk"}, inbound.RaiseFailure("mail_timeout")},
 		{"no seat", "", "", []string{"mail:support"}, nil},
 		{"the wake names the seat too", "NOTIFIED=false", "front-desk", []string{"mail:front-desk", "session:front-desk"}, nil},
@@ -95,7 +94,7 @@ func TestDeliveryRaiseGoesToTheRoomsSeat(t *testing.T) {
 			}
 			t.Setenv("GC_BIN", filepath.Join(dir, "gc"))
 			opts := Options{}
-			if tc.err != nil {
+			if tc.err == inbound.RaiseFailure("mail_timeout") {
 				opts.mailTimeout = 2 * time.Second
 			}
 			err := raiseApp(opts).raiseDelivery(t.Context(), inbound.Raise{ID: "spaces/AAAA/messages/BBBB", Body: "body", To: tc.to})

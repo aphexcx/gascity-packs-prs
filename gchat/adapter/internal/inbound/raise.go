@@ -73,7 +73,15 @@ func (p *Processor) raise(ctx context.Context) {
 		} else if c.Cause == causeWithdrawn {
 			to = c.RaisedTo
 		}
-		if err := p.opts.Raise(ctx, p.report(current, c, now, to)); err != nil {
+		err = p.opts.Raise(ctx, p.report(current, c, now, to))
+		if to != "" && err == RaiseFailure("mail_exit") {
+			// The seat takes no mail. One that timed out may have gone out, and
+			// is tried again to the same seat.
+			p.opts.Logger.Warn("inbound delivery raise goes to the identity's agent; the room's seat takes no mail", "change", c.ID)
+			to = ""
+			err = p.opts.Raise(ctx, p.report(current, c, now, to))
+		}
+		if err != nil {
 			p.raiseTried[c.ID] = p.opts.Now()
 			cause := RaiseFailure("mail_exit")
 			var failure RaiseFailure

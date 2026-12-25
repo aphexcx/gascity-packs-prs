@@ -57,6 +57,9 @@ func TestSessionLogRefusesWhatIsNoLog(t *testing.T) {
 		"a terminal's picture": func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"format":"text","turns":[]}`) },
 		"no session":           func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "private detail", 404) },
 		"not JSON":             func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "private detail") },
+		"a running session without its log": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"format":"raw","messages":null,"running":true}`)
+		},
 		"no cursor": func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `{"format":"raw","messages":[],"pagination":{"has_older_messages":true}}`)
 		},
@@ -92,7 +95,7 @@ func TestSeatNamesTheActiveBinding(t *testing.T) {
 	}
 	for body, want := range map[string]string{
 		`{"items":[{"AgentName":"old","Status":"ended"},{"SessionName":"desk-session","SessionID":"s-1","Status":"active"}]}`: "desk-session",
-		`{"items":[{"SessionID":"s-1","Status":"active"}]}`:                                                                   "s-1",
+		`{"items":[{"SessionID":"s-1","Status":"active"}]}`:                                                                   "",
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
 		if seat, err := New(srv.URL, "examplecity").Seat(t.Context(), conv); seat != want || err != nil {

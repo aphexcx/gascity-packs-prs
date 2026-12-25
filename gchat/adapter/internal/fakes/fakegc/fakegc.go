@@ -46,8 +46,11 @@ type Server struct {
 	Seats map[string]string
 	// SessionLogs is each session's own log, oldest entry first, as
 	// GET session/{id}/transcript?format=raw answers it. A handoff replaces the
-	// slice. A session without one answers 404. LogReads counts the reads.
+	// slice. gc answers an empty raw log for a session whose log it cannot
+	// find, too. A session that is not in the map answers 404. Running is what
+	// GET session/{id} says of it. LogReads counts the reads.
 	SessionLogs map[string][]json.RawMessage
+	Running     map[string]bool
 	LogReads    int
 	// CityNotRunning models the supervisor serving before its city starts.
 	CityNotRunning bool
@@ -240,8 +243,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(parts) == 6 && parts[0] == "v0" && parts[1] == "city" && parts[3] == "session" && parts[5] == "transcript" && r.Method == http.MethodGet {
-		s.sessionLog(w, r, parts[4])
+	if len(parts) >= 5 && parts[0] == "v0" && parts[1] == "city" && parts[3] == "session" && r.Method == http.MethodGet {
+		if len(parts) == 6 && parts[5] == "transcript" {
+			s.sessionLog(w, r, parts[4])
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.SessionLogs[parts[4]]; !ok || len(parts) != 5 {
+			fail(w, 404, "session not found")
+			return
+		}
+		respond(w, 200, map[string]any{"id": parts[4], "running": s.Running[parts[4]]})
 		return
 	}
 	if len(parts) < 5 || parts[0] != "v0" || parts[1] != "city" || parts[3] != "extmsg" {

@@ -22,7 +22,7 @@ import (
 //     unreadable: posted once more, with a line that says it may be a repeat. A
 //     message twice beats a message never;
 //   - that copy is not shown either, or RetryBound passes: unresolved, one
-//     mail to the identity's agent.
+//     mail to the identity's agent. The mail while it waits goes to the seat.
 const (
 	// lookEvery is the least time from the end of one look at a session's log
 	// to the next. A handoff puts a new log in the place of the old one, so a
@@ -200,7 +200,7 @@ func repeatLine(l *ledger.Ledger, c *ledger.ChangeState) string {
 	if at.IsZero() {
 		sent = "received " + c.Created.UTC().Format(time.RFC3339)
 	}
-	return "[possible repeat] The message below, " + sent + ", may be a repeat: it was queued for you once and your session does not show it.\n"
+	return "[possible repeat] The message below, " + sent + ", may be a repeat: it was queued once before, and no session log showed that it arrived.\n"
 }
 
 // seat names the agent gc routes a space to. It is empty when that is the
