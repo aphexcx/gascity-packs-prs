@@ -3,8 +3,12 @@ package inbound
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"teams-adapter/internal/graph"
@@ -84,26 +88,110 @@ func (r *Reader) replace(ctx context.Context) error {
 		"encryptionCertificate":   base64.StdEncoding.EncodeToString(s.Certificate),
 		"encryptionCertificateId": digest(s.Certificate),
 	}
-	return r.subscribe(ctx, "POST", "subscriptions", body)
+	err := r.subscribe(ctx, "POST", "subscriptions", body)
+	if err != nil && ctx.Err() == nil {
+		if err := r.note(err); err != nil {
+			return err
+		}
+	}
+	return err
 }
 
 func (r *Reader) subscribe(ctx context.Context, method, path string, body map[string]any) error {
+	// Read before the call: if the token changes in between, the next look
+	// sends one renewal too many and never one too few.
+	ends := r.source.Status().ExpiresAt
 	body["expirationDateTime"] = r.now().UTC().Add(23 * time.Hour).Format(time.RFC3339)
 	var answer struct {
 		ID                 string
 		ExpirationDateTime time.Time
 	}
-	if err := r.graph(ctx, method, path, body, &answer); err != nil {
+	r.wait = 0
+	access, err := r.source.Token(ctx)
+	if err != nil {
+		return errUnsent
+	}
+	var sent atomic.Bool
+	header, err := exchange(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			sent.Store(true)
+		}
+	}}), method, r.cfg.GraphBase+"/v1.0/"+path, access, body, &answer)
+	switch {
+	case header == nil && err != nil && !sent.Load():
+		return errUnsent
+	case header == nil && err != nil:
+		return err
+	case header != nil && err == errRemote, err == nil && (answer.ID == "" || !answer.ExpirationDateTime.After(r.now())):
+		return errUnusable
+	case err != nil:
+		r.wait = graph.RetryAfter(header.Get("Retry-After"))
 		return err
 	}
-	if answer.ID == "" || !answer.ExpirationDateTime.After(r.now()) {
-		return errRemote
+	s := &r.s
+	if r.silent(s.Confirmed) {
+		r.missed()
 	}
-	r.s.Subscription, r.s.Expires = answer.ID, answer.ExpirationDateTime
+	s.Subscription, s.Expires = answer.ID, answer.ExpirationDateTime
+	s.Confirmed, s.TokenEnds, s.Owed, s.Retry = r.wall(), ends, false, time.Time{}
 	return r.save()
 }
 
-func (r *Reader) maintain(ctx context.Context, force bool) error {
+const (
+	// The clock is the rule: Microsoft pauses delivery when a subscription is
+	// not confirmed again, whatever the subscription's own date says. With a
+	// look every 20 seconds no confirmation gets older than 30 minutes. The
+	// renewal with every newer token is the net under it, because Microsoft's
+	// page names the end of the token as a reason to ask.
+	renewAfter = 29 * time.Minute
+	look       = 20 * time.Second
+
+	// A failed renewal is not tried again before retryAfter, whatever wakes
+	// the reader, or before the time that Microsoft's answer names.
+	retryAfter   = 30 * time.Second
+	longestRetry = time.Hour
+
+	// quietAfter is the age of the last good POST or PATCH from which on the
+	// box says that it does not hear, and looks for missed messages after the
+	// next one. Microsoft gives no figure. One measurement on a test box, on
+	// 2026-12-25: 44 minutes after the last confirmation something came that
+	// is most likely Microsoft's request, and the silence began an hour after
+	// it (a line was heard at 59:39 and none at 64:39). So 45 minutes is
+	// after the request and a quarter of an hour before the silence. The box
+	// also heard after the end of the access token, so that end is no sign.
+	quietAfter = 45 * time.Minute
+)
+
+// silent says that the last good POST or PATCH is too old, or that there is
+// none.
+func (r *Reader) silent(confirmed time.Time) bool { return r.now().Sub(confirmed) > quietAfter }
+
+// missed has the chats read for what was written while Microsoft was quiet.
+func (r *Reader) missed() { r.s.Gap, r.s.Began = true, true }
+
+// The words for a renewal that failed without an HTTP status of its own.
+var (
+	errUnusable = errors.New("answer without a subscription")
+	errUnsent   = errors.New("not sent") // no token, or no connection
+)
+
+// wall is the time without Go's monotonic reading, which stands still while
+// a machine sleeps.
+func (r *Reader) wall() time.Time { return r.now().UTC().Round(0) }
+
+// due says that Microsoft has to hear from the box now: a renewal is owed, a
+// newer token is there, or the last good call or the end is near enough.
+func (r *Reader) due() bool {
+	s := &r.s
+	ends := r.source.Status().ExpiresAt
+	age := r.now().Sub(s.Confirmed)
+	// Microsoft may grant less than was asked for. A date that stays near is
+	// no reason for a renewal at every look.
+	near := s.Expires.Sub(r.now()) <= 2*time.Hour && age >= 5*time.Minute
+	return s.Owed || (!ends.IsZero() && !ends.Equal(s.TokenEnds)) || age >= renewAfter || near
+}
+
+func (r *Reader) maintain(ctx context.Context) error {
 	s := &r.s
 	if s.Subscription == "" || !s.Expires.After(r.now()) {
 		return r.replace(ctx)
@@ -113,14 +201,53 @@ func (r *Reader) maintain(ctx context.Context, force bool) error {
 			return err
 		}
 	}
-	if force || s.Expires.Sub(r.now()) <= 2*time.Hour {
-		err := r.subscribe(ctx, "PATCH", "subscriptions/"+url.PathEscape(s.Subscription), map[string]any{})
-		if err == responseCode(404) {
-			return r.replace(ctx)
-		}
+	// A wait that is too long comes from a clock that was wrong.
+	wait := s.Retry.Sub(r.now())
+	if !r.due() || (wait > 0 && wait <= longestRetry) {
+		return nil
+	}
+	// One PATCH with a new date confirms and renews. Microsoft asks not to
+	// mix it with /reauthorize, so that one is never sent.
+	// Messages wait behind this call, so it gets half a minute.
+	call, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err := r.subscribe(call, "PATCH", "subscriptions/"+url.PathEscape(s.Subscription), map[string]any{})
+	cancel()
+	if err == responseCode(404) {
+		return r.replace(ctx)
+	}
+	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	return nil
+	// The subscription still stands, and messages may be waiting. Go on
+	// reading. A later cycle tries again, in a new process too.
+	s.Owed = true
+	s.Retry = r.wall().Add(min(max(r.wait, retryAfter), longestRetry))
+	return r.note(err)
+}
+
+// note writes down a failed POST or PATCH in fixed words.
+func (r *Reader) note(err error) error {
+	why := "no answer"
+	if code, ok := err.(responseCode); ok {
+		why = "HTTP " + strconv.Itoa(int(code))
+	} else if err == errUnusable || err == errUnsent {
+		why = err.Error()
+	}
+	r.s.RenewalFailed, r.s.RenewalFailure = r.wall(), why
+	r.log.Warn("Teams subscription not renewed", "answer", why)
+	return r.save()
+}
+
+// confirm answers Microsoft's request to confirm the subscription. One good
+// renewal answers all requests that lay in the inbox together.
+func (r *Reader) confirm(ctx context.Context) error {
+	if r.answered {
+		return nil
+	}
+	r.s.Owed = true // and stays so when it is too early for another try
+	err := r.maintain(ctx)
+	r.answered = err == nil && !r.s.Owed
+	return err
 }
 
 func (r *Reader) retire(ctx context.Context) error {

@@ -4,6 +4,7 @@ package fakekeyholder
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -28,6 +29,8 @@ type Keyholder struct {
 
 	mu         sync.Mutex
 	answer     Answer
+	refused    map[string]Answer // by scope, for a permission the box lacks
+	bodies     []string
 	info       map[string]any
 	infoStatus int
 	mintAs     string
@@ -84,11 +87,18 @@ func (k *Keyholder) token(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Scopes []string `json:"scopes"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	raw, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(raw, &req)
 	k.mints.Add(1)
 	k.mu.Lock()
 	answer, lifetime, now, account := k.answer, k.lifetime, k.now, k.mintAs
+	for _, scope := range req.Scopes {
+		if a, ok := k.refused[scope]; ok {
+			answer = a
+		}
+	}
 	k.scopes = append(k.scopes, req.Scopes)
+	k.bodies = append(k.bodies, string(raw))
 	k.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if answer.Body != "" {
@@ -123,6 +133,24 @@ func (k *Keyholder) Answer(a Answer) {
 	k.mu.Lock()
 	k.answer = a
 	k.mu.Unlock()
+}
+
+// Refuse scripts the reply to every request that names scope, and leaves the
+// others as they are: a box that lacks one permission.
+func (k *Keyholder) Refuse(scope string, a Answer) {
+	k.mu.Lock()
+	if k.refused == nil {
+		k.refused = make(map[string]Answer)
+	}
+	k.refused[scope] = a
+	k.mu.Unlock()
+}
+
+// Bodies returns the raw token requests, in order.
+func (k *Keyholder) Bodies() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]string(nil), k.bodies...)
 }
 
 // Mint restores the default: every request mints a token.

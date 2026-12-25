@@ -271,14 +271,16 @@ func TestF2QuietAndActiveGaps(t *testing.T) {
 	}
 	f.restart()
 	f.poll()
-	n := 0
-	for _, e := range f.events {
-		if e == list {
-			n++
-		}
+	// Every step is a time without notices. The first one lists the chats once
+	// more, for one that began in it. The last one is the daily scan.
+	if n := f.count(list); n != 2 {
+		t.Errorf("scans in a day of outages: %d", n)
 	}
-	if n != 1 {
-		t.Errorf("daily scans %d", n)
+	f.now = f.now.Add(5 * time.Hour)
+	f.events = nil
+	f.poll()
+	if f.count(list) != 1 || f.count(read) != 1 {
+		t.Fatal("the first outage after the daily scan must look for new chats")
 	}
 	f.now = f.now.Add(5 * time.Hour)
 	f.events = nil
