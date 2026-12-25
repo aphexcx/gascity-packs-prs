@@ -8,7 +8,7 @@
         review these files [REDACTED:openai:...7z9Q]
         
         [2 Slack files attached]
-          1. downloaded.txt (text/plain, id F1) — saved to [REDACTED:base64:...6306].401379-downloaded.txt; Read that path to view it
+          1. downloaded.txt (text/plain, id F1) — saved to [REDACTED:base64:...0000].000100-downloaded.txt; Read that path to view it
           2. failed.txt (text/plain, id F2) — bytes not spooled locally; fetch via Slack API files.info + url_private with the adapter bot token
         
         You are bound to this room in mention-only mode: only @mentions of your bot user, messages addressed to your handle, and replies in threads you posted in reach you. Read the rest of the room on demand:

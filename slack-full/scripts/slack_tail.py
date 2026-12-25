@@ -6,6 +6,7 @@
 #   (the peer-lane withhold of DO-NOT 278 as an allow-list; the author string itself is printed, never the text).
 # WITHHOLD (env, comma list): authors matching print only the mention test (a deny-list; used when ALLOW is unset).
 # ME_ID (env): the Slack user id that the mention test looks for. ALLOW and WITHHOLD need it; a plain read does not.
+# ME_HANDLE (env, optional): the bot's name as people type it, such as @example-bot; written as text it counts too.
 import json, os, subprocess, sys
 from slack_redact import redact_text
 
@@ -16,6 +17,7 @@ label = sys.argv[4] if len(sys.argv) > 4 else ''
 allow = [w.lower() for w in os.environ.get('ALLOW', '').split(',') if w]
 withhold = [w.lower() for w in os.environ.get('WITHHOLD', '').split(',') if w]
 me = os.environ.get('ME_ID', '').strip()
+handle = os.environ.get('ME_HANDLE', '').strip().lower()
 if (allow or withhold) and not me:
     print("slack_tail.py: set ME_ID to your bot's Slack user id: ALLOW and WITHHOLD print whether a hidden message tags it", file=sys.stderr)
     sys.exit(2)
@@ -83,7 +85,7 @@ for m in msgs[-n:]:
     elif withhold:
         hidden = any(w in al for w in withhold)
     if hidden:
-        mention = 'yes' if (me in t or '@mayor-citadel' in t.lower()) else 'no'  # 175th: the literal handle counts too (a person's tag once stood in a peer bot's post, written as text)
+        mention = 'yes' if (me in t or (handle and handle in t.lower())) else 'no'  # 175th: the literal handle counts too (a person's tag once stood in a peer bot's post, written as text)
         tok = ','.join(w for w in os.environ.get('TOKENS', '').split(',') if w and w.lower() in t.lower())
         print('%s | %s | [withheld author; mention=%s; len=%d; tokens=%s]' % (ts, redact_text(a), mention, len(t), redact_text(tok) or '-'))
     else:

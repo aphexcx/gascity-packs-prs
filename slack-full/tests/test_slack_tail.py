@@ -14,16 +14,16 @@ MESSAGES = [
 ]
 
 
-def tail(tmp_path, **env):
+def tail(tmp_path, messages=MESSAGES, **env):
     """Run the script beside a fake gc; return the result and whether gc ran."""
     ran = tmp_path / "gc-ran"
     fake_gc = tmp_path / "gc"
     fake_gc.write_text("#!/usr/bin/env python3\n"
                        f"open({str(ran)!r}, 'w').close()\n"
-                       f"print({json.dumps({'messages': MESSAGES})!r})\n")
+                       f"print({json.dumps({'messages': messages})!r})\n")
     fake_gc.chmod(0o700)
     base = {k: v for k, v in os.environ.items()
-            if k not in ("ME_ID", "ALLOW", "WITHHOLD", "TOKENS", "GC_CITY_PATH")}
+            if k not in ("ME_ID", "ALLOW", "WITHHOLD", "TOKENS", "GC_CITY_PATH", "ME_HANDLE")}
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "C0EXAMPLE1"], capture_output=True, text=True,
         env={**base, "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"], **env})
@@ -48,6 +48,17 @@ def test_the_callers_me_id_marks_the_mention(tmp_path):
     first, second = result.stdout.splitlines()[1:]
     assert "mention=yes" in first
     assert "mention=no" in second
+
+
+@pytest.mark.parametrize("handle, mark", [
+    ("@example-bot", "yes"), ("@Example-Bot", "yes"), ("@another-bot", "no"),
+    (None, "no"), ("", "no"), ("  ", "no")])
+def test_the_bots_name_written_as_text_counts_when_it_is_set(tmp_path, handle, mark):
+    text = [{"ts": "1700000000.000100", "user": "Peer", "text": "ask @example-bot"}]
+    env = {} if handle is None else {"ME_HANDLE": handle}
+    result, _ = tail(tmp_path, text, WITHHOLD="peer", ME_ID="U0EXAMPLE1", **env)
+    assert result.returncode == 0, result.stderr
+    assert f"mention={mark}" in result.stdout.splitlines()[1]
 
 
 def test_a_plain_read_needs_no_me_id(tmp_path):
