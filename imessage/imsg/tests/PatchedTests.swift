@@ -1,0 +1,157 @@
+import Foundation
+import SQLite
+import Testing
+
+@testable import IMsgCore
+
+/// What only the patched source has: the operations of the line, and what imsg's decoder gives it.
+@Suite struct PatchedTests {
+  let made: MadeUpStore
+
+  init() throws { made = try MadeUpStore() }
+
+  func watch(_ change: (inout [String: Any]) -> Void = { _ in }) throws -> Line.Answer {
+    var request = try Line.request("watch", path: made.path)
+    change(&request)
+    return try Line.ask(request)
+  }
+
+  @Test func aWithheldRowIsANumberAndNothingElse() throws {
+    try made.message("elsewhere", "HIDDEN on another account", chat: 4, date: MadeUpStore.floorDate)
+    let output = LineProgram(sender: LineSender(runner: Line.live)).answer(
+      try JSONSerialization.data(withJSONObject: Line.request("watch", path: made.path)))
+    #expect(!String(decoding: output, as: UTF8.self).contains("HIDDEN"))
+    let rows = try #require(try watch().rows)
+    #expect(rows.map(\.id) == [4, 5, 6, 7])
+    #expect(rows.map(\.withheld) == [false, false, true, true])
+  }
+
+  @Test func oneEarlyDateHoldsTheWholeBatch() throws {
+    try made.message("early", "HIDDEN early", chat: 3, date: MadeUpStore.floorDate - 1)
+    let answer = try watch()
+    #expect(answer.early == 1)
+    #expect(answer.first == 7)
+    #expect(answer.rows?.isEmpty == true)
+  }
+
+  @Test func aReviewedRowIsPassedAndNeverShownAgain() throws {
+    let answer = try watch {
+      var floor = $0["floor"] as? [String: Any]
+      floor?["refused"] = [6]
+      $0["floor"] = floor
+    }
+    #expect(answer.rows?.map(\.id) == [4, 5])
+  }
+
+  @Test func theFirstMessageRaisesTheDateFloor() throws {
+    try made.db.run("UPDATE message SET date = date + 10 WHERE ROWID IN (4, 6)")
+    let answer = try watch {
+      var floor = $0["floor"] as? [String: Any]
+      floor?["rises"] = true
+      $0["floor"] = floor
+    }
+    #expect(answer.early == 1)
+    #expect(answer.first == 5)
+  }
+
+  @Test(arguments: [5.0, 120.0])
+  func aRowWithoutAChatIsWaitedForAMoment(age: Double) throws {
+    let born = Date().timeIntervalSince1970 - MessageStore.appleEpochOffset - age
+    let nanos = Int64(born * 1_000_000_000)
+    try made.db.run("UPDATE message SET date = ?", nanos)
+    try made.message("late", "HIDDEN no chat yet", chat: nil, date: nanos)
+    try made.message("after", "after", chat: 3, date: nanos)
+    let answer = try watch {
+      var floor = $0["floor"] as? [String: Any]
+      floor?["date"] = "1"
+      $0["floor"] = floor
+    }
+    let rows = try #require(answer.rows)
+    #expect(rows.map(\.id) == (age < 60 ? [4, 5, 6] : [4, 5, 6, 7, 8]))
+  }
+
+  @Test func anEditAboveTheFloorComesBackOnce() throws {
+    try made.db.run("UPDATE message SET date_edited = 9, text = 'changed' WHERE ROWID = 4")
+    let rows = try #require(try watch { $0["after"] = 6 }.rows)
+    #expect(rows.map(\.text) == ["changed"])
+    #expect(rows.map(\.event) == ["edit"])
+    #expect(rows.map(\.mutation) == [true])
+  }
+
+  @Test func aBodyKeptOnlyInTheArchiveIsDecoded() throws {
+    let text = "only in the archive"
+    let head: [UInt8] = [4, 11] + Array("streamtyped".utf8) + [0x81, 0xE8, 0x03, 0x01, 0x2B]
+    let body = Blob(bytes: head + [UInt8(text.utf8.count)] + Array(text.utf8) + [0x86, 0x84])
+    try made.message("archived", nil, chat: 3, date: MadeUpStore.floorDate, body: body)
+    #expect(try watch().rows?.last?.text == text)
+  }
+
+  @Test func aPollPayloadIsNotParsed() throws {
+    try made.db.execute("ALTER TABLE message ADD COLUMN balloon_bundle_id TEXT")
+    try made.db.execute("ALTER TABLE message ADD COLUMN payload_data BLOB")
+    try made.db.run(
+      "UPDATE message SET balloon_bundle_id = ?, payload_data = ?, text = 'a poll' WHERE ROWID = 4",
+      MessagePollDecoder.pollsBundleIdentifier, Blob(bytes: [0x62, 0x70, 0xFF]))
+    #expect(try Line.open(made.path).messagesAfter(afterRowID: 3, chatID: nil, limit: 1).first?.poll == nil)
+    #expect(try watch().rows?.first?.text == "a poll")
+  }
+
+  @Test func anUnsendRecordedOnlyInItsPartsIsAnUnsend() throws {
+    let info: [String: Any] = ["otr": ["0": ["lo": 0, "le": 4]], "rp": [0]]
+    let data = try PropertyListSerialization.data(
+      fromPropertyList: info, format: .binary, options: 0)
+    try made.message(
+      "taken-back", "HIDDEN", chat: 3, date: MadeUpStore.floorDate, edited: 5,
+      summary: Blob(bytes: [UInt8](data)))
+    let row = try #require(try watch().rows?.last)
+    #expect(row.event == "unsend")
+    #expect(row.text == "")
+  }
+
+  @Test func inspectionNamesTheRunnerAndReadsNoRow() throws {
+    let answer = try Line.ask(["op": "inspect", "store": made.path])
+    #expect(answer.runner == "closure")
+    #expect(answer.store == true)
+    #expect(answer.newest == 6)
+    #expect(answer.rows == nil)
+    try made.db.execute("ALTER TABLE message DROP COLUMN destination_caller_id")
+    #expect(try Line.ask(["op": "inspect", "store": made.path]).store == false)
+  }
+
+  @Test func theStoreCannotBeWritten() throws {
+    let store = try Line.open(made.path)
+    for change in ["DELETE FROM main.message", "CREATE TEMP TABLE added (a)"] {
+      #expect(throws: (any Error).self) { try store.withConnection { try $0.run(change) } }
+    }
+  }
+
+  @Test func aRelativePathIsNoStore() throws {
+    #expect(try Line.ask(["op": "inspect", "store": "made-up.sqlite"]).refused == "store path")
+  }
+
+  @Test func aReplacedStoreIsRefused() throws {
+    let request = try Line.request("watch", path: made.path)
+    let url = URL(fileURLWithPath: made.path)
+    let copy = url.deletingLastPathComponent().appendingPathComponent("copy")
+    try FileManager.default.copyItem(at: url, to: copy)
+    _ = try FileManager.default.replaceItemAt(url, withItemAt: copy)
+    #expect(try Line.ask(request).refused == "generation")
+  }
+
+  @Test(arguments: ["chats", "stats", "rpc", "read", "typing", "launch", ""])
+  func thereIsNoOtherOperation(name: String) throws {
+    #expect(try Line.ask(Line.request(name, path: made.path)).refused == "request")
+  }
+
+  @Test func aSendTheScriptDidNotConfirmIsARefusal() throws {
+    var request = try Line.request("send", path: made.path)
+    request["chat"] = 3
+    request["message"] =
+      [
+        "epoch": "epoch-1", "style": 45, "members": [MadeUpStore.person], "newest": 6,
+        "text": "made up", "guid": "fresh",
+      ] as [String: Any]
+    #expect(try Line.ask(request, runner: { _, _ in #"{"running":false}"# }).submitted == nil)
+    #expect(try Line.ask(request, runner: { _, _ in #"{"submitted":true}"# }).submitted == true)
+  }
+}

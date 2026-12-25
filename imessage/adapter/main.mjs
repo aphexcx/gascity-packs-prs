@@ -11,8 +11,11 @@ export async function run(env = process.env) {
   const gc = gcClient(api, city, prefix);
   const dir = path.join(base, '.gc', 'imessage');
   const disk = storage(dir);
-  const adapter = createAdapter({ dir, city, ...macDoor(dir, disk), gc });
-  const server = service(adapter);
+  const { reader, sender, fault } = macDoor(dir, disk);
+  const adapter = createAdapter({ dir, city, reader, sender, gc });
+  // The store row says when the program is absent or is not the recorded build.
+  const doctor = async () => ({ ...await adapter.doctor(), storeCause: fault() });
+  const server = service({ ...adapter, doctor });
   // Only the owner of the supervised socket may start the reader.
   await new Promise((resolve, reject) => server.once('error', reject).listen(socket, resolve));
   let registered = false;

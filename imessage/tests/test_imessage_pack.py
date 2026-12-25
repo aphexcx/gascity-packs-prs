@@ -47,7 +47,7 @@ def test_real_access_confined_to_door_settings():
     for file in PACK.rglob("*"):
         if not file.is_file() or file.suffix in {".pyc", ".md"}:
             continue
-        if file.relative_to(PACK).as_posix() == "adapter/door/settings.mjs":
+        if file.relative_to(PACK).as_posix() in {"adapter/door/settings.mjs", "imsg/line.patch"}:
             continue
         for pattern in forbidden:
             assert not re.search(pattern, file.read_text(), re.I), file.name

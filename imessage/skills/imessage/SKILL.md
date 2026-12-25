@@ -18,6 +18,8 @@ the file after investigation and a founder's word. The next poll passes a
 refused row without delivering it. Leave the cursor alone.
 
 Check the account doctor if Messages is closed or scripting is unavailable.
-Reads continue while sends wait. The adapter retries owed inbound turns
+Reads continue while sends wait. If the store doctor names the program, nothing
+is read or sent. Only the mayor puts the recorded build back. Never start
+`imsg-line` or another build of imsg by hand. The adapter retries owed inbound turns
 automatically. Check `owed` and `owedSince` in status, and investigate held
 or dead alerts without manually reposting. A proof is a real send.

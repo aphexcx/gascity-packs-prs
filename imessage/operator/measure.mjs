@@ -12,7 +12,8 @@ await session(async ({ confirm, reader, disk }) => {
     return;
   }
   await confirm('Count only rows above the saved floor dated before the pinned minute. No message bodies.');
-  const count = reader.countOlder({ after: state.floor, since: disk.minute, generation: state.generation });
+  const count = reader.countOlder({ after: state.floor, since: disk.minute,
+    chatFloor: state.chatFloor, generation: state.generation });
   console.log('Earlier rows', count);
   if (count) process.exitCode = 1;
 });
