@@ -70,12 +70,26 @@ type companyGateway struct {
 	// a single step (company_peer_limit.go).
 	peerTurnsMu sync.Mutex
 
+	// after plans the next try of a waiting line (company_person_retry.go) and
+	// returns the function that cancels it. Tests replace it.
+	after func(d time.Duration, f func()) (stop func() bool)
+	// held indexes, per session, the receipts whose line waits for it.
+	heldMu sync.Mutex
+	held   map[string]map[string]heldLine
+	// sendLateNotice mails about a line that has not landed; main sets it, nil
+	// sends nothing. lateNotices holds the receipts whose notice is under way.
+	sendLateNotice func(ctx context.Context, n lateNotice) error
+	lateNotices    sync.Map
+
 	// deliveryFailures counts failed target delivery attempts (retryable
 	// pending, definitive 4xx, and attempts-exhausted), surfaced on
 	// /healthz so silent delivery loss is observable.
 	deliveryFailures atomic.Uint64
 
 	deliverClient *http.Client
+	// postClient makes the session-message posts (companyPostClient); nil
+	// falls back to deliverClient.
+	postClient *http.Client
 	// eventClient has no overall HTTP timeout because an SSE body may remain
 	// open for the full asynchronous session.message window. The per-request
 	// context bounds that wait; ResponseHeaderTimeout still bounds connection
@@ -89,6 +103,25 @@ type companyGateway struct {
 	// slackClient is the HTTP client for Slack API calls (author resolution,
 	// hydration). Separate from deliverClient (which targets gc).
 	slackClient *http.Client
+	// deliveredLines records, per company session and conversation, which
+	// messages reached the session as a turn or as quoted context, so its
+	// next reminder counts them instead of quoting them again.
+	// In memory, like the channel path's record: a restart forgets it and
+	// the next reminder quotes in full once.
+	deliveredLines *deliveredIDs
+	// turnRules marks the sessions that got the K5 turn rules this run.
+	turnRules *oncePerChannel
+	// promptCheck answers whether a bound agent's prompt carries the slack-v0
+	// reply command; nil (bare test gateways) means every prompt does.
+	promptCheck *promptReplyCheck
+	// contexts holds, per session audience, the context its record describes
+	// (company_context_reset.go): the record is dropped when gc shows that
+	// context replaced. contextRead swaps the gc read in tests.
+	contextsMu   sync.Mutex
+	contexts     map[string]*companySessionContext
+	contextRead  func(TargetDelivery) (companySessionContextRead, error)
+	contextNonce int64
+	contextSeq   atomic.Uint64
 	// authors resolves bot_id -> registered directory agent (Phase 2c).
 	// Swappable in tests; the production value is an HTTP botInfoResolver.
 	authors companyAuthorResolver
@@ -127,6 +160,9 @@ type companyGateway struct {
 	// (retryable) until one synchronous Pending() scan completes at
 	// startup and its receipts are enqueued.
 	barrier atomic.Bool
+	// startQueue holds the mentions that wait for the barrier (openBarrier).
+	startMu    sync.Mutex
+	startQueue []mentionOnlyReplay
 
 	// mu guards inflight, the in-process single-flight claim set keyed by
 	// receipt id. Cross-process safety rests on the receipt store's
@@ -384,11 +420,16 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		bindStore:     bind,
 		ingressDir:    cfg.companyIngressDir,
 		deliverClient: &http.Client{Timeout: companyDeliverTimeout},
+		postClient:    companyPostClient(),
 		eventClient: &http.Client{Transport: &http.Transport{
 			ResponseHeaderTimeout: companyDeliverTimeout,
 		}},
 		slackToken:          cfg.slackBotToken,
 		slackClient:         slackClient,
+		deliveredLines:      newDeliveredIDs(),
+		turnRules:           newOncePerChannel(),
+		contexts:            make(map[string]*companySessionContext),
+		contextNonce:        time.Now().UnixNano(),
 		authors:             newBotInfoResolver(cfg.slackBotToken),
 		intentsDir:          cfg.companyIntentsDir,
 		delegationsDir:      cfg.companyDelegationsDir,
@@ -407,6 +448,7 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 		staleWindow:         companyStaleReclaimWindow,
 		asyncResultTimeout:  companyAsyncResultTimeout,
 		now:                 time.Now,
+		after:               func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
 	}
 	// Phase 4 DM registries: loaded here (never-fatal) against the directory
 	// snapshot so a DM binding / agent-app join can be validated at load. An
@@ -455,6 +497,9 @@ func newCompanyGateway(cfg config, dir *companyDirectoryStore, bind *companyBind
 	if receipts != nil {
 		g.receipts.Store(receipts)
 		g.ingressDir = receipts.dir
+	}
+	if cfg.companyPromptCheckBin != "" {
+		g.promptCheck = newPromptReplyCheck(cfg.companyPromptCheckBin, cfg.cityPath, promptCompanyReplyMarker, "company")
 	}
 	return g
 }
@@ -985,7 +1030,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// Frozen hydration (Phase 2c): fetch the verified root + bounded excerpt
 	// exactly once, at first delivery, and persist it so redrives re-render
 	// byte-identical reminders. Only fetched when at least one bound target is
-	// still pending (nobody to hydrate otherwise).
+	// still pending (nobody to hydrate otherwise). The author names freeze in
+	// the same commit; each target's view freezes right before its own POST.
 	//
 	// A persist failure must NOT deliver with unpersisted hydration: commitReceipt
 	// sets r.Hydration in memory before the Update, so proceeding would POST bytes
@@ -993,23 +1039,11 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	// bundle and re-render a divergent body under the same Idempotency-Key. Leave
 	// the target pending (frozen-byte identity preserved) so the sweep refetches
 	// and re-persists before any POST.
-	if len(r.Hydration) == 0 && hasPendingBoundTarget(r) {
-		hy := g.hydrate(msg)
-		data, merr := json.Marshal(hy)
-		if merr != nil {
-			log.Printf("company: marshal hydration %s: %v", id, merr)
-			return deliverError
-		}
-		if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-			cur.Hydration = data
-		}); err != nil {
-			log.Printf("company: freeze hydration %s (leaving pending, no delivery): %v", id, err)
-			return deliverError
-		}
-	}
-	var hydration companyHydration
-	if len(r.Hydration) > 0 {
-		_ = json.Unmarshal(r.Hydration, &hydration)
+	hydration, herr := g.freezeCompanyRender(r, dir, msg, "company", func() companyHydration {
+		return g.hydrate(msg)
+	})
+	if herr != nil {
+		return deliverError
 	}
 	threadRootTS := receiptRootTS(r, msg)
 
@@ -1026,6 +1060,10 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
+		if g.heldBack(r, key, &td, now) {
+			results[key] = td
+			continue
+		}
 		// A prior pass already crossed gc's asynchronous acceptance boundary.
 		// Queue only the correlated event wait: never rerun guards, pointers, or
 		// the POST, because session.message does not expose replay idempotency. The
@@ -1036,7 +1074,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			awaiting = append(awaiting, key)
 			continue
 		}
-		if td.Attempts >= companyMaxDeliveryAttempts {
+		if td.Attempts-td.Refusals >= companyMaxDeliveryAttempts {
 			// Bounded-attempts cap: a target that has failed this many times
 			// is a terminal, visible failure rather than an immortal redrive.
 			td.Status = companyTargetFailed
@@ -1062,7 +1100,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				// Self-heal a session-not-found hold: re-resolve a stale binding or
 				// materialize the cold session. Never fails the target — the notice
 				// stays suppressed while the attempts budget remains.
-				heal := g.healSessionMissing(r, room, key, td)
+				heal := g.healSessionMissing(r, room, key, td, false)
 				recordHeal(results, removeKeys, key, heal)
 				log.Printf("company: session guard held+heal receipt=%s session=%s attempts=%d detail=%s", id, heal.td.Session, heal.td.Attempts, heal.td.Detail)
 				continue
@@ -1076,6 +1114,21 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			// message POST so the delivered message is actually processed rather
 			// than silently queued. Advisory — a wake failure still proceeds.
 			g.wakeSession(r, td)
+		}
+		// Freeze this target's render view (the context lines counted, the
+		// turn rules) right before its first POST, now that the guard found
+		// the session; redrives reuse it. A write failure is retryable.
+		var verr error
+		td, verr = g.freezeCompanyTargetView(r, key, td, dir, hydration)
+		if verr != nil {
+			td.Attempts++
+			td.UpdatedAt = now
+			td.Status = companyTargetPending
+			td.Detail = "render view write: " + verr.Error()
+			results[key] = td
+			g.deliveryFailures.Add(1)
+			log.Printf("company: render view write receipt=%s session=%s: %v", id, td.Session, verr)
+			continue
 		}
 		// The immutable turn record and compatibility pointer are durable BEFORE
 		// the gc POST on every wake, so Python verbs can select this exact route
@@ -1093,11 +1146,20 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			log.Printf("company: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
 			continue
 		}
-		body := renderCompanyReminder(room, companyReminderAuthorClass(td.Kind), td.Kind, msg.Text, origin.TS, threadRootTS, hydration, r.Synthesis, &ptr)
+		body := renderCompanyReminder(companyReminderInput{
+			Kind: td.Kind, AuthorID: companyReminderAuthorID(hydration, msg), Text: msg.Text,
+			Hydration: hydration, View: td.View, Synthesis: r.Synthesis, Turn: &ptr,
+		})
+		body = markWrittenAt(td, origin.TS, body, now)
+		if post, err := g.persistPost(r, key, &td); err != nil {
+			log.Printf("company: record the post receipt=%s session=%s: %v", id, td.Session, err)
+			return deliverError
+		} else if !post {
+			results[key] = td
+			continue
+		}
 		result := g.postCompanyMessage(td, body)
 		td.NoticeKind = result.noticeKind
-		td.Attempts++
-		td.UpdatedAt = now
 		if result.disposition == postAccepted {
 			if err := g.persistCompanyMessageAcceptance(r, key, &td, result); err != nil {
 				log.Printf("company: persist async acceptance receipt=%s session=%s request=%q: %v", id, td.Session, result.requestID, err)
@@ -1124,21 +1186,16 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 				g.tryBoot(r, td)
 			}
 			results[key] = td
-		case postRetryable:
-			// Timeout / connection error / 5xx / 408 / 429: leave pending for
-			// the sweep to retry with the same key.
-			td.Status = companyTargetPending
-			td.Detail = result.detail
-			g.deliveryFailures.Add(1)
-			log.Printf("company: delivery pending receipt=%s session=%s attempts=%d: %s", id, td.Session, td.Attempts, result.detail)
+		case postRefused, postUnknown:
+			g.settlePost(r, key, "company", &td, result)
 			results[key] = td
 		case postSessionMissing:
 			// 404: the bound session vanished between the guard check and the POST
 			// (or the guard is off). Keep it pending and self-heal — re-resolve a
 			// stale binding or materialize the cold session — never a failure.
-			td.Status = companyTargetPending
+			td.Status, td.PostedAt = companyTargetPending, time.Time{}
 			td.Detail = companyDetailSessionMissing
-			heal := g.healSessionMissing(r, room, key, td)
+			heal := g.healSessionMissing(r, room, key, td, true)
 			recordHeal(results, removeKeys, key, heal)
 			log.Printf("company: delivery session-missing+heal receipt=%s session=%s attempts=%d detail=%s", id, heal.td.Session, heal.td.Attempts, heal.td.Detail)
 		default:
@@ -1152,53 +1209,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 	}
 
-	// Every uncorrelated target has now been submitted (or classified without a
-	// POST). Only now open the per-request SSE waits. This preserves prompt
-	// fan-out even when the first accepted request takes minutes to settle.
-	for _, key := range awaiting {
-		td := results[key]
-		result := g.settleCompanyAsyncTarget(&td)
-		switch result.disposition {
-		case postDelivered:
-			if awaitingSleeping[key] && g.sessionAsleepNow(td.City, td.Session) {
-				g.deliveredAsleep.Add(1)
-				log.Printf("company: delivered to still-asleep session receipt=%s session=%s", id, td.Session)
-				g.tryBoot(r, td)
-			}
-		case postRetryable:
-			log.Printf("company: async result pending receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		default:
-			log.Printf("company: async delivery failed receipt=%s session=%s request=%q detail=%q", id, td.Session, td.RequestID, result.detail)
-		}
-		results[key] = td
-	}
-
-	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
-		if cur.Targets == nil {
-			cur.Targets = make(map[string]TargetDelivery, len(results))
-		}
-		for k := range removeKeys {
-			delete(cur.Targets, k)
-		}
-		for k, v := range results {
-			mergeCompanyTargetResult(cur.Targets, k, v)
-		}
-		status, reason := computeReceiptStatus(cur.Targets)
-		cur.Status = status
-		cur.Reason = reason
-	}); err != nil {
-		log.Printf("company: finalize %s: %v", id, err)
-		return deliverError
-	}
-	if isTerminalStatus(r.Status) {
-		// delivered / failed / no_delivery: run the terminal visible-ack hook
-		// (👀→✅ / 👀→⚠️+threaded reply / removes-only), then advance the chain.
-		g.applyTerminalAck(r)
-		return deliverTerminal
-	}
-	// Still routing (a pending/retryable target remains): abort the chain
-	// remainder — the next sweep pass rebuilds and resumes.
-	return deliverPending
+	return g.finishTargets(r, "company", hydration, results, removeKeys, awaiting, awaitingSleeping)
 }
 
 // finalizeNoDelivery ends a room receipt that wakes nobody: terminal
@@ -1553,15 +1564,6 @@ func hasPendingBoundTarget(r *IngressReceipt) bool {
 	return false
 }
 
-// companyReminderAuthorClass derives the reminder's author label from the
-// frozen wake kind, so redrives never depend on re-resolving the author.
-func companyReminderAuthorClass(kind string) string {
-	if isPeerKind(kind) {
-		return "company_bot"
-	}
-	return "human"
-}
-
 // companyIdempotencyKey builds the per-target key carried as the
 // Idempotency-Key header on the session submission.
 func companyIdempotencyKey(receiptID, session string) string {
@@ -1599,9 +1601,11 @@ type postDisposition int
 const (
 	postDelivered      postDisposition = iota // synchronous gc 2xx, or matching async success event
 	postAccepted                              // gc accepted async work; persist correlation before waiting
-	postRetryable                             // transient POST or event-stream failure; retry/reconnect according to correlation state
+	postRetryable                             // the event stream gave no result yet; reconnect, never post again
+	postUnknown                               // nobody knows whether the line landed; look for it before another post
 	postSessionMissing                        // 404 — the bound session does not exist (self-heal path)
 	postDefinitive                            // any other definitive 4xx / unrecoverable construction error
+	postRefused                               // the line is certainly not in the session; another post is safe
 )
 
 // postCompanyMessage POSTs an already-rendered reminder body to the bound
@@ -1609,9 +1613,10 @@ const (
 //   - postAccepted for a valid asynchronous 202 response. The caller must
 //     durably persist its request_id/event_cursor before opening the event stream.
 //   - postDelivered only for a synchronous non-202 2xx response.
-//   - postRetryable for outcomes whose success is unknown or transient —
-//     timeout, connection error, 5xx, 408, 429 — which stay pending for the
-//     sweep to retry with the same key.
+//   - postRefused when gc certainly took nothing (gcTookNothing, neverSent).
+//   - postUnknown when the line may have landed all the same: no answer, an
+//     acceptance that cannot be read, 408, or an error of something in front
+//     of gc.
 //   - postSessionMissing for a 404: the bound session does not exist. The
 //     caller keeps the target pending and runs the self-heal pipeline
 //     (re-resolution / materialization) rather than failing it.
@@ -1644,27 +1649,34 @@ func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) comp
 	req.Header.Set("X-GC-Request", companyDeliverRequestTag)
 	req.Header.Set("Idempotency-Key", td.IdempotencyKey)
 
-	resp, err := g.deliverClient.Do(req)
+	client := g.postClient
+	if client == nil {
+		client = g.deliverClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
-		// Timeout / connection error: outcome unknown, retry.
-		return companyPostResult{disposition: postRetryable, detail: "POST: " + err.Error(), noticeKind: companyNoticeTransport(0, nil, err)}
+		disposition := postUnknown
+		if neverSent(err) {
+			disposition = postRefused
+		}
+		return companyPostResult{disposition: disposition, detail: "POST: " + err.Error(), noticeKind: companyNoticeTransport(0, nil, err)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusAccepted {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, companyMaxAsyncResponseBodyBytes+1))
 		if readErr != nil {
-			return companyPostResult{disposition: postDefinitive, detail: "read async acceptance: " + readErr.Error()}
+			return companyPostResult{disposition: postUnknown, detail: "read async acceptance: " + readErr.Error()}
 		}
 		if len(body) > companyMaxAsyncResponseBodyBytes {
-			return companyPostResult{disposition: postDefinitive, detail: "async acceptance body too large"}
+			return companyPostResult{disposition: postUnknown, detail: "async acceptance body too large"}
 		}
 		var accepted companyAsyncAccepted
 		if err := json.Unmarshal(body, &accepted); err != nil {
-			return companyPostResult{disposition: postDefinitive, detail: "decode async acceptance: " + err.Error()}
+			return companyPostResult{disposition: postUnknown, detail: "decode async acceptance: " + err.Error()}
 		}
 		requestID, eventCursor, err := normalizeCompanyAsyncAcceptance(accepted)
 		if err != nil {
-			return companyPostResult{disposition: postDefinitive, detail: err.Error()}
+			return companyPostResult{disposition: postUnknown, detail: err.Error()}
 		}
 		return companyPostResult{
 			disposition: postAccepted,
@@ -1700,15 +1712,13 @@ func (g *companyGateway) postCompanyMessage(td TargetDelivery, body string) comp
 		// the target pending and runs the self-heal pipeline (re-resolve the
 		// stale binding, or materialize the cold session) rather than failing it.
 		return companyPostResult{disposition: postSessionMissing, detail: detail, noticeKind: noticeKind}
-	case resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests:
-		// 408 / 429: transient, retry.
-		return companyPostResult{disposition: postRetryable, detail: detail, noticeKind: noticeKind}
-	case resp.StatusCode >= 400 && resp.StatusCode < 500:
+	case gcTookNothing(resp, respBody):
+		return companyPostResult{disposition: postRefused, detail: detail, noticeKind: noticeKind}
+	case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout:
 		// Definitive 4xx: rejected on its merits, do not retry.
 		return companyPostResult{disposition: postDefinitive, detail: detail, noticeKind: noticeKind}
 	default:
-		// 5xx and anything else non-2xx: retry.
-		return companyPostResult{disposition: postRetryable, detail: detail, noticeKind: noticeKind}
+		return companyPostResult{disposition: postUnknown, detail: detail, noticeKind: noticeKind}
 	}
 }
 
@@ -1810,13 +1820,27 @@ type sessionMissingHealResult struct {
 // The caller has already set td.Status=pending, bumped Attempts, and stamped
 // UpdatedAt; healSessionMissing owns only the Session/City/IdempotencyKey rewrite
 // and the recoverable Detail.
-func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom, key string, td TargetDelivery) sessionMissingHealResult {
+//
+// postMissing is true when gc itself answered the POST with session-not-found:
+// gc then released the Idempotency-Key, so the target's frozen view (which
+// described the vanished runtime) is dropped and the next POST freezes a new
+// one. On the guard path no request reached gc in this pass, and an earlier
+// POST under the key may still be what gc stored, so the view stays unless the
+// target moves to a new key.
+func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom, key string, td TargetDelivery, postMissing bool) sessionMissingHealResult {
+	if postMissing {
+		td = g.dropCompanyView(td)
+	}
 	session, city, bound := g.currentBindingSession(r, room, td.Agent)
 	switch {
 	case bound && session != "" && session != td.Session:
+		// A new session under a new key: a view frozen for the old one never
+		// describes it.
+		td = g.dropCompanyView(td)
 		old := td.Session
 		td.Session = session
 		td.City = city
+		td.BehindCut = false // the other session had the copy
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
@@ -1878,6 +1902,9 @@ func (g *companyGateway) tryMaterialize(r *IngressReceipt, td TargetDelivery) bo
 	}
 	g.materializeAttempts[throttleKey] = g.now()
 	g.materializeMu.Unlock()
+	// A materialized runtime has had nothing delivered: its next reminder
+	// quotes its context in full and carries the turn rules.
+	g.forgetCompanySession(td)
 
 	if !looksLikeTemplateName(td.Session) {
 		return g.postSessionWake(r, td, apiBase, targetCity, "materialize", &g.materializeRequests)
@@ -1924,6 +1951,8 @@ func (g *companyGateway) tryBoot(r *IngressReceipt, td TargetDelivery) bool {
 	}
 	g.materializeAttempts[throttleKey] = g.now()
 	g.materializeMu.Unlock()
+	// A booted runtime has had nothing delivered.
+	g.forgetCompanySession(td)
 
 	if !looksLikeTemplateName(td.Session) {
 		return g.postSessionWake(r, td, apiBase, targetCity, "boot", &g.bootRequests)
@@ -2123,6 +2152,7 @@ func (g *companyGateway) parkWithReason(r *IngressReceipt, reason string) {
 		g.parkWithRecovery(r, reason)
 		return
 	}
+	defer g.tellAboutLateLines(r) // a line that already had a target is late like any other
 	if r.Status == ingressStatusReceived && r.Reason == reason {
 		return
 	}
@@ -2300,7 +2330,8 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 					continue
 				}
 			}
-			if err := g.recoverPending(); err != nil {
+			replays, err := g.readLastRun(g.recoverPending)
+			if err != nil {
 				log.Printf("company: startup recovery scan failed: %v; retrying in %s", err, companyRecoveryRetryInterval)
 				select {
 				case <-ctx.Done():
@@ -2309,13 +2340,31 @@ func (g *companyGateway) startRecovery(ctx context.Context) {
 					continue
 				}
 			}
-			g.barrier.Store(true)
+			g.openBarrier()
 			log.Printf("company: startup recovery complete; admission barrier open")
-			g.replayMentionOnlyPending()
+			g.replayMentionOnly(replays)
 			go g.runSweep(ctx)
 			return
 		}
 	}()
+}
+
+// readLastRun puts the lines that wait on both roads on record, before the
+// barrier opens, so that no newer one goes ahead of them. company does it for the
+// company road. When that fails the start tries both again, and a line can be too
+// old by then to be read once more: it must not stay on record.
+func (g *companyGateway) readLastRun(company func() error) ([]mentionOnlyReplay, error) {
+	replays, err := g.mentionOnlyReplays()
+	if err != nil {
+		return nil, err
+	}
+	if err := company(); err != nil {
+		for _, p := range replays {
+			g.letNewerLinesGo(p, nil)
+		}
+		return nil, err
+	}
+	return replays, nil
 }
 
 // recoverPending runs one synchronous Pending() scan and enqueues every
@@ -2353,6 +2402,9 @@ func (g *companyGateway) recoverPending() error {
 			continue
 		}
 		eligible = append(eligible, rec)
+	}
+	for _, rec := range pending {
+		g.noteHeldLines(rec, false)
 	}
 	chains, rest := g.orderPendingForReplay(eligible)
 	for _, c := range chains {
@@ -2445,9 +2497,12 @@ func (g *companyGateway) sweepOnce() {
 	// retention. The heal set rides the same SweepAndPending scan (no second
 	// full-store pass); it is applied only when acks are enabled — the default
 	// (off) pays nothing.
-	if g.visibleAcks {
-		for _, r := range healNeeded {
+	for _, r := range healNeeded {
+		if g.visibleAcks {
 			g.applyTerminalAck(r)
+		}
+		if r.NoticeDue && now.Sub(r.UpdatedAt) < companyLateNoticeMaxAge {
+			g.tellAboutLateLines(r)
 		}
 	}
 	// Read-only scan of the intents dir for the /healthz operator signal:
@@ -2523,6 +2578,13 @@ func sweepEligible(r *IngressReceipt, now time.Time, window time.Duration) bool 
 	if asyncResultPending(r) {
 		return true
 	}
+	// A waiting line is posted by its own timer. The sweep covers a timer that
+	// found no free slot, and one lost with the process.
+	for _, td := range r.Targets {
+		if td.waiting() && !now.Before(td.RetryAt) {
+			return true
+		}
+	}
 	if r.UpdatedAt.IsZero() {
 		return true
 	}
@@ -2531,7 +2593,7 @@ func sweepEligible(r *IngressReceipt, now time.Time, window time.Duration) bool 
 
 func asyncResultPending(r *IngressReceipt) bool {
 	for _, td := range r.Targets {
-		if td.Status == companyTargetPending && td.RequestID != "" {
+		if td.Status == companyTargetPending && td.RequestID != "" && !td.waiting() {
 			return true
 		}
 	}

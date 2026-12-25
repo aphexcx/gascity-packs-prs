@@ -171,12 +171,23 @@ func TestADigestMarksEachLateLine(t *testing.T) {
 // each of its words is still true when that copy lands later.
 func TestTheLateMarkRarelyChangesBetweenTries(t *testing.T) {
 	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-	texts := map[string]bool{}
+	texts, company := map[string]bool{}, map[string]bool{}
 	for age := time.Duration(0); age <= 30*time.Minute; age += 30 * time.Second {
 		texts[markLateLine(slackTSFromTime(written), lateLineText, written.Add(age))] = true
+		if age >= lateLineAge {
+			company[markLateCopy(slackTSFromTime(written), lateLineText, true, false, written.Add(age))] = true
+		}
 	}
 	if len(texts) != 4 {
 		t.Fatalf("%d texts in half an hour, want 4: no mark, then 3, 10 and 30 minutes", len(texts))
+	}
+	if len(company) != 3 {
+		t.Fatalf("%d late texts of a company line in half an hour, want 3: 3, 10 and 30 minutes", len(company))
+	}
+	for text := range company {
+		if !texts[text] {
+			t.Errorf("a company line says %q, in other words than every other late line", text)
+		}
 	}
 	for age, want := range map[time.Duration]string{
 		3*time.Minute - time.Second: "",
@@ -207,11 +218,7 @@ func TestACopyWithAnotherMarkIsTheSameLine(t *testing.T) {
 	marked := func(text string, age time.Duration) string { return markLateLine(ts, text, written.Add(age)) }
 	msg := testPending("C1", ts, lateLineText).inbound
 	alias := renderAliasDispatch(config{}, msg, "mayor")
-	entry := func(body, reminder string) []json.RawMessage {
-		text := body
-		if reminder == "channel" {
-			text = "<system-reminder>\nNew message in shared conversation slack/C1:\n\n- Example (human): " + body + "\n\nMessage id: " + ts + "\n\nReply here\n</system-reminder>"
-		}
+	entry := func(text string) []json.RawMessage {
 		raw, err := json.Marshal(map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1", "timestamp": written.Add(time.Minute),
 			"message": map[string]any{"role": "user", "content": text}})
 		if err != nil {
@@ -224,20 +231,30 @@ func TestACopyWithAnotherMarkIsTheSameLine(t *testing.T) {
 			last := msg
 			last.Text = marked(lateLineText, posted)
 			room := inboundRecoveryEntry{Inbound: msg, HeldAt: written, TargetSessions: []string{"s1"}, Submission: captureRecoverySubmission(last)}
-			if ingestionTranscriptProof(entry(marked(lateLineText, landed), "channel"), recoveryIngestionProbe(config{}, room)) == nil {
-				t.Errorf("channel: the copy marked after %s is not found once a copy marked after %s was posted", landed, posted)
+			for _, env := range extmsgEnvelopes {
+				if ingestionTranscriptProof(entry(channelReminder(env, "C1", marked(lateLineText, landed), ts, "")), recoveryIngestionProbe(config{}, room)) == nil {
+					t.Errorf("channel, short labels %t: the copy marked after %s is not found once a copy marked after %s was posted", env.short, landed, posted)
+				}
 			}
 			held := inboundRecoveryEntry{Inbound: msg, HeldAt: written, AliasSessionID: "s1", AliasBody: marked(alias, posted)}
-			if ingestionTranscriptProof(entry(marked(alias, landed), "alias"), recoveryIngestionProbe(config{}, held)) == nil {
+			if ingestionTranscriptProof(entry(marked(alias, landed)), recoveryIngestionProbe(config{}, held)) == nil {
 				t.Errorf("alias: the copy marked after %s is not found once a copy marked after %s was posted", landed, posted)
 			}
 		}
 	}
 	other := msg
 	other.Text = "another line"
-	if ingestionTranscriptProof(entry(lateLineText, "channel"), recoveryIngestionProbe(config{}, inboundRecoveryEntry{Inbound: other, HeldAt: written, TargetSessions: []string{"s1"}})) != nil {
-		t.Error("another text was taken for the line")
+	for _, env := range extmsgEnvelopes {
+		if ingestionTranscriptProof(entry(channelReminder(env, "C1", lateLineText, ts, "")), recoveryIngestionProbe(config{}, inboundRecoveryEntry{Inbound: other, HeldAt: written, TargetSessions: []string{"s1"}})) != nil {
+			t.Errorf("short labels %t: another text was taken for the line", env.short)
+		}
 	}
+}
+
+// channelReminder is a line of a channel as gc shows it to a session, under the
+// long or the short labels.
+func channelReminder(env extmsgEnvelope, channel, text, ts, root string) string {
+	return "<system-reminder>\n" + env.header("slack", channel) + "Example (human): " + text + env.footer(ts, root) + "\n\nReply here\n</system-reminder>"
 }
 
 // The journal, the carry to the next conversation and the delivery ledger each
@@ -288,7 +305,8 @@ func TestAMarkedCopyInADeferredBlockIsTheSameLine(t *testing.T) {
 	marked := func(text string) string { return markLateLine(ts, text, written.Add(5*time.Minute)) }
 	alias := renderAliasDispatch(config{}, testPending("C1", ts, lateLineText).inbound, "mayor")
 	for _, tc := range []struct{ kind, block, line string }{
-		{"extmsg", gcDeferredBlock(fakeExtmsgReminder("C1", "Afik", marked(lateLineText), ts, "")), lateLineText},
+		{"extmsg", gcDeferredBlock(channelReminder(extmsgEnvelopeLong, "C1", marked(lateLineText), ts, "")), lateLineText},
+		{"extmsg", gcDeferredBlock(channelReminder(extmsgEnvelopeShort, "C1", marked(lateLineText), ts, "")), lateLineText},
 		{"session", gcDeferredBlock(marked(alias)), alias},
 	} {
 		row := inboundJournalRecord{ProofKind: tc.kind, Channel: "C1", MessageTS: ts, PayloadSHA256: lineDigest(tc.line)}

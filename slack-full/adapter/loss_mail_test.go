@@ -232,11 +232,14 @@ func TestALineTheSessionHasIsNotGivenUp(t *testing.T) {
 		noRoute bool
 		newerGC bool          // it answers with the receipt of the post that landed
 		settled time.Duration // 0 = lost
+		// the transcript has gc's long labels, as before envelope_format
+		longLabels bool
 	}{
 		{name: "gc says that the first post landed", known: []string{"s1"}, has: "s1", newerGC: true, settled: time.Minute},
 		{name: "no route, and the session has it", known: []string{"s1"}, has: "s1", noRoute: true, settled: time.Minute},
 		{name: "no answer, and the session has it", known: []string{"s1"}, has: "s1", settled: 31 * time.Minute},
 		{name: "the session has a late copy", known: []string{"s1"}, has: "s1", copyAge: 12 * time.Minute, settled: 31 * time.Minute},
+		{name: "the session has a late copy under the long labels", known: []string{"s1"}, has: "s1", copyAge: 12 * time.Minute, settled: 31 * time.Minute, longLabels: true},
 		{name: "no route, and the session does not have it", known: []string{"s1"}, noRoute: true},
 		{name: "one of two sessions has it", known: []string{"s1", "s2"}, has: "s2", noRoute: true},
 		{name: "no session is known", has: "s1", noRoute: true},
@@ -251,7 +254,7 @@ func TestALineTheSessionHasIsNotGivenUp(t *testing.T) {
 					session = path.Base(session)
 					messages := []any{}
 					if session == tc.has && now.Sub(start) > tc.copyAge {
-						text := "<system-reminder>\nNew message in shared conversation slack/D1:\n\n- Example (human): " + markLateLine(line, "a line", start.Add(tc.copyAge)) + "\n\nMessage id: " + line + " (in thread " + root + ")\n\nReply here\n</system-reminder>"
+						text := channelReminder(extmsgEnvelope{short: !tc.longLabels}, "D1", markLateLine(line, "a line", start.Add(tc.copyAge)), line, root)
 						messages = append(messages, map[string]any{"type": "user", "uuid": "u1", "sessionId": "conversation-1",
 							"timestamp": start.Add(tc.copyAge + 5*time.Second), "message": map[string]any{"role": "user", "content": text}})
 					}

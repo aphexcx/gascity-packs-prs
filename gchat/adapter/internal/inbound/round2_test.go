@@ -317,8 +317,8 @@ func TestStuckHeadIsMailedOnceNamingTheMessagesBehindIt(t *testing.T) {
 }
 
 // F6 (ruling E): the read's sequence. A message mailed at two minutes as
-// waiting went on retrying, got "pending", and its receipt concluded pending
-// without member rows: unresolved, and at d4a95db one mail in all, which said
+// waiting went on retrying, got "pending", and its receipt concluded with a
+// terminal hold: unresolved, and at d4a95db one mail in all, which said
 // the adapter keeps trying. Wanted: exactly one second mail that says it has
 // ended and will not arrive, once across a restart too.
 func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
@@ -335,7 +335,7 @@ func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
 			rf.script(wire.Delivery{Status: "pending"})
 			rf.clock.Set(rf.change(t, messageName).NextAttempt)
 			rf.poll(t)
-			rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending"}})
+			rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending", Terminal: true}})
 			if restart == "before the second mail" {
 				if err := rf.p.Pass(context.Background()); err != nil {
 					t.Fatal(err)
@@ -351,7 +351,7 @@ func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
 				rf.poll(t)
 			}
 			c := rf.change(t, messageName)
-			if c.Status != "unresolved" || c.Reason != "receipt concluded with pending delivery" {
+			if c.Status != "unresolved" || c.Reason != "gc holds the delivery; operator attention" {
 				t.Fatalf("ended: %s %q", c.Status, c.Reason)
 			}
 			// A restart starts a new mail log: count the mails after the first.
@@ -372,7 +372,7 @@ func TestWaitingMessageThatEndsEarlyGetsOneSecondMail(t *testing.T) {
 			if !got[0].Ended || strings.Contains(got[0].Body, "will not arrive") {
 				t.Fatalf("second mail: ended %v, claims the message will not arrive:\n%s", got[0].Ended, got[0].Body)
 			}
-			for _, want := range []string{"stopped trying", "receipt concluded with pending delivery", "earlier mail", "will not deliver it again on its own", "gc gchat resolve " + messageName} {
+			for _, want := range []string{"stopped trying", "gc holds the delivery; operator attention", "earlier mail", "will not deliver it again on its own", "gc gchat resolve " + messageName} {
 				if !strings.Contains(body, want) {
 					t.Fatalf("second mail lacks %q:\n%s", want, body)
 				}
@@ -478,7 +478,7 @@ func TestEndMailIsNotShadowedByALostWaitingMail(t *testing.T) {
 	rf.script(wire.Delivery{Status: "pending"})
 	rf.clock.Set(rf.change(t, messageName).NextAttempt)
 	rf.poll(t)
-	rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending"}})
+	rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending", Terminal: true}})
 	rf.poll(t)
 	rf.clock.Add(2 * time.Minute)
 	rf.poll(t)

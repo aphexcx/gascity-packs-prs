@@ -144,6 +144,7 @@ func (s *Server) joinHTTP(w http.ResponseWriter, r *http.Request) {
 		result = joinResult{Result: "invalid_request", Message: err.Error()}
 	} else {
 		result = s.runJoin(r.Context(), input)
+		result.Message = s.hint(result.Message)
 	}
 	// Even a refused attempt gets a minimal audit. Malformed values never enter
 	// it: neither arbitrary request text nor a code passed as a bad argument.
@@ -210,7 +211,11 @@ const joinUnknownIdentity = "The identity is not known safely yet. Nothing chang
 func (s *Server) runJoin(ctx context.Context, input joinInput) joinResult {
 	cfg := s.configuration()
 	if cfg.Secrets.TokenSource != config.TokenSourceKeyholder {
-		return joinReply("not_available")
+		answer := joinReply("not_available")
+		if s.waitsForAccept(ctx, input.Space) {
+			answer.Message = acceptText
+		}
+		return answer
 	}
 	if input.Check {
 		_, failure := joinPermission(ctx, cfg) // Deliberately discard this token.
@@ -241,6 +246,9 @@ func (s *Server) runJoin(ctx context.Context, input joinInput) joinResult {
 		state = membership.State
 	}
 	answer := joinAnswer("read", state, err)
+	if s.refusedForAccept(ctx, input.Space, err) {
+		answer.Message = acceptText
+	}
 	if answer.Result != "" {
 		return answer
 	}
