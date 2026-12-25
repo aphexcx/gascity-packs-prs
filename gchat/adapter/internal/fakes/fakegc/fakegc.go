@@ -41,6 +41,17 @@ type Server struct {
 	// synchronized updates while clients are running.
 	Bindings       map[wire.Conversation]string
 	FailTranscript bool
+	// Seats names the agent bound to each conversation ID, as
+	// GET extmsg/bindings answers it. A conversation without one is unbound.
+	Seats map[string]string
+	// SessionLogs is each session's own log, oldest entry first, as
+	// GET session/{id}/transcript?format=raw answers it. A handoff replaces the
+	// slice. gc answers an empty raw log for a session whose log it cannot
+	// find, too. A session that is not in the map answers 404. Running is what
+	// GET session/{id} says of it. LogReads counts the reads.
+	SessionLogs map[string][]json.RawMessage
+	Running     map[string]bool
+	LogReads    int
 	// CityNotRunning models the supervisor serving before its city starts.
 	CityNotRunning bool
 	Now            func() time.Time
@@ -232,6 +243,20 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) >= 5 && parts[0] == "v0" && parts[1] == "city" && parts[3] == "session" && r.Method == http.MethodGet {
+		if len(parts) == 6 && parts[5] == "transcript" {
+			s.sessionLog(w, r, parts[4])
+			return
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.SessionLogs[parts[4]]; !ok || len(parts) != 5 {
+			fail(w, 404, "session not found")
+			return
+		}
+		respond(w, 200, map[string]any{"id": parts[4], "running": s.Running[parts[4]]})
+		return
+	}
 	if len(parts) < 5 || parts[0] != "v0" || parts[1] != "city" || parts[3] != "extmsg" {
 		fail(w, 404, "route not found")
 		return
@@ -310,6 +335,39 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.serveExtmsg(w, r, city, path, step)
 }
+
+// sessionLog answers the newest logPage entries, or those before the cursor,
+// as gc pages a log by its compactions.
+func (s *Server) sessionLog(w http.ResponseWriter, r *http.Request, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.LogReads++
+	log, ok := s.SessionLogs[id]
+	if !ok {
+		fail(w, 404, "session not found")
+		return
+	}
+	if r.URL.Query().Get("format") != "raw" {
+		// The default format leaves out what a session took in mid-turn.
+		respond(w, 200, map[string]any{"id": id, "format": "conversation", "turns": []any{}})
+		return
+	}
+	end := len(log)
+	if before := r.URL.Query().Get("before"); before != "" {
+		if _, err := fmt.Sscanf(before, "entry-%d", &end); err != nil || end < 0 || end > len(log) {
+			fail(w, 422, "unknown cursor")
+			return
+		}
+	}
+	start := max(0, end-logPage)
+	page := map[string]any{"has_older_messages": start > 0}
+	if start > 0 {
+		page["truncated_before_message"] = fmt.Sprintf("entry-%d", start)
+	}
+	respond(w, 200, map[string]any{"id": id, "format": "raw", "messages": append([]json.RawMessage{}, log[start:end]...), "pagination": page})
+}
+
+const logPage = 50
 
 // PostStep can reject before claiming, or delay or lose the response after
 // the claim decision. After runs outside the claim lock.
@@ -439,6 +497,17 @@ func (s *Server) serveExtmsg(w http.ResponseWriter, r *http.Request, city, path 
 		}
 		s.dedup[key] = response
 		respond(w, 200, response)
+	case path == "bindings" && r.Method == http.MethodGet:
+		q := r.URL.Query()
+		if q.Get("scope_id") != city || q.Get("provider") == "" || q.Get("account_id") == "" || q.Get("kind") == "" || q.Get("conversation_id") == "" {
+			fail(w, 400, "use session_id or conversation query fields, exclusively")
+			return
+		}
+		items := []map[string]any{}
+		if seat := s.Seats[q.Get("conversation_id")]; seat != "" {
+			items = append(items, map[string]any{"AgentName": seat, "SessionID": "", "SessionName": "", "Status": "active"})
+		}
+		respond(w, 200, map[string]any{"items": items, "total": len(items)})
 	case strings.HasPrefix(path, "inbound/receipts/") && r.Method == http.MethodGet:
 		id := strings.TrimPrefix(path, "inbound/receipts/")
 		receipt, ok := s.Receipts[id]

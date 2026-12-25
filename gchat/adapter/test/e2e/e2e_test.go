@@ -1213,8 +1213,37 @@ func scenariosDelivery(t *testing.T) {
 			})
 		}
 	})
-	t.Run("a receipt that ages out, a concluded receipt still pending, and a lost POST response each become an unresolved delivery that is never reposted on its own and that `resolve --accept` and `--replay` settle", func(t *testing.T) {
-		for i, kind := range []string{"aged out", "concluded pending", "lost POST"} {
+	t.Run("a message gc queued for a busy session is held over a restart of the service and settled by that session's log, with one turn", func(t *testing.T) {
+		f := newFixture(t)
+		f.ready()
+		f.gc.Configure(func(g *fakegc.Server) {
+			g.NextDelivery = "pending"
+			g.SessionLogs = map[string][]json.RawMessage{"example-session": {}}
+		})
+		m := f.emitMessage("spaces/dm", "for a busy session", "users/222")
+		eventually(t, 5*time.Second, func() bool { c := f.state().Changes[m.Name]; return c != nil && c.Status == "pending" })
+		r := wire.ReceiptResponse{State: "concluded", Delivery: wire.Delivery{Status: "pending", ExpectedBytes: 120,
+			Members: []wire.DeliveryMember{{SessionID: "example-session", Status: "pending", ExpectedBytes: 120}}}}
+		f.gc.SetReceipt(f.state().Changes[m.Name].ReceiptID, r)
+		eventually(t, 10*time.Second, func() bool { return !f.state().Changes[m.Name].QueuedAt.IsZero() })
+		var status struct{ Queued, Unresolved int }
+		f.request("/status", nil, &status)
+		if status.Queued != 1 || status.Unresolved != 0 {
+			t.Fatalf("held message in the status: %+v", status)
+		}
+		f.stop()
+		text := "<system-reminder>\nNew message in shared conversation gchat/spaces/dm:\n\n- Example (human): for a busy session\n\nMessage id: " + m.Name + "\n\nReply with the pack's command.\n</system-reminder>"
+		entry, err := json.Marshal(map[string]any{"type": "user", "timestamp": time.Now().UTC(), "message": map[string]any{"role": "user", "content": text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.gc.Configure(func(g *fakegc.Server) { g.SessionLogs["example-session"] = []json.RawMessage{entry} })
+		f.ready()
+		f.committed(m.Name)
+		f.turns(1)
+	})
+	t.Run("a receipt that ages out, a receipt concluded with a terminal hold, and a lost POST response each become an unresolved delivery that is never reposted on its own and that `resolve --accept` and `--replay` settle", func(t *testing.T) {
+		for i, kind := range []string{"aged out", "terminal hold", "lost POST"} {
 			t.Run(kind, func(t *testing.T) {
 				f := newFixture(t)
 				f.ready()
@@ -1234,7 +1263,7 @@ func scenariosDelivery(t *testing.T) {
 				if kind != "lost POST" {
 					eventually(t, 5*time.Second, func() bool { c := f.state().Changes[m.Name]; return c != nil && c.Status == "pending" })
 					r := wire.ReceiptResponse{State: "concluded"}
-					r.Delivery.Status = "pending"
+					r.Delivery.Status, r.Delivery.Terminal = "pending", true
 					if kind == "aged out" {
 						// The receipt concludes and expires during an outage. Stop
 						// polling before exposing its terminal state, so a legitimate
