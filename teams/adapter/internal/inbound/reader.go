@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ type Status struct {
 	Confirmed   time.Time `json:"last_confirmed,omitzero"`    // the last good POST or PATCH
 	FailedAt    time.Time `json:"renewal_failed_at,omitzero"` // the last failed one
 	Failure     string    `json:"renewal_failure,omitempty"`
+	NotHearing  string    `json:"not_hearing,omitempty"`      // why, in plain words
+	Since       time.Time `json:"not_hearing_since,omitzero"` // not known when nothing was ever confirmed
 	LastNotice  time.Time `json:"last_notice,omitzero"`
 	LastAck     time.Time `json:"last_ack,omitzero"`
 	Held        int       `json:"held"`
@@ -52,9 +55,11 @@ type Reader struct {
 	path, me, bearer string
 	account          token.Account
 	registered       bool
-	failed, answered bool // this cycle's renewal
+	answered         bool          // a renewal has answered what lay in this inbox
+	wait             time.Duration // what Microsoft's last refusal asked for
 	now              func() time.Time
 	isRoot           func(fs.FileInfo) bool
+	sync             func(*os.File) error // tests of many hours leave it out
 	s                state
 	key              *rsa.PrivateKey
 	keys             keySet
@@ -63,15 +68,27 @@ type Reader struct {
 }
 
 func New(cfg config.Config, source *token.Source, log *slog.Logger) *Reader {
-	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, isRoot: ownedByRoot,
+	return &Reader{cfg: cfg, source: source, log: log, now: time.Now, isRoot: ownedByRoot, sync: (*os.File).Sync,
 		path: filepath.Join(filepath.Dir(cfg.StateFile), "inbound.json"), keys: keySet{endpoint: signingKeys},
 		status: Status{Enabled: cfg.GatewayURL != "" && cfg.Credential != ""}}
 }
 
+// Status is worked out when it is asked for, so that a reader at a standstill
+// does not go on saying that it hears.
 func (r *Reader) Status() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.status
+	st := r.status
+	st.NotHearing, st.Since = "", time.Time{}
+	switch {
+	case !st.Enabled || !st.Enrolled || !r.silent(st.Confirmed):
+	case st.Confirmed.IsZero():
+		st.NotHearing = "Microsoft has not confirmed a subscription yet; messages may not arrive"
+	default:
+		st.NotHearing = "Microsoft has not confirmed the subscription since " + st.Confirmed.Format(time.RFC3339) + "; messages may not arrive"
+		st.Since = st.Confirmed.Add(quietAfter)
+	}
+	return st
 }
 
 func (r *Reader) cycle(ctx context.Context) (err error) {
@@ -79,9 +96,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if !st.Enabled {
 		return nil
 	}
-	r.failed = false
-	defer func() {
-		st.Stalled = err != nil || r.s.Owed
+	show := func() {
 		st.Confirmed, st.FailedAt, st.Failure = r.s.Confirmed, r.s.RenewalFailed, r.s.RenewalFailure
 		st.LastNotice, st.LastAck, st.Expires = r.s.LastNotice, r.s.LastAck, r.s.Expires
 		st.Waiting, st.Kept, st.Unconfirmed = len(r.s.Waiting), len(r.s.Kept), r.s.Unconfirmed
@@ -95,17 +110,16 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		r.mu.Lock()
 		r.status = st
 		r.mu.Unlock()
+	}
+	defer func() {
+		st.Stalled = err != nil || r.s.Owed
+		show()
 	}()
 	cred, err := credential(r.cfg)
 	st.Enrolled = err == nil
 	if err != nil {
 		return err
 	}
-	// The rest of a first cycle can take a minute. The status says enrolled
-	// as soon as it is so.
-	r.mu.Lock()
-	r.status.Enrolled = true
-	r.mu.Unlock()
 	if r.bearer != cred {
 		r.registered = false
 		r.bearer = cred
@@ -113,6 +127,9 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err = r.load(); err != nil {
 		return err
 	}
+	// The rest of a first cycle can take a minute. The status says at once
+	// that the box is enrolled, and when it was last confirmed.
+	show()
 	if !validBase(r.cfg.GCBase) || r.cfg.City == "" {
 		return errRemote
 	}
@@ -122,6 +139,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err = r.maintain(ctx); err != nil {
 		return err
 	}
+	show()
 	if r.now().Sub(r.s.LastRead) > 4*time.Hour && !r.s.LastGap.After(r.s.LastRead) {
 		r.s.Gap = true
 	}

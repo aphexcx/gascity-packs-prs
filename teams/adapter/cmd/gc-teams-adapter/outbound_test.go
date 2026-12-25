@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,7 @@ type box struct {
 	reject       atomic.Bool
 	logs         testLogs
 	mails        mails
+	env          map[string]string // more keys for the next start
 }
 
 type testLogs struct {
@@ -80,7 +82,9 @@ func startBox(t *testing.T, graph http.HandlerFunc) *box {
 	mux := http.NewServeMux()
 	u, _ := url.Parse("http://teams")
 	p := httputil.NewSingleHostReverseProxy(u)
-	p.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+	// A new connection for each request. A kept one can belong to the service
+	// that a test has just stopped, and the request then ends as HTTP 502.
+	p.Transport = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", b.socket)
 	}}
 	mux.Handle(proxyPath+"/", http.StripPrefix(proxyPath, p))
@@ -124,9 +128,11 @@ func (b *box) start() { b.startIn("ready") }
 
 func (b *box) startIn(state string) {
 	t := b.t
-	cfg := mustConfig(t, map[string]string{"TEAMS_KEYHOLDER_SOCKET": b.kh.Socket, "GC_SERVICE_SOCKET": b.socket,
+	values := map[string]string{"TEAMS_KEYHOLDER_SOCKET": b.kh.Socket, "GC_SERVICE_SOCKET": b.socket,
 		"TEAMS_STATE_FILE": filepath.Join(filepath.Dir(b.socket), "state.json"), "TEAMS_GRAPH_API_BASE": b.graph.URL,
-		"GC_API_BASE_URL": b.proxy.URL, "GC_SERVICE_URL_PREFIX": proxyPath})
+		"GC_API_BASE_URL": b.proxy.URL, "GC_SERVICE_URL_PREFIX": proxyPath}
+	maps.Copy(values, b.env)
+	cfg := mustConfig(t, values)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {

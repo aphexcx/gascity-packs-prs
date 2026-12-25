@@ -21,7 +21,8 @@ hands incoming messages to gc.
 - The adapter asks the key holder for a token at start and again five
   minutes before each one expires. Its state is `initializing` until the
   first token, `ready` while tokens come, and `needs-sign-in` while the key
-  holder refuses the sign-in. `/healthz` always answers 200 (with
+  holder refuses the sign-in. `gc teams status` has a fourth word,
+  `not-hearing` (see [Inbound](#inbound)). `/healthz` always answers 200 (with
   `X-GC-Health: ok` only when ready), so a box with no sign-in yet keeps the
   service up instead of restarting it.
 - In `needs-sign-in` the adapter asks again every 30 seconds and leaves the
@@ -82,11 +83,15 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
   the account the key holder signs in as, the client id and tenant of the
   app registration it signs in through, and a lapse the key holder recorded.
   Outbound status includes sent and queued counts and the last error.
-  Inbound status shows enrollment, subscription expiry, last notice and ack,
-  held and dropped POSTs at the ingress, and what the reader has waiting at
-  gc, keeps behind a draft, could not confirm and dropped.
+  Inbound status shows enrollment, subscription expiry, when Microsoft last
+  confirmed it, the last failed renewal, last notice and ack, held and
+  dropped POSTs at the ingress, and what the reader has waiting at gc, keeps
+  behind a draft, could not confirm and dropped. The state is `not-hearing`
+  when the sign-in is good and messages may not arrive (see
+  [Inbound](#inbound)).
 - `gc doctor` runs the `teams` row: the secrets file and its key, `auth
-  --check`, and the service's state, which must be `ready`.
+  --check`, and the service's state, which must be `ready`. When it is not,
+  the row fails with the state's reason.
 
 ## Sending in a chat
 
@@ -242,8 +247,47 @@ subscription, chat cursors, drop counts, the receipts of messages that gc
 is still working on and the last 16,384 delivery results. Preserve this
 file across restarts and moves. The reader registers the clientState hash
 before subscribing to creates, edits and deletes in the signed-in user's
-chats. It requests 23 hours and renews with two hours left. A replacement
-keeps the old hash registered for four hours.
+chats. It requests 23 hours. A replacement keeps the old hash registered for
+four hours.
+
+Microsoft asks from time to time that a subscription be confirmed. If nobody
+does it, "eventually change notification delivery pauses", and what people
+write in the pause is never announced
+([lifecycle notifications](https://learn.microsoft.com/graph/change-notifications-lifecycle-events)).
+Microsoft gives no figure. On a test box the silence began about an hour
+after the last confirmation (one measurement, 2026-12-25). One `PATCH` with a
+new date confirms and renews, and the reader sends it
+
+- at the latest 30 minutes after the last good `POST` or `PATCH`;
+- when the key holder has served a newer token than the one of that call. The
+  reader looks every 20 seconds while it is not reading, so an idle one
+  renews within a minute;
+- on every `reauthorizationRequired` notice that passes the checks below, and
+  with two hours or less left.
+
+It never calls `/reauthorize`: Microsoft asks not to mix the two calls. HTTP
+404 means that the subscription is gone, and the reader makes a new one. Any
+other failure is logged and shown by `gc teams status` with its time and the
+HTTP status, or `no answer`, `not sent` or `answer without a subscription`.
+The inbox is read all the same. The renewal is tried again after 30 seconds,
+or after the time that Microsoft's answer names, up to an hour. Wakes do not
+make the tries more frequent. The times of the last good and the last failed
+call are in `inbound.json`, so a restart knows them. A file from an older
+version has none, and the first cycle renews at once.
+
+When the last good call is more than 45 minutes old, or there was none yet,
+the box may not hear. The 45 minutes are this pack's figure, a quarter of an
+hour before the silence on the test box. `gc teams status` then says
+`not-hearing` in place of `ready`, with the reason and the time, and `gc
+doctor` fails with the same words. Sending does not change: the health
+header, the registration with gc and every send go by the sign-in alone.
+
+After such a time the reader looks for what was written meanwhile. In the
+cycle of the renewal it reads every chat it knows from its cursor, and it
+lists the chats once more to find one that began in between, at most once
+between two daily looks. The chats to read stay on disk until each is read,
+so a failure of gc or Graph delays a message and does not lose it. A message
+that a late notice also names is handed to gc once.
 
 The box checks the state, signed validation tokens and content signature,
 decrypts locally and sends plain text to gc with an item of the form
@@ -258,10 +302,28 @@ unverified members, are `external`. The reader skips the account's own
 messages and system events. It names attachments and reactions without
 downloading them.
 
+A notice that fails a check is one line in the log, `Teams item dropped`, in
+fixed words. `reason` names the check, among them `item shape`, `clientState`,
+`company absent`, `company not ours`, `token list shape`, `token missing`, `token
+unreadable`, `token key or signature`, `token time`, `token audience`, `token
+company`, `token issuer or version` and `token publisher`. `kind` is
+`lifecycle` or `notification`. A lifecycle line also names the event, says
+which of the five fields on Microsoft's page were there and whether a token
+list was, and counts the other fields. No value from the notice is logged,
+and no name of a field that is not one of the five.
+
+On a test box a notice that was most likely Microsoft's request to confirm
+failed one of these checks, twice, in a version that did not log which. The
+code leaves four causes: no company, another spelling of it, the shape of the
+token list, or a token that fails. The reader does not need that request,
+because it confirms by its own clock, and the log names the cause the next
+time.
+
 The reader drains the inbox at startup, on a WebSocket wake and every five
 minutes. It reads the affected chat from its saved cursor and discovers
-active chats at most once per 24 hours. A replacement or more than four
-hours away triggers catch-up for known chats. A new installation starts
+active chats once per 24 hours, and once more after a time in which the box
+may not have heard. A replacement or more than four hours without a complete
+read triggers catch-up for known chats. A new installation starts
 at the time it first creates local state. For a retired certificate the
 reader fetches the named resource from Graph.
 
@@ -307,7 +369,7 @@ kept message in the chat's history. See
 ## Not built yet
 
 - Reaction handling and file downloads.
-- The doctor and owner-page lines for a lapsed sign-in and stalled notices.
+- The owner-page lines for a lapsed sign-in and for a box that does not hear.
 - The owner page's connect step, where the admin signs the account in.
 - The customer's set-up page for the steps above.
 

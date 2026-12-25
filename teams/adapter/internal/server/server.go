@@ -17,6 +17,12 @@ import (
 	"teams-adapter/internal/token"
 )
 
+// NotHearing is what /status says in place of "ready" while Microsoft has not
+// confirmed the subscription. Health, the registration with gc and the sends
+// go by the sign-in alone: such a box can still answer, and a restart would
+// not help it.
+const NotHearing token.State = "not-hearing"
+
 // Health is the /healthz body.
 type Health struct {
 	State  token.State `json:"state"`
@@ -52,11 +58,18 @@ func WithInbound(status func() token.Status, reader func() inbound.Status, city 
 		if sender != nil {
 			st = sender.Status()
 		}
+		signIn, in := status(), reader()
+		if signIn.State == token.Ready && in.NotHearing != "" {
+			signIn.State, signIn.Reason = NotHearing, in.NotHearing
+			if !in.Since.IsZero() {
+				signIn.Since = in.Since
+			}
+		}
 		respond(w, struct {
 			token.Status
 			Inbound  inbound.Status  `json:"inbound"`
 			Outbound outbound.Status `json:"outbound"`
-		}{status(), reader(), st})
+		}{signIn, in, st})
 	})
 	return mux
 }

@@ -1,13 +1,17 @@
 package inbound
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -16,6 +20,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"teams-adapter/internal/config"
 	"teams-adapter/internal/keyholder"
@@ -54,10 +60,16 @@ type confirmation struct {
 	token string
 }
 
-// quiet is a Microsoft that stops storing notices when the token of the last
-// good POST or PATCH has ended, or an hour after that call, and starts again
-// at the next good one. The real reader and the real token source run against
-// it, on the fake clock of a synctest bubble.
+// patience is how long this Microsoft goes on after a good POST or PATCH.
+// Microsoft names no figure. A test box heard a line 59:39 after the last
+// confirmation and none 64:39 after it (2026-12-25, measured once).
+const patience = time.Hour
+
+// quiet is a Microsoft that stops storing notices when nobody has confirmed
+// the subscription for its patience, and starts again at the next good POST
+// or PATCH. The end of the access token does not matter to it. The real
+// reader and the real token source run against it, on the fake clock of a
+// synctest bubble.
 type quiet struct {
 	*fixture
 	holder    *holder
@@ -65,7 +77,12 @@ type quiet struct {
 	confirmed []confirmation
 	tried     []time.Time
 	hang      string // Microsoft takes this call and never answers
+	wakes     bool   // the wake socket works from the next connection on
+	wake      func()
 	lines     int
+	missed    []object // lines written while Microsoft was quiet
+	late      bool     // it still sends a notice of the first of them, once it is confirmed
+	lateRows  int
 	stop      func()
 }
 
@@ -74,10 +91,14 @@ func (q *quiet) RoundTrip(req *http.Request) (*http.Response, error) {
 	event := req.Method + " " + req.URL.Path
 	rec := httptest.NewRecorder()
 	if event == "GET /v1/wake" {
+		if q.wakes {
+			return q.socket(req)
+		}
 		rec.WriteHeader(http.StatusServiceUnavailable) // the safety read alone
 		return rec.Result(), nil
 	}
 	if event == q.hang {
+		httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
 		<-req.Context().Done()
 		return nil, req.Context().Err()
 	}
@@ -87,18 +108,48 @@ func (q *quiet) RoundTrip(req *http.Request) (*http.Response, error) {
 		q.tried = append(q.tried, time.Now())
 		if rec.Code == http.StatusOK {
 			name := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
-			ms, err := strconv.ParseInt(name, 10, 64)
-			if err != nil {
-				q.t.Error("not a token of the key holder")
-			}
 			q.confirmed = append(q.confirmed, confirmation{time.Now(), name})
-			q.until = time.UnixMilli(ms)
-			if hour := time.Now().Add(time.Hour); hour.Before(q.until) {
-				q.until = hour
+			q.until = time.Now().Add(patience)
+			if q.late && len(q.missed) > 0 {
+				q.lateRows++
+				q.notice(1000+q.lateRows, q.missed[0], "created")
 			}
+			q.missed = nil
 		}
 	}
 	return rec.Result(), nil
+}
+
+type hijacked struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (h hijacked) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
+}
+
+// socket is the ingress's end of the wake socket, over a pipe in memory.
+func (q *quiet) socket(req *http.Request) (*http.Response, error) {
+	client, server := net.Pipe()
+	rec := httptest.NewRecorder()
+	conn, err := websocket.Accept(hijacked{rec, server}, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	q.wake = func() { _ = conn.Write(ctx, websocket.MessageText, []byte("wake")) }
+	go func() {
+		defer conn.CloseNow()
+		for {
+			if _, _, err := conn.Read(ctx); err != nil || conn.Write(ctx, websocket.MessageText, []byte("pong")) != nil {
+				return
+			}
+		}
+	}()
+	res := rec.Result()
+	res.Body = client
+	return res, nil
 }
 
 // inQuiet runs a test in a bubble whose first token has first left to live.
@@ -126,6 +177,7 @@ func inQuiet(t *testing.T, first, life time.Duration, test func(*quiet)) {
 func (q *quiet) start() {
 	q.restart()
 	q.r.now = time.Now
+	q.r.sync = func(*os.File) error { return nil }
 	ctx, cancel := context.WithCancel(context.Background())
 	var done sync.WaitGroup
 	done.Go(func() { q.src.Run(ctx) })
@@ -151,6 +203,8 @@ func (q *quiet) line() {
 	q.messages = append(q.messages, m)
 	if q.hears() {
 		q.notice(q.lines, m, "created")
+	} else {
+		q.missed = append(q.missed, m)
 	}
 }
 
@@ -258,8 +312,11 @@ func TestRestartKnowsTheLastRenewal(t *testing.T) {
 func TestFailedRenewalIsTriedOnceACycle(t *testing.T) {
 	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
 		q.pass(25 * time.Minute)
-		q.fail, q.tried = renew, nil
+		q.fail, q.tried, q.events = renew, nil, nil
 		q.pass(15 * time.Minute)
+		if n := q.count("GET /v1/status"); n > 26 || q.words()["retrying"] != true {
+			t.Errorf("%d reads of the inbox, status %v", n, q.words())
+		}
 		q.line()
 		q.pass(time.Minute)
 		if got := q.arrived(); !slices.Equal(got, numbers(1)) {
@@ -281,27 +338,94 @@ func TestFailedRenewalIsTriedOnceACycle(t *testing.T) {
 	})
 }
 
+// The chat is lively while Microsoft refuses the renewal: a wake comes every
+// five seconds. The inbox is read at each, and Microsoft is not asked more
+// often for it.
+func TestWakesDoNotMultiplyFailedRenewals(t *testing.T) {
+	for _, tc := range []struct {
+		name, after string
+		code        int
+		from, to    int
+	}{{"503", "", 503, 15, 20}, {"429 that names five minutes", "300", 429, 2, 3}} {
+		t.Run(tc.name, func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				q.wakes = true
+				q.pass(28 * time.Minute)
+				q.fail, q.failCode, q.after = renew, tc.code, tc.after
+				q.pass(2 * time.Minute)
+				if len(q.tried) == 0 || q.wake == nil {
+					t.Fatal("no failed renewal, or no wake socket")
+				}
+				q.tried, q.events = nil, nil
+				for i := range 120 {
+					if i%20 == 0 {
+						q.line()
+					}
+					q.wake()
+					q.pass(5 * time.Second)
+					if got := len(q.arrived()); got != q.lines {
+						t.Fatalf("%d of %d lines five seconds after a wake", got, q.lines)
+					}
+				}
+				t.Logf("ten minutes: %d reads of the inbox, %d renewals tried", q.count("GET /v1/status"), len(q.tried))
+				if n := len(q.tried); n < tc.from || n > tc.to || q.count("GET /v1/status") < 120 {
+					t.Errorf("%d tries, want %d to %d", n, tc.from, tc.to)
+				}
+			})
+		})
+	}
+}
+
+// A renewal that never left the box is not one without an answer.
+func TestARenewalThatWasNotSent(t *testing.T) {
+	f := setup(t)
+	f.now = f.now.Add(40 * time.Minute)
+	f.poll()
+	f.r.cfg.GraphBase = "http://127.0.0.1:1"
+	f.now = f.now.Add(40 * time.Minute)
+	_ = f.r.cycle(t.Context())
+	if got := f.words()["renewal_failure"]; got != "not sent" {
+		t.Errorf("the status says %v", got)
+	}
+}
+
 func TestSilentMicrosoftDoesNotHoldUpTheReading(t *testing.T) {
 	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
 		q.pass(25 * time.Minute)
 		q.hang = renew
-		q.pass(10 * time.Minute)
+		q.pass(9*time.Minute + 10*time.Second)
 		q.line()
-		q.pass(time.Minute + 5*time.Second)
+		q.pass(time.Minute + time.Second)
 		if got := q.arrived(); !slices.Equal(got, numbers(1)) || q.words()["renewal_failure"] != "no answer" {
 			t.Errorf("gc got %v, status %v", got, q.words())
 		}
 	})
 }
 
-// The date Microsoft grants stays near the end. The renewals do not become
-// more frequent than the reader's own five minutes.
+// The service is stopped while Microsoft has its call.
+func TestAStopIsNoFailedRenewal(t *testing.T) {
+	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+		q.pass(28 * time.Minute)
+		q.hang = renew
+		q.pass(time.Minute + 25*time.Second)
+		if q.count(renew) != 0 || q.words()["last_confirmed"] == nil {
+			t.Fatal("not in the call")
+		}
+		q.stop()
+		if s := q.words(); s["renewal_failure"] != nil || strings.Contains(q.log.String(), "not renewed") {
+			t.Errorf("status %v, log %s", s, q.log.String())
+		}
+	})
+}
+
+// The date Microsoft grants is always near. The subscription is renewed in
+// time and never made anew, and not at every look.
 func TestShortDateIsNoStormOfRenewals(t *testing.T) {
 	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
-		q.grant = time.Hour
+		q.grant = 15 * time.Minute
 		q.pass(2 * time.Hour)
-		if n := len(q.confirmed); n < 4 || n > 25 {
-			t.Errorf("%d calls in two hours", n)
+		if n := len(q.confirmed); n > 25 || q.count(create) != 1 {
+			t.Errorf("%d calls in two hours, %d of them POST", n, q.count(create))
 		}
 	})
 }
@@ -310,14 +434,16 @@ func TestFailedRenewalDoesNotStopTheReading(t *testing.T) {
 	for name, tc := range map[string]struct {
 		code int
 		want string
-	}{"503": {503, "HTTP 503"}, "429": {429, "HTTP 429"}, "no answer": {0, "no answer"}} {
+	}{"503": {503, "HTTP 503"}, "429": {429, "HTTP 429"}, "no answer": {0, "no answer"}, "past date": {-1, "answer without a subscription"}} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
 			f.now = f.now.Add(22 * time.Hour) // two hours or less are left
 			f.fail, f.failCode = renew, tc.code
-			if tc.code == 0 {
-				f.fail = ""
-				f.drop = renew
+			switch tc.code {
+			case 0:
+				f.fail, f.drop = "", renew
+			case -1:
+				f.fail, f.grant = "", -time.Second
 			}
 			f.events = nil
 			f.notice(1, f.message("41"), "created")
@@ -342,7 +468,7 @@ func TestFailedRenewalDoesNotStopTheReading(t *testing.T) {
 			f.restart()
 			f.now = f.now.Add(30 * time.Second)
 			failed := f.now.Add(-30 * time.Second).Format(time.RFC3339)
-			f.fail, f.drop, f.events = "", "", nil
+			f.fail, f.drop, f.grant, f.events = "", "", 0, nil
 			f.poll()
 			f.poll()
 			s = f.words()
