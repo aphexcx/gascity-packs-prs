@@ -7,12 +7,14 @@ usage='Usage: gc gchat owners [--account NAME] | gc gchat owners --remove users/
 gchat_next=false
 for arg do
     if [ "$gchat_next" = true ]; then
+        case $arg in ''|-*) gchat_die '--account requires a value' ;; esac
         account=$arg
         gchat_next=false
     elif [ "$arg" = --account ]; then
         gchat_next=true
     fi
 done
+[ "$gchat_next" = false ] || gchat_die '--account requires a value'
 # Asked to add, with any other flag, it asks nothing and changes nothing:
 # a new owner comes by a code from the owner page alone.
 for arg do

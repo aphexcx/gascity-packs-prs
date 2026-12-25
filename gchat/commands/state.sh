@@ -8,6 +8,7 @@ if [ "${1:-}" = --account ]; then
     account=$2
     shift 2
 fi
+for arg do [ "$arg" != --account ] || gchat_die '--account NAME comes first'; done
 action=${1:-}
 case $action in
     restore)

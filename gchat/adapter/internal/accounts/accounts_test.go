@@ -50,7 +50,7 @@ func TestACityWithOneAccountHasNoFolder(t *testing.T) {
 	if err := b.Announce(account("one", "users/1")); err != nil {
 		t.Fatal(err)
 	}
-	b.Wrote("", thread, time.Now(), b.Peers())
+	b.Wrote("", thread, time.Now())
 	if !tell(t, b, "users/1", Message{Name: message, Thread: thread}) {
 		t.Fatal("the only account did not tell its message")
 	}
@@ -134,19 +134,25 @@ func TestTheAccountItIsMeantForTellsIt(t *testing.T) {
 			t.Parallel()
 			first, second := two(t)
 			if tc.spoke {
-				first.Wrote("", thread, time.Unix(100, 0), first.Peers())
-				second.Wrote("", thread, time.Unix(200, 0), second.Peers())
-				first.Wrote("", thread, time.Unix(150, 0), first.Peers()) // seen late, written before
+				first.Wrote("", thread, time.Unix(100, 0))
+				second.Wrote("", thread, time.Unix(200, 0))
+				first.Wrote("", thread, time.Unix(150, 0)) // seen late, written before
 			}
 			m := Message{Name: message, Thread: thread, Tagged: tc.tagged}
 			answer := make(chan bool, 1)
 			go func() { answer <- tell(t, first, "users/1", m) }()
+			// On a busy machine an answer at once is not quick, but it comes
+			// before the end of a wait.
+			patience := yieldFor - 500*time.Millisecond
+			if tc.wait {
+				patience = 300 * time.Millisecond
+			}
 			select {
 			case told := <-answer:
 				if tc.wait || !told {
 					t.Fatalf("answered at once: %v", told)
 				}
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(patience):
 				if !tc.wait {
 					t.Fatal("it waits for nobody's sake")
 				}
@@ -176,7 +182,7 @@ func TestTheSecondAccountLeavesAnOpenMessageToTheFirst(t *testing.T) {
 		{"the first is too slow", nil, yieldFor + time.Second, true, false},
 		{"the first is down", nil, 0, true, false},
 		{"the second wrote in the thread last", func(_, second *Book, _ *Message) {
-			second.Wrote("", thread, time.Unix(200, 0), second.Peers())
+			second.Wrote("", thread, time.Unix(200, 0))
 		}, 0, true, true},
 		{"the first is not in the room", func(first, _ *Book, _ *Message) {
 			a := account("one", "users/1")
@@ -369,7 +375,7 @@ func TestOnlyPrivateFilesAndOldOnesGo(t *testing.T) {
 		}
 	}
 	first.now = func() time.Time { return now.Add(25 * time.Hour) }
-	second.Wrote("", thread, now, second.Peers())
+	second.Wrote("", thread, now)
 	var files []string
 	announce := func() {
 		if err := first.Announce(account("one", "users/1")); err != nil {
@@ -412,7 +418,7 @@ func TestANameThatIsNoFileNameIsToldAndNotWritten(t *testing.T) {
 
 func TestAnAccountsOwnPostIsItsOwnToAnswerBy(t *testing.T) {
 	first, second := two(t)
-	first.Wrote(message, thread, time.Now(), first.Peers())
+	first.Wrote(message, thread, time.Now())
 	if got := first.read("told/room/one.two"); got != "gchat" {
 		t.Fatalf("the post is held for %q", got)
 	}
@@ -442,12 +448,12 @@ func TestNoNameAndNoLinkLeadsOutOfTheFolder(t *testing.T) {
 	}
 	warned := 0
 	first.warn = func(string) { warned++ }
-	first.Wrote("spaces/linked/messages/topic", "spaces/linked/threads/topic", time.Now(), first.Peers())
+	first.Wrote("spaces/linked/messages/topic", "spaces/linked/threads/topic", time.Now())
 	if warned != 1 {
 		t.Fatal("a write that the folder refused was not reported")
 	}
 	for _, name := range []string{"spaces/../threads/topic", "spaces/room/threads/..", "spaces/room/threads/a/../../../x", "spaces/" + outside + "/threads/topic"} {
-		first.Wrote(name, name, time.Now(), first.Peers())
+		first.Wrote(name, name, time.Now())
 	}
 	first.prune(time.Now().Add(-keep))
 	info, err := os.Stat(victim)
@@ -462,5 +468,67 @@ func TestNoNameAndNoLinkLeadsOutOfTheFolder(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Join(first.dir, "spoke")); len(left) != 1 {
 		t.Fatalf("a refused name left something: %v", left)
+	}
+}
+
+// A refused service is no account of the city: nobody counts it, and the first
+// one goes on writing down what it tells, for the day the second one is right.
+func TestARefusedServiceIsNoAccountAndMissesNothing(t *testing.T) {
+	for name, stop := range map[string]func(*Book) error{
+		"a setting both have": func(b *Book) error { return b.Announce(account("one", "users/2")) },
+		"it ended by itself":  func(b *Book) error { b.Stopped(); return errors.New("ended") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, second := two(t)
+			if err := stop(second); err == nil {
+				t.Fatal("it was not refused")
+			}
+			if left := first.Peers(); len(left) != 0 {
+				t.Fatalf("the first service still counts %+v", left)
+			}
+			if !tell(t, first, "users/1", Message{Name: message}) {
+				t.Fatal("the first did not tell its message")
+			}
+			if err := second.Announce(account("two", "users/2")); err != nil {
+				t.Fatal(err)
+			}
+			if tell(t, second, "users/2", Message{Name: message}) {
+				t.Fatal("the corrected second service told it again")
+			}
+			if len(first.Peers()) != 1 {
+				t.Fatal("the corrected service does not count")
+			}
+		})
+	}
+}
+
+func TestAServiceThatStillWaitsIsNotWaitedFor(t *testing.T) {
+	first, second := two(t)
+	waiting := account("two", "users/2")
+	waiting.Idle = Waiting
+	if err := second.Announce(waiting); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if !tell(t, first, "users/1", Message{Name: message, Tagged: []string{"users/2"}}) || time.Since(began) > yieldFor/2 {
+		t.Fatalf("the first waited %s for a service that does not run yet", time.Since(began))
+	}
+}
+
+// The first service comes back and writes down its past: it is not ready, and
+// still it is not a service that is gone, whose messages the other takes over.
+func TestAFirstServiceThatIsNotReadyKeepsItsMessages(t *testing.T) {
+	first, second := two(t)
+	self := account("one", "users/1")
+	self.Idle = Waiting
+	if err := first.Announce(self); err != nil {
+		t.Fatal(err)
+	}
+	first.Wrote(message, "", time.Time{})
+	if peers := second.Peers(); len(peers) != 1 || peers[0].Runs() {
+		t.Fatalf("it counts as ready: %+v", peers)
+	}
+	if tell(t, second, "users/2", Message{Name: message}) {
+		t.Fatal("told twice")
 	}
 }

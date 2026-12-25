@@ -18,6 +18,7 @@ if [ -f "$gchat_accounts_dir/$gchat_asked.json" ]; then account=$(gchat_names "$
 if [ "$gchat_asked" != gchat ] && [ -z "$account" ]; then
     gchat_die "the service $gchat_asked has not started; see gc service list and its log"
 fi
+gchat_own_paths
 gchat_load_env
 credential=GCHAT_OAUTH_CLIENT_FILE
 [ "${GCHAT_TOKEN_SOURCE:-oauth}" = keyholder ] && credential=GCHAT_KEYHOLDER_SOCKET

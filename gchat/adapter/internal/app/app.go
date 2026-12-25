@@ -65,7 +65,8 @@ type application struct {
 	accounts              *accounts.Book
 	clashWarned           atomic.Bool
 	announceMu            sync.Mutex // excludes a second announce, and guards met
-	met                   bool       // the first service knows of a second one
+	met                   bool       // the first service has written its past into the shared folder
+	waits                 bool       // a second service has not met the first yet; set before the workers start
 	cfg                   *config.Config
 	opts                  Options
 	log                   *slog.Logger
@@ -229,6 +230,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) error
 	// first durable checkpoint. The original path is immutable across reloads.
 	if workerStopped && shutdownCtx.Err() == nil {
 		result = errors.Join(result, a.saveShutdownState(cfg.Endpoints.StateFile))
+	}
+	if result != nil && ctx.Err() == nil {
+		a.accounts.Stopped() // by itself, not by a restart
 	}
 	return result
 }
@@ -487,6 +491,10 @@ func (a *application) run(ctx context.Context) error {
 			if errors.Is(err, errIdentityChanged) {
 				start()
 				continue
+			}
+			var setting *accounts.SettingError
+			if errors.As(err, &setting) {
+				return err
 			}
 			bounded := false
 			if credentialsError(err) && source.State() == token.Ready {

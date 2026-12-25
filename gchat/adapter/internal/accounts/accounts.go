@@ -9,7 +9,9 @@
 //
 // It holds names and ids, never a secret, a text or an address. The first
 // service (DefaultService) makes and writes nothing until a second one has
-// put its own file there, so a city with one account has no such folder.
+// put its own file there, so a city with one account has no such folder. From
+// then on it writes for as long as the folder is there, also while the second
+// one is stopped: that one can come back, and must not tell a message again.
 package accounts
 
 import (
@@ -64,9 +66,19 @@ type Account struct {
 	Spaces       []string `json:"spaces"`
 	// Mentions are the spaces of these whose other messages it leaves alone.
 	Mentions []string `json:"mentions,omitempty"`
+	// Idle is empty for a service that runs. It is Waiting for a second one
+	// until it has met the first, and for the first one while it writes down its
+	// past. It is stopped for a second one that was refused or ended with an
+	// error: that one keeps its file, by which gc gchat auth --account finds it.
+	Idle string `json:"idle,omitempty"`
 
 	seen time.Time
 }
+
+const (
+	Waiting = "waiting"
+	stopped = "stopped"
+)
 
 // Book is one service's view of the shared folder.
 type Book struct {
@@ -75,6 +87,7 @@ type Book struct {
 	warn         func(string)
 
 	mu       sync.Mutex
+	self     Account
 	written  []byte
 	writtenT time.Time
 	pruned   time.Time
@@ -95,6 +108,19 @@ func Open(city, service string, warn func(string)) *Book {
 // First reports whether this is the gchat pack's own service.
 func (b *Book) First() bool { return b == nil || b.service == DefaultService }
 
+// Alone reports whether the city has had this account only: there is no shared
+// folder. Then nothing is written.
+func (b *Book) Alone() bool {
+	if b == nil {
+		return true
+	}
+	if !b.First() {
+		return false
+	}
+	_, err := os.Stat(b.dir)
+	return err != nil
+}
+
 // SettingError is a setting that two services of one city must not share, or
 // a name the shared folder cannot hold. The operator corrects it.
 type SettingError struct{ words string }
@@ -106,7 +132,7 @@ func Refuse(format string, args ...any) error {
 	return &SettingError{words: fmt.Sprintf(format, args...)}
 }
 
-// Peers returns the city's other Google Chat services.
+// Peers returns the city's other Google Chat services, without a stopped one.
 func (b *Book) Peers() []Account {
 	if b == nil {
 		return nil
@@ -127,7 +153,7 @@ func (b *Book) Peers() []Account {
 			continue
 		}
 		var a Account
-		if json.Unmarshal(data, &a) != nil || a.Service != service || !serviceName.MatchString(service) || a.Name == "" {
+		if json.Unmarshal(data, &a) != nil || a.Service != service || !serviceName.MatchString(service) || a.Name == "" || a.Idle == stopped {
 			continue
 		}
 		if info, err := os.Stat(path); err == nil {
@@ -138,18 +164,35 @@ func (b *Book) Peers() []Account {
 	return peers
 }
 
+// Runs reports whether the service has said within the last minutes that it is up.
+func (a Account) Runs() bool { return a.Idle == "" && time.Since(a.seen) <= stale }
+
 // Announce writes the service's own file, and reports a setting it shares
-// with another service although each needs its own. The first service writes
+// with another service although each needs its own. A second service is then
+// refused, and its file says that it is stopped. The first service writes
 // nothing while it is alone.
 func (b *Book) Announce(self Account) error {
-	peers := b.Peers()
-	if b.First() && len(peers) == 0 {
+	if b.Alone() {
 		return nil
 	}
-	if !b.First() && !accountName.MatchString(self.Name) {
-		return Refuse("the account name %q may hold letters, digits, dot, dash and underscore only", self.Name)
-	}
+	peers := b.Peers()
 	self.Service = b.service
+	refused := clash(self, peers)
+	if !b.First() {
+		if !accountName.MatchString(self.Name) {
+			refused = Refuse("the account name %q may hold letters, digits, dot, dash and underscore only", self.Name)
+		}
+		if refused != nil {
+			self.Idle = stopped
+		}
+	}
+	if err := b.announce(self); err != nil {
+		return errors.Join(refused, err)
+	}
+	return refused
+}
+
+func (b *Book) announce(self Account) error {
 	slices.Sort(self.Spaces)
 	slices.Sort(self.Mentions)
 	data, err := json.Marshal(self)
@@ -158,6 +201,7 @@ func (b *Book) Announce(self Account) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.self = self
 	now := b.now()
 	if string(data) != string(b.written) || now.Sub(b.writtenT) >= refresh {
 		if err := os.MkdirAll(b.dir, 0o700); err != nil {
@@ -172,7 +216,22 @@ func (b *Book) Announce(self Account) error {
 		b.pruned = now
 		b.prune(now.Add(-keep))
 	}
-	return clash(self, peers)
+	return nil
+}
+
+// Stopped marks a second service that ends with an error. One that is only
+// restarted says nothing: the first one goes on counting it.
+func (b *Book) Stopped() {
+	if b.First() {
+		return
+	}
+	b.mu.Lock()
+	self := b.self
+	b.mu.Unlock()
+	if self.Service != "" {
+		self.Idle = stopped
+		_ = b.announce(self)
+	}
 }
 
 // clash names what two services must not share. gc keeps one callback per
@@ -210,7 +269,7 @@ type Message struct {
 // never costs a message: then it is told, perhaps twice.
 func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account) (bool, error) {
 	space, id, ok := split(m.Name)
-	if len(peers) == 0 && b.First() || !ok {
+	if b.Alone() || !ok {
 		return true, nil
 	}
 	path := "told/" + space + "/" + id
@@ -276,7 +335,7 @@ func (b *Book) meantFor(m Message, self string, peers []Account) *Account {
 	}
 	space, _, _ := strings.Cut(m.Name, "/messages/")
 	for i := range peers {
-		if peers[i].Service != meant[0] || b.now().Sub(peers[i].seen) > stale {
+		if peers[i].Service != meant[0] || peers[i].Idle != "" || b.now().Sub(peers[i].seen) > stale {
 			continue
 		}
 		// An account that is not in the space, or listens there for tags only,
@@ -293,8 +352,8 @@ func (b *Book) meantFor(m Message, self string, peers []Account) *Account {
 // Wrote records a post of this service's own account: a command that names the
 // post goes out by this account, and an untagged answer in its thread is meant
 // for it.
-func (b *Book) Wrote(message, thread string, at time.Time, peers []Account) {
-	if len(peers) == 0 && b.First() {
+func (b *Book) Wrote(message, thread string, at time.Time) {
+	if b.Alone() {
 		return
 	}
 	var err error

@@ -130,6 +130,10 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 	if err = a.retry(ctx, "freeze", func() error { return r.Freeze(ctx, time.Now()) }); err != nil {
 		return err
 	}
+	// Now the spaces are known, before the first message is read.
+	if err = a.announce(); err != nil {
+		return err
+	}
 	pc, err := newPubSub(ctx, a.cfg, source)
 	if err != nil {
 		return err

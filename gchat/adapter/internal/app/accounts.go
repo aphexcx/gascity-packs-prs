@@ -20,6 +20,9 @@ import (
 func (a *application) self() accounts.Account {
 	cfg := a.s.Config()
 	self := accounts.Account{Name: cfg.Identity().Name, Subscription: cfg.Secrets.Subscription}
+	if a.waits {
+		self.Idle = accounts.Waiting
+	}
 	if c := a.chatClient.Load(); c != nil {
 		self.UserID = c.IdentityUserID()
 	}
@@ -43,26 +46,31 @@ func (a *application) self() accounts.Account {
 
 // alone is how far back the first service writes down what it did before it met
 // a second one: more than the hour a first read of a room can reach back, and
-// short enough to be done while the second one waits.
+// mostly short enough to be done while the second one waits. If it is not, that
+// one stops and tries again.
 const alone = 24 * time.Hour
 
-// announce also writes down, when the first service meets a second one, what
-// it wrote and told while it was alone. The second one goes on only after it
-// has seen the first one's file, so it repeats none of it.
+// announce also writes down, once the shared folder is there, what the first
+// service wrote and told while it was alone. A second one goes on only after
+// the first one's file says that it is ready, so it repeats none of it.
 func (a *application) announce() error {
 	a.announceMu.Lock() // nobody writes the file while the past is written down
 	defer a.announceMu.Unlock()
-	peers := a.accounts.Peers()
-	if len(peers) != 0 && a.accounts.First() && !a.met {
+	if a.accounts.Alone() {
+		a.met = false
+	} else if a.accounts.First() && !a.met {
 		a.met = true
+		// It is here, and not ready: what it writes down now is not the word of
+		// a service that is gone.
+		self := a.self()
+		self.Idle = accounts.Waiting
+		_ = a.accounts.Announce(self) // a folder that cannot be written is said below
 		a.mu.Lock()
 		kept := inbound.Kept(a.l, time.Now().Add(-alone))
 		a.mu.Unlock()
 		for _, message := range kept {
-			a.accounts.Wrote(message, "", time.Time{}, peers)
+			a.accounts.Wrote(message, "", time.Time{})
 		}
-	} else if len(peers) == 0 {
-		a.met = false
 	}
 	return a.clash(a.accounts.Announce(a.self()))
 }
@@ -71,14 +79,16 @@ func (a *application) announce() error {
 // anything. A second service gives the first one a moment to answer, because
 // two services with one account name would take each other's callback at gc.
 func (a *application) meetAccounts(ctx context.Context) error {
-	if err := a.announce(); err != nil || a.accounts.First() {
+	a.waits = !a.accounts.First()
+	if err := a.announce(); err != nil || !a.waits {
 		return err
 	}
-	if _, err := os.Stat(filepath.Join(a.cfg.City, ".gc", "services", accounts.DefaultService)); err != nil {
-		return nil // alone in this city
-	}
+	// Its file can be from before a roll back to an older adapter.
 	met := func() bool {
-		return slices.ContainsFunc(a.accounts.Peers(), func(p accounts.Account) bool { return p.Service == accounts.DefaultService })
+		return slices.ContainsFunc(a.accounts.Peers(), func(p accounts.Account) bool { return p.Service == accounts.DefaultService && p.Runs() })
+	}
+	if _, err := os.Stat(filepath.Join(a.cfg.City, ".gc", "services", accounts.DefaultService)); err != nil {
+		met = func() bool { return true } // alone in this city
 	}
 	for deadline := time.Now().Add(2 * a.accountsTick()); !met() && time.Now().Before(deadline); {
 		if sleep(ctx, 50*time.Millisecond) != nil {
@@ -88,7 +98,8 @@ func (a *application) meetAccounts(ctx context.Context) error {
 	if !met() && runs(filepath.Join(a.cfg.City, ".gc", "services", accounts.DefaultService, "state.json.lock")) {
 		return accounts.Refuse("the service %s answers but does not say its account: it is still starting, or it runs an adapter from before second accounts, which would tell every message again. This service tries again; if this line stays, restart the first with gc service restart %s", accounts.DefaultService, accounts.DefaultService)
 	}
-	return a.clash(a.accounts.Announce(a.self()))
+	a.waits = false
+	return a.announce()
 }
 
 // runs reports whether an adapter answers on the socket its state lock names.

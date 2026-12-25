@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -379,5 +380,40 @@ func TestAQueuedMessageStaysWithTheAccountThatToldIt(t *testing.T) {
 				t.Errorf("the other account mailed too: %+v", mails)
 			}
 		})
+	}
+}
+
+// Google leaves the person out when a reaction is taken away.
+func TestAReactionTheOtherAccountTakesBackIsNotTold(t *testing.T) {
+	first, second := pair(t)
+	mine := message()
+	mine.Name, mine.Sender = space+"/messages/mine", &api.User{Name: identity}
+	handle(t, first, event("mine", "message.created", mine))
+	react := func(kind, id string, user *api.User) {
+		ev := event(kind+id, "reaction."+kind, nil)
+		ev.Changes[0].Reaction = &api.Reaction{Name: mine.Name + "/reactions/" + id, User: user, Emoji: &api.Emoji{Unicode: "👍"}}
+		handle(t, first, ev)
+	}
+	react("created", "ours", &api.User{Name: otherIdentity, Type: "HUMAN"})
+	react("deleted", "ours", nil)
+	check(t, first, second)
+	// A person's still is.
+	react("created", "theirs", &api.User{Name: "users/456", Type: "HUMAN"})
+	react("deleted", "theirs", nil)
+	if got := told(first); len(got) != 2 || !strings.Contains(got[1], "reaction deleted") {
+		t.Fatalf("a person's reaction: %q", got)
+	}
+}
+
+// Google's event of an own post can be late: then only the send knows its time.
+func TestAnOwnPostWithoutItsEventIsKept(t *testing.T) {
+	l := ledger.New()
+	now := time.Now()
+	for name, at := range map[string]time.Time{space + "/messages/now": now, space + "/messages/old": now.Add(-48 * time.Hour)} {
+		l.Messages[name] = &ledger.MessageState{Mine: true, SendKey: name}
+		l.Sends[name] = &ledger.SendState{Key: name, Parts: []ledger.SendPart{{MessageName: name, SentAt: at}}}
+	}
+	if got := Kept(l, now.Add(-24*time.Hour)); !slices.Equal(got, []string{space + "/messages/now"}) {
+		t.Fatalf("kept %v", got)
 	}
 }
