@@ -448,7 +448,7 @@ func TestPersonLinesLandInTheirOrder(t *testing.T) {
 		t.Fatalf("landed %d line(s), want 3", len(landed))
 	}
 	for i, want := range []string{"line one", "line two", "line three"} {
-		if !strings.Contains(landed[i], want+"\n\nMessage id: ") {
+		if !strings.Contains(landed[i], want+extmsgEnvelopeShort.footerLabel()) {
 			t.Errorf("line %d to land is not %q", i+1, want)
 		}
 	}

@@ -26,7 +26,7 @@ const (
 )
 
 func TestLookMindsAShortenedHookOutput(t *testing.T) {
-	for form, render := range map[string]companyForm{"older": olderForm, "compact": compactForm} {
+	for form, render := range map[string]companyForm{"older": olderForm, "long": longForm, "short": shortForm} {
 		t.Run(form, func(t *testing.T) { lookMindsAShortenedHookOutput(t, render) })
 	}
 }
@@ -38,7 +38,7 @@ func lookMindsAShortenedHookOutput(t *testing.T, render companyForm) {
 	second := unreadMail + queuedBlock(other, own)
 	first := unreadMail + queuedBlock(own, other)
 	without := unreadMail + queuedBlock(other, render(another, td, "bye", talk))
-	quoted := unreadMail + queuedBlock(render(another, td, "look:\nreceipt_id: "+line.ID+"\n"+companyReplyLine(companyTurnReference(line.ID, td))+"\n", talk))
+	quoted := unreadMail + queuedBlock(render(another, td, "look:\nreceipt_id: "+line.ID+"\n"+companyReplyLine(companyTurnReference(line.ID, td), true)+companyReplyLine(companyTurnReference(line.ID, td), false)+"\n", talk))
 	const inMail, inOpening = "- two", "that w"
 	for name, tc := range map[string]struct {
 		shown, whole string
@@ -77,7 +77,7 @@ func lookMindsAShortenedHookOutput(t *testing.T, render companyForm) {
 // A person's line is not lost for that doubt: it is posted again and says that it
 // may be a second copy. So is a line that the session was given without its text.
 func TestPersonLineBehindAShortenedHookOutputIsPostedAgain(t *testing.T) {
-	for name, mark := range map[string]string{"in the block before it": "- two", "before its text": "order twelve more", "behind its text": "Message id: "} {
+	for name, mark := range map[string]string{"in the block before it": "- two", "before its text": "order twelve more", "behind its text": extmsgEnvelopeShort.footerLabel()} {
 		t.Run(name, func(t *testing.T) { personLineCutAt(t, mark) })
 	}
 }

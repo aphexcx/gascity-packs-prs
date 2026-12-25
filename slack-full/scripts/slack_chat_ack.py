@@ -275,14 +275,17 @@ def _cmd_context_reset(argv: list[str]) -> int:
         err = data.get("error") or f"HTTP {status}"
         return _fail_open(f"refused ({err})")
 
-    try:
-        dropped = int(data.get("company") or 0)
-    except (TypeError, ValueError, OverflowError):
-        dropped = 0
+    def _count(key: str) -> int:
+        try:
+            return int(data.get(key) or 0)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    dropped, channel = _count("company"), _count("channel")
     if args.as_json:
-        print(json.dumps({"ok": True, "session_id": session_id, "company": dropped}))
+        print(json.dumps({"ok": True, "session_id": session_id, "company": dropped, "channel": channel}))
     else:
-        print(f"slack context-reset: ok session={session_id} company={dropped}")
+        print(f"slack context-reset: ok session={session_id} company={dropped} channel={channel}")
     return 0
 
 

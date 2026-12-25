@@ -11,11 +11,11 @@ import (
 
 // company_reminder.go — the compact company reminder. A company
 // turn (room, thread, tag, DM, group DM or peer turn) reaches its session in
-// the form gc prints for the channel-bound main session: gc's long envelope
-// (internal/api/handler_extmsg.go formatExtmsgNotifyReminder: the header
-// naming the conversation, "- <author> (<kind>): <text>", the Message id line
-// and the Reply line) around this pack's text slot (thread anchor, context
-// preamble, body, files). Every line kept beyond that form is marked K1-K5
+// the form gc prints for the channel-bound main session: gc's short envelope
+// (internal/api/handler_extmsg.go formatExtmsgNotifyReminder with
+// envelope_format "short": "Slack <C>:", "- <author> (<kind>): <text>", the
+// ts= line and the Reply line) around this pack's text slot (thread anchor,
+// context preamble, body, files). Every line kept beyond that form is marked K1-K5
 // with its reason beside it; nothing else is kept.
 //
 // Determinism: a redrive under the same Idempotency-Key must render the same
@@ -46,8 +46,8 @@ const companyTurnRules = "[company turn rules — sent once per session per adap
 	"targeted, dm and mpim: respond. peer_delegation: do the work within your charter, then respond. " +
 	"peer_result: synthesize when synthesis_ready is true, or deliberately with --allow-partial. " +
 	"peer_input: respond only when useful.\n" +
-	"Answer only with the Reply command of the reminder you answer: its --turn-ref binds the channel and thread, " +
-	"so never omit or swap it. Slack already shows your name: do not prefix your reply with it."
+	"Answer only with gc slack reply-current --turn-ref <ref> --body-file <file>, the ref from the Reply line of the reminder you answer: " +
+	"it binds the channel and thread, so never omit or swap it. Slack already shows your name: do not prefix your reply with it."
 
 // companyReminderSurface names the conversation a company turn arrived in: the
 // noun of its context-unavailable notice and the label of its context lines.
@@ -71,6 +71,10 @@ type companyRenderView struct {
 	Delivered []string `json:"delivered,omitempty"`
 	// Rules is true when this delivery carries the K5 turn rules.
 	Rules bool `json:"rules,omitempty"`
+	// FullReply is true when the session's agent prompt lacked the slack-v0
+	// fragment's reply command at the gateway's start check: K1 then prints
+	// the whole command instead of the turn ref alone.
+	FullReply bool `json:"full_reply,omitempty"`
 	// Mark names the session context the view froze for (gc's session_key,
 	// continuation_epoch and reset flag, as a digest); empty when the read
 	// failed and the view quotes everything. A retry after the mark moved
@@ -79,6 +83,13 @@ type companyRenderView struct {
 	// Record is the record generation the view counted against; the
 	// delivery settles into the record only while it still has it.
 	Record string `json:"record,omitempty"`
+}
+
+// companyPastView is a view a target no longer renders from, with the city it
+// was frozen for (as TargetDelivery.City: empty is the adapter's own).
+type companyPastView struct {
+	City string             `json:"city,omitempty"`
+	View *companyRenderView `json:"view"`
 }
 
 func (v *companyRenderView) delivered(ts string) bool {
@@ -129,24 +140,20 @@ func renderCompanyMpimReminder(in companyReminderInput) string {
 	return renderCompanyCompactReminder(companySurfaceMpim, in)
 }
 
-// A look into a session recognizes a line by these three lines of its reminder
-// (companyLineMatch): whoever changes one changes what the look knows, and a line
-// it does not know is posted twice.
-const (
-	companyReplyStart     = "Reply: gc slack reply-current "
-	companyMessageIDStart = "Message id: "
-)
+// companyReplyStart begins the last line of a company reminder. A look into a
+// session recognizes a line by it, and by the header and the message line of the
+// envelope (companyLineMatch, extmsgEnvelopes): whoever changes one of them changes
+// what the look knows, and a line it does not know is posted twice.
+const companyReplyStart = "Reply: "
 
-func companyReminderHead(channel string) string {
-	return fmt.Sprintf("New message in shared conversation slack/%s:\n", neutralizeMarkupBoundaries(channel))
-}
-
-func companyMessageIDLine(ts string) string {
-	return companyMessageIDStart + neutralizeMarkupBoundaries(ts)
-}
-
-func companyReplyLine(turnRef string) string {
-	return companyReplyStart + "--turn-ref " + neutralizeMarkupBoundaries(turnRef) + " --body-file <file>\n"
+// companyReplyLine binds the answer to the turn, with the turn's reference alone
+// or with the whole command around it.
+func companyReplyLine(turnRef string, command bool) string {
+	ref := "--turn-ref " + neutralizeMarkupBoundaries(turnRef)
+	if command {
+		return companyReplyStart + "gc slack reply-current " + ref + " --body-file <file>\n"
+	}
+	return companyReplyStart + ref + "\n"
 }
 
 // renderCompanyCompactReminder builds the system-reminder. Every interpolated
@@ -168,6 +175,20 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	author := name(in.AuthorID)
 	if author == "" {
 		author = "?"
+	}
+	// Slack's own link labels shrink to the address, and a mention prints as
+	// @name from the names frozen with the hydration, as the main session's
+	// path prints it (rewriteSlackUserMentions). Only frozen inputs, so a
+	// redrive renders the same bytes. h is the redacted copy.
+	slackText := func(s string) string {
+		return rewriteCompanyMentions(rewriteSlackAutoLinkLabels(s), h.Names)
+	}
+	text = slackText(text)
+	if h.Root != nil {
+		h.Root.Text = slackText(h.Root.Text)
+	}
+	for i := range h.Excerpt {
+		h.Excerpt[i].Text = slackText(h.Excerpt[i].Text)
 	}
 	inThread := rootTS != "" && rootTS != originTS
 
@@ -198,19 +219,22 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 
 	var b strings.Builder
 	b.WriteString("<system-reminder>\n")
-	b.WriteString(companyReminderHead(channel) + "\n")
-	fmt.Fprintf(&b, "- %s (%s): %s\n\n",
+	// gc's short envelope labels (extmsg_envelope.go), the form the main
+	// session's reminders carry once the adapter registers envelope_format.
+	b.WriteString(extmsgEnvelopeShort.header("slack", neutralizeMarkupBoundaries(channel)))
+	fmt.Fprintf(&b, "%s (%s): %s",
 		neutralizeMarkupBoundaries(author),
 		companyReminderKindSlot(in.Kind),
 		neutralizeMarkupBoundaries(slot),
 	)
 	if originTS != "" {
-		b.WriteString(companyMessageIDLine(originTS))
+		thread := ""
 		if inThread {
-			fmt.Fprintf(&b, " (in thread %s)", neutralizeMarkupBoundaries(rootTS))
+			thread = neutralizeMarkupBoundaries(rootTS)
 		}
-		b.WriteString("\n\n")
+		b.WriteString(extmsgEnvelopeShort.footer(neutralizeMarkupBoundaries(originTS), thread))
 	}
+	b.WriteString("\n\n")
 	if in.Kind == wakeKindPeerResult {
 		// K3: kept for peer_result only — whether to synthesize now depends
 		// on delegation state that only the adapter holds at that turn.
@@ -231,11 +255,14 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 	// --conversation-id/--reply-to: the turn ref is minted per delivery and
 	// reply-current refuses a company reply without it, so only the reminder
 	// can carry it, and it pins the answer to this channel and thread even when
-	// another room wakes the session meanwhile.
+	// another room wakes the session meanwhile. The line carries the ref alone:
+	// the command around it is in the slack-v0 fragment and in K5. A seat
+	// whose prompt lacks the fragment (View.FullReply, from the gateway's
+	// start check) keeps the whole command on every reminder.
 	if turnRef != "" {
-		b.WriteString(companyReplyLine(turnRef))
+		b.WriteString(companyReplyLine(turnRef, in.View != nil && in.View.FullReply))
 	} else {
-		b.WriteString(companyReplyStart + "--body-file <file>\n")
+		b.WriteString(companyReplyStart + "gc slack reply-current --body-file <file>\n")
 	}
 	b.WriteString("</system-reminder>")
 	return b.String()
@@ -244,8 +271,8 @@ func renderCompanyCompactReminder(surface companyReminderSurface, in companyRemi
 // companyReminderKindSlot fills the "(<kind>)" of gc's sender line: "human" or
 // "agent" as gc prints it, then, K2, the wake kind for every kind but ambient
 // and thread_ambient. Kept: the answer rule differs by kind, and the text
-// cannot show it — a native mention arrives as an opaque user id, and a
-// delegation's record is not in the text.
+// cannot show it — a mention prints as a display name, which need not be the
+// seat's own identity, and a delegation's record is not in the text.
 func companyReminderKindSlot(kind string) string {
 	author := "human"
 	if isPeerKind(kind) {
@@ -346,6 +373,20 @@ func (g *companyGateway) freezeCompanyNames(dir *CompanyDirectory, msg CompanyMe
 	for _, e := range h.Excerpt {
 		ids = append(ids, e.User)
 	}
+	// The users a message or its context mentions, so the reminder prints
+	// @name for each (rewriteCompanyMentions).
+	texts := []string{msg.Text}
+	if h.Root != nil {
+		texts = append(texts, h.Root.Text)
+	}
+	for _, e := range h.Excerpt {
+		texts = append(texts, e.Text)
+	}
+	for _, t := range texts {
+		for _, m := range slackUserMentionRE.FindAllStringSubmatch(t, -1) {
+			ids = append(ids, m[1])
+		}
+	}
 	for _, id := range ids {
 		if id == "" {
 			continue
@@ -418,6 +459,13 @@ func (g *companyGateway) companyTargetView(dir *CompanyDirectory, td TargetDeliv
 		}
 	}
 	view.Rules = g.turnRules.first(audience)
+	// gc prime renders this city's agents only: a seat bound in another city
+	// cannot be checked here (a same-named local agent says nothing about
+	// it), so it gets the whole command.
+	if g.promptCheck != nil {
+		otherCity := td.City != "" && td.City != g.cfg.cityName
+		view.FullReply = otherCity || g.promptCheck.lacksCommand(td.Agent)
+	}
 	return view
 }
 
@@ -572,4 +620,27 @@ func companyReminderAuthorID(h companyHydration, msg CompanyMessage) string {
 		return h.AuthorID
 	}
 	return msg.UserID
+}
+
+// rewriteCompanyMentions prints each <@U…> mention as @name from names (the
+// hydration's frozen names), else as @label when Slack sent one, else as
+// Slack's token: the main session's form (rewriteSlackUserMentions) from
+// frozen inputs only.
+func rewriteCompanyMentions(text string, names map[string]string) string {
+	if !strings.Contains(text, "<@") {
+		return text
+	}
+	return slackUserMentionRE.ReplaceAllStringFunc(text, func(tok string) string {
+		m := slackUserMentionRE.FindStringSubmatch(tok)
+		if m == nil {
+			return tok
+		}
+		if n := strings.TrimSpace(names[m[1]]); n != "" {
+			return "@" + n
+		}
+		if m[2] != "" {
+			return "@" + m[2]
+		}
+		return tok
+	})
 }

@@ -564,6 +564,20 @@ An older adapter does not know the digests either: after rolling back, send a
 message that had failed again with a new key, and do not retry a delivered one
 that gc refused to record.
 
+Google holds a person's first direct chat with an account as a request until
+that account presses Accept once in Google Chat. The messages arrive before
+that, but Google refuses every answer and reaction, and `join`'s first read,
+with 403. In a direct chat with a message in it and no answer ever out, the
+adapter then says so and names the steps: in `reason` for a send, `error` for a
+reaction, `message` for `join`, there also in place of the desktop sign-in's
+words. `failure_kind` and `join`'s `result` stay as they are. A 401, and a 403
+that Google marks as a missing scope, a policy, or an API or project that is
+off, keep their own words, as does every refusal in a chat that was answered
+before. The adapter never presses Accept and makes no extra call. When Google's
+sentence is not one known for such a chat, a WARN line keeps its ordinary words
+in `google_words`. Quoted text and every word outside a fixed list (a name, an
+address, an id, a number, a link) are masked there.
+
 All network commands use `/v0/city/$GC_CITY_NAME/svc/gchat/<route>` at
 `GC_API_BASE_URL`; mutations include `X-GC-Request: gc-gchat`. Publish and reply
 use `/commands/publish`, upload uses `/commands/upload`; `/publish` is gc's
@@ -1027,6 +1041,7 @@ Use unquoted fenced blocks and simple emphasis when exact presentation matters.
 | `subscription is SUSPENDED; expected ACTIVE` | Inspect status retry cause, API enablement, membership and Pub/Sub IAM; doctor stops until ACTIVE. |
 | `state restore/reset requires recovery-required health` | The live service is not in recovery mode; do not overwrite its ledger offline while it runs. |
 | `reply-current requires --to MESSAGE` | Use the Message id line or the `gchat:` item in the first line of the turn being answered. |
+| `This chat waits for your Accept in Google Chat. ...` | A person's first direct chat with this account is still a request. Press Accept once at chat.google.com, signed in as the account, after checking the person's address; the sign-in is not broken. |
 | `delivery failed` | Inspect the JSON reason and retry hint; retry the same send with the printed key. |
 | `Delivered, but not recorded in gc` | Inspect binding/session and gc health; retry recording with the same key. |
 

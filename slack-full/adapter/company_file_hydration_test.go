@@ -212,9 +212,9 @@ func TestRenderCompanyReminderInlinesFrozenFiles(t *testing.T) {
 	if !strings.Contains(a, "package main") || !strings.Contains(a, "main.go (filetype: go, 20 bytes)") {
 		t.Errorf("room reminder missing inlined file content:\n%s", a)
 	}
-	body, files, messageID := strings.Index(a, "see the file"), strings.Index(a, "Attached files"), strings.Index(a, "\nMessage id: ")
+	body, files, messageID := strings.Index(a, "see the file"), strings.Index(a, "Attached files"), strings.Index(a, "\nts=")
 	if body < 0 || files < body || messageID < files {
-		t.Errorf("files section not between the body and the Message id line:\n%s", a)
+		t.Errorf("files section not between the body and the ts= line:\n%s", a)
 	}
 	// A file-only message (empty text) leads its slot with the files section.
 	in.Text = ""
