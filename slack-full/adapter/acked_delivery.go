@@ -789,7 +789,7 @@ func (m *ackedDeliveryManager) Admit(
 	tagged := inbound
 	tagged.Text = appendAckedDeliveryTag(inbound.Text, id)
 	redacted := redactInboundMessage(tagged)
-	payloadSHA := ingestionDigest(ingestionSanitize(redacted.Text))
+	payloadSHA := lineDigest(ingestionSanitize(redacted.Text))
 	target := m.resolveTargetSession(inbound.Conversation.ConversationID, explicitAliasSession)
 
 	m.mu.Lock()
@@ -1520,7 +1520,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 			watchedAttempted = true
 		}
 		msg := item.replay
-		msg.Text = appendAckedDeliveryTag(msg.Text, item.id)
+		msg.Text = appendAckedDeliveryTag(markLateLine(msg.ProviderMessageID, msg.Text, m.now()), item.id)
 		msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnationKey
 		msg.ReceivedAt = m.now()
 		msg.ackedIncarnationKey = incarnationKey

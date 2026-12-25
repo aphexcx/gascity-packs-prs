@@ -1889,6 +1889,22 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	startup := &startupGate{}
+	publicMux, internalMux := http.NewServeMux(), http.NewServeMux()
+	publicSrv := &http.Server{Handler: startup.wrap(publicMux), ReadHeaderTimeout: 10 * time.Second}
+	internalSrv := &http.Server{Handler: startup.wrap(internalMux), ReadHeaderTimeout: 10 * time.Second}
+	// Take the ports and the spool before any state is read: until both are
+	// free, the adapter this one replaces may still write it. Health is served
+	// at once, because gc starts proxy_process services before publishing the
+	// city API route. Normal requests stay gated until registration and startup
+	// recovery finish below.
+	errCh, err := startListeners(cfg, publicSrv, internalSrv)
+	if err != nil {
+		log.Fatalf("listener: %v", err)
+	}
+	if spoolLock, err = lockSpool(cfg.coalesceSpoolPath, handoverPause, handoverWait); err != nil {
+		log.Fatalf("inbound spool: %v", err)
+	}
 	if err := startArrival(&cfg); err != nil {
 		log.Fatalf("stopwatch initialization failed: %v", err)
 	}
@@ -1925,7 +1941,7 @@ func main() {
 
 	// Tighten any pre-existing /tmp/gc-slack-adapter/* state from
 	// pre-fix installs to 0o700 dirs / 0o600 files. Must run BEFORE
-	// the public listener binds and BEFORE concurrent writers
+	// the startup gate lets requests in and BEFORE concurrent writers
 	// (registries on first save, janitor goroutine) start, so there's
 	// no race with other writers in this process. gc-ywe.6.
 	tightenStorePermissions(cfg)
@@ -2225,6 +2241,7 @@ func main() {
 		log.Printf("inbound dead-letter dir %q could not be created at startup (%v) — writes will retry creating it", cfg.inboundDeadLetterDir, err)
 	}
 	cfg.coalescer.deadLetter = inboundDeadLetterSink(deliverCfg)
+	cfg.coalescer.stalled = stallMailer(cfg)
 	log.Printf("inbound coalescer: window=%s (0 disables) policy_channels=%d spool=%q dead_letter_dir=%q",
 		cfg.coalesceWindow, deliveryPolicy.Len(), cfg.coalesceSpoolPath, cfg.inboundDeadLetterDir)
 
@@ -2245,7 +2262,6 @@ func main() {
 	// Public mux: only /slack/events + /slack/interactions
 	// (HMAC-verified) and /healthz. Bound to 0.0.0.0 by default so
 	// Tailscale Funnel can reach it.
-	publicMux := http.NewServeMux()
 	eventsHandler := handleSlackEvents(cfg, aliasReg, threadReg, roomLaunchReg, subteamAliases, threadHandleSticky)
 	interactionsHandler := handleSlackInteractions(cfg, channelMapReg, rigMapReg)
 	publicMux.HandleFunc("/slack/events", eventsHandler)
@@ -2275,7 +2291,6 @@ func main() {
 		}
 		cfg.ackedDelivery.mu.Unlock()
 	}
-	internalMux := http.NewServeMux()
 	internalMux.HandleFunc("/publish", handlePublish(cfg, identityReg, userAliases, newPublishDedupCache(publishDedupTTL)))
 	internalMux.HandleFunc("GET /publish-receipt", handlePublishReceipt(cfg.publishReceipts))
 	internalMux.HandleFunc("POST /internal/mentions", userAliases.handleMentions)
@@ -2310,7 +2325,6 @@ func main() {
 	internalMux.HandleFunc("POST /internal/session/context-reset", handleContextReset(cfg))
 	internalMux.HandleFunc("GET /internal/inbound/unacked", cfg.ackedDelivery.handleUnacked)
 
-	startup := &startupGate{}
 	// A saved outage must be reported even while gc refuses registration.
 	// New work and spool replay still wait at the existing registration barrier.
 	noticeCtx, stopNotices := context.WithCancel(context.Background())
@@ -2319,42 +2333,6 @@ func main() {
 
 	if cfg.registerOnStart {
 		startup.attempt.Store(1)
-	}
-	publicSrv := &http.Server{
-		Addr:              cfg.publicListen,
-		Handler:           startup.wrap(publicMux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	internalSrv := &http.Server{
-		Handler:           startup.wrap(internalMux),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	// Serve health before registration: gc starts proxy_process services
-	// before publishing the city API route. Normal requests stay gated
-	// until registration and startup recovery finish below.
-	errCh := make(chan error, 2)
-	go func() {
-		log.Printf("public listener serving on %s (Slack events)", cfg.publicListen)
-		errCh <- publicSrv.ListenAndServe()
-	}()
-	go func() {
-		if cfg.serviceSocket != "" {
-			log.Printf("internal listener serving on UDS %s (gc proxy_process)", cfg.serviceSocket)
-			lis, err := listenUDS(cfg.serviceSocket)
-			if err != nil {
-				errCh <- fmt.Errorf("listen unix %s: %w", cfg.serviceSocket, err)
-				return
-			}
-			errCh <- internalSrv.Serve(lis)
-		} else {
-			internalSrv.Addr = cfg.internalListen
-			log.Printf("internal listener serving on %s (gc publish only)", cfg.internalListen)
-			errCh <- internalSrv.ListenAndServe()
-		}
-	}()
-
-	if cfg.registerOnStart {
 		registerCtx, stopRegister := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		registered := make(chan error, 1)
 		go func() {
@@ -5443,10 +5421,11 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		// — see reminder_budget.go for the contract. Optional blocks the
 		// composer withheld unwind their side effects here so they ride
 		// a later delivery instead of being lost.
+		lateText := markLateLine(msg.TS, text, time.Now())
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(channelReminderParts{
 			anchor:    anchor,
 			preamble:  preamble,
-			body:      text,
+			body:      lateText,
 			files:     filesBlock,
 			ts:        msg.TS,
 			channelID: msg.Channel,
@@ -5457,7 +5436,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// shown.
 			anchor = anchorWithParent
 			composed, _, usedHelp, usedPreamble, _ = composeChannelReminderText(channelReminderParts{
-				anchor: anchor, preamble: preamble, body: text, files: filesBlock, ts: msg.TS, channelID: msg.Channel,
+				anchor: anchor, preamble: preamble, body: lateText, files: filesBlock, ts: msg.TS, channelID: msg.Channel,
 			}, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
 			// The context floor can let the root back in beside the anchor.
 			parentQuoted = rootQuoteKept(composed, preamble)
@@ -5465,7 +5444,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 		textForChannel = composed
 		if cfg.minimalInjection() {
-			textForChannel = minimalReminder(cfg, inbound, text, filesBlock, anchor)
+			textForChannel = minimalReminder(cfg, inbound, lateText, filesBlock, anchor)
 		}
 		if firstHelp && !usedHelp {
 			cfg.replyHelp.unmark(msg.Channel)
@@ -5566,7 +5545,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			if busyEligible && busyAliasSession == "" {
 				finishBusyRemoval = cfg.inboundRecovery.deferBusyRestore(msg.Channel, msg.TS)
 			}
-			if err := cfg.inboundRecovery.hold(pendingChannelInbound{inbound: replayInbound}, receipt, true, busyEligible && busyAliasSession == ""); err != nil {
+			if err := cfg.inboundRecovery.hold(pendingChannelInbound{inbound: replayInbound, stall: stallOf(withheldTwins)}, receipt, true, busyEligible && busyAliasSession == ""); err != nil {
 				log.Printf("inbound HOLD retained with receipt in memory; persistence retry needed: %v", err)
 			}
 			channelHeld = true
@@ -5663,6 +5642,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				// hold into inboundRecovery for bounded retry instead of dropping.
 				holdPending := pendingChannelInbound{
 					inbound:      replayInbound,
+					stall:        stallOf(withheldTwins),
 					threadAnchor: anchor,
 					preamble:     preamble,
 					body:         text,
@@ -5961,7 +5941,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				recordAliasDeliveryForMentionOnly(cfg, mentionOnlyBindings, aliasedSessionID, inbound, true)
 				// Rendered ONCE: the in-place re-dispatch and the
 				// follow-up's recovery copy re-send these exact bytes.
-				aliasBody := renderAliasDispatch(cfg, inbound, target)
+				aliasBody := markLateLine(msg.TS, renderAliasDispatch(cfg, inbound, target), time.Now())
 				aliasReceipt, aliasOK := sendAliasDispatch(cfg, aliasedSessionID, target, aliasBody, inbound)
 				aliasVerdict := aliasReceipt.verdict(cfg.deliveryReceiptGate)
 				for attempt := 0; aliasOK && aliasVerdict == receiptUnconfirmed && cfg.inboundRecovery == nil && attempt < deliveryReceiptRepostAttempts && receiptRepostAllowed(cfg); attempt++ {
