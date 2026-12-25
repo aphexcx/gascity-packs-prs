@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+// The program as gc runs it: the real process, with a stand-in for gc on its
+// path and a stand-in for the site loaded before it. Nothing leaves the
+// machine, and the key is a test key made here.
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const SITE = String.raw`
+import child from 'node:child_process';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const at = process.env.STAND_IN;
+const { spawn } = child;
+child.spawn = (word, args, how) => { appendFileSync(at + '/spawns', JSON.stringify(how) + '\n'); return spawn(word, args, how); };
+syncBuiltinESMExports();
+const { timeout } = AbortSignal;
+let limit = null;
+AbortSignal.timeout = ms => { limit = ms; return timeout.call(AbortSignal, ms); };
+globalThis.fetch = async (url, init) => {
+  const { signal, body, ...rest } = init;
+  appendFileSync(at + '/calls', JSON.stringify({ url, ...rest, limit: signal instanceof AbortSignal ? limit : null }) + '\n');
+  if (process.env.SITE_ANSWER === 'none') throw new TypeError('fetch failed');
+  if (init.method === 'POST') return new Response('{"result":"kept"}');
+  return new Response(process.env.SITE_ANSWER ?? readFileSync(at + '/goals', 'utf8'));
+};
+if (process.env.AT) { const now = Date.parse(process.env.AT); Date.now = () => now; }
+`;
+const GC = `#!/bin/sh
+printf '%s\\n' "$@" >> "$STAND_IN/mails"
+exit "\${GC_EXIT:-0}"
+`;
+const GOALS = { week: '2026-12-21', goals: [{ id: '0b7a3c52-9f1e-4d1a-8c55-1f0f6f3f2a10', words: 'Get paid sooner', figure: null, lines: [] }] };
+const FRIDAY = '2026-12-25T15:00:00Z';
+
+function box({ key = '11'.repeat(32), bin = 'gc' } = {}) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'goals-')));
+  for (const dir of ['bin', 'city', 'gc/keys']) mkdirSync(join(home, dir), { recursive: true });
+  writeFileSync(join(home, 'site.mjs'), SITE);
+  writeFileSync(join(home, 'bin', bin), GC);
+  chmodSync(join(home, 'bin', bin), 0o755);
+  writeFileSync(join(home, 'goals'), JSON.stringify(GOALS));
+  if (key) writeFileSync(join(home, 'gc/keys/city.ed25519'), key, { mode: 0o600 });
+  const state = join(home, 'city/.gc/runtime/packs/goals');
+  const run = (args, env = {}, input = '') => {
+    const base = {
+      PATH: `${join(home, 'bin')}:${process.env.PATH}`, HOME: home, GC_HOME: join(home, 'gc'), GC_CITY: join(home, 'city'),
+      GC_PACK_STATE_DIR: state, STAND_IN: home, BOXBOXBOX_CITY_KID: 'test-box', NODE_OPTIONS: `--import=${join(home, 'site.mjs')}`, ...env,
+    };
+    for (const name of Object.keys(base)) if (base[name] === undefined) delete base[name];
+    const done = spawnSync('sh', [join(ROOT, 'bin/run.sh'), ...args], { env: base, input, encoding: 'utf8', timeout: 30_000 });
+    return { code: done.status, out: done.stdout, err: done.stderr };
+  };
+  const lines = name => (existsSync(join(home, name)) ? readFileSync(join(home, name), 'utf8').trim().split('\n') : []);
+  return { home, state, run, calls: () => lines('calls').map(line => JSON.parse(line)), mails: () => lines('mails'), spawns: () => lines('spawns').map(line => JSON.parse(line)) };
+}
+
+describe('the program', () => {
+  it('shows the goals and writes a line, by one address, with a limit, no redirect followed, and only its own headers', () => {
+    const one = box();
+    // One moment for all: only the fresh word of each call tells two alike apart.
+    assert.match(one.run(['list'], { AT: FRIDAY }).out, /1\. Get paid sooner/);
+    const kept = one.run(['line', '--goal', '1'], { AT: FRIDAY }, 'Two calls are booked.\n');
+    assert.deepEqual([kept.code, kept.out], [0, 'Kept on goal 1, "Get paid sooner". The owner\'s page shows it.\n'], kept.err);
+    const calls = one.calls();
+    assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'POST']);
+    for (const call of calls) {
+      assert.equal(call.url, 'https://dynasty.computer/api/cities/test-box/goals');
+      assert.equal(call.redirect, 'manual');
+      assert.equal(call.limit, 20_000);
+      assert.match(call.headers['X-City-Grant'], /^[\w-]+\.[\w-]{86}$/);
+      assert.deepEqual(Object.keys(call.headers), call.method === 'POST' ? ['X-City-Grant', 'Content-Type'] : ['X-City-Grant']);
+    }
+    assert.equal(new Set(calls.map(call => call.headers['X-City-Grant'])).size, 3, 'each call is signed anew');
+  });
+
+  it("mails the city's own mayor once, asks for a turn, and hands gc a word against a second copy", () => {
+    const one = box();
+    const first = one.run(['remind'], { AT: FRIDAY });
+    assert.deepEqual([first.code, first.out], [0, "goals: told the mayor that 1 goal waits for this week's line\n"], first.err);
+    assert.equal(one.run(['remind'], { AT: FRIDAY }).out, '');
+    const mails = one.mails();
+    // Without --from gc would name "human" as the sender, and no person wrote it.
+    assert.deepEqual(mails.slice(0, 8), ['mail', 'send', 'mayor', '--from', 'controller', '--notify', '--dedup', 'goals-test-box-2026-12-21']);
+    assert.deepEqual([mails[8], mails[10]], ['-s', '-m']);
+    assert.equal(mails.filter(word => word === 'send').length, 1);
+    assert.deepEqual(one.spawns(), [{ stdio: 'ignore', timeout: 120_000, killSignal: 'SIGKILL' }]);
+  });
+
+  it('uses the gc that runs it when gc names itself', () => {
+    const one = box({ bin: 'another-gc' });
+    assert.match(one.run(['remind'], { AT: FRIDAY, GC_BIN: join(one.home, 'bin/another-gc') }).out, /told the mayor/);
+  });
+
+  it('ends a failed pass with a reason and a status, once, and is quiet after', () => {
+    const one = box();
+    const failed = one.run(['remind'], { AT: FRIDAY, GC_EXIT: '1' });
+    assert.deepEqual([failed.code, failed.out], [1, '']);
+    assert.match(failed.err, /^goals: the mail to the mayor failed/);
+    assert.deepEqual(one.run(['remind'], { AT: FRIDAY, GC_EXIT: '1' }), { code: 0, out: '', err: '' });
+    assert.match(box().run(['remind'], { AT: FRIDAY, GC_BIN: '/no/such/gc' }).err, /^goals: the mail to the mayor failed/);
+    const down = box();
+    assert.match(down.run(['remind'], { SITE_ANSWER: 'none' }).err, /^goals: .*Try again later/);
+    assert.deepEqual(down.run(['remind'], { SITE_ANSWER: 'none' }), { code: 0, out: '', err: '' });
+  });
+
+  it('keeps the list, the pass and the zone in files of their own, for its own user alone', () => {
+    const one = box();
+    one.run(['remind'], { AT: FRIDAY });
+    const pass = readFileSync(join(one.state, 'pass.json'), 'utf8');
+    one.run(['list']);
+    one.run(['zone', 'Asia/Tokyo']);
+    assert.equal(readFileSync(join(one.state, 'pass.json'), 'utf8'), pass);
+    assert.equal(statSync(one.state).mode & 0o777, 0o700);
+    for (const name of ['pass.json', 'shown.json', 'zone']) assert.equal(statSync(join(one.state, name)).mode & 0o777, 0o600, name);
+  });
+
+  it("keeps the owner's zone, says what time it is there, and holds the pass to it", () => {
+    const one = box();
+    assert.match(one.run(['zone']).out, /No time zone is kept/);
+    const set = one.run(['zone', 'Asia/Tokyo'], { AT: FRIDAY });
+    assert.deepEqual([set.code, set.out], [0, 'Kept: Asia/Tokyo, where it is Saturday 00:00 now.\n'], set.err);
+    assert.match(one.run(['zone'], { AT: FRIDAY }).out, /^Asia\/Tokyo, where it is Saturday 00:00 now\.\n$/);
+    assert.equal(one.run(['remind'], { AT: FRIDAY }).out, '', 'it is night there');
+    assert.match(one.run(['remind'], { AT: '2026-12-25T23:00:00Z' }).out, /told the mayor/);
+    const wrong = one.run(['zone', 'EST']);
+    assert.equal(wrong.code, 1);
+    assert.match(wrong.err, /Area\/City.*is not changed/);
+    assert.match(one.run(['zone']).out, /^Asia\/Tokyo/);
+    assert.equal(one.run(['zone', 'Asia/Tokyo', 'x']).code, 1);
+    writeFileSync(join(one.state, 'zone'), 'no zone at all');
+    assert.match(one.run(['zone']).out, /No time zone is kept/, 'a broken file is no zone, and stops nothing');
+  });
+
+  it("finds the box's id for the assistant's own command where the pass left it, and the pass never does", () => {
+    const one = box();
+    one.run(['remind'], { AT: FRIDAY });
+    assert.match(one.run(['list'], { BOXBOXBOX_CITY_KID: undefined }).out, /Get paid sooner/);
+    const asked = one.calls().length;
+    const pass = one.run(['remind'], { BOXBOXBOX_CITY_KID: undefined });
+    assert.match(pass.err, /no id/);
+    assert.equal(one.calls().length, asked);
+  });
+
+  it('says in words that there is no key, and never prints one', () => {
+    const none = box({ key: null });
+    assert.match(none.run(['list']).err, /there is no city key/);
+    const bad = box({ key: 'a-secret-that-is-no-key' });
+    const done = bad.run(['list']);
+    assert.equal(done.code, 1);
+    assert.doesNotMatch(done.out + done.err, /a-secret/);
+    assert.match(box({ key: 'x'.repeat(65_537) }).run(['list']).err, /cannot be read/);
+    assert.deepEqual([none.calls(), bad.calls()], [[], []]);
+  });
+
+  it("finds the key in gc's own folder when nothing names another", () => {
+    const one = box();
+    renameSync(join(one.home, 'gc'), join(one.home, '.gc'));
+    assert.match(one.run(['list'], { GC_HOME: undefined }).out, /Get paid sooner/);
+  });
+
+  it('takes no answer that is longer than any list of goals', () => {
+    const long = JSON.stringify({ ...GOALS, goals: [{ ...GOALS.goals[0], words: 'x'.repeat(65_536) }] });
+    const one = box();
+    writeFileSync(join(one.home, 'goals'), long);
+    assert.match(one.run(['list']).err, /Try again later/);
+  });
+
+  it('stops at once without a folder for its state', () => {
+    const one = box();
+    const done = one.run(['list'], { GC_PACK_STATE_DIR: undefined });
+    assert.equal(done.code, 1);
+    assert.match(done.err, /GC_PACK_STATE_DIR/);
+    assert.deepEqual(one.calls(), []);
+  });
+});

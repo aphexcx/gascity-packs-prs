@@ -1,0 +1,15 @@
+# goals-week is the week's reminder. Once an hour it looks whether the site is to
+# be asked: once a day, and from Friday 14:00 UTC (in the owner's day, when their
+# time zone is kept) until the week's line stands on each open goal or the mayor
+# was told. The mayor gets one mail a week, and none when nothing waits. A run
+# that fails says why once, in gc's own log, and is quiet until the reason
+# changes. No LLM, no agent: the controller runs it, and it goes on after a
+# restart.
+[order]
+description = "Once a week, tell the mayor when a goal of the owner's has no line yet"
+scope = "city"
+trigger = "cooldown"
+interval = "1h"
+# One call to the site (20 seconds) and one mail (two minutes) at the most.
+timeout = "3m"
+exec = '"$PACK_DIR/bin/run.sh" remind'
