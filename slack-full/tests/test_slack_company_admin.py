@@ -214,10 +214,13 @@ def test_supervised_city_admin(monkeypatch, capsys, args, method, path, socket_o
     monkeypatch.setattr(mod, "_UnixHTTPConnection", connect)
     monkeypatch.setattr(mod.http.client, "HTTPConnection", connect)
     assert mod.main(args) == 0
-    assert len(calls) == 1
+    # company-status also reads each seat's reply-command check.
+    assert len(calls) == (2 if args[0] == "company-status" else 1)
     assert calls[0]["method"] == method
     prefix = "" if socket_only else "/api"
     assert calls[0]["url"] == prefix + "/v0/city/test-city/svc/slack" + path
+    if args[0] == "company-status":
+        assert calls[1]["url"] == prefix + "/v0/city/test-city/svc/slack/reply-check"
     assert calls[0]["headers"]["X-GC-Request"]
     if args[0] == "inbound-redrive":
         assert calls[0]["body"] == {"conversation_id": "CFAKE", "acknowledge": "420.01"}
@@ -362,7 +365,7 @@ def test_company_status_renders_groups_snapshots_stale_and_receipts(
                      "status": "failed", "attempts": 3, "detail": "attempts_exhausted"}],
         "ack_state": "eyes",
     }]}
-    calls = _mock_conn(mod, monkeypatch, [(200, receipts_body)])
+    calls = _mock_conn(mod, monkeypatch, [(200, receipts_body), (200, {"company": {}})])
 
     rc = mod.cmd_company_status([])
     assert rc == 0
@@ -388,7 +391,7 @@ def test_company_status_renders_groups_snapshots_stale_and_receipts(
 
 def test_company_status_scopes_receipt_query_with_origin(monkeypatch, capsys) -> None:
     mod = _mod()
-    calls = _mock_conn(mod, monkeypatch, [(200, {"receipts": []})])
+    calls = _mock_conn(mod, monkeypatch, [(200, {"receipts": []}), (200, {"company": {}})])
     rc = mod.cmd_company_status(["--origin", "T0AAAAAAA:C0AAAAAAA:1700000000.000500"])
     assert rc == 0
     assert "origin=T0AAAAAAA" in calls[0]["url"]
@@ -397,7 +400,7 @@ def test_company_status_scopes_receipt_query_with_origin(monkeypatch, capsys) ->
 def test_company_status_filters_by_receipt_id(monkeypatch, capsys) -> None:
     mod = _mod()
     body = {"receipts": [{"id": "in-abc"}, {"id": "in-def"}]}
-    _mock_conn(mod, monkeypatch, [(200, body)])
+    _mock_conn(mod, monkeypatch, [(200, body), (200, {"company": {}})])
     rc = mod.cmd_company_status(["--receipt", "in-def"])
     assert rc == 0
     out = json.loads(capsys.readouterr().out)
@@ -585,3 +588,18 @@ def test_redact_409_legacy_embedded_no_retry(monkeypatch, capsys) -> None:
     assert rc == 1
     assert len(calls) == 1  # no retry on the legacy case
     assert "legacy" in capsys.readouterr().err
+
+
+def test_company_status_shows_each_seats_reply_command_check(monkeypatch, capsys) -> None:
+    """A seat whose prompt lacks the slack-v0 reply command is listed: its
+    reminders carry the whole Reply command instead of the turn ref alone."""
+    mod = _mod()
+    calls = _mock_conn(mod, monkeypatch, [
+        (200, {"receipts": []}),
+        (200, {"registered": "full", "channel": {},
+               "company": {"seat-a": {"has_command": True}, "seat-b": {"has_command": False}}}),
+    ])
+    assert mod.cmd_company_status([]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["reply_command"] == {"seat-a": {"has_command": True}, "seat-b": {"has_command": False}}
+    assert calls[1]["url"] == "/reply-check"
