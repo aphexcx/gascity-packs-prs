@@ -5,7 +5,7 @@
 - A message whose POST gc does not answer is no longer given up as `POST
   response unavailable`, `re-post not confirmed` or `interrupted POST`. It
   stays in the ledger as `unanswered`, over a restart too, and the later
-  messages of its space wait behind it. Before each further POST the adapter
+  messages its account tells in that space wait behind it. Before each further POST the adapter
   looks for it in the log of the agent the space is bound to. Shown there, it
   is delivered. If not, it is posted again under a `[possible repeat]` line,
   with waits that grow to a minute, until gc answers. gc's `no_route` for a
@@ -27,6 +27,16 @@
   and to the identity's agent when there is none. Messages queued for one
   session get one mail. `gc gchat status` counts the held ones as `queued`,
   apart from the `unresolved`.
+- A city can run a second Google Chat account as a second service, with the new
+  pack `gchat-2` (see "A second account" in the README). Every command takes
+  `--account NAME`. An answer goes out by the account its message came in by; a
+  send that could mean two accounts is refused with both names. A message both
+  accounts see reaches the city once. A city with one account is unchanged.
+- A config file with a second `[[identity]]` block is refused at the start. It
+  was accepted, and the second account was never served. Before an update, check
+  that `config.toml` has one block.
+- A secret or state path that leads into the folder of another service of the
+  city (`.gc/services/<other>`) is refused.
 - When Google refuses an answer, a file, a reaction or `join` in a person's first direct chat because the chat still waits for one press of Accept in Google Chat, the command says so and names the steps, in place of a bare `auth` or `not_available`. This holds for a direct chat with a message in it and no answer ever out, and not for a refusal Google marks as a scope, a policy or an API that is off. The failure kinds, `join`'s result words and the calls to Google are unchanged. A sentence of Google's not known for such a chat is logged with names, addresses and ids masked. The Google Chat skill names the sign and the way through.
 - A finished send keeps no post text in the state file, only a SHA-256 digest of it. The text goes in the save that ends the send; a send still to be posted or recorded keeps it. Once it is gone, a retry with the same key must bring the same text to post or record what is left; another text is refused as `permanent`. Records finished before this change stay as they are.
 - A Markdown link in a message reads `label: address`, or the bare address

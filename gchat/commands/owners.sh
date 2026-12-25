@@ -3,7 +3,18 @@ set -eu
 : "${GC_PACK_DIR:?missing Gas City pack context}"
 # shellcheck source-path=SCRIPTDIR source=common.sh
 . "$GC_PACK_DIR/commands/common.sh"
-usage='Usage: gc gchat owners | gc gchat owners --remove users/ID --request | gc gchat owners --remove users/ID --yes MESSAGE | gc gchat owners --add'
+usage='Usage: gc gchat owners [--account NAME] | gc gchat owners --remove users/ID --request | gc gchat owners --remove users/ID --yes MESSAGE | gc gchat owners --add'
+gchat_next=false
+for arg do
+    if [ "$gchat_next" = true ]; then
+        case $arg in ''|-*) gchat_die '--account requires a value' ;; esac
+        account=$arg
+        gchat_next=false
+    elif [ "$arg" = --account ]; then
+        gchat_next=true
+    fi
+done
+[ "$gchat_next" = false ] || gchat_die '--account requires a value'
 # Asked to add, with any other flag, it asks nothing and changes nothing:
 # a new owner comes by a code from the owner page alone.
 for arg do
@@ -19,6 +30,7 @@ done
 remove='' action='' yes=''
 while [ "$#" -gt 0 ]; do
     case $1 in
+        --account) gchat_value "$@"; account=$2; shift 2 ;;
         --remove)
             [ -z "$remove" ] || gchat_die '--remove must be supplied once'
             gchat_value "$@"; remove=$2; shift 2 ;;

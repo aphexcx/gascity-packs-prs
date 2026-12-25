@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/arrival"
 	"gchat-adapter/internal/catchup"
@@ -45,6 +46,7 @@ type Options struct {
 	wakeTimeout  time.Duration
 	pollInterval time.Duration
 	inboundNow   func() time.Time
+	accountsTick time.Duration
 	// KeyholderRetry shortens how often a managed credential re-asks a refusing
 	// key holder; zero keeps the 30s default. Tests set it.
 	KeyholderRetry time.Duration
@@ -60,6 +62,11 @@ type application struct {
 	arrival               *ack.Service
 	watch                 *stopwatch.Writer
 	stateDir              string
+	accounts              *accounts.Book
+	clashWarned           atomic.Bool
+	announceMu            sync.Mutex // excludes a second announce, and guards met
+	met                   bool       // the first service has written its past into the shared folder
+	waits                 bool       // a second service has not met the first yet; set before the workers start
 	cfg                   *config.Config
 	opts                  Options
 	log                   *slog.Logger
@@ -94,7 +101,7 @@ type application struct {
 
 func Run(ctx context.Context, cfg *config.Config) error { return RunWithOptions(ctx, cfg, Options{}) }
 
-func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) error {
+func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) (ended error) {
 	if cfg == nil {
 		return errors.New("app: config is required")
 	}
@@ -129,6 +136,14 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) error
 	}
 	a = &application{cfg: cfg, opts: opts, log: opts.Logger, l: ledger.New(), resume: make(chan struct{}, 1), spaceJoined: make(chan struct{}, 1), notices: make(chan notification, 8), notified: map[string]bool{}}
 	a.watch, a.arrival, a.stateDir = watch, service, stateDir
+	a.accounts = accounts.Open(cfg.City, cfg.Service, func(s string) { a.log.Warn(s, "operation", "accounts") })
+	// It ends by itself, and not by a restart. Only the owner of the state lock
+	// says so: a second copy of the adapter ends above.
+	defer func() {
+		if ended != nil && ctx.Err() == nil {
+			a.accounts.Stopped()
+		}
+	}()
 	a.owners = owners.New(nil, a.log)
 	a.owners.With(cfg.Secrets.Owners).NoteSettings()
 	a.stateLock = lock
@@ -271,6 +286,8 @@ func (a *application) health(state, reason string) {
 	if a.checkStateLock() != nil {
 		return
 	}
+	cfg := a.s.Config() // the run loop replaces a.cfg on a settings reload
+	reason = cfg.Hint(reason)
 	if state == "ready" {
 		a.healthyGeneration.Store(true)
 	}
@@ -348,6 +365,9 @@ func (a *application) run(ctx context.Context) error {
 		}
 	}
 	a.s.SetConfig(*a.cfg)
+	if err = a.meetAccounts(ctx); err != nil {
+		return err
+	}
 	source, err := NewSource(a.cfg)
 	if err != nil {
 		return err
@@ -362,6 +382,8 @@ func (a *application) run(ctx context.Context) error {
 	}
 	a.s.SetNeverSilent(a.neverSilent)
 	var auxiliaries sync.WaitGroup
+	accountsClash := make(chan error, 1)
+	auxiliaries.Go(func() { a.keepAnnounced(ctx, accountsClash) })
 	auxiliaries.Go(func() { a.pollMediaCleanup(ctx, initialMediaRoot, statePath) })
 	auxiliaries.Go(func() { a.notifyLoop(ctx) })
 	auxiliaries.Go(func() { a.pollNeverSilent(ctx) })
@@ -437,6 +459,8 @@ func (a *application) run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-accountsClash:
+			return err
 		case <-a.resume:
 			if a.checkStateLock() != nil {
 				continue
@@ -471,6 +495,10 @@ func (a *application) run(ctx context.Context) error {
 			if errors.Is(err, errIdentityChanged) {
 				start()
 				continue
+			}
+			var setting *accounts.SettingError
+			if errors.As(err, &setting) {
+				return err
 			}
 			bounded := false
 			if credentialsError(err) && source.State() == token.Ready {

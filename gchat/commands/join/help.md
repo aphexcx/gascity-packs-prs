@@ -1,4 +1,4 @@
-Usage: gc gchat join --space spaces/ID
+Usage: gc gchat join [--account NAME] --space spaces/ID
        gc gchat join --space spaces/ID --request
        gc gchat join --space spaces/ID --yes spaces/DM/messages/ID
        gc gchat join --check
@@ -39,3 +39,5 @@ write token. After a failed write, request a new code and approval if the room
 is still invited. Do not ask again after a no or silence unless the owner
 raises the room. The actual Google self-join behavior remains UNPROVEN;
 the implementation has been exercised only against fakes.
+
+In a city with two Google Chat accounts --account NAME picks one; see "A second account" in the pack's README.
