@@ -19,7 +19,7 @@ Current fork source retries constructor failures through `nextConstructionRetry`
 
 ## Failure classification and timing
 
-The observed failure is HTTP 404 with `city not found or not running: hou-dynasty` in the detail and code `city-not-found`. A legacy compatibility failure is HTTP 400 naming `reply_instructions`; current gc uses HTTP 422 with a structured validation error. Only `errors[].location=body.reply_instructions` with `message=unexpected property` qualifies. Other validation failures remain fatal. Baseline registration flattens status and body into an error string and retries without the template for every error.
+The observed failure is HTTP 404 with `city not found or not running: example-city` in the detail and code `city-not-found`. A legacy compatibility failure is HTTP 400 naming `reply_instructions`; current gc uses HTTP 422 with a structured validation error. Only `errors[].location=body.reply_instructions` with `message=unexpected property` qualifies. Other validation failures remain fatal. Baseline registration flattens status and body into an error string and retries without the template for every error.
 
 Use the specified ten-minute total deadline with waits of 1, 2, 4, 8, 16, then 30 seconds, clipped to the remaining deadline. Include request time in that deadline. Retry connection refusal and the specific city-not-running 404 only; retain the last failure when the deadline expires.
 
@@ -30,7 +30,7 @@ Requested in `ci-wisp-02wrk91`, supplied in `ci-wisp-kc6jt5x`. Source: `/Users/e
 - Deployed gc: 1.5.1 fork `895b2094d`. The second 11/3 boot was at 20:24:40Z; supervisor started at 20:24:43Z and dolt at 20:24:45Z.
 - Adapter started and failed registration at 20:25:17Z, 37 seconds after boot. Supervisor log order confirms service construction precedes `Launching city`. Seven timed phases sum to 39.7 seconds plus an untimed skills phase. City readiness is estimated at +45 to +65 seconds; the supervisor log has no timestamps, so this is an estimate, not a direct ready timestamp.
 - No automatic adapter restart occurred before the manual restart at 20:32:23Z. This distinguishes deployed behavior from the constructor-retry code on the newer local integration ref.
-- Exact boot response: `{"type":"urn:gascity:error:city-not-found","title":"City Not Found","status":404,"detail":"not_found: city not found or not running: hou-dynasty","code":"city-not-found"}`.
+- Exact boot response: `{"type":"urn:gascity:error:city-not-found","title":"City Not Found","status":404,"detail":"not_found: city not found or not running: example-city","code":"city-not-found"}`.
 - A harmless unknown-field probe against a nonexistent city returned HTTP 422 with code `validation-failed`, `message=unexpected property`, and `location=body.<field>`. Body validation occurs before city lookup. The test models that measured shape for `body.reply_instructions`; the box itself supports that field, so it was not directly rejected in the probe.
 - Ten minutes covers the approximately one-minute clean boot with margin for slow bead-store startup. The original cut's 12-second timing was an estimate; the earlier boot timestamp did not survive.
 

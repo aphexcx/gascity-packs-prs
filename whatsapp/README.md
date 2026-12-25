@@ -475,7 +475,7 @@ The boxes are Linux arm64. The proof (a disposable Debian bookworm arm64
 container, the shape of `docs/plans/linux-proof-slack-wecom-20261027.md`; gc
 need not run there, the adapter's tests and `run.sh --deps-only` are the
 proof) is recorded in `assets/pr-evidence/gp-9hf1/linux-proof.txt` with its
-commands and counts. A live round trip waits on the Hou Dynasty proof (bead D).
+commands and counts. A live round trip waits on the Example City proof (bead D).
 
 ## gc gaps (fork beads at the mayor's hand, never patched around here)
 

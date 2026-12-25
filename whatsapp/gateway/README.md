@@ -880,7 +880,7 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   ```sh
   curl -s -X POST https://whatsapp.dynasty.computer/v1/admin/enroll-codes \
     -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
-    -d '{"city_name":"Hou Dynasty"}'
+    -d '{"city_name":"Example City"}'
   ```
 
   It answers `{"code":"XXXX-XXXX-XXXX-XXXX","expires_at":...}`. The box runs

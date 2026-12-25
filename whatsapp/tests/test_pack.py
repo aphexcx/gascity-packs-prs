@@ -860,7 +860,7 @@ def test_enroll_writes_the_credential_0600_and_prints_nothing_secret(tmp_path):
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            ok = body == {'code': 'enroll-ok', 'name': 'Hou Dynasty'}
+            ok = body == {'code': 'enroll-ok', 'name': 'Example City'}
             self.send_response(200 if ok else 403)
             self.end_headers()
             self.wfile.write(json.dumps({'city_id': 'city-7', 'credential': 'minted-secret-value'} if ok else {'error': 'used'}).encode())
@@ -874,7 +874,7 @@ def test_enroll_writes_the_credential_0600_and_prints_nothing_secret(tmp_path):
         env_file.parent.mkdir()
         env_file.write_text('GC_CITY_NAME=hou\nGC_API_BASE_URL=http://127.0.0.1:8372\n')
         gateway = f'http://127.0.0.1:{server.server_address[1]}'
-        result = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Hou Dynasty',
+        result = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Example City',
                       GC_WHATSAPP_ADAPTER_ENV=str(env_file), WHATSAPP_GATEWAY_URL=gateway)
         assert result.returncode == 0, result.stderr
         assert 'minted-secret-value' not in result.stdout + result.stderr
@@ -882,7 +882,7 @@ def test_enroll_writes_the_credential_0600_and_prints_nothing_secret(tmp_path):
         assert "WHATSAPP_GATEWAY_CREDENTIAL='minted-secret-value'" in text
         assert 'GC_CITY_NAME=hou' in text
         assert oct(env_file.stat().st_mode & 0o777) == '0o600'
-        again = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Hou Dynasty',
+        again = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Example City',
                      GC_WHATSAPP_ADAPTER_ENV=str(env_file), WHATSAPP_GATEWAY_URL=gateway)
         assert again.returncode == 1 and 'already holds' in again.stderr
     finally:

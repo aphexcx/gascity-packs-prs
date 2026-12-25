@@ -55,7 +55,7 @@ including Findings and NOTEs 2, 4, 5 and 6, and the mayor's boot measurement at
 - Deadline tests at lines 369 and 393 prove that a repeated 503 or EOF
   exhausts the same total budget and retains the last status or error text.
 - MINOR 2: `measuredCityNotFoundBody` at line 326 is the full measured 404
-  body, byte for byte, including the type, title, status, hou-dynasty detail
+  body, byte for byte, including the type, title, status, example-city detail
   and code. The classifier and deadline tests use it. `07-fixture.log`
   records the independent 170-byte equality check against the mayor's README.
 - MINOR 3: every round-2 commit includes contiguous `Bead: gp-ktdn`,

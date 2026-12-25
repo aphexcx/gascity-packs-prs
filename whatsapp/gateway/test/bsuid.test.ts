@@ -1477,7 +1477,7 @@ describe("BSUID: the operator's view and the logs", () => {
 
   it("no log line carries a user_id, a username or a phone on the BSUID paths", async () => {
     const t = setup();
-    const city = await t.enrollCity("Hou Dynasty");
+    const city = await t.enrollCity("Example City");
     const user = bsuid();
     const wa = phone();
     const stranger = bsuid();

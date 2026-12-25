@@ -186,7 +186,7 @@ AssertionError: expected [] to deeply equal [ { …(5) } ]
 -     "recipient": "US.06984657810844592957",
 -     "recipient_type": "individual",
 -     "text": {
--       "body": "You're connected to Hou Dynasty's mayor. Say hi.",
+-       "body": "You're connected to Example City's mayor. Say hi.",
 -       "preview_url": false,
 -     },
 -     "type": "text",
