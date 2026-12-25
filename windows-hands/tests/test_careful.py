@@ -235,7 +235,7 @@ class WhatAStopLeavesBehind(WithAStopFile):
 
     def test_the_stop_holds_when_the_pc_does_not_answer_the_giving_back(self):
         def pc(tool, args):
-            if tool == "ControlStatus":
+            if args.get("release"):
                 raise OSError("gone")
             return LOCKED
         c = careful.Careful(pc, self.said.append, self.file)
@@ -307,7 +307,7 @@ class WhatTheFreshReaderFound(WithAStopFile):
         there = []
 
         def pc(tool, args):
-            if tool == "ControlStatus":
+            if args.get("release"):
                 there.append(os.path.exists(self.file))
             return LOCKED
         c = careful.Careful(pc, lambda line: there.append(os.path.exists(self.file)), self.file)
@@ -672,10 +672,9 @@ class WhatTheFourthReadFound(WithAStopFile):
         for later, waits in ((0, 30), (40, 10), (61, 0), (-1000, 30)):  # -1000: the clock was set back
             with self.subTest(later):
                 self.start_anew()
-                c = self.caller(OPEN, OPEN, TYPED, OPEN)
+                c = self.caller()
                 c.clock = lambda: 5000.0
-                c.go_on("Sam", "look")
-                c.look()
+                c.go_on("Sam", "go on")
                 c = self.caller(OPEN, TYPED, OPEN)  # a new start reads the time from the disk
                 c.clock = lambda: 5000.0 + later
                 waited = []
@@ -722,7 +721,7 @@ class WhatTheFourthReadFound(WithAStopFile):
 class WhatTheFifthReadFound(WithAStopFile):
     """The program forgets a person after ten quiet seconds. Its count of changes does not."""
     ACT = WhatTheFreshReaderFound.ACT
-    WAS_THERE = "Somebody seems to have been at the PC since my last step; or it was locked, or a step of mine broke off. "
+    WAS_THERE = "Somebody seems to have been at the PC since my last step; or it was locked, a step of mine broke off, or the program there had a fault. "
 
     def after_one_act(self, *answers):
         c = self.caller(OPEN, TYPED, OPEN, *answers)
@@ -783,7 +782,7 @@ class WhatTheFifthReadFound(WithAStopFile):
         c.call = pc
         with self.assertRaises(careful.Stopped):
             c.act(*self.ACT)
-        self.assertEqual(self.said, ["Somebody seems to have been at the PC while I worked, or it was locked for a moment. My last step (Type) may have landed in the wrong place. I have stopped and stay off until somebody says \"go on\"."])
+        self.assertEqual(self.said, ["Somebody seems to have been at the PC while I worked; or it was locked for a moment, or the program there let go of it by itself. My last step (Type) may have landed in the wrong place. I have stopped and stay off until somebody says \"go on\"."])
 
     def test_a_person_who_comes_during_the_look_behind_the_act_is_a_stop(self):
         c = self.caller(OPEN, TYPED, OPEN)
@@ -845,6 +844,63 @@ class WhatTheFifthReadFound(WithAStopFile):
             c.act(*self.ACT)
         self.assertEqual(self.pc.asked, ["Snapshot"])
         self.assertIn("a step of mine broke off", self.said[0])
+
+    def test_a_line_that_drops_in_an_act_and_takes_the_giving_back_with_it_is_a_stop_too(self):
+        for look_first in (False, True):
+            for strict in (False, True):
+                with self.subTest(look_first=look_first, strict=strict):
+                    self.start_anew()
+                    c = self.after_one_act(OPEN, OPEN, OPEN, TYPED, OPEN)
+                    self.pc.strict = strict
+                    real, dead = self.pc.__class__.__call__, []
+
+                    def pc(tool, args):
+                        if tool == "Type":
+                            self.pc.holds = True
+                            self.pc.now("ai")
+                            dead.append(1)
+                        if dead:
+                            raise TimeoutError("the line dropped")
+                        return real(self.pc, tool, args)
+                    c.call = pc
+                    with self.assertRaises(TimeoutError):
+                        c.act(*self.ACT)
+                    self.assertTrue(self.pc.holds)
+                    c.call = self.pc
+                    if look_first:
+                        c.look()
+                    self.pc.asked.clear()
+                    with self.assertRaises(careful.Stopped):
+                        c.act(*self.ACT)
+                    self.assertEqual(self.pc.asked, [])
+
+    def test_a_program_that_was_started_anew_counts_from_the_beginning_and_is_a_stop(self):
+        c = self.after_one_act(OPEN, TYPED, OPEN)
+        self.pc.count = 1
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(self.pc.asked, [])
+
+    def test_a_person_who_comes_after_our_first_look_is_not_waited_for_though_the_go_on_is_fresh(self):
+        c = self.caller(OPEN, OPEN, TYPED, OPEN)
+        c.go_on("Sam", "go on")
+        c.look()
+        waited = []
+        c.sleep = waited.append
+        self.pc.who_has_it = [USER]
+        with self.assertRaises(careful.Stopped):
+            c.act(*self.ACT)
+        self.assertEqual(waited, [])
+
+    def test_a_disk_that_takes_writes_again_is_believed_again(self):
+        c = self.caller(OPEN, TYPED, OPEN, OPEN, TYPED, OPEN)
+        os.mkdir(self.file + ".last")
+        c.go_on("Sam", "go on")
+        os.rmdir(self.file + ".last")
+        c.act(*self.ACT)
+        self.pc.somebody_comes_and_goes()
+        careful.Careful(self.pc, self.said.append, self.file).go_on("Sam", "said to another process")
+        self.assertEqual(c.act(*self.ACT), TYPED[1])
 
     def test_a_line_that_is_dead_altogether_shows_its_own_error(self):
         def pc(tool, args):

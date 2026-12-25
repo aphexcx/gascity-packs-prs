@@ -25,13 +25,13 @@ c.act("Click", {"loc": [1800, 900]})
 
 **Never give `go_on` to the assistant.** `careful.py` cannot know who calls it. Put it behind a person's message or a button.
 
-**Pass every new request of a person through `go_on`,** not only the first. A person who used the PC since the last act is a stop until then. In the 60 seconds after it the caller waits for the person's hands to leave the PC. At any other moment a person at work is a stop.
+**Pass every new request of a person through `go_on`,** not only the first. A person who used the PC since the last act is a stop until then. In the 60 seconds after it the caller waits for the person's hands to leave the PC. Once it has found the PC free, a person at work is a stop.
 
 **One PC, one stop file.** The files beside it (`.last`, `.turn`, `.history`) belong to it. Giving the PC back ends the hold of every program that works through the same Windows-MCP, so nothing else may work there beside this caller.
 
 **The person sees a notice.** Before the first mouse or keyboard act, and again after each time a person had the PC, Windows-MCP shows a ten-second countdown with a way to say no. Such an act takes ten seconds longer.
 
-Each act costs two looks and up to six short calls more.
+Each act costs two looks and up to six short calls more, in the setting `strict` up to ten.
 
 It runs on Linux and macOS, not on the PC.
 
@@ -42,7 +42,8 @@ It runs on Linux and macOS, not on the PC.
 3. Hold a stop over a new start when the disk refused the note. The stop's words say so.
 4. Be sure of a lock screen in another language. When it covers the whole screen the caller says "probably locked". By its code Windows-MCP also answers "unavailable" while Windows is locked or asks for rights, and that is a stop in any language. It has not been seen on a PC yet.
 5. Tell a locked PC from a click on the empty desktop when no window is in front. Both are a stop.
-6. Tell a person who has gone again from a fault of Windows-MCP itself. A fault there also changes the count, and that is a stop without need.
+6. Tell a person who has gone again from a fault of Windows-MCP itself. A fault there also changes the count, and that is a stop without need. So does a mouse or keyboard act of more than 30 seconds, after which Windows-MCP lets go of the PC by itself.
+7. Notice a person who came between two acts if Windows-MCP was also started anew in that time and its count happens to stand at the same number again.
 
 Windows-MCP guards mouse, keyboard and form tools itself. In its setting `relaxed`, which the test laptop had, it does not guard the others, among them starting a program, setting the clipboard, PowerShell, files, the registry and ending a process (its `tools/control_policy.py`). The caller asks before each of them, whatever the setting. The setting `strict` has not been tried on a PC.
 

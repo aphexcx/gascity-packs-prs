@@ -206,26 +206,29 @@ class Careful:
         except (ValueError, KeyError, TypeError):
             return "no answer", None, None
 
-    def _who_has_it(self):
+    def _who_has_it(self, ours=2):
         """The program's word for who has the PC, and its reason. "ready" is nobody now and nobody since we left; "changed" is nobody now, but
-        somebody since. What we or a broken run still hold is given back first."""
-        left, ours = self._last()["left"], 0
+        somebody since. A hold is given back first. ours: the changes it stands for, 2 (taken and given back) for one of this turn. A turn
+        never ends with a hold, so one that is there at its beginning (0) was left by an act that broke off, or is somebody else's."""
+        left = self._last()["left"]
         state, count, why = self._ask()
         if state == "ai":
             self.call("ControlStatus", {"release": True})
             state, count, why = self._ask()
-            ours = 2  # taken and given back
+        else:
+            ours = 0
         if state == "ready" and left is not None and count != left + ours:
             return "changed", why
         if state == "ready" and count != left:
             self._remember(left=count)
         return state, why
 
-    def _nobody_at_work(self, tool=None):
+    def _nobody_at_work(self, tool=None, ours=2):
         """Asked before our look, after it, after the act (tool) and after the look behind it. After a "go on", which may have been typed on this
-        very PC, it waits for the quiet seconds the program needs; at any other moment a person at work is a stop."""
-        seconds = min(HANDS_WAIT, max(0, self._last()["go_on"] + HANDS_WAIT - self.clock()))
-        state, why = self._who_has_it()
+        very PC, it waits for the quiet seconds the program needs; once we have found the PC free, a person at work is a stop."""
+        last = self._last()
+        seconds = min(HANDS_WAIT, max(0, last["go_on"] + HANDS_WAIT - self.clock())) if last["left"] is None else 0
+        state, why = self._who_has_it(ours)
         for _ in range(int(seconds) // 2):
             if state == "ready":
                 break
@@ -239,8 +242,8 @@ class Careful:
         if state in ("user", "takeover_pending"):
             self._stop("Somebody is working at the PC. " + done + OFF)
         if state == "changed":
-            self._stop(("Somebody seems to have been at the PC while I worked, or it was locked for a moment. " if tool else
-                        "Somebody seems to have been at the PC since my last step; or it was locked, or a step of mine broke off. ") + done + OFF)
+            self._stop(("Somebody seems to have been at the PC while I worked; or it was locked for a moment, or the program there let go of it by itself. " if tool else
+                        "Somebody seems to have been at the PC since my last step; or it was locked, a step of mine broke off, or the program there had a fault. ") + done + OFF)
         if state == "unavailable":
             self._look(tool)  # a lock that shows is said in better words
             because = "It says: %s. " % why if why else "The PC is probably locked, or Windows is asking something. "
@@ -264,14 +267,17 @@ class Careful:
                 raise
 
     def look(self):
+        """Asks before and behind the look only to keep the count: in the program's setting "strict" a look takes the PC too. A person who was
+        there is said before the next act."""
         with self._at_the_pc():
+            self._who_has_it(ours=0)
             seen = self._look()
-            self._who_has_it()  # in the program's setting "strict" a look takes the PC too; a person who was there is said before the next act
+            self._who_has_it()
             return seen
 
     def act(self, tool, args):
         with self._at_the_pc():
-            self._nobody_at_work()
+            self._nobody_at_work(ours=0)
             self._look()
             self._nobody_at_work()
             is_error, text = self.call(tool, args)
