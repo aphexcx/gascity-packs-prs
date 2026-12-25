@@ -239,9 +239,9 @@ def test_thread_current_unwraps_helper_tuple(
     """
     body = _upload_thread_current(
         monkeypatch, tmp_path,
-        lambda _sid: ("1777779766.848799", "", _fake_binding()))
+        lambda _sid: ("1700000700.000700", "", _fake_binding()))
     # Critical: a plain string, NOT the lookup tuple.
-    assert body["reply_to_message_id"] == "1777779766.848799"
+    assert body["reply_to_message_id"] == "1700000700.000700"
     assert isinstance(body["reply_to_message_id"], str)
 
 
@@ -260,12 +260,12 @@ def test_thread_current_anchors_at_thread_root(
     """
     body = _upload_thread_current(
         monkeypatch, tmp_path,
-        lambda _sid: ("1786291407.960839", "1786250478.963679", _fake_binding()))
+        lambda _sid: ("1700000200.000200", "1700000100.000100", _fake_binding()))
     # Fork rule since jg-vobf70 (65ba31ba): on the gc path the anchor is the
     # inbound's own message id (gc's reply_to_message_id contract resolves the
     # thread from its transcript entry); only the bindingless mention-only
     # path anchors at the thread root. Upstream #293 anchored at the root here.
-    assert body["reply_to_message_id"] == "1786291407.960839"
+    assert body["reply_to_message_id"] == "1700000200.000200"
 
 
 def test_thread_current_unthreaded_uses_own_ts(
@@ -275,8 +275,8 @@ def test_thread_current_unthreaded_uses_own_ts(
     """A plain (unthreaded) inbound still anchors the upload at its own ts."""
     body = _upload_thread_current(
         monkeypatch, tmp_path,
-        lambda _sid: ("1786291407.960839", "", _fake_binding()))
-    assert body["reply_to_message_id"] == "1786291407.960839"
+        lambda _sid: ("1700000200.000200", "", _fake_binding()))
+    assert body["reply_to_message_id"] == "1700000200.000200"
 
 
 # --------------------------------------------------------------------------
@@ -284,7 +284,7 @@ def test_thread_current_unthreaded_uses_own_ts(
 # beside the file, so tilde pairs would strike it through.
 # --------------------------------------------------------------------------
 
-_RUNWAY_LINE = "• Total out: ~$58.5k → *~$16.5k left on Sep 30* from a $75k start."
+_TILDE_LINE = "• Example total: ~$40.5k → *~$12.5k left on Jun 30* from a $53k start."
 
 
 def _capture_upload(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -312,12 +312,12 @@ def test_initial_comment_is_guarded_by_default(
     exit_code = captured["upload"].main([
         "--file", str(_make_file(tmp_path)),
         "--session", "gc-test-session",
-        "--initial-comment", _RUNWAY_LINE,
+        "--initial-comment", _TILDE_LINE,
     ])
     assert exit_code == 0
     comment = captured["body"]["initial_comment"]
     assert "~" not in comment  # no pairable ASCII tilde reaches Slack
-    assert comment == _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+    assert comment == _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_initial_comment_raw_flag_skips_the_guard(
@@ -329,11 +329,11 @@ def test_initial_comment_raw_flag_skips_the_guard(
     exit_code = captured["upload"].main([
         "--file", str(_make_file(tmp_path)),
         "--session", "gc-test-session",
-        "--initial-comment", _RUNWAY_LINE,
+        "--initial-comment", _TILDE_LINE,
         "--raw",
     ])
     assert exit_code == 0
-    assert captured["body"]["initial_comment"] == _RUNWAY_LINE
+    assert captured["body"]["initial_comment"] == _TILDE_LINE
 
 
 def test_via_adapter_branch_is_guarded_too(
@@ -351,11 +351,11 @@ def test_via_adapter_branch_is_guarded_too(
         "--file", str(_make_file(tmp_path)),
         "--session", "gc-test-session",
         "--via", "adapter",
-        "--initial-comment", _RUNWAY_LINE,
+        "--initial-comment", _TILDE_LINE,
     ])
     assert exit_code == 0
     assert captured["body"]["initial_comment"] == \
-        _RUNWAY_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+        _TILDE_LINE.replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 # --- bindingless mode (--conversation-id), added for ci-ta49 / gp-8z7 -----

@@ -29,7 +29,7 @@ Examples:
   gc slack reply-current --body "ack"
   gc slack reply-current --body-file /tmp/reply.txt
   gc slack reply-current --turn-ref gct-0123456789abcdef0123 --body-file /tmp/reply.txt
-  gc slack reply-current --conversation-id D0B0TTS550F --body "explicit channel"
+  gc slack reply-current --conversation-id D0EXAMPLE1 --body "explicit channel"
   gc slack reply-current --body "top-level on purpose" --no-thread
 
 If the session has no inbound history, --conversation-id is required.
@@ -40,7 +40,7 @@ even if a newer message in another channel wakes the same agent session.
 Post-rollout company turns fail closed when the flag is omitted.
 
 Formatting guard: tildes that would accidentally pair into Slack
-strikethrough (e.g. "~$58.5k … ~$16.5k" — tilde as "approximately") are
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
 neutralized by default with a visually identical substitute (U+223C).
 Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
 tildes, and every other formatting character pass through untouched.

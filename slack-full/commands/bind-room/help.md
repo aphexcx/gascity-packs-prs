@@ -137,7 +137,7 @@ Room with an outbound publisher (the shape oversight-rig uses):
 Mention-only binding for a busy channel that is mostly someone else's
 lane (the session is woken only when addressed or replied to):
 
-  gc slack bind-room C0B2Y13DRMK mayor --mentions-only
+  gc slack bind-room C0EXAMPLE2 mayor --mentions-only
 
 Enable peer-fanout policy with caps (governs peer-triggered publishes):
 

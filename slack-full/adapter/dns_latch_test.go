@@ -77,11 +77,11 @@ func TestIsLoopbackDNSServerError(t *testing.T) {
 		{"typed systemd-resolved stub", loopbackDNSErr("127.0.0.53:53"), false},
 		{"typed loopback on a non-DNS port", loopbackDNSErr("127.0.0.1:5353"), false},
 		{"typed MagicDNS v6 (the 20:58 shape)", &net.DNSError{Err: "server misbehaving", Name: "slack.com", Server: "[fd7a:115c:a1e0::53]:53"}, false},
-		{"typed LAN resolver", &net.DNSError{Err: "i/o timeout", Name: "slack.com", Server: "192.168.86.1:53", IsTimeout: true}, false},
+		{"typed LAN resolver", &net.DNSError{Err: "i/o timeout", Name: "slack.com", Server: "192.168.1.1:53", IsTimeout: true}, false},
 		{"typed no server (cgo not-found)", &net.DNSError{Err: "no such host", Name: "slack.com", IsNotFound: true}, false},
 		{"flattened ::1", errors.New(`apps.connections.open: Post "https://slack.com/api/apps.connections.open": dial tcp: lookup slack.com on [::1]:53: read udp [::1]:60000->[::1]:53: read: connection refused`), true},
 		{"flattened 127.0.0.1", errors.New("lookup slack.com on 127.0.0.1:53: read udp 127.0.0.1:60000->127.0.0.1:53: read: connection refused"), true},
-		{"flattened LAN resolver", errors.New("lookup slack.com on 192.168.86.1:53: read udp 192.168.86.2:60000->192.168.86.1:53: i/o timeout"), false},
+		{"flattened LAN resolver", errors.New("lookup slack.com on 192.168.1.1:53: read udp 192.168.1.2:60000->192.168.1.1:53: i/o timeout"), false},
 		{"flattened no server", errors.New("lookup slack.com: no such host"), false},
 		{"non-DNS", errors.New("dial tcp 3.1.2.3:443: i/o timeout"), false},
 	}
@@ -102,7 +102,7 @@ func TestParseResolvConfNameservers(t *testing.T) {
 		body string
 		want []string
 	}{
-		{"macOS configd", "#\n# macOS Notice\n#\nsearch lan\nnameserver 192.168.86.1\n", []string{"192.168.86.1:53"}},
+		{"macOS configd", "#\n# macOS Notice\n#\nsearch lan\nnameserver 192.168.1.1\n", []string{"192.168.1.1:53"}},
 		{"MagicDNS v4+v6", "nameserver 100.100.100.100\nnameserver fd7a:115c:a1e0::53\nsearch tail.ts.net\n", []string{"100.100.100.100:53", "[fd7a:115c:a1e0::53]:53"}},
 		{"v6 zone", "nameserver fe80::1%en0\n", []string{"[fe80::1%en0]:53"}},
 		{"comments, options, hostname skipped", "; comment\noptions ndots:2\nnameserver dns.example\nnameserver\t10.0.0.1  # trailing\n", []string{"10.0.0.1:53"}},
@@ -123,8 +123,8 @@ func TestParseResolvConfNameservers(t *testing.T) {
 		t.Errorf("oversized line: got %v with no error", got)
 	}
 
-	got := usableNameservers([]string{"127.0.0.1:53", "[::1]:53", "[0:0:0:0:0:0:0:1]:53", "127.0.0.53:53", "192.168.86.1:53"})
-	if want := []string{"127.0.0.53:53", "192.168.86.1:53"}; !reflect.DeepEqual(got, want) {
+	got := usableNameservers([]string{"127.0.0.1:53", "[::1]:53", "[0:0:0:0:0:0:0:1]:53", "127.0.0.53:53", "192.168.1.1:53"})
+	if want := []string{"127.0.0.53:53", "192.168.1.1:53"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("usableNameservers = %v, want %v", got, want)
 	}
 	if got := usableNameservers(nil); got != nil {

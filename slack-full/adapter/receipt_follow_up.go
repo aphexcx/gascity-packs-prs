@@ -25,9 +25,9 @@ import (
 // CONCLUDES the claim, and until this file existed that was the end of
 // the story: if gc's background send never landed, the adapter had no
 // second copy, no alarm, and no retry — the message was simply gone and
-// the HELD log line was the only trace. Taylor's C0B0Y964Q1Z message of
-// 2026-08-28 (ts 1787901226) was lost exactly this way and found 19
-// hours later when Afik bumped the thread.
+// the HELD log line was the only trace. A person's message of
+// 2026-08-28 was lost exactly this way and found 19 hours later, when
+// somebody wrote in the thread again.
 //
 // gc now records every fan-out's conclusion against its receipt id and
 // answers GET /extmsg/inbound/receipts/{id} (gascity gp-3yg). So after a

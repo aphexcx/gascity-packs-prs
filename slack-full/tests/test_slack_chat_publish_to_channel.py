@@ -180,11 +180,11 @@ def test_publish_to_channel_guards_tildes_by_default(
     rc = pub.main([
         "--conversation-id", "C0CHAN01",
         "--session", "gc-1",
-        "--body", "~$58.5k out, ~$16.5k left",
+        "--body", "~$40.5k out, ~$12.5k left",
     ])
     assert rc == 0
     assert captured["text"] == \
-        "~$58.5k out, ~$16.5k left".replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+        "~$40.5k out, ~$12.5k left".replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_publish_to_channel_raw_flag_skips_guard(
@@ -201,8 +201,8 @@ def test_publish_to_channel_raw_flag_skips_guard(
     rc = pub.main([
         "--conversation-id", "C0CHAN01",
         "--session", "gc-1",
-        "--body", "~$58.5k out, ~$16.5k left",
+        "--body", "~$40.5k out, ~$12.5k left",
         "--raw",
     ])
     assert rc == 0
-    assert captured["text"] == "~$58.5k out, ~$16.5k left"
+    assert captured["text"] == "~$40.5k out, ~$12.5k left"

@@ -49,7 +49,7 @@ Examples
   gc slack delegate --turn-ref gct-0123456789abcdef0123 --cancel --to riley
 
 Formatting guard: tildes that would accidentally pair into Slack
-strikethrough (e.g. "~$58.5k … ~$16.5k" — tilde as "approximately") are
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
 neutralized by default with a visually identical substitute (U+223C).
 Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
 tildes, and every other formatting character pass through untouched.

@@ -20,7 +20,7 @@ import (
 // touching routing: ExplicitTarget stays empty and no alias dispatch
 // fires.
 
-const testBotUserID = "U0BHE265YNN"
+const testBotUserID = "U0EXAMPLEBOT"
 
 // botMentionEnvelope builds an event_callback envelope whose event
 // carries text mentioning the adapter's own bot user. eventType is
@@ -245,15 +245,15 @@ func TestSlackTextMentionsUser(t *testing.T) {
 		userID string
 		want   bool
 	}{
-		{"leading mention", "<@U0BHE265YNN> hi", "U0BHE265YNN", true},
-		{"mid-text mention", "hey <@U0BHE265YNN> hi", "U0BHE265YNN", true},
-		{"labeled form", "<@U0BHE265YNN|gascity> hi", "U0BHE265YNN", true},
-		{"different user", "<@U0OTHER11> hi", "U0BHE265YNN", false},
-		{"id prefix must not match longer id", "<@U0BHE265YNNX> hi", "U0BHE265YNN", false},
-		{"no mention token", "U0BHE265YNN plain text", "U0BHE265YNN", false},
-		{"empty user id", "<@U0BHE265YNN> hi", "", false},
-		{"empty text", "", "U0BHE265YNN", false},
-		{"enterprise W id", "<@W0BHE265YNN> hi", "W0BHE265YNN", true},
+		{"leading mention", "<@U0EXAMPLEBOT> hi", "U0EXAMPLEBOT", true},
+		{"mid-text mention", "hey <@U0EXAMPLEBOT> hi", "U0EXAMPLEBOT", true},
+		{"labeled form", "<@U0EXAMPLEBOT|gascity> hi", "U0EXAMPLEBOT", true},
+		{"different user", "<@U0OTHER11> hi", "U0EXAMPLEBOT", false},
+		{"id prefix must not match longer id", "<@U0EXAMPLEBOTX> hi", "U0EXAMPLEBOT", false},
+		{"no mention token", "U0EXAMPLEBOT plain text", "U0EXAMPLEBOT", false},
+		{"empty user id", "<@U0EXAMPLEBOT> hi", "", false},
+		{"empty text", "", "U0EXAMPLEBOT", false},
+		{"enterprise W id", "<@W0EXAMPLEBOT> hi", "W0EXAMPLEBOT", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := slackTextMentionsUser(tc.text, tc.userID); got != tc.want {
@@ -269,12 +269,12 @@ func TestSlackTextMentionsUser(t *testing.T) {
 func TestEnvelopeBotUserID(t *testing.T) {
 	var env slackEventEnvelope
 	raw := `{"type":"event_callback","event_id":"Ev123",` +
-		`"authorizations":[{"enterprise_id":null,"team_id":"T1","user_id":"U0BHE265YNN","is_bot":true,"is_enterprise_install":false}]}`
+		`"authorizations":[{"enterprise_id":null,"team_id":"T1","user_id":"U0EXAMPLEBOT","is_bot":true,"is_enterprise_install":false}]}`
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatalf("unmarshal envelope: %v", err)
 	}
-	if got := env.botUserID(); got != "U0BHE265YNN" {
-		t.Errorf("botUserID = %q, want U0BHE265YNN", got)
+	if got := env.botUserID(); got != "U0EXAMPLEBOT" {
+		t.Errorf("botUserID = %q, want U0EXAMPLEBOT", got)
 	}
 
 	human := slackEventEnvelope{Authorizations: []slackEventAuthorization{{UserID: "U_HUMAN", IsBot: false}}}

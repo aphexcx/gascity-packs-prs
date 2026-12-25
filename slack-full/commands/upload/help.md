@@ -40,7 +40,7 @@ gc slack upload --file /tmp/raw.csv --filename results.csv --title "Run 42 metri
 
 # Bindingless (mayor/cos): explicit channel id, no binding required
 gc slack upload --file ./evidence.jpg \
-                --conversation-id C0B1NSK4N3T \
+                --conversation-id C0EXAMPLE3 \
                 --thread-ts 1234.5678 \
                 --initial-comment "camera frame from the incident"
 ```
@@ -122,8 +122,8 @@ explanatory text — that reply will carry the per-session identity.
 
 ```bash
 # PL session: upload a generated plot threaded under the human's request
-gc slack upload --file out/snr_plot.png \
-                --initial-comment "snr vs t for 50 inj/rec runs" \
+gc slack upload --file out/example_plot.png \
+                --initial-comment "the example plot" \
                 --thread-current
 
 # cos session: post a status digest with attached CSV
@@ -131,14 +131,14 @@ gc slack upload --file /tmp/digest.csv --title "overnight digest"
 
 # mayor session (no binding): attach an evidence photo to the channel
 # named in a `Slack address-by-handle` reminder, threaded under the ask
-gc slack upload --file /tmp/leo-cam-frame.jpg \
-                --conversation-id C0B1NSK4N3T \
+gc slack upload --file /tmp/example-frame.jpg \
+                --conversation-id C0EXAMPLE3 \
                 --thread-ts 1234.5678 \
-                --initial-comment "live camera frame, taken 00:41Z"
+                --initial-comment "the example photo"
 ```
 
 Formatting guard: tildes that would accidentally pair into Slack
-strikethrough (e.g. "~$58.5k … ~$16.5k" — tilde as "approximately") are
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
 neutralized by default with a visually identical substitute (U+223C).
 Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
 tildes, and every other formatting character pass through untouched.

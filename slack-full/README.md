@@ -1374,7 +1374,7 @@ every message, but an UNBOUND room delivers nothing to it — not even
 @mentions of its own bot user. `--mentions-only` is the middle ground:
 
 ```
-gc slack bind-room C0B2Y13DRMK mayor --mentions-only
+gc slack bind-room C0EXAMPLE2 mayor --mentions-only
 ```
 
 When there are no ambient gc participants or explicit bindings, this also

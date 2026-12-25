@@ -14,7 +14,7 @@ import (
 
 // reaction_events.go — human-reaction visibility (gp-by3). Humans use
 // emoji reactions as real conversational signals (ack, approval,
-// emphasis) — Afik 👍-ing a mayor's question is often the ONLY answer
+// emphasis) — a person 👍-ing a mayor's question is often the ONLY answer
 // that question gets — but the adapter historically had no
 // reaction_added handling at all, so the bound session never saw them.
 // The switchboard app now subscribes to reaction_added/reaction_removed
@@ -308,7 +308,7 @@ func truncateRunesClean(s string, max int) string {
 // formatReactionText renders the notification body. The Actor already
 // names the reactor (gc's reminder header renders DisplayName), so the
 // body opens with the verb — in a coalesced batch the line reads
-// "[ts] reaction: Afik: reacted :+1: to …". Every interpolation is
+// "[ts] reaction: Example: reacted :+1: to …". Every interpolation is
 // neutralized (cby.17/cby.33 discipline); gc's reminder formatter
 // sanitizes the whole Text field on top.
 func formatReactionText(cfg config, ev slackReactionEvent, snippet string) string {

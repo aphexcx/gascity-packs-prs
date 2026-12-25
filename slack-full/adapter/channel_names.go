@@ -15,8 +15,8 @@ import (
 //
 // The delivery wrapper blocks the adapter renders (coalesced-burst
 // headers, the once-per-channel reply how-to, the alias-dispatch
-// reminder) name channels by raw id (C0BKF28CYUE). Humans and agents
-// both think in "#fundraising-dataroom", so wherever the pack owns the
+// reminder) name channels by raw id (C0EXAMPLE8). Humans and agents
+// both think in "#example-room", so wherever the pack owns the
 // wrapper text it renders "#name (Cid)" — id kept alongside because
 // every reply/react CLI takes the id. Mirrors userNameCache
 // (hq-uxln9): conversations.info with an in-memory TTL cache, raw id

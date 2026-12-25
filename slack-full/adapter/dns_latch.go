@@ -31,7 +31,7 @@ import (
 //
 // through two full 12-attempt reconnect cycles, until a manual
 // `gc service restart slack` at 21:08:57 — while /etc/resolv.conf was
-// healthy (192.168.86.1) and every other process resolved fine. Rebuilding
+// healthy (192.168.1.1) and every other process resolved fine. Rebuilding
 // a net.Resolver cannot escape that state (the config is package-level),
 // and the gp-bsk dark-window self-restart would only have fired at ~21:10.
 // gp-keg makes THIS signature recover in seconds:

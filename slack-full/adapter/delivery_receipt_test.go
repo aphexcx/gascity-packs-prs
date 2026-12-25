@@ -18,13 +18,12 @@ import (
 
 // Coverage for the delivery-receipt gate (gp-32q, pc_2e2378b9918e).
 //
-// Live shape being defended: 8/28 04:08Z, C0ASAPRETDK ts
-// 1787890080.963799 — a bot-mention twin pair where the winning twin
-// posted 867 chars, gc answered 2xx, the session received only the
-// reply boilerplate tail, and the parked twin then logged "channel copy
-// already delivered by same-ts twin — skipping channel post". The
-// claim's verdict must come from gc vouching for the last hop, not from
-// the 2xx.
+// Live shape being defended: 8/28 04:08Z, one message in one channel — a
+// bot-mention twin pair where the winning twin posted 867 chars, gc
+// answered 2xx, the session received only the reply boilerplate tail,
+// and the parked twin then logged "channel copy already delivered by
+// same-ts twin — skipping channel post". The claim's verdict must come
+// from gc vouching for the last hop, not from the 2xx.
 
 // --- parser + verdict --------------------------------------------------------
 
@@ -374,11 +373,10 @@ func TestParseDeliveryReceipt_InvalidCountsAreNotCounts(t *testing.T) {
 }
 
 // THE MAYOR'S 05:39Z REPRODUCTION, 2026-08-28 (bead test vector).
-// C0AP0KV9S9E ts=1787895576.823719: a 223-byte founder message reached
-// the session as 134 bytes — 89 eaten off the HEAD, tail byte-exact,
-// cut mid-word ("representation|s"). It read as a complete sentence
-// starting mid-thought, which is the real severity: not visibly missing
-// text, but plausible-looking corrupted text that gets acted on. A
+// A 223-byte founder message reached the session as 134 bytes — 89 eaten
+// off the HEAD, tail byte-exact, cut mid-word. It read as a complete
+// sentence starting mid-thought, which is the real severity: not visibly
+// missing text, but plausible-looking corrupted text that gets acted on. A
 // receipt that only attested ARRIVAL would have called this delivered.
 func TestDeliveryReceipt_MayorReproduction_CompletenessNotArrival(t *testing.T) {
 	const (
@@ -445,7 +443,7 @@ func TestDeliveryReceipt_PendingHoldsWithoutRepostingOrHandingOver(t *testing.T)
 	cfg := receiptClaimsConfig(gcSrv.URL)
 	aliasReg := newTestHandleAliasRegistry(t)
 	text := "<@" + testBotUserID + "> a message to a busy session"
-	ts := "1787895576.823719"
+	ts := "1700000200.000200"
 
 	var wg sync.WaitGroup
 	for i, eventType := range []string{"message", "app_mention"} {
@@ -600,7 +598,7 @@ func TestDeliveryReceipt_UnvouchedOwnerHandsOverToParkedTwin(t *testing.T) {
 	var wg sync.WaitGroup
 	for i, eventType := range []string{"message", "app_mention"} {
 		wg.Add(1)
-		env := botMentionEnvelope(t, eventType, "Ev"+string(rune('1'+i)), "C1", "1787890080.963799", "", text, true)
+		env := botMentionEnvelope(t, eventType, "Ev"+string(rune('1'+i)), "C1", "1700000100.000100", "", text, true)
 		go func(env slackEventEnvelope) {
 			defer wg.Done()
 			processSlackEvent(cfg, aliasReg, nil, nil, nil, nil, env, func() {})
@@ -623,7 +621,7 @@ func TestDeliveryReceipt_UnvouchedOwnerHandsOverToParkedTwin(t *testing.T) {
 	}
 	// The claim must be committed by the vouched takeover, so a THIRD
 	// copy of the same ts (a Slack redelivery) skips.
-	if seen := cfg.deliveredIDs.seen("", "C1", "1787890080.963799"); !seen {
+	if seen := cfg.deliveredIDs.seen("", "C1", "1700000100.000100"); !seen {
 		t.Error("ts not recorded as delivered after the vouched takeover")
 	}
 }

@@ -28,9 +28,9 @@ def test_tail_dm_and_clipping(tmp_path):
     secret = event["text"].split()[-1]
     # A second long token starts inside the 420-character output window and
     # ends beyond it: redaction must precede truncation.
-    messages = [event, {"ts": "1792436307.0", "user": "U1",
+    messages = [event, {"ts": "1700000001.0", "user": "U1",
                         "text": ". " * 205 + "a" * 100},
-                {"ts": "1792436308.0", "user": "U1",
+                {"ts": "1700000002.0", "user": "U1",
                  "text": "Bearer Bearer short.token-42"}]
     fake_gc = tmp_path / "gc"
     fake_gc.write_text("#!/usr/bin/env python3\nprint(" + repr(json.dumps({"messages": messages})) + ")\n")

@@ -115,7 +115,7 @@ def test_session_flag_pulls_bindings_only_for_that_session(
     fake, captured = _make_router({
         "/extmsg/adapters": {"items": []},
         "/extmsg/bindings?session_id=gc-83347": {"items": [
-            {"Conversation": {"conversation_id": "D0B0TTS550F", "kind": "dm"},
+            {"Conversation": {"conversation_id": "D0EXAMPLE1", "kind": "dm"},
              "Status": "active"}
         ]},
         "events?type=extmsg.inbound": [],
@@ -128,7 +128,7 @@ def test_session_flag_pulls_bindings_only_for_that_session(
 
     assert rc == 0
     assert "Session gc-83347:" in out
-    assert "D0B0TTS550F" in out
+    assert "D0EXAMPLE1" in out
     assert "kind=dm" in out
     assert "status=active" in out
 
@@ -371,7 +371,7 @@ def test_one_unreadable_section_does_not_suppress_the_readable_ones(
             {"provider": "slack", "account_id": "T0TESTWS", "name": "slack-adapter"}
         ]},
         "/extmsg/bindings?session_id=gc-846928": {"items": [
-            {"Conversation": {"conversation_id": "C0B25SS12CD", "kind": "room"},
+            {"Conversation": {"conversation_id": "C0EXAMPLE4", "kind": "room"},
              "Status": "active"}
         ]},
         "events?type=extmsg.inbound": common.GCAPIError(
@@ -386,7 +386,7 @@ def test_one_unreadable_section_does_not_suppress_the_readable_ones(
 
     assert rc == 2
     assert "slack/T0TESTWS" in out
-    assert "C0B25SS12CD" in out and "status=active" in out
+    assert "C0EXAMPLE4" in out and "status=active" in out
     assert out.count("UNREADABLE") == 2
     assert "timed out after 30.0s" in out
     assert "inbound:  0" not in out and "outbound: 0" not in out

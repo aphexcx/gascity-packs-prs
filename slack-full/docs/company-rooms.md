@@ -670,7 +670,7 @@ with metadata correlation, one visible result, restart recovery mid-flight,
 a Slack redelivery absorbed by the receipt store, and a captured real
 agent-app post event pinning the wire shape the mention extractor and
 author classifier rely on — before creating the remaining identities.
-Partially verified live (2026-07-17, workspace `T0ARJCFV8QL`, via
+Partially verified live (2026-07-17, in one workspace, via
 `chat.postMessage` + `conversations.history` readback): a real agent-app
 post carries NO `subtype`, has `user`/`bot_id`/top-level
 `app_id`/`bot_profile.app_id` (the classifier's corroboration chain),

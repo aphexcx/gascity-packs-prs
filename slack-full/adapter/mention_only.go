@@ -26,8 +26,8 @@ import (
 // gc has no per-member delivery filter, so a session that only wants to be
 // woken when it is addressed cannot be an ambient member at all — and an
 // unbound room delivers nothing to it, not even @mentions of its own bot
-// user (live finding, C0B2Y13DRMK 2026-09-10: three @mentions of the mayor's
-// bot in an unbound channel, zero wakes).
+// user (live finding, 2026-09-10: three @mentions of the mayor's bot in an
+// unbound channel, zero wakes).
 //
 // Mention-only mode is therefore an ADAPTER-SIDE lane that runs beside the
 // gc fan-out instead of through it:

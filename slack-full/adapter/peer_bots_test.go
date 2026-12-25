@@ -20,7 +20,7 @@ import (
 
 const (
 	peerTestOwnBotUserID  = "U0SELFBOT" // Slack-shaped, so <@…> tags of it match
-	peerTestPeerBotID     = "B0BGYLTM8NT"
+	peerTestPeerBotID     = "B0EXAMPLE2"
 	peerTestPeerAppID     = "A_CITADEL"
 	peerTestPeerBotUserID = "U_CITADEL_BOT"
 )
@@ -114,13 +114,13 @@ func humanEnvelope(t *testing.T, eventID, channel, ts, text string) slackEventEn
 
 const peerTestAllowlist = `{
   "peers": [
-    {"label": "citadel", "bot_id": "B0BGYLTM8NT"}
+    {"label": "citadel", "bot_id": "B0EXAMPLE2"}
   ]
 }`
 
 const peerTestAllowlistImmediate = `{
   "peers": [
-    {"label": "citadel", "bot_id": "B0BGYLTM8NT"}
+    {"label": "citadel", "bot_id": "B0EXAMPLE2"}
   ],
   "immediate_channels": ["C_IMM"]
 }`
@@ -138,15 +138,15 @@ func TestPeerBotsParseValidFile(t *testing.T) {
 	reg := newTestPeerBotsRegistry(t, `{
 	  "peers": [
 	    {"label": "citadel", "bot_id": "B1"},
-	    {"label": "sinan", "app_id": "A2"},
-	    {"label": "boomtown", "bot_user_id": "U3"}
+	    {"label": "third-city", "app_id": "A2"},
+	    {"label": "another-city", "bot_user_id": "U3"}
 	  ],
 	  "immediate_channels": ["C9"]
 	}`)
 	if got := reg.Len(); got != 3 {
 		t.Errorf("Len = %d, want 3", got)
 	}
-	if got := reg.sortedPeerLabels(); strings.Join(got, ",") != "boomtown,citadel,sinan" {
+	if got := reg.sortedPeerLabels(); strings.Join(got, ",") != "another-city,citadel,third-city" {
 		t.Errorf("labels = %v", got)
 	}
 	if !reg.immediateChannel("C9") {
@@ -161,14 +161,14 @@ func TestPeerBotsParseWakeFlag(t *testing.T) {
 	reg := newTestPeerBotsRegistry(t, `{
 	  "peers": [
 	    {"label": "citadel", "bot_id": "B1", "wake": true},
-	    {"label": "sinan", "bot_id": "B2"}
+	    {"label": "third-city", "bot_id": "B2"}
 	  ]
 	}`)
 	if entry, ok := reg.matchPeer("B1", ""); !ok || !entry.Wake {
 		t.Errorf("citadel entry = (%+v, %v), want matched with Wake=true", entry, ok)
 	}
 	if entry, ok := reg.matchPeer("B2", ""); !ok || entry.Wake {
-		t.Errorf("sinan entry = (%+v, %v), want matched with Wake=false (default)", entry, ok)
+		t.Errorf("third-city entry = (%+v, %v), want matched with Wake=false (default)", entry, ok)
 	}
 }
 
@@ -205,7 +205,7 @@ func TestPeerBotsReloadStageCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newPeerBotsRegistry: %v", err)
 	}
-	if err := os.WriteFile(path, []byte(`{"peers": [{"label": "citadel", "bot_id": "B1"}, {"label": "sinan", "bot_id": "B2"}]}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"peers": [{"label": "citadel", "bot_id": "B1"}, {"label": "third-city", "bot_id": "B2"}]}`), 0o600); err != nil {
 		t.Fatalf("rewrite: %v", err)
 	}
 	snap, err := reg.Stage()
@@ -472,7 +472,7 @@ func TestPeerBot_MissingSelfIdentityFailsClosed(t *testing.T) {
 
 	resolver := citadelResolver()
 	cfg := peerTestConfig(gcStub.URL,
-		newTestPeerBotsRegistry(t, `{"peers": [{"label": "citadel", "bot_id": "B0BGYLTM8NT", "wake": true}]}`),
+		newTestPeerBotsRegistry(t, `{"peers": [{"label": "citadel", "bot_id": "B0EXAMPLE2", "wake": true}]}`),
 		resolver)
 	rawMsg, err := json.Marshal(slackMessageEvent{
 		Type: "message", Channel: "C1", BotID: peerTestPeerBotID,
@@ -599,7 +599,7 @@ func TestPeerBot_BotShapedEventWithHumanUserDropped(t *testing.T) {
 
 			resolver := &stubAuthorResolver{info: info, outcome: botResolveOK}
 			cfg := peerTestConfig(gcStub.URL,
-				newTestPeerBotsRegistry(t, `{"peers": [{"label": "citadel", "bot_id": "B0BGYLTM8NT", "wake": true}]}`),
+				newTestPeerBotsRegistry(t, `{"peers": [{"label": "citadel", "bot_id": "B0EXAMPLE2", "wake": true}]}`),
 				resolver)
 			rawMsg, err := json.Marshal(slackMessageEvent{
 				Type: "message", Channel: "C1", BotID: peerTestPeerBotID,
@@ -700,13 +700,13 @@ func TestPeerBot_BotUserIDOnlyEntryMatchesViaResolver(t *testing.T) {
 	t.Cleanup(gcStub.Close)
 
 	cfg := peerTestConfig(gcStub.URL,
-		newTestPeerBotsRegistry(t, `{"peers": [{"label": "boomtown", "bot_user_id": "U_CITADEL_BOT"}]}`),
+		newTestPeerBotsRegistry(t, `{"peers": [{"label": "another-city", "bot_user_id": "U_CITADEL_BOT"}]}`),
 		citadelResolver())
 	env := peerBotEnvelope(t, "message", "Ev1", "C1", "100.1", "", "hi", peerTestPeerBotID, "")
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})
 
 	got := capture.snapshot()
-	if len(got) != 1 || got[0].Actor.DisplayName != "boomtown" {
+	if len(got) != 1 || got[0].Actor.DisplayName != "another-city" {
 		t.Fatalf("resolved peer not delivered: %+v", got)
 	}
 }
@@ -754,7 +754,7 @@ func TestPeerBot_WakeEntryForwardsImmediately(t *testing.T) {
 	t.Cleanup(gcStub.Close)
 
 	cfg := peerTestConfig(gcStub.URL,
-		newTestPeerBotsRegistry(t, `{"peers": [{"label": "citadel", "bot_id": "B0BGYLTM8NT", "wake": true}]}`),
+		newTestPeerBotsRegistry(t, `{"peers": [{"label": "citadel", "bot_id": "B0EXAMPLE2", "wake": true}]}`),
 		citadelResolver())
 	env := peerBotEnvelope(t, "message", "Ev1", "C_ANY", "100.1", "", "urgent handoff", peerTestPeerBotID, "")
 	processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, env, func() {})

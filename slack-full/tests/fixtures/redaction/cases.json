@@ -86,8 +86,8 @@
   },
   {
     "name": "ordinary",
-    "text": "Hello <@U123>, version 1.2.3 at https://example.com; ts=1792436306.401379",
-    "want": "Hello <@U123>, version 1.2.3 at https://example.com; ts=1792436306.401379"
+    "text": "Hello <@U123>, version 1.2.3 at https://example.com; ts=1700000000.000100",
+    "want": "Hello <@U123>, version 1.2.3 at https://example.com; ts=1700000000.000100"
   },
   {
     "name": "short-runs",
@@ -146,8 +146,8 @@
   },
   {
     "name": "ordinary-launchd-label",
-    "text": "com.houmanoids.citadel.tunnel-512g1",
-    "want": "com.houmanoids.citadel.tunnel-512g1"
+    "text": "com.exampleorg.citadel.tunnel-100x1",
+    "want": "com.exampleorg.citadel.tunnel-100x1"
   },
   {
     "name": "ordinary-python-module",
@@ -156,23 +156,23 @@
   },
   {
     "name": "ordinary-local-hostname",
-    "text": "tailor512g1s-mac-studio.local",
-    "want": "tailor512g1s-mac-studio.local"
+    "text": "sample100x1s-mac-studio.local",
+    "want": "sample100x1s-mac-studio.local"
   },
   {
     "name": "ordinary-internal-hostname",
-    "text": "services.internal.houmanoids",
-    "want": "services.internal.houmanoids"
+    "text": "services.internal.exampleorg",
+    "want": "services.internal.exampleorg"
   },
   {
     "name": "ordinary-slack-permalink",
-    "text": "https://example.slack.com/archives/C01234567/p1792436306401379",
-    "want": "https://example.slack.com/archives/C01234567/p1792436306401379"
+    "text": "https://example.slack.com/archives/C01234567/p1700000000000100",
+    "want": "https://example.slack.com/archives/C01234567/p1700000000000100"
   },
   {
     "name": "ordinary-slack-permalink-thread",
-    "text": "https://example.slack.com/archives/C0123456789/p1792436306401379?thread_ts=1792436306.401379&cid=C0123456789",
-    "want": "https://example.slack.com/archives/C0123456789/p1792436306401379?thread_ts=1792436306.401379&cid=C0123456789"
+    "text": "https://example.slack.com/archives/C0123456789/p1700000000000100?thread_ts=1700000000.000100&cid=C0123456789",
+    "want": "https://example.slack.com/archives/C0123456789/p1700000000000100?thread_ts=1700000000.000100&cid=C0123456789"
   },
   {
     "name": "ordinary-semver-suffix",
@@ -181,23 +181,23 @@
   },
   {
     "name": "ordinary-slack-permalink-D-9",
-    "text": "https://example-workspace.slack.com/archives/D01234567/p1792436306401379",
-    "want": "https://example-workspace.slack.com/archives/D01234567/p1792436306401379"
+    "text": "https://example-workspace.slack.com/archives/D01234567/p1700000000000100",
+    "want": "https://example-workspace.slack.com/archives/D01234567/p1700000000000100"
   },
   {
     "name": "ordinary-slack-permalink-G-9",
-    "text": "https://example-workspace.slack.com/archives/G01234567/p1792436306401379",
-    "want": "https://example-workspace.slack.com/archives/G01234567/p1792436306401379"
+    "text": "https://example-workspace.slack.com/archives/G01234567/p1700000000000100",
+    "want": "https://example-workspace.slack.com/archives/G01234567/p1700000000000100"
   },
   {
     "name": "ordinary-slack-permalink-D-11",
-    "text": "https://example-workspace.slack.com/archives/D0123456789/p1792436306401379",
-    "want": "https://example-workspace.slack.com/archives/D0123456789/p1792436306401379"
+    "text": "https://example-workspace.slack.com/archives/D0123456789/p1700000000000100",
+    "want": "https://example-workspace.slack.com/archives/D0123456789/p1700000000000100"
   },
   {
     "name": "ordinary-slack-permalink-G-11",
-    "text": "https://example-workspace.slack.com/archives/G0123456789/p1792436306401379",
-    "want": "https://example-workspace.slack.com/archives/G0123456789/p1792436306401379"
+    "text": "https://example-workspace.slack.com/archives/G0123456789/p1700000000000100",
+    "want": "https://example-workspace.slack.com/archives/G0123456789/p1700000000000100"
   },
   {
     "name": "slack-webhook",
@@ -215,56 +215,56 @@
   },
   {
     "name": "slack-permalink-adjacent-key",
-    "text": "https://example.slack.com/archives/C0123456789/p1792436306401379 sk-test-abcdefgh",
-    "want": "https://example.slack.com/archives/C0123456789/p1792436306401379 [REDACTED:openai:...efgh]"
+    "text": "https://example.slack.com/archives/C0123456789/p1700000000000100 sk-test-abcdefgh",
+    "want": "https://example.slack.com/archives/C0123456789/p1700000000000100 [REDACTED:openai:...efgh]"
   },
   {
     "name": "slack-permalink-query-key",
-    "text": "https://example.slack.com/archives/C0123456789/p1792436306401379?key=qR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9X",
-    "want": "https://example.slack.com/archives/C0123456789/p1792436306401379?key=[REDACTED:base64:...ab9X]"
+    "text": "https://example.slack.com/archives/C0123456789/p1700000000000100?key=qR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9X",
+    "want": "https://example.slack.com/archives/C0123456789/p1700000000000100?key=[REDACTED:base64:...ab9X]"
   },
   {
     "name": "slack-permalink-appended-token",
-    "text": "https://example.slack.com/archives/C0123456789/p1792436306401379qR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9X",
+    "text": "https://example.slack.com/archives/C0123456789/p1700000000000100qR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9XqR/+ab9X",
     "want": "https://example.slack.[REDACTED:base64:...ab9X]"
   },
   {
     "name": "slack-permalink-lookalike-host",
-    "text": "https://example.slack.com.evil.test/archives/C0123456789/p1792436306401379",
-    "want": "https://example.slack.com.evil.[REDACTED:base64:...1379]"
+    "text": "https://example.slack.com.evil.test/archives/C0123456789/p1700000000000100",
+    "want": "https://example.slack.com.evil.[REDACTED:base64:...0100]"
   },
   {
     "name": "slack-permalink-bearer",
-    "text": "Bearer https://example.slack.com/archives/C0123456789/p1792436306401379",
-    "want": "[REDACTED:bearer:...ttps]://example.slack.[REDACTED:base64:...1379]"
+    "text": "Bearer https://example.slack.com/archives/C0123456789/p1700000000000100",
+    "want": "[REDACTED:bearer:...ttps]://example.slack.[REDACTED:base64:...0100]"
   },
   {
     "name": "slack-permalink-markdown-pair",
-    "text": "<https://example.slack.com/archives/C0123456789/p1792436306401379|first> <https://example.slack.com/archives/C0123456789/p1792436306401379|second>",
-    "want": "<https://example.slack.com/archives/C0123456789/p1792436306401379|first> <https://example.slack.com/archives/C0123456789/p1792436306401379|second>"
+    "text": "<https://example.slack.com/archives/C0123456789/p1700000000000100|first> <https://example.slack.com/archives/C0123456789/p1700000000000100|second>",
+    "want": "<https://example.slack.com/archives/C0123456789/p1700000000000100|first> <https://example.slack.com/archives/C0123456789/p1700000000000100|second>"
   },
   {
     "name": "slack-permalink-secret-host",
-    "text": "https://sk-abcdefgh.slack.com/archives/C0123456789/p1792436306401379",
-    "want": "https://[REDACTED:openai:...efgh].slack.[REDACTED:base64:...1379]"
+    "text": "https://sk-abcdefgh.slack.com/archives/C0123456789/p1700000000000100",
+    "want": "https://[REDACTED:openai:...efgh].slack.[REDACTED:base64:...0100]"
   },
   {
     "name": "slack-permalink-prepended-base64",
-    "text": "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZhttps://example.slack.com/archives/C0123456789/p1792436306401379",
-    "want": "[REDACTED:base64:...ttps]://example.slack.[REDACTED:base64:...1379]"
+    "text": "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZhttps://example.slack.com/archives/C0123456789/p1700000000000100",
+    "want": "[REDACTED:base64:...ttps]://example.slack.[REDACTED:base64:...0100]"
   },
   {
     "name": "slack-permalink-base64-host",
-    "text": "https://AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AB.slack.com/archives/C0123456789/p1792436306401379",
-    "want": "https:[REDACTED:base64:...89AB].slack.[REDACTED:base64:...1379]"
+    "text": "https://AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AB.slack.com/archives/C0123456789/p1700000000000100",
+    "want": "https:[REDACTED:base64:...89AB].slack.[REDACTED:base64:...0100]"
   },
   {
-    "name": "x-live-1792810032-shape",
+    "name": "x-live-shape-1",
     "text": "<https://x.com/sampleuser/status/1234567890123456789|https://x.com/sampleuser/status/1234567890123456789>",
     "want": "<https://x.com/sampleuser/status/1234567890123456789|https://x.[REDACTED:base64:...6789]>"
   },
   {
-    "name": "x-live-1793017482-shape",
+    "name": "x-live-shape-2",
     "text": "<https://x.com/sample_user13/status/1234567890123456789?s=46|https://x.com/sample_user13/status/1234567890123456789?s=46>",
     "want": "<https://x.com/sample_user13/status/1234567890123456789?s=46|https://x.[REDACTED:base64:...6789]?s=46>"
   },

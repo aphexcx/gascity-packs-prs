@@ -420,10 +420,10 @@ def test_publish_guards_tildes_by_default(monkeypatch) -> None:
                       "scope_id": "test-city", "provider": "slack",
                       "account_id": "T0TESTWS"})
 
-    rc = pub.main(["--session", "gc-1", "--body", "~$58.5k out, ~$16.5k left"])
+    rc = pub.main(["--session", "gc-1", "--body", "~$40.5k out, ~$12.5k left"])
     assert rc == 0
     assert captured["text"] == \
-        "~$58.5k out, ~$16.5k left".replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
+        "~$40.5k out, ~$12.5k left".replace("~", slack_mrkdwn.TILDE_SUBSTITUTE)
 
 
 def test_publish_raw_flag_skips_guard(monkeypatch) -> None:
@@ -442,6 +442,6 @@ def test_publish_raw_flag_skips_guard(monkeypatch) -> None:
                       "account_id": "T0TESTWS"})
 
     rc = pub.main(["--session", "gc-1", "--raw",
-                   "--body", "~$58.5k out, ~$16.5k left"])
+                   "--body", "~$40.5k out, ~$12.5k left"])
     assert rc == 0
-    assert captured["text"] == "~$58.5k out, ~$16.5k left"
+    assert captured["text"] == "~$40.5k out, ~$12.5k left"

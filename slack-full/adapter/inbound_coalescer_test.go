@@ -23,7 +23,7 @@ func testPending(channel, ts, text string) pendingChannelInbound {
 	return pendingChannelInbound{inbound: externalInboundMessage{
 		ProviderMessageID: ts,
 		Conversation:      conversationRef{ConversationID: channel, Provider: "slack"},
-		Actor:             externalActor{ID: "U1", DisplayName: "Afik"},
+		Actor:             externalActor{ID: "U1", DisplayName: "Example"},
 		Text:              text,
 		DedupKey:          "slack-" + ts,
 	}}
@@ -1075,8 +1075,8 @@ func TestFormatCoalescedBlockShape(t *testing.T) {
 	for _, want := range []string{
 		"[2 messages in C1, coalesced. Reply with --reply-to 1.000000 to answer the newest",
 		"--reply-to <its thread ts, else its own ts>",
-		"[1.000000] Afik: first line",
-		"[2.000000] Afik (in thread 1.000000): second",
+		"[1.000000] Example: first line",
+		"[2.000000] Example (in thread 1.000000): second",
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("block missing %q:\n%s", want, got)
@@ -1192,7 +1192,7 @@ func TestDeliverCoalescedBatchMultiMergesEnvelopeAndRecords(t *testing.T) {
 	t.Cleanup(gcStub.Close)
 
 	peer := newPeerContextBuffer()
-	peer.add(peerContextItem{Label: "sinan", Channel: "C1", TS: "0.5", Text: "peer says hi"})
+	peer.add(peerContextItem{Label: "third-city", Channel: "C1", TS: "0.5", Text: "peer says hi"})
 	cfg := config{
 		gcAPIBase:    gcStub.URL,
 		cityName:     "test",
@@ -1216,7 +1216,7 @@ func TestDeliverCoalescedBatchMultiMergesEnvelopeAndRecords(t *testing.T) {
 	if got.DedupKey != "slack-batch-1.0-2.0-2" {
 		t.Fatalf("multi-batch DedupKey = %q", got.DedupKey)
 	}
-	if !strings.Contains(got.Text, "[1.0] Afik: first") || strings.Index(got.Text, "[1.0]") > strings.Index(got.Text, "[2.0]") {
+	if !strings.Contains(got.Text, "[1.0] Example: first") || strings.Index(got.Text, "[1.0]") > strings.Index(got.Text, "[2.0]") {
 		t.Fatalf("messages must render in ts order:\n%s", got.Text)
 	}
 	for _, want := range []string{"first", "second", "peer says hi", "Context: gc slack read",
@@ -1247,7 +1247,7 @@ func TestDeliverCoalescedBatchFailureRestoresPeerAndHelp(t *testing.T) {
 	t.Cleanup(gcStub.Close)
 
 	peer := newPeerContextBuffer()
-	peer.add(peerContextItem{Label: "sinan", Channel: "C1", TS: "0.5", Text: "peer says hi"})
+	peer.add(peerContextItem{Label: "third-city", Channel: "C1", TS: "0.5", Text: "peer says hi"})
 	cfg := config{
 		gcAPIBase:   gcStub.URL,
 		cityName:    "test",

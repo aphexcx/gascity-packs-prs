@@ -18,7 +18,7 @@ import (
 
 // --- gp-sgu7: a 4xx is never retried as-is; transient failures back off ------
 //
-// Incident 2026-09-08 00:14Z → 2026-09-11 (citadel, C0AP0KV9S9E): the live
+// Incident 2026-09-08 00:14Z → 2026-09-11 (citadel, one channel): the live
 // adapter predated gp-xnc and retried one 422-refused batch every 8 s,
 // 34,000+ times, holding 43 later messages behind it. gp-xnc bounded
 // that to three identical retries per poisoned message. This file pins

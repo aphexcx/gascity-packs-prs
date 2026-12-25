@@ -85,18 +85,18 @@ def test_bind_room_mentions_only_registers_with_adapter_not_gc(
     monkeypatch.setattr(bind, "deliver_protocol_nudge",
                         lambda sid, cid, template=bind.PROTOCOL_NUDGE_TEMPLATE, **f: nudges.append((sid, cid, template)))
 
-    rc = bind.main(["C0B2Y13DRMK", "mayor", "--mentions-only", "--no-group-hold"])
+    rc = bind.main(["C0EXAMPLE2", "mayor", "--mentions-only", "--no-group-hold"])
     assert rc == 0
     # No gc group, participant or binding call of any kind.
     assert gc_posts == []
     assert adapter_calls == [{
-        "channel_id": "C0B2Y13DRMK",
+        "channel_id": "C0EXAMPLE2",
         "session_id": "jg-mayor-1",
         "session_name": "mayor",
         "handle": "mayor",
     }]
     # The nudge is the mention-only variant, addressed by resolved id.
-    assert nudges == [("jg-mayor-1", "C0B2Y13DRMK", bind.MENTION_ONLY_NUDGE_TEMPLATE)]
+    assert nudges == [("jg-mayor-1", "C0EXAMPLE2", bind.MENTION_ONLY_NUDGE_TEMPLATE)]
     assert "mention-only" in bind.MENTION_ONLY_NUDGE_TEMPLATE.lower()
 
     out = json.loads(capsys.readouterr().out)
@@ -106,9 +106,9 @@ def test_bind_room_mentions_only_registers_with_adapter_not_gc(
     ]
 
     cfg = common.load_pack_config()
-    rec = cfg["bindings"]["room:C0B2Y13DRMK"]
+    rec = cfg["bindings"]["room:C0EXAMPLE2"]
     assert rec["delivery_mode"] == "mentions_only"
-    assert rec["conversation"]["conversation_id"] == "C0B2Y13DRMK"
+    assert rec["conversation"]["conversation_id"] == "C0EXAMPLE2"
     assert rec["mention_only_participants"][0]["session_id"] == "jg-mayor-1"
 
 
@@ -661,7 +661,7 @@ def test_reply_current_thread_current_on_mention_only_delivery_goes_via_adapter(
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(common, "_scan_gc_inbound_events", lambda sid: None)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter",
-                        lambda sid: [_delivery("C0B2Y13DRMK", "2.000", "1.000")])
+                        lambda sid: [_delivery("C0EXAMPLE2", "2.000", "1.000")])
     monkeypatch.setattr(common, "look_up_binding",
                         lambda _sid: pytest.fail("binding lookup must not run"))
 
@@ -670,7 +670,7 @@ def test_reply_current_thread_current_on_mention_only_delivery_goes_via_adapter(
     assert len(posts) == 1
     method, url, body = posts[0]
     assert url == ADAPTER_BASE + "/publish", "must publish via the adapter — the session has no gc binding here"
-    assert body["conversation"]["conversation_id"] == "C0B2Y13DRMK"
+    assert body["conversation"]["conversation_id"] == "C0EXAMPLE2"
     assert body["conversation"]["kind"] == "room"
     assert body["reply_to_message_id"] == "1.000", "threads at the ROOT of the delivering thread"
     err = capsys.readouterr().err
@@ -788,7 +788,7 @@ def test_upload_thread_current_on_mention_only_delivery_posts_bindingless(
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(common, "look_up_binding",
                         lambda _sid: pytest.fail("binding lookup must not run for a mention-only delivery"))
-    mo_conv = common._mention_only_conversation("C0B2Y13DRMK")
+    mo_conv = common._mention_only_conversation("C0EXAMPLE2")
     monkeypatch.setattr(common, "find_latest_inbound_thread_for_session",
                         lambda _sid: ("2.000", "", mo_conv))
     f = tmp_path / "shot.png"
@@ -796,7 +796,7 @@ def test_upload_thread_current_on_mention_only_delivery_posts_bindingless(
 
     assert upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"]) == 0
     assert captured["url"] == ADAPTER_BASE + "/publish-file"
-    assert captured["body"]["conversation"]["conversation_id"] == "C0B2Y13DRMK"
+    assert captured["body"]["conversation"]["conversation_id"] == "C0EXAMPLE2"
     assert captured["body"]["conversation"]["kind"] == "room"
     assert captured["body"]["reply_to_message_id"] == "2.000"
     assert "mention-only room" in capsys.readouterr().err
@@ -819,7 +819,7 @@ def test_upload_thread_current_on_mention_only_thread_reply_uses_thread_root(
     monkeypatch.setattr(common, "_request", fake_request)
     monkeypatch.setattr(common, "look_up_binding",
                         lambda _sid: pytest.fail("binding lookup must not run for a mention-only delivery"))
-    mo_conv = common._mention_only_conversation("C0B2Y13DRMK")
+    mo_conv = common._mention_only_conversation("C0EXAMPLE2")
     monkeypatch.setattr(common, "find_latest_inbound_thread_for_session",
                         lambda _sid: ("2.000", "1.000", mo_conv))
     f = tmp_path / "shot.png"
@@ -827,7 +827,7 @@ def test_upload_thread_current_on_mention_only_thread_reply_uses_thread_root(
 
     assert upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"]) == 0
     assert captured["url"] == ADAPTER_BASE + "/publish-file"
-    assert captured["body"]["conversation"]["conversation_id"] == "C0B2Y13DRMK"
+    assert captured["body"]["conversation"]["conversation_id"] == "C0EXAMPLE2"
     assert captured["body"]["reply_to_message_id"] == "1.000"
 
 
@@ -870,8 +870,8 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
     one outvote the DM and sent the file into the old public thread."""
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
-    confirmed = _delivery("C0B2Y13DRMK", "1.000", received_at="2026-09-10T08:00:00Z")
-    pending = dict(_delivery("C0B2Y13DRMK", "3.000", received_at="2026-09-10T08:10:00Z"), provisional=True)
+    confirmed = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
+    pending = dict(_delivery("C0EXAMPLE2", "3.000", received_at="2026-09-10T08:10:00Z"), provisional=True)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [pending, confirmed])
     _fake_company_outbound(monkeypatch, "dm", "2026-09-10T08:05:00Z")
     f = tmp_path / "shot.png"
@@ -880,7 +880,7 @@ def test_upload_thread_current_pending_room_delivery_does_not_unlock_the_old_thr
     with pytest.raises(SystemExit) as exc:
         upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"])
     assert "refusing to guess" in str(exc.value)
-    assert "C0B2Y13DRMK/1.000" in str(exc.value)
+    assert "C0EXAMPLE2/1.000" in str(exc.value)
     assert captured == {}, "the file went into the old public thread"
 
 
@@ -890,15 +890,15 @@ def test_upload_thread_current_confirmed_delivery_newer_than_company_turn_upload
     newer than the company pointer, so it IS the turn being answered."""
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
-    older = _delivery("C0B2Y13DRMK", "1.000", received_at="2026-09-10T08:00:00Z")
-    newest = _delivery("C0B2Y13DRMK", "3.000", "2.000", received_at="2026-09-10T08:10:00Z")
+    older = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
+    newest = _delivery("C0EXAMPLE2", "3.000", "2.000", received_at="2026-09-10T08:10:00Z")
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [newest, older])
     _fake_company_outbound(monkeypatch, "dm", "2026-09-10T08:05:00Z")
     f = tmp_path / "shot.png"
     f.write_bytes(b"\x89PNG")
 
     assert upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"]) == 0
-    assert captured["body"]["conversation"]["conversation_id"] == "C0B2Y13DRMK"
+    assert captured["body"]["conversation"]["conversation_id"] == "C0EXAMPLE2"
     assert captured["body"]["reply_to_message_id"] == "2.000"
 
 
@@ -911,7 +911,7 @@ def test_provisional_record_resolves_only_when_it_is_the_sessions_sole_inbound(
     still ranks it below any gc inbound or company pointer."""
     common, upload = _import("slack_chat_upload")
     captured = _upload_capture(monkeypatch, common)
-    pending = dict(_delivery("C0B2Y13DRMK", "3.000", received_at="2026-09-10T08:10:00Z"), provisional=True)
+    pending = dict(_delivery("C0EXAMPLE2", "3.000", received_at="2026-09-10T08:10:00Z"), provisional=True)
     monkeypatch.setattr(common, "mention_only_deliveries_via_adapter", lambda _sid: [pending])
     assert common.select_mention_only_delivery([pending]) is pending
     assert common.find_latest_inbound_thread_for_session("jg-mayor-1")[0] == "3.000"
@@ -926,7 +926,7 @@ def test_provisional_record_resolves_only_when_it_is_the_sessions_sole_inbound(
         upload.main(["--file", str(f), "--session", "jg-mayor-1", "--thread-current"])
     assert "refusing to guess" in str(exc.value)
     # A confirmed record, however old, is selected over it.
-    older = _delivery("C0B2Y13DRMK", "1.000", received_at="2026-09-10T08:00:00Z")
+    older = _delivery("C0EXAMPLE2", "1.000", received_at="2026-09-10T08:00:00Z")
     assert common.select_mention_only_delivery([pending, older]) is older
 
 
@@ -935,8 +935,8 @@ def test_same_second_confirmed_records_order_by_slack_ts() -> None:
     second are ordered by the messages' Slack ts, not by which lane
     goroutine read the clock first."""
     common, _ = _import("slack_chat_upload")
-    later_message = _delivery("C0B2Y13DRMK", "1700000002.000200", received_at="2026-09-10T08:10:00.100Z")
-    earlier_message = _delivery("C0B2Y13DRMK", "1700000001.000100", received_at="2026-09-10T08:10:00.900Z")
+    later_message = _delivery("C0EXAMPLE2", "1700000002.000200", received_at="2026-09-10T08:10:00.100Z")
+    earlier_message = _delivery("C0EXAMPLE2", "1700000001.000100", received_at="2026-09-10T08:10:00.900Z")
     assert common.select_mention_only_delivery([earlier_message, later_message]) is later_message
     assert common.select_mention_only_delivery([later_message, earlier_message]) is later_message
 

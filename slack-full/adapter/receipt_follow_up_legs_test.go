@@ -93,10 +93,10 @@ func TestReceiptFollowUp_UrgentLegRecoversLostHold(t *testing.T) {
 	cfg.inboundDeadLetterDir = t.TempDir()
 	cfg.receiptFollowUps = fastFollowUps(cfg)
 	aliasReg := newTestHandleAliasRegistry(t)
-	text := "<@" + testBotUserID + "> the LightIC / NDAA ask"
-	ts := "1787901226.718729"
+	text := "<@" + testBotUserID + "> the example ask"
+	ts := "1700000600.000600"
 
-	env := botMentionEnvelope(t, "message", "Ev1", "C0B0Y964Q1Z", ts, "", text, true)
+	env := botMentionEnvelope(t, "message", "Ev1", "C0EXAMPLE7", ts, "", text, true)
 	processSlackEvent(cfg, aliasReg, nil, nil, nil, nil, env, func() {})
 	if !cfg.receiptFollowUps.wait(3 * time.Second) {
 		t.Fatal("follow-up did not finish")
@@ -112,7 +112,7 @@ func TestReceiptFollowUp_UrgentLegRecoversLostHold(t *testing.T) {
 	if len(polls) == 0 || polls[0] != "ir-1-1" {
 		t.Fatalf("follow-up polled %v, want the held receipt ir-1-1", polls)
 	}
-	if !cfg.deliveredIDs.seen("", "C0B0Y964Q1Z", ts) {
+	if !cfg.deliveredIDs.seen("", "C0EXAMPLE7", ts) {
 		t.Error("the hold no longer concludes the claim — a same-ts twin would now re-post")
 	}
 	if entries, _ := readDeadLetterDir(t, cfg.inboundDeadLetterDir); len(entries) != 0 {

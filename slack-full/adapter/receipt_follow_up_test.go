@@ -113,7 +113,7 @@ func (h *followUpHarness) held(f *receiptFollowUps, receiptID string) {
 		receiptID:  receiptID,
 		leg:        "test",
 		channel:    "C1",
-		ts:         "1787901226.718729",
+		ts:         "1700000600.000600",
 		repost:     h.repost,
 		deadLetter: h.deadLetter,
 	})

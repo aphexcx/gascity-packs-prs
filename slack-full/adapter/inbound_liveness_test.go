@@ -709,8 +709,8 @@ func TestSlackHistoryClient(t *testing.T) {
 }
 
 func TestSlackTSFromTimeAndChannelType(t *testing.T) {
-	ts := slackTSFromTime(time.Date(2026, 8, 19, 17, 5, 48, 837329000, time.UTC))
-	if ts != "1787159148.837329" {
+	ts := slackTSFromTime(time.Date(2023, 11, 14, 22, 13, 20, 123456000, time.UTC))
+	if ts != "1700000000.123456" {
 		t.Errorf("ts = %s", ts)
 	}
 	for id, want := range map[string]string{"C1": "channel", "D1": "im", "G1": "group", "": "", "X": ""} {
