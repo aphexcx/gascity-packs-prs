@@ -60,6 +60,7 @@ type Reader struct {
 	now              func() time.Time
 	up               func() time.Duration // how long this process has run, whatever the clock says
 	mark             atomic.Int64         // up at the last good POST or PATCH
+	relist           time.Duration        // no list of chats before up is this, after one that failed
 	isRoot           func(fs.FileInfo) bool
 	sync             func(*os.File) error // tests of many hours leave it out
 	s                state
@@ -122,7 +123,7 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 		r.mu.Unlock()
 	}
 	defer func() {
-		st.Stalled = err != nil || r.s.Owed
+		st.Stalled = err != nil || r.s.Owed || r.wanted()
 		show()
 	}()
 	cred, err := credential(r.cfg)

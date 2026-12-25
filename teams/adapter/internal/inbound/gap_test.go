@@ -3,6 +3,7 @@ package inbound
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -298,5 +299,122 @@ func TestASubscriptionThatEndedIsSeenByTheClock(t *testing.T) {
 	f.now = end
 	if s := f.words(); s["not_hearing"] != noSubscription || s["not_hearing_since"] != end.Format(time.RFC3339) {
 		t.Errorf("at its end: %v", s)
+	}
+}
+
+// second has a chat of its own begin, with one line that is never announced.
+func (f *fixture) second() {
+	m := f.message("77")
+	m["chatId"] = "second"
+	f.began = []object{m}
+}
+
+func (f *fixture) secondArrived() bool {
+	return slices.ContainsFunc(f.sent, func(m object) bool { return m["conversation"].(object)["conversation_id"] == "second" })
+}
+
+// The list of chats fails for a while in the cycle after the renewal. The
+// look is not spent, the inbox is acknowledged all the same, and wakes do not
+// make the tries more frequent.
+func TestAListThatFailsIsNoLook(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restart %v", restart), func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				q.wakes = true
+				q.pass(5 * time.Minute)
+				q.line()
+				q.pass(6 * time.Minute)
+				q.stop()
+				q.pass(2 * time.Hour)
+				q.line()
+				q.second()
+				q.fail, q.events = list, nil
+				q.start()
+				for i := range 120 {
+					if i == 60 {
+						q.line()
+					}
+					q.wake()
+					q.pass(5 * time.Second)
+				}
+				if got := q.arrived(); !slices.Equal(got, numbers(3)) || len(q.rows) != 0 || q.words()["retrying"] != true {
+					t.Errorf("without the list gc got %v, %d rows left, status %v", got, len(q.rows), q.words())
+				}
+				if n := q.count(list); n < 15 || n > 21 {
+					t.Errorf("the chats were asked for %d times in ten minutes", n)
+				}
+				if restart {
+					q.stop()
+					q.start()
+				}
+				q.fail, q.events = "", nil
+				q.pass(time.Minute)
+				if !q.secondArrived() || q.count(list) != 1 || q.words()["retrying"] != false {
+					t.Errorf("a minute after the list was back: %v, status %v", q.events, q.words())
+				}
+				q.pass(2 * time.Hour)
+				if n := q.count(list); n != 1 {
+					t.Errorf("the chats were listed %d times", n)
+				}
+			})
+		})
+	}
+}
+
+// The service starts after a long stop and Microsoft refuses the renewal for
+// ten minutes. A chat begins in them.
+func TestTheLookWaitsForMicrosoft(t *testing.T) {
+	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+		q.pass(5 * time.Minute)
+		q.line()
+		q.pass(6 * time.Minute)
+		q.stop()
+		q.pass(2 * time.Hour)
+		q.line()
+		q.fail, q.events = renew, nil
+		q.start()
+		q.pass(5 * time.Minute)
+		// The chat the box knows is read at once, as before.
+		if got := q.arrived(); !slices.Equal(got, numbers(2)) || q.count(list) != 0 {
+			t.Errorf("before the renewal gc got %v, and the chats were listed %d times", got, q.count(list))
+		}
+		q.second()
+		q.pass(5 * time.Minute)
+		q.fail = ""
+		q.pass(time.Minute)
+		if !q.secondArrived() || q.count(list) != 1 {
+			t.Errorf("a minute after the renewal: %v", q.events)
+		}
+	})
+}
+
+// The daily look fails, and a chat began in a gap: the look for it is still
+// open. Without a gap a daily look that failed waits for the next day. A
+// message that waits in the same inbox does not wait for the list.
+func TestADailyLookThatFails(t *testing.T) {
+	for _, gap := range []bool{true, false} {
+		f := setup(t)
+		f.second()
+		f.r.s.LastDaily = f.now.Add(-24 * time.Hour)
+		if gap {
+			f.now = f.now.Add(time.Hour)
+		}
+		f.fail, f.events = list, nil
+		f.notice(1, f.message("42"), "created")
+		err := f.r.cycle(t.Context())
+		if f.count(list) != 1 {
+			t.Fatal("no daily look")
+		}
+		if err != nil || len(f.sent) != 1 || len(f.rows) != 0 {
+			t.Errorf("the list failed: %v, %d messages at gc, %d rows left", err, len(f.sent), len(f.rows))
+		}
+		f.fail, f.events = "", nil
+		for range 3 {
+			f.now = f.now.Add(30 * time.Second)
+			f.poll()
+		}
+		if f.secondArrived() != gap || (f.count(list) == 1) != gap {
+			t.Errorf("after a gap %v: listed %d times, the new chat's line at gc: %v", gap, f.count(list), f.secondArrived())
+		}
 	}
 }
