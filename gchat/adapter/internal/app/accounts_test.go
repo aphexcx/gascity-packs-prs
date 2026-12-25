@@ -83,6 +83,20 @@ func TestTheFirstAccountAnswersOnceASecondIsThere(t *testing.T) {
 	}
 }
 
+// The other account must know whose tag it is from the first message on, not
+// from the next look at the folder on.
+func TestTheUserIDIsToldBeforeTheFirstMessage(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, "gchat-2", "two")
+	f.replaceIdentityToken(t, "users/2")
+	f.startOptions(t, Options{accountsTick: time.Hour})
+	f.health(t, "ready", 10*time.Second)
+	peers := accounts.Open(city, accounts.DefaultService, nil).Peers()
+	if len(peers) != 1 || peers[0].UserID != "users/2" {
+		t.Fatalf("ready, and the folder says %+v", peers)
+	}
+}
+
 func TestASecondServiceThatSharesASettingStopsBeforeItReachesGC(t *testing.T) {
 	for name, tc := range map[string]struct{ account, subscription, want string }{
 		"account name": {"one", "projects/example/subscriptions/two", "the account name"},

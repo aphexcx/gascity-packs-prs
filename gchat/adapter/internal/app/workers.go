@@ -58,6 +58,10 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 		return err
 	}
 	a.chatClient.Store(c)
+	// Before the first message is read: the other account goes by this id.
+	if err = a.clash(a.accounts.Announce(a.self())); err != nil {
+		return err
+	}
 	a.noticeProvider.Store(&noticeProvider{client: c, source: source})
 	// Provider access is needed by the service's outage watch even while gc
 	// refuses registration. Only inbound work waits at this barrier.
