@@ -80,6 +80,11 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// The rest of a first cycle can take a minute. The status says enrolled
+	// as soon as it is so.
+	r.mu.Lock()
+	r.status.Enrolled = true
+	r.mu.Unlock()
 	if r.bearer != cred {
 		r.registered = false
 		r.bearer = cred
@@ -117,6 +122,21 @@ func (r *Reader) cycle(ctx context.Context) (err error) {
 	return nil
 }
 
+// enrollment waits for the file that gc teams enroll writes while the service
+// runs, so that no restart is needed. It is empty only when ctx ends first.
+func (r *Reader) enrollment(ctx context.Context) string {
+	for {
+		if cred, err := credential(r.cfg); err == nil {
+			return cred
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
 func (r *Reader) Run(ctx context.Context) {
 	if !r.Status().Enabled {
 		return
@@ -124,8 +144,14 @@ func (r *Reader) Run(ctx context.Context) {
 	wake := make(chan struct{}, 1)
 	go r.listen(ctx, wake)
 	for ctx.Err() == nil {
+		err := r.cycle(ctx)
+		if !r.Status().Enrolled {
+			r.log.Info("Teams inbound waits for gc teams enroll")
+			r.enrollment(ctx)
+			continue
+		}
 		delay := 5 * time.Minute
-		if err := r.cycle(ctx); err != nil {
+		if err != nil {
 			r.log.Warn("Teams inbound will retry")
 			delay = 30 * time.Second
 		}
@@ -140,9 +166,7 @@ func (r *Reader) Run(ctx context.Context) {
 
 func (r *Reader) listen(ctx context.Context, wake chan<- struct{}) {
 	for ctx.Err() == nil {
-		if cred, err := credential(r.cfg); err == nil {
-			r.socket(ctx, cred, wake)
-		}
+		r.socket(ctx, r.enrollment(ctx), wake)
 		select {
 		case <-ctx.Done():
 			return
