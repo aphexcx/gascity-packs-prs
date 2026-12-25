@@ -878,6 +878,17 @@ func (m deliveryReceiptMember) queued() bool {
 	return receiptStatusPending(m.Status) && m.nothingLanded()
 }
 
+// queuedAny reports whether gc answered any member with its queue: that copy
+// is gc's to deliver, and resending it would paste it twice (gp-hsf0).
+func (r deliveryReceipt) queuedAny() bool {
+	for _, m := range r.members {
+		if m.queued() {
+			return true
+		}
+	}
+	return false
+}
+
 type roomMemberState uint8
 
 // Two selectors can resolve to one session. A complete or queued copy

@@ -388,6 +388,14 @@ func postWithPeerRecovery(cfg config, base externalInboundMessage, items []peerC
 	channel := base.Conversation.ConversationID
 	env := base
 	env.Text, items = peerRecovery(cfg, channel, base.Text, items)
+	shift := 0
+	if len(items) > 0 {
+		shift = len(formatPeerContextBlock(items, 0)) + 2
+	}
+	env.batchSpans = nil
+	if shift <= len(env.Text) && strings.HasPrefix(env.Text[shift:], base.Text) {
+		env.batchSpans = shiftBatchSpans(base.batchSpans, shift)
+	}
 	attachRecoveredPeers(&env, items)
 	receipt, err := post(env)
 	if !permanentDeliveryFailure(err) || len(items) == 0 {

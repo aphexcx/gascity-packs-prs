@@ -349,17 +349,60 @@ type recoverySubmission struct {
 	Windows          []injectionWindow      `json:"windows,omitempty"`
 	Direct           bool                   `json:"direct,omitempty"`
 	Started          time.Time              `json:"started,omitempty"`
+	// BatchSpans locate each coalesced member's text in Inbound.Text, and
+	// PayloadSHA256 pins the digest of the bytes gc took before a deletion
+	// redacted one of them, so the journal and the carry keep the line's
+	// identity (gp-hsf0).
+	BatchSpans    []batchMemberSpan `json:"batch_spans,omitempty"`
+	PayloadSHA256 string            `json:"payload_sha256,omitempty"`
 }
 
 func captureRecoverySubmission(msg externalInboundMessage) *recoverySubmission {
-	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...)}
+	return &recoverySubmission{Inbound: msg, Windows: msg.injectionWindows, Direct: msg.injectionDirect, Started: msg.injectionStartedAt, TrustedFilePaths: append([]string(nil), msg.trustedFilePaths...),
+		BatchSpans: append([]batchMemberSpan(nil), msg.batchSpans...), PayloadSHA256: msg.payloadSHA256}
 }
 
 func (s *recoverySubmission) message() externalInboundMessage {
 	msg := s.Inbound
 	msg.injectionWindows, msg.injectionDirect, msg.injectionStartedAt = s.Windows, s.Direct, s.Started
 	msg.trustedFilePaths = s.TrustedFilePaths
+	msg.batchSpans, msg.payloadSHA256 = s.BatchSpans, s.PayloadSHA256
 	return msg
+}
+
+// carries reports whether the submitted envelope holds Slack message ts.
+func (s *recoverySubmission) carries(channel, ts string) bool {
+	if s == nil || s.Inbound.Conversation.ConversationID != channel {
+		return false
+	}
+	if s.Inbound.ProviderMessageID == ts {
+		return true
+	}
+	for _, w := range s.Windows {
+		if w.MessageTS == ts {
+			return true
+		}
+	}
+	return false
+}
+
+// directBatch reports whether body is this submission's direct body, sent
+// from a coalesced envelope whose members its spans locate: a deletion then
+// redacts the deleted member's text in both alike (gp-q83hk).
+func (s *recoverySubmission) directBatch(body string) bool {
+	return s != nil && s.Direct && body != "" && s.Inbound.Text == body && len(s.BatchSpans) > 0
+}
+
+// submittedPayloadSHA is the digest the journal recorded for the bytes gc
+// took (inboundJournal.record's formula).
+func submittedPayloadSHA(msg externalInboundMessage) string {
+	if msg.payloadSHA256 != "" {
+		return msg.payloadSHA256
+	}
+	if msg.injectionDirect {
+		return ingestionDigest(msg.Text)
+	}
+	return ingestionDigest(ingestionSanitize(redactInboundMessage(msg).Text))
 }
 
 type inboundRecoveryEntry struct {
@@ -405,6 +448,11 @@ type inboundRecoveryEntry struct {
 	ReplayNotBefore           time.Time              `json:"replay_not_before,omitempty"`
 	Reason                    string                 `json:"reason,omitempty"`
 	QueuedHandoff             *recoveryQueuedHandoff `json:"queued_handoff,omitempty"`
+	// ProvenSessions are the target sessions that showed the line, by
+	// transcript or session act, each kept as it shows it (gp-hsf0). A
+	// session that hands off keeps its proof, and the hold loop never
+	// posts the line to it again (splitProvenFanout).
+	ProvenSessions []string `json:"proven_sessions,omitempty"`
 }
 
 // recoveryQueuedHandoff is a live line gc queued for its session (gp-oq5a).
@@ -1384,19 +1432,56 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		e.Inbound.Text, e.Inbound.Attachments = deletedBySenderNotice, nil
 		e.TrustedFilePaths, e.Inbound.trustedFilePaths = nil, nil
 		e.Parts = nil
-		if e.AliasBody != "" {
+		// A direct body sent from a coalesced envelope is its submission's
+		// text: it loses the deleted member's text only, below (gp-q83hk).
+		if e.AliasBody != "" && !e.Submission.directBatch(e.AliasBody) {
 			e.AliasBody = deletedBySenderNotice
 		}
 		r.state.Entries[key] = e
 	}
-	for key, carry := range r.state.HandoffCarry {
-		if carry.Channel != channel || carry.MessageTS != ts {
+	// A submission that holds ts, pending or held, loses that member's text
+	// only, before any carry is made from it, a direct body as well; its
+	// digest stays the one gc's bytes had (gp-hsf0, gp-q83hk).
+	for key, e := range r.state.Entries {
+		if !e.Submission.carries(channel, ts) {
 			continue
 		}
-		carry.Inbound.Text, carry.Inbound.Attachments = deletedBySenderNotice, nil
-		carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil
-		if carry.DirectBody != "" {
-			carry.DirectBody = deletedBySenderNotice
+		sub := *e.Submission
+		if sub.PayloadSHA256 == "" {
+			sub.PayloadSHA256 = submittedPayloadSHA(sub.message())
+		}
+		// The envelope's files are not told apart by member: a deleted
+		// member's files go with all of them, as applyDeletion drops them.
+		sub.Inbound.Attachments, sub.TrustedFilePaths = nil, nil
+		direct := e.Submission.directBatch(e.AliasBody)
+		if text, spans, ok := redactBatchMember(sub.Inbound.Text, sub.BatchSpans, ts); ok {
+			sub.Inbound.Text, sub.BatchSpans = text, spans
+		} else {
+			sub.Inbound.Text, sub.BatchSpans = deletedBySenderNotice, nil
+		}
+		if direct {
+			e.AliasBody = sub.Inbound.Text
+		}
+		e.Submission = &sub
+		r.state.Entries[key] = e
+	}
+	for key, carry := range r.state.HandoffCarry {
+		if !carry.carriesMessage(channel, ts) {
+			continue
+		}
+		// A coalesced envelope's carry holds every member's text: the
+		// deleted member's alone is redacted where its spans locate it,
+		// in a direct body too, which is the carry's text (gp-hsf0,
+		// gp-q83hk). A copy without them is redacted whole.
+		direct := carry.DirectBody != ""
+		if text, spans, ok := redactBatchMember(carry.Inbound.Text, carry.BatchSpans, ts); ok && (!direct || carry.DirectBody == carry.Inbound.Text) {
+			carry.Inbound.Text, carry.BatchSpans = text, spans
+		} else {
+			carry.Inbound.Text, carry.BatchSpans = deletedBySenderNotice, nil
+		}
+		carry.Inbound.Attachments, carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil, nil
+		if direct {
+			carry.DirectBody = carry.Inbound.Text
 		}
 		r.state.HandoffCarry[key] = carry
 	}
@@ -2334,6 +2419,12 @@ func (r *inboundRecovery) put(key string, e inboundRecoveryEntry) {
 			e.AliasBody = deletedBySenderNotice
 		}
 	}
+	// A deletion that redacted this submission while the caller held a
+	// copy read before it still applies (gp-hsf0).
+	if cur := r.state.Entries[key]; cur.Submission != nil && cur.Submission.PayloadSHA256 != "" && e.Submission != nil &&
+		submittedPayloadSHA(e.Submission.message()) == cur.Submission.PayloadSHA256 {
+		e.Submission = cur.Submission
+	}
 	if e.observingQueue() {
 		r.holdRoomMembersLocked(e, e.QueuedHandoff.Missed)
 	}
@@ -2664,6 +2755,11 @@ func (r *inboundRecovery) attempt(key string, e inboundRecoveryEntry, allowSend 
 	}
 	if e.Reaction {
 		return deliveryReceipt{}, errRecoveryReaction, true
+	}
+	// A fanout line some of whose sessions showed it goes to the others
+	// alone: the room POST would paste it into those sessions again.
+	if r.splitProvenFanout(key) {
+		return deliveryReceipt{}, errRecoveryInactive, false
 	}
 	if !allowSend {
 		return deliveryReceipt{}, errRecoveryOrder, true

@@ -1537,6 +1537,10 @@ type externalInboundMessage struct {
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
 	injectionLeanWindows []injectionWindow
+	// Each coalesced member's text span in Text, and the submitted
+	// payload's digest pinned before a member's redaction (gp-hsf0).
+	batchSpans    []batchMemberSpan
+	payloadSHA256 string
 	// Adapter-only provenance for paths retained after gc rejects attachments.
 	// Never accepted from or serialized to the gc wire message.
 	trustedFilePaths  []string
@@ -7539,7 +7543,9 @@ func sendAliasDispatch(cfg config, sessionID, handle, body string, journalMessag
 		if cfg.inboundRecovery != nil {
 			cfg.inboundRecovery.rememberHandoffCarry(cfg, msg, result, sessionID, body)
 		}
-		msg.Text, msg.injectionDirect = body, true
+		// The body is its own rendering of the envelope: its spans locate
+		// each member's text inside it (gp-q83hk).
+		msg.Text, msg.injectionDirect, msg.batchSpans = body, true, batchSpansIn(body, msg)
 		result.submission = captureRecoverySubmission(msg)
 		result.targetSessionID = sessionID
 		cfg.inboundRecovery.observe(result)
@@ -7778,7 +7784,11 @@ func postInboundWithReceipt(cfg config, msg externalInboundMessage) (receipt del
 			cfg.observeNeverSilent(msg, receipt, postErr)
 		}
 	}()
+	// The redactor runs member by member, so the spans still locate each
+	// member's text in what gc takes (gp-q83hk).
+	text, spans := redactBatchText(msg)
 	msg = redactInboundMessage(msg)
+	msg.Text, msg.batchSpans = text, spans
 	body, _ := json.Marshal(map[string]any{
 		"message": msg,
 	})
