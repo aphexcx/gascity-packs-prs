@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +56,9 @@ type fixture struct {
 	refusal                       string
 	pending                       bool
 	single                        object
+	mu                            sync.Mutex // Run reads and listens at once
+	hold                          string     // this request waits for release
+	release                       chan struct{}
 }
 
 func must(t *testing.T, err error) {
@@ -99,7 +103,12 @@ func (f *fixture) poll() {
 func (f *fixture) serve(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	event := r.Method + " " + p
+	f.mu.Lock()
 	f.events = append(f.events, event)
+	f.mu.Unlock()
+	if event == f.hold {
+		<-f.release
+	}
 	send := func(v any) { _ = json.NewEncoder(w).Encode(v) }
 	if event == f.fail {
 		code := f.failCode

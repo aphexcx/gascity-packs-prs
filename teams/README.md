@@ -212,7 +212,10 @@ imports the pack.
 ## Inbound
 
 Set both gateway keys in the secrets file and restart the service, then
-enroll once. With either key missing, inbound stays off and token handling
+enroll once. The running service finds the new credential within two
+seconds, so enrolling needs no second restart. `gc teams status` then says
+`enrolled`, and shows the subscription's expiry once Microsoft has accepted
+it. With either key missing, inbound stays off and token handling
 continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
 The key holder must report the app's client id and the account's tenant
 through `/v1/info`. The separate ingress holds sealed notices until ack.

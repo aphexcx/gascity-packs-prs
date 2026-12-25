@@ -6,6 +6,10 @@
   requires: no child conversations, no attachments and 80,000 as the longest
   message. gc refused the empty list with HTTP 422, so it could not send
   through the adapter. The two send commands were not affected.
+- The running service finds a new enrollment within two seconds, and `gc
+  teams status` says `enrolled` at once. Before, the reader looked every 30
+  seconds and the status changed only at the end of its first full read, so
+  the box looked as if it needed a second restart.
 - Added `gc teams members`, `gc teams start-chat` and `gc teams add-member`.
   The first lists a chat's members with their user and company ids. The other
   two start a one-to-one or group chat and add a person to a group. Each asks
