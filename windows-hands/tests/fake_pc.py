@@ -32,6 +32,7 @@ class FakePC:
         self.tools, self.policy, self.idle, self.enabled = list(SAFE), "strict", 30.0, True
         self.state, self.count, self.clipboard, self.can_copy = "ready", 1, "", True
         self.focus, self.selected, self.calls, self.before = None, "", [], {}
+        self.garbage, self.refuses = None, None  # an answer that is no JSON; the program's own refusal
         self.folder = tempfile.TemporaryDirectory(prefix="wh", dir="/tmp")
         self.path = os.path.join(self.folder.name, "pc")
         pc = self
@@ -47,7 +48,8 @@ class FakePC:
                 if result is None:  # the line breaks
                     self.close_connection = True
                     return
-                out = ("event: message\ndata: %s\n\n" % json.dumps({"jsonrpc": "2.0", "id": body["id"], "result": result})).encode()
+                answer = {"error": {"message": pc.refuses}} if pc.refuses else {"result": result}
+                out = ("event: message\ndata: %s\n\n" % (pc.garbage or json.dumps({"jsonrpc": "2.0", "id": body["id"], **answer}))).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(out)))

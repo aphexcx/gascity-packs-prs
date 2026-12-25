@@ -2,6 +2,7 @@
 Every look and every act goes through careful.py. Runs on macOS and Linux with Python 3.9 or newer, nothing to install."""
 import argparse
 import contextlib
+import http.client
 import ipaddress
 import json
 import os
@@ -20,12 +21,17 @@ PICTURES_KEPT = 20
 IDLE_SECONDS = 30.0
 PORT = 8000  # where the program listens on the PC, its own default
 NOT_BEGUN = "1970-01-01T00:00:00Z"  # older than any message: the request may have come before the set-up
+TASK, WRONG_FIELD = "task.json", "wrong-field.json"
 NOTHING_COPIED = "windows-hands: nothing was copied"
+OFFICE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 PLAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 STEPS = {"click": 2, "type": 3, "empty": 2, "key": 1, "front": 0}  # a step's name and how many words follow it
 KEYS = {"tab", "shift+tab", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"}  # they move and change nothing; others a person names
 LETTERS = 200  # after 30 seconds the program lets go of the PC in the middle of a text
 STEPS_IN_ONE_GO = 6  # a form can move its fields while it is filled, so the eyes look again after each small group
+
+
+BROKEN = (OSError, http.client.HTTPException, ValueError, wire.Refused, careful.Busy)  # ValueError: an answer that is no JSON
 
 
 class NotSafe(Exception):
@@ -53,21 +59,37 @@ def home():
     return folder
 
 
-def settings(folder):
+def read_json(folder, name, without):
     try:
-        with open(os.path.join(folder, "settings.json"), encoding="utf-8") as f:
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
             return json.load(f)
     except FileNotFoundError:
+        return without
+    except ValueError:
+        raise NotSafe("The file %s in this pack's folder cannot be read. Somebody has to look at it." % name)
+
+
+def write_json(folder, name, what):
+    with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+        json.dump(what, f, indent=1)
+
+
+def forget(folder, *names):
+    for name in names:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(folder, name))
+
+
+def settings(folder):
+    s = read_json(folder, "settings.json", None)
+    if not s:
         raise NotSafe("No PC has been set up here. A person begins with: gc windows-hands setup --help")
+    return s
 
 
 def task(folder):
     """What the person's request brought along: texts that must stand on the screen, and keys that may be pressed beside the ones that only move."""
-    try:
-        with open(os.path.join(folder, "task.json"), encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return {"expect": [], "keys": []}
+    return read_json(folder, TASK, {"expect": [], "keys": []})
 
 
 class Eye:
@@ -123,15 +145,7 @@ def caller(folder, call):
 
 
 def stop_note(folder):
-    """(since when, the line) of the stop, or None. A note that nobody can read is a stop of just now."""
-    try:
-        with open(os.path.join(folder, "stopped.json"), encoding="utf-8") as f:
-            d = json.load(f)
-        return datetime.fromisoformat(d["at"].replace("Z", "+00:00")), str(d["line"])
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return datetime.now(timezone.utc), "I have stopped, and my note of the reason cannot be read."
+    return careful.stop_note(os.path.join(folder, "stopped.json"))
 
 
 def never(chord):
@@ -170,10 +184,6 @@ def read_steps(words, keys):
     return steps
 
 
-def wrong_field(folder):
-    return os.path.join(folder, "wrong-field.json")
-
-
 def do_step(folder, c, eye, name, a):
     def press(*chords):
         for chord in chords:
@@ -194,31 +204,31 @@ def do_step(folder, c, eye, name, a):
     if name == "click":
         c.act("Click", {"loc": at})
         return
-    if name == "empty":  # only what we ourselves typed wrong. The program's own "clear" does nothing in a field that it cannot read
-        try:
-            with open(wrong_field(folder), encoding="utf-8") as f:
-                ours = json.load(f)
-        except FileNotFoundError:
-            ours = None
-        if ours != a[:2]:
+    if name == "empty":  # the program's own "clear" does nothing in a field that it cannot read, and says so only in passing
+        ours = read_json(folder, WRONG_FIELD, {})
+        if ours.get("at") != a[:2]:
             raise NotTyped("may only be emptied when the last type went wrong there, at the same X and Y")
+        c.act("Clipboard", {"mode": "set", "text": NOTHING_COPIED})
         c.act("Click", {"loc": at})
-        press("home", "shift+end", "delete")
-        os.remove(wrong_field(folder))
+        press("home", "shift+end")
+        if copied() != ours["held"]:
+            raise NotTyped("does not hold any more what the last type left there, so it was not emptied")
+        press("delete")
+        forget(folder, WRONG_FIELD)
         return
     c.act("Clipboard", {"mode": "set", "text": NOTHING_COPIED})
     c.act("Click", {"loc": at})
     press("home", "shift+end")
     if copied() is not None:
         raise NotTyped("is not empty, so nothing was typed there")
-    with open(wrong_field(folder), "w", encoding="utf-8") as f:
-        json.dump(a[:2], f)
     c.act("Type", {"loc": at, "text": a[2]})
     press("shift+home")
     held = copied()
+    if held is None:
+        raise NotAsTyped("cannot be copied, so nobody has compared it")
     if held != a[2]:
-        raise NotAsTyped("cannot be copied, so nobody has compared it" if held is None else "does not hold exactly what was typed")
-    os.remove(wrong_field(folder))
+        write_json(folder, WRONG_FIELD, {"at": a[:2], "held": held})
+        raise NotAsTyped("does not hold exactly what was typed")
 
 
 def show(folder, eye):
@@ -292,7 +302,7 @@ def set_up(folder, a):
             address = ipaddress.ip_address(getattr(a, name))
         except ValueError:
             raise SystemExit("REFUSED: --%s has to be an address in numbers, like 192.168.1.40." % name.replace("_", "-"))
-        if address.version != 4 or not address.is_private or address.is_loopback:
+        if not any(address in net for net in OFFICE):
             raise SystemExit("REFUSED: %s is no address of an office's own network. This pack goes over no other road." % address)
     if not PLAIN.fullmatch(a.user):
         raise SystemExit("REFUSED: --user has to be the plain name of a Windows user on that PC.")
@@ -306,10 +316,9 @@ def set_up(folder, a):
     s = {"host": a.host, "user": a.user, "port": PORT, "from_mac": a.from_mac, "windows": a.window, "demo": a.demo,
          "alone_and_made_up": {"who": a.who, "words": a.words, "at": careful.now()}}
     if not stop_note(folder):  # a stop that is there stays, with its time: a new set-up is nobody's go on
-        with open(os.path.join(folder, "stopped.json"), "w", encoding="utf-8") as f:
-            json.dump({"at": NOT_BEGUN, "line": "Nobody has asked for anything yet. A person's request begins the work."}, f)
-    with open(os.path.join(folder, "settings.json"), "w", encoding="utf-8") as f:
-        json.dump(s, f, indent=1)
+        write_json(folder, "stopped.json", {"at": NOT_BEGUN, "line": "Nobody has asked for anything yet. A person's request begins the work."})
+    write_json(folder, "settings.json", s)
+    forget(folder, TASK, WRONG_FIELD)
     path = os.path.join(folder, "for-the-pc.md")
     with open(path, "w", encoding="utf-8") as f:
         f.write(sheet.for_the_pc(s, road.public_key(folder)))
@@ -343,50 +352,45 @@ def go_on(folder, a):
         raise SystemExit("REFUSED: a person's name and their own words, please.")
     if said > datetime.now(timezone.utc) + timedelta(minutes=1):
         raise SystemExit("REFUSED: that message is from the future.")
-    note = stop_note(folder)
-    if note and said < note[0]:
-        raise SystemExit("REFUSED, still stopped: the message is older than the stop (%s). Only a person who knows of the stop can lift it."
-                         % note[0].strftime("%Y-%m-%dT%H:%M:%SZ"))
     keys = [plain_chord(k) for k in a.key]
     if any(never(k) for k in keys) or any(not e.strip() for e in a.expect):
         raise SystemExit("REFUSED: --key is no letter and no key that leaves the window, and --expect is not empty.")
     connect(folder, s)
-    if a.expect or a.key:  # a go on without them goes on with the same task
-        with open(os.path.join(folder, "task.json"), "w", encoding="utf-8") as f:
-            json.dump({"expect": a.expect, "keys": keys}, f)
-    caller(folder, no_call).go_on(a.who, a.words)
-    t = task(folder)
+    # after a stop the texts of the task still hold, because they protect; the keys are a permission and are named anew each time
+    t = {"expect": a.expect or (task(folder)["expect"] if stop_note(folder) else []), "keys": keys}
+    try:
+        caller(folder, no_call).go_on(a.who, a.words, said)
+    except careful.TooOld as e:
+        raise SystemExit("REFUSED, still stopped: %s. Only a person who knows of the stop can lift it." % e)
+    write_json(folder, TASK, t)
     print("It may work, in the words of %s. Has to stand on the screen before anything is typed: %s. Keys beside the ones that only move: %s."
           % (a.who, ", ".join(t["expect"]) or "nothing named", ", ".join(t["keys"]) or "none"))
     return 0
 
 
 def stop(folder, a):
-    s = settings(folder)
     line = None
     c = caller(folder, lambda tool, args: line.call(tool, args)[:2])
     c.stop("%s said stop. %s" % (a.who, careful.OFF))  # the note first: it holds whatever happens to the line
     if not stop_note(folder):
         raise NotSafe("The stop could not be written down here. Switch the program off at the PC.")
     try:
-        line, _ = connect(folder, s)
+        line, _ = connect(folder, settings(folder))
         line.call("ControlStatus", {"release": True})
         print("Stopped.")
-    except (NotSafe, road.NoRoad, wire.Refused, OSError):
+    except (NotSafe, road.NoRoad, *BROKEN):
         print("Stopped here: nothing more goes to the PC. It could not be reached to give it back.")
     return 0
 
 
 def end(folder, a):
-    s = settings(folder)
     caller(folder, no_call).stop("The work on this PC has ended. A new set-up begins it again.")
+    s = settings(folder)
     road.Road(folder, s["host"], s["user"], s["port"]).close()
     pictures = os.path.join(folder, "pictures")
     for name in os.listdir(pictures) if os.path.isdir(pictures) else []:
         os.remove(os.path.join(pictures, name))
-    for name in (road.KEY, road.KEY + ".pub", road.KNOWN):
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(folder, name))
+    forget(folder, road.KEY, road.KEY + ".pub", road.KNOWN, TASK, WRONG_FIELD)
     path = os.path.join(folder, "off-the-pc.md")
     with open(path, "w", encoding="utf-8") as f:
         f.write(sheet.off_the_pc())
@@ -438,8 +442,8 @@ def main(words):
     except (NotSafe, road.NoRoad) as e:
         print("NOTHING WAS DONE: %s" % e)
         return NOT_SAFE
-    except (OSError, wire.Refused, careful.Busy) as e:
-        print("THE LINE BROKE, look before anything else: %s" % (str(e) or type(e).__name__))
+    except BROKEN as e:
+        eyes.words("THE LINE BROKE, look before anything else: %s" % (str(e) or type(e).__name__))
         return NOT_SAFE
 
 

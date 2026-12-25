@@ -64,7 +64,7 @@ gc windows-hands setup --print SHA256:...
 
 1. Stop inside a step for a finger, a touchpad or an ordinary key. The step ends first. The program itself breaks a step off for a mouse moved far enough, and for Ctrl, Alt, Shift and Backspace together.
 2. Know what a button does before it presses it. `click` goes to a point in an agreed window. A click beside the window can land in another one; the next step then stops.
-3. Read a text back in a field of several lines, or in one that cannot be copied. It says that nobody has compared it.
+3. Work in a field of several lines. It looks at one line only: on a blank line between others it takes the field for empty. In a field that cannot be copied it says that nobody has compared it.
 4. See a text that has to stand on the screen when Windows cannot read it and only the picture shows it. Then it stops.
 5. Drag files. A person puts them in place.
 6. Be sure of a lock screen in another language. It says "probably locked", and stops.

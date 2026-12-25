@@ -1,5 +1,6 @@
 """What gc windows-hands lets through and what it does not, over a stand-in for the PC (fake_pc.py)."""
 import contextlib
+import fcntl
 import io
 import os
 import re
@@ -72,7 +73,7 @@ class SetUp(Case):
         self.assertFalse((self.folder / "settings.json").exists())
 
     def test_only_an_office_network(self):
-        for address in ("8.8.8.8", "100.64.1.2", "127.0.0.1", "pc.example.com", "fe80::1", "-oProxyCommand=x"):
+        for address in ("8.8.8.8", "100.64.1.2", "127.0.0.1", "0.0.0.0", "169.254.1.1", "224.0.0.1", "240.0.0.1", "172.32.0.1", "pc.example.com", "fe80::1", "-oProxyCommand=x"):
             self.assertEqual(self.set_up(host=address)[0], "refused", address)
             self.assertEqual(self.set_up(from_mac=address)[0], "refused", address)
 
@@ -110,8 +111,9 @@ class SetUp(Case):
         self.assertFalse((self.folder / road.KNOWN).exists())
 
     def test_no_set_up_at_all(self):
-        for words in (["look"], ["state"], ["stop"], ["end"], ["go-on", "--who", "S", "--words", "w", "--when", later()]):
+        for words in (["look"], ["state"], ["end"], ["go-on", "--who", "S", "--words", "w", "--when", later()]):
             self.assertEqual(self.run_tool(*words)[0], tool.NOT_SAFE, words)
+        self.assertEqual(self.run_tool("stop")[0], 0)
 
 
 class GoOn(Case):
@@ -120,8 +122,29 @@ class GoOn(Case):
         self.run_tool("stop", "--who", "Kim")
         code, said = self.run_tool("go-on", "--who", "Sam", "--words", "register one", "--when", later(-60))
         self.assertEqual(code, "refused")
-        self.assertIn("older than the stop", said)
+        self.assertIn("not newer than the stop", said)
         self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+    def test_a_message_of_the_same_second_does_not_lift_a_stop(self):
+        self.ready()
+        self.run_tool("stop")
+        at = tool.stop_note(str(self.folder))[0]
+        for when in (at, at + timedelta(milliseconds=900)):
+            self.assertEqual(self.run_tool("go-on", "--who", "Sam", "--words", "go", "--when", when.isoformat())[0], "refused")
+        self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
+
+    def test_a_stop_that_comes_while_a_go_on_is_on_its_way_stays(self):
+        self.ready()
+        self.run_tool("stop")
+        connect = tool.connect
+
+        def slowly(folder, s):
+            tool.caller(folder, tool.no_call).stop("Kim said stop.")
+            return connect(folder, s)
+        when = later(-1)
+        with mock.patch.object(tool, "connect", slowly), mock.patch.object(careful, "now", lambda: later(1)):
+            self.assertEqual(self.run_tool("go-on", "--who", "Sam", "--words", "go", "--when", when)[0], "refused")
+        self.assertIn("Kim said stop", self.run_tool("look")[1])
 
     def test_a_request_from_before_the_set_up_begins_the_work(self):
         self.set_up()
@@ -235,6 +258,11 @@ class Doing(Case):
         self.pc.on_type = typed
         self.assertEqual(self.run_tool("do", "empty", "50", "100")[0], tool.FAILED)
         self.assertEqual(self.pc.fields[(100, 200)], "somebody's record")
+        self.pc.fields[(100, 100)] = "the next record"  # the same place, another record
+        code, said = self.run_tool("do", "empty", "50", "50")
+        self.assertEqual((code, self.pc.fields[(100, 100)]), (tool.FAILED, "the next record"))
+        self.assertIn("does not hold any more what the last type left there", said)
+        self.pc.fields[(100, 100)] = "x"
         self.assertEqual(self.run_tool("do", "empty", "50", "50")[0], 0)
         self.assertEqual(self.pc.fields[(100, 100)], "")
         self.assertEqual(self.run_tool("do", "type", "50", "50", "ada")[0], 0)
@@ -274,13 +302,23 @@ class Doing(Case):
         self.pc.seen = "DEMO DATA, Test Patient, Tooth 14"
         self.assertEqual(self.run_tool("look")[0], tool.STOPPED)
 
-    def test_a_go_on_keeps_the_task_and_a_new_task_replaces_it(self):
-        self.ready("--expect", "Test Patient", "--key", "enter")
+    def test_what_a_go_on_takes_over_from_the_task_before(self):
+        """After a stop the texts still hold, because they protect. Keys are a permission: each request names its own."""
+        self.ready("--expect", "Test Patient", "--key", "delete")
         self.run_tool("stop")
-        self.assertIn("Test Patient", self.go_on()[1])
-        said = self.go_on("--key", "ctrl+s")[1]
+        said = self.go_on()[1]
+        self.assertIn("Test Patient", said)
+        self.assertNotIn("delete", said)
+        self.assertEqual(self.run_tool("do", "key", "delete")[0], "refused")
+        said = self.go_on("--key", "ctrl+s")[1]  # no stop in between: a new request
         self.assertNotIn("Test Patient", said)
-        self.assertNotIn("enter", said)
+        self.assertIn("ctrl+s", said)
+
+    def test_a_new_set_up_and_the_end_forget_the_task(self):
+        for words in (None, ["end"]):
+            self.ready("--expect", "Test Patient", "--key", "delete")
+            self.set_up() if words is None else self.run_tool(*words)
+            self.assertFalse((self.folder / tool.TASK).exists(), words)
 
     def test_six_steps_and_the_keys_of_the_request(self):
         self.ready("--key", "ctrl+s", "--key", "Enter", "--key", "ctrl+tab", "--key", "esc")
@@ -339,6 +377,29 @@ class Stopping(Case):
         self.assertEqual((code, len(self.pc.acts())), (tool.STOPPED, 1))
         self.assertIn("Kim said stop", said)
 
+    def test_a_stop_does_not_wait_for_the_step_that_is_under_way(self):
+        self.ready()
+        with open(self.folder / "stopped.json.turn", "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            with mock.patch.object(careful, "TURN_WAIT", 0):  # whoever waits for the turn breaks off at once
+                self.assertEqual(self.run_tool("stop", "--who", "Kim")[0], 0)
+        self.assertIn("Kim said stop", self.run_tool("look")[1])
+
+    def test_a_stop_holds_whatever_the_other_files_say(self):
+        self.ready()
+        for name in ("settings.json", tool.TASK):
+            (self.folder / name).write_text("{ half")
+            self.assertEqual(self.run_tool("state" if name == "settings.json" else "look")[0], tool.NOT_SAFE)
+        self.assertEqual(self.run_tool("stop")[0], 0)
+        self.assertIsNotNone(tool.stop_note(str(self.folder)))
+
+    def test_an_answer_that_is_none(self):
+        self.ready()
+        self.pc.garbage = "{ half"
+        code, said = self.run_tool("do", "click", "5", "5")
+        self.assertEqual(code, tool.NOT_SAFE)
+        self.assertIn("THE LINE BROKE", said)
+
     def test_a_stop_holds_without_the_pc(self):
         self.ready()
         with mock.patch.object(road.Road, "open", side_effect=road.NoRoad("off")):
@@ -388,6 +449,8 @@ class WhoseEyes(Case):
             self.pc.seen = "other"
             yield ["look"]
             yield ["state"]
+            self.pc.refuses = "no such window: Demo Clinic - Mrs Example"
+            yield ["state"]
 
         seen = []
         with mock.patch.object(eyes, "picture", seen.append), mock.patch.object(eyes, "words", seen.append):
@@ -395,7 +458,8 @@ class WhoseEyes(Case):
                 _, said = self.run_tool(*words)
                 for bad in ("Mrs Example", "picture", "STOPPED", "FAILED"):
                     self.assertNotIn(bad, said, words)
-        self.assertEqual(len(seen), 8, seen)
+        self.assertEqual(len(seen), 10, seen)
+        self.assertIn("Mrs Example", str(seen[-1]))
 
 
 class ThePack(unittest.TestCase):
