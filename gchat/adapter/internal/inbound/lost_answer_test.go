@@ -17,7 +17,10 @@ import (
 	"gchat-adapter/internal/fakes/fakegc"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/neversilent"
+	"gchat-adapter/internal/puller"
 	"gchat-adapter/internal/wire"
+
+	api "google.golang.org/api/chat/v1"
 )
 
 // These tests hold the adapter to a POST that gc never answers. The message
@@ -650,6 +653,98 @@ func TestAnOldLookAllowsNoCopy(t *testing.T) {
 	}
 	rf.pass(time.Minute)
 	rf.wantDelivered(t, messageName, 1)
+}
+
+// gc hangs on each POST for two minutes, in three rooms. Each room's message
+// gets its turn: the oldest do not keep the newest waiting for the whole day.
+func TestHangingRoomsTakeTurns(t *testing.T) {
+	rf := lostSetup(t)
+	hang := notTaken
+	hang.After = func(*httptest.ResponseRecorder) { rf.clock.Add(2 * time.Minute) }
+	postSteps(rf, slices.Repeat([]fakegc.PostStep{hang}, 1000)...)
+	third := otherMessage()
+	third.Name, third.Space = "spaces/third/messages/four", &api.Space{Name: "spaces/third", SpaceType: "SPACE"}
+	rf.gc.Configure(func(s *fakegc.Server) { s.Seats["spaces/third"] = seatName })
+	handle(t, rf.fixture, event("one", "message.created", message()))
+	handle(t, rf.fixture, otherEvent("two"))
+	handle(t, rf.fixture, &puller.Event{PubSubID: "three", Changes: []puller.Change{{Kind: "message.created", Message: third, Space: "spaces/third"}}})
+	rf.pass(2 * time.Hour)
+	for _, id := range []string{messageName, otherMessage().Name, third.Name} {
+		if n := len(rf.posts(id)); n < 10 {
+			t.Errorf("%s was posted %d times in two hours", id, n)
+		}
+	}
+}
+
+// The day is over before anybody could look: the adapter was down, or the
+// message waited behind another. It is still looked for before it ends.
+func TestTheDaysEndLooksOnceMore(t *testing.T) {
+	t.Run("the adapter was down", func(t *testing.T) {
+		rf := lostSetup(t)
+		postSteps(rf, taken)
+		handle(t, rf.fixture, event("lost", "message.created", message()))
+		rf.seatIsGiven(t, messageName)
+		rf.gc.Restart(nil)
+		rf.clock.Add(25 * time.Hour)
+		rf.restart(t)
+		if err := rf.p.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		rf.pass(time.Minute)
+		rf.wantDelivered(t, messageName, 1)
+	})
+	t.Run("it waited its turn", func(t *testing.T) {
+		rf := lostSetup(t)
+		postSteps(rf, fakegc.PostStep{}, taken)
+		rf.script(append([]wire.Delivery{{Status: "pending"}, {Status: "delivered"}}, repeat(3000, failedWith(draftDeferred))...)...)
+		handle(t, rf.fixture, event("first", "message.created", message()))
+		handle(t, rf.fixture, event("lost", "message.created", secondMessage()))
+		rf.gc.SetReceipt(rf.change(t, messageName).ReceiptID, wire.ReceiptResponse{State: "concluded", Delivery: failedWith(draftDeferred)})
+		if err := rf.p.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		rf.seatIsGiven(t, secondMessage().Name)
+		rf.clock.Add(25 * time.Hour)
+		if err := rf.p.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		rf.pass(time.Minute)
+		if c := rf.change(t, messageName); c.Status != "unresolved" {
+			t.Fatalf("the first message: %s %q", c.Status, c.Reason)
+		}
+		rf.wantDelivered(t, secondMessage().Name, 1)
+	})
+}
+
+// A POST that hangs does not hold up the looks for the messages gc queued.
+func TestAHangingPostLeavesTheQueuedLooksAlone(t *testing.T) {
+	rf := lostSetup(t)
+	rf.gc.Configure(func(s *fakegc.Server) { s.SessionLogs[seatSession] = []json.RawMessage{} })
+	other := otherEvent("queued")
+	rf.script(wire.Delivery{Status: "pending"})
+	handle(t, rf.fixture, other)
+	rf.conclude(t, otherMessage().Name, queuedFor(seatSession))
+	entered, release := make(chan struct{}), make(chan struct{})
+	hang := notTaken
+	hang.After = func(*httptest.ResponseRecorder) { close(entered); <-release }
+	postSteps(rf, notTaken, hang)
+	handle(t, rf.fixture, event("lost", "message.created", message()))
+	rf.clock.Add(time.Minute)
+	done := make(chan error, 1)
+	go func() { done <- rf.p.SettleUnanswered(context.Background()) }()
+	<-entered
+	reads := func() (n int) { rf.gc.Configure(func(s *fakegc.Server) { n = s.LogReads }); return }
+	before := reads()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	_ = rf.p.SettleQueued(ctx) // what it finds waits for the gate
+	if reads() == before {
+		t.Error("no look for the queued message while the POST hangs")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 // gc says that a fragment is in the terminal, and answers no POST after it.

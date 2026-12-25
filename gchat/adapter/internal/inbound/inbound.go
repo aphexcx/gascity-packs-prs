@@ -159,11 +159,12 @@ type Processor struct {
 	recoverHeld   map[string]bool
 	// lookMu serializes the looks at the logs of sessions with queued changes.
 	// looked is the end of the latest look at each, unread the first of the
-	// failed looks since a good one; process memory only. doubts is the same
-	// for each change in doubt.
+	// failed looks since a good one; process memory only.
 	lookMu         sync.Mutex
 	looked, unread map[string]time.Time
-	doubts         map[string]doubt
+	// doubtMu serializes the looks for changes in doubt, and guards doubts.
+	doubtMu sync.Mutex
+	doubts  map[string]doubt
 	// ownThreadScan is ownThreadReply, the scan of the ledger for the
 	// identity's earlier post in a thread; tests count its calls.
 	ownThreadScan func(*ledger.Ledger, *api.Message) bool
@@ -403,15 +404,15 @@ func (p *Processor) handle(ctx context.Context, ev *puller.Event, catchUp bool, 
 
 // Poll performs one recovery pass with the work around it, one after the
 // other. The app runs the three parts in workers of their own, every five
-// seconds: Settle, Pass and RaiseDue. Concluded receipts are honored even past the pending deadline;
+// seconds: SettleQueued, SettleUnanswered, Pass and RaiseDue. Concluded receipts are honored even past the pending deadline;
 // lookup failures past that deadline get one persisted grace pass. Changes are
 // taken oldest first, so the changes of one space follow each other in one
 // pass once the first lands. Before the pass Poll looks for the changes gc
-// queued or did not answer (Settle), so a lost one is posted in the same call. After the
+// queued or did not answer, so a lost one is posted in the same call. After the
 // pass, outside the gate, Poll raises what is due (see Options.Raise); a raise
 // failure is logged, not returned.
 func (p *Processor) Poll(ctx context.Context) error {
-	err := errors.Join(p.Settle(ctx), p.Pass(ctx))
+	err := errors.Join(p.SettleQueued(ctx), p.SettleUnanswered(ctx), p.Pass(ctx))
 	p.raise(ctx)
 	return err
 }
@@ -596,6 +597,11 @@ func (p *Processor) retryWait(attempts int) time.Duration {
 		d *= 2
 	}
 	return min(d, p.opts.RetryCap)
+}
+
+// ends reports a change that has reached its bound.
+func (p *Processor) ends(c *ledger.ChangeState, now time.Time) bool {
+	return !now.Before(c.Created.Add(p.opts.RetryBound))
 }
 
 // waits reports a change whose next attempt is still to come. No wait is longer
@@ -1408,11 +1414,11 @@ func (p *Processor) recordWith(c puller.Change, id string, w wire.InboundMessage
 // each call makes at most one POST, none before NextAttempt: Poll drives it,
 // and a Pub/Sub redelivery takes the same path. A change never overtakes an
 // earlier change of its space that is in intent (heldBack) and ends at
-// RetryBound. It never posts a change in doubt (unanswered.go).
+// RetryBound. It neither posts nor ends a change in doubt (unanswered.go).
 func (p *Processor) resume(ctx context.Context, id string) error { return p.post(ctx, id, false) }
 
-// post is resume, and with looked also the one POST of a change in doubt that
-// a look has just allowed.
+// post is resume, and with looked also the one POST, or the end, of a change in
+// doubt that a look has just allowed.
 func (p *Processor) post(ctx context.Context, id string, looked bool) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -1434,9 +1440,7 @@ func (p *Processor) post(ctx context.Context, id string, looked bool) error {
 			// cannot tell us whether it landed.
 			return p.inDoubt(id)
 		}
-		now := p.opts.Now()
-		bound := !now.Before(c.Created.Add(p.opts.RetryBound))
-		if IsUnanswered(c) && !bound && !(looked && c.Reason == reasonRetry) {
+		if IsUnanswered(c) && !(looked && c.Reason == reasonRetry) {
 			return nil
 		}
 		// The refresh below rewrites the snapshot's record; the save compares
@@ -1479,7 +1483,8 @@ func (p *Processor) post(ctx context.Context, id string, looked bool) error {
 			// cause. End it as 0.5.0 would have, never POST it again.
 			return p.unresolved(id, reasonExhausted)
 		}
-		if bound {
+		now := p.opts.Now()
+		if p.ends(c, now) {
 			return p.unresolved(id, reasonRetryBound)
 		}
 		if heldBack(l, c) {

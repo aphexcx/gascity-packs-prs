@@ -21,9 +21,9 @@ import (
 //     answer settles the change. A message twice beats a message never;
 //   - RetryBound passes: unresolved, one mail to the identity's agent.
 //
-// SettleUnanswered looks, and posts right after its look. Nothing else posts a
-// change in doubt: gc can restart between a look and a later POST, and then
-// only a new look keeps it from giving the agent a second copy.
+// SettleUnanswered looks, and posts or ends the change right after its look.
+// Nothing else does either: gc can restart between a look and a later POST, and
+// then only a new look keeps it from giving the agent a second copy.
 const (
 	reasonUnanswered = "gc did not answer the POST"
 	// unreadableFor is how long the next copy waits for a log that gc, which
@@ -85,21 +85,17 @@ func (p *Processor) unclear(id, reason string) error {
 	return p.unresolved(id, reason)
 }
 
-// Settle looks for proof of the changes gc queued and of those in doubt. The
-// app calls it from a worker of its own; see SettleQueued.
-func (p *Processor) Settle(ctx context.Context) error {
-	return errors.Join(p.SettleQueued(ctx), p.SettleUnanswered(ctx))
-}
-
 // SettleUnanswered looks for the changes in doubt in the logs of the agents
 // their rooms are bound to. A change that is shown is delivered, and one that
 // is not is posted again. The logs are read outside the gate, and each change
-// is settled under the gate by itself, so arrivals pass between two POSTs.
+// is settled under the gate by itself, so arrivals pass between two POSTs. The
+// app calls it from a worker of its own: a POST can hang for two minutes, and
+// neither the looks for queued changes nor the retries wait for that.
 func (p *Processor) SettleUnanswered(ctx context.Context) error {
-	if !p.lookMu.TryLock() {
+	if !p.doubtMu.TryLock() {
 		return nil
 	}
-	defer p.lookMu.Unlock()
+	defer p.doubtMu.Unlock()
 	due := p.doubtsDue()
 	if len(due) == 0 {
 		return ctx.Err()
@@ -113,8 +109,9 @@ func (p *Processor) SettleUnanswered(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// At its end a change needs no readable log: it is not posted then.
 		shown, err := look(c)
-		if !shown && !p.mayRepeat(c, err, read) {
+		if !shown && !p.ends(c, read) && !p.mayRepeat(c, err, read) {
 			if gcAway(err) {
 				failures = append(failures, ErrUnavailable)
 			}
@@ -127,10 +124,12 @@ func (p *Processor) SettleUnanswered(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-// doubtsDue lists the changes in doubt that are due for a look, oldest first,
-// and forgets the failed looks for all that are not in doubt. One whose POST is
-// under way has no reason yet. One behind an earlier change of its room is
-// looked for when its turn comes.
+// doubtsDue lists the changes in doubt that are due for a look, and forgets the
+// failed looks for all that are not in doubt. The one that has waited longest
+// comes first, not the oldest: where gc hangs on two rooms, their messages
+// would else take every turn from a third. One whose POST is under way has no
+// reason yet. One behind an earlier change of its room is looked for when its
+// turn comes, or when it ends.
 func (p *Processor) doubtsDue() []*ledger.ChangeState {
 	now := p.opts.Now()
 	doubts := map[string]doubt{}
@@ -145,14 +144,19 @@ func (p *Processor) doubtsDue() []*ledger.ChangeState {
 			d = doubt{life: c.Created}
 		}
 		doubts[id] = d
-		if c.Reason != "" && !p.waits(c, now) && !heldBack(p.opts.Ledger, c) {
+		if c.Reason != "" && (p.ends(c, now) || !p.waits(c, now) && !heldBack(p.opts.Ledger, c)) {
 			judged := *c
 			due = append(due, &judged)
 		}
 	}
 	p.opts.LedgerMu.Unlock()
 	p.doubts = doubts
-	sort.Slice(due, func(i, j int) bool { return earlier(due[i], due[j]) })
+	sort.Slice(due, func(i, j int) bool {
+		if due[i].NextAttempt.Equal(due[j].NextAttempt) {
+			return earlier(due[i], due[j])
+		}
+		return due[i].NextAttempt.Before(due[j].NextAttempt)
+	})
 	return due
 }
 
@@ -175,7 +179,7 @@ func (p *Processor) mayRepeat(c *ledger.ChangeState, lookErr error, read time.Ti
 	if d.unread.IsZero() || read.Sub(d.unread) < unreadableFor {
 		return false
 	}
-	p.opts.Logger.Warn("inbound delivery is posted again without a look; the agent's log cannot be read", "change", c.ID)
+	p.opts.Logger.Warn("inbound delivery goes on without a look; the agent's log cannot be read", "change", c.ID)
 	return true
 }
 
@@ -209,7 +213,6 @@ func (p *Processor) lookInRooms(ctx context.Context, changes []*ledger.ChangeSta
 			rooms[c.Space] = r
 		}
 		for _, s := range r.seats {
-			// Changes come oldest first, but a replay has a new Created.
 			if at, ok := since[s]; !ok || c.Created.Before(at) {
 				since[s] = c.Created
 			}
