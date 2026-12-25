@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -100,22 +101,25 @@ func TestRememberedThreadNoticeNamesRepliesTheWindowLeftUnread(t *testing.T) {
 }
 
 // 500 remembered threads, all owed when live delivery returns after a
-// confirmed outage: the live reply that joins a 501st thread makes the cap
-// forget the least recently active one, whose replies after its cursor are
-// unread. The next probe names it, and the dead letter holds it. A thread the
-// cap forgets while nothing is owed is forgotten quietly.
-func TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets(t *testing.T) {
-	setup := func(t *testing.T) (*inboundLiveness, *fakeHistory, *fakeClock, *alertRecorder, config, time.Time, []string, []time.Time) {
+// confirmed outage, and then a live reply joins a 501st. "Owed" says only that
+// nobody has looked yet, so the cap forgets none of them before its read
+// (gp-57rt3): it used to raise an alarm for a thread that held nothing. The
+// read decides. A thread with nothing new ends quietly, an unread reply is
+// delivered, and a read that keeps failing raises the alarm. Past twice the cap
+// the least recently active one goes, named as never read. A thread the cap
+// forgets while nothing is owed is forgotten quietly.
+func TestTheCapKeepsAThreadThatIsOwedARead(t *testing.T) {
+	setup := func(t *testing.T) (*inboundLiveness, *fakeHistory, *fakeClock, *alertRecorder, config, time.Time, []string, *deliveryRecorder) {
 		base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 		clock := &fakeClock{t: base.Add(-20 * time.Minute)}
 		hist := newFakeHistory()
 		cfg := rememberedTestConfig(t)
 		l := newTestLiveness(t, cfg, hist, clock)
-		l.deliver = (&deliveryRecorder{status: http.StatusOK}).deliver
+		rec := &deliveryRecorder{status: http.StatusOK}
+		l.deliver = rec.deliver
 		alerts := &alertRecorder{}
 		l.alert = alerts.post
 		var parents []string
-		var cursors []time.Time // when each thread's joining reply was written
 		for k := 0; k < 500; k++ {
 			clock.advance(time.Second)
 			parentTS := tsAt(base, -72*time.Hour+time.Duration(k)*time.Second)
@@ -123,41 +127,78 @@ func TestRememberedThreadNoticeNamesAnOwedThreadTheCapForgets(t *testing.T) {
 			hist.threads["C1|"+parentTS] = []slackHistoryMessage{joined}
 			noteLiveThreadReply(t, l, fmt.Sprintf("EvJ%d", k), "C1", parentTS, joined.TS, joined.Text)
 			parents = append(parents, parentTS)
-			cursors = append(cursors, clock.now())
 		}
-		return l, hist, clock, alerts, cfg, base, parents, cursors
+		return l, hist, clock, alerts, cfg, base, parents, rec
+	}
+	remembered := func(l *inboundLiveness) int {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return len(l.channels["C1"].Remembered)
 	}
 
-	t.Run("owed", func(t *testing.T) {
-		l, hist, clock, alerts, cfg, base, parents, cursors := setup(t)
-		hist.byChan["C1"] = []slackHistoryMessage{histMsg(tsAt(base, 3*time.Minute), "U1", "a top-level line nobody received")}
-		clock.t = base.Add(12 * time.Minute)
-		l.tick(context.Background()) // confirms the outage
-		clock.advance(time.Minute)
-		newParent := tsAt(base, -71*time.Hour)
-		joined := rememberedReply(slackTSFromTime(clock.now()), newParent, "joins a 501st thread")
-		hist.threads["C1|"+newParent] = []slackHistoryMessage{joined}
-		noteLiveThreadReply(t, l, "EvJ500", "C1", newParent, joined.TS, joined.Text) // live delivery is back
-		clock.advance(3 * time.Minute)
-		l.tick(context.Background())
+	for _, oldest := range []string{"nothing new", "an unread reply", "a read that fails"} {
+		t.Run(oldest, func(t *testing.T) {
+			l, hist, clock, alerts, cfg, base, parents, rec := setup(t)
+			hist.byChan["C1"] = []slackHistoryMessage{histMsg(tsAt(base, 3*time.Minute), "U1", "a top-level line nobody received")}
+			unread := rememberedReply(tsAt(base, 4*time.Minute), parents[0], "written in the outage")
+			switch oldest {
+			case "an unread reply":
+				hist.threads["C1|"+parents[0]] = append(hist.threads["C1|"+parents[0]], unread)
+			case "a read that fails":
+				hist.errs["C1|"+parents[0]] = errors.New("conversations.replies not ok: thread_not_found")
+			}
+			clock.t = base.Add(12 * time.Minute)
+			l.tick(context.Background()) // confirms the outage
+			clock.advance(time.Minute)
+			newParent := tsAt(base, -71*time.Hour)
+			joined := rememberedReply(slackTSFromTime(clock.now()), newParent, "joins a 501st thread")
+			hist.threads["C1|"+newParent] = []slackHistoryMessage{joined}
+			noteLiveThreadReply(t, l, "EvJ500", "C1", newParent, joined.TS, joined.Text) // live delivery is back
+			for i := 0; i < 40; i++ {
+				clock.advance(150 * time.Second)
+				l.tick(context.Background())
+			}
 
+			want := map[string]int{"an unread reply": 1}[oldest]
+			if counts, _ := deliveredByTS(rec.all()); counts[unread.TS] != want {
+				t.Errorf("the reply written in the outage was delivered %d times, want %d", counts[unread.TS], want)
+			}
+			notices, records := noticesIn(settledAlerts(alerts)), readDeadLetter(t, cfg)
+			if oldest != "a read that fails" {
+				if len(notices) != 0 || len(records) != 0 {
+					t.Errorf("notices = %q, dead letters = %+v, want none", notices, records)
+				}
+			} else if len(notices) != 1 || !strings.Contains(notices[0], "thread "+parents[0]+": its read failed 10 times") || len(records) != 1 {
+				t.Errorf("notices = %q, dead letters = %+v, want one that names the failed reads of %s", notices, records, parents[0])
+			}
+			if got := remembered(l); got != 500 {
+				t.Errorf("%d threads remembered once every one was read, want 500", got)
+			}
+		})
+	}
+
+	t.Run("past the hard limit", func(t *testing.T) {
+		l, _, clock, alerts, cfg, base, parents, _ := setup(t)
+		l.mu.Lock()
+		ch := l.channels["C1"]
+		for k := 500; k < 1000; k++ {
+			ch.Remembered = append(ch.Remembered, livenessRememberedThread{ParentTS: tsAt(base, -72*time.Hour+time.Duration(k)*time.Second),
+				Cursor: tsAt(base, 0), ActiveAt: clock.now().Add(time.Duration(k) * time.Millisecond)})
+		}
+		l.markRememberedOwedLocked()
+		l.mu.Unlock()
+		clock.advance(time.Minute)
+		l.rememberPublished("C1", tsAt(base, -time.Hour), "")
+		if got := remembered(l); got != 1000 {
+			t.Fatalf("%d threads remembered, want 1000", got)
+		}
+		l.probe(context.Background(), probeModeRetry, "held replay retry")
 		notices := noticesIn(settledAlerts(alerts))
-		if len(notices) != 1 {
-			t.Fatalf("notices = %q, want exactly one alert naming the forgotten thread", notices)
+		if len(notices) != 1 || !strings.Contains(notices[0], "<#C1> thread "+parents[0]+": forgotten") {
+			t.Errorf("notices = %q, want one that names the forgotten thread %s", notices, parents[0])
 		}
-		for _, want := range []string{"<#C1> thread " + parents[0], "500-thread cap", "after " + cursors[0].Format(time.RFC3339)} {
-			if !strings.Contains(notices[0], want) {
-				t.Fatalf("the notice lacks %q:\n%s", want, notices[0])
-			}
-		}
-		var found bool
-		for _, r := range readDeadLetter(t, cfg) {
-			if r.Inbound.ProviderMessageID == parents[0] && strings.Contains(r.Reason, "500-thread cap") {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("no dead-letter record names the forgotten thread %s", parents[0])
+		if records := readDeadLetter(t, cfg); len(records) != 1 || records[0].Inbound.ProviderMessageID != parents[0] {
+			t.Errorf("dead letters = %+v, want one for %s", records, parents[0])
 		}
 	})
 

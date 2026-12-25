@@ -175,7 +175,7 @@ func TestInboundRecoveryDeadlineReplayOrderDedupAndRestart(t *testing.T) {
 	var order []string
 	r.send = func(e inboundRecoveryEntry) (deliveryReceipt, error) {
 		order = append(order, e.Inbound.ProviderMessageID)
-		if !strings.HasPrefix(e.Inbound.Text, "[delivered late: dead-lettered at ") {
+		if !strings.HasPrefix(e.Inbound.Text, lateLineMark) {
 			t.Error("missing late marker")
 		}
 		if e.Inbound.originalReceiptID != "original-"+e.Inbound.ProviderMessageID {
@@ -353,6 +353,7 @@ func TestInboundRecoveryNoticePolicyAfterRestart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			r.now = func() time.Time { return *now }
 			if tc.allowAfter {
 				r.noticeRooms = []string{"CROOM"}
 			}
@@ -460,7 +461,8 @@ func TestInboundRecoveryNoticeReportingFailureSurvivesSettlement(t *testing.T) {
 	}
 	r.updateNotices()
 	r.updateNotices()
-	if !reflect.DeepEqual(recorded, []string{"held", "outcome"}) {
+	// The hold itself is no news any more once its outcome is known.
+	if !reflect.DeepEqual(recorded, []string{"outcome"}) {
 		t.Fatalf("reports after storage recovery = %v", recorded)
 	}
 }
@@ -1162,7 +1164,7 @@ func TestInboundRecoveryAdminAndLegacyAliasDestination(t *testing.T) {
 		return recoveryReceipt("replay", "original-session", true), nil
 	}
 	r.tick(false)
-	if got.AliasSessionID != "original-session" || !strings.Contains(got.AliasBody, "original rendered body") || !strings.HasPrefix(got.AliasBody, "[delivered late:") {
+	if got.AliasSessionID != "original-session" || !strings.Contains(got.AliasBody, "original rendered body") || !strings.HasPrefix(got.AliasBody, lateLineMark) {
 		t.Fatalf("wrong alias destination/body: %+v", got)
 	}
 	if err := r.importDeadLetters(); err != nil {

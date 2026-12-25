@@ -97,7 +97,7 @@ func TestProcessSlackEventSubteamMentionRoutedAsAddressByHandle(t *testing.T) {
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000100",
+		TS:      slackTSFromTime(time.Now()), // an old line would be marked as a late copy
 		Text:    "<!subteam^S0123ABCD|@mayor> please check this",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -170,7 +170,7 @@ func TestProcessSlackEventSubteamMentionUnregisteredHandleFallsThrough(t *testin
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000200",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S0123ABCD|@notregistered> hello team",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -228,7 +228,7 @@ func TestProcessSlackEventSubteamMentionTakesPrecedenceOverSingleAtPrefix(t *tes
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000300",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S0123ABCD|@mayor> @ops: status?",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -279,7 +279,7 @@ func TestProcessSlackEventSingleAtHandleStillDispatches(t *testing.T) {
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000400",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "@mayor: still works",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -338,7 +338,7 @@ func TestProcessSlackEventSubteamMentionLabelWithoutAtRoutesToHandle(t *testing.
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000900",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S0ZELDA|zelda-pl> ship it",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -400,7 +400,7 @@ func TestProcessSlackEventSubteamMentionBareLabelInvalidCharFallsThrough(t *test
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.001000",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S0XXX|foo bar> hello",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -480,7 +480,7 @@ func TestProcessSlackEventUnlabeledSubteamMappedRoutesAsAddressByHandle(t *testi
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000500",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S0B4MUNDZCH> please check the queue",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -561,7 +561,7 @@ func TestProcessSlackEventUnlabeledSubteamUnmappedFallsThroughToChannelFanout(t 
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000600",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S_UNKNOWN> hello team",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -611,7 +611,7 @@ func TestProcessSlackEventUnlabeledSubteamWithNilMapFallsThrough(t *testing.T) {
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000700",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S0B4MUNDZCH> hi",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
@@ -661,7 +661,7 @@ func TestProcessSlackEventLabeledSubteamCarriesAddressByHandleReminder(t *testin
 		Type:    "message",
 		Channel: "C1",
 		User:    "U1",
-		TS:      "1700000000.000800",
+		TS:      slackTSFromTime(time.Now()),
 		Text:    "<!subteam^S0B4MUNDZCH|@mayor> labeled shape",
 	})
 	env := slackEventEnvelope{Type: "event_callback", Event: rawMsg}
