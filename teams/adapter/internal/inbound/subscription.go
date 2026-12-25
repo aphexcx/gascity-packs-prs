@@ -200,6 +200,7 @@ func (r *Reader) due() bool {
 func (r *Reader) maintain(ctx context.Context) error {
 	s := &r.s
 	if s.Subscription == "" || !s.Expires.After(r.now()) {
+		r.missed() // for as long as there was none
 		return r.replace(ctx)
 	}
 	if !r.registered {

@@ -28,7 +28,7 @@ type Status struct {
 	FailedAt    time.Time `json:"renewal_failed_at,omitzero"` // the last failed one
 	Failure     string    `json:"renewal_failure,omitempty"`
 	NotHearing  string    `json:"not_hearing,omitempty"`      // why, in plain words
-	Since       time.Time `json:"not_hearing_since,omitzero"` // not known when nothing was ever confirmed
+	Since       time.Time `json:"not_hearing_since,omitzero"` // when it is known
 	LastNotice  time.Time `json:"last_notice,omitzero"`
 	LastAck     time.Time `json:"last_ack,omitzero"`
 	Held        int       `json:"held"`
@@ -80,10 +80,14 @@ func (r *Reader) Status() Status {
 	st := r.status
 	st.NotHearing, st.Since = "", time.Time{}
 	switch {
-	case !st.Enabled || !st.Enrolled || !r.silent(st.Confirmed):
+	case !st.Enabled || !st.Enrolled:
 	case st.Confirmed.IsZero():
 		st.NotHearing = "Microsoft has not confirmed a subscription yet; messages may not arrive"
-	default:
+	case !st.Expires.After(r.now()):
+		// However fresh the last good call is.
+		st.NotHearing = "The subscription with Microsoft has ended and there is no new one yet; messages may not arrive"
+		st.Since = st.Expires
+	case r.silent(st.Confirmed):
 		st.NotHearing = "Microsoft has not confirmed the subscription since " + st.Confirmed.Format(time.RFC3339) + "; messages may not arrive"
 		st.Since = st.Confirmed.Add(quietAfter)
 	}
