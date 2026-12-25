@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sjarmak/gc-slack-adapter/internal/stopwatch"
@@ -194,8 +195,27 @@ func (g *companyGateway) postFailureReply(r *IngressReceipt, token string) bool 
 		return false // degraded: cannot resolve the body to derive the reply root
 	}
 	msg := decodeCompanyMessage(r.Origin, store.receiptBody(r))
-	return g.reply(token, r.Origin.ChannelID, receiptRootTS(r, msg),
-		"delivery failed for receipt "+neutralizeMarkupBoundaries(r.ID))
+	text := "delivery failed for receipt "
+	if endedUnknown(r) {
+		text = "it is not known whether this message reached the agent, receipt "
+	}
+	return g.reply(token, r.Origin.ChannelID, receiptRootTS(r, msg), text+neutralizeMarkupBoundaries(r.ID))
+}
+
+// endedUnknown reports a receipt none of whose targets certainly failed. To
+// call that a failure asks the person to send an order twice.
+func endedUnknown(r *IngressReceipt) bool {
+	unknown := false
+	for _, td := range r.Targets {
+		if td.Status != companyTargetFailed {
+			continue
+		}
+		if !strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) {
+			return false
+		}
+		unknown = true
+	}
+	return unknown
 }
 
 // noteDMAckDegraded records that a DM receipt's visible ack could not be placed

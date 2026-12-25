@@ -522,6 +522,7 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 				// relocate to the bound key namespace under the new session.
 				td.Session = pt.Session
 				td.City = pt.City
+				td.BehindCut = false // the other session had the copy
 				td.IdempotencyKey = companyIdempotencyKey(cur.ID, pt.Session)
 				// A view frozen for the old session never describes the new one;
 				// the next POST freezes a view of its own.
@@ -551,6 +552,9 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 			// the frozen message idempotency key and route.
 			td.RequestID = ""
 			td.EventCursor = ""
+			td.Refusals, td.RetryAt = 0, time.Time{}
+			td.PostedAt, td.FirstPostAt, td.RefusedAt = time.Time{}, time.Time{}, time.Time{}
+			td.MayBeInPane, td.Unsure = false, false
 			td.UpdatedAt = now
 			cur.Targets[key] = td
 		}
@@ -567,7 +571,8 @@ func (g *companyGateway) applyRedrive(r *IngressReceipt, body companyRedriveRequ
 
 // redriveSelectsTarget reports whether a redrive touches this BOUND target: only
 // a failed, session-bearing target is eligible here; --target restricts to the
-// listed sessions; an attempts_exhausted target requires include_failed. Failed-
+// listed sessions; a target whose line may have landed all the same
+// (attempts_exhausted, or an unknown end) requires include_failed. Failed-
 // unbound targets (Session=="") are handled separately in applyRedrive, which
 // re-resolves them against the current bindings.
 func redriveSelectsTarget(td TargetDelivery, targetFilter map[string]bool, includeFailed bool) bool {
@@ -577,7 +582,8 @@ func redriveSelectsTarget(td TargetDelivery, targetFilter map[string]bool, inclu
 	if len(targetFilter) > 0 && !targetFilter[td.Session] {
 		return false
 	}
-	if strings.HasPrefix(td.Detail, companyReasonAttemptsExhausted) && !includeFailed {
+	mayHaveLanded := strings.HasPrefix(td.Detail, companyReasonAttemptsExhausted) || strings.HasPrefix(td.Detail, companyDetailUnknownPrefix)
+	if mayHaveLanded && !includeFailed {
 		return false
 	}
 	return true

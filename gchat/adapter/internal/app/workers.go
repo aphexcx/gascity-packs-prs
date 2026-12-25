@@ -58,6 +58,10 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 		return err
 	}
 	a.chatClient.Store(c)
+	// Before the first message is read: the other account goes by this id.
+	if err = a.announce(); err != nil {
+		return err
+	}
 	a.noticeProvider.Store(&noticeProvider{client: c, source: source})
 	// Provider access is needed by the service's outage watch even while gc
 	// refuses registration. Only inbound work waits at this barrier.
@@ -90,7 +94,7 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 		lookup = principal.DirectoryLookup(lookupHTTP, a.cfg.Endpoints.PeopleAPIBase)
 	}
 	principals := principal.New(principal.Options{Book: a.ownerBook(), OrganizationDomain: a.cfg.Secrets.OrganizationDomain, Lookup: lookup, Logger: a.lookupWarnings})
-	proc, err := inbound.New(inbound.Options{Ack: a.arrival, NeverSilent: a.neverSilent, Config: a.cfg, Ledger: a.l, LedgerMu: &a.mu, LedgerPath: a.cfg.Endpoints.StateFile, GC: g, Chat: c, Principals: principals, SenderFill: inbound.NewSenderFill(lookupChat, a.lookupWarnings), Logger: a.log, RetryDelay: a.opts.RetryDelay, Now: a.opts.inboundNow, SpaceJoined: func(string) { signal(a.spaceJoined) }, Raise: a.raiseDelivery})
+	proc, err := inbound.New(inbound.Options{Accounts: a.accounts, Ack: a.arrival, NeverSilent: a.neverSilent, Config: a.cfg, Ledger: a.l, LedgerMu: &a.mu, LedgerPath: a.cfg.Endpoints.StateFile, GC: g, Chat: c, Principals: principals, SenderFill: inbound.NewSenderFill(lookupChat, a.lookupWarnings), Logger: a.log, RetryDelay: a.opts.RetryDelay, Now: a.opts.inboundNow, SpaceJoined: func(string) { signal(a.spaceJoined) }, Raise: a.raiseDelivery})
 	if err != nil {
 		return err
 	}
@@ -124,6 +128,10 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 	default:
 	}
 	if err = a.retry(ctx, "freeze", func() error { return r.Freeze(ctx, time.Now()) }); err != nil {
+		return err
+	}
+	// Now the spaces are known, before the first message is read.
+	if err = a.announce(); err != nil {
 		return err
 	}
 	pc, err := newPubSub(ctx, a.cfg, source)
