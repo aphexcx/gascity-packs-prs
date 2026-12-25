@@ -1,0 +1,238 @@
+package inbound
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Two lines are written while Microsoft is quiet, one after. A late notice
+// of the first one can come in the very cycle that reads the gap.
+func TestLinesOfAGapArriveOnce(t *testing.T) {
+	for name, late := range map[string]int{"no notice": 0, "a late notice": 1} {
+		t.Run(name, func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				q.late = late == 1
+				q.pass(5 * time.Minute)
+				q.line() // the chat is known from here on
+				q.fail = renew
+				q.pass(patience - 5*time.Minute)
+				for range 2 {
+					q.line()
+					q.pass(time.Minute)
+				}
+				if len(q.missed) != 2 || len(q.sent) != 1 {
+					t.Fatalf("no gap: missed %d, sent %d", len(q.missed), len(q.sent))
+				}
+				q.fail = ""
+				q.pass(time.Minute)
+				if got := q.arrived(); !slices.Equal(got, numbers(3)) || q.lateRows != late || len(q.rows) != 0 {
+					t.Errorf("a minute after the renewal gc had %v, after %d late notices", got, q.lateRows)
+				}
+				q.line()
+				q.pass(6 * time.Minute)
+				if got := q.arrived(); !slices.Equal(got, numbers(4)) {
+					t.Errorf("gc got %v", got)
+				}
+			})
+		})
+	}
+}
+
+// The token of the last good call ends while renewals fail. Microsoft does
+// not mind, so the box says nothing of it and reads no chat for it.
+func TestTheEndOfATokenIsNoGap(t *testing.T) {
+	inQuiet(t, 8*time.Minute, 70*time.Minute, func(q *quiet) {
+		q.pass(time.Minute)
+		q.line()
+		q.fail = renew
+		q.pass(5 * time.Minute)
+		if q.words()["renewal_failure"] == nil {
+			t.Fatal("no failed renewal")
+		}
+		q.pass(6 * time.Minute) // the token ended four minutes ago
+		q.line()
+		q.pass(time.Minute)
+		if got := q.arrived(); !slices.Equal(got, numbers(2)) || q.words()["not_hearing"] != nil {
+			t.Errorf("gc got %v, status %v", got, q.words())
+		}
+		q.fail, q.events = "", nil
+		q.pass(time.Minute)
+		q.stop()
+		q.start()
+		q.pass(time.Minute)
+		if q.count(renew) != 1 || q.count(read)+q.count(list) != 0 {
+			t.Errorf("after the renewal: %v", q.events)
+		}
+	})
+}
+
+// The service was off for two hours. Its state file says when Microsoft last
+// heard from it.
+func TestLineWrittenWhileTheServiceWasOff(t *testing.T) {
+	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+		q.pass(time.Minute)
+		q.line()
+		q.pass(6 * time.Minute)
+		q.stop()
+		q.pass(2 * time.Hour)
+		q.line()
+		// The first renewal fails. The line is read all the same.
+		q.fail = renew
+		q.start()
+		q.pass(time.Second)
+		if got := q.arrived(); !slices.Equal(got, numbers(2)) {
+			t.Errorf("gc got %v", got)
+		}
+	})
+}
+
+// gc or Microsoft's history is away in the very cycle that reads the gap. The
+// service may be started again before they are back.
+func TestLineOfAGapOutlivesAFailedCycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, away string
+		restart    bool
+	}{{"gc", post, false}, {"gc and a restart", post, true}, {"history", read, false}, {"history and a restart", read, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				q.pass(time.Minute)
+				q.line()
+				q.pass(5 * time.Minute)
+				q.stop()
+				q.pass(patience)
+				q.line()
+				q.fail = tc.away
+				q.start()
+				q.pass(2 * time.Minute)
+				if len(q.confirmed) != 2 || len(q.arrived()) != 1 {
+					t.Fatalf("%d renewals, gc got %v", len(q.confirmed)-1, q.arrived())
+				}
+				if tc.restart {
+					q.stop()
+					q.start()
+				}
+				q.pass(2 * time.Minute)
+				q.fail, q.events = "", nil
+				q.pass(20 * time.Minute)
+				if got := q.arrived(); !slices.Equal(got, numbers(2)) {
+					t.Errorf("gc got %v", got)
+				}
+				if n := q.count(read); n != 1 {
+					t.Errorf("the chat was read %d times after everything was back", n)
+				}
+			})
+		})
+	}
+}
+
+// A chat that began during the gap has no cursor. The list of chats finds it,
+// at most once more between two daily looks, however many gaps there are.
+func TestChatThatBeganInAGap(t *testing.T) {
+	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+		gap := func(meanwhile func()) {
+			q.pass(5 * time.Minute)
+			q.stop()
+			q.pass(time.Hour)
+			meanwhile()
+			q.start()
+			q.pass(time.Minute)
+		}
+		gap(func() {
+			m := q.message("77")
+			m["chatId"] = "second"
+			q.began = []object{m}
+		})
+		if len(q.sent) != 1 || q.sent[0]["conversation"].(object)["conversation_id"] != "second" {
+			t.Errorf("gc got %d messages", len(q.sent))
+		}
+		for range 3 {
+			n := q.count(read)
+			gap(func() {})
+			if q.count(read) != n+1 {
+				t.Error("no gap")
+			}
+		}
+		if n := q.count(list); n != 2 || len(q.sent) != 1 {
+			t.Errorf("after four gaps the chats were listed %d times, gc got %d messages", n, len(q.sent))
+		}
+	})
+}
+
+func TestSaysWhenItDoesNotHear(t *testing.T) {
+	inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+		silence := func() any { return q.words()["not_hearing"] }
+		last := time.Now().UTC().Format(time.RFC3339)
+		q.fail = renew
+		q.pass(45 * time.Minute)
+		if silence() != nil {
+			t.Errorf("after 45 minutes: %v", silence())
+		}
+		q.pass(time.Second)
+		want := "Microsoft has not confirmed the subscription since " + last + "; messages may not arrive"
+		if silence() != want {
+			t.Errorf("after more than 45 minutes: %v, want %q", silence(), want)
+		}
+		q.fail = ""
+		q.pass(time.Minute)
+		if silence() != nil {
+			t.Errorf("after a good renewal: %v", silence())
+		}
+		// Nothing moves in the service any more, and it still knows.
+		q.stop()
+		q.pass(time.Hour)
+		if silence() == nil {
+			t.Error("a reader at a standstill says that it hears")
+		}
+	})
+}
+
+// The rest of a cycle can take minutes. The status does not wait for it.
+func TestARenewalShowsAtOnce(t *testing.T) {
+	f := setup(t)
+	f.now = f.now.Add(time.Hour)
+	if f.words()["not_hearing"] == nil {
+		t.Fatal("an hour without a renewal and no word")
+	}
+	f.hold, f.release = "GET /v1/inbox", make(chan struct{})
+	f.events = nil
+	done := make(chan error, 1)
+	go func() { done <- f.r.cycle(context.Background()) }()
+	for start := time.Now(); f.count(f.hold) == 0 && time.Since(start) < 10*time.Second; {
+		time.Sleep(10 * time.Millisecond)
+	}
+	s := f.words()
+	if f.count(renew) != 1 || s["not_hearing"] != nil || s["last_confirmed"] != f.now.Format(time.RFC3339) {
+		t.Errorf("after the renewal, before the end of the cycle: %v", s)
+	}
+	close(f.release)
+	must(t, <-done)
+}
+
+func TestNeverConfirmedIsNotHearing(t *testing.T) {
+	f := setup(t)
+	if got := f.words()["not_hearing"]; got != nil {
+		t.Errorf("a confirmed box: %v", got)
+	}
+	must(t, os.Remove(f.r.path))
+	f.restart()
+	if got := f.words()["not_hearing"]; got != nil {
+		t.Errorf("before it is seen as enrolled: %v", got)
+	}
+	f.fail = create
+	if f.r.cycle(t.Context()) == nil {
+		t.Fatal("subscribed")
+	}
+	if got := f.words(); got["not_hearing"] != "Microsoft has not confirmed a subscription yet; messages may not arrive" || got["renewal_failure"] != "HTTP 503" {
+		t.Errorf("without a subscription: %v", got)
+	}
+	f.r.cfg.GatewayURL = ""
+	off := New(f.r.cfg, f.src, nil).Status()
+	if data, _ := json.Marshal(off); strings.Contains(string(data), "not_hearing") {
+		t.Errorf("inbound off: %s", data)
+	}
+}

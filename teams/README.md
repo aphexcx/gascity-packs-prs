@@ -21,7 +21,8 @@ hands incoming messages to gc.
 - The adapter asks the key holder for a token at start and again five
   minutes before each one expires. Its state is `initializing` until the
   first token, `ready` while tokens come, and `needs-sign-in` while the key
-  holder refuses the sign-in. `/healthz` always answers 200 (with
+  holder refuses the sign-in. `gc teams status` has a fourth word,
+  `not-hearing` (see [Inbound](#inbound)). `/healthz` always answers 200 (with
   `X-GC-Health: ok` only when ready), so a box with no sign-in yet keeps the
   service up instead of restarting it.
 - In `needs-sign-in` the adapter asks again every 30 seconds and leaves the
@@ -37,10 +38,13 @@ hands incoming messages to gc.
   id, the adapter drops both tokens, cancels waiting sends and reports
   the sign-in problem in `gc teams status`.
 - The adapter registers its private service URL with gc under provider
-  `teams` and the signed-in user's Graph id. gc sends routed messages to
-  `/publish`. Both commands reach `/commands/publish` through the city API.
-  All three paths share one queue. A refusal stops it immediately. Signing
-  back in never releases old messages.
+  `teams` and the signed-in user's Graph id. It tells gc that it sends text
+  only, without attachments or threads, and that a message holds up to 80 KB
+  ([Microsoft's advice](https://learn.microsoft.com/microsoftteams/limits-specifications-teams#chat)
+  for a chat message). gc sends routed messages to `/publish`. Both commands
+  reach `/commands/publish` through the city API. All three paths share one
+  queue. A refusal stops it immediately. Signing back in never releases old
+  messages.
 - For inbound, the adapter keeps a notification RSA private key on the
   box. It opens only messages the account can already read through Graph.
   The Microsoft refresh token stays with the key holder.
@@ -57,6 +61,16 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
   Text is escaped for Teams HTML and line breaks are kept. Both print an
   idempotency key before sending and the message id on success. Supply
   `--idempotency-key KEY` to retry the same message after a lost answer.
+- `gc teams members --conversation-id <chatId>` lists a chat's members: user
+  id, company id, whether the person is of the account's own company or
+  another one, mail address and name. When the list does not show the
+  account's own company, that column says `not known` for everybody.
+- `gc teams start-chat` starts a chat and prints its id. One `--member
+  <sign-in name>` or `--outsider <user id>/<company id>` makes a one-to-one
+  chat, several make a group. `--name TEXT` names a group, and `--group`
+  makes a group with one person.
+- `gc teams add-member --conversation-id <chatId>` adds one person, named the
+  same two ways, to a group chat.
 - `gc teams enroll --code <code> --name <box name>` exchanges a one-use
   operator code with the ingress. The command writes the returned
   credential to the configured file with mode 0600 and prints no secrets.
@@ -69,10 +83,15 @@ is in [docs/MEASURE.md](docs/MEASURE.md).
   the account the key holder signs in as, the client id and tenant of the
   app registration it signs in through, and a lapse the key holder recorded.
   Outbound status includes sent and queued counts and the last error.
-  Inbound status shows enrollment, subscription expiry, last notice and ack,
-  held and dropped POSTs at the ingress and local drops.
+  Inbound status shows enrollment, subscription expiry, when Microsoft last
+  confirmed it, the last failed renewal, last notice and ack, held and
+  dropped POSTs at the ingress, and what the reader has waiting at gc, keeps
+  behind a draft, could not confirm and dropped. The state is `not-hearing`
+  when the sign-in is good and messages may not arrive (see
+  [Inbound](#inbound)).
 - `gc doctor` runs the `teams` row: the secrets file and its key, `auth
-  --check`, and the service's state, which must be `ready`.
+  --check`, and the service's state, which must be `ready`. When it is not,
+  the row fails with the state's reason.
 
 ## Sending in a chat
 
@@ -99,6 +118,45 @@ The [skill](skills/teams/SKILL.md) calls for messages that people will read.
 There is no automatic AI line. When asked directly, the account says it is
 an AI and never claims to be a person.
 
+## Starting a chat and adding a person
+
+A person of the account's own company is named by sign-in name. Microsoft
+takes a person of another company only by user id together with that
+company's id, and offers the box no look-up by mail address. `gc teams
+members` prints both ids for a chat the person is already in.
+
+`gc teams start-chat` needs the permission `Chat.Create`, and `gc teams
+add-member` needs `ChatMember.ReadWrite`. Both are optional. `gc teams
+members` needs `Chat.Read`, which every box has. Each command asks the key
+holder for that one permission when it runs. If the key holder refuses, the
+command says why and exits 1. The service's state, its own token request and
+the send queue stay as they were and no mail goes out, so a box without the
+two permissions runs as before.
+
+To give a box one of the two, put the permission on the box's own list
+first. Then the company approves it at Microsoft. Approving it at Microsoft
+first stops Teams on the box, sending and reading too, until the list carries
+it. The reason is in [The key holder](#the-key-holder).
+
+The adapter asks Microsoft once for a start or an add, and never again by
+itself. Before it asks, it writes a record for the idempotency key under
+`<state file>.chats/`. The same command with the same key then gives the
+started chat's id back, also when only the command lost the answer. A clear
+refusal from Microsoft (HTTP 400, 401, 403, 404 or 429) removes the record.
+After any other answer, or none, the command says that the outcome is unknown
+and how to look:
+
+- One-to-one: run the command again. Microsoft keeps one such chat between
+  two people and hands it back.
+- Group: somebody looks in Teams. Microsoft makes a new group on every
+  request, so the adapter asks again only under a new key.
+- Add: `gc teams members` shows whether the person is there.
+
+Starts and adds take no place in the send queue. A guest account in the own
+company cannot be named, because Microsoft wants another role for it. The
+adapter refuses a sign-in name with `#EXT#`, which marks a guest, before it
+asks anybody.
+
 ## The key holder
 
 The adapter speaks the protocol gchat already speaks with a key holder
@@ -108,10 +166,12 @@ The adapter speaks the protocol gchat already speaks with a key holder
   "expires_at"}` (milliseconds since the epoch) or `{"error": "<code>",
   "detail": ...}`. The adapter asks for `https://graph.microsoft.com/Chat.Read`,
   `ChatMessage.Send` and `User.Read`. `offline_access` belongs to the sign-in,
-  which the key holder owns.
+  which the key holder owns. The commands that list, start and add ask for
+  `Chat.Read`, `Chat.Create` or `ChatMember.ReadWrite` alone, when they run.
 - `GET /v1/info` answers `{"signed_in", "client_id", "tenant", "subject":
   {"id", "user_principal_name"} or null, "lapsed": {"at", "error"} or null}`.
-  Every field is optional to the adapter.
+  Every field is optional to the service. Starting a chat needs the subject's
+  id, because Microsoft wants the account named among the members.
 
 A refusal with HTTP 4xx and a code is permanent: the adapter enters
 `needs-sign-in`. HTTP 5xx, 408, 429, a 4xx without a code, a malformed answer,
@@ -124,8 +184,15 @@ answers with these codes:
 | `sign_in_lapsed` | 401 | Microsoft refused the saved sign-in: lapsed, revoked or consent removed | `needs-sign-in` |
 | `scope_not_granted` | 403 | the consent lacks a permission the pack asks for | `needs-sign-in` |
 | `scope_not_allowed` | 403 | the key holder does not hand out a permission the pack asks for | `needs-sign-in` |
+| `scope_exceeds_setting` | 403 | the company approved more for the app than the box's own list carries | `needs-sign-in` |
 | `token_refused` | 400 | Microsoft refused the app registration's request | `needs-sign-in` |
 | `endpoint_unavailable` | 502 | the key holder could not reach Microsoft | `initializing`, retried |
+
+A refusal of `Chat.Create` or `ChatMember.ReadWrite` fails only that command.
+Microsoft puts every permission the company approved for the app on every
+token, and the key holder refuses a token that carries more than the box's own
+list (`scope_exceeds_setting`, HTTP 403), the service's token included. So the
+box's list carries a new permission first, and the company approves it second.
 
 ## The app registration is configuration
 
@@ -161,7 +228,10 @@ imports the pack.
 ## Inbound
 
 Set both gateway keys in the secrets file and restart the service, then
-enroll once. With either key missing, inbound stays off and token handling
+enroll once. The running service finds the new credential within two
+seconds, so enrolling needs no second restart. `gc teams status` then says
+`enrolled`, and shows the subscription's expiry once Microsoft has accepted
+it. With either key missing, inbound stays off and token handling
 continues. gc supplies `GC_CITY_NAME` and `GC_API_BASE_URL` for delivery.
 The key holder must report the app's client id and the account's tenant
 through `/v1/info`. The separate ingress holds sealed notices until ack.
@@ -173,11 +243,51 @@ on PATH or populate the Go module cache before starting the service.
 
 On first start the reader creates `inbound.json` beside `TEAMS_STATE_FILE`
 with mode 0600. It holds the notification key pair, random clientState,
-subscription, chat cursors, drop counts and the last 16,384 delivery
-results. Preserve this file across restarts and moves. The reader registers
-the clientState hash before subscribing to creates, edits and deletes in
-the signed-in user's chats. It requests 23 hours and renews with two hours
-left. A replacement keeps the old hash registered for four hours.
+subscription, chat cursors, drop counts, the receipts of messages that gc
+is still working on and the last 16,384 delivery results. Preserve this
+file across restarts and moves. The reader registers the clientState hash
+before subscribing to creates, edits and deletes in the signed-in user's
+chats. It requests 23 hours. A replacement keeps the old hash registered for
+four hours.
+
+Microsoft asks from time to time that a subscription be confirmed. If nobody
+does it, "eventually change notification delivery pauses", and what people
+write in the pause is never announced
+([lifecycle notifications](https://learn.microsoft.com/graph/change-notifications-lifecycle-events)).
+Microsoft gives no figure. On a test box the silence began about an hour
+after the last confirmation (one measurement, 2026-12-25). One `PATCH` with a
+new date confirms and renews, and the reader sends it
+
+- at the latest 30 minutes after the last good `POST` or `PATCH`;
+- when the key holder has served a newer token than the one of that call. The
+  reader looks every 20 seconds while it is not reading, so an idle one
+  renews within a minute;
+- on every `reauthorizationRequired` notice that passes the checks below, and
+  with two hours or less left.
+
+It never calls `/reauthorize`: Microsoft asks not to mix the two calls. HTTP
+404 means that the subscription is gone, and the reader makes a new one. Any
+other failure is logged and shown by `gc teams status` with its time and the
+HTTP status, or `no answer`, `not sent` or `answer without a subscription`.
+The inbox is read all the same. The renewal is tried again after 30 seconds,
+or after the time that Microsoft's answer names, up to an hour. Wakes do not
+make the tries more frequent. The times of the last good and the last failed
+call are in `inbound.json`, so a restart knows them. A file from an older
+version has none, and the first cycle renews at once.
+
+When the last good call is more than 45 minutes old, or there was none yet,
+the box may not hear. The 45 minutes are this pack's figure, a quarter of an
+hour before the silence on the test box. `gc teams status` then says
+`not-hearing` in place of `ready`, with the reason and the time, and `gc
+doctor` fails with the same words. Sending does not change: the health
+header, the registration with gc and every send go by the sign-in alone.
+
+After such a time the reader looks for what was written meanwhile. In the
+cycle of the renewal it reads every chat it knows from its cursor, and it
+lists the chats once more to find one that began in between, at most once
+between two daily looks. The chats to read stay on disk until each is read,
+so a failure of gc or Graph delays a message and does not lose it. A message
+that a late notice also names is handed to gc once.
 
 The box checks the state, signed validation tokens and content signature,
 decrypts locally and sends plain text to gc with an item of the form
@@ -192,20 +302,53 @@ unverified members, are `external`. The reader skips the account's own
 messages and system events. It names attachments and reactions without
 downloading them.
 
+A notice that fails a check is one line in the log, `Teams item dropped`, in
+fixed words. `reason` names the check, among them `item shape`, `clientState`,
+`company absent`, `company not ours`, `token list shape`, `token missing`, `token
+unreadable`, `token key or signature`, `token time`, `token audience`, `token
+company`, `token issuer or version` and `token publisher`. `kind` is
+`lifecycle` or `notification`. A lifecycle line also names the event, says
+which of the five fields on Microsoft's page were there and whether a token
+list was, and counts the other fields. No value from the notice is logged,
+and no name of a field that is not one of the five.
+
+On a test box a notice that was most likely Microsoft's request to confirm
+failed one of these checks, twice, in a version that did not log which. The
+code leaves four causes: no company, another spelling of it, the shape of the
+token list, or a token that fails. The reader does not need that request,
+because it confirms by its own clock, and the log names the cause the next
+time.
+
 The reader drains the inbox at startup, on a WebSocket wake and every five
 minutes. It reads the affected chat from its saved cursor and discovers
-active chats at most once per 24 hours. A replacement or more than four
-hours away triggers catch-up for known chats. A new installation starts
+active chats once per 24 hours, and once more after a time in which the box
+may not have heard. A replacement or more than four hours without a complete
+read triggers catch-up for known chats. A new installation starts
 at the time it first creates local state. For a retired certificate the
 reader fetches the named resource from Graph.
 
 The reader retries a gc refusal or an individual Graph 403 or 404 after
 one second and again after two seconds. If refused again it logs the
 reason (for example, `gc no_route`), counts the drop and acknowledges
-the row once every item has a durable outcome. For a pending delivery,
-it checks the receipt for up to five attempts over 15 seconds. Service
-outages and failed acknowledgements leave work for a later cycle.
-See [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
+the row once every item has a durable outcome. Service outages and failed
+acknowledgements leave work for a later cycle.
+
+gc can take a message and answer before it has finished. The reader then
+goes by gc's own word:
+
+| gc says | The reader | `gc teams status` |
+| --- | --- | --- |
+| still at work | asks for the receipt again in every cycle, for up to one hour, and never sends the message again. Other messages go on. | `waiting at gc`, after the hour `unconfirmed` |
+| finished, with the whole text in every terminal. The agent may have been too busy to be seen starting on it. | acknowledges the message as delivered | not counted |
+| held: a draft stands in the agent's input line and nothing was delivered | keeps the message and the later ones of that chat, and sends them again until gc takes them. Other chats go on. | `chats behind a draft` |
+| finished, but part of the text or its submission is in doubt. Or gc started again and lost the receipt. | acknowledges the message and never sends it again, because the agent could get it twice | `unconfirmed` |
+| not delivered | counts the drop and acknowledges the message | `dropped` |
+
+While a message waits at gc or a chat stands behind a draft, a cycle comes
+every 30 seconds, not every five minutes. The ingress keeps the row of such
+a message unacknowledged, for up to 72 hours. After that the reader finds a
+kept message in the chat's history. See
+[T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 
 ## What the customer's admin does
 
@@ -226,7 +369,7 @@ See [T4 measurements](docs/MEASURE.md#t4-inbound) for the recovery rules.
 ## Not built yet
 
 - Reaction handling and file downloads.
-- The doctor and owner-page lines for a lapsed sign-in and stalled notices.
+- The owner-page lines for a lapsed sign-in and for a box that does not hear.
 - The owner page's connect step, where the admin signs the account in.
 - The customer's set-up page for the steps above.
 

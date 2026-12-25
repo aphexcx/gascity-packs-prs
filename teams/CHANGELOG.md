@@ -2,6 +2,61 @@
 
 ## Unreleased
 
+- The reader confirms its subscription with Microsoft at the latest every 30
+  minutes, and whenever the key holder has served a newer token. Before, it
+  sent the first renewal 21 hours after the start. Microsoft pauses delivery
+  when nobody confirms a subscription, so a box went deaf about an hour after
+  its start. A failed renewal no longer stops the inbox from being read. It is
+  logged, shown and tried again after 30 seconds, or after the time that
+  Microsoft's answer names.
+- `gc teams status` says `not-hearing` in place of `ready`, and `gc doctor`
+  fails with the reason, when the last good confirmation is more than 45
+  minutes old or there was none. The status also shows when Microsoft last
+  confirmed the subscription and the last failed renewal. Sending does not
+  change.
+- After a time without notices the reader looks at the renewal for what was
+  written meanwhile, in the chats it knows and in one that began in between.
+  Before, a missed line waited for the next message in its chat or the next
+  daily look. The chats still to be read are kept on disk, so a failure of gc
+  or Graph in that moment loses no line.
+- A notice that fails a check is logged with the check that failed and the
+  kind of notice, in place of `validation token` or `clientState` for all.
+  For a lifecycle notice the line says which event it was, which of
+  Microsoft's five fields were there and how many others. No value from a
+  notice is logged.
+- The adapter's registration with gc now carries the three capabilities gc
+  requires: no child conversations, no attachments and 80,000 as the longest
+  message. gc refused the empty list with HTTP 422, so it could not send
+  through the adapter. The two send commands were not affected.
+- The running service finds a new enrollment within two seconds, and `gc
+  teams status` says `enrolled` at once. Before, the reader looked every 30
+  seconds and the status changed only at the end of its first full read, so
+  the box looked as if it needed a second restart.
+- A message that reaches a busy agent is no longer counted as dropped. gc
+  answers `pending` when the whole text is in the terminal and it did not see
+  the agent start on it, and the reader now counts that as delivered. A
+  message that gc is still working on waits for up to one hour. It is not
+  sent again and does not hold up other messages. A message whose end gc
+  cannot tell is counted as unconfirmed, and so is one of which gc says that
+  only a part landed. Neither is sent again. `gc teams status` shows all of
+  these apart from drops, and its count of drops no longer holds the
+  account's own messages and Teams' system events.
+- A message that gc holds because a draft stands in the agent's input line is
+  kept and sent again. The reader used to acknowledge it, so it was lost
+  without a count.
+- Added `gc teams members`, `gc teams start-chat` and `gc teams add-member`.
+  The first lists a chat's members with their user and company ids. The other
+  two start a one-to-one or group chat and add a person to a group. Each asks
+  the key holder for its own permission when it runs (`Chat.Read`,
+  `Chat.Create`, `ChatMember.ReadWrite`), so a box without the last two runs
+  as before. The adapter never repeats a start or an add by itself. After a
+  lost or unclear answer the command says that the outcome is unknown and how
+  to look. Only HTTP 400, 401, 403, 404 and 429 free the idempotency key. A
+  guest's sign-in name (`#EXT#`) is refused before Microsoft is asked. The
+  skill allows both only on the owner's word.
+- When the company approved more for the app than the box's own list of
+  permissions carries (`scope_exceeds_setting`), `gc teams status`, `gc teams
+  auth --check` and the `teams: credentials` mail now say so.
 - Added `gc teams reply-current`, `gc teams publish` and gc's Teams
   callback. Sends share a paced queue and durable delivery records.
   A sign-in refusal clears waiting sends. Status reports sent and queued
