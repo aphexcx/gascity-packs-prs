@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gchat-adapter/internal/accounts"
+	"gchat-adapter/internal/config"
 )
 
 // self is what this service says of itself to the city's other Google Chat
@@ -26,8 +27,15 @@ func (a *application) self() accounts.Account {
 	if self.UserID == "" {
 		self.UserID = a.l.IdentityUserID
 	}
-	for space := range a.l.Spaces {
-		self.Spaces = append(self.Spaces, space)
+	for name, space := range a.l.Spaces {
+		self.Spaces = append(self.Spaces, name)
+		wake := config.WakePolicy(space.Wake)
+		if wake == "" {
+			wake = cfg.Wake(name)
+		}
+		if space.Kind != "dm" && wake == config.WakeMentions {
+			self.Mentions = append(self.Mentions, name)
+		}
 	}
 	return self
 }

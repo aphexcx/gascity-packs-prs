@@ -36,7 +36,7 @@ func pair(t *testing.T) (first, second *fixture) {
 	}
 	first, second = join("gchat", "example", identity), join("gchat-2", "second", otherIdentity)
 	for _, f := range []*fixture{second, first} {
-		if err := f.opts.Accounts.Announce(accounts.Account{Name: f.opts.Config.Identity().Name, UserID: f.opts.IdentityUserID, Subscription: f.opts.IdentityUserID}); err != nil {
+		if err := f.opts.Accounts.Announce(accounts.Account{Name: f.opts.Config.Identity().Name, UserID: f.opts.IdentityUserID, Subscription: f.opts.IdentityUserID, Spaces: []string{space}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -74,7 +74,7 @@ func TestMessageInARoomOfBothAccountsIsToldOnce(t *testing.T) {
 		want   string
 	}{
 		{"no tag, the first account is first", nil, "12", "example: hello"},
-		{"no tag, the second account is first", nil, "21", "second: hello"},
+		{"no tag, the second account is first", nil, "21", "example: hello"},
 		{"the second is tagged and comes last", []string{otherIdentity}, "12", "second: hello"},
 		{"the first is tagged and comes last", []string{identity}, "21", "example: hello"},
 	} {
@@ -89,11 +89,7 @@ func TestMessageInARoomOfBothAccountsIsToldOnce(t *testing.T) {
 				a, b = second, first
 			}
 			go func() { defer close(done); handle(t, a, event("a", "message.created", m)) }()
-			if tc.tagged == nil {
-				<-done
-			} else {
-				time.Sleep(200 * time.Millisecond) // the untagged one waits for the tagged one
-			}
+			time.Sleep(200 * time.Millisecond) // the one it is not meant for waits
 			handle(t, b, event("b", "message.created", m))
 			<-done
 			check(t, first, second, tc.want)

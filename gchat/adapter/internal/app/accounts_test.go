@@ -8,12 +8,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/config"
+	"gchat-adapter/internal/fakes/fakegoogle"
+
+	api "google.golang.org/api/chat/v1"
 )
 
 // inCity makes a fixture one service of a city, with an account of its own.
@@ -54,6 +58,13 @@ func TestTheFirstAccountAnswersOnceASecondIsThere(t *testing.T) {
 	city := t.TempDir()
 	f := inCity(t, city, accounts.DefaultService, "one")
 	f.replaceIdentityToken(t, "users/1")
+	f.google.Configure(func(g *fakegoogle.Server) {
+		for _, name := range []string{"spaces/all", "spaces/tags"} {
+			g.Spaces[name] = &api.Space{Name: name, SpaceType: "SPACE"}
+			g.Memberships[name+"/members/1"] = &api.Membership{State: "JOINED", CreateTime: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}
+		}
+	})
+	f.cfg.Settings.Spaces = []config.Space{{ID: "spaces/tags", Wake: config.WakeMentions}}
 	f.startOptions(t, Options{accountsTick: 10 * time.Millisecond})
 	f.health(t, "ready", 10*time.Second)
 	second := accounts.Open(city, "gchat-2", nil)
@@ -66,6 +77,9 @@ func TestTheFirstAccountAnswersOnceASecondIsThere(t *testing.T) {
 	}
 	if len(peers) != 1 || peers[0].Name != "one" || peers[0].UserID != "users/1" || peers[0].Subscription != f.cfg.Secrets.Subscription {
 		t.Fatalf("the first service says %+v", peers)
+	}
+	if !slices.Equal(peers[0].Spaces, []string{"spaces/all", "spaces/tags"}) || !slices.Equal(peers[0].Mentions, []string{"spaces/tags"}) {
+		t.Fatalf("its spaces: %+v", peers[0])
 	}
 }
 

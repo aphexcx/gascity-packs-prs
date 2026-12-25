@@ -38,9 +38,10 @@ const (
 	refresh = 30 * time.Second
 	stale   = 2 * time.Minute
 	// yieldFor is how long a message waits for the account it is meant for.
-	// An account that let one wait run out is not waited for again for quiet.
+	// An account that let one wait run out is not waited for again for quiet,
+	// or until it is seen to tell a message: a backlog must not wait each time.
 	yieldFor = 3 * time.Second
-	quiet    = time.Minute
+	quiet    = 15 * time.Second
 	step     = 50 * time.Millisecond
 	// keep bounds the told and spoke files. The first edit of an older
 	// message is told by whichever service sees it first.
@@ -61,6 +62,8 @@ type Account struct {
 	UserID       string   `json:"user_id,omitempty"` // users/ID, once Google has said it
 	Subscription string   `json:"subscription"`
 	Spaces       []string `json:"spaces"`
+	// Mentions are the spaces of these whose other messages it leaves alone.
+	Mentions []string `json:"mentions,omitempty"`
 
 	seen time.Time
 }
@@ -148,6 +151,7 @@ func (b *Book) Announce(self Account) error {
 	}
 	self.Service = b.service
 	slices.Sort(self.Spaces)
+	slices.Sort(self.Mentions)
 	data, err := json.Marshal(self)
 	if err != nil {
 		return err
@@ -201,9 +205,8 @@ type Message struct {
 // Tell reports whether this service is the one that tells the city of a
 // message, and settles it for good: every later edit, deletion or repeated
 // delivery of the message gets the same answer. The account it is meant for
-// tells it: the one account it tags, or else the one that last wrote in its
-// thread. Otherwise the first to ask does. When the account it is meant for
-// does not ask in time, this one tells it. A folder that cannot be written
+// tells it (see meantFor). When that one does not ask in time, this one tells
+// it. A folder that cannot be written
 // never costs a message: then it is told, perhaps twice.
 func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account) (bool, error) {
 	space, id, ok := split(m.Name)
@@ -239,35 +242,47 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 
 // mine also takes over from a service that is no longer in the folder.
 func (b *Book) mine(teller string, peers []Account) bool {
+	b.mu.Lock()
+	delete(b.silent, teller)
+	b.mu.Unlock()
 	return teller == b.service || !slices.ContainsFunc(peers, func(a Account) bool { return a.Service == teller })
 }
 
-// meantFor is the running peer a message is meant for, or nil.
+// meantFor is the running peer a message is meant for, or nil: the one account
+// it tags, else the one that last wrote in its thread. A message for neither or
+// for both is the first account's, so that one room is not answered under two
+// names.
 func (b *Book) meantFor(m Message, self string, peers []Account) *Account {
-	tagged := 0
-	var peer *Account
+	var meant []string // services
 	if self != "" && slices.Contains(m.Tagged, self) {
-		tagged++
+		meant = append(meant, b.service)
 	}
-	for i := range peers {
-		if peers[i].UserID != "" && slices.Contains(m.Tagged, peers[i].UserID) {
-			tagged, peer = tagged+1, &peers[i]
+	for _, peer := range peers {
+		if peer.UserID != "" && slices.Contains(m.Tagged, peer.UserID) {
+			meant = append(meant, peer.Service)
 		}
 	}
-	if tagged == 0 {
+	if len(meant) == 0 {
 		if space, thread, ok := split(m.Thread); ok {
 			speaker, _, _ := strings.Cut(b.read("spoke/"+space+"/"+thread), " ")
-			for i := range peers {
-				if peers[i].Service == speaker {
-					tagged, peer = 1, &peers[i]
-				}
+			if speaker == b.service || slices.ContainsFunc(peers, func(a Account) bool { return a.Service == speaker }) {
+				meant = append(meant, speaker)
 			}
 		}
 	}
-	if tagged != 1 || peer == nil || b.now().Sub(peer.seen) > stale {
-		return nil
+	open := len(meant) != 1
+	if open {
+		meant = []string{DefaultService}
 	}
-	return peer
+	space, _, _ := strings.Cut(m.Name, "/messages/")
+	for i := range peers {
+		// An account that is not in the space, or listens there for tags only,
+		// never takes the message.
+		if peers[i].Service == meant[0] && slices.Contains(peers[i].Spaces, space) && !(open && slices.Contains(peers[i].Mentions, space)) && b.now().Sub(peers[i].seen) <= stale {
+			return &peers[i]
+		}
+	}
+	return nil
 }
 
 // Wrote records a post of this service's own account: a command that names the
