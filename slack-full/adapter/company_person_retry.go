@@ -106,7 +106,14 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 	// record it does not wait yet. The look changes td, not the record.
 	onRecord := td.waiting() && !td.postUnanswered()
 	if td.postUnanswered() {
-		if now.Before(td.RetryAt) || !g.resolveUnknownEnd(r, td) {
+		if now.Before(td.RetryAt) {
+			return true
+		}
+		again := g.resolveUnknownEnd(r, td)
+		if td.arrived() {
+			g.showArrived(r)
+		}
+		if !again {
 			return true
 		}
 		now = g.now()

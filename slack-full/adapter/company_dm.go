@@ -127,8 +127,7 @@ func (g *companyGateway) deliverDMReceipt(r *IngressReceipt, origin ReceiptOrigi
 		return deliverParkedPreclaim
 	}
 
-	// Visible-ack admission hook (owner-token actor, best-effort, gated).
-	g.applyAdmissionAck(r)
+	g.checkAckActor(r)
 
 	// Frozen route (computed ONCE, at first delivery). A redrive drives the
 	// recorded target to terminal and never recomputes.
@@ -379,7 +378,9 @@ func (g *companyGateway) deliverDMTargets(r *IngressReceipt, origin ReceiptOrigi
 		}
 		switch result.disposition {
 		case postDelivered:
-			g.takeSuccess(r, "company dm", &td)
+			if g.takeSuccess(r, "company dm", &td); td.arrived() {
+				g.showArrived(r)
+			}
 			if guard.sleeping && g.sessionAsleepNow(td.City, td.Session) {
 				// The synchronous response or correlated event confirmed delivery, but
 				// the wake did not take and the session is still asleep. Keep the

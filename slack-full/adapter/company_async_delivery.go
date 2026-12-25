@@ -317,7 +317,7 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 // finishTargets ends one delivery pass: it waits for the results of the
 // accepted posts, records every target and follows up on what was recorded.
 func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) deliverOutcome {
-	g.awaitResults(r, surface, results, awaiting, sleeping)
+	eyes := g.awaitResults(r, surface, results, awaiting, sleeping)
 	now := g.now()
 	for k, td := range results {
 		if td.waiting() && !td.postUnanswered() && td.Detail != companyDetailBehindOlderLine && td.refusedForADay(r, now) {
@@ -340,6 +340,10 @@ func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydrat
 			mergeCompanyTargetResult(cur.Targets, k, v)
 		}
 		cur.Status, cur.Reason = computeReceiptStatus(cur.Targets)
+		if eyes != "" && cur.AckState == ackStateNone {
+			cur.AckState = eyes
+		}
+		g.oweFailureAck(cur)
 		cur.NoticeDue = g.owesNotice(cur, now)
 	}); err != nil {
 		log.Printf("%s: finalize %s: %v", surface, r.ID, err)
@@ -361,8 +365,10 @@ func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydrat
 
 // awaitResults waits for all accepted posts side by side. It ends when a line
 // of this pass is due for its next step, or that step would wait for the
-// others too. They stay accepted, and the next pass asks again.
-func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, results map[string]TargetDelivery, awaiting []string, sleeping map[string]bool) {
+// others too. They stay accepted, and the next pass asks again. It puts the 👀 on
+// the message as soon as one session has the line, and returns the AckState that
+// is then to be recorded: the waits read r, so it is not written here.
+func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, results map[string]TargetDelivery, awaiting []string, sleeping map[string]bool) (eyes string) {
 	type settled struct {
 		key    string
 		td     TargetDelivery
@@ -408,5 +414,9 @@ func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, results
 			log.Printf("%s: async delivery failed receipt=%s session=%s request=%q detail=%q", surface, r.ID, td.Session, td.RequestID, s.result.detail)
 		}
 		results[s.key] = td
+		if eyes == "" && td.arrived() {
+			eyes = g.placeEyes(r)
+		}
 	}
+	return eyes
 }

@@ -188,10 +188,9 @@ func (g *companyGateway) deliverMpimReceipt(r *IngressReceipt, origin ReceiptOri
 	// hydration-token selection and the ack both tolerate that.
 	owner, _ := dir.AgentByAppID(r.OwnerAppID)
 
-	// Visible-ack admission hook (ack-actor token = admission owner, gated). A
-	// missing owner join makes ackActorToken report ok=false, so the ack degrades
-	// counted (noteDMAckDegraded) — it never blocks delivery.
-	g.applyAdmissionAck(r)
+	// A missing owner join makes ackActorToken report ok=false, so the ack degrades
+	// counted (noteDMAckDegraded). It never blocks delivery.
+	g.checkAckActor(r)
 
 	// Frozen route (computed ONCE, at first delivery).
 	if len(r.Targets) == 0 {
@@ -452,7 +451,9 @@ func (g *companyGateway) deliverMpimTargets(r *IngressReceipt, origin ReceiptOri
 		}
 		switch result.disposition {
 		case postDelivered:
-			g.takeSuccess(r, "company mpim", &td)
+			if g.takeSuccess(r, "company mpim", &td); td.arrived() {
+				g.showArrived(r)
+			}
 			if guard.sleeping && g.sessionAsleepNow(td.City, td.Session) {
 				// The synchronous response or correlated event confirmed delivery, but
 				// the wake did not take and the session is still asleep. Keep the

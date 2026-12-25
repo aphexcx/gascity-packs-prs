@@ -367,7 +367,7 @@ type IngressReceipt struct {
 	RecoveryNextAt   time.Time `json:"recovery_next_at,omitzero"`
 	RecoveryReason   string    `json:"recovery_reason,omitempty"`
 	// AckState is the visible-ack cursor (Phase 3b, config-gated):
-	// "" | "eyes" | "done" | "degraded". Cosmetic — the durable receipt, not
+	// "" | "eyes" | "unseen" | "warned" | "done" | "degraded". Cosmetic — the durable receipt, not
 	// the emoji, stays authoritative, so an ack failure never changes status.
 	AckState string `json:"ack_state,omitempty"`
 	// MentionOnlyDelivered lists the mention-only sessions OUTSIDE company
@@ -908,7 +908,7 @@ func (s *IngressReceiptStore) SweepAndPending(retention time.Duration) (pending,
 			// visible-ack cursor for in-pass healing (fold of the former
 			// TerminalAcksNeedingHeal second scan).
 			live[r.ID] = true
-			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.NoticeDue {
+			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.AckState == ackStateUnseen || r.NoticeDue {
 				healNeeded = append(healNeeded, r)
 			}
 			dmCounts.tally(r)      // survives the sweep → counted on the gauge
