@@ -268,3 +268,26 @@ reader. Paths below are relative to the repository root.
   `azp` and require `https://login.microsoftonline.com/<account-tenant>/v2.0`.
   Reject all other versions. Basic lifecycle notices without tokens
   still require the account tenant and a matching clientState.
+
+## Starting a chat and adding a person
+
+Read on 2026-12-25 on learn.microsoft.com, under `/en-us/graph/api/`:
+`chat-post` (updated 2025-12-03), `chat-post-members` (2025-07-23),
+`chat-list-members` (2026-06-19) and `resources/conversationmember`. The
+tests compare the adapter's requests with the pages' own examples, listed in
+`adapter/internal/fakes/fakegraph/examples/SOURCES.md`.
+
+| What the page says | What the adapter does |
+| --- | --- |
+| Least delegated permission: `Chat.Create` to start, `ChatMember.ReadWrite` to add. `Chat.Read` is among those that list members. | Asks for each alone, when the command runs. |
+| "Every user who will participate in the chat, including the user who initiates the create request, must be specified in this list." | Puts the account first. |
+| "Out-of-tenant external users must be assigned with `owner` role." Example 7 names one by user id with `tenantId`. No example names one by mail address. | `--outsider` takes both ids and nothing else. |
+| "In-tenant guest users must be assigned the `guest` role." | Not built. `--member` always gives `owner`. |
+| "If a one-on-one chat already exists, this operation returns the existing chat and doesn't create a new one." | After a lost answer the caller may ask for a one-to-one chat again. |
+| It gives no such rule for a group and names no request id. | After a lost answer the same key never asks for a group again. |
+| Adding answers 201 with a `Location` header. The example without `visibleHistoryStartDateTime` is titled "sharing no chat history". | Leaves that field out. |
+| "For group chats, the chat must be initiated by a user in the tenant the request initiates from" (listing). | Passes Microsoft's refusal on in its own words. |
+
+**NOT TESTED** against Microsoft: a group of two people, the status code for a
+one-to-one chat that already exists (any 2xx with an id counts as the chat),
+and adding a person who is already there.
