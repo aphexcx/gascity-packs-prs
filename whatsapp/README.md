@@ -191,10 +191,20 @@ is read that way (tolerated, never rewritten).
   cases nothing was typed, so the adapter posts the same copy again, with its
   mark if it had one, after 1, 5 and 15 s and then every minute, until it lands
   or 24 hours have passed since gc's first answer (dead letter
-  `held_deadline`); a gc that was away uses none of that time. Later messages of
-  that conversation wait behind it, and the owner sees no blue ticks for such an
-  answer. For a held copy the journal line reads `failed` with `held: true`, so
-  an adapter from before this rule can still act on it.
+  `held_deadline`); a gc that was away before that answer uses none of that time.
+  For a held copy the journal line reads `failed` with `held: true`, so an
+  adapter from before this rule can still act on it.
+- **How long the wait can be.** Later messages of that conversation wait behind
+  it, and each then has 24 hours of its own: if gc can never type, the first is
+  given up after 24 hours, the second after 48, the third after 72. A message can
+  also be given up too soon. The pending deadline counts from the first post, so
+  after more than a day without gc a message it first answers `pending` is past
+  that deadline already: it is given up at the first read-back, 5 s later, as
+  `may have reached you`, unless its receipt has concluded by then.
+- **Blue ticks.** `held`, and `failed` with nothing typed, bring none. But the
+  owner can see them before the message is in the session: after a `pending`
+  first answer, where the message still comes, and after `no_route`, where it
+  reaches nobody.
 - **partial**, and **failed** after some bytes were delivered, reposts plain
   under the same rid, at most three times, then the dead letter `repost_bound`.
   Tries that typed nothing do not count. A MARKED copy that landed in part is

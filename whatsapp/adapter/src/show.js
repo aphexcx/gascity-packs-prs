@@ -11,7 +11,7 @@ import { readDeadLetters } from './deadletter.js';
 import { readEnvFile } from './env-file.js';
 import { describe, utc } from './given-up.js';
 import { ref } from './inbound.js';
-import { safePathComponent } from './media.js';
+import { plainName, safePathComponent } from './media.js';
 import { MEDIA_TYPES, pmidOfRid, renderText } from './render.js';
 
 const city = process.env.GC_CITY_PATH || process.env.GC_CITY || '';
@@ -34,12 +34,16 @@ function mediaFolder() {
   return path.resolve(fileURLToPath(new URL('..', import.meta.url)), values.WHATSAPP_MEDIA_DIR || path.resolve(city, '.gc', 'whatsapp-media', 'inbound'));
 }
 
+// The file's name is the sender's. An adapter from before plainName saved some
+// under a name that cannot be printed: those are named by how they begin.
 function savedFiles(line, id) {
   const prefix = `${safePathComponent(id)}-`;
   const folder = mediaFolder();
   if (!folder) return [`not looked up: WHATSAPP_MEDIA_DIR in the adapter's env file is a shell expression, and this command runs none. Look in that folder for a name that begins with ${prefix}`];
   const dir = path.join(folder, safePathComponent(line.conversation_id || 'unknown'));
-  try { return fs.readdirSync(dir).filter((name) => name.startsWith(prefix)).map((name) => path.join(dir, name)); } catch { return []; }
+  const shown = (name) => (plainName(name) === name ? path.join(dir, name)
+    : `${path.join(dir, plainName(name))} (its name on disk holds signs that are not printed here: open it as ${path.join(dir, prefix)}*)`);
+  try { return fs.readdirSync(dir).filter((name) => name.startsWith(prefix)).map(shown); } catch { return []; }
 }
 
 // The sender's words, never to be taken for a line of this command: each line

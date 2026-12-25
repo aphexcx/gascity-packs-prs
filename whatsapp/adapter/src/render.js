@@ -83,8 +83,10 @@ export function inboundAtMs(delivery) {
   return Date.parse(receivedAt(delivery));
 }
 
+// Words from outside that belong on one line: every separator and control sign
+// is a space (\s alone leaves U+0085, which ends a line, and the escape byte).
 function oneLine(value) {
-  return String(value ?? '').replace(/\s+/g, ' ').trim();
+  return String(value ?? '').replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim();
 }
 
 async function mediaText(type, message, conversationId, media) {

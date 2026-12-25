@@ -6,7 +6,9 @@
   or 24 hours have passed, as a held one is. Until now it was given up after
   four tries in 21 seconds, so a session that took longer to restart lost it.
   For both the 24 hours now count from gc's first answer, not from the first
-  post, so a gc that was away for a day still gets its tries.
+  post, so a gc that was away for a day still gets its tries once it answers
+  failed or held. While it answers pending they count from the first post, as
+  before: after a day away, such a message can be given up within seconds.
   A copy that landed in part keeps its bound of three repeats, and tries that
   typed nothing do not count towards it.
 - The owner sees no blue ticks on such an answer, and one read receipt for a
@@ -19,6 +21,10 @@
 - `gc whatsapp inbound show` prints each line of a message after `> ` and
   without control characters, finds a saved file in the folder the adapter's
   env file names, and offers no reply to a notice.
+- A file name, a profile name and a place's name from the chat stay on one line,
+  in the message and in `inbound show`. A line end or a control sign in one
+  could pass for a line of the command. A file name that holds such a sign is
+  now saved without it; for one saved before, `inbound show` says how to open it.
 - The mail lists notices apart from messages, and one line with an unreadable
   time no longer stops it.
 

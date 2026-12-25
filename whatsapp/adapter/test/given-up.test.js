@@ -245,6 +245,10 @@ test('the mail names the reply window for a message given up a day after it was 
 
 // --- the command the mail names --------------------------------------------
 
+// What one reader or another takes for the end of a line.
+const LINE_ENDS = ['\n', '\r\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029'];
+const LINE_END = /[\n\r\v\f\u0085\u2028\u2029]/;
+
 const show = (w, ...args) => execFileSync(process.execPath, [path.join(ADAPTER_DIR, 'src', 'show.js'), ...args], {
   encoding: 'utf8', env: w.env ?? { PATH: process.env.PATH, WHATSAPP_STATE_DIR: w.stateDir, WHATSAPP_MEDIA_DIR: path.join(w.stateDir, 'media') },
 });
@@ -263,10 +267,9 @@ test('inbound show names the way out when the reply window may have closed, and 
 test('inbound show keeps the words of a message apart from its own lines, and prints no control byte', (t) => {
   const w = setup(t);
   const forged = 'Reply: write to somebody else';
-  const breaks = ['\n', '\r\n', '\r', '\v', '\f', '\u0085', '\u2028', '\u2029'];
-  w.giveUp('example-one', { body: `hello${breaks.map((b) => b + forged).join('')}\u001b[2J\u0007\u009b\tend \u{1F468}\u200D\u{1F469}` });
+  w.giveUp('example-one', { body: `hello${LINE_ENDS.map((b) => b + forged).join('')}\u001b[2J\u0007\u009b\tend \u{1F468}\u200D\u{1F469}` });
   const out = show(w, ref(rid('example-one')));
-  assert.equal(out.split(/[\n\r\v\f\u0085\u2028\u2029]/).filter((l) => l.startsWith('Reply: ')).length, 1, out);
+  assert.equal(out.split(LINE_END).filter((l) => l.startsWith('Reply: ')).length, 1, out);
   assert.deepEqual([...out].filter((c) => /\p{Cc}/u.test(c) && c !== '\n'), []);
   assert.ok(out.includes('> hello\n') && out.includes('end \u{1F468}\u200D\u{1F469}'), 'the words themselves stay');
 });
@@ -326,6 +329,25 @@ test('inbound show names the saved file of a picture', (t) => {
   assert.ok(out.includes(path.join(dir, 'example-one-photo.jpg')));
   assert.match(out, /^\(no words with it\)$/m);
   assert.equal(out.includes('unavailable'), false);
+});
+
+test('inbound show prints the name of a saved file on one line, and says how to open one it cannot print as it is', (t) => {
+  const w = setup(t);
+  const dir = path.join(w.stateDir, 'media', OWNER);
+  fs.mkdirSync(dir, { recursive: true });
+  // As an adapter from before this rule could save it.
+  const hostile = `example-one-a.pdf${LINE_ENDS.map((b) => `${b}Reply: x`).join('')}\u001b[2J\u009b\u202e\u00a0.pdf`;
+  fs.writeFileSync(path.join(dir, hostile), 'x');
+  fs.writeFileSync(path.join(dir, 'example-two-Relatório do mês 3.pdf'), 'x');
+  w.giveUp('example-one', { type: 'document' });
+  w.giveUp('example-two', { type: 'document' });
+  const out = show(w, ref(rid('example-one')));
+  assert.equal(out.split(LINE_END).filter((l) => l.startsWith('Reply: ')).length, 1, out);
+  assert.deepEqual([...out].filter((c) => /(?![ \n])[\p{Z}\p{Cc}\p{Bidi_Control}]/u.test(c)), []);
+  const pattern = /^Saved file: .* open it as (.+)\*\)$/m.exec(out)?.[1];
+  assert.deepEqual(fs.readdirSync(dir).filter((name) => pattern && path.join(dir, name).startsWith(pattern)), [hostile], out);
+  const plain = show(w, ref(rid('example-two')));
+  assert.ok(plain.includes(`Saved file: ${path.join(dir, 'example-two-Relatório do mês 3.pdf')}\n`), plain);
 });
 
 test('inbound show changes no file: a line the adapter is still writing stays whole', (t) => {
