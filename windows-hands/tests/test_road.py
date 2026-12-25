@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
@@ -120,6 +121,50 @@ class TheRoad(unittest.TestCase):
         Path(self.road.socket).touch()  # what a killed tunnel leaves behind
         self.assertEqual(self.get(self.road.open()), b"the program")
 
+    def together(self, first, second):
+        """second begins at the moment when first starts its ssh. What each of them ended with."""
+        run, threads, ends = road.run, [], {}
+
+        def go(name, what):
+            try:
+                ends[name] = what()
+            except Exception as e:
+                ends[name] = e
+
+        def slowly(words, wait=30):
+            if "-f" in words and not threads:
+                threads.append(threading.Thread(target=go, args=("second", second)))
+                threads[0].start()
+                threads[0].join(1.5)
+            return run(words, wait)
+        with mock.patch.object(road, "run", slowly):
+            go("first", first)
+            threads[0].join(30)
+        return ends
+
+    def left_over(self):
+        """Every ssh that still holds a tunnel of this road, three seconds after the last word: one that was told to go takes a moment."""
+        for _ in range(30):
+            there = subprocess.run(["pgrep", "-f", self.road.short], stdout=subprocess.PIPE).stdout.decode().split()
+            if not there:
+                break
+            time.sleep(0.1)
+        return there
+
+    def test_two_that_open_at_once_get_one_road(self):
+        self.road.pin(self.print)
+        ends = self.together(self.road.open, self.road.open)
+        self.assertEqual(ends, {"first": self.road.socket, "second": self.road.socket})
+        self.assertEqual(self.get(self.road.socket), b"the program")
+        self.road.close()
+        self.assertEqual(self.left_over(), [])
+
+    def test_a_road_that_is_just_being_opened_is_closed_too(self):
+        self.road.pin(self.print)
+        self.together(self.road.open, self.road.close)
+        self.assertFalse(self.road.is_open())
+        self.assertEqual(self.left_over(), [])
+
     def test_not_without_the_print(self):
         with self.assertRaisesRegex(road.NoRoad, "print is missing"):
             self.road.open()
@@ -162,6 +207,14 @@ class TheRoad(unittest.TestCase):
         back = free_port()
         self.assertNotEqual(self.ssh("-N", "-o", "ExitOnForwardFailure=yes", "-R", "%d:127.0.0.1:22" % back, target).returncode, 0)
 
+    def test_no_other_way_is_left_open(self):
+        """PermitOpen speaks of ports only: a socket file (on Windows a named pipe) is a way of its own, there and back. A server that runs without
+        root, as here, shuts that way by itself, so here its settings are asked. That the way is shut was seen on a Windows (README)."""
+        said = subprocess.run([SSHD, "-T", "-f", str(self.there / "sshd_config")], check=True, stdout=subprocess.PIPE).stdout.decode().splitlines()
+        shut = ["allowstreamlocalforwarding no", "allowtcpforwarding local", "permitlisten none", "permitopen 127.0.0.1:%d" % self.port, "permittunnel no",
+                "x11forwarding no", "allowagentforwarding no", "gatewayports no", "permittty no", "maxsessions 0", "passwordauthentication no"]
+        self.assertEqual([line for line in shut if line not in said], [])
+
     def test_another_key_opens_nothing(self):
         other = str(self.here / "other")
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other], check=True)
@@ -174,6 +227,44 @@ class TheRoad(unittest.TestCase):
         self.addCleanup(os.rmdir, self.road.short)
         with self.assertRaisesRegex(road.NoRoad, "ours alone"):
             self.road.open()
+
+
+class TheSheets(unittest.TestCase):
+    """What the two blocks do in which order. They ran on a throwaway Windows (README); here nobody can run them."""
+
+    def test_the_wall_stands_before_the_server_is_there_and_falls_after_it(self):
+        text = sheet.for_the_pc({"host": "192.168.1.40", "user": "Hands", "from_mac": "192.168.1.20", "port": 8000, "windows": ["Demo"], "demo": "DEMO",
+                                 "alone_and_made_up": {"who": "Sam", "words": "all made up", "at": "now"}}, "ssh-ed25519 AAAA windows-hands")
+        self.assertEqual(text.count('-RemoteAddress "0.0.0.0-192.168.1.19", "192.168.1.21-255.255.255.255"'), 2)
+        self.assertLess(text.rindex("192.168.1.21-255.255.255.255"), text.index("Add-WindowsCapability"))
+        self.assertLess(sheet.ROAD_OFF.index("Remove-WindowsCapability"), sheet.ROAD_OFF.index("Remove-NetFirewallRule"))
+
+    def test_new_settings_are_tried_before_they_take_the_place_of_the_old_ones(self):
+        on = sheet.ROAD
+        self.assertIn('sshd.exe" -t -f "$ssh\\sshd_config.new"', on)
+        self.assertLess(on.index("-t -f"), on.index("Move-Item"))
+        self.assertLess(on.rindex("Move-Item"), on.index("Restart-Service"))
+        self.assertNotIn('Set-Content "$ssh\\sshd_config"', on)
+
+    def test_who_may_write_beside_the_settings_and_read_the_keys(self):
+        """Seen on a Windows that never had the server: a folder that we make lets every user add files, and a key that we make keeps a right for the
+        person who pastes the block. The server does not start with such a key."""
+        on = sheet.ROAD
+        folder = on.index('Only $ssh "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;AU)"')
+        self.assertLess(on.index("New-Item -ItemType Directory"), folder)
+        self.assertLess(folder, on.index("Set-Content"))
+        self.assertLess(on.index('.new" -ErrorAction SilentlyContinue'), on.index("Set-Content"))  # what somebody laid there before is not written on
+        keys = on.index('Get-ChildItem "$ssh\\ssh_host_*_key", "$ssh\\windows_hands_key.new" | ForEach-Object { Only $_.FullName "(A;;FA;;;SY)(A;;FA;;;BA)" }')
+        self.assertLess(on.index("ssh-keygen.exe"), keys)
+        self.assertLess(keys, on.index("Move-Item"))
+
+    def test_what_the_first_sheet_set_the_last_one_sets_back(self):
+        off = sheet.off_the_pc()
+        for name in re.findall(r"setx (\w+)", sheet.ON):
+            self.assertIn("reg delete HKCU\\Environment /v %s /f" % name, off)
+        self.assertEqual(off.count("reg delete"), 4)
+        for word in ("screen timeout", "screen saver", "uv python uninstall 3.14", '"%USERPROFILE%\\.local\\bin\\uv*.exe"', "ssh_host_"):
+            self.assertIn(word, off)
 
 
 if __name__ == "__main__":

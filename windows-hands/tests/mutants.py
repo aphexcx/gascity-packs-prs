@@ -1,4 +1,4 @@
-"""One planted fault at a time, each in a copy: each must turn the tests red. By hand, a few minutes: python3 -B mutants.py [words of a name]"""
+"""One planted fault at a time, each in a copy: each must turn the tests red. By hand, about half an hour: python3 -B mutants.py [words of a name]"""
 import shutil
 import subprocess
 import sys
@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 PACK = Path(__file__).resolve().parents[1]
-TESTS = {"careful.py": "test_careful", "tool.py": "test_tool", "sheet.py": "test_road", "road.py": "test_road"}
+TESTS = {"careful.py": "test_careful", "tool.py": "test_tool", "sheet.py": "test_road", "road.py": "test_road", "strip.py": "test_strip", "wire.py": "test_tool"}
 
 
 def copy_to(folder):
@@ -14,7 +14,7 @@ def copy_to(folder):
 
 
 def run(file, folder):
-    return subprocess.run([sys.executable, "-B", "-m", "unittest", "-f", TESTS[file]], cwd=Path(folder, "tests"), capture_output=True, timeout=120).returncode
+    return subprocess.run([sys.executable, "-B", "-m", "unittest", "-f", TESTS[file]], cwd=Path(folder, "tests"), capture_output=True, timeout=900).returncode
 
 
 M = [
@@ -56,7 +56,7 @@ M = [
  ("covers all: exactly one screen", 'front.size[0] >= int(m.group(1))', 'front.size[0] == int(m.group(1))'),
  ("the disk after the PC", '        try:\n            self._write(line)', '        self.call("ControlStatus", {"release": True})\n        try:\n            self._write(line)'),
  ("nobody asks before our look", '            self._nobody_at_work(ours=0)\n            self._look()\n', '            self._look()\n'),
- ("nobody asks right before the act", '            self._nobody_at_work()\n            is_error', '            is_error'),
+ ("nobody asks right before the act", '            self._nobody_at_work()\n            self._check()  # the look', '            self._check()  # the look'),
  ("nobody asks after the act", '            self._nobody_at_work(tool)\n            self._look(tool)\n', '            self._look(tool)\n'),
  ("nobody asks after the last look (the fifth reader's)", '            self._nobody_at_work(tool)\n            if is_error', '            if is_error'),
  ("nobody asks after a failed act (the fifth reader's)", 'may be half done, " % tool)\n            self._nobody_at_work(tool)\n', 'may be half done, " % tool)\n            if is_error:\n                raise Failed(text)\n            self._nobody_at_work(tool)\n'),
@@ -85,8 +85,15 @@ M = [
  ("a person who came and went is not noticed (the fifth reader's)", 'count != left + ours', 'False'),
  ("our own act counts as somebody", '    def _nobody_at_work(self, tool=None, ours=2):', '    def _nobody_at_work(self, tool=None, ours=0):'),
  ("our own look in strict counts as somebody", '    def _who_has_it(self, ours=2):', '    def _who_has_it(self, ours=0):'),
- ("a hold of a broken act passes for ours (the fifth reader's)", 'self._nobody_at_work(ours=0)', 'self._nobody_at_work()'),
- ("a look covers up a broken act", '            self._who_has_it(ours=0)\n', ''),
+ ("a hold of a broken act passes for ours (the fifth reader's)", '        with self._at_the_pc():\n            self._nobody_at_work(ours=0)', '        with self._at_the_pc():\n            self._nobody_at_work()'),
+ ("a look covers up a broken act", '                self._who_has_it(ours=0)\n', '                pass\n'),
+ ("a look does not wait for a person's hands", 'if self._last()["left"] is None:\n                self._nobody', 'if False:\n                self._nobody'),
+ ("a look says a person who was there", 'if self._last()["left"] is None:\n                self._nobody', 'if True:\n                self._nobody'),
+ ("a stop while it waits is not seen", '            self._check()  # a stop that came meanwhile\n', ''),
+ ("a stop during the look is not seen", '            self._check()  # the look took', '            pass  # the look took'),
+ ("two windows of one title vouch for each other", 'own if (branches + behind).count(front.name) == 1 else []', 'own'),
+ ("a title's outer spaces hide its window", 'm.group(1).strip() if m', 'm.group(1) if m'),
+ ("a window that is left out of the tree is not missed", '(branches + behind).count', 'branches.count'),
  ("a look covers up a broken act, asked but forgiven", 'self._who_has_it(ours=0)', 'self._who_has_it()'),
  ("only a higher count is somebody (the fifth reader's)", 'count != left + ours', 'count > left + ours'),
  ("a disk that works again is not believed (the fifth reader's)", '            self.last = None\n        except OSError', '            pass\n        except OSError'),
@@ -101,7 +108,7 @@ M = [
  ("a memory stop outlives go on (the third reader's)", '            self.stopped = None\n            self._remember', '            self._remember'),
  ("a refused look blames the screen (the third reader's)", '        self._stop_if_no_control(is_error, text, half)\n        seen', '        seen'),
  ("another tool's code is a stop", '", "status": \\{', '"'),
- ("go on is not written down", '                self._note(who=who, words=words)\n', ''),
+ ("go on is not written down", '                self._note(who=who, words=words)\n', '                pass\n'),
  ("memory outlives a go on from elsewhere", '            self._write(line)\n        except OSError:\n', '            self._write(line)\n            self.stopped = line\n        except OSError:\n'),
  ("the form without a picture is not read", '    text = plain(text)\n', ''),
  ("the sign-in screen is said as unknown", 'if seen.kind == "blind" and "No active window found" in seen.text:', 'if False:'),
@@ -110,29 +117,56 @@ M = [("careful.py", *m) for m in M] + [("tool.py", *m) for m in [
  ("any window may be in front", 'if not self.front or not self.front.name.startswith(tuple(self.windows)):', 'if False:'),
  ("the title may hold the words anywhere", 'self.front.name.startswith(tuple(self.windows))', 'any(w in self.front.name for w in self.windows)'),
  ("the mark of the made-up data is not looked for", 'if self.demo not in self.text:', 'if False:'),
- ("a missing mark is no lasting stop", '        c.stop("%s I have stopped', '        ("%s I have stopped'),
- ("the expected text is not looked for", 'if tool in ("Type", "Shortcut") and not all(', 'if False and not all('),
- ("one expected text is enough", 'not all(e in self.text for e in self.expect)', 'self.expect and not any(e in self.text for e in self.expect)'),
+ ("a missing mark is no lasting stop", '        c.stop(line)\n        if not', '        if not'),
+ ("a stop that nobody could write down is not said", '        if not stop_note(folder):\n            line +=', '        if False:\n            line +='),
+ ("the expected text is not looked for", 'if missing and self.writes:', 'if False:'),
+ ("the first click of a typing needs no expected text", 'if missing and self.writes:', 'if missing and tool in ("Type", "Shortcut"):'),
+ ("one expected text is enough", 'if missing and self.writes:', 'if self.writes and len(missing) == len(self.expect + self.title) > 0:'),
+ ("two at once", '            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)', '            pass'),
+ ("the lock is gone before the steps run", '            with alone(folder):\n                return', '            with alone(folder):\n                pass\n            if True:\n                return'),
+ ("a go on under a running do", 'if a.verb in ("look", "do", "go-on"):\n            with alone(folder):', 'if a.verb in ("look", "do", "go-on"):\n            with alone(folder) if a.verb != "go-on" else contextlib.suppress():'),
+ ("more than we typed can be emptied", '    if len(held) > len(a[2]):', '    if False:'),
+ ("a field where nobody can see it", '    if not (at[0] < eye.screen[0] and at[1] < eye.screen[1]):', '    if False:'),
+ ("a field below the first screen", ' and at[1] < eye.screen[1]):', '):'),
+ ("a half step is not said", 'if eye.acts > eye.before else ""', 'if False else ""'),
+ ("a step of which nothing was done is called half", 'if eye.acts > eye.before else ""', 'if True else ""'),
+ ("a step in another window is not said", 'if eye.acts else "I touched', 'if False else "I touched'),
+ ("the scale is read out of a title", 'r"Coordinate Scale: ([\\d.]+)", head)', 'r"Coordinate Scale: ([\\d.]+)", whole)'),
+ ("a go on keeps the note of a wrong typing", '    forget(folder, WRONG_FIELD)  # whatever', '    pass  # whatever'),
+ ("a broken go on keeps the new task", 'except (careful.TooOld, careful.Busy, OSError) as e:', 'except careful.TooOld as e:'),
+ ("a go on that lifted the stop gives the old keys back", '        if bool(stop_note(folder)) == bool(note):', '        if True:'),
+ ("the end writes over a person's stop", '    if not stop_note(folder):  # a person', '    if True:  # a person'),
+ ("the end of nothing leaves a stop", '    s = settings(folder)\n    if not stop_note(folder):  # a person', '    caller(folder, no_call).stop(ENDED)\n    s = settings(folder)\n    if not stop_note(folder):  # a person'),
+ ("the end outlives a new set-up", 'if not note or note[1] == ENDED:', 'if not note:'),
+ ("any words go into the sheet", '    if any(CONTROL.search(w) for w in', '    if False and any(CONTROL.search(w) for w in'),
  ("strong tools are fine", '    if strong:', '    if False:'),
  ("the program's settings do not matter", '!= (True, "strict", IDLE_SECONDS):', '== ():'),
  ("a stop is not read before the PC is called", '    if note:\n        eyes.words("STOPPED, nothing', '    if False:\n        eyes.words("STOPPED, nothing'),
- ("a full field is typed into", '    if copied() is not None:', '    if copied() is ():'),
+ ("a window behind may hold the mark", 'careful.own_words(whole, self.front) if self.front else ""', 'whole'),
+ ("a full field is typed into", '    if copied() is not None or changed > CARET:', '    if False:'),
+ ("nothing copied is empty", 'if copied() is not None or changed > CARET:', 'if copied() is not None:'),
+ ("a blinking caret is a letter", 'CARET = 4', 'CARET = 0'),
+ ("a small letter is a caret", 'CARET = 4', 'CARET = 5'),
+ ("what cannot be seen is empty", '    except ValueError:\n        raise NotTyped("cannot be seen', '    except ValueError:\n        changed = 0\n    if False:\n        raise NotTyped("cannot be seen'),
+ ("only what stands left of the caret is compared", 'press("end", "shift+home")', 'press("shift+home")'),
  ("nobody compares", '    if held != a[2]:', '    if False:'),
  ("not copied counts as right", '    if held is None:\n        raise', '    if held is None:\n        return\n        raise'),
  ("any field can be emptied", '        if ours.get("at") != a[:2]:', '        if not ours:'),
- ("a right field can be emptied later", '        press("delete")\n        forget(folder, WRONG_FIELD)', '        press("delete")'),
+ ("the note of a wrong typing outlives the next do", '        forget(folder, WRONG_FIELD)  # it is good', '        pass  # it is good'),
  ("empty may be followed by more", '        if name == "empty" and w:', '        if False:'),
  ("any length", 'len(a[2]) > LETTERS', 'False'),
  ("any number of steps", '    if len(steps) > STEPS_IN_ONE_GO:', '    if False:'),
- ("any key", 'or plain_chord(a[0]) not in KEYS | set(keys)', ''),
- ("a request can allow the keys that leave the window", '    if any(never(k) for k in keys) or', '    if'),
- ("two lines in one text", 'or re.search(r"[\\x00-\\x1f\\x7f]", a[2])', ''),
+ ("any key", 'and plain_chord(a[0]) not in KEYS | set(keys)', 'and False'),
+ ("a request can allow the keys that leave the window", '    if not set(keys) <= NAMED:', '    if False:'),
+ ("two lines in one text", 'or CONTROL.search(a[2])', ''),
  ("the scale is forgotten", 'at = [round(a[0] * eye.scale), round(a[1] * eye.scale)]', 'at = a[:2]'),
  ("an old message lifts a stop", 'go_on(a.who, a.words, said)', 'go_on(a.who, a.words)'),
  ("keys are taken over", '"keys": keys}\n    write_json', '"keys": keys or before["keys"]}\n    write_json'),
- ("a refused go on changes the task", '        write_json(folder, TASK, before)\n', ''),
- ("the texts are lost at a stop", '(before["expect"] if stop_note(folder) else [])', '[]'),
- ("a new request takes the old texts over", 'if stop_note(folder) else []', ''),
+ ("a refused go on changes the task", '            write_json(folder, TASK, before)\n', '            pass\n'),
+ ("the texts are lost at a stop", 'kept = before if note and', 'kept = before if False and'),
+ ("a new request takes the old texts over", 'kept = before if note and', 'kept = before if True and'),
+ ("the title is not looked at", '[e for e in self.title if e not in self.front.name]', '[]'),
+ ("the title may be anywhere", 'e not in self.front.name]', 'e not in self.text]'),
  ("a set-up keeps the task", '    write_json(folder, "settings.json", s)\n    forget(folder, TASK, WRONG_FIELD)', '    write_json(folder, "settings.json", s)'),
  ("whatever stands there is emptied", '        if copied() != ours["held"]:', '        if False:'),
  ("a stop reads the settings first", 'def stop(folder, a):\n', 'def stop(folder, a):\n    settings(folder)\n'),
@@ -140,7 +174,7 @@ M = [("careful.py", *m) for m in M] + [("tool.py", *m) for m in [
  ("a broken line's words go round the eyes", '        eyes.words("THE LINE BROKE', '        print("THE LINE BROKE'),
  ("a message from the future", '    if said > datetime.now(timezone.utc) + timedelta(minutes=1):', '    if False:'),
  ("a time without a zone", '        if said.tzinfo is None:', '        if False:'),
- ("a new set-up washes a stop away", '    if not stop_note(folder):  # a stop', '    if True:  # a stop'),
+ ("a new set-up washes a stop away", '    if not note or note[1] == ENDED:', '    if True:'),
  ("a new set-up trusts the PC before", '        os.remove(old)  # the print', '        pass  # the print'),
  ("any network", 'if not any(address in net for net in OFFICE):', 'if False:'),
  ("any user's name", '    if not PLAIN.fullmatch(a.user):', '    if False:'),
@@ -152,15 +186,26 @@ M = [("careful.py", *m) for m in M] + [("tool.py", *m) for m in [
  ("the end keeps the pictures", '        os.remove(os.path.join(pictures, name))', '        pass'),
  ("the program's words go round the eyes", '        eyes.words("Step %d of %d FAILED', '        print("Step %d of %d FAILED'),
  ("the stop's words go round the eyes", '    eyes.words("stopped%s: %s"', '    print("stopped%s: %s"'),
+]] + [("wire.py", *m) for m in [
+ ("an answer of another shape is a crash", 'except (AttributeError, KeyError, TypeError) as e:', 'except ZeroDivisionError as e:'),
+]] + [("strip.py", *m) for m in [
+ ("the average is taken for the row above", '(left + over) // 2', 'over'),
+ ("a picture of another size", 'or len(a) != len(b) or len(a[0]) != len(b[0])', ''),
+ ("one column is every column", 'any(x[i:i + n]', 'all(x[i:i + n]'),
 ]] + [("road.py", *m) for m in [
  ("another machine's print is taken", 'if code or m.group(0) not in seen.split():', 'if False:'),
  ("a PC whose key changed is taken", '"StrictHostKeyChecking": "yes"', '"StrictHostKeyChecking": "no"'),
  ("a dead tunnel's socket stays", '                os.remove(old)\n        settings', '                pass\n        settings'),
  ("anybody's folder in /tmp", ' or stat.S_IMODE(s.st_mode) != 0o700', ''),
  ("the socket is open to all", '"StreamLocalBindMask": "0177"', '"StreamLocalBindMask": "0000"'),
+ ("two that open at once", '            fcntl.flock(f, fcntl.LOCK_EX)\n', ''),
  ("close closes nothing", '            run(self._ssh("-O", "exit"))', '            pass'),
 ]] + [("sheet.py", *m) for m in [
  ("every port", "'PermitOpen 127.0.0.1:%(port)d', ", ""),
+ ("a named pipe is a way through", "'AllowStreamLocalForwarding no', ", ""),
+ ("every user may write beside the settings", 'Only $ssh "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;AU)"\n', ""),
+ ("the PC's keys stay readable for who pastes the block", 'Get-ChildItem "$ssh\\ssh_host_*_key", ', 'Get-ChildItem '),
+ ("new settings are not tried first", ' -t -f "$ssh\\sshd_config.new"', ' -t'),
  ("any key", "'AuthorizedKeysFile __PROGRAMDATA__/ssh/windows_hands_key'", "'AuthorizedKeysFile none'"),
 ]]
 ONLY = sys.argv[1:]  # none = all; a file's name = all of that file

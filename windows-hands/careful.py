@@ -81,6 +81,21 @@ def front_window(text):
     return m and Front(m.group(1).strip(), int(m.group(2)), (int(m.group(3)), int(m.group(4))))
 
 
+def own_words(text, front):
+    """What belongs to the window in front: its title and its own branch of the tree. A look also names every window behind it, and leaves out one
+    that does not answer. So when the title is there twice, nobody can say whose branch it is, and the title alone counts."""
+    head, _, tree = text.partition("\nUI Tree:\ndesktop\n")
+    behind = re.findall(r"^(.*?) +\d+ +[A-Za-z]+ +\d+ +\d+ +\d+ *$", head.partition("Opened Windows:")[2], re.M)
+    branches, own = [], []
+    for line in tree.splitlines():
+        if line[:1] in ("├", "└"):  # a window of its own
+            m = re.match(r'[├└]── [^"]*"(.*)"', line)
+            branches.append(m.group(1).strip() if m else None)
+        elif branches and branches[-1] == front.name:
+            own.append(line)
+    return "\n".join([front.name] + (own if (branches + behind).count(front.name) == 1 else []))
+
+
 def covers_all(front, text):
     """On top of everything and as large as the first screen: how a lock screen lies there in any language."""
     m = re.search(r"\(0,0,(\d+),(\d+)\) primary", text)
@@ -264,6 +279,7 @@ class Careful:
             if state == "ready":
                 break
             self.sleep(2)
+            self._check()  # a stop that came meanwhile
             state, why = self._who_has_it()
         if state == "ready":
             return
@@ -296,10 +312,13 @@ class Careful:
                 raise
 
     def look(self):
-        """Asks before and behind the look only to keep the count: in the program's setting "strict" a look takes the PC too. A person who was
-        there is said before the next act."""
+        """After a "go on" it waits for the person's hands, as act does. Else it asks before and behind the look only to keep the count: in the
+        program's setting "strict" a look takes the PC too. A person who was there is said before the next act."""
         with self._at_the_pc():
-            self._who_has_it(ours=0)
+            if self._last()["left"] is None:
+                self._nobody_at_work(ours=0)
+            else:
+                self._who_has_it(ours=0)
             seen = self._look()
             self._who_has_it()
             return seen
@@ -309,6 +328,7 @@ class Careful:
             self._nobody_at_work(ours=0)
             self._look()
             self._nobody_at_work()
+            self._check()  # the look took a second or two, and a stop does not wait for our turn
             is_error, text = self.call(tool, args)
             self._stop_if_no_control(is_error, text, "my last step (%s) may be half done, " % tool)
             self._nobody_at_work(tool)
