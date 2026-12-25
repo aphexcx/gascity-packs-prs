@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -1066,7 +1067,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	// which only its first forwarded revision can start (the gate below).
 	forwarded, lined := false, false
 	for _, change := range l.Changes {
-		if change.Message == m.Name && strings.HasPrefix(change.OriginalKind(), "message.") && change.Reason != "local" && change.Reason != "own" && change.Reason != "wake_policy" && change.Reason != "before_history_floor" && !strings.HasPrefix(change.Reason, "space unavailable") {
+		if change.Message == m.Name && forCity(change) {
 			forwarded, lined = true, lined || change.ThreadLine
 		}
 	}
@@ -1204,6 +1205,27 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	return p.admit(ctx, c, id, catchUp)
 }
 
+// forCity reports a message that was, or will be, told to the city.
+func forCity(c *ledger.ChangeState) bool {
+	return strings.HasPrefix(c.OriginalKind(), "message.") && c.Reason != "local" && c.Reason != "own" && c.Reason != "wake_policy" && c.Reason != "before_history_floor" && !strings.HasPrefix(c.Reason, "space unavailable")
+}
+
+// Kept lists the messages since a time that this account wrote or told.
+func Kept(l *ledger.Ledger, since time.Time) []string {
+	kept := map[string]bool{}
+	for name, m := range l.Messages {
+		if m.Mine && m.Revision.After(since) {
+			kept[name] = true
+		}
+	}
+	for _, c := range l.Changes {
+		if forCity(c) && c.Created.After(since) {
+			kept[c.Message] = true
+		}
+	}
+	return slices.Collect(maps.Keys(kept))
+}
+
 func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool) error {
 	r := c.Reaction
 	action := strings.TrimPrefix(c.Kind, "reaction.")
@@ -1234,6 +1256,11 @@ func (p *Processor) reaction(ctx context.Context, c puller.Change, catchUp bool)
 		if m.Thread != nil {
 			state.Thread = m.Thread.Name
 		}
+	}
+	if state.Mine {
+		// The turn's reply line names this post, which can be older than the
+		// other account.
+		p.opts.Accounts.Wrote(parent, "", time.Time{}, p.opts.Accounts.Peers())
 	}
 	s, err := p.space(ctx, c.Space, nil)
 	if err != nil {

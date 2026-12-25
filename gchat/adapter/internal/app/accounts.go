@@ -12,6 +12,7 @@ import (
 
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/config"
+	"gchat-adapter/internal/inbound"
 )
 
 // self is what this service says of itself to the city's other Google Chat
@@ -40,11 +41,37 @@ func (a *application) self() accounts.Account {
 	return self
 }
 
+// alone is how far back the first service writes down what it did before it met
+// a second one: more than the hour a first read of a room can reach back, and
+// short enough to be done while the second one waits.
+const alone = 24 * time.Hour
+
+// announce also writes down, when the first service meets a second one, what
+// it wrote and told while it was alone. The second one goes on only after it
+// has seen the first one's file, so it repeats none of it.
+func (a *application) announce() error {
+	a.announceMu.Lock() // nobody writes the file while the past is written down
+	defer a.announceMu.Unlock()
+	peers := a.accounts.Peers()
+	if len(peers) != 0 && a.accounts.First() && !a.met {
+		a.met = true
+		a.mu.Lock()
+		kept := inbound.Kept(a.l, time.Now().Add(-alone))
+		a.mu.Unlock()
+		for _, message := range kept {
+			a.accounts.Wrote(message, "", time.Time{}, peers)
+		}
+	} else if len(peers) == 0 {
+		a.met = false
+	}
+	return a.clash(a.accounts.Announce(a.self()))
+}
+
 // meetAccounts runs before a service registers with gc or asks Google
 // anything. A second service gives the first one a moment to answer, because
 // two services with one account name would take each other's callback at gc.
 func (a *application) meetAccounts(ctx context.Context) error {
-	if err := a.clash(a.accounts.Announce(a.self())); err != nil || a.accounts.First() {
+	if err := a.announce(); err != nil || a.accounts.First() {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(a.cfg.City, ".gc", "services", accounts.DefaultService)); err != nil {
@@ -82,7 +109,7 @@ func runs(lock string) bool {
 // keepAnnounced lives as long as the service, also while it is not signed in.
 func (a *application) keepAnnounced(ctx context.Context, clash chan<- error) {
 	for sleep(ctx, a.accountsTick()) == nil {
-		if err := a.clash(a.accounts.Announce(a.self())); err != nil {
+		if err := a.announce(); err != nil {
 			clash <- err
 			return
 		}

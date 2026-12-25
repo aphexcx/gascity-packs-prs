@@ -59,7 +59,7 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 	}
 	a.chatClient.Store(c)
 	// Before the first message is read: the other account goes by this id.
-	if err = a.clash(a.accounts.Announce(a.self())); err != nil {
+	if err = a.announce(); err != nil {
 		return err
 	}
 	a.noticeProvider.Store(&noticeProvider{client: c, source: source})

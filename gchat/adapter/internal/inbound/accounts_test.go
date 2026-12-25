@@ -11,6 +11,7 @@ import (
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
 	"gchat-adapter/internal/config"
+	"gchat-adapter/internal/fakes/fakegoogle"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/wire"
 
@@ -155,6 +156,24 @@ func TestWhatOneAccountWritesIsNotToldByTheOther(t *testing.T) {
 	handle(t, second, event("answer", "message.created", answer))
 	<-done
 	check(t, first, second, "second: thanks")
+}
+
+// A post older than the ledger, or than the second account.
+func TestAReactionOnAnOldPostIsAnsweredByItsAuthor(t *testing.T) {
+	first, second := pair(t)
+	old := message()
+	old.Name, old.Sender = space+"/messages/old", &api.User{Name: identity}
+	first.google.Configure(func(g *fakegoogle.Server) { g.Messages[old.Name] = old })
+	ev := event("reaction", "reaction.created", nil)
+	ev.Changes[0].Reaction = &api.Reaction{Name: old.Name + "/reactions/r", User: &api.User{Name: "users/456", Type: "HUMAN"}, Emoji: &api.Emoji{Unicode: "👍"}}
+	handle(t, first, ev)
+	if len(told(first)) != 1 {
+		t.Fatalf("told %v", told(first))
+	}
+	mine, err := second.opts.Accounts.Tell(t.Context(), accounts.Message{Name: old.Name, Tagged: []string{otherIdentity}}, otherIdentity, second.opts.Accounts.Peers())
+	if err != nil || mine {
+		t.Fatalf("the post is not held for its author: %v %v", mine, err)
+	}
 }
 
 func TestOnlyTheAccountThatTellsAMessageReactsToIt(t *testing.T) {
