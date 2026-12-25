@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (gp-dlr3)
+
+- The skill and the prompt fragment now give one first answer to an owner:
+  a reaction at once, and words such as "on it" only when the reaction is
+  refused. The older line that asked for words, even if only "on it", is
+  gone.
 ## Unreleased (dy-senwnr)
 
 - A voice note can arrive with its words from the machine's own command,

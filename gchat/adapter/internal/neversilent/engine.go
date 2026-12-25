@@ -101,6 +101,9 @@ type Options struct {
 	Send                                                                func(context.Context, Mail) error
 	SendLocal                                                           func(context.Context, Message, string) error
 	Log                                                                 func(string)
+	// Hint completes the commands a mail tells the operator to run. Nil means
+	// they are complete.
+	Hint func(string) string
 	// OwnerReady defers owner reservations during provider initialization,
 	// without deferring outage tracking or operator mail. Nil means ready.
 	OwnerReady func() bool
@@ -706,7 +709,11 @@ func (e *Engine) mail(o Outage, cleared bool, now time.Time) Mail {
 		if o.Cause != "not_delivered" {
 			fmt.Fprintf(&b, "health: %s\nchecked_at: %s\n", o.Health.State, o.Health.CheckedAt.UTC().Format(time.RFC3339))
 		}
-		fmt.Fprintf(&b, "status: gc %s status --json\n", e.opts.Channel)
+		status := fmt.Sprintf("gc %s status --json", e.opts.Channel)
+		if e.opts.Hint != nil {
+			status = e.opts.Hint(status)
+		}
+		fmt.Fprintf(&b, "status: %s\n", status)
 	}
 	return Mail{Subject: subject, Body: b.String(), Key: key}
 }

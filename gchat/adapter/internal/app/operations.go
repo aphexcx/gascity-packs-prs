@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"gchat-adapter/internal/chat"
+	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/inbound"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/puller"
@@ -180,12 +181,23 @@ func (a *application) notice(kind string, details ...string) {
 	} else if len(details) > 0 {
 		message = details[0] + ". " + message
 	}
+	cfg := a.settings()
+	message = cfg.Hint(message)
 	select {
-	case a.notices <- notification{kind: kind, message: message, agent: a.cfg.Identity().Agent, dedup: "gchat:" + a.cfg.Secrets.CityName + ":" + a.cfg.Identity().Name + ":" + key}:
+	case a.notices <- notification{kind: kind, message: message, agent: cfg.Identity().Agent, dedup: "gchat:" + cfg.Secrets.CityName + ":" + cfg.Identity().Name + ":" + key}:
 		a.notified[key] = true
 	default:
 	}
 }
+
+// settings is the configuration in force, for work that runs beside a reload.
+func (a *application) settings() config.Config {
+	if a.s == nil {
+		return *a.cfg
+	}
+	return a.s.Config()
+}
+
 func (a *application) notifyLoop(ctx context.Context) {
 	for {
 		select {
@@ -248,12 +260,14 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 	mailCtx, cancelMail := context.WithTimeout(ctx, mailLimit)
 	defer cancelMail()
 	const subject = "gchat: delivery"
+	cfg := a.settings()
+	r.Body = cfg.Hint(r.Body)
 	if a.opts.Notify != nil {
 		return a.opts.Notify(mailCtx, subject, r.Body)
 	}
-	identity := a.cfg.Identity()
+	identity := cfg.Identity()
 	agent := cmp.Or(r.To, identity.Agent)
-	key := fmt.Sprintf("gchat:%s:%s:%s", a.cfg.Secrets.CityName, identity.Name, r.DedupKey())
+	key := fmt.Sprintf("gchat:%s:%s:%s", cfg.Secrets.CityName, identity.Name, r.DedupKey())
 	bin := os.Getenv("GC_BIN")
 	if bin == "" {
 		bin = "gc"

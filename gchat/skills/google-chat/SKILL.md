@@ -46,6 +46,12 @@ sender, its text, and the reply command.
   shows each space's setting; `gc gchat spaces --space spaces/<id> --wake
   mentions` changes it, `--wake all` restores it).
 
+**Two accounts.** Some cities have a second Google Chat account beside the
+first. The reply command in a turn then already names the right one
+(`--account NAME`); run it as printed. For a new message to a space both
+accounts are in, add `--account NAME` yourself: without it the command is
+refused and gives you both names. `gc gchat status` shows both accounts.
+
 ## When to speak
 
 - **DM or @mention:** it is addressed to you. Always answer. So is a
