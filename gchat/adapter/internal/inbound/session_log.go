@@ -3,7 +3,6 @@ package inbound
 import (
 	"encoding/json"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,11 +22,15 @@ type logEntry struct {
 	// prompt hook's output, by which gc hands over its queue.
 	given []string
 	// cut is the whole output of a prompt hook of which the model was given
-	// only a preview and the name of a file.
-	cut []string
-	// results are what the agent's tools answered: any text at all.
-	results []string
+	// only a preview, and saved the file that holds the rest.
+	cut   []string
+	saved string
+	// calls are the agent's tool calls, answers what they gave back: any text
+	// at all, whoever wrote it.
+	calls, answers []toolText
 }
+
+type toolText struct{ call, text string }
 
 func readLog(raw []json.RawMessage, err error) *sessionLog {
 	log := &sessionLog{err: err}
@@ -71,25 +74,28 @@ func readEntry(raw json.RawMessage) (logEntry, bool) {
 	promptHook := e.Attachment.HookEvent == "UserPromptSubmit" || e.Attachment.HookEvent == "SessionStart"
 	switch {
 	case e.Type == "user" && e.Message.Role == "user":
-		entry.given, entry.results = textsOf(e.Message.Content)
+		entry.given, entry.answers = textsOf(e.Message.Content)
+	case e.Type == "assistant":
+		entry.calls = callsOf(e.Message.Content)
 	case e.Type == "response_item" && e.Payload.Type == "message" && e.Payload.Role == "user":
 		entry.given, _ = textsOf(e.Payload.Content)
 	case e.Type == "attachment" && e.Attachment.Type == "queued_command":
 		entry.given, _ = textsOf(e.Attachment.Prompt)
 	case e.Type == "attachment" && promptHook && (e.Attachment.Type == "hook_success" || e.Attachment.Type == "hook_additional_context"):
 		entry.given, _ = textsOf(e.Attachment.Content)
-		if whole, _ := textsOf(e.Attachment.Stdout); len(entry.given) == 0 {
+		whole, _ := textsOf(e.Attachment.Stdout)
+		if len(entry.given) == 0 {
 			entry.given = whole
-		} else {
-			entry.cut = whole
+		} else if saved := savedOutput.FindStringSubmatch(entry.given[0]); saved != nil {
+			entry.cut, entry.saved = whole, saved[1]
 		}
 	}
 	return entry, true
 }
 
-// textsOf reads a string, a list of strings, or content blocks. A tool result
-// is a block whose content is again one of these.
-func textsOf(raw json.RawMessage) (texts, results []string) {
+// textsOf reads a string, a list of strings, or content blocks. A tool's
+// answer is a block whose content is again one of these.
+func textsOf(raw json.RawMessage) (texts []string, answers []toolText) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
@@ -108,6 +114,7 @@ func textsOf(raw json.RawMessage) (texts, results []string) {
 		var block struct {
 			Type    string          `json:"type"`
 			Text    string          `json:"text"`
+			Call    string          `json:"tool_use_id"`
 			Content json.RawMessage `json:"content"`
 		}
 		switch {
@@ -116,12 +123,30 @@ func textsOf(raw json.RawMessage) (texts, results []string) {
 			texts = append(texts, more...)
 		case block.Type == "tool_result":
 			more, _ := textsOf(block.Content)
-			results = append(results, more...)
+			answers = append(answers, toolText{block.Call, strings.Join(more, "\n")})
 		case block.Text != "":
 			texts = append(texts, block.Text)
 		}
 	}
-	return texts, results
+	return texts, answers
+}
+
+func callsOf(raw json.RawMessage) []toolText {
+	var blocks []struct {
+		Type  string          `json:"type"`
+		ID    string          `json:"id"`
+		Input json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil
+	}
+	var calls []toolText
+	for _, b := range blocks {
+		if b.Type == "tool_use" {
+			calls = append(calls, toolText{b.ID, string(b.Input)})
+		}
+	}
+	return calls
 }
 
 // shows reports whether the log gave the model the message since the given
@@ -129,26 +154,37 @@ func textsOf(raw json.RawMessage) (texts, results []string) {
 // it is not the one the operator asked for.
 //
 // A tool's answer proves nothing alone, because a file or a page can say
-// anything. It completes a hook's output that gc wrote and the client cut: the
-// agent opened the rest.
+// anything. It counts when the call named the file of a hook's output that the
+// client had cut, and the answer holds the item gc wrote there.
 func (s *sessionLog) shows(space, id string, since time.Time) bool {
-	cut := false
+	rest := map[string]string{}   // a saved file: gc's item in it
+	opened := map[string]string{} // a call that named such a file: that item
 	for _, e := range s.entries {
 		if e.at.Before(since) {
 			continue
 		}
 		for _, text := range e.given {
-			if holdsReminder(text, space, id) {
+			if reminderIn(text, space, id) != "" {
 				return true
 			}
 		}
-		for _, text := range e.results {
-			if cut && slices.Contains(idLines(text), id) {
+		for _, c := range e.calls {
+			for file, item := range rest {
+				if strings.Contains(c.text, file) {
+					opened[c.call] = item
+				}
+			}
+		}
+		for _, a := range e.answers {
+			item := opened[a.call]
+			if item != "" && (strings.Contains(a.text, item) || strings.Contains(lineNumber.ReplaceAllString(a.text, ""), item)) {
 				return true
 			}
 		}
 		for _, text := range e.cut {
-			cut = cut || holdsReminder(text, space, id)
+			if item := reminderIn(text, space, id); item != "" {
+				rest[e.saved] = item
+			}
 		}
 	}
 	return false
@@ -183,25 +219,32 @@ const (
 var (
 	// queueHead opens the output of gc's queue in a prompt hook.
 	queueHead = regexp.MustCompile(`^You have (?:a deferred reminder that was|([0-9]+) deferred reminders that were) queued until a safe boundary:\n`)
-	// queueItem opens one item of it: "- [session] ", "- [mail] ".
-	queueItem = regexp.MustCompile(`(?m)^- \[[A-Za-z0-9_.:/-]+\] `)
+	// queueItem opens one item of it: "- [session] ", "- [mail] ". gc names its
+	// items in small letters, so most lists in a text are not taken for one.
+	queueItem = regexp.MustCompile(`(?m)^- \[[a-z][a-z-]{2,}\] `)
+	// savedOutput is the client's word, ahead of the preview, on where it keeps
+	// a long output.
+	savedOutput = regexp.MustCompile(`^<persisted-output>\n.*saved to: (.+)\n`)
+	// lineNumber is what a tool that opens a file can put before a line.
+	lineNumber = regexp.MustCompile(`(?m)^ *[0-9]+(?:\t|→)`)
 )
 
-// holdsReminder finds gc's reminder of one message in a text that is input of
-// a session. A sender writes the body of a reminder and must not be able to
-// prove by it that another message arrived, so this trusts only what gc writes
-// and a sender cannot: gc strips its own tags from every body, and it counts
-// the items of its queue.
+// reminderIn finds gc's reminder of one message in a text that is input of a
+// session, and returns it without its tags, or "". A sender writes the body of
+// a reminder and must not be able to prove by it that another message arrived,
+// so this trusts only what gc writes and a sender cannot: gc strips its own
+// tags from every body, and it counts the items of its queue.
 //
 //   - A block that opens with a reminder's header is that one reminder up to
 //     the closing tag, and the last id line in it is gc's own.
 //   - A block that opens as gc's queue holds the reminders without their tags,
 //     one for each item. An item that a sender wrote makes one more than gc
-//     counted, and then the block proves nothing. A list in a sender's text can
-//     look like an item, too. That costs a marked copy, never a message.
-func holdsReminder(text, space, id string) bool {
+//     counted, and then the block proves nothing, for any message in it. A
+//     list in a text can look like an item, too. That costs marked copies,
+//     never a message.
+func reminderIn(text, space, id string) string {
 	if !strings.Contains(text, reminderID+id) {
-		return false
+		return ""
 	}
 	for _, block := range strings.Split(text, openTag)[1:] {
 		block, _, closed := strings.Cut(block, closeTag)
@@ -211,7 +254,7 @@ func holdsReminder(text, space, id string) bool {
 		head := queueHead.FindStringSubmatch(block)
 		if head == nil {
 			if isReminder(block, space, id) {
-				return true
+				return strings.TrimSpace(block)
 			}
 			continue
 		}
@@ -229,33 +272,25 @@ func holdsReminder(text, space, id string) bool {
 			if i+1 < len(items) {
 				end = items[i+1][0]
 			}
-			if isReminder(strings.TrimPrefix(block[at[1]:end], "\n"), space, id) {
-				return true
+			if item := strings.TrimPrefix(block[at[1]:end], "\n"); isReminder(item, space, id) {
+				return strings.TrimSpace(item)
 			}
 		}
 	}
-	return false
+	return ""
 }
 
-// isReminder reads one whole reminder without its tags.
+// isReminder reads one whole reminder without its tags. gc writes the message
+// id below the body, so the last id line is gc's.
 func isReminder(text, space, id string) bool {
 	if !strings.HasPrefix(text, reminderHeader+space+":\n") {
 		return false
 	}
-	ids := idLines(text)
-	return len(ids) > 0 && ids[len(ids)-1] == id
-}
-
-// idLines lists the message ids that lines of a text name, in order. A tool
-// that opens a file can number its lines.
-func idLines(text string) []string {
-	var ids []string
+	last := ""
 	for line := range strings.Lines(text) {
-		line = strings.TrimLeft(strings.TrimRight(line, "\r\n"), "0123456789 \t→|")
-		if named, ok := strings.CutPrefix(line, reminderID); ok {
-			id, _, _ := strings.Cut(named, " (in thread ")
-			ids = append(ids, id)
+		if named, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), reminderID); ok {
+			last, _, _ = strings.Cut(named, " (in thread ")
 		}
 	}
-	return ids
+	return last == id
 }
