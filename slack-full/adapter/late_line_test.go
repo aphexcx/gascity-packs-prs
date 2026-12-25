@@ -262,14 +262,140 @@ func TestEveryMarkTheAdapterWritesIsKnown(t *testing.T) {
 	if got := markLateLine(ts, digest(5*time.Minute), written.Add(2*time.Hour)); got != digest(2*time.Hour) {
 		t.Errorf("a digest marked again = %q", got)
 	}
-	// A message that is only a file has no text of its own to stand behind the mark.
-	for _, anchor := range []string{"", "[reply in thread 1.000001]"} {
-		post := func(body string) string {
-			text, _, _, _, _ := composeChannelReminderText(channelReminderParts{anchor: anchor, body: body, files: "a file", ts: ts, channelID: "C1"}, "", "", 0)
-			return text
+}
+
+// The mark stands between what comes before a line and the line itself. What the
+// line begins with, or that it is only a file, does not make its late copy another
+// line (gp-xfnj3): else a copy that landed is posted again and called lost.
+func TestALateLineIsTheSameLineWhateverItBeginsWith(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ts, now := slackTSFromTime(written), written.Add(5*time.Minute)
+	lead, _ := lateMark(written, now, lateLineAdvice)
+	_, addressed := parseHandlePrefix("@mayor \n\nplease restart", "@")
+	if addressed != "\n\nplease restart" {
+		t.Fatalf("the line's own text = %q, want it to begin with the blank line", addressed)
+	}
+	for name, p := range map[string]channelReminderParts{
+		"a blank line first":             {body: addressed},
+		"many blank lines first":         {body: "\n\n\n\nplease restart"},
+		"a blank line first, and a file": {body: addressed, files: "a file"},
+		"a file alone":                   {files: "a file"},
+		"blanks and a file":              {body: " \n ", files: "a file"},
+		"text and a file":                {body: "please restart", files: "a file"},
+		"somebody else's mark, a file":   {body: strings.TrimSuffix(markLateLine(slackTSFromTime(written.Add(-time.Hour)), "", now), "\n"), files: "a file"},
+	} {
+		for _, before := range []channelReminderParts{{}, {anchor: "[reply in thread 1.000001]"}, {preamble: "an earlier message\n"}} {
+			for _, peers := range []string{"", "a peer's line"} {
+				post := func(body string) string {
+					text, _, _, _, _ := composeChannelReminderText(channelReminderParts{anchor: before.anchor, preamble: before.preamble, body: body, files: p.files, ts: ts, channelID: "C1"}, peers, "", 0)
+					return text
+				}
+				first, late := post(p.body), post(markLateLine(ts, p.body, now))
+				if strings.Count(late, lead) != 1 || lineDigest(late) != lineDigest(first) {
+					t.Errorf("%s, behind %q %q %q: the late copy %q is another line than %q", name, peers, before.anchor, before.preamble, late, first)
+				}
+				// The hold loop marks the whole text of a line that is ready to post.
+				if held := markLateLine(ts, first, now); lineDigest(held) != lineDigest(first) {
+					t.Errorf("%s, held, behind %q %q %q: %q is another line than %q", name, peers, before.anchor, before.preamble, held, first)
+				}
+			}
 		}
-		if late := post(markLateLine(ts, "", written.Add(5*time.Minute))); !strings.Contains(late, lateLineLead) || lineDigest(late) != lineDigest(post("")) {
-			t.Errorf("a file alone, anchor %q: the late copy %q is another line than %q", anchor, late, post(""))
+	}
+	if lineDigest(markLateLine(ts, addressed, now)) == lineDigest("please restart") {
+		t.Error("two texts that differ in their blank lines look like one")
+	}
+}
+
+// earlierInThread is what a reply shows of its thread, longer than the marks of
+// two lines.
+var earlierInThread = "Thread context (9 earlier messages):\n" + strings.Repeat("@example: an earlier message of this thread\n", 9) + "\n---\n\n"
+
+// The reminder budget measures a line without its mark (gp-xfnj3). Else a late
+// copy has room for less of its thread, of its peers' lines or of the reply how-to
+// than the copy before it. That makes it another line: it is posted again although
+// the first copy landed, and it is called lost.
+func TestTheLateMarkTakesNoRoomInTheBudget(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ts := slackTSFromTime(written)
+	for name, post := range map[string]func(budget int, body string) string{
+		"a reply in a thread": func(budget int, body string) string {
+			text, _, _, _, _ := composeChannelReminderText(channelReminderParts{anchor: "[reply in thread 1.000001]", preamble: earlierInThread, body: body, files: "a file"}, "a peer's line", "the reply how-to", budget)
+			return text
+		},
+		"a line behind lines of peers": func(budget int, body string) string {
+			peers := []peerContextItem{{Label: "example", TS: "1.000001", Text: "the first"}, {Label: "example", TS: "1.000002", Text: "the second"}, {Label: "example", TS: "1.000003", Text: "the third"}}
+			text, _ := peerRecovery(config{reminderTextBudget: budget, peerContext: newPeerContextBuffer()}, "C1", body, peers)
+			return text
+		},
+	} {
+		var others []int
+		for budget := 200; budget < 1000; budget++ {
+			first := lineDigest(post(budget, lateLineText))
+			for _, age := range []time.Duration{5 * time.Minute, 26 * time.Hour} {
+				if lineDigest(post(budget, markLateLine(ts, lateLineText, written.Add(age)))) != first {
+					others = append(others, budget)
+					break
+				}
+			}
+		}
+		if len(others) > 0 {
+			t.Errorf("%s: the late copy is another line at %d of 800 budgets, from %d to %d", name, len(others), others[0], others[len(others)-1])
+		}
+	}
+}
+
+// The same on the road itself: nobody vouched for the first copy of a buffered
+// reply, and the hold loop puts the line together again, now with a mark.
+func TestAHeldReplyShowsTheThreadItsFirstCopyShowed(t *testing.T) {
+	withBudget := func(budget int) (config, *gcRouterStub) {
+		cfg, gc := lateLineConfig(t, "full")
+		cfg.reminderTextBudget, cfg.replyHelp = budget, newOncePerChannel()
+		if err := installInboundRecovery(&cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg, gc
+	}
+	reply := testPending("C1", "", lateLineText)
+	reply.inbound.ReplyToMessageID = "1700000000.000100"
+	reply.threadAnchor, reply.preamble, reply.body = "[reply in thread 1700000000.000100]", earlierInThread, lateLineText
+	for _, budget := range []int{350, 450, 500, 550, 600, 650, 750} {
+		// Not late yet, and late for the hold loop, which looks 20 seconds on.
+		reply.inbound.ProviderMessageID = slackTSFromTime(time.Now().Add(-lateLineAge + 18*time.Second))
+		cfg, gc := withBudget(budget)
+		if err := deliverCoalescedBatch(cfg, "C1", []pendingChannelInbound{reply}); err != nil {
+			t.Fatal(err)
+		}
+		first := onlyInbound(t, gc)
+		cfg, gc = withBudget(budget)
+		late := sendHeld(t, cfg, gc, func(r *inboundRecovery) error { return r.hold(reply, deliveryReceipt{}, false) })
+		if strings.Contains(first, lateLineLead) || strings.Count(late, lateLineLead) != 1 {
+			t.Fatalf("budget %d: the first copy %q and the held one %q, want a mark on the second only", budget, first, late)
+		}
+		if lineDigest(late) != lineDigest(first) {
+			t.Errorf("budget %d: the held copy is another line, %d bytes with its mark after %d", budget, len(late), len(first))
+		}
+	}
+}
+
+// A digest is given the reply how-to by its length without the marks of its lines.
+func TestTheMarksOfADigestDoNotPushOutTheReplyHowTo(t *testing.T) {
+	for budget := 250; budget <= 700; budget += 50 {
+		howTo := func(age time.Duration) bool {
+			cfg, gc := lateLineConfig(t, "full")
+			cfg.reminderTextBudget, cfg.replyHelp = budget, newOncePerChannel()
+			written := time.Now().Add(-age)
+			batch := []pendingChannelInbound{testPending("C1", slackTSFromTime(written), lateLineText), testPending("C1", slackTSFromTime(written.Add(time.Second)), "and the other one")}
+			if err := deliverCoalescedBatch(cfg, "C1", batch); err != nil {
+				t.Fatal(err)
+			}
+			got := onlyInbound(t, gc)
+			if want := map[bool]int{true: 2}[age > lateLineAge]; strings.Count(got, lateLineLead) != want {
+				t.Fatalf("digest = %q, want %d marks", got, want)
+			}
+			return strings.Contains(got, replyHelpBlock(cfg, "C1"))
+		}
+		if first, late := howTo(time.Minute), howTo(26*time.Minute); first != late {
+			t.Errorf("budget %d: the reply how-to is in the first copy: %t, in the late one: %t", budget, first, late)
 		}
 	}
 }

@@ -226,6 +226,13 @@ type ChangeState struct {
 	QueuedAt  time.Time `json:"queued_at,omitzero"`
 	QueuedFor []string  `json:"queued_for,omitempty"`
 	RepeatOf  string    `json:"repeat_of,omitempty"`
+	// UnansweredAt marks a change in doubt: a POST of its current life got no
+	// clear answer, so the agent may have the message or not. It is when the
+	// adapter first learned so. Each POST after it follows a look at the
+	// agent's log and is marked as a possible repeat. An unresolved change keeps
+	// it for the operator, unless its sender withdrew it, and a replay clears it.
+	// An older reader ignores it and ends the change as an interrupted POST.
+	UnansweredAt time.Time `json:"unanswered_at,omitzero"`
 	// Fragment marks a change gc answered, on any POST of its current life,
 	// that a fragment of the message is in a terminal ("partial", or "held"
 	// with a "partial" member). Such a change is not POSTed after its fourth

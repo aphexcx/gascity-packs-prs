@@ -46,7 +46,8 @@ printf '%s\n' "$result" | jq -r '
     (if .never_silent then "Never silent: \(.never_silent | tojson)" else empty end),
     "Backlog: \(.backlog // 0); pending: \(.pending // 0); unresolved: \(.unresolved // 0); unrecorded: \(.unrecorded // 0); quarantine: \(.quarantine // 0)" +
         (if .stuck != null then "; stuck: \(.stuck)" else "" end) +
-        (if (.queued // 0) > 0 then "; queued: \(.queued) of the pending (held by gc for the agent, not lost)" else "" end),
+        (if (.queued // 0) > 0 then "; queued: \(.queued) of the pending (held by gc for the agent, not lost)" else "" end) +
+        (if (.unanswered // 0) > 0 then "; unanswered: \(.unanswered) of the pending (gc gave no answer; the adapter looks for proof and posts again)" else "" end),
     (if .subscription_retry then "Subscription retry: \(.subscription_retry | tojson)" else empty end),
     "Counters:", ((.counters // {}) | to_entries | sort_by(.key)[] | "  \(.key): \(.value)"),
     "Deliveries (only unresolved IDs can be resolved):",
@@ -57,6 +58,7 @@ printf '%s\n' "$result" | jq -r '
         (if waiting and (.next_attempt // "") != "" then "; next attempt \(.next_attempt)" else "" end) +
         (if waiting and .created != null then "; posts \(.attempts // 0)" else "" end) +
         (if .queued_at then "; held in the gc queue since \(.queued_at)" else "" end) +
+        (if .unanswered_at then "; a POST got no answer from gc at \(.unanswered_at)" else "" end) +
         (if .repeat then "; posted again, marked as a possible repeat" else "" end) +
         (if .raised then "; raised \(.raised)" + (if .raised_to then " to \(.raised_to)" else "" end) else "" end) +
         (if .raised_end then "; ended mail \(.raised_end)" else "" end) +

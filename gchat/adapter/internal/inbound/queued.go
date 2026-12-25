@@ -191,9 +191,7 @@ func (p *Processor) settle(judged *ledger.ChangeState, v verdict) error {
 			return err
 		}
 		return p.updateQueued(judged, func(l *ledger.Ledger, c *ledger.ChangeState) {
-			l.Counters["turns:"+c.Space]++
-			c.Status, c.Reason, c.Cause = "committed", "delivered", ""
-			c.QueuedAt, c.QueuedFor, c.NoticeAt = time.Time{}, nil, now
+			shownDelivered(l, c, now)
 		})
 	case !now.Before(c.Created.Add(p.opts.RetryBound)):
 		return p.unresolved(c.ID, reasonQueuedUnseen)
@@ -226,7 +224,7 @@ func (p *Processor) updateQueued(judged *ledger.ChangeState, fn func(*ledger.Led
 	})
 }
 
-// repeatLine opens the second copy of a message, above the sender's frame,
+// repeatLine opens a further copy of a message, above the sender's frame,
 // where no sender can write.
 func repeatLine(l *ledger.Ledger, c *ledger.ChangeState) string {
 	at := c.ActAt
@@ -237,27 +235,39 @@ func repeatLine(l *ledger.Ledger, c *ledger.ChangeState) string {
 	if at.IsZero() {
 		sent = "received " + c.Created.UTC().Format(time.RFC3339)
 	}
-	return "[possible repeat] The message below, " + sent + ", may be a repeat: it was queued once before, and no session log showed that it arrived.\n"
+	before := "it was queued once before, and no session log showed"
+	if c.RepeatOf == "" {
+		before = "it was posted before, gc did not answer, and nothing showed"
+	}
+	return "[possible repeat] The message below, " + sent + ", may be a repeat: " + before + " that it arrived.\n"
 }
 
 // seat names the agent gc routes a space to. It is empty when that is the
 // identity's own agent, when nothing is bound, and when gc does not say.
 func (p *Processor) seat(ctx context.Context, l *ledger.Ledger, space string) string {
-	s := l.Spaces[space]
-	if s == nil || s.Kind == "" {
+	conv, known := p.conversation(l, space)
+	if !known {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, seatTimeout)
 	defer cancel()
-	identity := p.opts.Config.Identity()
-	name, err := p.opts.GC.Seat(ctx, wire.Conversation{ScopeID: p.opts.Config.Secrets.CityName, Provider: "gchat",
-		AccountID: identity.Name, ConversationID: space, Kind: s.Kind})
+	name, err := p.opts.GC.Seat(ctx, conv)
 	if err != nil {
 		p.opts.Logger.Warn("inbound delivery raise goes to the identity's agent; gc did not name the room's seat", "space", space)
 		return ""
 	}
-	if name == cmp.Or(identity.Agent, "mayor") {
+	if name == cmp.Or(p.opts.Config.Identity().Agent, "mayor") {
 		return ""
 	}
 	return name
+}
+
+// conversation is gc's name for a space whose kind is known.
+func (p *Processor) conversation(l *ledger.Ledger, space string) (wire.Conversation, bool) {
+	s := l.Spaces[space]
+	if s == nil || s.Kind == "" {
+		return wire.Conversation{}, false
+	}
+	return wire.Conversation{ScopeID: p.opts.Config.Secrets.CityName, Provider: "gchat",
+		AccountID: p.opts.Config.Identity().Name, ConversationID: space, Kind: s.Kind}, true
 }

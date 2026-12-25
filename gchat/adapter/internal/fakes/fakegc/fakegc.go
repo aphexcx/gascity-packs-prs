@@ -66,6 +66,7 @@ type Server struct {
 	published     []wire.PublishRequest
 	transcripts   map[string]*transcriptEntry
 	dedup         map[string]wire.InboundResponse
+	recorded      map[string]bool
 	receiptKeys   map[string]string
 	receiptCities map[string]string
 	concludedAt   map[string]time.Time
@@ -75,7 +76,7 @@ func New(t testing.TB) *Server {
 	t.Helper()
 	s := &Server{Now: time.Now, Receipts: map[string]wire.ReceiptResponse{},
 		Bindings:      map[wire.Conversation]string{},
-		registrations: map[string]wire.Registration{}, dedup: map[string]wire.InboundResponse{},
+		registrations: map[string]wire.Registration{}, dedup: map[string]wire.InboundResponse{}, recorded: map[string]bool{},
 		receiptKeys: map[string]string{}, receiptCities: map[string]string{}, concludedAt: map[string]time.Time{},
 		transcripts: map[string]*transcriptEntry{}, client: &http.Client{Timeout: 30 * time.Second}}
 	s.http = httptest.NewServer(http.HandlerFunc(s.serve))
@@ -222,6 +223,17 @@ func decode(w http.ResponseWriter, r *http.Request, value any) bool {
 		return false
 	}
 	return true
+}
+
+// inboundAnswer is gc's whole answer to a POST: the routing result, untagged,
+// beside the delivery. Duplicate says that gc's transcript already had the
+// message, which a restart of gc does not change. gc answers a repeat of a
+// message it has delivered with no_route, and only these two fields tell that
+// from a conversation nobody is bound to.
+type inboundAnswer struct {
+	wire.InboundResponse
+	TargetAgentName string
+	Duplicate       bool
 }
 
 // receiptResponse is the HTTP shape; the wire package's value-shaped fixture
@@ -462,7 +474,7 @@ func (s *Server) serveExtmsg(w http.ResponseWriter, r *http.Request, city, path 
 				s.receiptCities[id] = city
 				s.concludedAt[id] = s.now()
 			}
-			respond(w, 200, previous)
+			respond(w, 200, inboundAnswer{previous, s.target(message.Conversation), true})
 			return
 		}
 		if s.fanouts == nil {
@@ -496,7 +508,13 @@ func (s *Server) serveExtmsg(w http.ResponseWriter, r *http.Request, city, path 
 			s.concludedAt[id] = s.now()
 		}
 		s.dedup[key] = response
-		respond(w, 200, response)
+		if answer.Status == "no_route" {
+			respond(w, 200, inboundAnswer{InboundResponse: response})
+			return
+		}
+		repeated := s.recorded[key]
+		s.recorded[key] = true
+		respond(w, 200, inboundAnswer{response, s.target(message.Conversation), repeated})
 	case path == "bindings" && r.Method == http.MethodGet:
 		q := r.URL.Query()
 		if q.Get("scope_id") != city || q.Get("provider") == "" || q.Get("account_id") == "" || q.Get("kind") == "" || q.Get("conversation_id") == "" {
@@ -524,6 +542,15 @@ func (s *Server) serveExtmsg(w http.ResponseWriter, r *http.Request, city, path 
 	default:
 		fail(w, 404, "route not found")
 	}
+}
+
+// target names the agent a conversation is routed to: its seat, or the city's
+// default route.
+func (s *Server) target(c wire.Conversation) string {
+	if seat := s.Seats[c.ConversationID]; seat != "" {
+		return seat
+	}
+	return "example-agent"
 }
 
 func registrationKey(city, provider, account string) string {

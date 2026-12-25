@@ -472,6 +472,22 @@ class ProxyCommandsTest(ProxyFixture):
         self.assertIn("unresolved", lost)
         self.assertNotIn("held in", lost)
 
+    def test_status_text_tells_an_unanswered_message_from_one_that_stopped(self):
+        self.respond("/status", {"health": {"state": "ready"}, "pending": 1, "unresolved": 1, "unanswered": 1,
+            "deliveries": [{"id": "waiting-id", "status": "intent", "reason": "gc did not answer the POST", "cause": "unanswered",
+                            "unanswered_at": "2026-11-10T20:22:58Z", "attempts": 3, "next_attempt": "2026-11-10T20:24:02Z", "created": "2026-11-10T20:20:58Z"},
+                           {"id": "ended-id", "status": "unresolved", "reason": "not delivered within the retry bound", "cause": "draft_deferred",
+                            "unanswered_at": "2026-11-09T20:22:58Z"}]})
+        result = self.run_command("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("unanswered: 1 of the pending (gc gave no answer; the adapter looks for proof and posts again)", result.stdout)
+        waiting, = [line for line in result.stdout.splitlines() if "waiting-id" in line]
+        ended, = [line for line in result.stdout.splitlines() if "ended-id" in line]
+        for want in ("intent", "a POST got no answer from gc at 2026-11-10T20:22:58Z", "posts 3", "next attempt 2026-11-10T20:24:02Z"):
+            self.assertIn(want, waiting)
+        for want in ("unresolved", "cause draft_deferred", "a POST got no answer from gc at 2026-11-09T20:22:58Z"):
+            self.assertIn(want, ended)
+
     def test_status_text_names_window_and_held_acts(self):
         self.respond("/status", {"health": {"state": "ready"}, "coalesce_window": "8s", "held_acts": 3})
         result = self.run_command("status")
