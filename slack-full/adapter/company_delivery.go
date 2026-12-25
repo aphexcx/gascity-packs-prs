@@ -2584,6 +2584,11 @@ func sweepEligible(r *IngressReceipt, now time.Time, window time.Duration) bool 
 		if td.waiting() && !now.Before(td.RetryAt) {
 			return true
 		}
+		// A try that ended before a post planned no next one. The line holds the
+		// newer ones, so it does not wait for the stale window.
+		if td.Status == companyTargetPending && td.Waited && td.RequestID == "" && !td.waiting() {
+			return true
+		}
 	}
 	if r.UpdatedAt.IsZero() {
 		return true
