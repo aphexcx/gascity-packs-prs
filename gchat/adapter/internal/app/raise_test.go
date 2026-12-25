@@ -71,6 +71,42 @@ func TestDeliveryRaiseUsesTheNotifyHookAndReportsItsFailure(t *testing.T) {
 	}
 }
 
+// A mail about a waiting message goes to the seat that owns its room. A seat
+// that takes no mail costs nobody the news: the identity's agent gets it. A
+// mail that timed out may have gone out, so no second agent gets it.
+func TestDeliveryRaiseGoesToTheRoomsSeat(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, to string
+		want             []string
+		err              error
+	}{
+		{"the seat takes it", "", "front-desk", []string{"mail:front-desk"}, nil},
+		{"the seat has no mailbox", `[ "$1:$3" != mail:front-desk ] || exit 1`, "front-desk", []string{"mail:front-desk", "mail:support"}, nil},
+		{"the mail times out", `[ "$1:$3" != mail:front-desk ] || exec sleep 5`, "front-desk", []string{"mail:front-desk"}, inbound.RaiseFailure("mail_timeout")},
+		{"no seat", "", "", []string{"mail:support"}, nil},
+		{"the wake names the seat too", "NOTIFIED=false", "front-desk", []string{"mail:front-desk", "session:front-desk"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			calls := filepath.Join(dir, "calls")
+			script := "#!/bin/sh\nNOTIFIED=true\necho \"$1:$3\" >> '" + calls + "'\n" + tc.script + "\necho '{\"ok\":true,\"notified\":'$NOTIFIED'}'\n"
+			if err := os.WriteFile(filepath.Join(dir, "gc"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("GC_BIN", filepath.Join(dir, "gc"))
+			opts := Options{}
+			if tc.err != nil {
+				opts.mailTimeout = 2 * time.Second
+			}
+			err := raiseApp(opts).raiseDelivery(t.Context(), inbound.Raise{ID: "spaces/AAAA/messages/BBBB", Body: "body", To: tc.to})
+			b, _ := os.ReadFile(calls)
+			if got := strings.Fields(string(b)); err != tc.err || !slices.Equal(got, tc.want) {
+				t.Fatalf("calls %q, %v; want %q, %v", got, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
 // gp-dl26, ruling E and self-review r1 MINOR-1: a mail that says the message
 // ended has its own dedup key, never the waiting mail's; gc drops a mail
 // whose key is still live. gp-t542: a replay's life has keys of its own, so a

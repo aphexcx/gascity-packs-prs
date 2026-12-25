@@ -226,14 +226,29 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// raiseDelivery mails the identity's agent about one stuck or unresolved
-// inbound delivery, the way the notifier sends, but synchronously: the
+// raiseDelivery mails about one stuck or unresolved inbound delivery: the
+// seat that owns the room when the mail names one and gc takes the mail for
+// it, else the identity's agent. A mail that timed out may have been sent, so
+// it is tried again to the same seat, under the same dedup key.
+func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error {
+	agent := a.cfg.Identity().Agent
+	if r.To != "" && r.To != agent {
+		err := a.mailDelivery(ctx, r, r.To)
+		if err != inbound.RaiseFailure("mail_exit") {
+			return err
+		}
+		a.log.Warn("the room's seat takes no mail; the identity's agent gets it", "change", r.ID)
+	}
+	return a.mailDelivery(ctx, r, agent)
+}
+
+// mailDelivery sends the way the notifier does, but synchronously: the
 // processor records the raise only when this returns nil. The dedup key is
 // inbound.Raise.DedupKey under the city and identity: one per life of the
 // change and kind of mail, so a send whose result was lost is one mail at gc,
 // a mail that says the message ended has its own key, and a replay's mails
 // are never dropped for a key of the life before it.
-func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error {
+func (a *application) mailDelivery(ctx context.Context, r inbound.Raise, agent string) error {
 	const mailTimeout = 120 * time.Second
 	const wakeTimeout = 60 * time.Second
 	mailLimit, wakeLimit := a.opts.mailTimeout, a.opts.wakeTimeout
@@ -255,7 +270,7 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 	if bin == "" {
 		bin = "gc"
 	}
-	cmd := exec.CommandContext(mailCtx, bin, "mail", "send", identity.Agent, "--dedup", key, "--notify", "--json", "-s", subject, "-m", r.Body)
+	cmd := exec.CommandContext(mailCtx, bin, "mail", "send", agent, "--dedup", key, "--notify", "--json", "-s", subject, "-m", r.Body)
 	// A descendant can outlive gc with an inherited output descriptor.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
@@ -284,7 +299,7 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 		}
 		wakeCtx, cancelWake := context.WithTimeout(ctx, wakeLimit)
 		defer cancelWake()
-		if err := exec.CommandContext(wakeCtx, bin, "session", "nudge", identity.Agent, "gchat: a delivery notice is waiting in your mail").Run(); err != nil {
+		if err := exec.CommandContext(wakeCtx, bin, "session", "nudge", agent, "gchat: a delivery notice is waiting in your mail").Run(); err != nil {
 			if wakeCtx.Err() == context.DeadlineExceeded {
 				return inbound.RaiseFailure("wake_timeout")
 			}

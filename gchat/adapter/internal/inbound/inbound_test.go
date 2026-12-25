@@ -535,8 +535,12 @@ func TestReceiptUncertaintyIsNeverReposted(t *testing.T) {
 			handle(t, f, ev)
 			ev.PubSubID = "again"
 			handle(t, f, ev)
-			if f.l.Unresolved[messageName] == nil || f.l.Changes[messageName].Status != "unresolved" || len(f.gc.Inbound()) != 1 {
-				t.Fatalf("uncertainty: %+v", f.l.Changes[messageName])
+			want := "unresolved"
+			if state == "pending_conclusion" {
+				want = "pending" // held: gc has it queued (queued_test.go)
+			}
+			if c := f.l.Changes[messageName]; c.Status != want || (f.l.Unresolved[messageName] != nil) != (want == "unresolved") || len(f.gc.Inbound()) != 1 {
+				t.Fatalf("uncertainty: %+v", c)
 			}
 		})
 	}
