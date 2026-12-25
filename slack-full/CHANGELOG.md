@@ -41,6 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`scripts/slack_tail.py` knows no user id of its own** (gp-xeupq). With
+  `ALLOW` or `WITHHOLD` set it needs `ME_ID`, your bot's Slack user id, to say
+  whether a hidden message tags the bot. Without it the script says so in one
+  line and exits with 2 before it reads anything. A plain read needs no `ME_ID`.
+- **Example values in three more places** (gp-xeupq): the help text of
+  `slack_chat_bind.py`, the figures of the tilde example in the `slack-v0`
+  prompt fragment, and the output keys of `replay_minimal_injections.py`, which
+  are now `short_bytes` and `short_compact_bytes`.
 - **Seats cannot wake each other for ever in one thread** (gp-oyjry). After
   three posts in a row that woke seats as `peer_input` in one thread, the next
   live tag wakes nobody until a human writes there; the post itself is not

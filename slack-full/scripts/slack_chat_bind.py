@@ -30,7 +30,7 @@ def main(argv: list[str]) -> int:
         description="Bind a Slack conversation to one or more named gc sessions",
     )
     parser.add_argument("--kind", required=True, choices=("dm",))
-    parser.add_argument("conversation_id", help="Slack channel/DM id (e.g. D0B0TTS550F)")
+    parser.add_argument("conversation_id", help="Slack channel/DM id (e.g. D0EXAMPLE1)")
     parser.add_argument("session_name", nargs="+", help="gc session name or id")
     args = parser.parse_args(argv)
 

@@ -5,6 +5,7 @@
 # ALLOW (env, comma list of author substrings): when set, any author NOT matching prints only a mention test
 #   (the peer-lane withhold of DO-NOT 278 as an allow-list; the author string itself is printed, never the text).
 # WITHHOLD (env, comma list): authors matching print only the mention test (a deny-list; used when ALLOW is unset).
+# ME_ID (env): the Slack user id that the mention test looks for. ALLOW and WITHHOLD need it; a plain read does not.
 import json, os, subprocess, sys
 from slack_redact import redact_text
 
@@ -12,6 +13,12 @@ conv = sys.argv[1]
 th = sys.argv[2] if len(sys.argv) > 2 else '-'
 n = int(sys.argv[3]) if len(sys.argv) > 3 else 3
 label = sys.argv[4] if len(sys.argv) > 4 else ''
+allow = [w.lower() for w in os.environ.get('ALLOW', '').split(',') if w]
+withhold = [w.lower() for w in os.environ.get('WITHHOLD', '').split(',') if w]
+me = os.environ.get('ME_ID', '').strip()
+if (allow or withhold) and not me:
+    print("slack_tail.py: set ME_ID to your bot's Slack user id: ALLOW and WITHHOLD print whether a hidden message tags it", file=sys.stderr)
+    sys.exit(2)
 def read_page(oldest=None):
     # One gc slack read; returns (dict-or-None, stderr tail).
     # Channel mode: the newest 200 (the pack's documented semantics). Thread mode: 1000, because a 200-item thread page is
@@ -63,9 +70,6 @@ if th != '-' and isinstance(d, dict):
         msgs.extend(fresh)
         pages += 1
     msgs.sort(key=lambda m: float(m.get('ts') or 0))
-allow = [w.lower() for w in os.environ.get('ALLOW', '').split(',') if w]
-withhold = [w.lower() for w in os.environ.get('WITHHOLD', '').split(',') if w]
-me = os.environ.get('ME_ID', 'U0EXAMPLEBOT')
 print('=== %s (%s %s) total=%d, last %d ===' % (label, conv, th, len(msgs), n))
 for m in msgs[-n:]:
     a = str(m.get('author') or m.get('user') or m.get('user_id') or '')
