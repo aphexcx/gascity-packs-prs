@@ -72,8 +72,8 @@ func TestAMessageBothSeeIsToldOnceForGood(t *testing.T) {
 		both.Go(func() { answers[0], _ = first.Tell(context.Background(), m, "users/1", first.Peers()) })
 		both.Go(func() { answers[1], _ = second.Tell(context.Background(), m, "users/2", second.Peers()) })
 		both.Wait()
-		if answers[0] == answers[1] {
-			t.Fatalf("message %d: told by both or by none: %v", i, answers)
+		if !answers[0] || answers[1] {
+			t.Fatalf("message %d: not told by the first account alone: %v", i, answers)
 		}
 		// An edit, a deletion and a repeated delivery ask again.
 		if tell(t, first, "users/1", m) != answers[0] || tell(t, second, "users/2", m) != answers[1] {
@@ -123,6 +123,85 @@ func TestTheAccountItIsMeantForTellsIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A message for nobody, seen by the second account first.
+func TestTheSecondAccountLeavesAnOpenMessageToTheFirst(t *testing.T) {
+	open := Message{Name: message, Thread: thread}
+	for _, tc := range []struct {
+		name    string
+		prepare func(first, second *Book, m *Message)
+		answers time.Duration // when the first account asks; 0: never
+		told    bool          // by the second
+		atOnce  bool
+	}{
+		{"the first is in time", nil, 500 * time.Millisecond, false, false},
+		{"both are tagged", func(_, _ *Book, m *Message) { m.Tagged = []string{"users/1", "users/2"} }, 500 * time.Millisecond, false, false},
+		{"the first is too slow", nil, yieldFor + time.Second, true, false},
+		{"the first is down", nil, 0, true, false},
+		{"the second wrote in the thread last", func(_, second *Book, _ *Message) {
+			second.Wrote("", thread, time.Unix(200, 0), second.Peers())
+		}, 0, true, true},
+		{"the first is not in the room", func(first, _ *Book, _ *Message) {
+			a := account("one", "users/1")
+			a.Spaces = []string{"spaces/another"}
+			if err := first.Announce(a); err != nil {
+				t.Error(err)
+			}
+		}, 0, true, true},
+		{"the first hears only tags there", func(first, _ *Book, _ *Message) {
+			a := account("one", "users/1")
+			a.Mentions = []string{"spaces/room"}
+			if err := first.Announce(a); err != nil {
+				t.Error(err)
+			}
+		}, 0, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			first, second := two(t)
+			m := open
+			if tc.prepare != nil {
+				tc.prepare(first, second, &m)
+			}
+			late := make(chan bool, 1)
+			if tc.answers != 0 {
+				go func() {
+					time.Sleep(tc.answers)
+					late <- tell(t, first, "users/1", m)
+				}()
+			}
+			start := time.Now()
+			if told := tell(t, second, "users/2", m); told != tc.told {
+				t.Fatalf("the second account tells it: %v", told)
+			}
+			if waited := time.Since(start); tc.atOnce != (waited < 400*time.Millisecond) {
+				t.Fatalf("it waited %s", waited)
+			}
+			if tc.answers != 0 && <-late == tc.told {
+				t.Fatal("told twice, or by nobody")
+			}
+		})
+	}
+}
+
+func TestASlowMomentDoesNotEndTheWaiting(t *testing.T) {
+	t.Parallel()
+	first, second := two(t)
+	next := func(i int) Message { return Message{Name: fmt.Sprintf("spaces/room/messages/n%d", i)} }
+	if !tell(t, second, "users/2", next(1)) {
+		t.Fatal("nobody told the message the first account was too slow for")
+	}
+	tell(t, first, "users/1", next(2)) // it is back
+	if tell(t, second, "users/2", next(2)) {
+		t.Fatal("told twice")
+	}
+	done := make(chan bool, 1)
+	go func() { done <- tell(t, second, "users/2", next(3)) }()
+	time.Sleep(300 * time.Millisecond)
+	if !tell(t, first, "users/1", next(3)) || <-done {
+		t.Fatal("the second account did not wait again")
 	}
 }
 

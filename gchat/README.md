@@ -342,9 +342,11 @@ The commands printed in the second account's turns and mails carry its name.
 
 **A message both accounts see** reaches the city once, and its edits and
 deletions go the same way. The account it is meant for tells it: the one it
-tags, or else the one that last wrote in its thread. Otherwise the first to see
-it does. If the account it is meant for is down, the other tells it after three
-seconds. What one account writes or reacts is not told by the other. A space set
+tags, or else the one that last wrote in its thread. A message for neither, or
+for both, is the first account's, so one room is not answered under two names.
+If the account it is meant for does not take it within three seconds, the other
+tells it. Those seconds are for a gap, not a way to choose: where the second
+account is meant to speak in a room, take the first one out of that room. What one account writes or reacts is not told by the other. A space set
 to `mentions` for one account leaves its other messages to the other account.
 
 **What the two share** is the folder `<city>/.gc/gchat-accounts`: the services'
