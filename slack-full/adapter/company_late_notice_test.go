@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -403,5 +404,31 @@ func TestFailureReplyForAnUnknownEnd(t *testing.T) {
 		if got := endedUnknown(&IngressReceipt{Targets: tc.targets}); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// The harness ends a test only when the notices it started are on record: they run
+// beside the delivery, and write into the test's folder.
+func TestHarnessWaitsForTheNotices(t *testing.T) {
+	var told atomic.Bool
+	t.Run("a line ends, and the mail about it is slow", func(t *testing.T) {
+		gc, srv := newPasteGC(t, func(int, string, string) string { return "session is closed: gc-1" })
+		h := newPersonRetryHarness(t, srv.URL, gc)
+		over := make(chan struct{})
+		defer close(over)
+		h.gw.sendLateNotice = func(context.Context, lateNotice) error {
+			<-over // the mail is still under way when the test's last line is done
+			time.Sleep(100 * time.Millisecond)
+			told.Store(true)
+			return nil
+		}
+		origin := ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: slackTSFromTime(h.now())}
+		if _, handled := h.admitViaHandler(t, humanMessage(origin.TS, "order twelve more"), 0); !handled {
+			t.Fatal("the line was not admitted")
+		}
+		waitFor(t, "the line's end", func() bool { return h.status(t, origin) == ingressStatusFailed })
+	})
+	if !told.Load() {
+		t.Error("the test was over while the notice was still under way")
 	}
 }
