@@ -654,6 +654,12 @@ line:
 - **gc says it pasted the text**, but not that it was submitted. It is never
   posted again, and holds no newer line back.
 
+A person's line that could not go to the session when it came keeps its place in
+company rooms, DMs and group DMs: the newer ones wait until its end is known,
+also while it has no session yet and while gc has a post of it. A line that goes
+out at once holds nothing. If gc takes a newer one and then refuses the older, the
+older lands later and says when it was written.
+
 A look reads gc's own queue (`.gc/nudges/state.json`), then the session's input
 line, then its transcript. Found in the transcript, the line is delivered. Found
 nowhere, it is posted again. "Nowhere" also needs that no pasted text stands in

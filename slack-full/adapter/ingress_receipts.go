@@ -239,6 +239,12 @@ type TargetDelivery struct {
 	MayBeInPane bool      `json:"may_be_in_pane,omitempty"`
 	Unsure      bool      `json:"unsure,omitempty"`
 	BehindCut   bool      `json:"behind_cut,omitempty"`
+	// Waited: a person's line could not go to the session when it came. It stood
+	// behind an older one, or a try of it did not get it there. From then on it
+	// holds the newer lines until its end is known, also while gc has a post of
+	// it (holdsNewerLines). A line that went out at once holds nothing in that
+	// time: most land, and each would add gc's whole answer time to the next.
+	Waited bool `json:"waited,omitempty"`
 	// Agent is the directory agent name for this target, recorded so the
 	// current-turn pointer can be rewritten on redrive without recomputing
 	// the route. Empty for a failed-unbound record.

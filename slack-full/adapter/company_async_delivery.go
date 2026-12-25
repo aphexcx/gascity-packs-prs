@@ -327,6 +327,9 @@ func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydrat
 			// Whatever ended it, an earlier copy may stand behind a cut.
 			td.Detail = companyDetailUnknownPrefix + td.Detail
 		}
+		if td.Status == companyTargetPending && td.RequestID == "" {
+			td.keepPlace() // this pass did not get the line to the session
+		}
 		results[k] = td
 	}
 	if err := g.commitReceipt(r, func(cur *IngressReceipt) {

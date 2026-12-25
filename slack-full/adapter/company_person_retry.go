@@ -76,6 +76,10 @@ func (td TargetDelivery) waiting() bool {
 	return td.Status == companyTargetPending && (!td.RetryAt.IsZero() || td.postUnanswered())
 }
 
+// lookedFor reports a target whose next step is a look for its last post. A post
+// under way has no known end either, but no look planned.
+func (td TargetDelivery) lookedFor() bool { return td.postUnanswered() && !td.RetryAt.IsZero() }
+
 // endOfPaste sorts gc's failure of an accepted message. A company bot's line
 // keeps the one try it had, unless gc ran out of time.
 func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) postDisposition {
@@ -122,9 +126,16 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 	if td.waiting() && td.Detail != companyDetailBehindOlderLine && now.Before(td.RetryAt) {
 		return true
 	}
+	if td.waiting() {
+		td.keepPlace()
+	}
 	td.RetryAt, td.RequestID, td.EventCursor = time.Time{}, "", ""
 	return false
 }
+
+// keepPlace notes that a line did not go to the session at once
+// (TargetDelivery.Waited). A company bot's line has no place to keep.
+func (td *TargetDelivery) keepPlace() { td.Waited = td.Waited || !isPeerKind(td.Kind) }
 
 // recordHeld puts a line that has to wait on record at once: the rest of the
 // pass can take minutes, and newer lines have to find it meanwhile.
@@ -195,25 +206,19 @@ func waitsFor(r *IngressReceipt, session string) bool {
 // holdsNewerLines reports a person's line that is on its way to the session
 // and not known to be there. One that may stand in the input line is ahead of
 // the newer ones already. One that is still looked for after ten minutes, and a
-// parked receipt, hold nothing. A line whose next post is under way has no end on
-// record either, but no look planned: it holds them, however old it is.
+// parked receipt, hold nothing. A line that never had to wait holds nothing
+// either while gc has its first post (TargetDelivery.Waited).
 func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
 	if r.Status != ingressStatusRouting {
 		return false
 	}
 	for _, td := range r.Targets {
 		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane &&
-			!(td.postUnanswered() && !td.RetryAt.IsZero() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
-			(td.waiting() || td.repeated()) {
+			!(td.lookedFor() && now.Sub(r.ReceivedAt) >= companyLateLineAge) && (td.waiting() || td.Waited) {
 			return true
 		}
 	}
 	return false
-}
-
-// repeated reports a line posted again whose new post has no result yet.
-func (td TargetDelivery) repeated() bool {
-	return td.Status == companyTargetPending && td.Attempts > 1 && td.RequestID != "" && !td.waiting()
 }
 
 func (g *companyGateway) forgetHeldLine(session, id string) {
@@ -228,19 +233,19 @@ func (g *companyGateway) forgetHeldLine(session, id string) {
 	}
 }
 
-// noteHeldLines enters a receipt's waiting targets in the index and, with
-// plan, sets the timer of their next try. A restart enters them all before it
-// delivers anything.
+// noteHeldLines enters a receipt's targets that wait, or had to and have not
+// landed, in the index and, with plan, sets the timer of the next try where one
+// is planned. A restart enters them all before it delivers anything. A newer line
+// can look at any moment, so an entry is replaced and never missing in between.
 func (g *companyGateway) noteHeldLines(r *IngressReceipt, plan bool) {
 	now := g.now()
 	for _, td := range r.Targets {
-		if !td.waiting() && (plan || !td.repeated()) {
+		if td.Status != companyTargetPending || (!td.waiting() && !td.Waited) {
 			continue
 		}
 		session, id, origin := heldLineSession(td), receiptID(r.Origin), r.Origin
-		g.forgetHeldLine(session, id)
 		l := heldLine{origin: origin}
-		if plan {
+		if plan && td.waiting() {
 			l.stop = g.after(max(td.RetryAt.Sub(now), time.Second), func() {
 				if g.cfg.draining == nil || !g.cfg.draining.Load() {
 					g.triggerDelivery(origin)
@@ -253,6 +258,9 @@ func (g *companyGateway) noteHeldLines(r *IngressReceipt, plan bool) {
 		}
 		if g.held[session] == nil {
 			g.held[session] = make(map[string]heldLine)
+		}
+		if old := g.held[session][id]; old.stop != nil {
+			old.stop()
 		}
 		g.held[session][id] = l
 		g.heldMu.Unlock()
