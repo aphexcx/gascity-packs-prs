@@ -177,6 +177,12 @@ Browse the tree for the current set; each pack has its own README.
   shareable, Obsidian-compatible portfolio brief. Its status schedules are
   examples only and remain inactive until configured by the consuming city.
 
+### Hands on a PC
+
+- [windows-hands](./windows-hands) lets an assistant look, click and type on one
+  Windows PC. Its first version is for a PC that nobody else uses meanwhile, with
+  made-up data only.
+
 ### Build methodology packs
 
 Raw-framework subagents become Gas City fanouts. The vendored methodology text
