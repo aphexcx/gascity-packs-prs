@@ -326,7 +326,7 @@ func TestAnAnswerAfterTheCallerLeftIsKept(t *testing.T) {
 
 func TestAClearRefusalStartsNothingAndFreesTheKey(t *testing.T) {
 	b, g := startChatBox(t)
-	start := []string{"--idempotency-key", "k", "--name", "Plans", "--member", "taylor@example.net", "--member", "sam@contoso.com"}
+	start := []string{"--idempotency-key", "k", "--name", "Plans", "--member", "robin@example.net", "--member", "sam@contoso.com"}
 	for _, c := range []struct {
 		status int
 		words  []string
@@ -542,7 +542,7 @@ func TestPeopleMustBeNamedMicrosoftsWay(t *testing.T) {
 	b, g := startChatBox(t)
 	n := b.kh.Mints()
 	id, company, _ := strings.Cut(b.federated(), "/")
-	for _, bad := range []string{"taylor@example.net", id, id + "/", "/" + company, id + "/example.net", id + "/" + company + "/x"} {
+	for _, bad := range []string{"robin@example.net", id, id + "/", "/" + company, id + "/example.net", id + "/" + company + "/x"} {
 		_, errOut, code := b.verb("start-chat", "--outsider", bad)
 		if code == 0 || !strings.Contains(errOut, "user id and company id") || !strings.Contains(errOut, "gc teams members") {
 			t.Errorf("--outsider %q: exit %d %q", bad, code, errOut)
@@ -572,7 +572,7 @@ func TestTheServiceChecksPeopleItself(t *testing.T) {
 	b, g := startChatBox(t)
 	n := b.kh.Mints()
 	for _, person := range []map[string]any{
-		{"user_id": "taylor@example.net", "company_id": "example.net"},
+		{"user_id": "robin@example.net", "company_id": "example.net"},
 		{"sign_in_name": "alex@contoso.com", "company_id": "example.net"},
 		{},
 	} {
