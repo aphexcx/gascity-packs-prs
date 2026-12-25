@@ -273,6 +273,9 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 	h.dirStore = dirStore
 	h.bindStore = bindStore
 	h.gw = newCompanyGateway(cfg, dirStore, bindStore, receipts)
+	// A pass tells about a late or ended line beside itself, and records that. The
+	// test's folder is removed only when that is done.
+	t.Cleanup(h.gw.deliverWG.Wait)
 	// Default: hydration returns a deterministic "unavailable" bundle so the
 	// common integration tests never touch Slack. Bot/peer/hydration tests
 	// override h.gw.hydrate / h.gw.authors explicitly.
