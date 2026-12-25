@@ -1,6 +1,6 @@
 OpenAI Codex v0.164.0
 --------
-workdir: /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c
+workdir: /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c
 model: gpt-6-astra
 provider: openai
 approval: never

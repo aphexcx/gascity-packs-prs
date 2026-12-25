@@ -40,7 +40,7 @@ Evidence:
   in the transcript. No nonempty SLACK_*TOKEN environment values were present.
 - round7-change.diff: zero-context source/test diff against ed04e6c4.
 
-Toolchain check: /Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version
+Toolchain check: /Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version
 returned v24.21.0. These suites use Python/Go; no unsupported-engine warning.
 The shared origin URL is aphexcx/gascity-packs; an authenticated explicit fetch
 of aphexcx/gascity-packs-prs main confirms FETCH_HEAD, origin/main, and the PR
@@ -88,7 +88,7 @@ Evidence:
 
 The tests intercept outbound requests; no live Slack calls were made, and the
 Go runner verified that no SLACK_*TOKEN environment value was set. The required
-`/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version` reports
+`/Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version` reports
 v24.21.0; these suites use Python/Go, with no unsupported-engine warning.
 The shared origin remote names aphexcx/gascity-packs; explicit fetch/push URLs
 name aphexcx/gascity-packs-prs. Local origin/main, fetched fork2/main, and the
@@ -140,7 +140,7 @@ Evidence for this round:
 - round5-change.diff: zero-context diff from b9652681 for the guard and tests.
 
 All test requests are intercepted; no live Slack messages were sent. The
-prescribed `/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version`
+prescribed `/Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version`
 reports v24.21.0; these suites run on Python/Go, and no unsupported-engine
 warning occurred. Fetch/push use the explicit aphexcx/gascity-packs-prs URL.
 The fetched fork2/main and local origin/main both resolve to
@@ -195,7 +195,7 @@ Evidence added for this round:
 
 Every transcript records its exact command and exit status. Tests intercept
 outbound requests; no live Slack messages were sent. The prescribed
-`/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version` check reports
+`/Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version` check reports
 v24.21.0; these suites run on Go/Python. No unsupported-engine warning occurred.
 
 The binding query's single-session-identity limit is recorded without change,
@@ -286,7 +286,7 @@ env -u GC_TEMPLATE uv run --no-project --with pytest python -m pytest slack-full
 ```
 
 These are Go and Python tests, not Node tests. The prescribed toolchain check
-`/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version` reports
+`/Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version` reports
 v24.21.0; Node was not used to run these suites.
 
 ## Review and delivery

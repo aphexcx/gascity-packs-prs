@@ -60,7 +60,7 @@ E           AssertionError [ERR_ASSERTION]: reminder: ninth raise must not starv
 E
 E           0 !== 1
 E
-E               at TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/engine.test.js:178:12)
+E               at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/engine.test.js:178:12)
 E               at async Test.run (node:internal/test_runner/test:1409:7)
 E               at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
 E             generatedMessage: false,
@@ -72,7 +72,7 @@ E             diff: 'simple'
 E           }
 E
 E       assert 1 == 0
-E        +  where 1 = CompletedProcess(args=['/Users/tailor512/city/.gc/shims/toolchain/node', '--test'], returncode=1, stdout="✔ 1,5,7,15,1...ERR_ASSERTION',\n    actual: 0,\n    expected: 1,\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n", stderr='').returncode
+E        +  where 1 = CompletedProcess(args=['/Users/example-user/city/.gc/shims/toolchain/node', '--test'], returncode=1, stdout="✔ 1,5,7,15,1...ERR_ASSERTION',\n    actual: 0,\n    expected: 1,\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n", stderr='').returncode
 
 tests/test_pack.py:17: AssertionError
 ________ test_command_order_and_doctor_work_through_a_directory_symlink ________

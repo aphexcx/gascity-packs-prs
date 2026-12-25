@@ -1,7 +1,7 @@
 # gp-qwc2 evidence
 
 Base: `f9e1dd8a217ae794337b1c4b64ad4582732302ac` (`origin/main`, PR 63).
-Lane: `/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex`.
+Lane: `/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex`.
 Branch: `gp-qwc2`. The physical lane boundary and exclusive session were checked
 before writes. The claim's empty branch metadata was corrected to this branch.
 The pre-start BASE log was not exposed at a discoverable session path; fetched

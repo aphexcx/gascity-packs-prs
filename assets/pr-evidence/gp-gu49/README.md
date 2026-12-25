@@ -14,7 +14,7 @@ gc's `renderExtmsgReplyInstructions` fills `{thread_ts}` with the inbound's
 thread root, falling back to `{message_ts}` for a top-level message. This is
 why one static template starts a thread under a top-level post and replies
 at the root of an existing thread. The contract was checked in
-`/Users/tailor512/code/gascity/internal/api/handler_extmsg.go` at gc commit
+`/Users/example-user/code/gascity/internal/api/handler_extmsg.go` at gc commit
 `92a7f383ff69a2b9a995239a6612fe0735c6f09d`.
 
 WeCom does not render the Slack Reply line. Its `inbound.js` how-to and
@@ -72,7 +72,7 @@ codex review --base origin/main -c 'sandbox_workspace_write.network_access=true'
 
 Round 1 verdict: **changes required, one P1**, preserved in
 [the review result](review-standard-1.txt). Full log:
-`/Users/tailor512/city/assets/ops/codex-gates/gp-gu49-standard-1.txt`.
+`/Users/example-user/city/assets/ops/codex-gates/gp-gu49-standard-1.txt`.
 
 The worker independently confirmed the finding with an
 [offline reproduction](reproduce-company-routing.py) using existing test

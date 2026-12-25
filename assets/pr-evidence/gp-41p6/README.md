@@ -1,7 +1,7 @@
 # gp-41p6: delivered versus ingested
 
 Base: ec42f23490a123903fd284eec6d08752d6b29a92. Local record:
-`/Users/tailor512/city/assets/ops/records/slack-ingestion-20261030/gp-41p6/`.
+`/Users/example-user/city/assets/ops/records/slack-ingestion-20261030/gp-41p6/`.
 The full claimed spec, selected original journal rows, structured transcript
 evidence, validation logs and completion manifest are retained there.
 

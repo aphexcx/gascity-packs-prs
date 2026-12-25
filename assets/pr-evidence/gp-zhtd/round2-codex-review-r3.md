@@ -1,6 +1,6 @@
 # codex-gate review: base 10a9c9122ec11c54f7cb5b598d841b30b7653804 (merge base of --base 10a9c9122ec11c54f7cb5b598d841b30b7653804 = 10a9c9122ec11c54f7cb5b598d841b30b7653804 and the head) head 941f4d9626e3dea8bd1e797181ee38e27cd886a9; 13 file(s) (11 under assets/pr-evidence/, outside the --max-files cap; 2 counted); class DEEP; model gpt-6-astra; 2026-10-25T11:38:59Z
-# codex account: citadel (CODEX_HOME /Users/tailor512/.codex)
-# reviewed in a pristine detached worktree at the head (--head 941f4d9626e3dea8bd1e797181ee38e27cd886a9; the working tree of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
+# codex account: citadel (CODEX_HOME /Users/example-user/.codex)
+# reviewed in a pristine detached worktree at the head (--head 941f4d9626e3dea8bd1e797181ee38e27cd886a9; the working tree of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
 # verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
 #  assets/pr-evidence/gp-zhtd/round2-adapter-race-after-gate.json | 21 ++++++++++++++++++++
 #  assets/pr-evidence/gp-zhtd/round2-adapter-vet-after-gate.json  | 13 +++++++++++++

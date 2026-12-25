@@ -1,5 +1,5 @@
 GREEN run: the final test set (27 tests) against src/{ledger,outbound,media}.js as built.
-$ cd whatsapp/adapter && /Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --test test/outbound.test.js test/media.test.js
+$ cd whatsapp/adapter && /Users/example-user/city/.gc/shims/toolchain/pnpm exec node --test test/outbound.test.js test/media.test.js
 # node v24.21.0, 2026-11-04T18:40:38Z
 ✔ media saved with the webhook's mime and the sha256 checked (80.912792ms)
 ✔ a sha256 mismatch is refused with a note and nothing is saved (13.2475ms)

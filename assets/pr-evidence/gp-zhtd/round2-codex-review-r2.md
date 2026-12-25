@@ -1,6 +1,6 @@
 # codex-gate review: base 986cbad3604f0be455b8c29677be3b6760cff4ae (merge base of --base 986cbad3604f0be455b8c29677be3b6760cff4ae = 986cbad3604f0be455b8c29677be3b6760cff4ae and the head) head 10a9c9122ec11c54f7cb5b598d841b30b7653804; 39 file(s) (27 under assets/pr-evidence/, outside the --max-files cap; 12 counted); class DEEP; model gpt-6-astra; 2026-10-25T11:25:26Z
-# codex account: citadel (CODEX_HOME /Users/tailor512/.codex)
-# reviewed in a pristine detached worktree at the head (--head 10a9c9122ec11c54f7cb5b598d841b30b7653804; the working tree of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
+# codex account: citadel (CODEX_HOME /Users/example-user/.codex)
+# reviewed in a pristine detached worktree at the head (--head 10a9c9122ec11c54f7cb5b598d841b30b7653804; the working tree of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
 # verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
 #  assets/pr-evidence/gp-zhtd/python-tests.json                 |  10 ++-
 #  assets/pr-evidence/gp-zhtd/round2-adapter-race-final.json    |  21 ++++++

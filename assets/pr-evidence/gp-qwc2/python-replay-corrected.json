@@ -18,7 +18,7 @@
     "-k",
     "replay_minimal"
   ],
-  "cwd": "/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full",
+  "cwd": "/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full",
   "exit_code": 0,
   "seconds": 0.78,
   "test_events": {},

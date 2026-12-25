@@ -1,5 +1,5 @@
 # codex-gate review: base ad841a9a65a108a65769cb5bc5b668937611dead (merge base of --base ad841a9a65a108a65769cb5bc5b668937611dead = ad841a9a65a108a65769cb5bc5b668937611dead and the head) head e650c342ff3f1d7259a94edb8a48aba96d7cce8e; 17 file(s); class QUICK; model gpt-6-astra; 2026-10-15T12:04:54Z
-# reviewed in a pristine detached worktree at the head (HEAD of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 5 untracked entr(ies) there ignored)
+# reviewed in a pristine detached worktree at the head (HEAD of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 5 untracked entr(ies) there ignored)
 #  .github/workflows/ci.yml                           |   6 ++
 #  README.md                                          |  17 +++++
 #  assets/pr-evidence/gp-t7u6/README.md               |  23 ++++++

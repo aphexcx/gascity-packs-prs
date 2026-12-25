@@ -157,7 +157,7 @@ pass; tsc strict + eslint clean.
   https://github.com/aphexcx/gascity/pull/1; upstream PR (clean cherry-pick onto
   gastownhall main, dist rebuilt) https://github.com/gastownhall/gascity/pull/5417.
 - Live verification (vite dev against the 127.0.0.1:8372 supervisor, screenshots in
-  /Users/tailor512/city/assets/gp-6xd-delta/): header "2 in progress" → "12 in progress";
+  /Users/example-user/city/assets/gp-6xd-delta/): header "2 in progress" → "12 in progress";
   hw-6oqx2 "waiting on Taylor+Afik for 2d"; ci-5xui "waiting on human for 22d";
   hw-mma6/hw-cn7c/hw-qd71 surface as stalled; healthy cards read
   "gc__implementation-worker-… · active 1m ago".

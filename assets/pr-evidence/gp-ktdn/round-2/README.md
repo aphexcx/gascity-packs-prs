@@ -9,9 +9,9 @@ fast-forward the existing PR branch `gp-ktdn` without a rebase or forced update.
 ## Measurement and scope
 
 Read the complete Fable r1 record at
-`/Users/tailor512/city/assets/ops/codex-gates/gp-ktdn-pr72-fable-read-r1-eae795ac.md`,
+`/Users/example-user/city/assets/ops/codex-gates/gp-ktdn-pr72-fable-read-r1-eae795ac.md`,
 including Findings and NOTEs 2, 4, 5 and 6, and the mayor's boot measurement at
-`/Users/tailor512/city/assets/ops/pr-evidence/gp-ktdn-boot-measure/README.md`.
+`/Users/example-user/city/assets/ops/pr-evidence/gp-ktdn-boot-measure/README.md`.
 
 - At the round base, `registration_startup.go:85` accepted only connection
   refusal and the city-not-found 404; `registration_startup_test.go:257`

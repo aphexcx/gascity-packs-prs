@@ -4,7 +4,7 @@ The round, on 24d75c41:
 
 | Commit | What |
 | --- | --- |
-| `e5a7fda6` | The Opus read r2's MAJOR 1 (`/Users/tailor512/city/assets/ops/codex-gates/gp-9hf1-pr74-opus-read-r2-24d75c41.md`, BLOCK 0/1/0/5; the codex gate r2 on the same delta was CLEAN): the gateway key binds the recipient and the whole message. |
+| `e5a7fda6` | The Opus read r2's MAJOR 1 (`/Users/example-user/city/assets/ops/codex-gates/gp-9hf1-pr74-opus-read-r2-24d75c41.md`, BLOCK 0/1/0/5; the codex gate r2 on the same delta was CLEAN): the gateway key binds the recipient and the whole message. |
 | `be93583a` | The bead's ADDENDUM 1 as first written: on PR 76's 409 `ambiguous_recipient`, resend once to the `user_id` from `GET /v1/window`. |
 | `95c9c1b9` | Evidence for those two. Codex self-review r1 on 24d75c41..95c9c1b9: CLEAN. |
 | `937c56d4` | The round's Opus self-review r1 (BLOCK 0/1/0/4) proved be93583a's resend misdelivers at this head. The mayor ruled (ci-wisp-f53rmv3, 00:34Z 11/5): refuse, `gateway_refused` as before, the ambiguity named, no resend. The resend is gone. |
@@ -80,7 +80,7 @@ The round-2 tests (the gate r1's MAJOR 3 sequence, its reverse, NOTE 5's reuse a
 
 ## GREEN
 
-Node v24.21.0 through `/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node`, `--test-concurrency=2 'test/*.test.js'`:
+Node v24.21.0 through `/Users/example-user/city/.gc/shims/toolchain/pnpm exec node`, `--test-concurrency=2 'test/*.test.js'`:
 
 - `node-GREEN.txt`, the tree committed as 937c56d4: **178/178** at load 6.3, 83.7 s. That is round 2's 173, plus (a), (b), (c), (d) and the key table in outbound.test.js.
 - `node-GREEN-e5a7fda6.txt`, the tree committed as e5a7fda6: 176/176.

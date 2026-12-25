@@ -1,8 +1,8 @@
 # codex-gate review: base 727f921460ed4673321e7ef7f5532ce236e042e6 (merge base of --base 727f921460ed4673321e7ef7f5532ce236e042e6 = 727f921460ed4673321e7ef7f5532ce236e042e6 and the head) head 85af4f7c5efa2557f8f8c61f5770946fc13fb6db; 14 file(s) (9 under assets/pr-evidence/, outside the --max-files cap; 5 counted); class STANDARD; model gpt-6-astra; 2026-11-07T02:41:53Z
-# codex route: the hub (CODEX_HOME /Users/tailor512/.config/citadel-mayor/codex-hub; the hub rotates its Codex seats)
-# reviewed in a pristine detached worktree at the head (--head 85af4f7c; the working tree of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
+# codex route: the hub (CODEX_HOME /Users/example-user/.config/citadel-mayor/codex-hub; the hub rotates its Codex seats)
+# reviewed in a pristine detached worktree at the head (--head 85af4f7c; the working tree of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex not consulted)
 # verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
-# evidence dir: /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/assets/pr-evidence/gp-ecsi (named to the reviewer in place of assets/pr-evidence/ at the head)
+# evidence dir: /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/assets/pr-evidence/gp-ecsi (named to the reviewer in place of assets/pr-evidence/ at the head)
 #  assets/pr-evidence/gp-ecsi/commands.md             | 31 ++++++++++++++++++++++++++
 #  assets/pr-evidence/gp-ecsi/diff-check.log          |  0
 #  assets/pr-evidence/gp-ecsi/go-version.log          |  1 +

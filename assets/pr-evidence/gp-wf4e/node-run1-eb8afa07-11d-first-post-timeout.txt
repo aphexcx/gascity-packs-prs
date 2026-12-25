@@ -294,7 +294,7 @@ v24.21.0
 test at test/restore.test.js:93:1
 ✖ (11d) a never-accepted entry in a conversation whose watermark reads behind: the marked path, two POSTs, the second marked (22526.714583ms)
   Error: timed out waiting for condition
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/restore.test.js:100:3)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs-c/whatsapp/adapter/test/restore.test.js:100:3)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)

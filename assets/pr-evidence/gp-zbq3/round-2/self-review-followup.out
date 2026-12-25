@@ -1,5 +1,5 @@
-# codex-gate exec: prompt /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/assets/pr-evidence/gp-zbq3/round-2/review-followup-prompt.md (1379 bytes, on stdin) repo /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex; model gpt-6-astra; 2026-10-27T04:28:53Z
-# codex account: citadel (CODEX_HOME /Users/tailor512/.codex)
+# codex-gate exec: prompt /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/assets/pr-evidence/gp-zbq3/round-2/review-followup-prompt.md (1379 bytes, on stdin) repo /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex; model gpt-6-astra; 2026-10-27T04:28:53Z
+# codex account: citadel (CODEX_HOME /Users/example-user/.codex)
 
 No critical, major, or minor findings introduced by `648f887e..c612d94c`.
 

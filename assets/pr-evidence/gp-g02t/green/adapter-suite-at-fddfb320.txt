@@ -315,8 +315,8 @@
 test at test/pipeline.test.js:141:3
 ✖ a partial receipt reposts three times, then dead-letters and acks: four POSTs in all (24557.963333ms)
   Error: timed out waiting for the ack of delivery 1
-      at waitFor (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
-      at async TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/pipeline.test.js:148:5)
+      at waitFor (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/fakes.js:31:38)
+      at async TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/adapter/test/pipeline.test.js:148:5)
       at async Test.run (node:internal/test_runner/test:1409:7)
       at async Test.processPendingSubtests (node:internal/test_runner/test:974:7)
 exit 1

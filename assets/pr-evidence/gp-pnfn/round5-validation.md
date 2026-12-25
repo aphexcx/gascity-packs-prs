@@ -113,7 +113,7 @@ red/green transcripts include the exact filters and test names.
 
 Toolchains: Go 1.26.5 darwin/arm64; Python suite 3.13.13 through uv;
 the Go/Python shared-store regression invokes system Python 3.14.6;
-`/Users/tailor512/city/.gc/shims/toolchain/pnpm exec node --version` reports
+`/Users/example-user/city/.gc/shims/toolchain/pnpm exec node --version` reports
 v24.21.0. No Node tests apply; no unsupported-engine warning occurred.
 
 The initial adapter run before the gate finding is retained separately as

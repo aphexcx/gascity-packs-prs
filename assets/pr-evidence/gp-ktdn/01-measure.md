@@ -25,7 +25,7 @@ Use the specified ten-minute total deadline with waits of 1, 2, 4, 8, 16, then 3
 
 ## Mayor's box measurements (received during implementation)
 
-Requested in `ci-wisp-02wrk91`, supplied in `ci-wisp-kc6jt5x`. Source: `/Users/tailor512/city/assets/ops/pr-evidence/gp-ktdn-boot-measure/README.md`, with seven command/output pairs gathered read-only by the mayor at 04:53–04:58Z on 2026-11-04. This lane performed no exec-plane action.
+Requested in `ci-wisp-02wrk91`, supplied in `ci-wisp-kc6jt5x`. Source: `/Users/example-user/city/assets/ops/pr-evidence/gp-ktdn-boot-measure/README.md`, with seven command/output pairs gathered read-only by the mayor at 04:53–04:58Z on 2026-11-04. This lane performed no exec-plane action.
 
 - Deployed gc: 1.5.1 fork `895b2094d`. The second 11/3 boot was at 20:24:40Z; supervisor started at 20:24:43Z and dolt at 20:24:45Z.
 - Adapter started and failed registration at 20:25:17Z, 37 seconds after boot. Supervisor log order confirms service construction precedes `Launching city`. Seven timed phases sum to 39.7 seconds plus an untimed skills phase. City readiness is estimated at +45 to +65 seconds; the supervisor log has no timestamps, so this is an estimate, not a direct ready timestamp.

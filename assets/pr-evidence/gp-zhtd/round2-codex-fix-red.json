@@ -8,7 +8,7 @@
     "TestFullPeerFailuresRetainAmbientEviction",
     "./..."
   ],
-  "cwd": "/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter",
+  "cwd": "/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex/slack-full/adapter",
   "head": "1418310d865b83678cee302f48691116f3240f13",
   "utc": "2026-10-25T11:23:44.088328+00:00",
   "exit_code": 1,

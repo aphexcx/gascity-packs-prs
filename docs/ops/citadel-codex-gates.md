@@ -74,7 +74,7 @@ with rc 2. Alternatively, `--bead "$BEAD"` reads `gc.review_class` from the bead
 SAFETY returns CLEAN only with no finding at any severity, including MINORs,
 as required by the repository's SAFETY review text. `--evidence-dir DIR` takes
 an existing absolute directory for evidence outside the repository; this rig's
-beads keep it under `/Users/tailor512/city/assets/ops/pr-evidence/<bead>/`.
+beads keep it under `/Users/example-user/city/assets/ops/pr-evidence/<bead>/`.
 `--raw` keeps Codex's bytes; the default strips trailing whitespace so a
 committed `.out` passes `git diff --check`.
 

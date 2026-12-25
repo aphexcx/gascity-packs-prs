@@ -828,8 +828,8 @@ rolling forward to a newer version, never back.
 
 The records behind this design:
 
-- The research note behind this design: `/Users/tailor512/city/assets/research/whatsapp-groups-20261112.md`
-- Taylor's words: `/Users/tailor512/city/assets/records/founder-words/taylor-20261112-010654Z-whatsapp-new-groups-can-work.md`
-- The design reviews, rounds 1 to 3 (r3 CLEAN): `/Users/tailor512/city/assets/pr-evidence/gp-q80m/review-r1.md`, `review-r2.md`, `review-r3.md`
-- Round 2 of the PR (bead gp-vdvu): every changed passage, old and new, its sources and its review: `/Users/tailor512/city/assets/pr-evidence/gp-q80m/round2/README.md`
-- Round 3 of the PR (bead gp-r966): every changed passage, old and new, the cases of each class and the review: `/Users/tailor512/city/assets/pr-evidence/gp-q80m/round3/README.md`
+- The research note behind this design: `/Users/example-user/city/assets/research/whatsapp-groups-20261112.md`
+- Taylor's words: `/Users/example-user/city/assets/records/founder-words/taylor-20261112-010654Z-whatsapp-new-groups-can-work.md`
+- The design reviews, rounds 1 to 3 (r3 CLEAN): `/Users/example-user/city/assets/pr-evidence/gp-q80m/review-r1.md`, `review-r2.md`, `review-r3.md`
+- Round 2 of the PR (bead gp-vdvu): every changed passage, old and new, its sources and its review: `/Users/example-user/city/assets/pr-evidence/gp-q80m/round2/README.md`
+- Round 3 of the PR (bead gp-r966): every changed passage, old and new, the cases of each class and the review: `/Users/example-user/city/assets/pr-evidence/gp-q80m/round3/README.md`

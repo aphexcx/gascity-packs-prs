@@ -1,6 +1,6 @@
 # codex-gate review: base 52cbd2f848d5c7b21046ac33179f73f101d4c079 (merge base of --base origin/jp/slack-inject-compact = 52cbd2f848d5c7b21046ac33179f73f101d4c079 and the head) head 80c7277937b55a11e93515e8cc555a1815679a44; 38 file(s) (13 under assets/pr-evidence/, outside the --max-files cap; 25 counted); class DEEP; model gpt-6-astra; 2026-10-25T10:04:19Z
-# codex account: citadel (CODEX_HOME /Users/tailor512/.codex)
-# reviewed in a pristine detached worktree at the head (HEAD of /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 22 untracked entr(ies) there ignored)
+# codex account: citadel (CODEX_HOME /Users/example-user/.codex)
+# reviewed in a pristine detached worktree at the head (HEAD of /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex; 22 untracked entr(ies) there ignored)
 # verdict rule: CLEAN with no CRITICAL or MAJOR finding (MINORs are reported, deferred by the lane, never blocking)
 #  assets/pr-evidence/gp-zhtd/adapter-race.json                 |  18 +++
 #  assets/pr-evidence/gp-zhtd/adapter-tests.json                |  17 ++

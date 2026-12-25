@@ -46,9 +46,9 @@
 test at model.test.js:46:1
 ✖ 15: RFC3339 offset and minutes/hours/days; cancellation retains the record (0.3675ms)
   Error: time must be valid RFC 3339 with an offset (for example 2026-11-12T09:00:00-06:00)
-      at fail (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/src/model.js:57:30)
-      at parseAt (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/src/model.js:58:46)
-      at TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/model.test.js:49:16)
+      at fail (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/src/model.js:57:30)
+      at parseAt (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/src/model.js:58:46)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/model.test.js:49:16)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1402:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
@@ -65,7 +65,7 @@ test at schedule.test.js:71:1
   - '2026-11-10T00:00:00.000Z'
                  ^
 
-      at TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/schedule.test.js:73:10)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/schedule.test.js:73:10)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1402:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
@@ -82,11 +82,11 @@ test at schedule.test.js:71:1
 
 test at state.test.js:49:1
 ✖ 4,17: a stale ticket cannot lock a restarted writer out when its PID was reused (2012.66125ms)
-  AssertionError [ERR_ASSERTION]: spawnSync /Users/tailor512/city/.gc/toolchain/node/v24.21.0/bin/node ETIMEDOUT
+  AssertionError [ERR_ASSERTION]: spawnSync /Users/example-user/city/.gc/toolchain/node/v24.21.0/bin/node ETIMEDOUT
 
   null !== 0
 
-      at TestContext.<anonymous> (file:///Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/state.test.js:58:10)
+      at TestContext.<anonymous> (file:///Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test/state.test.js:58:10)
       at Test.runInAsyncScope (node:async_hooks:227:14)
       at Test.run (node:internal/test_runner/test:1402:25)
       at Test.processPendingSubtests (node:internal/test_runner/test:974:18)

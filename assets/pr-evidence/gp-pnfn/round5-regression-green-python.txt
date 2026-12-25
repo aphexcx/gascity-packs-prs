@@ -1,8 +1,8 @@
 Command (cwd=.): uv run --with pytest python -m pytest slack-full/tests -k shared_patterns -v
 ============================= test session starts ==============================
-platform darwin -- Python 3.13.13, pytest-9.1.1, pluggy-1.7.0 -- /Users/tailor512/.cache/uv/builds-v0/.tmpcCzwR2/bin/python
+platform darwin -- Python 3.13.13, pytest-9.1.1, pluggy-1.7.0 -- /Users/example-user/.cache/uv/builds-v0/.tmpcCzwR2/bin/python
 cachedir: .pytest_cache
-rootdir: /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex
+rootdir: /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex
 collecting ... collected 817 items / 766 deselected / 51 selected
 
 slack-full/tests/test_slack_redact.py::test_shared_patterns[openai-0] PASSED [  1%]

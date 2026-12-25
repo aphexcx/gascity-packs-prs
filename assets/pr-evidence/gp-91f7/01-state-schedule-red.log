@@ -2,7 +2,7 @@ node:internal/modules/cjs/loader:1568
   throw err;
   ^
 
-Error: Cannot find module '/Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test'
+Error: Cannot find module '/Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-codex-b/follow-through/test'
     at Module._resolveFilename (node:internal/modules/cjs/loader:1564:15)
     at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
     at defaultResolveImplForCJSLoading (node:internal/modules/cjs/loader:1142:10)

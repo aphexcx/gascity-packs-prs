@@ -1,5 +1,5 @@
 cwd: repository root
-env -u GC_TEMPLATE GC_NO_INSTALL=1 /Users/tailor512/.cache/uv/archive-v0/RlYJmX3mQTnmwiTKE-TaG/bin/python3 -m pytest slack-full/tests -q -k gopath_is_defaulted
+env -u GC_TEMPLATE GC_NO_INSTALL=1 /Users/example-user/.cache/uv/archive-v0/RlYJmX3mQTnmwiTKE-TaG/bin/python3 -m pytest slack-full/tests -q -k gopath_is_defaulted
 
 FF                                                                       [100%]
 =================================== FAILURES ===================================

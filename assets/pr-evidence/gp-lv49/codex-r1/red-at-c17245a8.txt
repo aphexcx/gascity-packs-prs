@@ -1,6 +1,6 @@
 pnpm wrapper: verify-deps off for exec (round 3)
 
- RUN  v4.1.12 /Users/tailor512/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/gateway
+ RUN  v4.1.12 /Users/example-user/city/.worktrees/gascity-packs/lane-implementation-worker-opus-gascity-packs/whatsapp/gateway
 
  ❯ test/bsuid.test.ts (60 tests | 2 failed | 58 skipped) 60ms
      × a notice landing after an unbind extends the unbind's record to the id it reveals: what the owner wrote under the new id while bound binds nothing and reaches no city (codex self-review r1, finding 1) 21ms

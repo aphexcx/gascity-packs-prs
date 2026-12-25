@@ -12,7 +12,7 @@ N3: publishReceiptRetention documents the 30-day later-reader audit window versu
 
 Validation transcripts use GC_NO_INSTALL=1 with GC_TEMPLATE unset and no dependency mutation. Python normalizes TMPDIR's trailing slash. Go runs use go1.26.5 darwin/arm64 and the existing ICU CGO flags. No pnpm is involved. The native STANDARD and validated helper gates review only this round's delta; helper exec mode is used because normal lane materialization leaves untracked provider directories (the pre-existing pc_2387046994d7).
 
-The original Fable read blocked B1 and requested M1/N3; its record remains /Users/tailor512/city/assets/ops/codex-gates/gp-obim-fable-read-r1-065d009.md. This round addresses those findings; the mayor's new Fable read remains pending.
+The original Fable read blocked B1 and requested M1/N3; its record remains /Users/example-user/city/assets/ops/codex-gates/gp-obim-fable-read-r1-065d009.md. This round addresses those findings; the mayor's new Fable read remains pending.
 
 Sibling footer matches remain zero. Footer-contract docs/README matches remain zero for reference marker or the actual _ref: footer boundary. A broad _ref query matches unrelated body_ref and turn_ref docs; those are unchanged. The full adapter query retains only the footer regression guard plus three unrelated turn_ref protocol lines.
 

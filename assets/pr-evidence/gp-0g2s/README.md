@@ -1,8 +1,8 @@
 # gp-0g2s evidence: WhatsApp gateway round 2 (`whatsapp/gateway/`)
 
 - **What it fixes.** Two gate records:
-  - PR 76's codex gate r1: `/Users/tailor512/city/assets/ops/codex-gates/gp-ac0u-pr76-r1-1e0a2483e.txt`, two MAJORs.
-  - PR 73's record gate: `/Users/tailor512/city/assets/ops/codex-gates/gp-nn90-pr73-r1-392f9c096.txt`, a MAJOR and a MINOR.
+  - PR 76's codex gate r1: `/Users/example-user/city/assets/ops/codex-gates/gp-ac0u-pr76-r1-1e0a2483e.txt`, two MAJORs.
+  - PR 73's record gate: `/Users/example-user/city/assets/ops/codex-gates/gp-nn90-pr73-r1-392f9c096.txt`, a MAJOR and a MINOR.
 - **Base.** PR 76's head 1e0a2483ebaf7bfa8783d28cbc128fd37db10e5a, branch `feat/gp-ac0u-whatsapp-bsuid`, on main 54f53be7.
 - **Commits.**
   - 735e5373 is the change.
@@ -10,7 +10,7 @@
   - 8dab7afb answers the mutation check on 48e53c7d: 4 survivors (`mutation-check-48e53c7d.txt`).
   - 43f64947 answers the check on 8dab7afb: 1 survivor, a real case (`mutation-check-8dab7afb.txt`).
   - f00647e2 is README only, and the evidence commit follows. No commit after 43f64947 changes a file under `src/`, `test/` or `migrations/`, so every transcript run at 43f64947 stands for the head.
-- **Toolchain.** `/Users/tailor512/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0, Node 24).
+- **Toolchain.** `/Users/example-user/city/.gc/shims/toolchain/pnpm` (pnpm 11.20.0, Node 24).
 - **Headers.** Every transcript names its HEAD, or says which tree it ran on.
 - **Regenerating.** Run from the worktree root:
   - `python3 -I assets/pr-evidence/gp-0g2s/evidence.py "$PWD" <pnpm> <out dir>`
