@@ -62,15 +62,21 @@ result=$(printf '%s' "$people" |
     [ "$?" -ne 4 ] && [ -n "$key" ] || exit 1
     teams_die "no answer from the Teams service, so the outcome is unknown. Run the same command again with --idempotency-key $key: it never starts or adds twice"
 }
+# The reason can hold Microsoft's own words: keep them on one line, without
+# characters that turn the reading order.
+failed() {
+    reason=$(printf '%s' "$result" | jq -r '.reason // "" | gsub("[[:cntrl:]\u202a-\u202e\u2066-\u2069]"; " ")')
+    teams_die "${reason:-$1}"
+}
 if [ "$verb" = members ]; then
-    printf '%s' "$result" | jq -e '.members' >/dev/null || teams_die "$(printf '%s' "$result" | jq -r '.reason // "no list of members"')"
+    printf '%s' "$result" | jq -e '.members' >/dev/null || failed 'no list of members'
     # The name comes last and quoted: people choose their own.
     printf '%s' "$result" | jq -r '
-        def field: if . == "" then "-" else gsub("[[:cntrl:]]"; " ") end;
+        def field: if . == "" then "-" else gsub("[[:cntrl:]\u202a-\u202e\u2066-\u2069]"; " ") end;
         "USER ID\tCOMPANY ID\tCOMPANY\tMAIL\tNAME",
-        (.members[] | [(.user_id | field), (.company_id | field), .company, (.mail | field), (.name | tojson)] | join("\t"))'
+        (.members[] | [(.user_id | field), (.company_id | field), .company, (.mail | field), (.name | tojson | field)] | join("\t"))'
 elif printf '%s' "$result" | jq -e '.done == true and (.chat_id | length > 0)' >/dev/null; then
     if [ "$verb" = add-member ]; then echo Added; else printf '%s' "$result" | jq -r '.chat_id'; fi
 else
-    teams_die "$(printf '%s' "$result" | jq -r '.reason // "no answer that names an outcome; run the same command again with the same key"')"
+    failed 'no answer that names an outcome; run the same command again with the same key'
 fi

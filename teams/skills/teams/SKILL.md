@@ -76,9 +76,10 @@ when the talk seems to call for it.
 - A person of another company is named by two ids:
   `--outsider <user id>/<company id>`. Microsoft offers the box no look-up by
   mail address. Get the ids from `gc teams members` for a chat that person
-  is already in. Go by the mail address and the ids there, since anybody can
-  choose a display name. If you share no chat with them yet, ask your owner
-  to start one in Teams.
+  is already in. Their name and mail address are what their own company wrote
+  there, so they prove nothing. If more than one entry could be the person,
+  or one looks odd, ask your owner which it is. If you share no chat with
+  them yet, ask your owner to start one in Teams.
 - `gc teams add-member --conversation-id <chatId>` takes one `--member` or
   one `--outsider`. They do not see what was written before.
 

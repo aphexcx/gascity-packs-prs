@@ -152,7 +152,8 @@ The adapter speaks the protocol gchat already speaks with a key holder
   `Chat.Read`, `Chat.Create` or `ChatMember.ReadWrite` alone, when they run.
 - `GET /v1/info` answers `{"signed_in", "client_id", "tenant", "subject":
   {"id", "user_principal_name"} or null, "lapsed": {"at", "error"} or null}`.
-  Every field is optional to the adapter.
+  Every field is optional to the service. Starting a chat needs the subject's
+  id, because Microsoft wants the account named among the members.
 
 A refusal with HTTP 4xx and a code is permanent: the adapter enters
 `needs-sign-in`. HTTP 5xx, 408, 429, a 4xx without a code, a malformed answer,

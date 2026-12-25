@@ -290,4 +290,6 @@ tests compare the adapter's requests with the pages' own examples, listed in
 
 **NOT TESTED** against Microsoft: a group of two people, the status code for a
 one-to-one chat that already exists (any 2xx with an id counts as the chat),
-and adding a person who is already there.
+adding a person who is already there, and whether Teams shows a new group to
+its people before the first message. If it does not, nobody finds a group whose
+start lost its answer, and a new key makes a second one beside the empty first.

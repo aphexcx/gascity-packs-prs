@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,9 @@ import (
 
 	"teams-adapter/internal/fakes/fakegraph"
 	"teams-adapter/internal/fakes/fakekeyholder"
+	"teams-adapter/internal/keyholder"
+	"teams-adapter/internal/outbound"
+	"teams-adapter/internal/token"
 )
 
 const (
@@ -583,5 +587,101 @@ func TestTheServiceChecksPeopleItself(t *testing.T) {
 	}
 	if b.kh.Mints() != n || len(g.Calls()) != 0 {
 		t.Error("a wrong name reached the key holder or Microsoft")
+	}
+}
+
+// A command run again while its first request is still at Microsoft must not
+// say that nothing happened.
+func TestARepeatDuringTheRequestNeverSaysNothingHappened(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"start": {"start-chat", "--idempotency-key", "k", "--member", "alex@contoso.com", "--member", "sam@contoso.com"},
+		"add":   {"add-member", "--idempotency-key", "k", "--conversation-id", groupChat, "--member", "alex@contoso.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, g := startChatBox(t)
+			arrived, release := make(chan struct{}), make(chan struct{})
+			g.Answer(func(w http.ResponseWriter, _ *http.Request) {
+				close(arrived)
+				<-release
+				created(w, "19:late@thread.v2")
+			})
+			first := make(chan int, 1)
+			go func() { _, _, code := b.verb(args[0], args[1:]...); first <- code }()
+			<-arrived
+			_, errOut, code := b.verb(args[0], args[1:]...)
+			close(release)
+			if code != 1 || strings.Contains(errOut, "nothing was") || strings.Contains(errOut, "nobody was") || !strings.Contains(errOut, "same key") {
+				t.Errorf("exit %d %q", code, errOut)
+			}
+			if code := <-first; code != 0 {
+				t.Errorf("the first command ended with %d", code)
+			}
+			if _, errOut, code := b.verb(args[0], args[1:]...); code != 0 || len(g.Calls()) != 1 {
+				t.Errorf("afterwards: exit %d %q, %d calls", code, errOut, len(g.Calls()))
+			}
+		})
+	}
+}
+
+func TestARefusalDoesNotSettleAnEarlierLostStart(t *testing.T) {
+	b, g := startChatBox(t)
+	start := []string{"--idempotency-key", "k", "--member", "alex@contoso.com"}
+	g.Answer(lost["broken connection"])
+	b.verb("start-chat", start...)
+	refused := func(what string) {
+		t.Helper()
+		_, errOut, code := b.verb("start-chat", start...)
+		if code != 1 || strings.Contains(errOut, "nothing was started") || !strings.Contains(errOut, "earlier") {
+			t.Errorf("%s: exit %d %q", what, code, errOut)
+		}
+	}
+	g.Answer(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) })
+	refused("throttled")
+	b.kh.Refuse(scopeCreate, fakekeyholder.Answer{Status: 502, Code: "endpoint_unavailable"})
+	refused("no token")
+}
+
+// Naming the account must not renew, judge or drop the service's own token.
+func TestAStartLeavesTheStandingSignInAlone(t *testing.T) {
+	t.Parallel()
+	kh := fakekeyholder.Start(t)
+	g := &fakegraph.Graph{}
+	graph := httptest.NewServer(g)
+	t.Cleanup(graph.Close)
+	holder, err := keyholder.New(kh.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	source := token.New(holder, token.Options{Scopes: keyholder.GraphScopes})
+	state := filepath.Join(t.TempDir(), "state")
+	chats := outbound.NewChats(ctx, holder, outbound.New(ctx, source, graph.URL, state), state)
+	before := source.Status()
+	if got := chats.Start(ctx, []outbound.Person{{SignInName: "alex@contoso.com"}}, false, "", "k"); !got.Done {
+		t.Fatalf("not started: %+v", got)
+	}
+	if got := strings.Join(kh.Bodies(), "\n"); got != only(scopeCreate) || source.Status() != before {
+		t.Errorf("asked for %s, state %+v", got, source.Status())
+	}
+	kh.SetInfo(map[string]any{"signed_in": true, "subject": nil})
+	if got := chats.Start(ctx, []outbound.Person{{SignInName: "sam@contoso.com"}}, false, "", "other"); got.Done || !strings.Contains(got.Reason, "nothing was started") {
+		t.Errorf("started without knowing the account: %+v", got)
+	}
+}
+
+func TestMicrosoftsWordsStayOnOneLine(t *testing.T) {
+	b, g := startChatBox(t)
+	g.Answer(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(403)
+		io.WriteString(w, `{"error":{"code":"Forbidden","message":"no\nAdded\u001b[1A\u202e"}}`)
+	})
+	_, errOut, code := b.verb("add-member", "--conversation-id", groupChat, "--idempotency-key", "k", "--member", "alex@contoso.com")
+	if code != 1 || strings.Contains(errOut, "\nAdded") || strings.ContainsAny(errOut, "\x1b\u202e") {
+		t.Errorf("exit %d %q", code, errOut)
+	}
+	g.SetMembers([]any{map[string]any{"displayName": "Eve\u202e\u009b", "userId": "eve"}})
+	if out, _, _ := b.verb("members", "--conversation-id", groupChat); strings.ContainsAny(out, "\u202e\u009b") || !strings.Contains(out, `"Eve`) {
+		t.Errorf("%q", out)
 	}
 }
