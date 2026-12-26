@@ -258,6 +258,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused; it was tried every five minutes and given up after twelve tries. A mail
   about a late line that was written in the moment of a post said that nobody knew
   whether the line had landed, though gc had refused it.
+- **A company post is known by what it answers, not by its words alone**
+  (gp-ygxig). A second delegation answered in the same words is posted; it was
+  reported as posted with the first answer's timestamp. A room reply whose
+  Slack answer was lost is looked up in the receipts; a retry used to post it
+  twice. Until its echo arrives the command says the reply is not confirmed and
+  exits 1, and a new `--idempotency-key` sends it again.
 - **A session id is looked up by its stored record** (gp-h8b9v). The adapter
   asked gc's session endpoint who was posting. That endpoint also gathers live
   state and can take longer than the 3 seconds a post waits, so a seat's post
