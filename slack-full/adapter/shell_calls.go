@@ -16,6 +16,7 @@ type shellCall struct {
 	// reads is a shell that runs what it is given to read, and given one with a
 	// here-document of its own.
 	reads, given bool
+	zsh          bool // it stands in zsh's reading of a script that bash reads in another way
 }
 
 // shellCalls splits a script into its commands as a shell does. A character in
@@ -26,11 +27,23 @@ type shellCall struct {
 // A script is without a leave, or shows what a leave printed, only where the reader
 // followed it to its end. Where it runs something that does not stand in it, such as a
 // file, a leave in one of its texts is a call too. Where the reader may have lost its
-// place, each leave that the script shows is a call, and no output counts as seen.
+// place, each leave that the script shows is a call, and no output counts as seen. So it
+// is where bash and zsh read the script in two ways, and then the calls of both are given.
 func shellCalls(script string) []shellCall {
-	r := shellReader{}
+	bash, zsh := shellReader{}, shellReader{zsh: true, differs: true}
+	calls := bash.read(script)
+	if bash.differs {
+		for _, c := range zsh.read(script) {
+			c.zsh = true
+			calls = append(calls, c)
+		}
+	}
+	return calls
+}
+
+func (r *shellReader) read(script string) []shellCall {
 	r.script(script, false)
-	own, lost := len(r.calls), r.lost
+	own, lost := len(r.calls), r.lost || r.differs
 	if r.runsTexts || lost {
 		for deep, read := 0, 0; deep < deepestText; deep++ {
 			texts := r.texts[read:]
@@ -68,6 +81,9 @@ type shellReader struct {
 	runsTexts, runsOthers bool
 	goesOn                bool // it goes on without commands that && or || joins
 	lost                  bool // the reader may have lost its place
+	// zsh is a reader that takes a script as zsh does where bash does not. differs says
+	// that the script has such a place.
+	zsh, differs bool
 }
 
 // scriptPlace is where a reader is in one script.
@@ -399,7 +415,8 @@ func (r *shellReader) quoted(end byte, word []byte) []byte {
 }
 
 // expansion reads on behind a ${ up to its end. Shells differ in what a brace is in
-// it, and a single quote when it stands in double quotes.
+// it. When it stands in double quotes, a single quote and a $' begin a text for bash,
+// whatever the operator before them, and for zsh they are characters like others.
 func (r *shellReader) expansion(word []byte, quoted bool) []byte {
 	word = append(word, "${"...)
 	if r.depth >= deepestShell || (r.at < len(r.src) && strings.IndexByte(" \t\n|", r.src[r.at]) >= 0) {
@@ -420,10 +437,12 @@ func (r *shellReader) expansion(word []byte, quoted bool) []byte {
 		case c == '{', (c == '<' || c == '>') && r.next('('):
 			r.lost = true
 			word = append(word, r.src[from:r.at]...)
+		case quoted && r.zsh && (c == '\'' || strings.HasPrefix(r.src[from:], "$'")):
+			word = append(word, c)
 		default:
 			word = r.part(c, word)
 			if quoted && (c == '\'' || strings.HasPrefix(r.src[from:], "$'")) {
-				r.lost = r.lost || strings.ContainsAny(r.src[from+1:r.at], "}\"`$(")
+				r.differs = r.differs || strings.ContainsAny(r.src[from+1:r.at], "}\"`$(")
 			}
 		}
 	}
