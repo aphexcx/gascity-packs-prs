@@ -1,0 +1,1421 @@
+HEAD a67bc49869f5ad119fc3a350b2cc6e19f40ff29c
+tree-changes: 0
+start 2026-12-03T14:43:00Z
+TAP version 13
+# Subtest: R6: stay gives its own pass command with the dictated conversation line
+ok 1 - R6: stay gives its own pass command with the dictated conversation line
+  ---
+  duration_ms: 213.687375
+  type: 'test'
+  ...
+# Subtest: R6: reachable gives its own pass command with the dictated conversation line
+ok 2 - R6: reachable gives its own pass command with the dictated conversation line
+  ---
+  duration_ms: 234.448291
+  type: 'test'
+  ...
+# Subtest: R4: paired hook processes for one call leave no error record
+ok 3 - R4: paired hook processes for one call leave no error record
+  ---
+  duration_ms: 2561.83025
+  type: 'test'
+  ...
+# Subtest: R4: lasting faults leave at most 100 error records
+ok 4 - R4: lasting faults leave at most 100 error records
+  ---
+  duration_ms: 798.796917
+  type: 'test'
+  ...
+# Subtest: R4: an old lock held by a live pid is removed
+ok 5 - R4: an old lock held by a live pid is removed
+  ---
+  duration_ms: 16.9765
+  type: 'test'
+  ...
+# Subtest: R4: a held lock is waited for
+ok 6 - R4: a held lock is waited for
+  ---
+  duration_ms: 304.484333
+  type: 'test'
+  ...
+# Subtest: R4: forty thousand hook events in a day keep state.json bounded
+ok 7 - R4: forty thousand hook events in a day keep state.json bounded
+  ---
+  duration_ms: 2877.072417
+  type: 'test'
+  ...
+# Subtest: R4: a version 1 state.json from PR 96 loads and converts
+ok 8 - R4: a version 1 state.json from PR 96 loads and converts
+  ---
+  duration_ms: 6.72475
+  type: 'test'
+  ...
+# Subtest: R8: a conversation not routed for 14 days leaves known
+ok 9 - R8: a conversation not routed for 14 days leaves known
+  ---
+  duration_ms: 10.92125
+  type: 'test'
+  ...
+# Subtest: R8: five settings changes leave three dated backups
+ok 10 - R8: five settings changes leave three dated backups
+  ---
+  duration_ms: 46.3975
+  type: 'test'
+  ...
+# Subtest: R5: warm decisions at all collection caps use under 100 ms of CPU at p95
+ok 11 - R5: warm decisions at all collection caps use under 100 ms of CPU at p95
+  ---
+  duration_ms: 2765.228708
+  type: 'test'
+  ...
+# all collection caps, 100 warm decisions: p95 CPU=30.86 ms
+# Subtest: 5: an exemption ignores future inbounds until explicitly removed
+ok 12 - 5: an exemption ignores future inbounds until explicitly removed
+  ---
+  duration_ms: 31.537625
+  type: 'test'
+  ...
+# Subtest: 11: an expired measurement never refuses and state-lock contention fails open
+ok 13 - 11: an expired measurement never refuses and state-lock contention fails open
+  ---
+  duration_ms: 1776.918667
+  type: 'test'
+  ...
+# Subtest: 11: malformed hook stdin fails open and records one error using the installed city argument
+ok 14 - 11: malformed hook stdin fails open and records one error using the installed city argument
+  ---
+  duration_ms: 58.868542
+  type: 'test'
+  ...
+# Subtest: 3,4: a historical mayor wake identifies an old session reply after handoff
+ok 15 - 3,4: a historical mayor wake identifies an old session reply after handoff
+  ---
+  duration_ms: 0.242792
+  type: 'test'
+  ...
+# Subtest: 4: age expiry and an unrelated reaction do not stand in for words
+ok 16 - 4: age expiry and an unrelated reaction do not stand in for words
+  ---
+  duration_ms: 0.117083
+  type: 'test'
+  ...
+# Subtest: 13: duplicate Stop without a prompt ID cannot clear an intervening inbound
+ok 17 - 13: duplicate Stop without a prompt ID cannot clear an intervening inbound
+  ---
+  duration_ms: 0.172125
+  type: 'test'
+  ...
+# Subtest: 15: first install always starts observe; reinstall preserves an explicit mode
+ok 18 - 15: first install always starts observe; reinstall preserves an explicit mode
+  ---
+  duration_ms: 31.84575
+  type: 'test'
+  ...
+# Subtest: 16: uninstall preserves a later hook added to the same matcher and rejects symlinked settings
+ok 19 - 16: uninstall preserves a later hook added to the same matcher and rejects symlinked settings
+  ---
+  duration_ms: 46.6875
+  type: 'test'
+  ...
+# Subtest: 9: aliases come from all four pack rows, including a locally renamed directory
+ok 20 - 9: aliases come from all four pack rows, including a locally renamed directory
+  ---
+  duration_ms: 9.042791
+  type: 'test'
+  ...
+# Subtest: 13: 256 MiB fixture decision p95 stays below 100 ms after cursor catch-up
+ok 21 - 13: 256 MiB fixture decision p95 stays below 100 ms after cursor catch-up # SKIP performance check: run make test-reachable-perf (REACHABLE_PERF=1)
+  ---
+  duration_ms: 0.151416
+  type: 'test'
+  ...
+# Subtest: R2-1: outdated copy preserves v1 state on status
+ok 22 - R2-1: outdated copy preserves v1 state on status
+  ---
+  duration_ms: 31.1195
+  type: 'test'
+  ...
+# Subtest: R2-1: outdated copy preserves v1 state on exempt --list
+ok 23 - R2-1: outdated copy preserves v1 state on exempt --list
+  ---
+  duration_ms: 82.209041
+  type: 'test'
+  ...
+# Subtest: R2-1: outdated copy preserves v1 state on pass example/room-a
+ok 24 - R2-1: outdated copy preserves v1 state on pass example/room-a
+  ---
+  duration_ms: 118.683
+  type: 'test'
+  ...
+# Subtest: R2-1: outdated copy preserves v1 state on exempt example/room-a --on
+ok 25 - R2-1: outdated copy preserves v1 state on exempt example/room-a --on
+  ---
+  duration_ms: 143.646
+  type: 'test'
+  ...
+# Subtest: R2-2: displaced status cannot restore a passed wait
+ok 26 - R2-2: displaced status cannot restore a passed wait
+  ---
+  duration_ms: 171.601584
+  type: 'test'
+  ...
+# Subtest: R2-2: displaced hook cannot restore a passed wait
+ok 27 - R2-2: displaced hook cannot restore a passed wait
+  ---
+  duration_ms: 170.896792
+  type: 'test'
+  ...
+# Subtest: R2-5: moved install recovers a failed settings.json via retry and uninstall
+ok 28 - R2-5: moved install recovers a failed settings.json via retry and uninstall
+  ---
+  duration_ms: 158.262
+  type: 'test'
+  ...
+# Subtest: R2-5: moved install recovers a failed settings.json via uninstall
+ok 29 - R2-5: moved install recovers a failed settings.json via uninstall
+  ---
+  duration_ms: 136.646583
+  type: 'test'
+  ...
+# Subtest: R2-5: moved install recovers a failed install.json via retry and uninstall
+ok 30 - R2-5: moved install recovers a failed install.json via retry and uninstall
+  ---
+  duration_ms: 91.913375
+  type: 'test'
+  ...
+# Subtest: R2-5: moved install recovers a failed install.json via uninstall
+ok 31 - R2-5: moved install recovers a failed install.json via uninstall
+  ---
+  duration_ms: 30.738792
+  type: 'test'
+  ...
+# Subtest: R2-5: failed first install still selects observe on retry
+ok 32 - R2-5: failed first install still selects observe on retry
+  ---
+  duration_ms: 15.945417
+  type: 'test'
+  ...
+# Subtest: R2-6: a listed exemption can be removed after age eviction
+ok 33 - R2-6: a listed exemption can be removed after age eviction
+  ---
+  duration_ms: 31.638167
+  type: 'test'
+  ...
+# Subtest: R2-6: a listed exemption can be removed after cap eviction
+ok 34 - R2-6: a listed exemption can be removed after cap eviction
+  ---
+  duration_ms: 134.167292
+  type: 'test'
+  ...
+# Subtest: M9: uninstall preserves user settings with a missing snapshot
+ok 35 - M9: uninstall preserves user settings with a missing snapshot
+  ---
+  duration_ms: 21.452791
+  type: 'test'
+  ...
+# Subtest: M9: uninstall preserves user settings with a changed snapshot
+ok 36 - M9: uninstall preserves user settings with a changed snapshot
+  ---
+  duration_ms: 22.381709
+  type: 'test'
+  ...
+# Subtest: M10: status and doctor retain diagnostics beside an unreadable record
+ok 37 - M10: status and doctor retain diagnostics beside an unreadable record
+  ---
+  duration_ms: 10.340583
+  type: 'test'
+  ...
+# Subtest: R5: complete hook CPU above bare Node is under 100 ms and detects 150 ms of added work
+ok 38 - R5: complete hook CPU above bare Node is under 100 ms and detects 150 ms of added work
+  ---
+  duration_ms: 8984.623833
+  type: 'test'
+  ...
+# extra work=false, median CPU delta=19.12 ms, wall p95 hook=128.77 ms bare=99.46 ms
+# extra work=true, median CPU delta=164.64 ms, wall p95 hook=304.11 ms bare=85.28 ms
+# Subtest: 8: exact refusal, one line per conversation in oldest-first order
+ok 39 - 8: exact refusal, one line per conversation in oldest-first order
+  ---
+  duration_ms: 1.324625
+  type: 'test'
+  ...
+# Subtest: 10,13: at most three refusals per message; duplicate call is identical and counted once
+ok 40 - 10,13: at most three refusals per message; duplicate call is identical and counted once
+  ---
+  duration_ms: 9.3075
+  type: 'test'
+  ...
+# Subtest: 7,4: Stop clears all waiting, and a duplicate Stop does not clear a later message
+ok 41 - 7,4: Stop clears all waiting, and a duplicate Stop does not clear a later message
+  ---
+  duration_ms: 0.105584
+  type: 'test'
+  ...
+# Subtest: 12: long calls record tool name and waiting at start or while running, never the command
+ok 42 - 12: long calls record tool name and waiting at start or while running, never the command
+  ---
+  duration_ms: 4.245167
+  type: 'test'
+  ...
+# Subtest: 15: observe records would refuse, off and incomplete catch-up never refuse
+ok 43 - 15: observe records would refuse, off and incomplete catch-up never refuse
+  ---
+  duration_ms: 0.430417
+  type: 'test'
+  ...
+# Subtest: 9: exact measured read-only tool names each pass
+ok 44 - 9: exact measured read-only tool names each pass
+  ---
+  duration_ms: 0.199
+  type: 'test'
+  ...
+# Subtest: 9 table row: Read is allowed during a wait
+ok 45 - 9 table row: Read is allowed during a wait
+  ---
+  duration_ms: 0.116209
+  type: 'test'
+  ...
+# Subtest: 9 table row: Glob is allowed during a wait
+ok 46 - 9 table row: Glob is allowed during a wait
+  ---
+  duration_ms: 0.062291
+  type: 'test'
+  ...
+# Subtest: 9 table row: Grep is allowed during a wait
+ok 47 - 9 table row: Grep is allowed during a wait
+  ---
+  duration_ms: 11.130083
+  type: 'test'
+  ...
+# Subtest: 9 table row: WebFetch is allowed during a wait
+ok 48 - 9 table row: WebFetch is allowed during a wait
+  ---
+  duration_ms: 0.259833
+  type: 'test'
+  ...
+# Subtest: 9 table row: WebSearch is allowed during a wait
+ok 49 - 9 table row: WebSearch is allowed during a wait
+  ---
+  duration_ms: 0.072667
+  type: 'test'
+  ...
+# Subtest: 9 table row: ListMcpResources is allowed during a wait
+ok 50 - 9 table row: ListMcpResources is allowed during a wait
+  ---
+  duration_ms: 0.06775
+  type: 'test'
+  ...
+# Subtest: 9 table row: ReadMcpResource is allowed during a wait
+ok 51 - 9 table row: ReadMcpResource is allowed during a wait
+  ---
+  duration_ms: 0.038834
+  type: 'test'
+  ...
+# Subtest: 9 table row: ToolSearch is allowed during a wait
+ok 52 - 9 table row: ToolSearch is allowed during a wait
+  ---
+  duration_ms: 0.034083
+  type: 'test'
+  ...
+# Subtest: 9 table row: TaskGet is allowed during a wait
+ok 53 - 9 table row: TaskGet is allowed during a wait
+  ---
+  duration_ms: 0.051958
+  type: 'test'
+  ...
+# Subtest: 9 table row: TaskList is allowed during a wait
+ok 54 - 9 table row: TaskList is allowed during a wait
+  ---
+  duration_ms: 0.045958
+  type: 'test'
+  ...
+# Subtest: 9 table row: TaskOutput is allowed during a wait
+ok 55 - 9 table row: TaskOutput is allowed during a wait
+  ---
+  duration_ms: 0.045666
+  type: 'test'
+  ...
+# Subtest: 9: imported channel aliases, own verbs and handoff pass; shell composition is work
+ok 56 - 9: imported channel aliases, own verbs and handoff pass; shell composition is work
+  ---
+  duration_ms: 0.216708
+  type: 'test'
+  ...
+# Subtest: empty active log: every published rotation shape finishes replay without a sentinel
+    # Subtest: warm
+    ok 1 - warm
+      ---
+      duration_ms: 275.128708
+      type: 'test'
+      ...
+    # Subtest: cold multiple archives
+    ok 2 - cold multiple archives
+      ---
+      duration_ms: 453.246416
+      type: 'test'
+      ...
+    # Subtest: chunked archive
+    ok 3 - chunked archive
+      ---
+      duration_ms: 1178.602041
+      type: 'test'
+      ...
+    # Subtest: pending publication
+    ok 4 - pending publication
+      ---
+      duration_ms: 115.906333
+      type: 'test'
+      ...
+    # Subtest: legacy pending publication
+    ok 5 - legacy pending publication
+      ---
+      duration_ms: 78.143875
+      type: 'test'
+      ...
+    # Subtest: legacy publication with an older same-second archive
+    ok 6 - legacy publication with an older same-second archive
+      ---
+      duration_ms: 177.263625
+      type: 'test'
+      ...
+    1..6
+ok 57 - empty active log: every published rotation shape finishes replay without a sentinel
+  ---
+  duration_ms: 2280.086584
+  type: 'test'
+  ...
+# Subtest: empty active log: legacy publication identity survives checkpoints and timestamp collisions
+    # Subtest: warm, pending inbound
+    ok 1 - warm, pending inbound
+      ---
+      duration_ms: 191.365916
+      type: 'test'
+      ...
+    # Subtest: warm, pending outbound
+    ok 2 - warm, pending outbound
+      ---
+      duration_ms: 200.305667
+      type: 'test'
+      ...
+    # Subtest: warm ahead of last archive, pending inbound
+    ok 3 - warm ahead of last archive, pending inbound
+      ---
+      duration_ms: 211.766583
+      type: 'test'
+      ...
+    # Subtest: warm ahead of last archive, pending outbound
+    ok 4 - warm ahead of last archive, pending outbound
+      ---
+      duration_ms: 216.597916
+      type: 'test'
+      ...
+    # Subtest: multiple archives, pending inbound
+    ok 5 - multiple archives, pending inbound
+      ---
+      duration_ms: 226.401166
+      type: 'test'
+      ...
+    # Subtest: multiple archives, pending outbound
+    ok 6 - multiple archives, pending outbound
+      ---
+      duration_ms: 170.498458
+      type: 'test'
+      ...
+    # Subtest: chunked archive, pending inbound
+    ok 7 - chunked archive, pending inbound
+      ---
+      duration_ms: 370.432958
+      type: 'test'
+      ...
+    # Subtest: chunked archive, pending outbound
+    ok 8 - chunked archive, pending outbound
+      ---
+      duration_ms: 368.389416
+      type: 'test'
+      ...
+    1..8
+ok 58 - empty active log: legacy publication identity survives checkpoints and timestamp collisions
+  ---
+  duration_ms: 1956.926583
+  type: 'test'
+  ...
+# Subtest: empty active log: Stop still marks the waiting message seen after replay
+ok 59 - empty active log: Stop still marks the waiting message seen after replay
+  ---
+  duration_ms: 71.156167
+  type: 'test'
+  ...
+# Subtest: empty active log: pass succeeds after publication but still rejects pending publication
+ok 60 - empty active log: pass succeeds after publication but still rejects pending publication
+  ---
+  duration_ms: 92.63725
+  type: 'test'
+  ...
+# Subtest: empty active log: missing archive sequences fail open without adopting the active file
+    # Subtest: missing middle
+    ok 1 - missing middle
+      ---
+      duration_ms: 97.88025
+      type: 'test'
+      ...
+    # Subtest: missing tail
+    ok 2 - missing tail
+      ---
+      duration_ms: 148.850708
+      type: 'test'
+      ...
+    # Subtest: missing archive
+    ok 3 - missing archive
+      ---
+      duration_ms: 14.751083
+      type: 'test'
+      ...
+    1..3
+ok 61 - empty active log: missing archive sequences fail open without adopting the active file
+  ---
+  duration_ms: 261.992417
+  type: 'test'
+  ...
+# Subtest: empty active log: warm decisions do not reopen the published archive
+ok 62 - empty active log: warm decisions do not reopen the published archive
+  ---
+  duration_ms: 65.624291
+  type: 'test'
+  ...
+# Subtest: 13: cursor reads appended complete rows once and preserves partial rows
+ok 63 - 13: cursor reads appended complete rows once and preserves partial rows
+  ---
+  duration_ms: 11.017291
+  type: 'test'
+  ...
+# Subtest: 13: rotation recovers an unread archived row without repeating the cursor row
+ok 64 - 13: rotation recovers an unread archived row without repeating the cursor row
+  ---
+  duration_ms: 145.418834
+  type: 'test'
+  ...
+# Subtest: 11: a malformed row is counted and an unexplained sequence gap fails measurement
+ok 65 - 11: a malformed row is counted and an unexplained sequence gap fails measurement
+  ---
+  duration_ms: 18.326167
+  type: 'test'
+  ...
+# Subtest: 3: agent identity survives a handoff; other agents, duplicates and expired rows do not wait
+ok 66 - 3: agent identity survives a handoff; other agents, duplicates and expired rows do not wait
+  ---
+  duration_ms: 0.808208
+  type: 'test'
+  ...
+# Subtest: 4: only the mayor outbound in the same conversation clears a wait
+ok 67 - 4: only the mayor outbound in the same conversation clears a wait
+  ---
+  duration_ms: 0.481125
+  type: 'test'
+  ...
+# Subtest: 1: pack has no service or dependencies and six explicit commands
+ok 68 - 1: pack has no service or dependencies and six explicit commands
+  ---
+  duration_ms: 2.230167
+  type: 'test'
+  ...
+# Subtest: 18: fragment is byte for byte the specified standing rule
+ok 69 - 18: fragment is byte for byte the specified standing rule
+  ---
+  duration_ms: 0.1645
+  type: 'test'
+  ...
+# Subtest: 19: README documents both prompt options, modes, limitations and verification
+ok 70 - 19: README documents both prompt options, modes, limitations and verification
+  ---
+  duration_ms: 0.642459
+  type: 'test'
+  ...
+# Subtest: R2-R1: a displaced mirror writer returns its committed receipt
+ok 71 - R2-R1: a displaced mirror writer returns its committed receipt
+  ---
+  duration_ms: 51.817083
+  type: 'test'
+  ...
+# Subtest: R2-R2: interrupted manifest removal preserves a successor install
+ok 72 - R2-R2: interrupted manifest removal preserves a successor install
+  ---
+  duration_ms: 309.440834
+  type: 'test'
+  ...
+# Subtest: R2-R3: a revoked zero ticket cannot promote itself
+ok 73 - R2-R3: a revoked zero ticket cannot promote itself
+  ---
+  duration_ms: 161.564417
+  type: 'test'
+  ...
+# Subtest: R2-R4: unfinished bytes after the longest row do not lower the Stop fence
+ok 74 - R2-R4: unfinished bytes after the longest row do not lower the Stop fence
+  ---
+  duration_ms: 173.777375
+  type: 'test'
+  ...
+# Subtest: R2-R5: recovery replaces a stale ticket without opening it for writes
+ok 75 - R2-R5: recovery replaces a stale ticket without opening it for writes
+  ---
+  duration_ms: 53.696125
+  type: 'test'
+  ...
+# Subtest: R2-R6: unreadable settings allow pass with a matching hook copy
+ok 76 - R2-R6: unreadable settings allow pass with a matching hook copy
+  ---
+  duration_ms: 145.219167
+  type: 'test'
+  ...
+# Subtest: R2-R7: revocation observed after stat is recoverable
+ok 77 - R2-R7: revocation observed after stat is recoverable
+  ---
+  duration_ms: 57.569667
+  type: 'test'
+  ...
+# Subtest: R2-R8: consecutive archive and active gaps retain the last readable sequence
+ok 78 - R2-R8: consecutive archive and active gaps retain the last readable sequence
+  ---
+  duration_ms: 113.792583
+  type: 'test'
+  ...
+# Subtest: R2-3: cursor advances past a maximum-size complete row
+ok 79 - R2-3: cursor advances past a maximum-size complete row
+  ---
+  duration_ms: 205.785542
+  type: 'test'
+  ...
+# Subtest: R2-3: Stop includes a maximum-size complete row in its fence
+ok 80 - R2-3: Stop includes a maximum-size complete row in its fence
+  ---
+  duration_ms: 165.387083
+  type: 'test'
+  ...
+# Subtest: R2-4: an inferred gap releases older waits after other inbound
+ok 81 - R2-4: an inferred gap releases older waits after other inbound
+  ---
+  duration_ms: 108.580917
+  type: 'test'
+  ...
+# Subtest: R2-4: an inferred gap releases older waits after mayor inbound
+ok 82 - R2-4: an inferred gap releases older waits after mayor inbound
+  ---
+  duration_ms: 114.867
+  type: 'test'
+  ...
+# Subtest: R2-4: an inferred gap releases older waits after archive tail
+ok 83 - R2-4: an inferred gap releases older waits after archive tail
+  ---
+  duration_ms: 171.713916
+  type: 'test'
+  ...
+# Subtest: R2-7: recent wake survives replay eviction with different timestamps
+ok 84 - R2-7: recent wake survives replay eviction with different timestamps
+  ---
+  duration_ms: 147.959334
+  type: 'test'
+  ...
+# Subtest: R2-7: recent wake survives replay eviction with equal timestamps
+ok 85 - R2-7: recent wake survives replay eviction with equal timestamps
+  ---
+  duration_ms: 57.239917
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 0
+ok 86 - R2: permitted reply 0
+  ---
+  duration_ms: 1.628125
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 1
+ok 87 - R2: permitted reply 1
+  ---
+  duration_ms: 0.1115
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 2
+ok 88 - R2: permitted reply 2
+  ---
+  duration_ms: 0.132541
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 3
+ok 89 - R2: permitted reply 3
+  ---
+  duration_ms: 0.089042
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 4
+ok 90 - R2: permitted reply 4
+  ---
+  duration_ms: 0.065958
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 5
+ok 91 - R2: permitted reply 5
+  ---
+  duration_ms: 0.060875
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 6
+ok 92 - R2: permitted reply 6
+  ---
+  duration_ms: 0.08375
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 7
+ok 93 - R2: permitted reply 7
+  ---
+  duration_ms: 0.060459
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 8
+ok 94 - R2: permitted reply 8
+  ---
+  duration_ms: 0.0915
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 9
+ok 95 - R2: permitted reply 9
+  ---
+  duration_ms: 0.112459
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 10
+ok 96 - R2: permitted reply 10
+  ---
+  duration_ms: 0.07875
+  type: 'test'
+  ...
+# Subtest: R2: permitted reply 11
+ok 97 - R2: permitted reply 11
+  ---
+  duration_ms: 0.045958
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 0 gives chained
+ok 98 - R2: refused shell form 0 gives chained
+  ---
+  duration_ms: 0.198
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 1 gives chained
+ok 99 - R2: refused shell form 1 gives chained
+  ---
+  duration_ms: 0.0585
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 2 gives chained
+ok 100 - R2: refused shell form 2 gives chained
+  ---
+  duration_ms: 0.046166
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 3 gives chained
+ok 101 - R2: refused shell form 3 gives chained
+  ---
+  duration_ms: 0.043584
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 4 gives chained
+ok 102 - R2: refused shell form 4 gives chained
+  ---
+  duration_ms: 0.038042
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 5 gives glob
+ok 103 - R2: refused shell form 5 gives glob
+  ---
+  duration_ms: 0.03725
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 6 gives expansion
+ok 104 - R2: refused shell form 6 gives expansion
+  ---
+  duration_ms: 0.037625
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 7 gives expansion
+ok 105 - R2: refused shell form 7 gives expansion
+  ---
+  duration_ms: 0.034875
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 8 gives line_break
+ok 106 - R2: refused shell form 8 gives line_break
+  ---
+  duration_ms: 0.039709
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 9 gives line_break
+ok 107 - R2: refused shell form 9 gives line_break
+  ---
+  duration_ms: 0.048125
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 10 gives line_break
+ok 108 - R2: refused shell form 10 gives line_break
+  ---
+  duration_ms: 0.035542
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 11 gives chained
+ok 109 - R2: refused shell form 11 gives chained
+  ---
+  duration_ms: 0.037208
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 12 gives chained
+ok 110 - R2: refused shell form 12 gives chained
+  ---
+  duration_ms: 0.041875
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 13 gives chained
+ok 111 - R2: refused shell form 13 gives chained
+  ---
+  duration_ms: 0.048833
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 14 gives chained
+ok 112 - R2: refused shell form 14 gives chained
+  ---
+  duration_ms: 0.049875
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 15 gives chained
+ok 113 - R2: refused shell form 15 gives chained
+  ---
+  duration_ms: 0.03775
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 16 gives expansion
+ok 114 - R2: refused shell form 16 gives expansion
+  ---
+  duration_ms: 0.033125
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 17 gives expansion
+ok 115 - R2: refused shell form 17 gives expansion
+  ---
+  duration_ms: 0.045375
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 18 gives expansion
+ok 116 - R2: refused shell form 18 gives expansion
+  ---
+  duration_ms: 0.032208
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 19 gives expansion
+ok 117 - R2: refused shell form 19 gives expansion
+  ---
+  duration_ms: 0.030416
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 20 gives expansion
+ok 118 - R2: refused shell form 20 gives expansion
+  ---
+  duration_ms: 0.030625
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 21 gives glob
+ok 119 - R2: refused shell form 21 gives glob
+  ---
+  duration_ms: 0.036333
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 22 gives glob
+ok 120 - R2: refused shell form 22 gives glob
+  ---
+  duration_ms: 0.032125
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 23 gives glob
+ok 121 - R2: refused shell form 23 gives glob
+  ---
+  duration_ms: 0.031333
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 24 gives glob
+ok 122 - R2: refused shell form 24 gives glob
+  ---
+  duration_ms: 0.030125
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 25 gives glob
+ok 123 - R2: refused shell form 25 gives glob
+  ---
+  duration_ms: 0.030875
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 26 gives glob
+ok 124 - R2: refused shell form 26 gives glob
+  ---
+  duration_ms: 0.030291
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 27 gives unclosed
+ok 125 - R2: refused shell form 27 gives unclosed
+  ---
+  duration_ms: 0.032167
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 28 gives unclosed
+ok 126 - R2: refused shell form 28 gives unclosed
+  ---
+  duration_ms: 0.030083
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 29 gives not_talk
+ok 127 - R2: refused shell form 29 gives not_talk
+  ---
+  duration_ms: 0.92625
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 30 gives not_talk
+ok 128 - R2: refused shell form 30 gives not_talk
+  ---
+  duration_ms: 0.049334
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 31 gives not_talk
+ok 129 - R2: refused shell form 31 gives not_talk
+  ---
+  duration_ms: 0.156125
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 32 gives not_talk
+ok 130 - R2: refused shell form 32 gives not_talk
+  ---
+  duration_ms: 0.08575
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 33 gives not_talk
+ok 131 - R2: refused shell form 33 gives not_talk
+  ---
+  duration_ms: 0.049417
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 34 gives cd_form
+ok 132 - R2: refused shell form 34 gives cd_form
+  ---
+  duration_ms: 0.048959
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 35 gives cd_form
+ok 133 - R2: refused shell form 35 gives cd_form
+  ---
+  duration_ms: 0.0545
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 36 gives cd_form
+ok 134 - R2: refused shell form 36 gives cd_form
+  ---
+  duration_ms: 0.031209
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 37 gives cd_form
+ok 135 - R2: refused shell form 37 gives cd_form
+  ---
+  duration_ms: 0.027625
+  type: 'test'
+  ...
+# Subtest: R2: refused shell form 38 gives chained
+ok 136 - R2: refused shell form 38 gives chained
+  ---
+  duration_ms: 0.031458
+  type: 'test'
+  ...
+# Subtest: R2: a reply-shaped refusal never consumes an attempt in either mode
+ok 137 - R2: a reply-shaped refusal never consumes an attempt in either mode
+  ---
+  duration_ms: 0.188208
+  type: 'test'
+  ...
+# Subtest: R2: only a bounded Write inside a real temp directory prepares a reply
+ok 138 - R2: only a bounded Write inside a real temp directory prepares a reply
+  ---
+  duration_ms: 4.122667
+  type: 'test'
+  ...
+# Subtest: review: an event stamped during snapshot acquisition is measured at snapshot completion
+ok 139 - review: an event stamped during snapshot acquisition is measured at snapshot completion
+  ---
+  duration_ms: 122.849458
+  type: 'test'
+  ...
+# Subtest: review: every malformed complete line advances, including empty lines and non-string timestamps
+ok 140 - review: every malformed complete line advances, including empty lines and non-string timestamps
+  ---
+  duration_ms: 78.878625
+  type: 'test'
+  ...
+# Subtest: review: a replacement active file with an identical byte prefix keeps consumed skips behind the cursor
+ok 141 - review: a replacement active file with an identical byte prefix keeps consumed skips behind the cursor
+  ---
+  duration_ms: 130.119917
+  type: 'test'
+  ...
+# Subtest: rotation: a reused inode and matching trailing bytes cannot conceal a new sequence
+ok 142 - rotation: a reused inode and matching trailing bytes cannot conceal a new sequence
+  ---
+  duration_ms: 199.546
+  type: 'test'
+  ...
+# Subtest: review: usable routing on damaged rows still excludes another agent
+ok 143 - review: usable routing on damaged rows still excludes another agent
+  ---
+  duration_ms: 72.888084
+  type: 'test'
+  ...
+# Subtest: review: the shell decision uses logical quoted words for continuations and reply accounting
+ok 144 - review: the shell decision uses logical quoted words for continuations and reply accounting
+  ---
+  duration_ms: 5.491333
+  type: 'test'
+  ...
+# Subtest: review: an outstanding wait remains actionable after the known map reaches its cap
+ok 145 - review: an outstanding wait remains actionable after the known map reaches its cap
+  ---
+  duration_ms: 378.170333
+  type: 'test'
+  ...
+# Subtest: review: the transaction sees a mode change after its initial identity and mode checks
+ok 146 - review: the transaction sees a mode change after its initial identity and mode checks
+  ---
+  duration_ms: 24.773209
+  type: 'test'
+  ...
+# Subtest: review: doctor reports failed mirrors on allowed calls and backwards clocks
+ok 147 - review: doctor reports failed mirrors on allowed calls and backwards clocks
+  ---
+  duration_ms: 54.967042
+  type: 'test'
+  ...
+# Subtest: review: status also bounds log entries emitted by deferred call completion
+ok 148 - review: status also bounds log entries emitted by deferred call completion
+  ---
+  duration_ms: 14.556167
+  type: 'test'
+  ...
+# Subtest: review: the archive row budget excludes the bytes used to identify the old cursor
+ok 149 - review: the archive row budget excludes the bytes used to identify the old cursor
+  ---
+  duration_ms: 1247.757583
+  type: 'test'
+  ...
+# Subtest: review: uninstall recreates a missing settings directory for the original empty file
+ok 150 - review: uninstall recreates a missing settings directory for the original empty file
+  ---
+  duration_ms: 27.686416
+  type: 'test'
+  ...
+# Subtest: review 1: an empty replacement cannot hide a subsequently published archive
+ok 151 - review 1: an empty replacement cannot hide a subsequently published archive
+  ---
+  duration_ms: 211.22875
+  type: 'test'
+  ...
+# Subtest: review 1: fresh cursors wait for archives still being published
+ok 152 - review 1: fresh cursors wait for archives still being published
+  ---
+  duration_ms: 102.66675
+  type: 'test'
+  ...
+# Subtest: review 2: Stop sees the deployed seq-stamped in-flight rotation
+ok 153 - review 2: Stop sees the deployed seq-stamped in-flight rotation
+  ---
+  duration_ms: 258.819125
+  type: 'test'
+  ...
+# Subtest: review 2: Stop fences unread messages; Post keeps arrivals while catching up
+ok 154 - review 2: Stop fences unread messages; Post keeps arrivals while catching up
+  ---
+  duration_ms: 497.200792
+  type: 'test'
+  ...
+# Subtest: review 3: every interrupted lock stage is recoverable
+ok 155 - review 3: every interrupted lock stage is recoverable
+  ---
+  duration_ms: 15.14675
+  type: 'test'
+  ...
+# Subtest: review 2: deferred call history includes a preexisting unread wait
+ok 156 - review 2: deferred call history includes a preexisting unread wait
+  ---
+  duration_ms: 50.419917
+  type: 'test'
+  ...
+# Subtest: review 2: deferred call history respects the Stop fence at call start
+ok 157 - review 2: deferred call history respects the Stop fence at call start
+  ---
+  duration_ms: 178.036
+  type: 'test'
+  ...
+# Subtest: review 4: archive replay advances in bounded chunks without dropping rows
+not ok 158 - review 4: archive replay advances in bounded chunks without dropping rows
+  ---
+  duration_ms: 11710.917042
+  type: 'test'
+  location: '[checkout]/reachable/test/review.test.cjs:98:1'
+  failureType: 'testCodeFailure'
+  error: 'spawnSync [node] ETIMEDOUT'
+  code: 'ETIMEDOUT'
+  stack: |-
+    Object.spawnSync (node:internal/child_process:1160:20)
+    spawnSync (node:child_process:928:24)
+    execFileSync (node:child_process:971:15)
+    archiveSlice ([checkout]/reachable/reachable.cjs:93:10)
+    readEvents ([checkout]/reachable/reachable.cjs:233:26)
+    TestContext.<anonymous> ([checkout]/reachable/test/review.test.cjs:107:20)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    Test.run (node:internal/test_runner/test:1402:25)
+    Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+    Test.postRun (node:internal/test_runner/test:1542:19)
+  ...
+# Subtest: review 4: archive transport handles partial pipe writes
+ok 159 - review 4: archive transport handles partial pipe writes
+  ---
+  duration_ms: 61.965709
+  type: 'test'
+  ...
+# Subtest: archive backpressure: a full pipe retries without losing partial writes
+ok 160 - archive backpressure: a full pipe retries without losing partial writes
+  ---
+  duration_ms: 265.115666
+  type: 'test'
+  ...
+# Subtest: archive backpressure: the parent deadline preserves fail-open and the cursor
+ok 161 - archive backpressure: the parent deadline preserves fail-open and the cursor
+  ---
+  duration_ms: 2015.513417
+  type: 'test'
+  ...
+# Subtest: review 5: retained historical pack caches do not mask a new pack roll
+ok 162 - review 5: retained historical pack caches do not mask a new pack roll
+  ---
+  duration_ms: 22.647042
+  type: 'test'
+  ...
+# Subtest: codex 1: first install preserves valid hooks without matcher properties
+ok 163 - codex 1: first install preserves valid hooks without matcher properties
+  ---
+  duration_ms: 50.693791
+  type: 'test'
+  ...
+# Subtest: codex 1: maintenance callers cannot teach the worker identity as a mayor
+ok 164 - codex 1: maintenance callers cannot teach the worker identity as a mayor
+  ---
+  duration_ms: 14.941583
+  type: 'test'
+  ...
+# Subtest: codex 1: an empty caller session cannot match an unrouted message
+ok 165 - codex 1: an empty caller session cannot match an unrouted message
+  ---
+  duration_ms: 18.268792
+  type: 'test'
+  ...
+# Subtest: codex 1: worker status preserves established legacy mayor sessions
+ok 166 - codex 1: worker status preserves established legacy mayor sessions
+  ---
+  duration_ms: 13.749
+  type: 'test'
+  ...
+# Subtest: codex 1: unknown legacy routing is not consumed by an unbound operator
+ok 167 - codex 1: unknown legacy routing is not consumed by an unbound operator
+  ---
+  duration_ms: 10.73475
+  type: 'test'
+  ...
+# Subtest: codex 1: distinct tool-free turns and duplicate Stop use genuine transcript identities
+ok 168 - codex 1: distinct tool-free turns and duplicate Stop use genuine transcript identities
+  ---
+  duration_ms: 23.192083
+  type: 'test'
+  ...
+# Subtest: codex 1: lifecycle snapshots retry a rotation during directory discovery
+ok 169 - codex 1: lifecycle snapshots retry a rotation during directory discovery
+  ---
+  duration_ms: 117.768959
+  type: 'test'
+  ...
+# Subtest: codex 2: canonical outbound subjects handle empty sessions and caller aliases
+ok 170 - codex 2: canonical outbound subjects handle empty sessions and caller aliases
+  ---
+  duration_ms: 115.1125
+  type: 'test'
+  ...
+# Subtest: codex 2: mayor names match inbound and outbound without learning worker names
+ok 171 - codex 2: mayor names match inbound and outbound without learning worker names
+  ---
+  duration_ms: 31.438791
+  type: 'test'
+  ...
+# Subtest: codex 2: city-relative local imports resolve channels and unrelated packs
+ok 172 - codex 2: city-relative local imports resolve channels and unrelated packs
+  ---
+  duration_ms: 30.559042
+  type: 'test'
+  ...
+# Subtest: codex 3: cold replay retains old wake and inbound identities for recent replies
+ok 173 - codex 3: cold replay retains old wake and inbound identities for recent replies
+  ---
+  duration_ms: 161.268625
+  type: 'test'
+  ...
+# Subtest: codex 3: multiple archives preserve progress before the per-call deadline
+ok 174 - codex 3: multiple archives preserve progress before the per-call deadline
+  ---
+  duration_ms: 2914.305
+  type: 'test'
+  ...
+# Subtest: review 6: resolved manifests determine aliases for every supported source form
+ok 175 - review 6: resolved manifests determine aliases for every supported source form
+  ---
+  duration_ms: 44.385792
+  type: 'test'
+  ...
+# Subtest: review 6: bundled unrelated imports do not prevent local channel resolution
+ok 176 - review 6: bundled unrelated imports do not prevent local channel resolution
+  ---
+  duration_ms: 11.205959
+  type: 'test'
+  ...
+# Subtest: review 7: a save exceeding the deadline cannot leave a cached refusal
+ok 177 - review 7: a save exceeding the deadline cannot leave a cached refusal
+  ---
+  duration_ms: 2025.537541
+  type: 'test'
+  ...
+# Subtest: review 8: concurrent error publication retains both records
+ok 178 - review 8: concurrent error publication retains both records
+  ---
+  duration_ms: 21.450833
+  type: 'test'
+  ...
+# Subtest: review 7: installed outer deadline leaves time to persist fail-open rollback
+ok 179 - review 7: installed outer deadline leaves time to persist fail-open rollback
+  ---
+  duration_ms: 2297.95325
+  type: 'test'
+  ...
+# Subtest: 6,15: workers and subagents do no I/O; an uninstalled city stays off
+ok 180 - 6,15: workers and subagents do no I/O; an uninstalled city stays off
+  ---
+  duration_ms: 9.90825
+  type: 'test'
+  ...
+# Subtest: 2,14,15: modes, pass, exemptions and private atomic state
+ok 181 - 2,14,15: modes, pass, exemptions and private atomic state
+  ---
+  duration_ms: 409.186458
+  type: 'test'
+  ...
+# Subtest: 11: unreadable log, invalid state and backwards clock fail open and log one error
+ok 182 - 11: unreadable log, invalid state and backwards clock fail open and log one error
+  ---
+  duration_ms: 216.802291
+  type: 'test'
+  ...
+# Subtest: 16: install is idempotent, preserves other matchers, backs up, and uninstall removes only owned entries
+ok 183 - 16: install is idempotent, preserves other matchers, backs up, and uninstall removes only owned entries
+  ---
+  duration_ms: 209.961208
+  type: 'test'
+  ...
+# Subtest: 17: doctor detects absent registration, stale copy, missing log and missing prompt fragment
+ok 184 - 17: doctor detects absent registration, stale copy, missing log and missing prompt fragment
+  ---
+  duration_ms: 81.604791
+  type: 'test'
+  ...
+# Subtest: R2-R8: v2 state without last_readable_seq resumes from its cursor
+ok 185 - R2-R8: v2 state without last_readable_seq resumes from its cursor
+  ---
+  duration_ms: 101.387417
+  type: 'test'
+  ...
+# Subtest: R7: uninstall restores the settings bytes and mode, two spaces
+ok 186 - R7: uninstall restores the settings bytes and mode, two spaces
+  ---
+  duration_ms: 162.842333
+  type: 'test'
+  ...
+# two spaces: 056a9b329597cbfb94b8747ebcc62c24e20b8e73b5fc2cb21d149e15ccb0d36c 600 -> 056a9b329597cbfb94b8747ebcc62c24e20b8e73b5fc2cb21d149e15ccb0d36c 600
+# Subtest: R7: uninstall restores the settings bytes and mode, four spaces
+ok 187 - R7: uninstall restores the settings bytes and mode, four spaces
+  ---
+  duration_ms: 295.327084
+  type: 'test'
+  ...
+# four spaces: 45815ac16b5eb46d39e717210950e77d13e71317daf99d5e187bce62d62cf4c2 600 -> 45815ac16b5eb46d39e717210950e77d13e71317daf99d5e187bce62d62cf4c2 600
+# Subtest: R7: uninstall restores the settings bytes and mode, compact
+ok 188 - R7: uninstall restores the settings bytes and mode, compact
+  ---
+  duration_ms: 228.586583
+  type: 'test'
+  ...
+# compact: 91593247235704b801737aa11938f02dcb71b01d717cdc2e8a7242bede44fb50 600 -> 91593247235704b801737aa11938f02dcb71b01d717cdc2e8a7242bede44fb50 600
+# Subtest: R7: uninstall restores the settings bytes and mode, mode 0644
+ok 189 - R7: uninstall restores the settings bytes and mode, mode 0644
+  ---
+  duration_ms: 124.613042
+  type: 'test'
+  ...
+# mode 0644: 056a9b329597cbfb94b8747ebcc62c24e20b8e73b5fc2cb21d149e15ccb0d36c 644 -> 056a9b329597cbfb94b8747ebcc62c24e20b8e73b5fc2cb21d149e15ccb0d36c 644
+# Subtest: R7: uninstall restores the settings bytes and mode, no file
+ok 190 - R7: uninstall restores the settings bytes and mode, no file
+  ---
+  duration_ms: 162.042916
+  type: 'test'
+  ...
+# no file: absent absent -> absent absent
+# Subtest: R7: uninstall restores the settings bytes and mode, no directory
+ok 191 - R7: uninstall restores the settings bytes and mode, no directory
+  ---
+  duration_ms: 80.345375
+  type: 'test'
+  ...
+# no directory: absent absent -> absent absent
+# Subtest: R7: uninstall keeps edits and the current mode when it restores the JSON value
+ok 192 - R7: uninstall keeps edits and the current mode when it restores the JSON value
+  ---
+  duration_ms: 31.420334
+  type: 'test'
+  ...
+# Subtest: R3: after invalid_event_json (last seq 1) a later message is still refused
+ok 193 - R3: after invalid_event_json (last seq 1) a later message is still refused
+  ---
+  duration_ms: 145.516625
+  type: 'test'
+  ...
+# Subtest: R3: after invalid_event_row (last seq 1) a later message is still refused
+ok 194 - R3: after invalid_event_row (last seq 1) a later message is still refused
+  ---
+  duration_ms: 123.378292
+  type: 'test'
+  ...
+# Subtest: R3: after invalid_event_row (last seq 2) a later message is still refused
+ok 195 - R3: after invalid_event_row (last seq 2) a later message is still refused
+  ---
+  duration_ms: 130.096916
+  type: 'test'
+  ...
+# Subtest: R3: after invalid_message_event (last seq 2) a later message is still refused
+ok 196 - R3: after invalid_message_event (last seq 2) a later message is still refused
+  ---
+  duration_ms: 183.320916
+  type: 'test'
+  ...
+# Subtest: R3: after invalid_target_agent (last seq 2) a later message is still refused
+ok 197 - R3: after invalid_target_agent (last seq 2) a later message is still refused
+  ---
+  duration_ms: 100.705291
+  type: 'test'
+  ...
+# Subtest: R3: after invalid_outbound_session (last seq 2) a later message is still refused
+ok 198 - R3: after invalid_outbound_session (last seq 2) a later message is still refused
+  ---
+  duration_ms: 83.263292
+  type: 'test'
+  ...
+# Subtest: R3: after event_in_future (last seq 2) a later message is still refused
+ok 199 - R3: after event_in_future (last seq 2) a later message is still refused
+  ---
+  duration_ms: 126.654333
+  type: 'test'
+  ...
+# Subtest: R3: after an unrelated row (last seq null) a later message is still refused
+ok 200 - R3: after an unrelated row (last seq null) a later message is still refused
+  ---
+  duration_ms: 34.350291
+  type: 'test'
+  ...
+# Subtest: R3: a skipped outbound row releases the waits it could have ended
+ok 201 - R3: a skipped outbound row releases the waits it could have ended
+  ---
+  duration_ms: 51.814667
+  type: 'test'
+  ...
+# Subtest: R3: a gap right after an unreadable line is accepted, and any other gap still fails open
+ok 202 - R3: a gap right after an unreadable line is accepted, and any other gap still fails open
+  ---
+  duration_ms: 61.735916
+  type: 'test'
+  ...
+# Subtest: R3: rotating a consumed malformed line cannot release a newer wait or count the line twice
+ok 203 - R3: rotating a consumed malformed line cannot release a newer wait or count the line twice
+  ---
+  duration_ms: 316.00925
+  type: 'test'
+  ...
+1..203
+# tests 220
+# suites 0
+# pass 218
+# fail 1
+# cancelled 0
+# skipped 1
+# todo 0
+# duration_ms 23449.781291
+.................. [  0%]
+....................................... [  1%]
+........................................................................ [  3%]
+...............sssssssssssssssssssssssssssssssssssssssssssssssssssssss [  5%]
+ssssssssssssssssssssssssssssssssssssssss................................ [  8%]
+.................................................................sssssss [ 10%]
+ssssssssssssssssss....ssssssss.......................................... [ 12%]
+........................................................................ [ 14%]
+........................................................................ [ 16%]
+........................................................................ [ 18%]
+........................................................................ [ 20%]
+......................................... [ 22%]
+........................................................................ [ 24%]
+.................................................... [ 25%]
+...... [ 26%]
+.................................................................................................................................................................................. [ 31%]
+........................................................................ [ 33%]
+................................... [ 34%]
+........................................................................ [ 36%]
+.......................................................................................................... [ 39%]
+........................................................................ [ 41%]
+........................................................................ [ 44%]
+........................................................................ [ 46%]
+........................................................................ [ 48%]
+........................................................................ [ 50%]
+...................................................................... [ 52%]
+...................................................................... [ 54%]
+.............................................................s.......... [ 56%]
+..ss.................................................................... [ 58%]
+...........s.................................................. [ 60%]
+........................................................................ [ 62%]
+........................................................................ [ 65%]
+........................................................................ [ 67%]
+........................................................................ [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 73%]
+........................................................................ [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 80%]
+........................................................................ [ 82%]
+........................................................................ [ 84%]
+........................................................................ [ 86%]
+..................................................... [ 88%]
+................................. [ 89%]
+.......................................... [ 90%]
+........................................................................ [ 92%]
+........................................................................ [ 94%]
+.............................................................................................. [ 97%]
+............................................................................... [ 99%]
+.........                                                                [100%]
+=============================== warnings summary ===============================
+slack-full/tests/test_slack_company_outbound.py::test_two_process_flock_race
+slack-full/tests/test_slack_company_outbound.py::test_two_process_flock_race
+  [checkout]/slack-full/tests/test_slack_company_outbound.py:698: DeprecationWarning: This process (pid=33514) is multi-threaded, use of fork() may lead to deadlocks in the child.
+    pid = os.fork()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+3229 passed, 132 skipped, 2 warnings, 11048 subtests passed in 720.44s (0:12:00)
+Test summary: reachable=1; Python=0 (0=pass, nonzero=fail)
+make: *** [test] Error 1
+exit=2 end 2026-12-03T14:55:33Z

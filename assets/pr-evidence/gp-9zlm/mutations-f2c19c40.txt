@@ -1,0 +1,108 @@
+BASELINE (unmutated head): exit=0 65 passed in 8.09s
+M1 body to curl as an argument (-d) instead of stdin: KILLED; exit=1 10 failed, 55 passed in 8.22s
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[separate]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[equals]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_with_thread_ts_and_an_awkward_path
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40000]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+M2 no U+FFFD check (bytes jq replaced are sent): KILLED; exit=1 6 failed, 59 passed in 9.52s
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[-]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[/dev/stdin]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[/dev/fd/0]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_that_is_not_utf8_is_refused_not_altered[invalid-byte]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_that_is_not_utf8_is_refused_not_altered[surrogate]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_that_is_not_utf8_is_refused_not_altered[replacement-mark]
+M3 file read by the shell: text=$(cat) then --arg: KILLED; exit=1 17 failed, 48 passed in 11.86s
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[separate]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[equals]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_with_thread_ts_and_an_awkward_path
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_keeps_every_trailing_newline_and_a_nul_byte
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40000]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40001]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40000]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40001]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_a_file_named_dash_is_that_file_not_standard_input
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/stdin]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/fd/0]
+M4 empty text accepted: KILLED; exit=1 1 failed, 64 passed in 9.72s
+    tests/test_slack_mini_post_message_body_file.py::test_empty_body_file_is_refused_by_path
+M5 both flags accepted: KILLED; exit=1 2 failed, 63 passed in 10.11s
+    tests/test_slack_mini_post_message_body_file.py::test_both_text_and_body_file_is_refused[True]
+    tests/test_slack_mini_post_message_body_file.py::test_both_text_and_body_file_is_refused[False]
+M6 directory accepted as a file: KILLED; exit=1 1 failed, 64 passed in 31.73s
+    tests/test_slack_mini_post_message_body_file.py::test_directory_as_body_file_is_refused_by_path
+M7 text taken through eval: KILLED; exit=1 17 failed, 48 passed in 21.12s
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[separate]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_text_arrives_byte_for_byte_and_never_reaches_a_shell_or_argv[equals]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_with_thread_ts_and_an_awkward_path
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_keeps_every_trailing_newline_and_a_nul_byte
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40000]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40001]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40000]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40001]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_a_file_named_dash_is_that_file_not_standard_input
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/stdin]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/fd/0]
+M8 --text body changed to compact JSON: KILLED; exit=1 2 failed, 63 passed in 23.20s
+    tests/test_slack_mini_post_message_body_file.py::test_text_sends_the_same_body_as_before
+    tests/test_slack_mini_post_message_body_file.py::test_text_equals_form_with_thread_ts_sends_the_same_body_as_before
+M9 unreadable file not checked: KILLED; exit=1 1 failed, 64 passed in 16.66s
+    tests/test_slack_mini_post_message_body_file.py::test_unreadable_body_file_is_refused_by_path
+M10 checks read the path a second time: KILLED; exit=1 5 failed, 60 passed in 11.76s
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40000]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/stdin]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_is_read_once_byte_for_byte[/dev/fd/0]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[/dev/stdin]
+    tests/test_slack_mini_post_message_body_file.py::test_standard_input_path_that_is_not_utf8_is_refused[/dev/fd/0]
+M12 no length check (Slack would cut it short): KILLED; exit=1 4 failed, 61 passed in 14.99s
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[basic-plane-40001]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40001]
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[three-byte-40001]
+    tests/test_slack_mini_post_message_body_file.py::test_a_file_far_past_the_limit_is_refused_after_a_bounded_read
+M13 length counted in code points, not UTF-16: KILLED; exit=1 1 failed, 64 passed in 9.79s
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_at_or_past_slacks_length_limit[past-U+FFFF-40001]
+M14 inherited exports kept (no unset): KILLED; exit=1 6 failed, 59 passed in 14.36s
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-exported-names]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+M11 no jq check before the read: KILLED; exit=1 1 failed, 64 passed in 11.65s
+    tests/test_slack_mini_post_message_body_file.py::test_body_file_without_a_tool_names_the_tool[jq]
+M15 inherited allexport and xtrace kept (no set +a +x): KILLED; exit=1 4 failed, 61 passed in 14.06s
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+M16 inherited xtrace kept (set +a only): KILLED; exit=1 4 failed, 61 passed in 9.65s
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+M17 inherited allexport kept (set +x only): KILLED; exit=1 4 failed, 61 passed in 14.11s
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[sh-flags]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-SHELLOPTS]
+    tests/test_slack_mini_post_message_body_file.py::test_inherited_shell_state_never_carries_the_text_out[bash-flags]
+M18 file read whole (no head bound): KILLED; exit=1 1 failed, 64 passed in 11.98s
+    tests/test_slack_mini_post_message_body_file.py::test_a_file_far_past_the_limit_is_refused_after_a_bounded_read
+TOTAL: 18/18 killed
+AFTER (restored head): exit=0 65 passed in 13.94s
