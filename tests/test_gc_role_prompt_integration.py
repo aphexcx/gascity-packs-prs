@@ -237,7 +237,7 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
         "resolve the recipient from the bead's escalation contract in its description or metadata",
         "If that contract names a recipient, use it; otherwise use `mayor` as the fallback",
         "Send that recipient a BLOCKED message naming the wall and the staged state",
-        "If `gc mail send` fails, pause 5 seconds and retry once to the same recipient",
+        "If `gc mail send` fails (not exit 4), pause 5 seconds and retry once to the same recipient",
         "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
         "still run the wait and keep the lease as below",
         "Never close on send failure alone or retry again",
@@ -266,7 +266,7 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert (
         "A shell guard block the ticket cannot finish without closes `blocked` once its mail "
         "to the mayor is sent, with no wait, and the close reason (and any report the step "
-        "still writes) cites that mail instead of naming the block again. If that send fails, "
+        "still writes) cites that mail instead of naming the block again. If that send fails (not exit 4), "
         "pause 5 seconds and retry once; if the retry fails too, close `blocked` the same way, "
         "with the block and both errors in the close reason."
     ) in close

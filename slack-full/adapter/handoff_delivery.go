@@ -871,10 +871,23 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 		sanitizeReceiptLogValue(info.convID, 64), receiptLogID(r.ReceiptID), receiptLogID(receipt.id))
 }
 
+// owesDeletionNotice reports a deleted line that will be posted again, now as the
+// notice of its deletion. Until gc answers that post only the old text is known to
+// it, and the old text must not end the line. Where no post follows, because gc's
+// answer to the old copy is still out or never came, the old text shows that the
+// line had arrived before its sender deleted it, as any delivered line.
+func (e inboundRecoveryEntry) owesDeletionNotice() bool {
+	return e.Inbound.Text == deletedBySenderNotice && e.Submission != nil && !strings.Contains(e.Submission.Inbound.Text, deletedBySenderNotice) &&
+		!e.PendingReceipt && e.UncertainSince.IsZero() && e.ReplayBlockedReason == ""
+}
+
 func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRecord {
 	msg := e.Inbound
-	if e.Submission != nil {
+	if e.Submission != nil && !e.owesDeletionNotice() {
 		msg = e.Submission.message()
+	} else if msg.Text == deletedBySenderNotice && !e.Rendered && e.AliasSessionID == "" {
+		// A reply in a thread goes out with a line before it that names the thread.
+		msg.Text = e.pending().bareReminderParts(msg.Conversation.ConversationID).assemble(msg.Text)
 	}
 	provider := msg.Conversation.Provider
 	if provider == "" {
@@ -968,10 +981,23 @@ func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time, includePaste
 			continue
 		}
 		if !e.UncertainSince.IsZero() || e.PendingReceipt || !e.DeadLetteredAt.IsZero() {
+			e.TargetSessions = r.sessionsToProve(e)
 			out[key] = e
 		}
 	}
 	return out
+}
+
+// sessionsToProve are those that have to show a held line, or to answer it. Until
+// a finished answer of gc has listed them, all sessions known of the channel count
+// besides the named ones: when a delivery takes long, gc answers "pending" with the
+// session that the channel is bound to and lists no others.
+func (r *inboundRecovery) sessionsToProve(e inboundRecoveryEntry) []string {
+	settled := e.AliasSessionID != "" || e.QueuedHandoff != nil || e.TargetsListed
+	if settled && len(e.TargetSessions) > 0 || r.knownSessions == nil {
+		return e.TargetSessions
+	}
+	return withSessions(e.TargetSessions, r.knownSessions(e.Inbound.Conversation.ConversationID))
 }
 
 // settleEntryBySessionProof clears/marks an active or already dead-lettered
@@ -1061,20 +1087,35 @@ func (r *inboundRecovery) settleBySessionAct(cfg config, act ingestionSessionAct
 			continue
 		}
 		probe := recoveryIngestionProbe(cfg, e)
-		for _, sess := range probe.TargetSessions {
-			if sess != act.SessionID {
-				continue
-			}
+		sessions := probe.TargetSessions
+		if !slices.Contains(sessions, act.SessionID) {
+			continue
+		}
+		if e.QueuedHandoff != nil {
+			sessions = []string{act.SessionID} // the hand-off counts its sessions one by one
+		}
+		r.settleEntryBySessionProof(key, provenByAll(sessions, func(session string) *ingestionEvidence {
 			p := probe
-			p.TargetSessions = []string{sess}
-			p.CanonicalSessionID = sess
-			proof, _, err := j.sessionActProof(p)
-			if err == nil && proof != nil {
-				r.settleEntryBySessionProof(key, proof)
-				break
-			}
+			p.TargetSessions, p.CanonicalSessionID = []string{session}, session
+			proof, _, _ := j.sessionActProof(p)
+			return proof
+		}))
+	}
+}
+
+// provenByAll looks for a line in every session it was for. It returns the last
+// proof, or none when one session lacks the line: one session's copy does not
+// speak for another one's.
+func provenByAll(sessions []string, look func(session string) *ingestionEvidence) (proof *ingestionEvidence) {
+	for _, session := range sessions {
+		if session == "" {
+			continue
+		}
+		if proof = look(session); proof == nil {
+			return nil
 		}
 	}
+	return proof
 }
 
 func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, cache map[string][]json.RawMessage, fetchErr map[string]error) {
@@ -1097,10 +1138,13 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 		}
 		e := entries[key]
 		probe := recoveryIngestionProbe(o.cfg, e)
-		for _, session := range probe.TargetSessions {
-			if session == "" {
-				continue
-			}
+		targets := slices.DeleteFunc(slices.Clone(probe.TargetSessions), func(session string) bool { return session == "" })
+		type shownLine struct {
+			row   inboundJournalRecord
+			proof *ingestionEvidence
+		}
+		var shown []shownLine
+		for _, session := range targets {
 			messages, ok := cache[session]
 			if !ok {
 				requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1119,10 +1163,14 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				p.CanonicalSessionID = canonical
 			}
 			proof := ingestionTranscriptProof(messages, p)
+			if proof == nil {
+				proof = o.replayProof(p)
+			}
 			if e.observingQueue() {
 				if proof == nil && !e.QueuedHandoff.EndedAt.IsZero() && o.cfg.inboundJournal != nil {
-					// gc did not speak for this session. Its own answer in
-					// Slack does. A paste in progress has none to count yet.
+					// After gc's last word on a quick answer the session's own
+					// answer in Slack counts too: gc did not speak for it, or
+					// called every copy cut short.
 					proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 				}
 				if proof != nil {
@@ -1137,20 +1185,30 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 			if proof == nil && o.cfg.inboundJournal != nil {
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 			}
-			if proof != nil {
-				if !o.cfg.inboundRecovery.settleEntryBySessionProof(key, proof) {
-					continue
+			if proof == nil {
+				if e.QueuedHandoff == nil {
+					break // the line was for this session too
 				}
-				if o.cfg.inboundJournal != nil {
-					if !slices.Contains(p.HandoffSessions, session) {
-						p.HandoffSessions = []string{session}
-					}
-					if err := o.markIngested(p, proof); err != nil {
-						log.Printf("ingestion observer: record recovered ingestion: %v", err)
-					}
-				}
-				break
+				continue // the hand-off counts its sessions one by one
 			}
+			p.HandoffSessions = []string{session}
+			shown = append(shown, shownLine{p, proof})
+			if e.QueuedHandoff == nil && len(shown) < len(targets) {
+				continue
+			}
+			if !o.cfg.inboundRecovery.settleEntryBySessionProof(key, proof) {
+				shown = nil
+				continue
+			}
+			for _, s := range shown {
+				if o.cfg.inboundJournal == nil {
+					break
+				}
+				if err := o.markIngested(s.row, s.proof); err != nil {
+					log.Printf("ingestion observer: record recovered ingestion: %v", err)
+				}
+			}
+			break
 		}
 	}
 }
@@ -1164,10 +1222,7 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 		return nil
 	}
 	obs := &ingestionObserver{cfg: cfg, now: now}
-	for _, session := range probe.TargetSessions {
-		if session == "" {
-			continue
-		}
+	return provenByAll(probe.TargetSessions, func(session string) *ingestionEvidence {
 		p := probe
 		p.TargetSessions = []string{session}
 		if cfg.gcAPIBase != "" {
@@ -1188,6 +1243,6 @@ func verifyRecoverySessionProof(ctx context.Context, cfg config, now func() time
 				return proof
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }

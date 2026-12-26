@@ -72,6 +72,7 @@ type ingestionObserver struct {
 	notify          func(context.Context, []inboundJournalRecord) error
 	resolved        map[string]string
 	preparedBatches []ingestionAlertBatch
+	replayed        map[string]bool // lines that a session was proven to have by the ledger's direct replay
 }
 
 func ingestionDigest(text string) string {
@@ -162,13 +163,43 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 		}
 		return a.Created.Before(b.Created)
 	})
+	o.replayed = make(map[string]bool)
 	for key, row := range rows {
+		if row.Status == "ingested" && row.ledgerReplay() {
+			o.noteReplay(row)
+		}
 		needsCompletion := row.Status == "delivered_unseen" && row.Alerted && row.Phase != "ingestion_alert"
 		if ingestionSettled(row, now) && !needsCompletion {
 			delete(rows, key)
 		}
 	}
 	return rows, err
+}
+
+// ledgerReplay reports the row of a copy that the ledger of acknowledged delivery
+// sent to its target alone. A reaction or a reply that proves it replaces its kind.
+func (r inboundJournalRecord) ledgerReplay() bool {
+	return r.ProofKind == "session" && r.IncarnationKey != ""
+}
+
+// noteReplay remembers a proven replay under each name of its session.
+func (o *ingestionObserver) noteReplay(r inboundJournalRecord) {
+	for _, session := range []string{r.TargetSessions[0], r.CanonicalSessionID} {
+		if session != "" {
+			o.replayed[originKey(r.Channel, r.MessageTS)+"|"+session] = true
+		}
+	}
+}
+
+// replayProof is the proof of the copies before a replay that the session was
+// proven to have.
+func (o *ingestionObserver) replayProof(r inboundJournalRecord) *ingestionEvidence {
+	for _, session := range []string{r.TargetSessions[0], r.CanonicalSessionID} {
+		if session != "" && o.replayed[originKey(r.Channel, r.MessageTS)+"|"+session] {
+			return &ingestionEvidence{SessionID: session, Timestamp: o.now(), Kind: "replay", MessageTS: r.MessageTS}
+		}
+	}
+	return nil
 }
 
 type queuedProofIndex map[string]map[string]bool // receipt ID -> proven sessions
@@ -185,6 +216,9 @@ func (j *inboundJournal) queuedProven() (queuedProofIndex, error) {
 	}
 	proven := queuedProofIndex{}
 	for _, r := range rows {
+		if r.Evidence != nil && r.Evidence.Kind == "replay" {
+			continue // of one line, and the receipt can be that of several
+		}
 		if r.ReceiptID != "" && r.Status == "ingested" && len(r.TargetSessions) > 0 {
 			if proven[r.ReceiptID] == nil {
 				proven[r.ReceiptID] = map[string]bool{}
@@ -260,7 +294,8 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 	started := make(map[string]time.Time)
 	held := make(map[string]bool)
 	concluded := make(map[string]bool)
-	retired := make(map[string]bool) // provisional queued rows a conclusion ended
+	queued := make(map[string][]string) // by line, the sessions that gc's answers to the post queued it for
+	retired := make(map[string]bool)    // provisional queued rows a conclusion ended
 	skipped := 0
 	defer func() {
 		if skipped > 0 {
@@ -372,6 +407,9 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 			if r.Phase == "accepted" && r.ReceiptID != "" && receiptStatusPending(r.Status) {
 				held[identity] = true
 			}
+			if r.Phase == "accepted" {
+				queued[identity] = append(queued[identity], r.QueuedSessions...)
+			}
 			if r.Phase == "concluded" || r.Phase == receiptFollowUpEnded || receiptStatusPositive(r.Status) {
 				concluded[identity] = true
 			}
@@ -381,7 +419,14 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 				// owns it again. Retire that session's provisional queued
 				// observation, so it raises no unseen alarm of its own
 				// (gp-ffcs gate r1 MINOR 4; gp-oq5a). A proof still counts.
-				for _, session := range r.TargetSessions {
+				// The same holds for a queued session that a conclusion with a
+				// name in every row leaves out: gc's quick answer had the id of
+				// a session that was replaced since (gp-b0mbb).
+				sessions := r.TargetSessions
+				if r.AllNamed {
+					sessions = slices.Concat(sessions, queued[identity])
+				}
+				for _, session := range sessions {
 					key := ingestionKey(r, session)
 					if slices.Contains(r.HandoffSessions, session) {
 						delete(retired, key)
@@ -525,6 +570,8 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	// Replays first: the proof of one counts in this pass for the copy before it.
+	sort.SliceStable(keys, func(i, j int) bool { return rows[keys[i]].ledgerReplay() && !rows[keys[j]].ledgerReplay() })
 	var failures []error
 	for _, key := range keys {
 		if ctx.Err() != nil {
@@ -575,7 +622,21 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 		}
+		if proof == nil {
+			// The proof of the ledger's replay is good for the copy before it. The
+			// ledger's acknowledgement is not: a line queued in a conversation that
+			// ends is enough for it, and the next conversation still needs the line.
+			proof = o.replayProof(r)
+		}
 		if proof != nil {
+			if r.ledgerReplay() {
+				o.noteReplay(r)
+			}
+			if proof.Kind == "replay" {
+				// Before the append: the hold loop does not read this proof back
+				// from the journal. It has none of the lines that rode along.
+				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, originKey(r.Channel, r.MessageTS), r.TargetSessions[0], true)
+			}
 			if err := o.markIngested(r, proof); err != nil {
 				return err
 			}
@@ -584,7 +645,9 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// every message its envelope carried.
 			held, _, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
 			for message := range held {
-				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+				if proof.Kind != "replay" {
+					o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+				}
 			}
 			o.cfg.inboundRecovery.forgetHandoffCarry(r)
 			continue
