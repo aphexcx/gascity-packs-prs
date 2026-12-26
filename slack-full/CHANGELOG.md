@@ -101,8 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (gp-badxe). When gc names no session for a held line, the adapter asks every
   session of the channel for it. It took them from gc's last answer there, and a
   `pending` one can name only some of them: a line that an unnamed session missed
-  ended without a mail. Now only a finished answer makes that list. A `pending`
-  one adds to it and takes nobody away.
+  ended without a mail. Now only a finished answer makes that list. A quick
+  `pending` one adds to it and takes nobody away.
 - **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
   for its port and as long for the lock file beside the spool, and reads no state
   before it has both. A new adapter whose port was still held quit and stayed

@@ -71,12 +71,14 @@ func TestAChannelKeepsAllItsSessions(t *testing.T) {
 		// gc's quick answer names only the sessions it has resolved so far.
 		{"an unfinished answer names one", []delivery{{older, "accepted", "delivered", "delivered", "delivered"}, {newer, "accepted", "pending", "", "pending"}}, both},
 		// A conclusion is finished, also one that says pending: gc says so of a
-		// room when some have the line and some may.
+		// room when one copy landed or may have, and not all did.
 		{"a conclusion that says pending", []delivery{{newer, "accepted", "pending", "", "pending"}, {newer, "concluded", "pending", "failed", "delivered"}}, both},
 		{"one has left, by a conclusion that says pending", []delivery{{older, "accepted", "delivered", "delivered", "delivered"}, {newer, "accepted", "pending", "", ""}, {newer, "concluded", "pending", "", "pending"}}, []string{"s2"}},
 		{"only unfinished answers", []delivery{{older, "accepted", "pending", "pending", ""}, {newer, "accepted", "pending", "", "pending"}}, nil},
 		{"an unfinished answer names one that joined", []delivery{{older, "accepted", "delivered", "delivered", ""}, {newer, "accepted", "pending", "", "pending"}}, both},
 		{"one that an unfinished answer named has left", []delivery{{newer, "accepted", "pending", "pending", "pending"}, {newer, "concluded", "delivered", "", "delivered"}}, []string{"s2"}},
+		{"one named for an older line, then for a newer one", []delivery{{older, "accepted", "pending", "pending", ""}, {newer, "accepted", "pending", "pending", ""}, {older, "concluded", "delivered", "", "delivered"}}, []string{"s2", "s1"}},
+		{"one named for a newer line, then for an older one", []delivery{{newer, "accepted", "pending", "pending", ""}, {older, "accepted", "pending", "pending", ""}, {older, "concluded", "delivered", "", "delivered"}}, []string{"s2", "s1"}},
 		{"an older line is concluded after an unfinished newer one", []delivery{{older, "accepted", "pending", "", ""}, {newer, "accepted", "pending", "", "pending"}, {older, "concluded", "delivered", "delivered", ""}}, both},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
