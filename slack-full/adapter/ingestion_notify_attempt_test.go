@@ -175,3 +175,28 @@ func TestIngestionMailRefusalRetainsExitOutput(t *testing.T) {
 		t.Fatalf("definite refusal lost its process evidence: %v", err)
 	}
 }
+
+// The mail about a line nobody read says whether a live session is there
+// (gp-stu6i): then the line may wait in its input queue behind a long turn.
+func TestUnseenMailSaysWhoIsThere(t *testing.T) {
+	gc, srv := newPasteGC(t, func(int, string, string) string { return "" })
+	o := &ingestionObserver{cfg: config{gcAPIBase: srv.URL, cityName: "test-city"}}
+	rows := []inboundJournalRecord{ingestionTestRecord("100.1", time.Now(), "one"), ingestionTestRecord("100.2", time.Now(), "two")}
+	session := rows[0].TargetSessions[0]
+	for name, tc := range map[string]struct {
+		gone bool
+		want string
+	}{
+		"a live session": {false, "\n" + session + ": a live session is there. The line can wait in its input queue, behind the turn that runs now.\n"},
+		"nobody":         {true, "\n" + session + ": no live session was seen there.\n"},
+	} {
+		gc.gone = tc.gone
+		if got := o.whoIsThere(context.Background(), rows); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+	srv.Close()
+	if got := o.whoIsThere(context.Background(), rows); got != "" {
+		t.Errorf("with no answer from gc: %q, want nothing", got)
+	}
+}

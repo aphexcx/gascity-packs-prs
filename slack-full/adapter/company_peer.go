@@ -55,6 +55,11 @@ type peerWake struct {
 	// hit carries the record's stored, S10-normalized snapshot). It rides up to
 	// deliverReceipt, which freezes it onto the receipt in the routing commit.
 	Snapshot *companySynthesisSnapshot
+	// AwaitsResult marks the requester of the delegation this result names. It
+	// stays set when the result can no longer claim the record (the delegation
+	// expired, or has its result already) and wakes as peer_input: the peer turn
+	// limit must not hold back an answer the requester asked for.
+	AwaitsResult bool
 }
 
 // Five-condition peer-trust checklist reasons (design "Trust and Authority").
@@ -299,8 +304,14 @@ type delegationMatch struct {
 }
 
 // scanDelegations returns every delegation record whose tuple fields match t,
-// regardless of status. A corrupt file is skipped, not fatal.
+// regardless of status.
 func (env companyPeerEnv) scanDelegations(t companyDelegationTuple) ([]delegationMatch, error) {
+	return env.findDelegations(t.matchesRecord)
+}
+
+// findDelegations returns every delegation record match accepts. A corrupt
+// file is skipped, not fatal.
+func (env companyPeerEnv) findDelegations(match func(*companyDelegationRecord) bool) ([]delegationMatch, error) {
 	entries, err := os.ReadDir(env.delegationsDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -321,7 +332,7 @@ func (env companyPeerEnv) scanDelegations(t companyDelegationTuple) ([]delegatio
 		if perr != nil {
 			continue
 		}
-		if t.matchesRecord(rec) {
+		if match(rec) {
 			out = append(out, delegationMatch{record: rec, filename: e.Name()})
 		}
 	}
@@ -415,24 +426,39 @@ func (env companyPeerEnv) countStalePostingIntents() int {
 }
 
 // resolvePeerWakes refines the router's bot-authored wakes: a gc_delegation
-// post wakes as peer_delegation (keyed to its own record); on a metadata-gated
-// result it claims the matching delegation record and wakes the requester as
-// peer_result; on a plausibly in-flight or ambiguous correlation it returns a
-// fail-closed park reason (wakes nil). Everything uncorrelated — plain peer
-// chatter, an unmatched reply, or a gate-failed/clarifying post — delivers as
-// keyless peer_input.
+// post wakes its target as peer_delegation (keyed to its own record) and any
+// other seat its body tags as peer_input; on a metadata-gated result it claims
+// the matching delegation record and wakes the requester as peer_result, any
+// other seat as peer_input; on a plausibly in-flight or ambiguous correlation
+// it returns a fail-closed park reason (wakes nil). Everything uncorrelated —
+// plain peer chatter, an unmatched reply, or a gate-failed/clarifying post —
+// delivers as keyless peer_input.
 func (env companyPeerEnv) resolvePeerWakes(msg CompanyMessage, author *CompanyAgent, wakes []WakeTarget) (out []peerWake, parkReason string, err error) {
 	meta := parseMessageMetadata(msg.Metadata)
 	derivedRoot := deriveHumanRootTS(msg)
 	isResult := meta.EventType == companyResultEventType
+	var delegation struct {
+		Target string `json:"target"`
+	}
+	if len(meta.EventPayload) > 0 {
+		_ = json.Unmarshal(meta.EventPayload, &delegation)
+	}
+	target := delegation.Target // empty in metadata that names none
+	waiting := ""               // the requester of the delegation a result names
+	if isResult {
+		waiting = env.recordedRequester(msg, parseResultPayload(meta.EventPayload))
+	}
 
 	for _, wt := range wakes {
 		requester := wt.Agent
 		if !isResult {
 			// A gc_delegation post correlates to its own record (keyed by its
 			// posted ts) and wakes as peer_delegation; plain peer chatter
-			// without gc metadata is uncorrelated peer_input (no key).
-			if meta.EventType == companyDelegateEventType {
+			// without gc metadata is uncorrelated peer_input (no key). The
+			// body is the seat's own words and can tag other seats: the record
+			// expects a result from the named target only, so any other seat
+			// is woken by an ordinary tag.
+			if meta.EventType == companyDelegateEventType && (target == "" || target == requester.Name) {
 				out = append(out, peerWake{
 					Agent:         requester,
 					Kind:          wakeKindPeerDelegation,
@@ -441,6 +467,12 @@ func (env companyPeerEnv) resolvePeerWakes(msg CompanyMessage, author *CompanyAg
 			} else {
 				out = append(out, peerWake{Agent: requester, Kind: wakeKindPeerInput})
 			}
+			continue
+		}
+		// A result's body can tag other seats too. None of them waits for this
+		// result, and a delegation of their own must not park it.
+		if waiting != "" && waiting != requester.BotUserID {
+			out = append(out, peerWake{Agent: requester, Kind: wakeKindPeerInput})
 			continue
 		}
 
@@ -458,9 +490,26 @@ func (env companyPeerEnv) resolvePeerWakes(msg CompanyMessage, author *CompanyAg
 		if park != "" {
 			return nil, park, nil
 		}
+		pw.AwaitsResult = waiting != ""
 		out = append(out, pw)
 	}
 	return out, "", nil
+}
+
+// recordedRequester returns the bot user id of the seat whose delegation a
+// result names by ts and nonce, or "" when no readable record matches; every
+// tagged seat is then checked as a possible requester. The field is written
+// once, with the record, so this read takes no lock. The ts and nonce come from
+// Slack's metadata, so they are only compared, never made into a path.
+func (env companyPeerEnv) recordedRequester(msg CompanyMessage, payload gcResultPayload) string {
+	found, err := env.findDelegations(func(r *companyDelegationRecord) bool {
+		return r.TeamID == msg.TeamID && r.ChannelID == msg.ChannelID &&
+			r.TS == payload.DelegationTS && r.Nonce == payload.Nonce
+	})
+	if err != nil || len(found) != 1 {
+		return ""
+	}
+	return found[0].record.RequesterBotUserID
 }
 
 // resolveResultWake handles one requester candidate for a gc_delegation_result

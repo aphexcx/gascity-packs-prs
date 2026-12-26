@@ -8,7 +8,224 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Seat own-app posting on `/publish` and `/publish-file`** (gp-bs9bt).
+  Sessions that resolve to a seat (matched through `dm_bindings.json` or
+  `company_bindings.json` to a loaded directory agent with a loadable bot
+  token) now post text and upload files through the seat's own Slack app
+  without name or icon overrides wherever the app can post, falling back once
+  to the switchboard (mayor) app with stored overrides when Slack returns
+  `ok: false` (`not_in_channel`, `channel_not_found`, `missing_scope`, etc.)
+  while never falling back on unknown transport/decode outcomes; non-seats
+  continue on the switchboard. Receipts now include `metadata.posted_as`,
+  `metadata.posted_app_id`, and `metadata.own_app` on fallback, and
+  `publish-to-channel`, `publish`, `reply-current`'s adapter road, and
+  `upload` emit a plain fallback sentence on stderr without changing their
+  exit code. Untagged human thread replies now reach the posting seat in both
+  company rooms (root posts enrol the member agent) and non-company rooms
+  (seat rows in `own_threads` deliver as `own_thread` even without a
+  mention-only binding), and outside company rooms directory agent apps are
+  guarded against self-echo; two limits remain documented: company-room
+  enrolment lasts only as long as ingress receipts are kept (seven days), and
+  a seat's post that fell back to the switchboard enrols nobody (top-level
+  file uploads still write no thread row).
+
+- **Posts-only rows** (gp-78nmn). `gc slack bind-company-agent --posts-only`
+  lets a second session post through an agent's app without waking it for
+  replies in the threads it posted in. The rows are a list of their own
+  (`posts_only`) in `company_bindings.json`. An older adapter does not read
+  the list, so with the pack pin moved back the session posts through the
+  switchboard app again; an older `bind-company-agent` drops the list when it
+  writes the file.
+
+### Changed
+
+- **`scripts/slack_tail.py` knows no user id of its own** (gp-xeupq). With
+  `ALLOW` or `WITHHOLD` set it needs `ME_ID`, your bot's Slack user id, to say
+  whether a hidden message tags the bot. Without it the script says so in one
+  line and exits with 2 before it reads anything. A plain read needs no `ME_ID`.
+  The bot's name written as text counts as a mention only when `ME_HANDLE`
+  gives it, for example `@example-bot`; the script held one fixed name before.
+- **Example values in three more places** (gp-xeupq): the help text of
+  `slack_chat_bind.py`, the figures of the tilde example in the `slack-v0`
+  prompt fragment, and the output keys of `replay_minimal_injections.py`, which
+  are now `short_bytes` and `short_compact_bytes`.
+- **Seats cannot wake each other for ever in one thread** (gp-oyjry). After
+  three posts in a row that woke seats as `peer_input` in one thread, the next
+  live tag wakes nobody until a human writes there; the post itself is not
+  changed, and its receipt ends as `no_delivery` with the reason
+  `peer_turn_limit`. Delegations and results always arrive and do not count.
+
+- **The install check says what it deletes and what its setting admits**
+  (gp-1t7nq). A run that deletes old record files now writes one log line with
+  how many, the oldest and the newest name. A `FOREIGN` mail that names
+  `SLACK_ENTERPRISE_ID` now also says that the setting admits every
+  installation of the app inside that org. Which files are deleted, which
+  events are refused and when a mail is sent are unchanged.
+
+- **A seat's text is no longer escaped because of the room** (gp-nqoct).
+  Company-room replies, syntheses, DMs, group DMs, delegations and results
+  now send Slack the same text `publish-to-channel` sends: tags of people and
+  agents, links and broadcasts are live, and mapped plain `@handle` words
+  become mentions. The adapter does that rewrite for both, through the new
+  internal route `POST /internal/mentions`. The service still puts one mention
+  of its own first in a delegation or a result, from a validated id, and the
+  tilde guard is unchanged. A further seat tagged in the body of a delegation or a
+  result wakes as `peer_input`. The check that kept
+  only proven people's tags live is gone, with its internal route
+  `/internal/company/reply-bots`. To get this, move the pack's pin and restart
+  the adapter. Until the restart, tags already work and plain `@handle` words
+  stay plain, with a warning on stderr; and the old adapter still wakes a further
+  seat tagged in a delegation as a second delegate.
+
 ### Fixed
+
+- **Delivered means that a turn was given the line** (gp-stu6i). gc's success
+  only says that it typed the text at the session's pane. Claude Code loses typed
+  lines at a handoff, and between two conversations of a seat nobody is there, so
+  such a line was on record as delivered and nobody had read it. A person's line in
+  a company room, a direct message to an agent's app, a group message or a mention
+  on the mention-only road is now delivered when the session's transcript shows it.
+  Until then it is not typed again behind the same turn, and the next conversation
+  gets it once, before newer lines. This holds for Claude Code and Codex. A line
+  that had to wait holds the newer ones only until it is typed.
+  A line that gc left in its own queue past a
+  turn's end or a new conversation is posted by the adapter. When no turn has read a line after five
+  minutes, one mail says so, and whether a live session has it in its queue; it was
+  ten minutes, and it still is for a post with no known end. The mail of the
+  observer of ingested lines says too whether a live session is there. With
+  `SLACK_COMPANY_VISIBLE_ACKS` the eyes go on when a live session has the line and
+  not at the first attempt. A tool result no longer counts as a sign that the
+  session read its input queue. An older adapter takes a line that is typed and not
+  read for one with no known end: go back when `gc slack company-status --open`
+  lists nothing.
+
+- **An old line no longer looks new** (gp-57rt3). A copy that reaches a session
+  more than three minutes after the line was written says before its text when
+  that was, how long ago it is, and that it is not a new message. Before, only a
+  replayed dead letter was marked, with the time it was given up. The replay
+  limit of 24 hours now counts from the writing of the line.
+- **A person's line is tried again within 30 seconds** (gp-57rt3, gp-1xi0) when
+  gc did not take it. The pause grew to five minutes for a buffered line and to
+  fifteen for a held one. The second failure in a row is mailed once, with the
+  channel and the number of lines. An alias copy keeps the slow steps.
+- **A line that had arrived no longer holds up the next ones** (gp-57rt3). gc can
+  deliver a line after the post ran out of time, and then answers the next post
+  with `no_route`. The adapter tried for 30 minutes, held every newer line back
+  and called the line lost. It now looks into the session's transcript first. A
+  later copy can lack the lines of other bots or of the same digest that stood
+  beside the first one, so the look also knows the earlier copies that gc answered
+  and the first post of a line that went out at once (gp-xfnj3).
+- **A held line is not taken as delivered by a short list of sessions**
+  (gp-badxe). When gc names no session for a held line, the adapter asks every
+  session of the channel for it. It took them from gc's last answer there, and a
+  `pending` one can name only some of them: a line that an unnamed session missed
+  ended without a mail. Now only a finished answer makes that list. A quick
+  `pending` one adds to it and takes nobody away.
+- **A line waits for the sessions that gc's quick answer left out** (gp-7n73c). A
+  gc that answers after 250 ms names only the sessions it has resolved so far.
+  Once those had the line, it ended, and nobody read gc's conclusion: a session
+  that gc could not reach got no second copy, and no mail said so. The adapter
+  now reads the conclusion first, and the line is for every session it names.
+- **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
+  for its port and as long for the lock file beside the spool, and reads no state
+  before it has both. A new adapter whose port was still held quit and stayed
+  down. The port alone does not say that the old one is gone: it comes free
+  before the last lines are in the spool. An older version takes no such lock, so
+  the first start after this update can still come too early for them. With the
+  spool switched off, or where the lock file cannot be made, a start waits for
+  the port only.
+- **Fewer mails about lines that are over** (gp-57rt3). A hold notice that could
+  not be sent is dropped once the line is two hours old, was answered in Slack,
+  or its outcome is known. A lost line gives one mail: both senders use one key,
+  and the hold's outcome report no longer repeats it. A line that its session
+  answered gives none.
+- **The cap of 500 threads raises fewer false alarms** (gp-57rt3). It dropped
+  threads that were owed a read, said that their replies were never read, and did
+  not deliver one that was there. They now stay until they are read or ten reads
+  failed. Past 1,000 threads the oldest still goes, with the alarm.
+- **A person's line is tried until it lands, and lands once** (gp-57rt3). For
+  seats and mention-only sessions. gc could refuse a line because the session's
+  pane was busy for a moment, and the line was lost on that first answer. And
+  when a post got no answer in 15 seconds, the adapter posted it again up to
+  twelve times, although gc often delivered the first one, so sessions got one
+  line several times. Now a refused line is posted again until it lands, in the
+  order the lines were written. After a post with no known end the adapter
+  first looks for the line in gc's queue, the session's input line and its
+  transcript, and posts again only when it is in none of them. So it does after
+  a refusal in words it does not know, such as those of a later gc. A copy that
+  lands late says when it was written. After ten minutes a second reader is
+  told by mail (`SLACK_COMPANY_LATE_LINE_READERS`), and the message carries a
+  warning sign.
+  The adapter's network code no longer sends a post a second time by itself
+  when a connection drops. See
+  [Lines for seats and mention-only sessions](README.md#lines-for-seats-and-mention-only-sessions).
+  A line with an unknown end now needs `--include-failed` in
+  `gc slack company-redrive`.
+- **What the reviews of that change found** (gp-pxpqs). A look into a session
+  took a line for delivered when somebody had written its receipt id, or its
+  whole reminder, into a message; it now goes by the first lines of the line's
+  own reminder. On the mention-only road in company rooms a newer line could go
+  ahead of an older one after a restart, a first post that landed late could be
+  missed and the line posted again, and a restart began the ten minutes to the
+  mail again. A line that gc refuses for a day now ends on both roads, with a
+  mail. A name that fits several sessions, and a closed session, end a line at
+  once. `gc slack company-status --open` lists the lines that are not done, to be
+  read before going back to an older adapter.
+- **The open ends of that change** (gp-df84w). On the mention-only road a line
+  whose posts all ended unknown was posted for ever; it now ends after a day, a
+  bot's after ten minutes, and somebody is told once. A closed session, a name
+  that fits several and an unknown name end a line there at the first answer. A
+  line that waited behind an older one all day is tried before it is given up. A
+  line behind the cut of a shortened hook output was posted again as if it were
+  nowhere, and one whose text was cut off there counted as landed: a person's
+  line is now posted again and says `You may have this already`, and a bot's ends
+  with a mail. After a restart a line that the mention copy may have posted is
+  looked for first, and mentions that come in during the start no longer go ahead
+  of older lines or of each other, however long the start takes. The look into a
+  session knows a company line in the compact form, by the turn reference in its
+  Reply line and under the long and the short labels, and in the form before
+  it, by its receipt id. A reminder it cannot place proves
+  nothing; it no longer counts as a sign that the line is absent.
+- **A line that is posted again still holds the newer ones** (gp-awlz0). In
+  company rooms and seats a line that gc had refused for more than ten minutes
+  held no newer line back while it was posted once more, so a newer one could go
+  ahead of it, and each of the two got a mail of its own.
+- **A line that had to wait holds the newer ones until its end is known**
+  (gp-x7wbl). A line of a person could still be overtaken in two moments: after a
+  try that ended before anything was posted (no session, or the turn could not be
+  recorded), and while gc had the first post of a line that had waited behind an
+  older one. Now it keeps its place in both, also over a restart and in the
+  session it moves to. A line that goes out at once still holds nothing. In a
+  message to several seats, what happened at one counts at once: before, the newer
+  lines there learned of it when the slowest seat was done. A line whose turn could
+  not be recorded is tried again after seconds, for a day at most, like one that gc
+  refused; it was tried every five minutes and given up after twelve tries. A mail
+  about a late line that was written in the moment of a post said that nobody knew
+  whether the line had landed, though gc had refused it.
+- **A session id is looked up by its stored record** (gp-h8b9v). The adapter
+  asked gc's session endpoint who was posting. That endpoint also gathers live
+  state and can take longer than the 3 seconds a post waits, so a seat's post
+  went out on the switchboard app and a thread reply did not reach it. The
+  adapter now asks for the session's record, which holds the same names. A
+  name or an alias, and whatever is not a session's record, still goes to the
+  session endpoint.
+- **A slow gc no longer costs a seat its name in silence** (gp-bbsdg). The
+  adapter asked gc before every post which session was posting, and after 3
+  seconds took a seat for an ordinary session. It now remembers the answer by
+  session id and asks again in the background once it is 5 minutes old; an
+  answer slower than the wait serves the next post. Who is woken is still asked
+  of gc every time. A post or upload that still goes out on the switchboard app for want
+  of an answer says so: `own_app=session_lookup_failed` in the receipt and one
+  sentence on stderr.
+- **One copy of a thread reply in a room bound to an agent** (gp-78nmn). An
+  untagged reply in a thread a seat posted in was sent straight to the seat
+  even when gc already delivered the room to it through a binding to its
+  agent, so the seat got the reply twice. gc lists no such binding when
+  asked by session, so the adapter now also asks by room. If gc cannot
+  answer, or is too old to list bindings by room, the direct copy still goes
+  out.
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries
@@ -64,6 +281,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   So is a line the ledger records as posted to another incarnation, acked or not.
 
 ### Added
+
+- **Install check on the legacy path** (gp-zquq, gp-331c). Before a legacy
+  dispatch, the adapter checks which installation of the Slack app an event
+  was sent for. `SLACK_INSTALL_CHECK=observe` (the default) refuses nothing
+  and logs `WOULD REFUSE` lines. `enforce` refuses `FOREIGN` and `UNPROVEN`
+  events once `auth.test` proves the token's workspace. New settings:
+  `SLACK_INSTALL_CHECK`, `SLACK_ENTERPRISE_ID`, `SLACK_INSTALL_CHECK_DIR`,
+  `SLACK_INSTALL_CHECK_ARM_RETRY` and `SLACK_INSTALL_CHECK_RETENTION_DAYS`
+  (default 30 days of records). It adds an `install_check=…` line on
+  `/healthz` and an `install_check=not-armed` degraded reason. Fields-only
+  refusal records are kept under `.gc/slack/install-check/`. Operator mail
+  goes out one at a time, at most six an hour, and its limits and any mail
+  not yet sent are kept across restarts. An install field in a JSON type Slack does not document
+  is a verdict (`UNPROVEN`), never a 400. `SLACK_ENTERPRISE_ID` admits every
+  installation inside its org. An invalid mode, retry or retention value
+  stops the adapter at start. See README, "Install check".
 
 - **Slack group messages** (gp-3721). The mayor explains how to start a
   group with the app in **To**. With `mpim:write`, `gc slack open-group`
@@ -155,6 +388,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Dead-letter alarms.** For each message that gets a dead-letter row, one mail in the local mayor's mailbox and one request to gc for a turn of the local mayor; where an operator is named, one count-only mail to the operator's city for each pass that has new such messages; a mail command may run up to 120 seconds; a road that is down is tried again on the hold ladder for as long as the message is outstanding and less than a day old. Arrival closes the alarm. An ambiguous operator send ends its retry. Remote mail behavior (Q3) is UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
 ### Changed
+
+- **Shorter Slack reminders**. The adapter registers gc's short envelope
+  (`Slack <channel>:` and `ts=<ts> (thread=<root>)` in place of
+  `New message in shared conversation slack/<channel>:` and
+  `Message id: <ts> (in thread <root>)`), and the company reminder prints the
+  same labels. A company reminder's Reply line carries the turn ref alone
+  (`Reply: --turn-ref <ref>`), its mentions print as `@name`, and a link Slack
+  labelled with its own address prints as the address, on both paths. The
+  once-per-channel reply how-to is the one command line; its react line,
+  which left out the ids the fragment requires, is gone. The slack-v0 fragment
+  carries both reply commands. The per-message Reply line of the main session
+  stays whole by default; `SLACK_REPLY_INSTRUCTIONS=compact` stays the opt-in.
+  The adapter checks each Slack-bound agent's prompt once per run
+  (`gc prime <agent> --strict`): a company seat without the fragment's
+  command gets the whole command on every reminder, and a channel recipient
+  without it makes a compact registration fall back to the whole line for
+  the run. Each such agent is logged, listed by `gc slack status`,
+  `gc slack company-status` and the doctor check `reply-command`
+  (`gc slack status --reply-check`). Transcript proofs of acked delivery read
+  both envelopes. A gc that predates `envelope_format` keeps its long labels.
+  A `company-redrive` that moves a failed target to another city keeps the
+  failed attempt's frozen render state on that target in the receipt
+  (`past_views`), with the city it was frozen for.
+
+- **The main session's thread context follows its context**. The record the
+  thread-context preamble counts against is now kept apart from the
+  de-duplication record and follows the sessions gc names in its delivery
+  receipts: before each channel delivery the adapter reads their
+  `session_key`, `continuation_epoch`, `continuation_reset_pending` and
+  `context_pct`, as for the company record. A handoff, a reset, a pending
+  reset, a shrunk context or `gc slack context-reset` drops that audience's
+  record, its thread cursor, its once-per-channel reply how-to and its
+  once-per-thread parent lines, so the next reply in each thread quotes the
+  thread whole once. No known session or a failed read quotes. Three trims
+  ride on that record: a session's own post counts as delivered when the
+  adapter posted it for that session (it is quoted again after a reset); the
+  thread anchor names the parent once per thread per context, and never
+  beside a quote of the parent; and a thread whose every earlier message was
+  delivered carries no context line at all, on both paths, where it used to
+  carry "N earlier messages already delivered." and a separator.
+
+- **Compact company reminders**. A company turn (room, thread, tag,
+  DM, group DM or peer turn) now reaches its session in the same form as the
+  main session's Slack reminders: a header naming the conversation,
+  `- <name> (<human|agent>[, <wake kind>]): <text>`, the `Message id` line and
+  a `Reply:` line bound to the turn's `--turn-ref`. The context excerpt and the
+  thread root quote only the lines that session has not had yet, and a
+  top-level line is no longer printed twice. Five lines stay beyond that form,
+  each with its reason in docs/company-rooms.md and beside its code: the
+  turn-bound Reply command, the wake kind for non-ambient turns, the
+  peer_result synthesis fields, one line marking Slack text as data, and the
+  turn rules once per session per adapter run. Gone from every turn: the room
+  name, the receipt and team ids, the route lines, the provenance and
+  context-status lines, the three contract paragraphs and three constant
+  synthesis lines. A sample ambient line in a busy room went from 2,918 to
+  538 characters. Authors are named by display name through the
+  main path's users.info cache, frozen with the hydration; a failed lookup
+  keeps the user id. The slack-v0 fragment describes the new form.
+
+- **The company record follows the session's context**. Before a company
+  reminder's view freezes, the adapter reads the target session's
+  `session_key`, `continuation_epoch` and `continuation_reset_pending` from gc
+  (and its `context_pct`). When one moved, a reset is pending or the context
+  shrank, it drops what it recorded as delivered to that session, the
+  session's own posts included, so after a handoff, a reset or a compaction
+  the next reminder in each conversation quotes in full once and carries the
+  turn rules again. A failed read quotes. A retry of a reminder frozen for a
+  context that has since been replaced is re-keyed and rendered again. New
+  verb `gc slack context-reset` (`POST /internal/session/context-reset`)
+  drops the calling session's record. It needs no arguments and always exits
+  0, for a `SessionStart` hook with the matcher `compact|clear` in gc's
+  managed settings; this pack ships no hook line.
 
 - A bot outside `peer_bots.json` that natively tags this adapter's bot user is
   delivered like a person's tag, at most `SLACK_UNLISTED_BOT_TAGS_PER_HOUR`
@@ -248,6 +553,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   UNPROVEN P6 (a later offer can submit gc's own stalled paste).
 
 ### Upgrade
+
+Before taking the compact company reminder, a city must compose the
+`slack-v0` fragment into every company seat's prompt with the line in the
+README (Company seats compose slack-v0): `append_fragments = ["slack-v0"]`
+under `[agent_defaults]`, or `inject_fragments_append = ["slack-v0"]` in a
+`[[patches.agent]]` block per seat. The seat's prompt must be a
+`.template.md` template, or gc composes no fragment into it. The turn rules
+no longer ride every turn; without the fragment a seat has them only once per
+adapter run.
+
+Right before restarting the adapter onto it, check that no company target is
+pending a retry:
+
+```
+gc slack company-status --status routing | jq '[.receipts[] | select(any(.targets[]; .status == "pending" and .attempts > 0)) | .id]'
+```
+
+Restart only when it prints `[]`, and right after it: a retry that starts in
+between still slips through. A target first sent in the old form and retried
+in the new one renders new bytes under its old Idempotency-Key; gc answers
+422 (`idempotency_mismatch`) and the target fails visibly in
+`gc slack company-status`. A `company-redrive` to the same session keeps that
+key and cannot recover it; tell the people in the thread instead.
+
+Before taking the shorter Slack reminders, a city must add the
+`[agent_defaults]` line of the README (Company seats compose slack-v0), so
+the `slack-v0` fragment reaches every agent a Slack channel reaches. The
+explanation of
+`--reply-to <ts>` and `--no-thread` moved from the once-per-channel reply
+line into the fragment, and a company reminder's Reply line now carries only
+the turn ref.
+
+The shorter Slack reminders change a company reminder's bytes again (the
+short labels, the turn ref alone, names for mentions): run the same check
+before restarting onto them. A city that wants the compact per-message line
+for its main session sets `SLACK_REPLY_INSTRUCTIONS=compact` after
+`gc slack status --reply-check` shows every channel recipient with the
+command; the adapter falls back to the whole line for the run if one lacks it.
 
 Rolling back to PR #192 with a split delivery in progress can send both
 the whole room message again and the saved direct member retry.
@@ -429,7 +772,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   again advertises the full 40,000-character ceiling. Every publish readback
   uses exact timestamp and canonicalized text equality, including thread
   replies via `conversations.replies`. Bare-domain auto-links (for example,
-  `example.vc` stored by Slack as `<http://example.vc|example.vc>`) confirm without reposting.
+  `example.vc` stored by Slack as `<http://example.vc|example.vc>`) confirm without
+  reposting.
   URL tokens use one boundary rule for full and implicit links: enclosing
   punctuation, formatting runs (including `**` and `__`), sentence punctuation
   and trailing Unicode emoji leave the URL literal and the suffix as prose.
@@ -462,8 +806,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Added
 
-- **Mention-only room bindings** (jg-vobf70, Afik 2026-09-10 for the US
-  fleet channel): `gc slack bind-room <C…> <session> --mentions-only`
+- **Mention-only room bindings** (jg-vobf70, asked for on 2026-09-10 for
+  one busy channel): `gc slack bind-room <C…> <session> --mentions-only`
   registers the session with the adapter (`POST /mention-only`) instead
   of as a gc group participant. The adapter injects a `Slack
   mention-only room delivery` reminder into the session only when a
@@ -634,8 +978,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 ### Changed
 
-- Token-efficiency batch (gp-9e7, Afik-approved 1787421193 with items
-  1–4 in scope per follow-up ruling 1787421279):
+- Token-efficiency batch (gp-9e7, approved with items 1–4 in
+  scope):
   1. **Reaction-event buffering** — reaction notifications (gp-by3)
      never wake a session solo anymore, in rooms or DMs, coalescing
      enabled or not: they buffer in a no-wake side lane of the
@@ -709,7 +1053,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   the Slack `thread_ts` in `ReplyToMessageID`, and the reply anchors
   there by default — including when `--conversation-id` names the same
   conversation explicitly, which previously always posted at channel
-  level (live burns 2026-08-09, #gastown + #fundraising). An unthreaded
+  level (live burns 2026-08-09, in two channels). An unthreaded
   inbound keeps the channel-level reply; an explicit target naming a
   *different* conversation never borrows the inbound's thread anchor;
   a failed lookup degrades to channel level with a stderr warning
@@ -743,8 +1087,8 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   transport `OSError` now reaches callers in that same currency.
 
 - **A 4xx-refused inbound is never re-posted as-is; transient failures
-  back off** (gp-sgu7; citadel C0EXAMPLE21 2026-09-08 00:14Z →
-  2026-09-11, C0EXAMPLE8 2026-08-26 → 08-27). The live adapter posted
+  back off** (gp-sgu7; in one channel 2026-09-08 00:14Z →
+  2026-09-11, in another 2026-08-26 → 08-27). The live adapter posted
   one batch gc refused with 422 (`expected required property mime_type
   to be present` on a Slack voice memo) every 8 s for three days —
   34,000+ identical failures — while every later message in the channel
@@ -826,12 +1170,12 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
 
 - **A delivery the receipt gate HELD is now followed up, and a lost one
   is recovered or dead-lettered — never a silent `HELD` terminal state**
-  (gp-3yg, P0 per Afik 2026-08-29 01:39Z). A hold concludes the same-ts
+  (gp-3yg, P0 since 2026-08-29 01:39Z). A hold concludes the same-ts
   claim — that ruling stands, a re-post into a busy session duplicates
   the message — but until now a hold was also the END of the story: if
   gc's background send never landed, the adapter held no second copy
-  and the only trace was the `HELD` log line. Taylor's C0EXAMPLE7
-  message of 2026-08-28 (ts 1700000600) was lost exactly this way and
+  and the only trace was the `HELD` log line. A person's
+  message of 2026-08-28 was lost exactly this way and
   found 19 hours later.
   - gc now records every inbound fan-out's conclusion by receipt id and
     answers `GET /v0/city/{city}/extmsg/inbound/receipts/{receipt_id}`
@@ -1249,7 +1593,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   Alias-dispatch reminders now render the originating channel as
   `#name (Cid)`. Adapter restart required; no script-side changes.
 
-- Peer-bot visibility on the legacy channel path (gp-kop, Afik-approved
+- Peer-bot visibility on the legacy channel path (gp-kop, approved as
   Option A): messages authored by an EXPLICITLY ALLOWLISTED fleet app
   (new `peer_bots.json` registry, `SLACK_PEER_BOTS_PATH`, SIGHUP-
   reloadable) are delivered to the channel-bound session as tagged
@@ -1306,13 +1650,13 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   reply-current` (legacy and company paths), `publish`,
   `publish-to-channel`, `upload --initial-comment`, and `delegate` now
   neutralize tildes that would pair into unintended Slack strikethrough
-  ("~$40.5k … ~$12.5k" rendered half a runway summary struck through).
+  (a line such as "~$40.5k … ~$12.5k" renders struck through).
   Slack mrkdwn has no escape sequence, so accidental delimiter tildes
   are substituted with the visually identical U+223C TILDE OPERATOR —
   but only on lines where a pair could actually form: lone tildes keep
   their ASCII byte (`cd ~/repo` survives copy-paste), code spans are
   never touched, a tilde before an optionally-signed digit/currency
-  (`~$5k`, `~-$13.5k`, `~9/2`) is never a delimiter, and deliberate
+  (`~$5k`, `~-$2.5k`, `~6/2`) is never a delimiter, and deliberate
   tight-wrapped `~word~` strikethrough still renders. `*bold*`,
   `_italics_`, and bullets are unaffected. New `--raw` flag on all five
   commands sends the body verbatim. Pure script-side change — no
@@ -1560,7 +1904,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   the Slack `thread_ts` in `ReplyToMessageID`, and the reply anchors
   there by default — including when `--conversation-id` names the same
   conversation explicitly, which previously always posted at channel
-  level (live burns 2026-08-09, #gastown + #fundraising). An unthreaded
+  level (live burns 2026-08-09, in two channels). An unthreaded
   inbound keeps the channel-level reply; an explicit target naming a
   *different* conversation never borrows the inbound's thread anchor;
   a failed lookup degrades to channel level with a stderr warning
@@ -1608,7 +1952,7 @@ tags are then held for the channel's next delivery and alarmed to the mayor.
   their `<@U…|label>` label when present). Requires the `users:read`
   scope — without it, behavior is unchanged. The alias-dispatch
   (`@handle:`) system-reminder's sender line renders the same way —
-  `by user Afik (U0…)` instead of the bare id. The
+  `by user Example Person (U0…)` instead of the bare id. The
   operator-curated `slack-user-aliases.json` map is consulted first
   (inverse lookup, id → handle): a curated identity renders as its gc
   handle with no Slack call at all, so locked-down workspaces missing
@@ -1882,6 +2226,6 @@ adapter at `examples/oversight-rig/adapter/`). Key gascity commits:
 - `010bc588` — strip host-specific references and add scope banner
   (`gc-ywe.1`, `gc-ywe.4`).
 - `3db27544` — document adapter env contract and remove the
-  `ds-research` `GC_CITY_NAME` fallback (`gc-ywe.2`).
+  built-in `GC_CITY_NAME` fallback (`gc-ywe.2`).
 
 [0.1.0]: https://github.com/gastownhall/gascity/commits/main/examples/slack-pack

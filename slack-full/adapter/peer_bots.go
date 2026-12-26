@@ -492,12 +492,25 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 
 	// Self-guard, declared ids: our own posts must never come back to us
 	// (safety rule 1), even when the operator misconfigures the allowlist
-	// with our own app.
+	// with our own app. Outside company rooms, a post authored by any loaded
+	// directory agent's app is also this adapter's own (gp-bs9bt item 6).
 	if cfg.slackAppID != "" && authorAppID == cfg.slackAppID {
 		return
 	}
 	if env.APIAppID != "" && authorAppID == env.APIAppID {
 		return
+	}
+	var companyDir *CompanyDirectory
+	if cfg.companyGateway != nil && cfg.companyGateway.dirStore != nil {
+		companyDir = cfg.companyGateway.dirStore.Snapshot()
+	}
+	if companyDir != nil {
+		if _, ok := companyDir.AgentByAppID(authorAppID); ok {
+			return
+		}
+		if _, ok := companyDir.AgentByBotUserID(msg.User); ok {
+			return
+		}
 	}
 
 	allowPriorityBot := cfg.ackedDelivery != nil && cfg.ackedDelivery.AllowPriorityUserBotPost(msg.User)
@@ -573,6 +586,17 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		}
 		if len(selfUserIDs) > 0 {
 			provenNotSelf = true
+		}
+	}
+	// Directory agent self-guard on resolved ids: kept separate from
+	// selfAppIDs/selfUserIDs above so provenNotSelf still requires proving the
+	// author is not the switchboard itself.
+	if companyDir != nil {
+		if _, ok := companyDir.AgentByAppID(info.AppID); ok {
+			return // resolved author IS a loaded directory agent's app
+		}
+		if _, ok := companyDir.AgentByBotUserID(info.UserID); ok {
+			return // resolved author IS a loaded directory agent's bot user
 		}
 	}
 	// Corroborate event-declared identifiers against the resolution, same
@@ -692,6 +716,9 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	// Like an urgent human arrival, deliver older buffered messages first.
 	// No twin is withheld: a queued same-ts copy can settle normally, and
 	// the delivered-ID check below then suppresses this duplicate.
+	// The channel audience's context view, read before the hold so no gc
+	// read waits under it (channel_context_reset.go).
+	ctxView := cfg.channelContext.observe("", msg.Channel, "")
 	cfg.coalescer.flushAheadOf(msg.Channel, "")
 	release := cfg.coalescer.holdDelivery(msg.Channel)
 	defer release()
@@ -706,7 +733,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 	// unlisted bot's line only when its tag was admitted.
 	if cfg.deliveredIDs.seen("", msg.Channel, msg.TS) || cfg.peerContext.contains(msg.Channel, msg.TS) {
 		if tagged && (!unlisted || cfg.peerBotTags.admittedOrigin(botID, msg.Channel, msg.TS)) {
-			pending, _ := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
+			pending, _ := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label, ctxView)
 			deliverBotTagToMentionOnly(cfg, peerBotSessionCopy(cfg, pending), msg.Files, files, false, lostForSession)
 		}
 		return
@@ -723,7 +750,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 		tagNotDelivered("held over the hourly cap", info)
 		return
 	}
-	pending, complete := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label)
+	pending, complete := peerBotPending(cfg, env, msg, inbound, body, files, entry.Label, ctxView)
 	// A delivered tag also reaches the room's mention-only sessions, which
 	// never see the channel copy, as a person's tag does (gp-expz) — with
 	// the thread's context, built first (gp-00be item 6).
@@ -755,8 +782,9 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 // full mode a thread reply's preamble (the parent and the replies since the
 // channel audience's last delivery, with the incomplete-context notice when
 // the fetch failed) and its anchor. complete says the fetch succeeded.
-func peerBotPending(cfg config, env slackEventEnvelope, msg slackMessageEvent, inbound externalInboundMessage, body, files, label string) (pending pendingChannelInbound, complete bool) {
-	pending = pendingChannelInbound{inbound: inbound, body: body, files: files}
+func peerBotPending(cfg config, env slackEventEnvelope, msg slackMessageEvent, inbound externalInboundMessage, body, files, label string, ctxView channelContextView) (pending pendingChannelInbound, complete bool) {
+	pending = pendingChannelInbound{inbound: inbound, body: body, files: files, ctxView: ctxView}
+	parentQuoted := false
 	if msg.ThreadTS != "" && msg.ThreadTS != msg.TS {
 		author, line := cfg.injectionParents.get(msg.Channel, msg.ThreadTS)
 		if !cfg.minimalInjection() && cfg.threadContextCache != nil {
@@ -778,11 +806,12 @@ func peerBotPending(cfg config, env slackEventEnvelope, msg slackMessageEvent, i
 			already := func(ts string) bool {
 				// Flush-ahead can fail or defer under backoff. A still-pending
 				// message is not evidence of delivery and must remain quoted.
-				return cfg.deliveredIDs.seen("", msg.Channel, ts)
+				return cfg.channelContext.delivered(cfg, ctxView, ts)
 			}
 			pending.preamble = formatThreadContextPreamble(replies, msg.ThreadTS, msg.TS,
-				cfg.threadContextCache.lastDeliveredFor("", msg.Channel, msg.ThreadTS),
+				cfg.channelContext.sinceTS(cfg, ctxView, msg.ThreadTS),
 				func(id string) string { return resolveUserDisplayName(cfg, id) }, already, classifier, &window)
+			parentQuoted = pending.preamble != "" && threadRootQuoted(replies, msg.ThreadTS, msg.TS, already)
 			if err != nil {
 				pending.preamble = threadContextIncompleteNotice + pending.preamble
 			} else {
@@ -791,7 +820,16 @@ func peerBotPending(cfg config, env slackEventEnvelope, msg slackMessageEvent, i
 			pending.preamble = rewriteSlackUserMentions(cfg, pending.preamble)
 			pending.inbound.injectionWindows = []injectionWindow{window}
 		}
+		if cfg.channelContext != nil && !cfg.minimalInjection() &&
+			(parentQuoted || cfg.channelContext.parentShown(ctxView, msg.ThreadTS)) {
+			if parentQuoted {
+				pending.anchorWithParent = formatThreadReplyAnchor(msg.ThreadTS, author, line)
+			}
+			author, line = "", ""
+		}
 		pending.threadAnchor = formatThreadReplyAnchor(msg.ThreadTS, author, line)
+		pending.parentQuoted = parentQuotedThread(msg.ThreadTS, parentQuoted)
+		pending.parentAnchored = parentQuotedThread(msg.ThreadTS, firstLineClipped(line, threadAnchorParentLineRunes) != "")
 	} else if cfg.minimalInjection() {
 		cfg.injectionParents.remember(msg.Channel, msg.TS, label, body)
 	}

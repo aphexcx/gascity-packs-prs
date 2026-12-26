@@ -82,14 +82,15 @@ func (a *deadLetterAlerts) notify(path string, inbound externalInboundMessage, r
 	if thread == "" {
 		thread = ts
 	}
-	mailKey := "dead-letter:" + filepath.Base(path) + ":" + ts
+	channel := inbound.Conversation.ConversationID
 	replies := deadLetterReplyRange(inbound, reason)
 	if replies.present {
-		rangeKey := ingestionDigest(replies.thread + "|" + replies.after + "|" + inbound.DedupKey)
-		key += "|range:" + rangeKey
-		mailKey += ":range:" + rangeKey
+		key += "|range:" + unreadReplyKey(inbound, replies)
 	}
-	channel := inbound.Conversation.ConversationID
+	mailKey := deadLetterMailKey(filepath.Base(path), inbound, replies)
+	if lossUnproven(reason) {
+		reason += "\nIt may have arrived: gc never said whether the session has it. Look there before you send it again."
+	}
 	body := fmt.Sprintf("File: %s\nReason: %s\nchannel: %s\nthread_ts: %s\nmessage_ts: %s\n%s", path, reason, channel, thread, ts, deadLetterRecoveryGuidance(channel, ts, replies))
 	a.mu.Lock()
 	if mail := a.inFlight[key]; mail != nil {
@@ -156,7 +157,7 @@ func deadLetterMailReason(reason string) string {
 	switch reason {
 	case "verify by hand: no pollable receipt", "verify by hand: delivery proof unavailable", "verify by hand: receipt gate is off",
 		queuedUnseenReason, queuedNoVerdictReason, roomMemberBoundReason,
-		roomUnseenReason, roomNoVerdictReason, roomPasteReason:
+		roomUnseenReason, roomNoVerdictReason, roomPasteReason, roomUntoldReason:
 		return reason
 	}
 	return "delivery refused (see file for details)"
@@ -711,6 +712,7 @@ type inboundDeadLetterRecord struct {
 	ReceiptStateKnown         bool                   `json:"receipt_state_known,omitempty"`
 	Parts                     *recoveryParts         `json:"parts,omitempty"`
 	Submission                *recoverySubmission    `json:"submission,omitempty"`
+	Posted                    []postedCopy           `json:"posted_copies,omitempty"`
 	OriginalReceiptID         string                 `json:"original_receipt_id,omitempty"`
 	TargetSessions            []string               `json:"target_sessions,omitempty"`
 	PendingReceiptID          string                 `json:"pending_receipt_id,omitempty"`

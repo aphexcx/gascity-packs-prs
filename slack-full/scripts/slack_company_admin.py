@@ -233,13 +233,109 @@ def _collect_local_state(
     }
 
 
+# The adapter takes no mention-only line up again after a day
+# (companyMentionOnlyReplayMaxAge).
+_MENTION_ONLY_MAX_AGE_MINUTES = 24 * 60
+
+
+def _typed_line_state(target: dict[str, Any]) -> str:
+    """Where a line is that gc typed and no turn was seen to be given
+    (company_typed.go)."""
+    detail = target.get("detail")
+    if detail == "waits_in_gcs_queue":
+        return "waits in gc's own queue"
+    if not target.get("at_session"):
+        return "typed, no live session is known to have it"
+    if detail == "typed_and_the_transcript_is_silent":
+        return "typed into a live session that writes no transcript"
+    return "typed into a live session, not read yet"
+
+
+def _open_target_state(target: dict[str, Any]) -> str:
+    """What a pending target waits for. The adapter keeps it in these fields
+    (``TargetDelivery``)."""
+    if target.get("may_be_in_pane"):
+        return "may stand in the input line"
+    if target.get("typed_at"):
+        return _typed_line_state(target)
+    if target.get("posted_at"):
+        if target.get("refused_at"):
+            return "refused, looked for first"
+        if target.get("request_id") and not target.get("retry_at"):
+            return "accepted, no result yet"
+        return "nobody knows whether it landed"
+    if target.get("retry_at"):
+        if target.get("detail") == "waiting_behind_an_older_line":
+            return "waits behind an older line"
+        return "refused, tried again"
+    return "not posted yet"
+
+
+def _open_lines() -> dict[str, Any]:
+    """The lines on record that the adapter is not done with, oldest first.
+
+    Read from the receipts themselves, so that it also answers while the
+    adapter is stopped. A receipt that cannot be read is an error: an empty list
+    has to mean that nothing is open. The answer names the folder, because the
+    adapter can have been given another one than this shell.
+    """
+    folder = outbound.ingress_dir()
+    try:
+        entries = os.listdir(folder)
+        names = sorted(name for name in entries if name.endswith(".json"))
+    except OSError as exc:
+        raise AdminError(f"company-status: cannot read the receipts in {folder}: {exc.strerror}") from exc
+    now = outbound._now()
+    found: list[dict[str, Any]] = []
+    for name in names:
+        receipt = outbound._read_json(folder / name)
+        if receipt is None and not os.path.lexists(folder / name):
+            continue  # the adapter removed it meanwhile
+        received = outbound._parse_rfc3339((receipt or {}).get("received_at", ""))
+        if receipt is None or received is None:
+            raise AdminError(f"company-status: cannot read the receipt {folder / name}")
+        age = int((now - received).total_seconds() // 60)
+
+        def add(road: str, session: str, state: str) -> None:
+            found.append({"receipt": receipt.get("id", name[:-5]), "road": road,
+                          "session": session, "state": state, "age_minutes": age})
+
+        if receipt.get("status") in ("received", "routing"):
+            targets = [t for t in (receipt.get("targets") or {}).values() if t.get("status") == "pending"]
+            for target in sorted(targets, key=lambda t: t.get("session") or ""):
+                add("company", target.get("session") or "", _open_target_state(target))
+            if not receipt.get("targets"):
+                add("company", "", "no session chosen yet")
+        if age > _MENTION_ONLY_MAX_AGE_MINUTES:
+            continue
+        for entry in receipt.get("mention_only_pending") or []:
+            state = "nobody knows whether it landed"
+            if entry.get("not_there"):
+                state = "refused or waiting, tried again"
+            elif entry.get("typed_at"):
+                state = "typed, not read yet"
+            add("mention-only", entry.get("session_id") or "", state)
+        if receipt.get("mention_only_lane"):
+            add("mention-only", "", "no session chosen yet")
+    return {"folder": str(folder), "count": len(found),
+            "open": sorted(found, key=lambda line: -line["age_minutes"]),
+            "set_aside": sum(".json-" in name and name.endswith(".corrupt") for name in entries)}
+
+
 def cmd_company_status(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="slack company-status")
+    parser.add_argument("--open", action="store_true",
+                        help="List only the lines the adapter is not done with, without their text")
     parser.add_argument("--receipt", default="", help="Scope receipts to one receipt id")
     parser.add_argument("--origin", default="", help="<team>:<channel>:<ts>")
     parser.add_argument("--root", default="", help="<team>:<channel>:<root_ts>")
     parser.add_argument("--status", default="", help="Filter receipts by status")
     args = parser.parse_args(argv)
+    if args.open:
+        if args.receipt or args.origin or args.root or args.status:
+            parser.error("--open takes no filter: it answers for all lines of this adapter")
+        print(json.dumps(_open_lines(), indent=2))
+        return 0
 
     origin_filter = _parse_triple(args.origin, what="origin") if args.origin else None
     root_filter = _parse_triple(args.root, what="root") if args.root else None
@@ -271,10 +367,22 @@ def cmd_company_status(argv: list[str]) -> int:
     if args.receipt:
         receipts = [r for r in receipts if r.get("id") == args.receipt]
 
+    # Each bound seat's prompt check: a seat whose prompt lacks the slack-v0
+    # reply command gets the whole Reply command on every reminder.
+    reply_command: dict[str, Any] | None = None
+    try:
+        status, data = _internal_request("GET", "/reply-check")
+        if status == 200 and isinstance(data, dict):
+            reply_command = data.get("company") or {}
+    except AdminConnectionError:
+        pass
+
     out: dict[str, Any] = dict(local)
     out["receipts"] = receipts
     if receipts_error:
         out["receipts_error"] = receipts_error
+    if reply_command is not None:
+        out["reply_command"] = reply_command
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 

@@ -634,9 +634,7 @@ func TestCompanyRoomMentionOnlyRetryStopsWhenDraining(t *testing.T) {
 // request.failed reads as a failed injection (retried, never recorded as
 // delivered), a success as delivered.
 func TestCompanyRoomMentionOnlyAsyncAcceptanceAwaitsTerminalResult(t *testing.T) {
-	prev := companyMentionOnlyRetryBackoff
-	companyMentionOnlyRetryBackoff = []time.Duration{10 * time.Millisecond}
-	t.Cleanup(func() { companyMentionOnlyRetryBackoff = prev })
+	virtualLaneClock(t)
 
 	var mu sync.Mutex
 	outsiderPosts := 0
@@ -654,7 +652,7 @@ func TestCompanyRoomMentionOnlyAsyncAcceptanceAwaitsTerminalResult(t *testing.T)
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
 			if r.URL.Query().Get("after_seq") == "41" {
-				_, _ = fmt.Fprint(w, "event: event\nid: 42\ndata: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"req-1\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"queued=false\"}}\n\n")
+				_, _ = fmt.Fprint(w, "event: event\nid: 42\ndata: {\"type\":\"request.failed\",\"payload\":{\"request_id\":\"req-1\",\"operation\":\"session.message\",\"error_code\":\"message_failed\",\"error_message\":\"nudge: preserved draft deferred delivery: target \\\"s\\\" composer is unreadable\"}}\n\n")
 				return
 			}
 			_, _ = fmt.Fprint(w, "event: event\nid: 43\ndata: {\"type\":\"request.result.session.message\",\"payload\":{\"request_id\":\"req-2\"}}\n\n")
@@ -1148,8 +1146,16 @@ func TestCompanyRoomMentionOnlyFailedThreadScanKeepsAdmissionIntent(t *testing.T
 		t.Fatalf("admission intent was settled on a failed own-thread scan — the follow-up is lost for good")
 	}
 
-	// Next startup: the scan succeeds, the follow-up reaches the outsider.
+	// Next startup: the scan succeeds, the follow-up reaches the outsider. The
+	// run before posted nothing to it and said so, so nobody has to look for the
+	// line first, which takes minutes (gp-df84w).
+	prev := adapterRun
+	adapterRun = "the next run"
+	t.Cleanup(func() { adapterRun = prev })
 	h.gw.cfg.channelClaims = newEventDedupCache(time.Minute)
+	if got := h.gw.mentionOnlyAlreadyReached(origin, []mentionOnlyTarget{{binding: outsiderBinding()}}); len(got) != 1 || got[0].replayed {
+		t.Fatalf("the next run takes the line for one that may have been posted: %+v", got)
+	}
 	h.gw.replayMentionOnlyPending()
 	h.wait()
 	if got := outsiderPostCount(gc); got != 1 {

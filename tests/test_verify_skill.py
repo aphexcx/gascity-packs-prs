@@ -72,6 +72,7 @@ def required_commands(text):
     commands.append([*shlex.split(python_suite), "-p", "no:cacheprovider"])
     commands += [["python3", "validate_registry.py", "--require-git"],
                  ["-C", "follow-through/test", "node", "--test"],
+                 ["-C", "goals/test", "node", "--test"],
                  ["-C", "reachable/test", "node", "--test", "--test-skip-pattern", REPLAY],
                  ["bash", "-ec", LOOP]]
     for directory in PYTHON_DIRS:
@@ -153,13 +154,13 @@ def test_script_resolves_from_requested_directory():
 
 
 def javascript_runner_covers(path, blocks):
-    recursive = {*(f"{gateway}/test" for gateway in GATEWAYS), "reachable/test", "follow-through/test"}
+    recursive = {*(f"{gateway}/test" for gateway in GATEWAYS), "reachable/test", "follow-through/test", "goals/test"}
     directory = next((str(p) for p in path.parents if str(p) in recursive), None)
     if directory in {f"{gateway}/test" for gateway in GATEWAYS}:
         gateway = directory.removesuffix("/test")
         return (path.suffix in {".js", ".ts", ".tsx", ".jsx", ".cjs", ".mjs"}
                 and f"verify -C {gateway} node_modules/.bin/vitest run test" in blocks)
-    if directory in {"reachable/test", "follow-through/test"}:
+    if directory in {"reachable/test", "follow-through/test", "goals/test"}:
         command = f"verify -C {directory} node --test"
         if directory == "reachable/test":
             command += f" --test-skip-pattern '{REPLAY}'"

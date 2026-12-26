@@ -456,6 +456,38 @@ class ProxyCommandsTest(ProxyFixture):
         self.assertNotIn("stuck", result.stdout)
         self.assertNotIn("age", result.stdout)
 
+    def test_status_text_tells_a_held_line_from_a_lost_one(self):
+        self.respond("/status", {"health": {"state": "ready"}, "pending": 1, "unresolved": 1, "queued": 1,
+            "deliveries": [{"id": "held-id", "status": "pending", "reason": "queued by gc for the agent's session",
+                            "queued_at": "2026-11-10T20:22:58Z", "raised": "2026-11-10T20:25:00Z", "raised_to": "front-desk", "repeat": True},
+                           {"id": "lost-id", "status": "unresolved", "reason": "gc queued the message and the agent's session never showed it"}]})
+        result = self.run_command("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("queued: 1 of the pending (held by gc for the agent, not lost)", result.stdout)
+        held, = [line for line in result.stdout.splitlines() if "held-id" in line]
+        lost, = [line for line in result.stdout.splitlines() if "lost-id" in line]
+        for want in ("pending", "held in the gc queue since 2026-11-10T20:22:58Z", "posted again, marked as a possible repeat",
+                     "raised 2026-11-10T20:25:00Z to front-desk"):
+            self.assertIn(want, held)
+        self.assertIn("unresolved", lost)
+        self.assertNotIn("held in", lost)
+
+    def test_status_text_tells_an_unanswered_message_from_one_that_stopped(self):
+        self.respond("/status", {"health": {"state": "ready"}, "pending": 1, "unresolved": 1, "unanswered": 1,
+            "deliveries": [{"id": "waiting-id", "status": "intent", "reason": "gc did not answer the POST", "cause": "unanswered",
+                            "unanswered_at": "2026-11-10T20:22:58Z", "attempts": 3, "next_attempt": "2026-11-10T20:24:02Z", "created": "2026-11-10T20:20:58Z"},
+                           {"id": "ended-id", "status": "unresolved", "reason": "not delivered within the retry bound", "cause": "draft_deferred",
+                            "unanswered_at": "2026-11-09T20:22:58Z"}]})
+        result = self.run_command("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("unanswered: 1 of the pending (gc gave no answer; the adapter looks for proof and posts again)", result.stdout)
+        waiting, = [line for line in result.stdout.splitlines() if "waiting-id" in line]
+        ended, = [line for line in result.stdout.splitlines() if "ended-id" in line]
+        for want in ("intent", "a POST got no answer from gc at 2026-11-10T20:22:58Z", "posts 3", "next attempt 2026-11-10T20:24:02Z"):
+            self.assertIn(want, waiting)
+        for want in ("unresolved", "cause draft_deferred", "a POST got no answer from gc at 2026-11-09T20:22:58Z"):
+            self.assertIn(want, ended)
+
     def test_status_text_names_window_and_held_acts(self):
         self.respond("/status", {"health": {"state": "ready"}, "coalesce_window": "8s", "held_acts": 3})
         result = self.run_command("status")

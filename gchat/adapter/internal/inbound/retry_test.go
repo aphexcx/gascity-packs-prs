@@ -3,6 +3,7 @@ package inbound
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -320,8 +321,9 @@ func TestSpaceOrderHoldsBehindAnUnsettledMessage(t *testing.T) {
 	}
 }
 
-// (d) A retry POST without a response is ambiguous and is never reposted.
-func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
+// (d) A retry POST without a response is ambiguous: each further one says that
+// it may be a repeat.
+func TestAmbiguousRetryPOSTIsPostedAgainAndMarked(t *testing.T) {
 	rf := retrySetup(t)
 	posts := 0
 	ns, err := neversilent.New(neversilent.Options{Enabled: true, Path: filepath.Join(t.TempDir(), "notices.json"), Now: rf.clock.Now, Post: func(context.Context, neversilent.Message, string) error { posts++; return nil }})
@@ -335,10 +337,14 @@ func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
 	target, _ := url.Parse(rf.gc.URL())
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	var lose atomic.Bool
-	var lost atomic.Int64
+	var lost, marks atomic.Int64
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if lose.Load() && r.Method == http.MethodPost {
 			lost.Add(1)
+			var body wire.InboundEnvelope
+			if json.NewDecoder(r.Body).Decode(&body) == nil && marked(body.Message) {
+				marks.Add(1)
+			}
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
@@ -360,21 +366,21 @@ func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
 	lose.Store(true)
 	rf.clock.Set(rf.change(t, messageName).NextAttempt)
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "POST response unavailable; delivery unknown" || c.Cause != "unknown" {
+	if c := rf.change(t, messageName); c.Status != "intent" || c.Reason != reasonUnanswered || c.Cause != causeUnanswered || lost.Load() != 1 {
 		t.Fatalf("lost response: %+v", c)
 	}
 	if err = ns.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if posts != 0 {
-		t.Fatal("previous attempt's definite failure bypassed unknown-stop grace")
+		t.Fatal("previous attempt's definite failure bypassed the grace of an unknown one")
 	}
 	for range 3 {
 		rf.clock.Add(time.Hour)
 		rf.poll(t)
 	}
-	if lost.Load() != 1 || len(rf.gc.Inbound()) != 4 {
-		t.Fatalf("ambiguous POST reposted: lost=%d posts=%d", lost.Load(), len(rf.gc.Inbound()))
+	if lost.Load() != 4 || marks.Load() != 3 || len(rf.gc.Inbound()) != 4 {
+		t.Fatalf("lost=%d, marked=%d, posts before=%d", lost.Load(), marks.Load(), len(rf.gc.Inbound()))
 	}
 }
 
@@ -573,7 +579,8 @@ func TestRetryAndRaiseStateSurviveRestart(t *testing.T) {
 	if len(rf.gc.Inbound()) != posts {
 		t.Fatal("POST before next_attempt after restart")
 	}
-	// An attempt in flight when the process stopped is never reposted.
+	// An attempt in flight when the process stopped is asked for again, and
+	// gc's receipt for it settles the message without a second turn.
 	rf.script()
 	rf.opts.Save = func(l *ledger.Ledger) error {
 		if c := l.Changes[messageName]; c != nil && c.Status == "committed" {
@@ -589,9 +596,14 @@ func TestRetryAndRaiseStateSurviveRestart(t *testing.T) {
 	rf.opts.Save = nil
 	rf.restart(t)
 	posts = len(rf.gc.Inbound())
+	turns := rf.gc.Fanouts(messageName)
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "interrupted POST; delivery unknown" || len(rf.gc.Inbound()) != posts {
+	if c := rf.change(t, messageName); c.Status != "intent" || c.UnansweredAt.IsZero() || len(rf.gc.Inbound()) != posts {
 		t.Fatalf("interrupted: posts=%d %+v", len(rf.gc.Inbound()), c)
+	}
+	rf.pass(3 * time.Minute)
+	if c := rf.change(t, messageName); c.Status != "committed" || c.Reason != "delivered" || rf.gc.Fanouts(messageName) != turns {
+		t.Fatalf("settled: turns=%d, before=%d, %+v", rf.gc.Fanouts(messageName), turns, c)
 	}
 }
 
@@ -603,7 +615,7 @@ func TestConcludedPendingReceiptIsJudged(t *testing.T) {
 	pending := func(terminal bool, members ...wire.DeliveryMember) wire.Delivery {
 		return wire.Delivery{Status: "pending", Terminal: terminal, Members: members}
 	}
-	const held, landed, concluded = "gc holds the delivery; operator attention", "landed_unconfirmed", "receipt concluded with pending delivery"
+	const held, landed, queued = "gc holds the delivery; operator attention", "landed_unconfirmed", "queued by gc for the agent's session"
 	for _, tc := range []struct {
 		name          string
 		delivery      wire.Delivery
@@ -614,10 +626,10 @@ func TestConcludedPendingReceiptIsJudged(t *testing.T) {
 		{"terminal member only", pending(false, member("delivered", 80, 80, false), member("pending", 0, 120, true)), "unresolved", "held", held},
 		{"pasted whole", pending(false, member("pending", 120, 120, false)), "committed", "", landed},
 		{"whole across members", pending(false, member("delivered", 80, 80, false), member("pending", 100, 100, false)), "committed", "", landed},
-		{"no member rows", pending(false), "unresolved", "unknown", concluded},
-		{"fewer bytes than expected", pending(false, member("pending", 60, 120, false)), "unresolved", "unknown", concluded},
-		{"no bytes at all", pending(false, member("pending", 0, 0, false)), "unresolved", "unknown", concluded},
-		{"a failed member", pending(false, member("pending", 120, 120, false), member("failed", 0, 120, false)), "unresolved", "unknown", concluded},
+		{"no member rows", pending(false), "pending", "", queued},
+		{"fewer bytes than expected", pending(false, member("pending", 60, 120, false)), "pending", "", queued},
+		{"no bytes at all", pending(false, member("pending", 0, 0, false)), "pending", "", queued},
+		{"a failed member", pending(false, member("pending", 120, 120, false), member("failed", 0, 120, false)), "pending", "", queued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -636,8 +648,11 @@ func TestConcludedPendingReceiptIsJudged(t *testing.T) {
 				if n := strings.Count(logs.String(), "landed"); n != 1 || !strings.Contains(logs.String(), messageName) {
 					t.Fatalf("landed log lines=%d: %s", n, logs.String())
 				}
-			} else if rf.l.Unresolved[messageName] == nil {
-				t.Fatal("not in Unresolved")
+			} else if (rf.l.Unresolved[messageName] != nil) != (tc.status == "unresolved") {
+				t.Fatal("Unresolved does not match the status")
+			}
+			if tc.status == "pending" {
+				raises = 0
 			}
 			if rf.l.Counters["turns:"+space] != turns || rf.l.Counters["unconfirmed:"+space] != unconfirmed {
 				t.Fatalf("counters: %v", rf.l.Counters)
@@ -647,6 +662,9 @@ func TestConcludedPendingReceiptIsJudged(t *testing.T) {
 			}
 			rf.clock.Add(time.Hour)
 			rf.poll(t)
+			if tc.status == "pending" {
+				raises = 1 // a held message has its one waiting mail by now
+			}
 			if len(rf.gc.Inbound()) != 1 || len(rf.raises.list()) != raises {
 				t.Fatal("judged change reposted or raised again")
 			}

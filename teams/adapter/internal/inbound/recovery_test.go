@@ -98,7 +98,6 @@ func TestDeniedChatStillResumesPendingReceipt(t *testing.T) {
 	f := setup(t)
 	f.notice(1, f.message("42"), "created")
 	f.pending = true
-	receipt := "GET /v0/city/test/extmsg/inbound/receipts/receipt"
 	f.fail = receipt
 	if f.r.cycle(t.Context()) == nil {
 		t.Fatal("expected unavailable receipt")
@@ -141,7 +140,6 @@ func TestCityNotRunningKeepsBacklog(t *testing.T) {
 }
 
 func TestGCServiceErrorsKeepDelivery(t *testing.T) {
-	const receipt = "GET /v0/city/test/extmsg/inbound/receipts/receipt"
 	for _, endpoint := range []string{post, receipt} {
 		t.Run(endpoint, func(t *testing.T) {
 			f := setup(t)
@@ -182,7 +180,7 @@ func TestGCDeadlineKeepsDeliveryKeyOpen(t *testing.T) {
 	f := setup(t)
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if f.r.handoff(ctx, "key", object{}) == nil || f.r.Status().Rejected != 0 {
+	if f.r.handoff(ctx, "key", object{}, waiting{}) == nil || f.r.Status().Rejected != 0 {
 		t.Fatal("expired deadline treated as a refusal")
 	}
 	f.restart()
@@ -196,7 +194,7 @@ func TestRefusalDoesNotBlockAnotherChat(t *testing.T) {
 		{"400", "gc 400"}, {"409", "gc 409"}, {"413", "gc 413"}, {"422", "gc 422"},
 		{"old", "gc no_route"}, {"no_route", "gc no_route"},
 		{"failed", "gc failed"}, {"unexpected", "gc unknown"}, {"receipt", "gc failed"},
-		{"pending", "gc pending"}, {"chat", "Graph 403"}, {"message", "Graph 404"},
+		{"chat", "Graph 403"}, {"message", "Graph 404"},
 	} {
 		t.Run(tc.failure, func(t *testing.T) {
 			t.Parallel()
@@ -215,8 +213,8 @@ func TestRefusalDoesNotBlockAnotherChat(t *testing.T) {
 				f.fail, f.failCode, attempt = read+"/42", 404, read+"/42"
 			default:
 				f.refusal = tc.failure
-				if tc.failure == "receipt" || tc.failure == "pending" {
-					attempt = "GET /v0/city/test/extmsg/inbound/receipts/receipt"
+				if tc.failure == "receipt" {
+					attempt = receipt
 				}
 			}
 			f.poll()
@@ -234,7 +232,11 @@ func TestRefusalDoesNotBlockAnotherChat(t *testing.T) {
 			if attempt == post {
 				attempts -= delivered
 			}
-			if attempts < 2 || attempts > 5 || delivered != 1 || len(f.rows) != 0 || f.r.Status().Rejected != 1 ||
+			tries := 3
+			if attempt == receipt {
+				tries = 1 // gc has finished: its word does not change
+			}
+			if attempts != tries || delivered != 1 || len(f.rows) != 0 || f.r.Status().Rejected != 1 ||
 				f.r.s.Drops[tc.reason] != 1 || !strings.Contains(f.log.String(), tc.reason) || strings.Contains(f.log.String(), "private") {
 				t.Fatalf("attempts=%d delivered=%d left=%d drops=%v", attempts, delivered, len(f.rows), f.r.s.Drops)
 			}

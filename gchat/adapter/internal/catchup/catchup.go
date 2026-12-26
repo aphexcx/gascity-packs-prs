@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/pubsub/v2"
+	"gchat-adapter/internal/catchup/queue"
 	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/inbound"
@@ -47,7 +48,7 @@ type Runner struct {
 // progress is JSON in SpaceState.PageToken: the API's opaque token needs its
 // stream, frozen query bounds and enumeration phase to be resumable. Backlog
 // holds JSON queuedChanges, including payloads not yet handed to inbound.
-// No other ledger consumer should interpret these two opaque fields.
+// Only the queue package also interprets the backlog, at own-message commit.
 type progress struct {
 	Version      int       `json:"version"`
 	Phase        string    `json:"phase"`
@@ -69,14 +70,7 @@ func (p progress) unavailableHeld() bool {
 	return p.Unavailable != "" && !p.RetryUnavailable
 }
 
-type queuedChange struct {
-	Change  puller.Change `json:"change"`
-	At      time.Time     `json:"at"`
-	Handled bool          `json:"handled,omitempty"`
-	// Malformed history is retained as an unresolved record, just like a
-	// quarantined live change, rather than blocking the space forever.
-	Malformed string `json:"malformed,omitempty"`
-}
+type queuedChange = queue.Item
 
 var eventTypes = []string{
 	"google.workspace.chat.message.v1.updated",
@@ -678,7 +672,9 @@ func (r *Runner) drain(ctx context.Context, name string, budget *int) (delivered
 			}
 			if terminal {
 				s.Backlog = append(s.Backlog[:index], s.Backlog[index+1:]...)
-			} else {
+			} else if s.Backlog[index] == before.Spaces[name].Backlog[index] {
+				// An own commit may already have replaced this row while a
+				// related revision still holds the cursor. Keep that replacement.
 				s.Backlog[index] = encode(item)
 			}
 			return nil
@@ -748,20 +744,20 @@ func (r *Runner) drain(ctx context.Context, name string, budget *int) (delivered
 // settled reports whether a change of a handled item no longer needs catch-up.
 // Committed and unresolved are final. A change in intent that is retrying
 // after a definite "not delivered" (reason "retry"), or that is held back
-// behind an earlier change of its space (cause "behind_earlier"), belongs to
-// the processor's Poll from here on: its ledger record is the obligation, and
+// behind an earlier change of its space (cause "behind_earlier"), or whose
+// POST gc did not answer (UnansweredAt), belongs to the processor's Poll from here on: its ledger record is the obligation, and
 // Poll ends it committed, or unresolved and raised at its bound. Holding the
 // item instead would keep the cursor, health and outbound recovery waiting on
 // it for up to a day. The cause word can be stale (it stays through the POST
 // that follows the release, and through a gc-down answer to that POST); that
 // is harmless here, because the ledger owns the change either way. A pending
-// receipt still holds its item, as does a change whose POST is unanswered.
+// receipt still holds its item, as does a change whose POST is in flight.
 func settled(c *ledger.ChangeState) bool {
 	switch c.Status {
 	case "committed", "unresolved":
 		return true
 	case "intent":
-		return c.Reason == "retry" || c.Cause == "behind_earlier"
+		return c.Reason == "retry" || c.Cause == "behind_earlier" || !c.UnansweredAt.IsZero()
 	}
 	return false
 }
@@ -953,10 +949,7 @@ func unavailableID(item queuedChange) string {
 	}
 	// The released key used the envelope time. At may now be the resource's
 	// time for ordering, while old queued rows still have only At.
-	at := item.Change.EventTime
-	if at.IsZero() {
-		at = item.At
-	}
+	at := item.EventTime()
 	key := encode([]string{item.Change.Kind, resource, at.UTC().Format(time.RFC3339Nano)})
 	return fmt.Sprintf("catchup:unavailable:%x", sha256.Sum256([]byte(key)))
 }

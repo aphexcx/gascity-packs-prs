@@ -35,7 +35,8 @@ func contextReadPointer(channel, thread string) string {
 // minimalReminder is also the replay seam: callers supply the original body
 // and attachment description, never a previously decorated full reminder.
 func minimalReminder(cfg config, msg externalInboundMessage, body, files, anchor string) string {
-	sender := msg.Actor.DisplayName
+	// On one line: a look goes by the end of the header (mentionOnlyMatch).
+	sender := strings.Join(strings.Fields(msg.Actor.DisplayName), " ")
 	if sender == "" {
 		sender = msg.Actor.ID
 	}
@@ -161,7 +162,7 @@ func peerRecovery(cfg config, channel, text string, items []peerContextItem) (st
 	result := text + notice(len(items))
 	for i := range items {
 		candidate := formatPeerContextBlock(items[:i+1], 0) + "\n\n" + text + notice(len(items)-i-1)
-		if cfg.reminderTextBudget > 0 && len(candidate) > cfg.reminderTextBudget {
+		if cfg.reminderTextBudget > 0 && budgetLen(candidate) > cfg.reminderTextBudget {
 			if used > 0 {
 				break
 			}

@@ -561,9 +561,11 @@ func startRealAdapter(t *testing.T, cityDir string, gcMock *mockAckedGC, slackMo
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(p.internalURL + "/healthz")
 		if err == nil {
-			_, _ = io.ReadAll(resp.Body)
+			health, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
+			// It answers 200 from the start, with "starting", and refuses
+			// events until it says "ok".
+			if resp.StatusCode == http.StatusOK && strings.HasPrefix(string(health), "ok\n") {
 				return p
 			}
 		}

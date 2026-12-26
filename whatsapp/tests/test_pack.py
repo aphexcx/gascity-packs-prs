@@ -872,7 +872,7 @@ def test_enroll_writes_the_credential_0600_and_prints_nothing_secret(tmp_path):
     try:
         env_file = tmp_path / 'secrets' / 'env'
         env_file.parent.mkdir()
-        env_file.write_text('GC_CITY_NAME=hou\nGC_API_BASE_URL=http://127.0.0.1:8372\n')
+        env_file.write_text('GC_CITY_NAME=example\nGC_API_BASE_URL=http://127.0.0.1:8372\n')
         gateway = f'http://127.0.0.1:{server.server_address[1]}'
         result = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Example City',
                       GC_WHATSAPP_ADAPTER_ENV=str(env_file), WHATSAPP_GATEWAY_URL=gateway)
@@ -880,7 +880,7 @@ def test_enroll_writes_the_credential_0600_and_prints_nothing_secret(tmp_path):
         assert 'minted-secret-value' not in result.stdout + result.stderr
         text = env_file.read_text()
         assert "WHATSAPP_GATEWAY_CREDENTIAL='minted-secret-value'" in text
-        assert 'GC_CITY_NAME=hou' in text
+        assert 'GC_CITY_NAME=example' in text
         assert oct(env_file.stat().st_mode & 0o777) == '0o600'
         again = verb('enroll.sh', '--code', 'enroll-ok', '--name', 'Example City',
                      GC_WHATSAPP_ADAPTER_ENV=str(env_file), WHATSAPP_GATEWAY_URL=gateway)
