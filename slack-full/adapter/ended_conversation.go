@@ -40,10 +40,44 @@ var (
 	maySayLeft = regexp.MustCompile(`(?i)drain|restart|handoff:|"mode":`)
 )
 
-// gcWords gives the words of a call behind gc and its own flags. gc can be called by
-// a path, also one in a variable.
+// isGC reports whether a command is gc. It can be called by a path, also one in a
+// variable.
+func isGC(word string) bool {
+	return path.Base(word) == "gc" || strings.HasPrefix(word, "$")
+}
+
+// asksGC reports whether a call asks gc for this, also with flags before each of the
+// names. Where a flag can have a value or none, either counts. An empty name is any.
+func asksGC(c shellCall, names ...string) bool {
+	if len(c.words) == 0 || !isGC(c.words[0]) {
+		return false
+	}
+	reached, value := uint(1), false // bit n: n names can have been said; the next word can be a flag's value
+	for _, word := range c.words[1:] {
+		if strings.HasPrefix(word, "-") {
+			value = !strings.Contains(word, "=")
+			continue
+		}
+		next := uint(0)
+		for said, name := range names {
+			if reached&(1<<said) != 0 && (name == "" || name == word) {
+				next |= 1 << (said + 1)
+			}
+		}
+		if value {
+			next |= reached
+		}
+		if all := next&(1<<len(names)) != 0; all || next == 0 {
+			return all
+		}
+		reached, value = next, false
+	}
+	return false
+}
+
+// gcWords gives the words of a call behind gc and its own flags.
 func gcWords(words []string) []string {
-	if len(words) == 0 || (path.Base(words[0]) != "gc" && !strings.HasPrefix(words[0], "$")) {
+	if len(words) == 0 || !isGC(words[0]) {
 		return nil
 	}
 	for words = words[1:]; len(words) > 0 && strings.HasPrefix(words[0], "--"); {
@@ -59,21 +93,15 @@ func gcWords(words []string) []string {
 // In 375 of 433 conversations the model said a closing word after it and ended the
 // turn, which answers nothing.
 func leavesConversation(c shellCall) bool {
-	words := gcWords(c.words)
-	for _, leave := range [][]string{{"handoff"}, {"session", "restart"}, {"runtime", "request-restart"}, {"runtime", "drain-ack"}} {
-		if len(words) >= len(leave) && slices.Equal(words[:len(leave)], leave) {
-			return true
-		}
-	}
-	return false
+	return asksGC(c, "handoff") || asksGC(c, "session", "restart") || asksGC(c, "runtime", "request-restart") || asksGC(c, "runtime", "drain-ack")
 }
 
 // claimsOrLeaves reports whether a pool worker asks for its next work with a call,
 // by the hook or by the wrapper that the Gas City pack has for it under any name
 // (`gc <name> claim`). Its result says whether the session is over.
 func claimsOrLeaves(c shellCall) bool {
-	words := gcWords(c.words)
-	return len(words) > 1 && (words[1] == "claim" || (words[0] == "hook" && slices.Contains(words, "--drain-ack")))
+	return asksGC(c, "", "claim") ||
+		(asksGC(c, "hook") && slices.ContainsFunc(c.words, func(w string) bool { return strings.HasPrefix(w, "--drain-ack") }))
 }
 
 // didNotLeave reports whether a command that names a leave went by it, as by the

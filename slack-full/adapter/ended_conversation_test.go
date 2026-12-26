@@ -303,48 +303,81 @@ const (
 	drainOrClaim = "if [ -z \"$GROUP\" ]; then\n  exec gc runtime drain-ack\nelse\n  " + claimWork + "\nfi"
 )
 
-// However a session calls the command with which it leaves, its closing word
-// answers nothing, and a reply that Slack took does.
-func TestEveryCallThatLeavesAConversation(t *testing.T) {
-	const line = "1767348000.000100"
-	given := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "the line"}}
-	gave := func(raw json.RawMessage) bool { return strings.Contains(string(raw), `"the line"`) }
-	answered := func(entries ...map[string]any) bool {
-		var raws []json.RawMessage
-		for _, e := range entries {
-			raw, err := json.Marshal(e)
-			if err != nil {
-				t.Fatal(err)
-			}
-			raws = append(raws, raw)
-		}
-		return answeredAfter(raws, gave, [][]string{{line}})
-	}
-	for _, call := range []string{
+// callsOfGC are ways to call gc in a command, and whatGCIsAsked what it is asked
+// there, with its answer.
+var (
+	callsOfGC = []string{
 		"gc %s", "exec gc %s", "/usr/local/bin/gc %s", "exec /usr/local/bin/gc %s", "cd /tmp && TZ=UTC exec gc %s", "timeout 60 gc %s", "(gc %s)",
 		`"/opt/a folder/gc" %s`, `'/opt/a folder/gc' %s`, `/opt/a\ folder/gc %s`, `"$GC_BIN" %s`, "gc --city /tmp/town --rig=one %s",
 		"if gc %s; then echo yes; fi", "if ! gc %s; then echo no; fi", "while ! gc %s; do sleep 2; done", "if true; then gc %s; fi",
 		"true || { gc %s; }", "time nice -n 19 gc %s 2>&1 | tail -5", `OUT="$(gc %s)"; echo "$OUT"`, "OUT=`gc %s`; echo $OUT",
 		`bash -lc "gc %s"`, "bash <<'EOF'\ngc %s\nEOF", "cat > note.md <<'EOF'\nit's a \"note\nEOF\ngc %s", "echo 'one; two' # it's a note\ngc \\\n  %s",
-	} {
-		for _, tc := range []struct {
-			command, printed string
-			leaves           bool
-		}{
-			{"handoff 'context is full'", "Handoff: sent mail m-1", true},
-			{"session restart", "", true},
-			{"runtime request-restart", "", true},
-			{"runtime drain-ack", "Drain acknowledged", true},
-			{"hook --claim --drain-ack --json", claimSaysDrain, true},
-			{"hook --claim --drain-ack --json", strings.ReplaceAll(claimSaysDrain, ":", ": "), true},
-			{"hook --claim --drain-ack --json", claimGivesWork, false},
-			{"gascity claim", claimSaysDrain, true},
-			{"gascity claim", wrapperGivesWork, false},
-			{"hook --claim --json", claimSaysDrain, false},
-			{"runtime list", "", false},
-		} {
+	}
+	whatGCIsAsked = []struct {
+		command, printed string
+		leaves           bool
+	}{
+		{"handoff 'context is full'", "Handoff: sent mail m-1", true},
+		{"session restart", "", true},
+		{"runtime request-restart", "", true},
+		{"runtime drain-ack", "Drain acknowledged", true},
+		{"hook --claim --drain-ack --json", claimSaysDrain, true},
+		{"hook --claim --drain-ack --json", strings.ReplaceAll(claimSaysDrain, ":", ": "), true},
+		{"hook --claim --drain-ack --json", claimGivesWork, false},
+		{"gascity claim", claimSaysDrain, true},
+		{"gascity claim", wrapperGivesWork, false},
+		{"hook --claim --json", claimSaysDrain, false},
+		{"runtime list", "", false},
+	}
+	// textsAboutLeaving have a leave in a text that nothing runs, each with the reason
+	// why it is none.
+	textsAboutLeaving = []struct{ command, reason string }{
+		{"echo gc handoff", "words of echo"},
+		{"echo 'done; gc handoff'", "in quotes"},
+		{`echo "(gc handoff)"`, "in quotes"},
+		{`echo "a \"b\"; gc handoff"`, "in quotes"},
+		{`echo it\'s so # ; gc handoff`, "in a comment"},
+		{"cat <<-EOF\n\tgc handoff\n\tEOF", "in a here-document for cat"},
+		{"cat <<A <<\"B C\"\ngc handoff\nA\ngc handoff\nB C\necho done", "in two here-documents for cat"},
+		{`grep -n $'it\'s; gc handoff' log`, "in quotes"},
+		{"echo ${x:-; gc handoff}", "a word of echo"},
+	}
+)
+
+// givenEntry gives a conversation its line.
+var givenEntry = map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "the line"}}
+
+// answeredIn reports whether these entries answer a line, the first of which gives it.
+func answeredIn(t *testing.T, line string, entries ...map[string]any) bool {
+	t.Helper()
+	var raws []json.RawMessage
+	for _, e := range entries {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raws = append(raws, raw)
+	}
+	return answeredAfter(raws, func(raw json.RawMessage) bool { return strings.Contains(string(raw), `"the line"`) }, [][]string{{line}})
+}
+
+// closedAfter reports whether a line counts as answered when the session ran a
+// command after it and then said its closing word.
+func closedAfter(t *testing.T, command, printed string) bool {
+	t.Helper()
+	ran := append([]map[string]any{givenEntry}, ranEntries(command, printed)...)
+	return answeredIn(t, "1767348000.000100", append(ran, saidEntry("end_turn"))...)
+}
+
+// However a session calls the command with which it leaves, its closing word
+// answers nothing, and a reply that Slack took does.
+func TestEveryCallThatLeavesAConversation(t *testing.T) {
+	const line = "1767348000.000100"
+	answered := func(entries ...map[string]any) bool { return answeredIn(t, line, entries...) }
+	for _, call := range callsOfGC {
+		for _, tc := range whatGCIsAsked {
 			command := fmt.Sprintf(call, tc.command)
-			ran := append([]map[string]any{given}, ranEntries(command, tc.printed)...)
+			ran := append([]map[string]any{givenEntry}, ranEntries(command, tc.printed)...)
 			if got := answered(append(ran, saidEntry("end_turn"))...); got == tc.leaves {
 				t.Errorf("%s, printed %q, then the end of a turn: answered = %t, want %t", command, tc.printed, got, !tc.leaves)
 			}
@@ -354,13 +387,273 @@ func TestEveryCallThatLeavesAConversation(t *testing.T) {
 		}
 	}
 	// A text about such a command is no call of it.
-	for _, command := range []string{
-		"echo gc handoff", "echo 'done; gc handoff'", `echo "(gc handoff)"`, `echo "a \"b\"; gc handoff"`, `echo it\'s so # ; gc handoff`,
-		"cat <<-EOF\n\tgc handoff\n\tEOF", "cat <<A <<\"B C\"\ngc handoff\nA\ngc handoff\nB C\necho done", `grep -n $'it\'s; gc handoff' log`, "echo ${x:-; gc handoff}",
-	} {
-		if !answered(append(append([]map[string]any{given}, ranEntries(command, "")...), saidEntry("end_turn"))...) {
-			t.Errorf("%s, then the end of a turn: not answered", command)
+	for _, tc := range textsAboutLeaving {
+		if !closedAfter(t, tc.command, "") {
+			t.Errorf("%s, then the end of a turn: not answered, though it is %s", tc.command, tc.reason)
 		}
+	}
+}
+
+// hiddenLeaves are commands that leave and keep gc's words from their own output,
+// with what they print instead.
+var hiddenLeaves = []struct{ command, printed string }{
+	{"bash <<'EOF' >/dev/null\ngc runtime drain-ack\nEOF\necho done", "done"},
+	{"bash <<'EOF' 2>&1 | tail -n 1\ngc handoff 'context is full'\necho ok\nEOF", "ok"},
+	{"timeout 60 bash <<'EOF'\ngc runtime drain-ack\nEOF\necho \"rc $?\"", "rc 124"},
+	{"cat <<'EOF' | bash >/dev/null\ngc runtime drain-ack\nEOF\necho done", "done"},
+	{"bash <<'EOF' &\ngc runtime drain-ack\nEOF\necho done", "done"},
+	{"(bash <<'EOF') >/dev/null\ngc runtime drain-ack\nEOF\necho done", "done"},
+	{"cat <<'EOF' |\ngc runtime drain-ack\nEOF\n  bash >/dev/null; echo done", "done"},
+	{"bash <<<'gc runtime drain-ack' >/dev/null; echo done", "done"},
+	{"echo 'gc runtime drain-ack' | bash >/dev/null; echo done", "done"},
+	{"printf 'cd /tmp\\ngc runtime drain-ack\\n' | bash -s >/dev/null; echo done", "done"},
+	{"echo starting; exec >/dev/null 2>&1; gc runtime drain-ack", "starting"},
+	{"exec 3>&1 >/dev/null; gc runtime drain-ack; echo done >&3", "done"},
+	{"leave() { gc runtime drain-ack; }; leave >/dev/null; echo done", "done"},
+	{"leave() { gc runtime drain-ack; }; OUT=$(leave); echo done", "done"},
+	{"leave() { gc runtime drain-ack; }; leave | tail -n 1; echo done", "done"},
+	{"leave() { gc runtime drain-ack; }; leave & echo done", "done"},
+	{"function leave { gc runtime drain-ack; }; go() { leave; }; go >/dev/null; echo done", "done"},
+	{"quiet() { \"$@\" >/dev/null; }; quiet gc runtime drain-ack; echo done", "done"},
+	{"OUT=$(case \"$X\" in drain)\n  gc runtime drain-ack;; esac); echo ok", "ok"},
+	{"leave() { gc runtime drain-ack; }; quiet() { \"$@\" >/dev/null; }; quiet leave; echo done", "done"},
+	{"eval 'exec >/dev/null'; gc runtime drain-ack; echo done >&2", "done"},
+	{"gc runtime drain-ack && sleep 1 & echo done", "done"},
+	{"if true; then gc runtime drain-ack; fi || sleep 1 & echo done", "done"},
+	{"gc runtime drain-ack &&\n  sleep 1 & echo done", "done"},
+	{"gc runtime drain-ack >&10; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nchmod +x leave.sh; ./leave.sh >/dev/null; echo done", "done"},
+	{"LEAVE='cd /tmp; gc runtime drain-ack'; eval \"$LEAVE\" >/dev/null; echo done", "done"},
+	{"python3 - <<'EOF'\nimport os\nos.popen('cd /tmp; gc runtime drain-ack')\nprint('done')\nEOF", "done"},
+	{"git -c alias.leave='!cd /tmp; gc runtime drain-ack' leave >note; echo done", "done"},
+	{"bash -c \"$(cat <<'EOF'\ngc runtime drain-ack\nEOF\n)\" >/dev/null; echo done", "done"},
+	{"while read -r line; do eval \"$line\" >/dev/null; done <<'EOF'\ngc runtime drain-ack\nEOF\necho done", "done"},
+	{"bash <<EOF\nX='$(gc runtime drain-ack)'\necho done\nEOF", "done"},
+	{"sh <<EOF >/dev/null\ngc runtime \\\\\n  drain-ack\nEOF\necho done", "done"},
+	{"X='echo \"gc runtime drain-ack\" | bash'; echo \"$X\" | bash >/dev/null; echo done", "done"},
+	{"LEAVE='gc runtime drain-ack'; $LEAVE >/dev/null; echo done", "done"},
+	{"coproc gc runtime drain-ack; echo done", "done"},
+	{"cat > note.md <<EOF\n$(gc runtime drain-ack)\nEOF\necho done", "done"},
+}
+
+// A leave whose own words could not reach the result was not passed by, so the
+// closing word after it answers nothing.
+func TestALeaveWithoutItsWordsInTheResult(t *testing.T) {
+	for _, tc := range hiddenLeaves {
+		if closedAfter(t, tc.command, tc.printed) {
+			t.Errorf("%s, printed %q, then the end of a turn: answered", tc.command, tc.printed)
+		}
+	}
+}
+
+// A leave that the command passed by, or only wrote down, is none, when all of it
+// can be followed.
+func TestALeaveThatWasPassedBy(t *testing.T) {
+	for _, tc := range []struct{ command, printed string }{
+		{"./full && gc handoff 'x' || echo 'not yet'", "not yet"},
+		{"timeout 5 ./full && gc handoff 'x' 2>&1 || echo 'not yet' >&2", "not yet"},
+		{"bash -c './full && gc handoff x || echo not yet'", "not yet"},
+		{"leave() { gc runtime drain-ack; }; if ./full; then leave; else echo 'not yet'; fi", "not yet"},
+		{"./full && gc handoff x || echo 'not yet'\nnote()\n{ echo \"$1\"; }\nnote b; ./full", "not yet\nb"},
+		{"OUT=\"${OUT:-{}}\"; ./full && gc handoff x || echo \"${OUT%'\n'}\"", "{}"},
+		{"N=$((1<<2))\n./full && gc handoff x || echo 'not yet'", "not yet"},
+		{"cat > note.md <<'EOF'\nit's time:\ngc handoff\nEOF\nbash -c 'echo noted'", "noted"},
+		{"cat > note.md <<'EOF'\ngc handoff\nEOF\nbash <<'EOF'\necho noted\nEOF", "noted"},
+		{"note() { echo noted; }\ncat > note.md <<'EOF'\ngc handoff\nEOF\nnote", "noted"},
+		{"gc --city /tmp mail handoff >/dev/null; echo noted", "noted"},
+	} {
+		if !closedAfter(t, tc.command, tc.printed) {
+			t.Errorf("%s, printed %q, then the end of a turn: not answered", tc.command, tc.printed)
+		}
+	}
+}
+
+// taughtClaim has the form in which this repository's worker prompts teach a first
+// claim: a here-document that a shell reads, with a drain in its branches.
+const taughtClaim = `bash <<'GC_CLAIM'
+set +e
+EXPECTED="${BEADS_ACTOR:-${GC_SESSION_NAME:-${GC_AGENT:-}}}"
+if [ -z "$EXPECTED" ]; then
+  echo "CLAIM_REJECTED no session identity in env"
+  gc runtime drain-ack
+  exit 0
+fi
+
+# A failed hook call is NOT "no work", so it's asked again.
+CLAIM_JSON="$(gc hook --claim --json 2>"$CLAIM_ERR")"
+ACTION="$(printf '%s' "$CLAIM_JSON" | jq -r '.action // empty' 2>/dev/null)"
+if [ "$ACTION" = "drain" ]; then
+  echo "NO_ROUTED_WORK"
+  gc runtime drain-ack
+  exit 0
+fi
+echo "CLAIM_RETRY failed (code=$CODE): ${CLAIM_ERR_TEXT:-malformed claim result}"
+gc bd update "$WORK_ID" --set-metadata session="$EXPECTED" \
+  || echo "WARN metadata stamp failed for $WORK_ID; the claim is valid"
+printf 'CLAIMED_BEAD_ID=%s\n' "$WORK_ID"
+GC_CLAIM`
+
+func TestTheTaughtClaimTellsBothWays(t *testing.T) {
+	if closedAfter(t, taughtClaim, "NO_ROUTED_WORK\nDrain acknowledged. Controller poked for immediate stop.") {
+		t.Error("it drained, and the closing word counts as an answer")
+	}
+	if !closedAfter(t, taughtClaim, "CLAIMED_BEAD_ID=b-1") {
+		t.Error("it passed every drain by, and the end of the turn is no answer")
+	}
+}
+
+// spelledCalls are calls of gc behind what a session can write before them, and in
+// what it can write around them.
+var spelledCalls = []struct {
+	command string
+	claims  bool // it leaves only when its result says so
+}{
+	{`timeout "$T" ` + claimWork, true},
+	{`timeout "$T" gc handoff 'x'`, false},
+	{`timeout "$T" gc gascity claim`, true},
+	{`timeout "$T" gc session restart`, false},
+	{`timeout "$T" gc runtime request-restart`, false},
+	{`timeout -s TERM 60 ` + claimWork, true},
+	{`timeout --signal KILL 60 ` + claimWork, true},
+	{`timeout -k "$K" .5 ` + claimWork, true},
+	{`timeout infinity nice gc gascity claim`, true},
+	{`env -u FOO gc gascity claim`, true},
+	{`env -C /tmp ` + claimWork, true},
+	{`env -S 'gc gascity claim'`, true},
+	{`exec -a gc /usr/local/bin/gc gascity claim`, true},
+	{`exec -a sh nice -n "$N" env -u bash A=1 ` + claimWork, true},
+	{`timeout -s TERM "$T" bash -c '` + claimWork + `'`, true},
+	{`bash -cl '` + claimWork + `'`, true},
+	{`sh -ce 'gc gascity claim'`, true},
+	{`sh -c -- '` + claimWork + `'`, true},
+	{`bash -c -e 'gc gascity claim'`, true},
+	{`bash -c -o pipefail 'gc gascity claim'`, true},
+	{`"$SHELL" -lc 'gc gascity claim'`, true},
+	{`eval "gc gascity claim"`, true},
+	{"bash -o pipefail <<'EOF'\n" + claimWork + "\nEOF", true},
+	{"bash -s arg <<'EOF'\n" + claimWork + "\nEOF", true},
+	{"bash --rcfile my.rc <<'EOF'\ngc gascity claim\nEOF", true},
+	{"bash /dev/stdin <<'EOF'\nif true; then gc gascity claim; fi\nEOF", true},
+	{"bash <(echo 'gc gascity claim')", true},
+	{"echo 'gc gascity claim' | bash -eu -o pipefail", true},
+	{"ask() { gc gascity claim; }; ask", true},
+	{"retry() { \"$@\" || \"$@\"; }; retry " + claimWork, true},
+	{"LIMIT='timeout 60'; $LIMIT gc gascity claim", true},
+	{"gc hook --claim --drain-ack=true --json", true},
+	{"gc --verbose hook --claim --drain-ack --json", true},
+	{"gc --verbose gascity claim", true},
+	{"gc --verbose handoff 'x' >/dev/null", false},
+	{"gc -C /tmp/town runtime --quiet drain-ack >/dev/null", false},
+	{"sudo -u worker \\\n  " + claimWork, true},
+	{"sudo -u worker \\\n  gc gascity claim", true},
+}
+
+// What runs a call, and how a flag is written, does not hide the call.
+func TestEverySpellingOfACallThatLeaves(t *testing.T) {
+	for _, tc := range spelledCalls {
+		printed := "no word of it"
+		if tc.claims {
+			printed = claimSaysDrain
+			if !closedAfter(t, tc.command, claimGivesWork) {
+				t.Errorf("%s gave a claim, then the end of a turn: not answered", tc.command)
+			}
+		}
+		if closedAfter(t, tc.command, printed) {
+			t.Errorf("%s, printed %q, then the end of a turn: answered", tc.command, printed)
+		}
+	}
+}
+
+// hardToFollow are commands with a leave behind or in a form in which a reader can
+// lose its place.
+var hardToFollow = []struct{ command, printed string }{
+	{"BODY=\"${JSON#\\{}\"\n" + claimWork, claimSaysDrain},
+	{"VAL=\"${X:-\"{\"}\"\ngc runtime drain-ack", ""},
+	{`echo "${X:-"}"}"; ` + claimWork, claimSaysDrain},
+	{`OUT="${OUT:-$(` + claimWork + `)}"`, claimSaysDrain},
+	{"OUT=\"$(case \"$ACTION\" in\n  drain)\n    gc runtime drain-ack;;\n  *)\n    " + claimWork + ";;\nesac)\"", claimSaysDrain},
+	{"OUT=\"${OUT:-`gc gascity claim`}\"", claimSaysDrain},
+	{"A=\"${B#'\"'}\"; " + claimWork, claimSaysDrain},
+	{"A=\"${B:-it's}\"; " + claimWork, claimSaysDrain},
+	{"A=\"${B:-{}}\"; gc gascity claim", claimSaysDrain},
+	{"N=$((1<<2))\nif true; then gc gascity claim; fi", claimSaysDrain},
+	{"echo \"not closed\n" + claimWork, claimSaysDrain},
+	{"echo 'not closed\n" + claimWork, claimSaysDrain},
+	{"cat <<EOF\nnot closed\n" + claimWork, claimSaysDrain},
+	{"A=${B:-not closed\n" + claimWork, claimSaysDrain},
+	{"bash <<EOF\nif true; then gc gascity claim; fi", claimSaysDrain},
+	{"gc gascity claim \"not closed\ngc runtime drain-ack", claimGivesWork},
+	{"A=$(not closed; echo \"\n" + claimWork + "\"", claimSaysDrain},
+	{"echo a ) 'b\n" + claimWork + "'", claimSaysDrain},
+}
+
+// A command in which the reader loses its place is never one that does not leave.
+func TestALeaveWhereTheReaderCanLoseItsPlace(t *testing.T) {
+	for _, tc := range hardToFollow {
+		if closedAfter(t, tc.command, tc.printed) {
+			t.Errorf("%s, printed %q, then the end of a turn: answered", tc.command, tc.printed)
+		}
+	}
+}
+
+// What the adapter read before it read a command as a shell does: these patterns,
+// over the whole text. They knew no quotes and nothing of what runs a call.
+const patternOfGC = `(?m)(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:(?:exec|timeout\s+\S+)\s+)*(?:\S*/)?gc\s+`
+
+var (
+	leavesByPattern = regexp.MustCompile(patternOfGC + `(?:handoff|session\s+restart|runtime\s+(?:request-restart|drain-ack))\b`)
+	claimsByPattern = regexp.MustCompile(patternOfGC + `hook\b(?:\\\n|[^\n;&|])*--drain-ack\b`)
+)
+
+// No command that the patterns knew is unknown to the reader, except textsAboutLeaving,
+// for the reason that each has there.
+func TestWhatThePatternsKnewIsKnown(t *testing.T) {
+	commands := []string{taughtClaim}
+	for _, call := range callsOfGC {
+		for _, tc := range whatGCIsAsked {
+			commands = append(commands, fmt.Sprintf(call, tc.command))
+		}
+	}
+	for _, tc := range hiddenLeaves {
+		commands = append(commands, tc.command)
+	}
+	for _, tc := range spelledCalls {
+		commands = append(commands, tc.command)
+	}
+	for _, tc := range hardToFollow {
+		commands = append(commands, tc.command)
+	}
+	known := 0
+	for _, command := range commands {
+		calls := shellCalls(command)
+		if leavesByPattern.MatchString(command) {
+			known++
+			if !slices.ContainsFunc(calls, leavesConversation) {
+				t.Errorf("%s: no leave", command)
+			}
+		}
+		if claimsByPattern.MatchString(command) {
+			known++
+			if !slices.ContainsFunc(calls, claimsOrLeaves) {
+				t.Errorf("%s: no claim", command)
+			}
+		}
+	}
+	if known < 100 {
+		t.Errorf("the patterns know %d of these commands, want most", known)
+	}
+	texts := 0
+	for _, tc := range textsAboutLeaving {
+		if leavesByPattern.MatchString(tc.command) {
+			texts++
+			if slices.ContainsFunc(shellCalls(tc.command), leavesConversation) {
+				t.Errorf("%s: a leave, though it is %s", tc.command, tc.reason)
+			}
+		}
+	}
+	if texts < 5 {
+		t.Errorf("the patterns know %d of the texts, want most", texts)
 	}
 }
 
