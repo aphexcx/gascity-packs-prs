@@ -785,8 +785,9 @@ that conversation went on. The line counts as answered when that conversation wa
 given it and then did one of two things:
 
 - It ended a turn before it began to leave (`gc handoff`, `gc session restart`,
-  `gc runtime request-restart` or `drain-ack`). The closing word that most sessions
-  say after such a command answers nothing.
+  `gc runtime request-restart` or `drain-ack`, also behind `exec` or `timeout` and by
+  gc's path, or a `gc hook --claim --drain-ack --json` that says `"action":"drain"`).
+  The closing word that most sessions say after such a command answers nothing.
 - It ran `gc slack reply-current`, `publish`, `publish-to-channel` or `upload` with
   the line's own reference or timestamp, and Slack took it. On the mention-only road
   and on gc's own inbound road the timestamp of the line's thread counts too. When

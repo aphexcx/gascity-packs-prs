@@ -36,8 +36,16 @@ var (
 	// leavesConversation matches a command with which a session ends its
 	// conversation. In 375 of 433 conversations the model said a closing word after
 	// it and ended the turn, which answers nothing.
-	leavesConversation = regexp.MustCompile(`(?m)(?:^|[;&|(])\s*(?:\w+=\S*\s+)*gc (?:handoff|session restart|runtime (?:request-restart|drain-ack))\b`)
+	leavesConversation = regexp.MustCompile(gcCall + `(?:handoff|session\s+restart|runtime\s+(?:request-restart|drain-ack))\b`)
+	// claimsOrLeaves matches the command with which a pool worker asks for its next
+	// work, and saysDrain what it prints when there is none: the session is over.
+	claimsOrLeaves = regexp.MustCompile(gcCall + `hook\b(?:\\\n|[^\n;&|])*--drain-ack\b`)
+	saysDrain      = regexp.MustCompile(`"action\\?":\s*\\?"drain\\?"`)
 )
+
+// gcCall matches the start of a call of gc in a shell command, also behind exec or
+// a time limit, and by its path. A command that only quotes such a call has none.
+const gcCall = `(?m)(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:(?:exec|timeout\s+\S+)\s+)*(?:\S*/)?gc\s+`
 
 // answeredInEnded reports whether the conversation of that name was given the
 // lines of one text and answered them. given recognizes the entry that gave it the
@@ -53,7 +61,7 @@ func answeredInEnded(projects, conversation string, given func(entry json.RawMes
 // Slack took an answer to every one of them. The end of a turn that broke off, as at
 // a usage limit, is a stop_sequence, and the model did not write it.
 func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) bool, lines [][]string) bool {
-	had, leaving, answers, open := false, false, map[string][]string{}, slices.Clone(lines)
+	had, leaving, claims, answers, open := false, false, map[string]bool{}, map[string][]string{}, slices.Clone(lines)
 	for _, raw := range entries {
 		var e struct {
 			Type        string `json:"type"`
@@ -81,11 +89,12 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 			switch b.Type {
 			case "tool_use":
 				leaving = leaving || leavesConversation.MatchString(b.Input.Command)
+				claims[b.ID] = claimsOrLeaves.MatchString(b.Input.Command)
 				if had {
 					answers[b.ID] = answerInSlack.FindAllString(b.Input.Command, -1)
 				}
 			case "tool_result":
-				leaving = leaving || (!b.IsError && toolResultRequestsRestart(b.Content))
+				leaving = leaving || (!b.IsError && toolResultRequestsRestart(b.Content)) || (claims[b.ToolUseID] && saysDrain.Match(b.Content))
 				ran := answers[b.ToolUseID]
 				if b.IsError || len(ran) == 0 || len(slackTookIt.FindAll(b.Content, -1)) < len(ran) {
 					continue

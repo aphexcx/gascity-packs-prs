@@ -196,12 +196,17 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 		"a turn that broke off":             {say(given, saidEntry("stop_sequence")), false},
 		"the end of a turn before the line": {say(closing, given), false},
 
-		"a closing word after the handoff":     {append(say(given), handedOff()...), false},
-		"a line that came after the handoff":   {append(handedOff(), given, closing), false},
-		"a restart by another command":         {append(append(say(given), ranEntries("cd /tmp && gc runtime request-restart", "")...), closing), false},
-		"a pool worker that is done":           {append(append(say(given), ranEntries("gc runtime drain-ack", "Drain acknowledged")...), closing), false},
-		"a handoff by a script":                {append(append(say(given), ranEntries("./leave.sh", "Handoff: sent mail m-1, requesting restart...")...), closing), false},
-		"a word about a handoff, then the end": {append(append(say(given), ranEntries("echo about gc handoff", "about gc handoff")...), closing), true},
+		"a closing word after the handoff":                        {append(say(given), handedOff()...), false},
+		"a line that came after the handoff":                      {append(handedOff(), given, closing), false},
+		"a restart by another command":                            {append(append(say(given), ranEntries("cd /tmp && gc runtime request-restart", "")...), closing), false},
+		"a pool worker that is done":                              {append(append(say(given), ranEntries("gc runtime drain-ack", "Drain acknowledged")...), closing), false},
+		"a pool worker that is done, by exec":                     {append(append(say(given), ranEntries("exec gc runtime drain-ack", "Drain acknowledged")...), closing), false},
+		"a pool worker that is done, gc by its path":              {append(append(say(given), ranEntries("/usr/local/bin/gc runtime drain-ack", "Drain acknowledged")...), closing), false},
+		"a handoff by exec":                                       {append(append(say(given), ranEntries("exec gc handoff 'context is full' 'what is open'", "Handoff: sent mail m-1")...), closing), false},
+		"the claim command says drain":                            {append(append(say(given), ranEntries(claimWork, claimSaysDrain)...), closing), false},
+		"the claim command gives a claim, then the end of a turn": {append(append(say(given), ranEntries(claimWork, claimGivesWork)...), closing), true},
+		"a handoff by a script":                                   {append(append(say(given), ranEntries("./leave.sh", "Handoff: sent mail m-1, requesting restart...")...), closing), false},
+		"a word about a handoff, then the end":                    {append(append(say(given), ranEntries("echo about gc handoff", "about gc handoff")...), closing), true},
 
 		"a reply that Slack took":         {append(say(given), ranEntries(answer, slackReceipt)...), true},
 		"a reply after the handoff":       {append(append(say(given), handedOff()...), ranEntries(answer, slackReceipt)...), true},
@@ -235,6 +240,58 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 				t.Error("a line that the conversation was never given is answered in it")
 			}
 		})
+	}
+}
+
+// claimWork is how a pool worker asks for its next work, and is told to go when
+// there is none.
+const (
+	claimWork      = "gc hook --claim --drain-ack --json"
+	claimSaysDrain = `{"schema_version":"1","ok":true,"command":"hook","action":"drain","reason":"no_work"}`
+	claimGivesWork = `{"schema_version":"1","ok":true,"command":"hook","action":"work","reason":"claimed","bead_id":"b-1"}`
+)
+
+// However a session calls the command with which it leaves, its closing word
+// answers nothing, and a reply that Slack took does.
+func TestEveryCallThatLeavesAConversation(t *testing.T) {
+	const line = "1767348000.000100"
+	given := map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": "the line"}}
+	gave := func(raw json.RawMessage) bool { return strings.Contains(string(raw), `"the line"`) }
+	answered := func(entries ...map[string]any) bool {
+		var raws []json.RawMessage
+		for _, e := range entries {
+			raw, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raws = append(raws, raw)
+		}
+		return answeredAfter(raws, gave, [][]string{{line}})
+	}
+	for _, call := range []string{"%s", "exec %s", "/usr/local/bin/%s", "exec /usr/local/bin/%s", "cd /tmp && TZ=UTC exec %s", "timeout 60 %s", "(%s)"} {
+		for _, tc := range []struct {
+			command, printed string
+			leaves           bool
+		}{
+			{"gc handoff 'context is full'", "Handoff: sent mail m-1", true},
+			{"gc session restart", "", true},
+			{"gc runtime request-restart", "", true},
+			{"gc runtime drain-ack", "Drain acknowledged", true},
+			{claimWork, claimSaysDrain, true},
+			{claimWork, strings.ReplaceAll(claimSaysDrain, ":", ": "), true},
+			{claimWork, claimGivesWork, false},
+			{"gc hook --claim --json", claimSaysDrain, false},
+			{"gc runtime list", "", false},
+		} {
+			command := fmt.Sprintf(call, tc.command)
+			ran := append([]map[string]any{given}, ranEntries(command, tc.printed)...)
+			if got := answered(append(ran, saidEntry("end_turn"))...); got == tc.leaves {
+				t.Errorf("%s, printed %q, then the end of a turn: answered = %t, want %t", command, tc.printed, got, !tc.leaves)
+			}
+			if !answered(append(ran, ranEntries("gc slack reply-current --reply-to "+line, slackReceipt)...)...) {
+				t.Errorf("%s, printed %q, then a reply that Slack took: not answered", command, tc.printed)
+			}
+		}
 	}
 }
 
