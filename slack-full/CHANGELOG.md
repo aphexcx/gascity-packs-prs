@@ -106,6 +106,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that was, how long ago it is, and that it is not a new message. Before, only a
   replayed dead letter was marked, with the time it was given up. The replay
   limit of 24 hours now counts from the writing of the line.
+- **A line with a control character is known again** (gp-wdnbu). gc since gascity
+  8d729799f2 takes control characters out of the text that a session sees, all
+  but tab and line breaks. The adapter counted them when it looked for a line by
+  its text, so a line that held one, such as pasted terminal output with colour
+  codes, had arrived and was reported as not seen, or could be posted a second
+  time. They no longer count, so the line is found under the old gc and under the
+  new one, also by a record from before this change where the old gc showed the
+  line. Take this version together with or before such a gc.
 - **A person's line is tried again within 30 seconds** (gp-57rt3, gp-1xi0) when
   gc did not take it. The pause grew to five minutes for a buffered line and to
   fifteen for a held one. The second failure in a row is mailed once, with the

@@ -414,7 +414,7 @@ func ingestionDeferredItemMatches(block, needle, footerPrefix, close string, r i
 						break
 					}
 					actorEnd := from + n + len(separator)
-					if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+					if isLine(body[actorEnd:last], r.PayloadSHA256) {
 						return true
 					}
 					from = actorEnd
@@ -450,7 +450,7 @@ func ingestionMatchesDeferredSessionBlock(block, wantSHA string) bool {
 			if c == "" {
 				continue
 			}
-			if lineDigest(c) == wantSHA || lineDigest("<system-reminder>\n"+c+"\n</system-reminder>") == wantSHA {
+			if isLine(c, wantSHA) || isLine("<system-reminder>\n"+c+"\n</system-reminder>", wantSHA) {
 				return true
 			}
 		}

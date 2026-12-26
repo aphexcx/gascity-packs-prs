@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const ingestionWindow = 3 * time.Minute
@@ -78,9 +79,12 @@ func ingestionDigest(text string) string {
 	return hex.EncodeToString(d[:])
 }
 
-// Mirrors gc's promptsafe boundary stripping for the extmsg envelope. A
-// future incompatible renderer fails closed as unseen, never as ingested.
+// Mirrors gc's promptsafe.SanitizeForSystemReminder for the extmsg envelope: the
+// control characters go, then the reminder tags, so that a tag which one held
+// apart goes too. A future incompatible renderer fails closed as unseen, never
+// as ingested.
 func ingestionSanitize(text string) string {
+	text = withoutControls(text)
 	for {
 		next := strings.ReplaceAll(strings.ReplaceAll(text, "</system-reminder>", ""), "<system-reminder>", "")
 		if next == text {
@@ -88,6 +92,17 @@ func ingestionSanitize(text string) string {
 		}
 		text = next
 	}
+}
+
+// withoutControls takes out the control characters that gc takes out of a text
+// before a session sees it: all but tab, LF and CR.
+func withoutControls(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r' {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 func ingestionObserverDisabled() bool {
@@ -1418,7 +1433,7 @@ func ingestionMatches(text string, r inboundJournalRecord) bool {
 			continue
 		}
 		block := text[i : offset+end+len(close)]
-		if r.ProofKind == "session" && lineDigest(block) == r.PayloadSHA256 {
+		if r.ProofKind == "session" && isLine(block, r.PayloadSHA256) {
 			return true
 		}
 		if r.ProofKind != "extmsg" {
@@ -1466,7 +1481,7 @@ func ingestionPayloadBefore(body string, last int, r inboundJournalRecord) bool 
 				break
 			}
 			actorEnd := from + n + len(separator)
-			if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+			if isLine(body[actorEnd:last], r.PayloadSHA256) {
 				return true
 			}
 			from = actorEnd
