@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -26,26 +27,84 @@ import (
 // is in doubt is open.
 
 var (
-	// answerInSlack matches a command with which a session answers a line, to its
-	// end. A reaction is none: the first one a session places says that it has the
-	// message, before the work starts.
-	answerInSlack = regexp.MustCompile(`\bgc slack (?:reply-current|publish|upload)\b(?:\\\n|[^\n;&|])*`)
-	// slackTookIt matches the receipt that such a command prints. A note that only
-	// quotes the command prints none.
+	// slackTookIt matches the receipt that a command prints with which a session
+	// answers a line.
 	slackTookIt = regexp.MustCompile(`(?i)"delivered\\?":\s*true`)
-	// leavesConversation matches a command with which a session ends its
-	// conversation. In 375 of 433 conversations the model said a closing word after
-	// it and ended the turn, which answers nothing.
-	leavesConversation = regexp.MustCompile(gcCall + `(?:handoff|session\s+restart|runtime\s+(?:request-restart|drain-ack))\b`)
-	// claimsOrLeaves matches the command with which a pool worker asks for its next
-	// work, and saysDrain what it prints when there is none: the session is over.
-	claimsOrLeaves = regexp.MustCompile(gcCall + `hook\b(?:\\\n|[^\n;&|])*--drain-ack\b`)
-	saysDrain      = regexp.MustCompile(`"action\\?":\s*\\?"drain\\?"`)
+	// saysDrain matches what a claim prints when there is no work, and the session is
+	// over.
+	saysDrain = regexp.MustCompile(`"action\\?":\s*\\?"drain\\?"`)
+	// saysDrained matches what a drain prints, also one in a script.
+	saysDrained = regexp.MustCompile(`(?:"|\\n)Drain acknowledged\.`)
+	// maySayLeft matches what gc prints for each command that leaves, whatever became
+	// of it, also as JSON. A script's own "no handoff yet" is not that.
+	maySayLeft = regexp.MustCompile(`(?i)drain|restart|handoff:|"mode":`)
 )
 
-// gcCall matches the start of a call of gc in a shell command, also behind exec or
-// a time limit, and by its path. A command that only quotes such a call has none.
-const gcCall = `(?m)(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:(?:exec|timeout\s+\S+)\s+)*(?:\S*/)?gc\s+`
+// gcWords gives the words of a call behind gc and its own flags. gc can be called by
+// a path, also one in a variable.
+func gcWords(words []string) []string {
+	if len(words) == 0 || (path.Base(words[0]) != "gc" && !strings.HasPrefix(words[0], "$")) {
+		return nil
+	}
+	for words = words[1:]; len(words) > 0 && strings.HasPrefix(words[0], "--"); {
+		if !strings.Contains(words[0], "=") && len(words) > 1 {
+			words = words[1:] // the flag's value
+		}
+		words = words[1:]
+	}
+	return words
+}
+
+// leavesConversation reports whether a session ends its conversation with a call.
+// In 375 of 433 conversations the model said a closing word after it and ended the
+// turn, which answers nothing.
+func leavesConversation(c shellCall) bool {
+	words := gcWords(c.words)
+	for _, leave := range [][]string{{"handoff"}, {"session", "restart"}, {"runtime", "request-restart"}, {"runtime", "drain-ack"}} {
+		if len(words) >= len(leave) && slices.Equal(words[:len(leave)], leave) {
+			return true
+		}
+	}
+	return false
+}
+
+// claimsOrLeaves reports whether a pool worker asks for its next work with a call,
+// by the hook or by the wrapper that the Gas City pack has for it under any name
+// (`gc <name> claim`). Its result says whether the session is over.
+func claimsOrLeaves(c shellCall) bool {
+	words := gcWords(c.words)
+	return len(words) > 1 && (words[1] == "claim" || (words[0] == "hook" && slices.Contains(words, "--drain-ack")))
+}
+
+// didNotLeave reports whether a command that names a leave went by it, as by the
+// branch of an if that was not taken. record is what Claude Code keeps of the
+// command. It proves that only when the command came to its end, its output is here,
+// that of the leave would be in it, and it has no word of one.
+func didNotLeave(calls []shellCall, record json.RawMessage) bool {
+	var r struct {
+		Stdout      string `json:"stdout"`
+		Stderr      string `json:"stderr"`
+		Interrupted *bool  `json:"interrupted"`
+		Background  string `json:"backgroundTaskId"`
+		Elsewhere   string `json:"persistedOutputPath"`
+	}
+	return json.Unmarshal(record, &r) == nil && r.Interrupted != nil && !*r.Interrupted && r.Background == "" && r.Elsewhere == "" &&
+		r.Stdout != "" && !maySayLeft.MatchString(r.Stdout+r.Stderr) &&
+		!slices.ContainsFunc(calls, func(c shellCall) bool { return c.unseen && leavesConversation(c) })
+}
+
+// answersInSlack reports whether a session answers a line with a call. A reaction is
+// no answer: the first one a session places says that it has the message, before the
+// work starts.
+func answersInSlack(c shellCall) bool {
+	for i := range c.words {
+		if words := gcWords(c.words[i:]); len(words) > 1 && words[0] == "slack" &&
+			slices.Contains([]string{"reply-current", "publish", "publish-to-channel", "upload"}, words[1]) {
+			return true
+		}
+	}
+	return false
+}
 
 // answeredInEnded reports whether the conversation of that name was given the
 // lines of one text and answered them. given recognizes the entry that gave it the
@@ -61,7 +120,9 @@ func answeredInEnded(projects, conversation string, given func(entry json.RawMes
 // Slack took an answer to every one of them. The end of a turn that broke off, as at
 // a usage limit, is a stop_sequence, and the model did not write it.
 func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) bool, lines [][]string) bool {
-	had, leaving, claims, answers, open := false, false, map[string]bool{}, map[string][]string{}, slices.Clone(lines)
+	had, open := false, slices.Clone(lines)
+	leaving := map[string]bool{} // the tool calls with which the session began to leave
+	ran := map[string][]shellCall{}
 	for _, raw := range entries {
 		var e struct {
 			Type        string `json:"type"`
@@ -70,6 +131,7 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 				StopReason string          `json:"stop_reason"`
 				Content    json.RawMessage `json:"content"`
 			} `json:"message"`
+			ToolUseResult json.RawMessage `json:"toolUseResult"`
 		}
 		if json.Unmarshal(raw, &e) != nil || e.IsSidechain {
 			continue
@@ -88,20 +150,30 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 		for _, b := range blocks {
 			switch b.Type {
 			case "tool_use":
-				leaving = leaving || leavesConversation.MatchString(b.Input.Command)
-				claims[b.ID] = claimsOrLeaves.MatchString(b.Input.Command)
-				if had {
-					answers[b.ID] = answerInSlack.FindAllString(b.Input.Command, -1)
+				ran[b.ID] = shellCalls(b.Input.Command)
+				if slices.ContainsFunc(ran[b.ID], leavesConversation) {
+					leaving[b.ID] = true
+				}
+				if !had {
+					ran[b.ID] = slices.DeleteFunc(ran[b.ID], answersInSlack)
 				}
 			case "tool_result":
-				leaving = leaving || (!b.IsError && toolResultRequestsRestart(b.Content)) || (claims[b.ToolUseID] && saysDrain.Match(b.Content))
-				ran := answers[b.ToolUseID]
-				if b.IsError || len(ran) == 0 || len(slackTookIt.FindAll(b.Content, -1)) < len(ran) {
+				calls := ran[b.ToolUseID]
+				if (slices.ContainsFunc(calls, claimsOrLeaves) && saysDrain.Match(b.Content)) ||
+					(!b.IsError && (toolResultRequestsRestart(b.Content) || saysDrained.Match(b.Content))) {
+					leaving[b.ToolUseID] = true
+				} else if len(blocks) == 1 && didNotLeave(calls, e.ToolUseResult) {
+					delete(leaving, b.ToolUseID)
+				}
+				calls = slices.DeleteFunc(calls, func(c shellCall) bool { return !answersInSlack(c) })
+				if b.IsError || len(calls) == 0 || len(slackTookIt.FindAll(b.Content, -1)) < len(calls) {
 					continue
 				}
 				open = slices.DeleteFunc(open, func(names []string) bool {
 					return slices.ContainsFunc(names, func(name string) bool {
-						return name != "" && slices.ContainsFunc(ran, func(command string) bool { return strings.Contains(command, name) })
+						return name != "" && slices.ContainsFunc(calls, func(c shellCall) bool {
+							return slices.ContainsFunc(c.words, func(word string) bool { return word == name || strings.HasSuffix(word, "="+name) })
+						})
 					})
 				})
 				if len(open) == 0 {
@@ -111,7 +183,7 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 		}
 		if !had {
 			had = given(raw)
-		} else if e.Type == "assistant" && e.Message.StopReason == "end_turn" && !leaving {
+		} else if e.Type == "assistant" && e.Message.StopReason == "end_turn" && len(leaving) == 0 {
 			return true
 		}
 	}
