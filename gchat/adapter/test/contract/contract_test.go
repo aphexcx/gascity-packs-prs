@@ -34,11 +34,15 @@ import (
 	api "google.golang.org/api/chat/v1"
 )
 
+// The caller's real gc and its path, read before the wall takes them away. They
+// go only to a city that a test makes for itself, by the environment of startCity.
+var realGC, realPath = os.Getenv("GC_BIN"), os.Getenv("PATH")
+
 // Run with GC_BIN=/absolute/path/to/gc go test ./test/contract -v -count=1.
 // Only Google's API and the agent runtime are faked: gc's HTTP validation,
 // adapter registry, bindings, transcripts and receipt decoder are real.
 func TestRealGCContract(t *testing.T) {
-	bin := os.Getenv("GC_BIN")
+	bin := realGC
 	if bin == "" {
 		t.Skip("set GC_BIN to a real gc binary to run the contract test")
 	}
@@ -322,7 +326,7 @@ func startCity(t *testing.T, bin string, capture bool, prepare func(root, city s
 	// Deliberately do not inherit GC_*, BEADS_*, credentials, proxies, git
 	// overrides or session identity from the lane running this test.
 	env := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + root, "TMPDIR=" + root,
+		"PATH=" + realPath, "HOME=" + root, "TMPDIR=" + root,
 		"GC_HOME=" + gcHome, "XDG_RUNTIME_DIR=" + runtimeDir,
 		"XDG_CONFIG_HOME=" + filepath.Join(root, "config"), "XDG_CACHE_HOME=" + filepath.Join(root, "cache"),
 		"GIT_CONFIG_GLOBAL=" + filepath.Join(root, "gitconfig"), "GIT_CONFIG_NOSYSTEM=1",

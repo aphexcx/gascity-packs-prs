@@ -1223,6 +1223,9 @@ run `gofmt -l .`, `go vet ./...`, and `staticcheck ./...`.
 Use `go test ./... -count=1 -timeout=30m` for the full suite and
 `go test -race ./... -count=1 -timeout=45m` for a full race run. The 3,000-message
 recovery test performs real durable writes and needs that explicit budget.
+No test finds the gc, the keys or the environment of the machine it runs on:
+each package starts through `internal/fakes/wall`, which runs no test when that
+does not hold. A test brings its own stand-in for gc.
 The integration fixtures use in-process fakes. `GC_BIN=/absolute/path/gc
 go test ./test/contract -count=1 -timeout=2m` runs the real-gc contract in an
 isolated temporary city on an ephemeral port, including a failed delivery's
