@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -414,7 +415,7 @@ func ingestionDeferredItemMatches(block, needle, footerPrefix, close string, r i
 						break
 					}
 					actorEnd := from + n + len(separator)
-					if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+					if isLine(body[actorEnd:last], r.PayloadSHA256) {
 						return true
 					}
 					from = actorEnd
@@ -450,7 +451,7 @@ func ingestionMatchesDeferredSessionBlock(block, wantSHA string) bool {
 			if c == "" {
 				continue
 			}
-			if lineDigest(c) == wantSHA || lineDigest("<system-reminder>\n"+c+"\n</system-reminder>") == wantSHA {
+			if isLine(c, wantSHA) || isLine("<system-reminder>\n"+c+"\n</system-reminder>", wantSHA) {
 				return true
 			}
 		}
@@ -614,6 +615,30 @@ func (r *inboundRecovery) forgetHandoffCarry(rec inboundJournalRecord) {
 	if err := r.saveLocked(); err != nil {
 		log.Printf("inbound handoff carry forget persist: %v", err)
 	}
+}
+
+// carryProof looks for a carried line that its record does not find. An adapter
+// before gp-wdnbu counted the control characters in the record's digest, and this
+// one replays the line without them. The carry has the line's text, so its digest
+// by today's rule is known. The record stays as it is: its digest is part of the
+// key by which the journal and the carry know the line.
+func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJournalRecord) *ingestionEvidence {
+	if r == nil || len(rec.TargetSessions) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	carry := r.state.HandoffCarry[ingestionKey(rec, rec.TargetSessions[0])]
+	r.mu.Unlock()
+	text, payload := carry.DirectBody, carry.DirectBody
+	if carry.ProofKind != "session" {
+		text = redactInboundMessage(carry.Inbound).Text
+		payload = ingestionSanitize(text)
+	}
+	if withoutControls(text) == text {
+		return nil // both rules agree on it, or its sender deleted it since
+	}
+	rec.PayloadSHA256 = lineDigest(payload)
+	return ingestionTranscriptProof(messages, rec)
 }
 
 func (r *inboundRecovery) observeHandoffCarry(rec inboundJournalRecord, info transcriptConversationInfo) (inboundHandoffCarry, bool) {
@@ -1000,6 +1025,59 @@ func (r *inboundRecovery) sessionsToProve(e inboundRecoveryEntry) []string {
 	return withSessions(e.TargetSessions, r.knownSessions(e.Inbound.Conversation.ConversationID))
 }
 
+// heldConversation is what a held line knows of one of its sessions: the
+// conversation that the session was in when the line was last looked for, and the
+// proof that an earlier one answered the line, with the digest of the text that it
+// answered.
+type heldConversation struct {
+	Name     string             `json:"name"`
+	Answered *ingestionEvidence `json:"answered,omitempty"`
+	Text     string             `json:"text,omitempty"`
+}
+
+func (r *inboundRecovery) conversation(key, session string) heldConversation {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.Entries[key].Conversations[session]
+}
+
+func (r *inboundRecovery) setConversation(key, session string, c heldConversation) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.state.Entries[key]
+	if !ok {
+		return
+	}
+	// Copies of the entry share the map.
+	if e.Conversations = maps.Clone(e.Conversations); e.Conversations == nil {
+		e.Conversations = map[string]heldConversation{}
+	}
+	e.Conversations[session] = c
+	r.state.Entries[key] = e
+	if err := r.saveLocked(); err != nil {
+		r.dirty = true
+		log.Printf("inbound recovery conversation persist: %v", err)
+	}
+}
+
+// endedHeldProof is endedProof for a held line. An earlier conversation is asked
+// once, when another one has begun. Its yes stays on record, because the line ends
+// only when every session that it was for has it, and another one can take longer.
+func (o *ingestionObserver) endedHeldProof(key, session, present string, p inboundJournalRecord) *ingestionEvidence {
+	c := o.cfg.inboundRecovery.conversation(key, session)
+	if ended := c.Name; present != "" && present != ended {
+		c.Name = present
+		if proof := o.endedProof(p, ended); proof != nil {
+			c.Answered, c.Text = proof, p.PayloadSHA256
+		}
+		o.cfg.inboundRecovery.setConversation(key, session, c)
+	}
+	if c.Text != p.PayloadSHA256 {
+		return nil // the sender deleted the line since, and the session has to hear of that
+	}
+	return c.Answered
+}
+
 // settleEntryBySessionProof clears/marks an active or already dead-lettered
 // recovery entry as arrived once session-side proof (transcript or session_act)
 // confirms the session received it.
@@ -1163,6 +1241,16 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				p.CanonicalSessionID = canonical
 			}
 			proof := ingestionTranscriptProof(messages, p)
+			if proof == nil {
+				proof = o.replayProof(p)
+			}
+			if proof == nil {
+				present := ""
+				if fetchErr[session] == nil {
+					present = o.conversation(session, messages)
+				}
+				proof = o.endedHeldProof(key, session, present, p)
+			}
 			if e.observingQueue() {
 				if proof == nil && !e.QueuedHandoff.EndedAt.IsZero() && o.cfg.inboundJournal != nil {
 					// After gc's last word on a quick answer the session's own
@@ -1183,10 +1271,10 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 			}
 			if proof == nil {
-				if e.QueuedHandoff == nil {
-					break // the line was for this session too
-				}
-				continue // the hand-off counts its sessions one by one
+				// A hand-off counts its sessions one by one. Any other line was for
+				// this session too and stays open, but the others are looked at: one
+				// that hands off meanwhile takes what it answered out of sight.
+				continue
 			}
 			p.HandoffSessions = []string{session}
 			shown = append(shown, shownLine{p, proof})

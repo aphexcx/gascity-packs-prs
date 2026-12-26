@@ -356,19 +356,28 @@ tags, or else the one that last wrote in its thread. A message for neither, or
 for both, is the first account's, so one room is not answered under two names.
 If the account it is meant for does not take it within three seconds, the other
 tells it. Those seconds are for a gap, not a way to choose: where the second
-account is meant to speak in a room, take the first one out of that room. What one account writes or reacts is not told by the other. A space set
+account is meant to speak in a room, take the first one out of that room.
+
+A message that tags one of the two accounts stays with that account also while it
+is busy, because an answer under the wrong name is worse than a late one (in one
+city 73 of 1,024 messages stood behind another one for longer than three
+seconds). The other account notes it and goes on, and tells it only when the
+tagged one was not ready for two minutes (stopped, signed out, or a POST hangs),
+or had nothing in hand for two minutes and still did not take it, as after it was
+taken out of the room. When the note cannot be written, the message is not
+acknowledged, and Google brings it again. What one account writes or reacts is not told by the other. A space set
 to `mentions` for one account leaves its other messages to the other account.
 
 An account keeps the order of the messages it tells itself. One that waits, for
 example because gc did not answer its POST, does not hold back what the other
 account tells in the same room. While a POST of one account hangs, the other one
-takes the messages meant for it in the rooms both are in, after those three
-seconds, except in a room that is set to `mentions` for the other one. Such a POST
+takes the messages meant for it in the rooms both are in, those that tag it after
+about two minutes and the others after those three seconds, except in a room that is set to `mentions` for the other one. Such a POST
 can last two minutes and come again about every three (see Delivery
 uncertainty).
 
 **What the two share** is the folder `<city>/.gc/gchat-accounts`: the services'
-names, account names, Chat user ids, subscriptions and space ids, and for
+names, account names, Chat user ids, subscriptions, space ids and when each was last ready, and for
 thirty days which service told or wrote a message and which one last wrote in a thread.
 When a second account comes, the first one writes down its last day, and goes on
 writing for as long as the folder is there, also while the second one is down.

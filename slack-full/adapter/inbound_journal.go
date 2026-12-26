@@ -53,6 +53,7 @@ type inboundJournalRecord struct {
 	QueuedSessions     []string                 `json:"queued_sessions,omitempty"` // handoffs gc answered pending with nothing landed (gp-ffcs)
 	AllNamed           bool                     `json:"all_named,omitempty"`       // TargetSessions are all sessions of the room: every row of gc's conclusion has a name (gp-b0mbb)
 	CanonicalSessionID string                   `json:"canonical_session_id,omitempty"`
+	Conversation       string                   `json:"conversation,omitempty"` // the session's, when the line was last looked for (endedProof)
 	IncarnationKey     string                   `json:"incarnation_key,omitempty"`
 	Bytes              int                      `json:"bytes"`
 	Mode               string                   `json:"mode"`

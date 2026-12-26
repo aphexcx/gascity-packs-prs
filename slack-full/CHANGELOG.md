@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Names, pictures and handles survive a reboot** (gp-s7ava). With
+  `GC_CITY_PATH` set, the identity store and the handle-alias store are now by
+  default `identities.json` and `handle-aliases.json` in the city's `.gc/slack`
+  folder, like the other registries. They were in `/tmp/gc-slack-adapter`,
+  which a reboot empties. The first start copies the old files into the city
+  when it has none; the old ones stay, and an older version still reads them.
+  `IDENTITY_STORE_PATH` and `HANDLE_ALIAS_STORE_PATH` win as before, and then
+  nothing is copied. A script of yours that reads the files in `/tmp` needs the
+  new path.
 - **`scripts/slack_tail.py` knows no user id of its own** (gp-xeupq). With
   `ALLOW` or `WITHHOLD` set it needs `ME_ID`, your bot's Slack user id, to say
   whether a hidden message tags the bot. Without it the script says so in one
@@ -81,6 +90,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A line that was answered just before a handoff stays settled** (gp-xmnxe).
+  A session that read a line, answered it and handed off between two looks of the
+  adapter got the line again in its next conversation, on every road, or the line
+  ended in a dead letter with a loss mail after thirty minutes. gc serves only the
+  present conversation. The adapter now reads the earlier one from the file that
+  Claude Code keeps of it, and settles the line when that conversation ended a turn
+  after it, or answered it in Slack. A line that was read and not answered still goes
+  to the next conversation, also when the session placed a reaction on it.
+
 - **A company room shared with another workspace** (gp-i0qy0, gp-wdx1p). A
   message whose envelope carries the other workspace's team id is not taken by
   the room, and until now nothing said so: one log line now names both team ids,
@@ -117,6 +135,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that was, how long ago it is, and that it is not a new message. Before, only a
   replayed dead letter was marked, with the time it was given up. The replay
   limit of 24 hours now counts from the writing of the line.
+- **A line with a control character is known again** (gp-wdnbu). gc since gascity
+  8d729799f2 takes control characters out of the text that a session sees, all
+  but tab and line breaks. The adapter counted them when it looked for a line by
+  its text, so a line that held one, such as pasted terminal output with colour
+  codes, had arrived and was reported as not seen, or could be posted a second
+  time. They no longer count, so the line is found under the old gc and under the
+  new one, also by a record from before this change where the old gc showed the
+  line. Take this version together with or before such a gc.
 - **A person's line is tried again within 30 seconds** (gp-57rt3, gp-1xi0) when
   gc did not take it. The pause grew to five minutes for a buffered line and to
   fifteen for a held one. The second failure in a row is mailed once, with the
@@ -143,6 +169,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session no longer closes the loss for the others. A session that was replaced
   meanwhile raises no "not seen" mail. The lines of `SLACK_ACKED_DELIVERY` are
   followed the same way, also when an older gc needed more than 15 seconds.
+- **With `SLACK_ACKED_DELIVERY` on, the hold loop and the ledger know each
+  other's copies** (gp-r8qa5). When the target restarted while its line was on
+  the way, both could send it a copy. And nobody followed the ledger's
+  own replay when gc answered it with `pending`: a line that was read came again
+  at the next restart, with a false "not seen" mail and a false overdue alarm,
+  and a send that failed was not tried again.
 - **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
   with several sessions the first one that showed the line, or reacted to it,
   ended it for all, and nobody heard of the one that missed it. So it was when a

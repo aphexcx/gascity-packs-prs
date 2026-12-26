@@ -608,8 +608,21 @@ answer to a guaranteed line is `pending` without a byte count, the hold loop
 takes the line over, for its target too. An older gc answers so when the
 delivery takes more than 15 seconds. The ledger waits for the target's
 acknowledgement. When the target restarts without having read the line, its new
-incarnation gets it from the ledger, directly: as soon as gc's last word is that
-the target was given the line, and after 30 minutes at the latest.
+incarnation gets it from the ledger, directly:
+
+- at once, when gc's last word was that the target was given the line, and it
+  restarted after that
+- not at all, when the hold loop sent its own copy after the restart: that one
+  is the new incarnation's
+- three minutes after gc's last word, when the delivery began before the restart
+  and ended after it, and the new incarnation has not shown the line; the
+  operator then also gets the "not seen" mail
+- after 30 minutes, when there is no last word yet
+
+The hold loop follows that replay too when gc answers it with `pending`: a send
+that fails is repeated. The proof that the target has read the replay also ends
+the wait for the copy before it. The ledger knows a copy that went to the target
+alone in the transcript by the digest of what was sent.
 
 A response that counts bytes is already gc's conclusion. It names every
 session, so the line ends with their proof alone. For a partial
@@ -750,7 +763,8 @@ the receipt says `typed_not_read_yet`:
 - While the same conversation goes on, the line waits and is not typed a second
   time behind the same turn. Newer lines are typed behind it.
 - When another conversation has begun, the line is posted to that one, once and
-  before newer lines, and says `You may have this already`.
+  before newer lines, and says `You may have this already`. When the earlier
+  conversation answered it (below), it is `delivered` instead.
 - gc's yes can also mean that it put the line into its own queue. The receipt then
   says `waits_in_gcs_queue`. When the line still stands there after five minutes,
   and gc had a turn's end or a new conversation to give it at, the adapter posts it
@@ -763,6 +777,34 @@ the receipt says `typed_not_read_yet`:
   conversation gets them.
 - A day after its first post it ends as `unknown`, with a mail. An operator's
   redrive begins that day anew.
+
+**A session can answer a line and hand off between two looks.** gc serves only the
+present conversation, so the adapter reads the earlier one where Claude Code keeps
+it: `$HOME/.claude/projects/*/<conversation>.jsonl`, by the name that it saw while
+that conversation went on. The line counts as answered when that conversation was
+given it and then did one of two things:
+
+- It ended a turn before it began to leave (`gc handoff`, `gc session restart`,
+  `gc runtime request-restart` or `drain-ack`, also behind `exec` or `timeout` and by
+  gc's path, or a `gc hook --claim --drain-ack --json` that says `"action":"drain"`).
+  The closing word that most sessions say after such a command answers nothing.
+- It ran `gc slack reply-current`, `publish`, `publish-to-channel` or `upload` with
+  the line's own reference or timestamp, and Slack took it. On the mention-only road
+  and on gc's own inbound road the timestamp of the line's thread counts too. When
+  gc gave the session several lines as one text, each of them needs an answer.
+
+A reaction does not count here: the first one says that the session has the message,
+before the work starts. A line that was read and not answered goes to the next
+conversation, and so does every line that is in doubt, because a second copy says
+that it may be one.
+
+Nobody asks the earlier conversation, and the line goes on as if this rule were not
+there, in these cases: a Codex session; a session whose transcripts gc finds by
+`observe_paths`; an earlier conversation that the adapter never saw; a post to which
+gc gave no answer, or whose answer named no session. With `SLACK_ACKED_DELIVERY` on,
+its ledger posts what it still owes when the next conversation starts, before anybody
+looks. The last look before a dead letter does not ask either, so an adapter that was
+down for the whole wait can mail a loss first and correct it a moment later.
 
 A company bot's line keeps gc's word. So does every line for an agent other than
 Claude Code and Codex whose transcript gc serves without a single entry two minutes
@@ -903,7 +945,7 @@ tell the session yourself what it does not have.
 
 ### Messages in flight across a session handoff
 
-When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
+When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. When the ended conversation answered the line after the adapter last looked, its own file proves that and the line is settled: no second copy, no dead letter and no mail (see "A session can answer a line and hand off between two looks"). Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
 
 With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger still owes (held and not yet acked): that line's own drain posts it to the new incarnation when the session starts, or once the hold loop owes it nothing more, so the successor receives it once, not twice. It also stands down, acked since or not, for a line the ledger records as posted to an incarnation other than the one the carried post went to: the drain has already given that line to the later incarnation. Any other line acknowledged delivery has acked, which its drain never posts again, stays with the carry. One order is left open: acknowledged delivery's poll acks a line off an ending conversation's queued command by its plain per-line proof. There, if the ledger recorded no attempt for the live post (an unconfirmed receipt), the successor can receive the line twice; if the drained paste is acked off a first conversation of the new incarnation that also ends, the next conversation receives it from neither road, and the observer's ingestion alert fires. It closes when that poll takes the observer's transcript-level proof (pull request 164).
 
@@ -990,9 +1032,11 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Location | Added fields | Meaning and zero default |
 | --- | --- | --- |
 | Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
-| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Its `full` says that gc's answer to the post named every session; absent in older state, which then waits for gc's conclusion. Its `ended_at` is when gc's last word came after a quick answer; the wait for the proof runs from there. Its `served` are the sessions that gc's last word calls served, not only queued. Absent for ordinary holds. |
+| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Its `full` says that gc's answer to the post named every session; absent in older state, which then waits for gc's conclusion. Its `ended_at` is when gc's last word came after a quick answer; the wait for the proof runs from there. Its `served` are the sessions that gc's last word calls served, not only queued, and `served_at` is when that word came. Absent for ordinary holds. |
 | Entry | `targets_listed` | True when a finished answer of gc listed every session that the line is for. Absent before that and in older state: then the sessions known of the channel count besides the named ones. |
-| Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
+| Entry | `conversations` | For each target session the conversation that it was in when the line was last looked for (`name`). When another one follows, the one named here is asked once whether it answered the line. A yes stays (`answered`, with the digest of the line's `text`) until every session that the line is for has it. Absent before the first look and in older state, which asks none. |
+| Entry | `room_retry` | A direct retry to one missed room member, or a direct replay of acknowledged delivery's ledger. Absent for the original room delivery. |
+| Entry | `copy_sha256` | The digest of the text of such a direct copy. It stays when the text goes. Absent for the original room delivery and in older state: then acknowledged delivery does not know that copy in a transcript. |
 | Entry and history | `posted_copies` | The message, thread and text digest of each earlier copy that gc answered and that had another text, and of the first post of a line that went out at once and got no answer. Only the look that asks every session of the channel takes them, and not for a message that its sender deleted. Absent when there is no such copy, and in older state |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
@@ -1681,8 +1725,8 @@ package docstring at the top of that file. Summary:
 | `ADAPTER_PROVIDER`             | `slack`                                          | Provider name in conversation refs + adapter registration.                      |
 | `REGISTER_ON_START`            | `true`                                           | Set `false` to skip `/extmsg/adapters` registration (tests, diagnostics).       |
 | `HANDLE_PREFIX`                | `@`                                              | Leading address token for keyword routing. Empty disables routing.              |
-| `IDENTITY_STORE_PATH`          | `/tmp/gc-slack-adapter/identities.json`          | JSON file backing the per-session `chat:write.customize` identity registry.    |
-| `HANDLE_ALIAS_STORE_PATH`      | `/tmp/gc-slack-adapter/handle-aliases.json`      | JSON file backing the cross-channel handle → session-id alias registry.        |
+| `IDENTITY_STORE_PATH`          | `<GC_CITY_PATH>/.gc/slack/identities.json` (or `/tmp/gc-slack-adapter/identities.json`) | JSON file backing the per-session `chat:write.customize` identity registry. See "The move from `/tmp`" below. |
+| `HANDLE_ALIAS_STORE_PATH`      | `<GC_CITY_PATH>/.gc/slack/handle-aliases.json` (or `/tmp/gc-slack-adapter/handle-aliases.json`) | JSON file backing the cross-channel handle → session-id alias registry. See "The move from `/tmp`" below. |
 | `SLACK_MENTION_ONLY_BINDINGS_FILE` | `<GC_CITY_PATH>/.gc/slack/mention_only_bindings.json` (or `/tmp/gc-slack-adapter/mention_only_bindings.json`) | JSON registry of mention-only room bindings written by `gc slack bind-room --mentions-only` (`POST`/`DELETE …/mention-only`): channel id → sessions woken only by bot @mentions, handle addresses, and replies in threads they posted in (jg-vobf70). Persisted; survives restarts. |
 | `SLACK_OWN_THREADS_FILE`       | `<GC_CITY_PATH>/.gc/slack/own_threads.json` (or `/tmp/gc-slack-adapter/own_threads.json`) | JSON registry of (channel, thread root) → sessions that posted there via `/publish` / `/publish-file`; read by the mention-only lane for thread follow-ups. Bounded (oldest-updated evicted); a miss falls back to scanning the thread for the bot's own user. |
 | `SLACK_SUBTEAM_ALIAS_FILE`     | `<GC_CITY_PATH>/.gc/slack/subteam-aliases.json` (or `/tmp/gc-slack-adapter/subteam-aliases.json`) | JSON map of Slack User Group ("subteam") IDs → gc handles, hand-edited or written by `gc slack sync-subteam-aliases`. Required to route the unlabeled `<!subteam^Sxxx>` mention shape; the labeled `<!subteam^Sxxx\|@handle>` / `<!subteam^Sxxx\|handle>` shape is gated by `HANDLE_ALIAS_STORE_PATH` instead. Read-only at runtime; SIGHUP or restart to reload. |
@@ -1721,6 +1765,14 @@ with `0o700`. The proxy_process Unix domain socket
 (`GC_SERVICE_SOCKET`) is also chmod'd to `0o600` after bind as
 defense-in-depth on top of its `0o700` controller-managed parent
 directory at `/tmp/gcsvc-<uid>/<hash>/`.
+
+**The move from `/tmp`** (gp-s7ava): older versions kept the identity and
+handle-alias stores in `/tmp/gc-slack-adapter/` in a city too, where a
+reboot deletes them. A start with `GC_CITY_PATH` set and no path given
+copies each old file into the city, once: only while the city has no
+such file yet. The old file stays where it is. The log says `took over
+the records of …`, or why that failed; the adapter starts either way.
+To move from another folder, copy the files by hand before the start.
 
 **Controller-injected** (proxy_process mode only — gc sets these when
 the adapter runs as a `[[service]]`; do not set them by hand):

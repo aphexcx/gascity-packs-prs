@@ -1,17 +1,26 @@
 package inbound
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gchat-adapter/internal/accounts"
 	"gchat-adapter/internal/ack"
+	"gchat-adapter/internal/chat"
 	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/fakes/fakegc"
 	"gchat-adapter/internal/fakes/fakegoogle"
@@ -32,7 +41,7 @@ func pair(t *testing.T) (first, second *fixture) {
 		f := setup(t)
 		f.opts.Config.Settings.Identities = []config.Identity{{Name: name, Agent: "mayor"}}
 		f.opts.IdentityUserID = user
-		f.opts.Accounts = accounts.Open(city, service, nil)
+		f.opts.Accounts, f.opts.Config.City = accounts.Open(city, service, nil), city
 		var err error
 		if f.p, err = New(f.opts); err != nil {
 			t.Fatal(err)
@@ -246,6 +255,268 @@ func TestARoomOnMentionsLeavesTheMessageToTheOther(t *testing.T) {
 	}
 }
 
+// hearing is pair with a second account that says what it was last ready for.
+func hearing(t *testing.T, heard time.Time) (first, second *fixture) {
+	t.Helper()
+	first, second = pair(t)
+	hears(t, second, heard)
+	return first, second
+}
+
+func hears(t *testing.T, f *fixture, heard time.Time) {
+	t.Helper()
+	if err := f.opts.Accounts.Announce(accounts.Account{Name: f.opts.Config.Identity().Name, UserID: f.opts.IdentityUserID, Subscription: f.opts.IdentityUserID, Spaces: []string{space}, Heard: heard}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// lines are one that tags the other account and one that tags nobody.
+func lines() (theirs, open *api.Message) {
+	theirs, open = message(), message()
+	theirs.Annotations = tags(otherIdentity)
+	open.Name, open.Text = space+"/messages/open", "and this"
+	return theirs, open
+}
+
+func onDisk(t *testing.T, f *fixture) *ledger.Ledger {
+	t.Helper()
+	l, err := ledger.Load(f.opts.LedgerPath, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
+// Live, in one event of Google's with several, and in catch-up.
+func TestALineForTheOtherAccountHoldsUpNoOther(t *testing.T) {
+	for _, way := range []string{"one after the other", "in one event", "catch-up", "catch-up, one by one"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			first, second := hearing(t, time.Now())
+			theirs, open := lines()
+			changes := append(event("", "message.created", theirs).Changes, event("", "message.created", open).Changes...)
+			switch way {
+			case "one after the other":
+				handle(t, first, event("a", "message.created", theirs))
+				handle(t, first, event("b", "message.created", open))
+			case "in one event":
+				handle(t, first, &puller.Event{PubSubID: "ab", Changes: changes})
+			case "catch-up":
+				if out, err := first.p.HandleChanges(t.Context(), changes); err != nil || out != puller.Ack {
+					t.Fatalf("the pass ends at the other account's line: %v %v", out, err)
+				}
+			default:
+				for _, c := range changes {
+					if out, err := first.p.HandleChange(t.Context(), c); err != nil || out != puller.Ack {
+						t.Fatalf("the pass ends at the other account's line: %v %v", out, err)
+					}
+				}
+			}
+			if got := told(first); len(got) != 1 || !strings.HasSuffix(got[0], "and this") {
+				t.Fatalf("the first account told %q", got)
+			}
+			handle(t, second, event("c", "message.created", theirs))
+			if got := told(second); len(got) != 1 || got[0] != "second: hello" {
+				t.Fatalf("the second account told %q", got)
+			}
+		})
+	}
+}
+
+// The first account told the message before there was a second one.
+func TestWhatThisAccountToldIsNotLeftToTheOther(t *testing.T) {
+	first, second := pair(t)
+	theirs, _ := lines()
+	handle(t, first, event("a", "message.created", theirs))
+	told, err := filepath.Glob(filepath.Join(first.opts.Config.City, ".gc/gchat-accounts/told/*/*"))
+	if err != nil || len(told) != 1 {
+		t.Fatalf("%v %v", told, err)
+	}
+	if err := os.Remove(told[0]); err != nil {
+		t.Fatal(err)
+	}
+	hears(t, second, time.Now())
+	gone := *theirs
+	gone.LastUpdateTime = "2026-10-22T10:06:00Z"
+	handle(t, first, event("gone", "message.deleted", &gone))
+	check(t, first, second, "example: hello", "example: deleted")
+}
+
+func TestTheNoteOfALeftLineIsOnDiskBeforeGoogleHearsOfIt(t *testing.T) {
+	first, second := hearing(t, time.Now())
+	theirs, _ := lines()
+	broken := true
+	first.opts.Save = func(l *ledger.Ledger) error {
+		for _, c := range l.Changes {
+			if broken && c.LeftTo != "" {
+				return errors.New("no space left on device")
+			}
+		}
+		return l.Save(first.opts.LedgerPath)
+	}
+	var err error
+	if first.p, err = New(first.opts); err != nil {
+		t.Fatal(err)
+	}
+	ev := event("a", "message.created", theirs)
+	if out, err := first.p.Handle(t.Context(), ev); out != puller.Nack || err == nil {
+		t.Fatalf("Google was told that it is taken care of, and nothing is written: %v %v", out, err)
+	}
+	if c := first.l.Changes[theirs.Name]; c != nil {
+		t.Fatalf("settled: %+v", c)
+	}
+	broken = false
+	handle(t, first, ev)
+	if c := onDisk(t, first).Changes[theirs.Name]; c == nil || c.LeftTo != "gchat-2" || c.Status != "committed" || c.Cause != causeOtherAccount {
+		t.Fatalf("on disk: %+v", c)
+	}
+	check(t, first, second)
+	if err := first.p.SettleLeft(t.Context()); err != nil || onDisk(t, first).Changes[theirs.Name].LeftTo == "" {
+		t.Fatalf("the note went while the other account still hears: %v", err)
+	}
+	handle(t, second, event("b", "message.created", theirs))
+	if err := first.p.SettleLeft(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c := onDisk(t, first).Changes[theirs.Name]; c.LeftTo != "" || c.Cause != causeOtherAccount {
+		t.Fatalf("told, and the note stays: %+v", c)
+	}
+	check(t, first, second, "second: hello")
+}
+
+// Both services were stopped after the line was left. It is told as it stands
+// at Google now, once.
+func TestALeftLineOutlivesARestart(t *testing.T) {
+	for _, way := range []string{"live", "catch-up"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			first, second := hearing(t, time.Now())
+			theirs, _ := lines()
+			if way == "live" {
+				handle(t, first, event("a", "message.created", theirs))
+			} else if _, err := first.p.HandleChanges(t.Context(), event("", "message.created", theirs).Changes); err != nil {
+				t.Fatal(err)
+			}
+			edited := *theirs
+			edited.Text, edited.LastUpdateTime = "hello again", "2026-10-22T10:05:00Z"
+			first.google.Configure(func(g *fakegoogle.Server) { g.Messages[theirs.Name] = &edited })
+			handle(t, first, event("edit", "message.updated", &edited)) // it was left too
+			check(t, first, second)
+
+			first.l = onDisk(t, first)
+			first.opts.Ledger = first.l
+			var err error
+			if first.p, err = New(first.opts); err != nil {
+				t.Fatal(err)
+			}
+			hears(t, second, time.Now().Add(-time.Hour))
+			for range 2 {
+				if err := first.p.SettleLeft(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := "example: hello again"
+			if way == "catch-up" {
+				if got := first.gc.Inbound(); len(got) != 1 || !strings.HasPrefix(got[0].Text, "[catch-up]\n") {
+					t.Fatalf("told as %+v", got)
+				}
+				want = "example: " + strings.SplitN(framed("hello again"), "\n", 2)[0] + "\nhello again"
+			}
+			check(t, first, second, want)
+			for id, c := range onDisk(t, first).Changes {
+				if c.LeftTo != "" {
+					t.Fatalf("the note of %s stays", id)
+				}
+			}
+			handle(t, second, event("late", "message.created", theirs)) // the other one is back
+			check(t, first, second, want)
+		})
+	}
+}
+
+func TestALeftLineThatGoogleDoesNotGive(t *testing.T) {
+	first, second := hearing(t, time.Now())
+	theirs, _ := lines()
+	var log bytes.Buffer
+	now := time.Now()
+	first.opts.Logger, first.opts.Now = slog.New(slog.NewTextHandler(&log, nil)), func() time.Time { return now }
+	var err error
+	if first.p, err = New(first.opts); err != nil {
+		t.Fatal(err)
+	}
+	handle(t, first, event("a", "message.created", theirs))
+	hears(t, second, time.Now().Add(-time.Hour))
+	var asked atomic.Int64
+	var answer atomic.Int64
+	answer.Store(http.StatusServiceUnavailable)
+	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(answer.Load()))
+		_, _ = w.Write([]byte(`{"error":{"status":"` + map[int64]string{503: "UNAVAILABLE", 404: "NOT_FOUND"}[answer.Load()] + `"}}`))
+	}))
+	t.Cleanup(google.Close)
+	endpoints := first.opts.Config.Endpoints
+	endpoints.ChatAPIBase = google.URL
+	if first.p.opts.Chat, err = chat.New(t.Context(), http.DefaultClient, endpoints); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range []struct {
+		later time.Duration
+		asks  bool
+	}{{0, true}, {9 * time.Second, false}, {2 * time.Second, true}, {19 * time.Second, false}, {2 * time.Second, true}} {
+		now = now.Add(step.later)
+		before := asked.Load()
+		err := first.p.SettleLeft(t.Context())
+		if asks := asked.Load() != before; asks != step.asks || asks != (err != nil) || first.l.Changes[theirs.Name].LeftTo == "" {
+			t.Fatalf("look %d: Google was asked: %v (%v), want %v; the note: %q", i, asks, err, step.asks, first.l.Changes[theirs.Name].LeftTo)
+		}
+	}
+	answer.Store(http.StatusNotFound)
+	now = now.Add(time.Hour)
+	for range 2 {
+		if err := first.p.SettleLeft(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c := onDisk(t, first).Changes[theirs.Name]; c.LeftTo != "" || strings.Count(log.String(), "gone at Google") != 1 {
+		t.Fatalf("the note: %q, the log:\n%s", c.LeftTo, log.String())
+	}
+	check(t, first, second)
+}
+
+// The other account wakes in the second in which its line is told here.
+func TestALeftLineIsToldOnceWhenBothTakeIt(t *testing.T) {
+	for i := range 8 {
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			first, second := hearing(t, time.Now())
+			theirs, _ := lines()
+			handle(t, first, event("a", "message.created", theirs))
+			first.google.Configure(func(g *fakegoogle.Server) { g.Messages[theirs.Name] = theirs })
+			hears(t, second, time.Now().Add(-time.Hour))
+			var both sync.WaitGroup
+			both.Go(func() {
+				if err := first.p.SettleLeft(t.Context()); err != nil {
+					t.Error(err)
+				}
+			})
+			both.Go(func() {
+				if out, err := second.p.Handle(t.Context(), event("b", "message.created", theirs)); err != nil || out != puller.Ack {
+					t.Errorf("%v %v", out, err)
+				}
+			})
+			both.Wait()
+			if got := append(told(first), told(second)...); len(got) != 1 {
+				t.Fatalf("told %q", got)
+			}
+			if c := onDisk(t, first).Changes[theirs.Name]; c.LeftTo != "" {
+				t.Fatal("the note stays")
+			}
+		})
+	}
+}
+
 func TestATaggedAccountThatIsDownCostsNoMessage(t *testing.T) {
 	first, second := pair(t)
 	m := message()
@@ -289,7 +560,19 @@ func TestOneAccountTellsAsBeforeAndWritesNothing(t *testing.T) {
 		own := message()
 		own.Name, own.Sender = space+"/messages/own", &api.User{Name: identity}
 		handle(t, f, event("own", "message.created", own))
-		handle(t, f, event("a", "message.created", message()))
+		theirs := message()
+		theirs.Annotations = tags(otherIdentity)
+		handle(t, f, event("a", "message.created", theirs))
+		before, err := os.ReadFile(f.opts.LedgerPath)
+		if err != nil || bytes.Contains(before, []byte("left_to")) {
+			t.Fatalf("a note in a city with one account: %v", err)
+		}
+		if err := f.p.SettleLeft(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if after, _ := os.ReadFile(f.opts.LedgerPath); !bytes.Equal(before, after) {
+			t.Fatal("the look wrote something")
+		}
 		turns[i] = f.gc.Inbound()
 		for j := range turns[i] {
 			turns[i][j].ReceivedAt = time.Time{}
