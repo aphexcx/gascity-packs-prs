@@ -43,6 +43,9 @@ const (
 	companyDetailSilent = "typed_and_the_transcript_is_silent"
 	// companyDetailQueued: gc put the line into its own queue and said yes.
 	companyDetailQueued = "waits_in_gcs_queue"
+	// companyDetailToolCall: the session is at work and gets the line when its tool
+	// call ends (tool_context.go).
+	companyDetailToolCall = "waits_for_the_next_tool_call"
 )
 
 // typed reports a line that gc typed and no turn was seen to be given.
@@ -138,6 +141,9 @@ type conversation struct {
 	// queued: the line stands in gc's own queue. missed: gc had a turn's end or a
 	// new conversation to give it at, and did not.
 	queued, missed bool
+	// atToolCall: gc keeps the line for the session's next tool call. That is no
+	// queue that gc can leave lying, so the line is not posted past it.
+	atToolCall bool
 	// mayHave: it began after a post with no known end, and before gc was done
 	// with that post.
 	mayHave bool
@@ -146,6 +152,8 @@ type conversation struct {
 // detailTyped is what a look at a typed line leaves on record.
 func (talk conversation) detailTyped() string {
 	switch {
+	case talk.atToolCall:
+		return companyDetailToolCall
 	case talk.queued:
 		return companyDetailQueued
 	case talk.silent:
@@ -179,9 +187,9 @@ func (talk conversation) wasThere(typedAt time.Time) bool {
 }
 
 // has reports whether a live conversation has a line that was typed into the one
-// of that name.
+// of that name, or gets it at its next tool call.
 func (talk conversation) has(typedInto string) bool {
-	return talk.pane == paneInputLine && !talk.queued && talk.id == typedInto
+	return talk.pane == paneInputLine && (talk.atToolCall || !talk.queued && talk.id == typedInto)
 }
 
 // conversationOf names the conversation of a transcript. Codex's entries carry no
@@ -233,6 +241,9 @@ func (talk conversation) takesOver(typedAt time.Time, typedInto string, now time
 // newer lines for companyLateLineAge at most, and none when nobody ever saw
 // where the line was typed to.
 func (g *companyGateway) inItsQueue(r *IngressReceipt, td TargetDelivery) bool {
+	if td.Detail == companyDetailToolCall {
+		return true // gc hands its waiting messages over in their order
+	}
 	city, apiBase, err := g.companyTargetAPI(td)
 	if err != nil {
 		return true

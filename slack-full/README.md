@@ -720,7 +720,9 @@ the receipt says `typed_not_read_yet`:
 
 - A session with gc's tool hooks (`GC_TOOL_CONTEXT=1` in its environment) gets the
   line between two tool calls and not typed. The transcript shows it there. Until
-  the next tool call ends, the line waits with gc and counts as in gc's queue.
+  the running tool call ends the receipt says `waits_for_the_next_tool_call`. The
+  line gets the eyes, holds no newer one back and is not posted again, however long
+  that takes, because the session's next conversation would get it too.
 - While the same conversation goes on, the line waits and is not typed a second
   time behind the same turn. Newer lines are typed behind it.
 - When another conversation has begun, the line is posted to that one, once and

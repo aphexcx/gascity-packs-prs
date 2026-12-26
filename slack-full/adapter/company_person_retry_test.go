@@ -93,6 +93,7 @@ type pasteGC struct {
 	sessions   []string        // of the posts
 	postedAt   []time.Time     // of the posts
 	hooks      []hookOutput    // what every session's prompt hooks put out
+	toolHooks  []hookOutput    // what its tool hooks gave it during a turn
 
 	// A seat's record outlives its conversations. unread names the posts gc
 	// calls a success and no turn was given; queued holds their texts until
@@ -346,6 +347,10 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		if !e.at.Before(first) && !gc.stopped {
 			messages = append(messages, entry(i+1, e.at, e.text), answer(e.at))
 		}
+	}
+	for i, h := range gc.toolHooks {
+		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("tool-hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
+			"attachment": map[string]any{"type": toolContextEntry, "hookEvent": "PostToolUse", "hookName": "PostToolUse:Bash", "content": []string{h.shown}}}, answer(h.at))
 	}
 	for i, h := range gc.hooks {
 		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),

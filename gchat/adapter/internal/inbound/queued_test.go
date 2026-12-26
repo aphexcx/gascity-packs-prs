@@ -66,7 +66,11 @@ func (rf *retryFixture) arrive(t *testing.T, ids ...string) {
 		m.Name = id
 		rf.script(wire.Delivery{Status: "pending"})
 		handle(t, rf.fixture, event("event-"+id, "message.created", m))
-		rf.conclude(t, id, queuedFor(seatSession))
+		queued := queuedFor(seatSession)
+		if rf.word != "" {
+			queued.Members[0].Error = rf.word
+		}
+		rf.conclude(t, id, queued)
 		rf.clock.Add(time.Second)
 	}
 }
@@ -304,7 +308,12 @@ func TestAHeldLineDoesNotLeaveAnOwnerInSilence(t *testing.T) {
 		name    string
 		minutes int
 		lines   int
-	}{{"the seat is back in two minutes", 2, 0}, {"the seat stays away", 10, 1}} {
+		word    string // gc's, on where the message is
+	}{
+		{"the seat is back in two minutes", 2, 0, "queued for the replacement session; do not resend"},
+		{"the seat stays away", 10, 1, "queued for the replacement session; do not resend"},
+		{"the seat is at work", 10, 0, "waits for the session's next tool call; do not resend"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rf := queuedSetup(t)
 			lines := 0
@@ -318,6 +327,7 @@ func TestAHeldLineDoesNotLeaveAnOwnerInSilence(t *testing.T) {
 			if err := ns.Track(neversilent.Message{ID: messageName, Conversation: space, Created: rf.clock.Now()}); err != nil {
 				t.Fatal(err)
 			}
+			rf.word = tc.word
 			rf.arrive(t, messageName)
 			for range tc.minutes {
 				rf.clock.Add(time.Minute)
@@ -651,7 +661,7 @@ func TestWhatProvesThatASeatHasALine(t *testing.T) {
 		if len(reminders) > 1 {
 			n = fmt.Sprintf("%d messages", len(reminders))
 		}
-		return "While you were working, " + n + " arrived. Answer before you go on with this turn.\n\n" + strings.Join(reminders, "\n") + "\n"
+		return "While you were working, " + n + " arrived. Read it now. If it wants an answer from you, answer before you go on with this turn.\n\n" + strings.Join(reminders, "\n") + "\n"
 	}
 	other := space + "/messages/other"
 	numbered := ""

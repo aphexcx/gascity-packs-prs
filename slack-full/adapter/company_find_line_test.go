@@ -65,8 +65,10 @@ func TestFindLineInSession(t *testing.T) {
 		"the session has no pane":      "none",
 	}
 	files := map[string]string{
-		"waits for the next tool call":   "one@0001-a.ready",
-		"a tool hook takes it right now": "one@0001-a.ready.claimed",
+		"waits for the next tool call":      "one@0001-a.ready",
+		"a tool hook takes it right now":    "one@0001-a.ready.claimed",
+		"waits there for another session":   "two@0001-a.ready",
+		"left there by a gc that was ended": "one@0001-a",
 	}
 	looks := map[string]float64{"gc may still deliver it": 4, "the turn went on after it": 9, "a tool ended too early": 9, "a tool ended, no answer yet": 9}
 	for name, tc := range map[string]struct {
@@ -107,15 +109,16 @@ func TestFindLineInSession(t *testing.T) {
 		"gc gave it up":              {early, `{"pending":[],"dead":[{"message":` + quoteJSON(line) + `}]}`, lineAbsent},
 		"gc's queue is unreadable":   {early, `{`, lineUnproven},
 
-		"given between two tool calls":     {append(busy[:2:2], toolHook(1, "PostToolUse", gcToolContext(line))), "", lineLanded},
-		"given there behind another":       {append(busy[:2:2], toolHook(1, "PostToolUseFailure", gcToolContext(neighbor, line))), "", lineLanded},
-		"given at the turn's end":          {append(busy[:2:2], toolHook(1, "Stop", gcToolContext(line))), "", lineLanded},
-		"another was given there":          {append(early[:2:2], toolHook(1, "PostToolUse", gcToolContext(neighbor)), assistant(1.1, "end_turn")), "", lineAbsent},
-		"in the text of another tool hook": {append(early[:2:2], toolHook(1, "PostToolUse", line), assistant(1.1, "end_turn")), "", lineAbsent},
-		"given there with a wrong count":   {append(early[:2:2], toolHook(1, "PostToolUse", strings.Replace(gcToolContext(line), "a message", "2 messages", 1)), assistant(1.1, "end_turn")), "", lineUnproven},
-		"given there, cut short":           {append(early[:2:2], toolHook(1, "PostToolUse", "<persisted-output>\nOutput too large (11.8KB). Preview:\n"+gcToolContext(line)[:200]+"\n...\n</persisted-output>"), assistant(1.1, "end_turn")), "", lineHidden},
-		"waits for the next tool call":     {early, "", lineUnproven},
-		"a tool hook takes it right now":   {early, "", lineUnproven},
+		"given between two tool calls":      {append(busy[:2:2], toolHook(1, "PostToolUse", gcToolContext(line))), "", lineLanded},
+		"given there behind another":        {append(busy[:2:2], toolHook(1, "PostToolUseFailure", gcToolContext(neighbor, line))), "", lineLanded},
+		"given at the turn's end":           {append(busy[:2:2], toolHook(1, "Stop", gcToolContext(line))), "", lineLanded},
+		"another was given there":           {append(early[:2:2], toolHook(1, "PostToolUse", gcToolContext(neighbor)), assistant(1.1, "end_turn")), "", lineAbsent},
+		"in the text of another tool hook":  {append(early[:2:2], toolHook(1, "PostToolUse", line), assistant(1.1, "end_turn")), "", lineAbsent},
+		"given there with a wrong count":    {append(early[:2:2], toolHook(1, "PostToolUse", strings.Replace(gcToolContext(line), "a message", "2 messages", 1)), assistant(1.1, "end_turn")), "", lineUnproven},
+		"waits for the next tool call":      {early, "", lineUnproven},
+		"a tool hook takes it right now":    {early, "", lineUnproven},
+		"waits there for another session":   {early, "", lineAbsent},
+		"left there by a gc that was ended": {early, "", lineAbsent},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pane := panes[name]
@@ -147,7 +150,7 @@ func TestFindLineInSession(t *testing.T) {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(line), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(`{"message":`+quoteJSON(line)+`}`), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}

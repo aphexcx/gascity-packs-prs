@@ -211,7 +211,7 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	age, limit := now.Sub(r.ReceivedAt), companyLateLineAge
 	// An operator can post a line again that is older than a day.
 	tried := min(age, now.Sub(td.FirstPostAt))
-	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave || (talk.queued && td.PastQueue != "") {
+	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave || talk.atToolCall || (talk.queued && td.PastQueue != "") {
 		// gc never said that it pasted the line, or it stands, or may stand, in a
 		// queue that is read when the turn ends, or gc has a copy that it does not
 		// give out
@@ -351,9 +351,12 @@ func (l lineLook) pastItsCopy(inGC error) bool {
 func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), companyLookTimeout)
 	defer cancel()
-	// A line moves from gc's queue into the input line and from there into the
-	// transcript, never back. Read in that order, it cannot slip by.
+	// A line that no tool hook took moves to gc's queue, from there into the input
+	// line and from there into the transcript, never back. Read in that order, it
+	// cannot slip by.
+	beforeCall, unread := l.beforeToolCall(cfg)
 	inGC, pane := l.notWaiting(ctx, cfg)
+	inGC = cmp.Or(inGC, unread)
 	matchFrom, coverFrom := l.matchFrom.Add(-companyLookSlack), l.coverFrom.Add(-companyLookSlack)
 	pages, from, err := readTranscriptPages(ctx, l.apiBase, l.city, l.session, func(page []json.RawMessage) bool {
 		return transcriptReachesBack(page, matchFrom)
@@ -376,6 +379,10 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	talk.noTranscript = err == nil && len(messages) == 0 && !talked && !servesTranscripts(from.provider)
 	if talk.codex && errors.Is(pane, errNoInputLine) {
 		pane = nil // Codex draws another input line, so that this one is not in sight says nothing
+	}
+	// The copy of another session says nothing about this one's.
+	if talk.atToolCall = err == nil && slices.Contains(beforeCall, from.session); talk.atToolCall {
+		inGC = errAtToolCall
 	}
 	hidden := cmp.Or(inGC, pane)
 	if l.pastItsCopy(inGC) {
@@ -407,7 +414,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 			return lineLanded, nil
 		}
 		behindCut = behindCut || cut
-		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook), l.maybe))) {
+		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext), l.maybe))) {
 			hidden = errors.New("a text in the session may be the line")
 		}
 	}
@@ -431,6 +438,18 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return lineHidden, nil
 	}
 	return lineAbsent, nil
+}
+
+// beforeToolCall names the sessions whose next tool call gets a copy of the line.
+func (l lineLook) beforeToolCall(cfg config) ([]string, error) {
+	if l.city != cfg.cityName {
+		return nil, nil // notWithGC says that nothing of another city can be read
+	}
+	sessions, err := sessionsBeforeToolCall(cfg.cityPath, l.match)
+	if err != nil {
+		return nil, fmt.Errorf("%w: messages for the next tool call: %w", errQueueUnread, err)
+	}
+	return sessions, nil
 }
 
 // notWaiting says where the line may still wait to be read, with gc or in the
@@ -605,16 +624,11 @@ func sessionReadItsInput(messages []json.RawMessage, settled, now time.Time) boo
 	return read || ends > 1 || (idle && now.Sub(ended) >= companyTurnEndGrace)
 }
 
-// lineInGCQueue reports whether gc keeps the line: for the next tool call of a
-// session at work, or in its own queue, where it puts a message for a session
-// that is starting or being replaced. A line that no tool hook took moves to the
-// queue, never back, so the look goes in that order.
+// lineInGCQueue reports whether gc keeps the line in its own queue, where it
+// puts a message for a session that is starting or being replaced.
 func lineInGCQueue(cityPath string, match lineMatch) (bool, error) {
 	if cityPath == "" {
 		return false, errors.New("no city path to read gc's queue from")
-	}
-	if waits, err := lineWaitsForToolCall(cityPath, match); waits || err != nil {
-		return waits, err
 	}
 	data, err := os.ReadFile(filepath.Join(cityPath, ".gc", "nudges", "state.json"))
 	if errors.Is(err, fs.ErrNotExist) {

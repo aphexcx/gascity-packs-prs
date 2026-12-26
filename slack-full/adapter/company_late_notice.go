@@ -332,6 +332,8 @@ func (f lateLineFacts) body(now time.Time) string {
 	}
 	fmt.Fprintf(&b, "Last answer: %s\n\n", f.detail)
 	switch {
+	case f.typed && f.detail == companyDetailToolCall:
+		b.WriteString("The session is at work. It gets the line when the tool call that runs now ends.")
 	case f.typed && f.detail == companyDetailQueued:
 		b.WriteString("It stands in gc's own queue for the session. gc gives it to the session when a turn ends. When gc misses that, the adapter posts it, before newer lines.")
 	case f.typed && f.atSession && f.detail == companyDetailSilent:

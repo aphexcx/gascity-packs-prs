@@ -64,6 +64,7 @@ func (r *raiseLog) list() []Raise     { r.mu.Lock(); defer r.mu.Unlock(); return
 func (r *raiseLog) setFail(err error) { r.mu.Lock(); defer r.mu.Unlock(); r.fail = err }
 
 type retryFixture struct {
+	word string // gc's on a member it queued, when a test sets it
 	*fixture
 	clock  *retryClock
 	raises *raiseLog
