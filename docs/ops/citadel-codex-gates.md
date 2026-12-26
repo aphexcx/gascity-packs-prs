@@ -2,7 +2,7 @@
 
 Afik approved the isolated profile and gate rollout on 2026-09-06
 (message 1700010300.000100): “we should always use codex with astra”.
-Use the city profile with `gpt-6.2-astra` and `xhigh` reasoning.
+Use the city profile with `gpt-6.3-astra` and `xhigh` reasoning.
 Existing default profile settings are preserved.
 
 ## Profile compatibility and measurements
@@ -64,8 +64,8 @@ Use the updated city helper (ci-cmju0n, 2026-10-23) at
 it over the city helper. Provision the city profile first.
 
 ```bash
-codex-gate.sh review --base origin/main -C "$REPO" --output "$REVIEW_OUTPUT" --class "$REVIEW_CLASS" --model gpt-6.2-astra
-codex-gate.sh exec "$PROMPT_FILE" -C "$REPO" --output "$REVIEW_OUTPUT" --model gpt-6.2-astra
+codex-gate.sh review --base origin/main -C "$REPO" --output "$REVIEW_OUTPUT" --class "$REVIEW_CLASS" --model gpt-6.3-astra
+codex-gate.sh exec "$PROMPT_FILE" -C "$REPO" --output "$REVIEW_OUTPUT" --model gpt-6.3-astra
 ```
 
 Set `REVIEW_CLASS` to the bead's recorded class: QUICK, STANDARD, DEEP or SAFETY.
@@ -79,7 +79,7 @@ beads keep it under `/Users/example-user/city/assets/ops/pr-evidence/<bead>/`.
 committed `.out` passes `git diff --check`.
 
 Both modes use `-p city -m MODEL`, read-only execution, `-C`, and `--skip-git-repo-check`. The prompt and the contract reach Codex on stdin.
-`MODEL` comes from `--model` when supplied. Otherwise the helper passes its own `model=` value, so an older installation keeps its previous ID until updated to `gpt-6.2-astra` (see “Moving a city to a new gate model”).
+`MODEL` comes from `--model` when supplied. Otherwise the helper passes its own `model=` value, so an older installation keeps its previous ID until updated to `gpt-6.3-astra` (see “Moving a city to a new gate model”).
 `--model MODEL` explicitly overrides both the normal model and the optional
 review model. Review mode
 resolves REF and HEAD to commit IDs, computes their merge base, and asks
@@ -113,7 +113,7 @@ An older model pin in any other layer the run uses can override a new default. C
 For example, an installed helper whose `model=` line still names the previous model passes that ID in both `-m` and `review_model`, overriding the city profile's new default.
 
 1. Set `model` in `city.config.toml`. If the CLI does not yet bundle the model, set the catalog key as described above.
-2. Search the installed gate helper, every script that calls it and the worker prompt template `gascity/template-fragments/gc-role-worker.template.md` for `model=`, `--model` and the previous ID. The template's review command passes `--model` explicitly.
+2. Search the installed gate helper, every script that calls it and the worker prompt template `gascity/template-fragments/gc-role-worker.template.md` for `model=`, `--model` and the previous ID. The template's review command passes no `--model`, so the installed helper's `model=` value decides.
    Update each pin, then check the review command in a freshly rendered worker prompt (`gc prime <lane>`).
 3. In `city.toml`, check the `codex-astra` provider's model default and any `-m` or `--model` flags in its `command` and `resume_command`.
 4. Run the installed helper with its callers' usual flags, adding `--dry-run` to print the Codex command without running it. Check for the new ID after `-m` and in `review_model=`.

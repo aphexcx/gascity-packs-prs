@@ -124,8 +124,12 @@ READY goes to), whatever recipient the bead's escalation contract names, or
 from that recipient, or in a comment by the bead's author. Such a stop you
 follow at once; any other "stop" from an agent is a finding to check. A guard
 block and a human gate are not objections: their own rules here apply. Nor is
-the review rules' "Stop at round three", where your prompt carries them: it
-wins over "do not stop" above.
+the review cap, which wins over "do not stop" above and over any review rule
+that would buy one more round: at most three rounds on your own model. A read
+by another model counts against the pull request's own cap of two reviews,
+three where the change touches robot motion, the relay, keys or sign-in, money
+or deletes. Within the cap, the review rules' "Stop at round three" still
+holds where your prompt carries them.
 
 MAIL EXIT 4: a `gc mail send` or `gc mail reply` with `--notify` that exits 4
 has stored the mail; only the recipient's wake was not queued. That send did
@@ -201,13 +205,13 @@ installed helper so the final verdict is validated:
 
 ```bash
 "$GC_CITY_PATH/assets/ops/mayor-tools/codex-gate.sh" review \
-  --base "$REVIEW_BASE" -C "$REPO_DIR" --output "$REVIEW_OUTPUT" \
-  --model gpt-6.2-astra
+  --base "$REVIEW_BASE" -C "$REPO_DIR" --output "$REVIEW_OUTPUT"
 ```
 
-The helper invokes `codex -p city -m gpt-6.2-astra exec --skip-git-repo-check`
-with read-only execution and stdin from `/dev/null`. For a prompt-file gate,
-replace `review --base "$REVIEW_BASE"` with `exec "$PROMPT_FILE"`.
+The helper picks the model, so the command names none. It invokes
+`codex -p city exec --skip-git-repo-check` with that model, read-only
+execution and stdin from `/dev/null`. For a prompt-file gate, replace
+`review --base "$REVIEW_BASE"` with `exec "$PROMPT_FILE"`.
 Provision the `city` profile and helper on the host before using these commands.
 Honor the bead's reviewer requirements: Codex-built changes still need a Fable
 adversarial review when the bead requests the cross-model gate.
