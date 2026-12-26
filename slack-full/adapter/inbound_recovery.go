@@ -447,12 +447,14 @@ type inboundRecoveryEntry struct {
 //
 // Open means a receipt poll or its journal write is still due. The hold
 // bound ends network polls. A failed append retries the saved row locally.
-// An open line does not settle: gc's answer to the post can have left
-// sessions out, and only its conclusion names them all (gp-7n73c).
+// An open line does not settle after a quick answer: that one can have left
+// sessions out, and only gc's conclusion names them all (gp-7n73c).
 type recoveryQueuedHandoff struct {
 	ReceiptID string   `json:"receipt_id"`
 	Sessions  []string `json:"sessions"`
 	Missed    []string `json:"missed,omitempty"`
+	// gc's answer to the post named every session (deliveryReceipt.counted).
+	Full bool `json:"full,omitempty"`
 	// Older records default to the longer queue window.
 	NoQueue      bool `json:"no_queue,omitempty"`
 	PartialPaste bool `json:"partial_paste,omitempty"`
@@ -460,8 +462,9 @@ type recoveryQueuedHandoff struct {
 	// a paste in progress, and those that gc's last word did not speak for.
 	// Older snapshots carry only PartialPaste.
 	Pasting []string `json:"pasting,omitempty"`
-	// When gc's last word changed who has to prove the line, or how soon.
-	// gc can work on a busy session for minutes, so the wait starts here.
+	// When gc's last word came, after a quick answer. gc can work on a busy
+	// session for minutes, so the wait for the proof starts here, for the
+	// hold loop and for the observer.
 	EndedAt time.Time `json:"ended_at,omitempty,omitzero"`
 	// The initial POST went straight to observation. This line never
 	// belonged to a hold notice, even if another line in the room did.
@@ -550,7 +553,7 @@ func (h *recoveryQueuedHandoff) conclude(receipt deliveryReceipt, known []string
 	if !complete {
 		noQueue = h.NoQueue
 		for _, id := range slices.Concat(h.Sessions, known) {
-			if slices.Contains(sessions, id) || slices.Contains(missed, id) || slices.Contains(h.Missed, id) {
+			if slices.Contains(sessions, id) || slices.Contains(missed, id) {
 				continue
 			}
 			if !slices.Contains(h.Sessions, id) || slices.Contains(h.Pasting, id) {
@@ -560,9 +563,11 @@ func (h *recoveryQueuedHandoff) conclude(receipt deliveryReceipt, known []string
 		}
 	}
 	if len(sessions) == 0 {
-		return nil // nobody has it: the wait goes on for the sessions as they were, up to the alarm
+		// Nobody has the whole line, and gc does not allow a second copy for the
+		// room. Each session has to show it, or the alarm comes.
+		sessions, unsure, missed = slices.Clone(missed), missed, nil
 	}
-	if noQueue != h.NoQueue || slices.ContainsFunc(sessions, func(id string) bool { return !slices.Contains(h.Sessions, id) }) {
+	if !h.Full {
 		h.EndedAt = now
 	}
 	sort.Strings(sessions)
@@ -590,13 +595,19 @@ func (h recoveryQueuedHandoff) backstop() time.Time {
 	return since.Add(window + queuedHandoffGrace)
 }
 
+// provenWithoutGC reports a line that needs no conclusion of gc any more: the
+// sessions that gc's answer named have it, and there are no others. That holds
+// for a copy that went to one session, and for an answer that named them all.
+func (e inboundRecoveryEntry) provenWithoutGC() bool {
+	return (e.RoomRetry || e.QueuedHandoff.Full) && e.QueuedHandoff.provenAll()
+}
+
 // handoffDecided reports a hand-off whose receipt has nothing more to tell. A
 // delivered sibling's unseen alert belongs to the observer. It cannot end
-// receipt polls for a paste still in progress. The proof of one session ends
-// them for a copy that went to this session alone, not for a room's.
+// receipt polls for a paste still in progress.
 func (e inboundRecoveryEntry) handoffDecided() bool {
 	h := e.QueuedHandoff
-	return e.RoomRetry && h.provenAll() || h.Unseen != "" && (!h.NoQueue || !h.PartialPaste)
+	return e.provenWithoutGC() || h.Unseen != "" && (!h.NoQueue || !h.PartialPaste)
 }
 
 // The observer decides at ingestionWindowFor's end. This grace only bounds a
@@ -1078,7 +1089,7 @@ func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliv
 	if len(observed) == 0 || (!r.followQueued && !e.RoomRetry && len(missed) == 0) {
 		return nil
 	}
-	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed}
+	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Full: receipt.counted()}
 	h.observeReceipt(receipt, open)
 	if open {
 		h.NextPollAt = now.Add(activeReceiptInterval)
@@ -1260,7 +1271,7 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		// has no record of the receipt any more, as after a restart in the middle
 		// of the delivery. The second one counts once the named sessions have the
 		// line: until then the polls go on, for a gc that is still starting.
-		over := concluded || r.holdBoundReached(e, r.now()) ||
+		over := concluded || decided || r.holdBoundReached(e, r.now()) ||
 			result.err == nil && result.state == receiptPollUnknown && next.provenAll()
 		switch {
 		case failed || h.PendingJournal != nil || !r.gated:
@@ -1271,7 +1282,7 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			}
 		case over:
 			var known []string
-			if r.knownSessions != nil {
+			if !next.Full && r.knownSessions != nil {
 				known = r.knownSessions(e.Inbound.Conversation.ConversationID)
 			}
 			// A delayed lookup repeats the original partial byte count.
@@ -1293,7 +1304,7 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			delete(r.queuedRead, key)
 			e.PendingReceipt, e.PendingReceiptID = true, next.ReceiptID
 			e.PendingSince, e.NextPollAt, e.NextAttemptAt = next.Since, now, now
-		case pending == nil && (decided || over || h.PendingJournal != nil):
+		case pending == nil && (over || h.PendingJournal != nil):
 			next.Open, next.NextPollAt = false, time.Time{}
 			e.QueuedHandoff = &next
 		case pending != nil && !e.observingQueue():
@@ -1320,18 +1331,20 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 // holds as queued hand-offs, live or already retired, each by its
 // recoveryKey (channel and ts). Membership requests a verdict. The value
 // is true when a queued copy makes the hold loop own the alarm or
-// the backstop already retired the line with a loss alarm.
-func (r *inboundRecovery) queuedHeld(receiptID string) (map[string]bool, time.Duration) {
+// the backstop already retired the line with a loss alarm. The window runs from
+// the post, or after a quick answer from ended, gc's last word.
+func (r *inboundRecovery) queuedHeld(receiptID string) (held map[string]bool, window time.Duration, ended time.Time) {
 	if r == nil || receiptID == "" {
-		return nil, 0
+		return nil, 0, time.Time{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var held map[string]bool
-	var window time.Duration
 	for _, e := range r.state.Entries {
 		if e.QueuedHandoff != nil && e.QueuedHandoff.ReceiptID == receiptID {
 			window = max(window, e.QueuedHandoff.window())
+			if e.QueuedHandoff.EndedAt.After(ended) {
+				ended = e.QueuedHandoff.EndedAt
+			}
 			if held == nil {
 				held = map[string]bool{}
 			}
@@ -1339,7 +1352,7 @@ func (r *inboundRecovery) queuedHeld(receiptID string) (map[string]bool, time.Du
 			held[message] = held[message] || !e.QueuedHandoff.NoQueue || !e.DeadLetteredAt.IsZero()
 		}
 	}
-	return held, window
+	return held, window, ended
 }
 
 // queuedVerdict takes the observer's verdict for one Slack message (message,
@@ -1452,8 +1465,8 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 			continue
 		}
 		// Without gc's last word the proof is only that of the sessions which
-		// the answer to the post named. A saved row holds the conclusion.
-		proven := h.provenAll() && (!h.Open || h.PendingJournal != nil)
+		// a quick answer named. A saved row holds the conclusion.
+		proven := h.provenAll() && (!h.Open || h.PendingJournal != nil) || e.provenWithoutGC()
 		if proven || h.NoQueue && h.Unseen != "" && !h.PartialPaste {
 			e.DeliveredAt = r.now()
 			e.ReplayBlockedReason = ""

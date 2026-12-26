@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -63,15 +64,16 @@ func TestALineWaitsForTheSessionsThatTheQuickAnswerLeftOut(t *testing.T) {
 	const never = time.Duration(0)
 	s1 := quickMember("s1", "delivered", 90)
 	for name, tc := range map[string]struct {
-		known       []string
-		at          time.Duration // when gc's answer changes, 0 = never
-		state       string
-		conclusion  string
-		shown       time.Duration // when s2's transcript shows the line
-		again       int           // copies sent to s2 alone
-		unseen      int           // mails that s2 did not show it
-		lost        int           // loss mails
-		wantUnknown bool          // no conclusion that could make the list of sessions
+		known      []string
+		at         time.Duration // when gc's answer changes, 0 = never
+		state      string
+		conclusion string
+		s1Shown    time.Duration // when s1's transcript shows the line, 0 = after a second
+		shown      time.Duration // when s2's does
+		answers    bool          // s2 answers the line in Slack
+		again      int           // copies sent to s2 alone
+		unseen     int           // mails that s2 did not show it
+		lost       int           // loss mails
 	}{
 		"s2 failed": {at: time.Minute, state: "concluded", again: 1, shown: 2 * time.Minute,
 			conclusion: quickConclusion("pending", s1, quickMember("s2", "failed", 0))},
@@ -101,12 +103,19 @@ func TestALineWaitsForTheSessionsThatTheQuickAnswerLeftOut(t *testing.T) {
 			conclusion: "null"},
 		"gc lost the receipt, s2 has nothing": {known: []string{"s1", "s2"}, at: time.Minute, state: "unknown", shown: never, lost: 1,
 			conclusion: "null"},
+		"gc lost the receipt, s2 answers in Slack": {known: []string{"s1", "s2"}, at: time.Minute, state: "unknown", shown: never, answers: true,
+			conclusion: "null"},
+		"gc needs ten minutes, and both show it after that": {at: 10 * time.Minute, state: "concluded", s1Shown: 10*time.Minute + 30*time.Second, shown: 10*time.Minute + 30*time.Second,
+			conclusion: quickConclusion("delivered", s1, quickMember("s2", "delivered", 90))},
+		"both cut short, only s1 shows the whole": {at: time.Minute, state: "concluded", s1Shown: 2 * time.Minute, shown: never, lost: 1,
+			conclusion: quickConclusion("pending", quickMember("s1", "pending", 20), quickMember("s2", "pending", 20))},
 		"gc never concludes, s2 has it":      {known: []string{"s1", "s2"}, shown: 32 * time.Minute},
 		"gc never concludes, s2 has nothing": {known: []string{"s1", "s2"}, shown: never, lost: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := quickRoom(t, quickAnswer, tc.known...)
-			rig.landedFor = map[string]time.Time{"s1": rig.start.Add(time.Second)}
+			s1Shown := max(tc.s1Shown, time.Second)
+			rig.landedFor = map[string]time.Time{"s1": rig.start.Add(s1Shown)}
 			if tc.shown != never {
 				rig.landedFor["s2"] = rig.start.Add(tc.shown)
 			}
@@ -117,11 +126,18 @@ func TestALineWaitsForTheSessionsThatTheQuickAnswerLeftOut(t *testing.T) {
 			}
 			rig.walk(0, 15*time.Second, 5*time.Second)
 			rig.walk(15*time.Second, before, max(20*time.Second, before/8))
-			if e := rig.entry(); !e.DeliveredAt.IsZero() || !e.DeadLetteredAt.IsZero() || !slices.Contains(e.QueuedHandoff.Proven, "s1") {
-				t.Fatalf("before gc's conclusion: delivered %s, dead %s, want the line open and s1 proven", e.DeliveredAt, e.DeadLetteredAt)
+			if e := rig.entry(); !e.DeliveredAt.IsZero() || !e.DeadLetteredAt.IsZero() || slices.Contains(e.QueuedHandoff.Proven, "s1") != (s1Shown < before) {
+				t.Fatalf("before gc's conclusion: delivered %s, dead %s, proven %q, want the line open and s1 proven once it shows it", e.DeliveredAt, e.DeadLetteredAt, e.QueuedHandoff.Proven)
 			}
-			// s1 even answers in Slack. That says nothing about s2.
-			rig.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: rig.ts, SessionID: "s1", Emoji: "eyes"})
+			react := func(session string) {
+				rig.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: rig.ts, SessionID: session, Emoji: "eyes"})
+			}
+			if s1Shown < before {
+				react("s1") // which says nothing about s2
+			}
+			if tc.answers {
+				react("s2")
+			}
 			if tc.at > 0 {
 				rig.conclude(tc.state, tc.conclusion)
 			}
@@ -151,20 +167,23 @@ func TestALineWaitsForTheSessionsThatTheQuickAnswerLeftOut(t *testing.T) {
 	}
 }
 
-// Where nobody was left out the line ends as early as before: with the proof,
-// after one more look at the receipt and no copy. A second line in the channel
-// does not wait for it.
+// Where nobody was left out the line ends as early as before, with the proof. An
+// answer that counts bytes comes after the delivery and names everybody, so not
+// even the receipt is read again, and a session that left the channel since is
+// not waited for. After a quick answer one look at the receipt comes first.
 func TestALineEndsWithItsProofWhenNobodyWasLeftOut(t *testing.T) {
 	for name, tc := range map[string]struct {
 		answer string
 		state  string
 		poll   string
 		known  []string
+		looks  int
 	}{
-		"a gc that answers in full":           {gcQueuedAnswer("ir-quick", 90), "concluded", "", nil},
-		"a quick answer, gc has concluded":    {quickAnswer, "concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90)), nil},
-		"a quick answer, the receipt is lost": {quickAnswer, "unknown", "null", []string{"s1"}},
-		"nobody knows the channel's sessions": {quickAnswer, "unknown", "null", nil},
+		"a gc that answers in full":                 {gcQueuedAnswer("ir-quick", 90), "concluded", "", nil, 0},
+		"a gc that answers in full, then restarted": {gcQueuedAnswer("ir-quick", 90), "unknown", "null", []string{"s1", "one that left"}, 0},
+		"a quick answer, gc has concluded":          {quickAnswer, "concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90)), nil, 1},
+		"a quick answer, the receipt is lost":       {quickAnswer, "unknown", "null", []string{"s1"}, 1},
+		"nobody knows the channel's sessions":       {quickAnswer, "unknown", "null", nil, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := quickRoom(t, tc.answer, tc.known...)
@@ -176,12 +195,12 @@ func TestALineEndsWithItsProofWhenNobodyWasLeftOut(t *testing.T) {
 				t.Fatal(err)
 			}
 			rig.cfg.inboundRecovery.tick(false)
-			if e := rig.entry(); e.DeliveredAt.IsZero() || rig.pollCount() != 1 {
-				t.Fatalf("delivered at %s after %d looks at the receipt, want the end with the first look", e.DeliveredAt, rig.pollCount())
+			if e := rig.entry(); e.DeliveredAt.IsZero() || rig.pollCount() != tc.looks {
+				t.Fatalf("delivered at %s after %d looks at the receipt, want the end after %d", e.DeliveredAt, rig.pollCount(), tc.looks)
 			}
 			rig.walk(5*time.Second, 5*time.Minute, 20*time.Second)
-			if rig.pollCount() != 1 || rig.postCount() != 1 || len(rig.direct) != 0 || rig.lossMails.Load() != 0 || rig.unseenMails != 0 {
-				t.Errorf("looks %d, posts %d, copies %v, %d loss mails, %d unseen mails, want one look and one post", rig.pollCount(), rig.postCount(), rig.direct, rig.lossMails.Load(), rig.unseenMails)
+			if rig.pollCount() != tc.looks || rig.postCount() != 1 || len(rig.direct) != 0 || rig.lossMails.Load() != 0 || rig.unseenMails != 0 {
+				t.Errorf("looks %d, posts %d, copies %v, %d loss mails, %d unseen mails, want no more looks and one post", rig.pollCount(), rig.postCount(), rig.direct, rig.lossMails.Load(), rig.unseenMails)
 			}
 		})
 	}
@@ -249,6 +268,68 @@ func TestAProofThatOvertakesTheConclusionStopsTheRoomsSecondCopy(t *testing.T) {
 	}
 }
 
+// A conclusion that was read counts also when its row cannot be written to the
+// journal: the proof of all the sessions it names ends the line in the end.
+func TestAConclusionThatCannotBeWrittenStillCounts(t *testing.T) {
+	rig := quickRoom(t, quickAnswer)
+	rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90)))
+	r := rig.cfg.inboundRecovery
+	r.journal = func(inboundRecoveryEntry, deliveryReceipt) (inboundJournalRecord, error) {
+		return inboundJournalRecord{ReceiptID: "ir-quick"}, os.ErrPermission
+	}
+	r.reappend = func(inboundJournalRecord) error { return os.ErrPermission }
+	rig.send()
+	rig.now = rig.start.Add(activeReceiptInterval)
+	r.tick(false)
+	for _, session := range []string{"s1", "s2"} {
+		if !rig.entry().DeliveredAt.IsZero() {
+			t.Fatalf("the line ended before %s had it", session)
+		}
+		r.queuedVerdict("ir-quick", originKey("C1", rig.ts), session, true)
+	}
+	rig.now = rig.now.Add(ingestionWindow + queuedHandoffGrace)
+	r.tick(false)
+	r.deadLetterAlerts.wait()
+	if rig.entry().DeliveredAt.IsZero() || rig.lossMails.Load() != 0 {
+		t.Errorf("delivered at %s with %d loss mails, want the end by the proof of both", rig.entry().DeliveredAt, rig.lossMails.Load())
+	}
+}
+
+// A gc that starts again can say "unknown" of a receipt until it has read its
+// store. Nothing hangs on that answer before the named session has the line: the
+// conclusion that comes after it still counts.
+func TestAReceiptThatGCDoesNotKnowYetIsReadAgain(t *testing.T) {
+	rig := quickRoom(t, quickAnswer, "s1", "s2")
+	rig.conclude("unknown", "null")
+	rig.landedFor = map[string]time.Time{"s1": rig.start.Add(20 * time.Second), "s2": rig.start.Add(40 * time.Second)}
+	rig.send()
+	rig.walk(0, 10*time.Second, 5*time.Second)
+	rig.conclude("concluded", quickConclusion("pending", quickMember("s1", "delivered", 90), quickMember("s2", "failed", 0)))
+	rig.walk(15*time.Second, 70*time.Second, 5*time.Second)
+	if len(rig.direct["s2"]) != 1 || rig.entry().DeliveredAt.IsZero() {
+		t.Errorf("%d copies to s2, delivered at %s, want one copy and the line at its end", len(rig.direct["s2"]), rig.entry().DeliveredAt)
+	}
+}
+
+// With a hold bound above the observer's window the line is given up, with its
+// one mail, before gc concludes. A late proof of s1 does not close that loss for
+// s2, whom nobody has asked yet.
+func TestALateProofOfOneSessionDoesNotCloseTheLossOfAnother(t *testing.T) {
+	rig := quickRoom(t, quickAnswer, "s1", "s2")
+	rig.cfg.inboundRecovery.bound = 2 * time.Hour
+	rig.landedFor = map[string]time.Time{"s1": rig.start.Add(36 * time.Minute)}
+	rig.send()
+	rig.walk(0, 50*time.Minute, 2*time.Minute)
+	if e := rig.entry(); rig.lossMails.Load() != 1 || !e.DeliveredAt.IsZero() || !slices.Contains(e.QueuedHandoff.Proven, "s1") {
+		t.Fatalf("%d loss mails, delivered at %s, proven %q, want one mail and the loss open for s2", rig.lossMails.Load(), e.DeliveredAt, e.QueuedHandoff.Proven)
+	}
+	rig.landedFor["s2"] = rig.now.Add(time.Minute)
+	rig.walk(52*time.Minute, time.Hour, 2*time.Minute)
+	if rig.entry().DeliveredAt.IsZero() || rig.lossMails.Load() != 1 {
+		t.Errorf("delivered at %s with %d loss mails, want the loss closed by the proof of both", rig.entry().DeliveredAt, rig.lossMails.Load())
+	}
+}
+
 // The answer to a copy for one session speaks of that session only. Its proof
 // ends it, whatever gc still says of the receipt.
 func TestACopyForOneSessionEndsWithItsProof(t *testing.T) {
@@ -258,10 +339,10 @@ func TestACopyForOneSessionEndsWithItsProof(t *testing.T) {
 	rig.send()
 	rig.walk(0, 20*time.Second, 5*time.Second)
 	rig.conclude("concluded", quickConclusion("pending", quickMember("s1", "delivered", 90), quickMember("s2", "failed", 0)))
-	rig.walk(25*time.Second, 35*time.Second, 5*time.Second)
-	rig.conclude("pending", "")
+	rig.walk(25*time.Second, 25*time.Second, 5*time.Second)
+	rig.conclude("pending", "") // the copy is out, and gc has not concluded it
 	rig.landedFor["s2"] = rig.now.Add(20 * time.Second)
-	rig.walk(40*time.Second, 90*time.Second, 5*time.Second)
+	rig.walk(30*time.Second, 90*time.Second, 5*time.Second)
 	e := rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)+"|alias:s2"]
 	if len(rig.direct["s2"]) != 1 || e.DeliveredAt.IsZero() || rig.lossMails.Load() != 0 {
 		t.Errorf("%d copies to s2, delivered at %s, %d loss mails, want one copy that ended with its proof", len(rig.direct["s2"]), e.DeliveredAt, rig.lossMails.Load())
