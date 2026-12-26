@@ -114,7 +114,7 @@ func lookInto(t *testing.T, r *IngressReceipt, td TargetDelivery, texts ...strin
 	}
 	g := &companyGateway{cfg: config{gcAPIBase: srv.URL, cityName: "test-city", cityPath: t.TempDir()}, now: gc.now}
 	td.PostedAt, td.FirstPostAt = noon, noon
-	where, err := g.findLine(r, td)
+	where, _, err := g.findLine(r, td)
 	if err != nil && where != lineUnproven {
 		t.Fatal(err)
 	}

@@ -708,9 +708,9 @@ line:
   posted again, and holds no newer line back.
 
 A person's line that could not go to the session when it came keeps its place in
-company rooms, DMs and group DMs: the newer ones wait until its end is known,
-also while it has no session yet and while gc has a post of it. A line that goes
-out at once holds nothing. If gc takes a newer one and then refuses the older, the
+company rooms, DMs and group DMs: the newer ones wait until it is typed or its end
+is known, also while it has no session yet and while gc has a post of it. A line
+that goes out at once holds nothing. If gc takes a newer one and then refuses the older, the
 older lands later and says when it was written.
 
 A look reads gc's own queue (`.gc/nudges/state.json`), then the session's input
@@ -718,8 +718,60 @@ line, then its transcript. Found in the transcript, the line is delivered. Found
 nowhere, it is posted again. "Nowhere" also needs that no pasted text stands in
 the input line, that the transcript reaches back to before the post, and that
 the session has read its input since. An idle session has. A session at work
-shows it by going on after a tool result: half a minute or more after a refusal,
-eight minutes or more after a post with no known end. Otherwise the line waits.
+shows it when a turn ended a minute ago, or when it is given another queued line:
+half a minute or more after a refusal, eight minutes or more after a post with no
+known end. The end of a turn is written before the queue is taken up. A
+tool result does not show it: with a line typed at the start at the head of its
+queue, Claude Code reads nothing behind it before the first turn ends. Otherwise
+the line waits.
+
+**gc's success says that the line was typed, not that it was read.** Claude Code
+keeps typed lines in a queue while a turn runs and loses the queue at a handoff,
+and gc names a seat by a record that outlives its conversations. A person's line
+is therefore `delivered` only when the session's transcript shows it. Until then
+the receipt says `typed_not_read_yet`:
+
+- While the same conversation goes on, the line waits and is not typed a second
+  time behind the same turn. Newer lines are typed behind it.
+- When another conversation has begun, the line is posted to that one, once and
+  before newer lines, and says `You may have this already`.
+- gc's yes can also mean that it put the line into its own queue. The receipt then
+  says `waits_in_gcs_queue`. When the line still stands there after five minutes,
+  and gc had a turn's end or a new conversation to give it at, the adapter posts it
+  itself, once for each conversation. When gc does not take that post, the line is
+  tried again like any that gc refused. gc's copy can still come later.
+- When the turn ended, the transcript has gone on since the line was typed and the
+  line is not there, it is posted again. A live session can stop writing its
+  transcript and work on. Nobody can see there what it read, so its lines are typed
+  once and say `typed_and_the_transcript_is_silent`; the mail says so, and the next
+  conversation gets them.
+- A day after its first post it ends as `unknown`, with a mail. An operator's
+  redrive begins that day anew.
+
+A company bot's line keeps gc's word. So does every line for an agent other than
+Claude Code and Codex whose transcript gc serves without a single entry two minutes
+after the line was typed. A session counts as one of the two when its provider's
+name has `claude` or `codex` in it or is missing, or when it showed such a
+conversation since the adapter started. Of a Codex session the adapter knows when
+another conversation began, but not when it read its input queue: its line is typed
+once for each conversation.
+
+A line that was typed into a conversation that is over, or while there was none,
+holds newer lines back until it is posted to the next conversation, but not longer
+than the first ten minutes of that conversation. When gc refuses that post, the line
+waits like any other that gc refused, and the newer ones behind it.
+
+Three roads bring a person's line to a session. Company rooms, direct messages to
+an agent's own app and group messages keep this rule, and so does the mention-only
+road. A direct message to the switchboard app goes through gc's own inbound road:
+there the handoff carry below brings an unread line to the next conversation, and
+the observer of ingested lines mails about it after three minutes. None of this
+needs `SLACK_ACKED_DELIVERY`.
+
+With `SLACK_COMPANY_VISIBLE_ACKS` set, a message in a company room or in a direct
+message to an agent's app gets the eyes when a live session has it, in its queue or
+in a turn, and the check mark when it is read. A message that no session has gets
+no eyes.
 
 A look knows a company line by the Reply line at the end of its own reminder:
 every post of a line to one session carries the same `--turn-ref`, with the reply
@@ -771,14 +823,18 @@ three minutes on it begins like every late line, `LATE COPY, not a new message.`
 (see **Late lines** above). A copy that may be the second one ends that sentence
 with `You may have this already: look before you act on it.`
 
-When a person's line has not landed after ten minutes, or ended without landing,
-the adapter tells about it: a mail with a wake to a second reader, and a mail
-without a wake to the session itself, because its pane is what did not take the
-line. Each goes out once; a line that was still being tried is told about once
-more if it ends without landing. If the reader's mail fails, it is sent again; the
-session's follows it and is tried once. The message in Slack carries a warning
-sign until the line lands. The mail counts the lines that wait behind the late
-one and speaks for them.
+When no turn has read a person's line five minutes after it came in, or when it
+ended without landing, the adapter tells about it by a mail with a wake to a second
+reader. The mail says whether the line waits in the queue of a live session or no
+live session is known to have it. A line that the pane did not take is mailed to
+the session itself too, without a wake. A post with no known end is told about at
+ten minutes, when it is settled, and a line that waits behind an older one at
+twelve, unless the older one's mail spoke for it. Each mail goes out once, also
+after a restart; a line that was still being tried is told about once more if it
+ends without landing. If the reader's mail fails, it is sent again; the session's
+follows it and is tried once. The message in Slack carries a warning sign until the
+line lands, but not while a live session has it in its queue. The mail counts the
+lines that wait behind the late one and speaks for them.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -793,7 +849,16 @@ Known limits:
   impossible.
 - On the mention-only road outside company rooms the waiting lines are kept in
   memory only. A restart ends them. An orderly one sets the warning sign and
-  tries to send the mail; a crash does neither.
+  tries to send the mail; a crash does neither. A line that was typed and not read
+  is mailed about by the observer of ingested lines after the restart, and is not
+  posted to the next conversation. One that a later conversation had read can be
+  mailed about too, for its first copy.
+- A session whose pane shows a dialog in place of its input line, and an agent other
+  than Claude Code, count as not there until the line is read: no eyes, the warning
+  sign, and a mail that says that no live session is known to have the line.
+- Lines on the mention-only road get no eyes.
+- A line typed while a session starts, just before the first entry of its
+  transcript, can be typed a second time. That copy says so.
 - When Claude Code shortened a prompt hook's output and the transcript does not
   hold the whole of it, a look takes every line that it does not find for one that
   may stand behind the cut. The same goes for a line that the session was given

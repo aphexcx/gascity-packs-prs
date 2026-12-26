@@ -9,18 +9,26 @@ import (
 	"time"
 )
 
-// A person's line that has not landed ten minutes after it came in, or that
-// ended without landing, is told about once (gp-57rt3): by mail to a second
-// reader, who is woken, and by mail without a wake to the session itself,
-// because its pane is what did not take the line. A line told about while it
+// A person's line that no turn has read five minutes after it came in (tellAge),
+// or that ended without landing, is told about once (gp-57rt3, gp-stu6i): by mail to a
+// second reader, who is woken. A line the pane did not take is mailed to the
+// session itself too, without a wake. One that gc typed is not: it stands in the
+// session's queue, or the next conversation gets it. A line told about while it
 // was still tried is told about once more if it ends without landing. The line
-// carries a warning sign in Slack until it lands. A company bot's line is told
+// carries a warning sign in Slack until it lands, unless it stands in the queue
+// of a live conversation. A company bot's line is told
 // about in one case only, and gets no sign: it ended because it may stand in the
 // part of a prompt hook's output that the session was not given (gp-df84w).
 
 const (
 	// lateLineReader is the reader of a session without one of its own.
 	lateLineReader = "mayor"
+	// companyUnreadAge is the age from which an unread line is told about: turns
+	// of a minute or two are common, and a person waits no longer than this.
+	companyUnreadAge = 5 * time.Minute
+	// companyTypedGrace is the time a line has to show in the transcript after
+	// gc typed it, whatever its age.
+	companyTypedGrace = time.Minute
 	// lateFollowerGrace lets the mail about an older line, which names how
 	// many wait behind it, go out before a waiting line gets its own.
 	lateFollowerGrace = 2 * time.Minute
@@ -64,6 +72,16 @@ func parseLateLineReaders(raw string) (map[string]string, error) {
 	return readers, nil
 }
 
+// tellAge is the age from which a line is told about. What became of a post with
+// no known end is settled at companyLateLineAge: one mail then says how it ended.
+// A line behind an older one waits for that one's mail.
+func (td TargetDelivery) tellAge() time.Duration {
+	if td.Detail == companyDetailBehindOlderLine || (td.postUnanswered() && !td.typed() && td.RefusedAt.IsZero()) {
+		return companyLateLineAge
+	}
+	return companyUnreadAge
+}
+
 // lateTargets returns the targets somebody has to be told about now. late says
 // whether any person's line on the receipt is late, told about or not.
 func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late bool) {
@@ -71,10 +89,14 @@ func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late b
 	for _, td := range r.Targets {
 		ended := td.Status == companyTargetFailed
 		bot := isPeerKind(td.Kind)
-		if (bot && !(ended && td.BehindCut)) || td.Session == "" || (!ended && (td.Status != companyTargetPending || age < companyLateLineAge)) {
+		if (bot && !(ended && td.BehindCut)) || td.Session == "" || (!ended && (td.Status != companyTargetPending || age < td.tellAge())) {
 			continue
 		}
-		late = late || !bot
+		if td.typed() && now.Sub(td.TypedAt) < companyTypedGrace { // the next look tells more
+			late = late || r.LateWarned
+			continue
+		}
+		late = late || (!bot && !(td.typed() && td.AtSession))
 		told, behind := r.LateNoticed[td.Session], td.Detail == companyDetailBehindOlderLine
 		if told == lateToldEnded || (told == lateToldWaiting && !ended) {
 			continue
@@ -218,6 +240,7 @@ type lateLineFacts struct {
 	stopped             bool            // the adapter is done with it
 	untilRestart        bool            // its next start tries once more
 	unknown, inPane     bool
+	typed, atSession    bool   // see TargetDelivery.TypedAt and AtSession
 	behindCut           bool   // see TargetDelivery.BehindCut
 	bot                 bool   // a company bot wrote it
 	again               string // the command that posts it again
@@ -232,6 +255,7 @@ func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLi
 		stopped: td.Status == companyTargetFailed, inPane: td.MayBeInPane,
 		unknown:   strings.HasPrefix(td.Detail, companyDetailUnknownPrefix) || td.lookedFor(),
 		behindCut: td.BehindCut, bot: isPeerKind(td.Kind),
+		typed: td.typed(), atSession: td.AtSession,
 	}
 	if f.stopped {
 		f.again = fmt.Sprintf("gc slack company-redrive --receipt %s --target %s --include-failed", r.ID, td.Session)
@@ -239,10 +263,11 @@ func (g *companyGateway) lateTarget(r *IngressReceipt, td TargetDelivery) lateLi
 	return f
 }
 
-// mailLateLine sends the two mails about one line and reports whether somebody
+// mailLateLine sends the mails about one line and reports whether somebody
 // is told: the reader, who is woken, or the session itself when no other
 // reader is named for it. The session's mail follows the reader's, so a reader
-// who cannot be mailed does not fill the session's mailbox.
+// who cannot be mailed does not fill the session's mailbox. About a line that gc
+// typed there is one mail only.
 func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 	if g == nil || g.sendLateNotice == nil {
 		return false
@@ -259,6 +284,9 @@ func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 	own := !f.otherCity && slices.Contains(f.sessions, reader) // its own pane is not woken
 	n := lateNotice{To: reader, Wake: true, Key: "slack-late:" + f.id + ":" + session,
 		Subject: "Slack line has not reached " + session, Body: f.body(now)}
+	if f.typed {
+		n.Subject = "Slack line is not read yet by " + session
+	}
 	if f.stopped {
 		n.Key += ":ended"
 	}
@@ -278,7 +306,7 @@ func (g *companyGateway) mailLateLine(f lateLineFacts, now time.Time) bool {
 	if n.To, n.Wake = session, false; own {
 		return send(n)
 	}
-	if !f.otherCity {
+	if !f.otherCity && !f.typed {
 		send(n) // once: the reader knows
 	}
 	return true
@@ -290,7 +318,11 @@ func (f lateLineFacts) body(now time.Time) string {
 	if f.bot {
 		whose = "A company bot's"
 	}
-	fmt.Fprintf(&b, "%s Slack line for the session %s is not known to have reached it.\n\n", whose, f.sessions[0])
+	if f.typed {
+		fmt.Fprintf(&b, "%s Slack line for the session %s was not read by any of its turns yet.\n\n", whose, f.sessions[0])
+	} else {
+		fmt.Fprintf(&b, "%s Slack line for the session %s is not known to have reached it.\n\n", whose, f.sessions[0])
+	}
 	if written, ok := ingestionPublishTime(f.ts); ok {
 		fmt.Fprintf(&b, "Written: %s, %s ago\n", written.Format(time.RFC3339), ageInWords(now.Sub(written)))
 	}
@@ -300,6 +332,14 @@ func (f lateLineFacts) body(now time.Time) string {
 	}
 	fmt.Fprintf(&b, "Last answer: %s\n\n", f.detail)
 	switch {
+	case f.typed && f.detail == companyDetailQueued:
+		b.WriteString("It stands in gc's own queue for the session. gc gives it to the session when a turn ends. When gc misses that, the adapter posts it, before newer lines.")
+	case f.typed && f.atSession && f.detail == companyDetailSilent:
+		b.WriteString("gc typed it into a live session, whose transcript has no entry since. Nobody can see there whether the line was read. The session's next conversation gets it, before newer lines.")
+	case f.typed && f.atSession:
+		b.WriteString("It waits in the input queue of the live session, behind the turn that runs now. The session reads it when that turn ends. If the session ends first, the next one gets it, before newer lines.")
+	case f.typed:
+		b.WriteString("gc typed it, and no live session is known to have it. The next one gets it, before newer lines.")
 	case f.stopped && f.unknown:
 		b.WriteString("Nobody can say whether it landed, so it is not posted again. It holds no newer line back.")
 	case f.stopped && f.untilRestart:

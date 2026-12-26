@@ -81,7 +81,7 @@ type pasteGC struct {
 	// The sessions' transcripts: every landed text at the time it landed,
 	// after one entry of an hour before the clock's start.
 	now        func() time.Time
-	transcript string // "", "unreadable" or "starts later"
+	transcript string // "", "unreadable", "none", "starts later" or "older page unreadable"
 	entries    map[string][]pasteEntry
 	start      time.Time
 	conflict   string          // the body of a refused post; "" is a prompt that waits
@@ -94,8 +94,84 @@ type pasteGC struct {
 	postedAt   []time.Time     // of the posts
 	hooks      []hookOutput    // what every session's prompt hooks put out
 
+	// A seat's record outlives its conversations. unread names the posts gc
+	// calls a success and no turn was given; queued holds their texts until
+	// readQueue or handoff. began is when the present conversation started, zero
+	// for the first one.
+	unread   func(n int) bool
+	queued   map[string][]string
+	began    time.Time
+	gone     bool      // between two conversations: nobody is at the pane
+	stopped  bool      // the session goes on and writes no transcript any more
+	ended    time.Time // the end of the last turn, once endTurn wrote it
+	provider string    // of every session; "" is Claude Code
+	// pageFrom is when the newest page of every transcript begins, with an entry
+	// of its own; what is older stands on the page before. Zero: there is one page.
+	pageFrom time.Time
+
 	record   func(session string) int // the status of a session's own record; nil answers 404
 	onStream func(n int)              // runs when the adapter begins to wait for the end of the n-th post
+}
+
+// codexEntries writes entries as Codex does and gc serves them: no entry names
+// its conversation, and gc leaves out the ones that begin it.
+func codexEntries(messages []map[string]any) (out []map[string]any) {
+	for _, m := range messages {
+		role, text := m["type"], "an answer"
+		if role == "user" {
+			text = m["message"].(map[string]any)["content"].(string)
+		}
+		out = append(out, map[string]any{"type": "response_item", "timestamp": m["timestamp"],
+			"payload": map[string]any{"type": "message", "role": role, "content": []map[string]any{{"type": "input_text", "text": text}}}})
+	}
+	return out
+}
+
+// leave ends every session's conversation. Until handoff nobody is at the
+// panes, and gc still calls every post a success.
+func (gc *pasteGC) leave() {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	gc.gone, gc.queued = true, nil
+}
+
+// handoff ends every session's conversation, with what stood in its input
+// queue, and starts the next one.
+func (gc *pasteGC) handoff(at time.Time) {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	gc.began, gc.gone, gc.stopped, gc.queued, gc.entries = at, false, false, nil, map[string][]pasteEntry{}
+}
+
+// endTurn writes the end of the running turn. What stands in the queue is not
+// taken up yet.
+func (gc *pasteGC) endTurn(at time.Time) {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	gc.working, gc.ended = false, at
+}
+
+func (gc *pasteGC) agent() string {
+	switch gc.provider {
+	case "":
+		return "claude-example"
+	case "-": // gc names none
+		return ""
+	}
+	return gc.provider
+}
+
+// readQueue gives the sessions what stood in their input queues.
+func (gc *pasteGC) readQueue(at time.Time) {
+	gc.mu.Lock()
+	defer gc.mu.Unlock()
+	for session, texts := range gc.queued {
+		for _, text := range texts {
+			gc.landed = append(gc.landed, text)
+			gc.entries[session] = append(gc.entries[session], pasteEntry{at, text})
+		}
+	}
+	gc.queued = nil
 }
 
 // hookOutput is a prompt hook's output: shown is what the session was given of
@@ -147,6 +223,13 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if why := gc.refuse(n, session, sent.Message); why != "" {
 			gc.failed[id] = why
+		} else if gc.gone {
+			// typed at a shell
+		} else if gc.unread != nil && gc.unread(n) {
+			if gc.queued == nil {
+				gc.queued = map[string][]string{}
+			}
+			gc.queued[session] = append(gc.queued[session], sent.Message)
 		} else {
 			gc.landed = append(gc.landed, sent.Message)
 			gc.entries[session] = append(gc.entries[session], pasteEntry{gc.now(), sent.Message})
@@ -207,8 +290,14 @@ func (gc *pasteGC) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		gc.serveTranscript(w, r)
 	case r.Method == http.MethodGet && r.URL.Query().Get("peek") == "true":
-		pane := gc.pane
-		if pane == "" {
+		gc.mu.Lock()
+		pane, gone := gc.pane, gc.gone
+		gc.mu.Unlock()
+		if gone {
+			pane = "Resume this session with:\nexample --resume\n$ "
+		} else if pane == "" && gc.provider == "codex" {
+			pane = "an answer\n\n› Ask for something\n"
+		} else if pane == "" {
 			pane = emptyInputLine
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"last_output": pane})
@@ -224,8 +313,12 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	session := parts[len(parts)-2]
 	gc.mu.Lock()
 	defer gc.mu.Unlock()
-	if gc.transcript == "unreadable" {
+	if gc.transcript == "unreadable" || (gc.transcript == "older page unreadable" && r.URL.Query().Get("before") != "") {
 		http.Error(w, "no transcript", http.StatusInternalServerError)
+		return
+	}
+	if gc.transcript == "none" {
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": []any{}})
 		return
 	}
 	entry := func(i int, at time.Time, text string) map[string]any {
@@ -244,9 +337,13 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 	if gc.transcript == "starts later" {
 		first = gc.now()
 	}
+	conversation := "conversation-1"
+	if !gc.began.IsZero() {
+		first, conversation = gc.began, "conversation-of-"+gc.began.UTC().Format(time.RFC3339Nano)
+	}
 	messages := []map[string]any{entry(0, first, "an earlier turn"), answer(first)}
 	for i, e := range gc.entries[session] {
-		if !e.at.Before(first) {
+		if !e.at.Before(first) && !gc.stopped {
 			messages = append(messages, entry(i+1, e.at, e.text), answer(e.at))
 		}
 	}
@@ -254,7 +351,31 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
 			"attachment": map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "exitCode": 0, "content": h.shown, "stdout": h.whole}}, answer(h.at))
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "messages": messages})
+	if !gc.ended.IsZero() && !gc.ended.Before(first) {
+		messages = append(messages, answer(gc.ended))
+	}
+	for _, m := range messages {
+		m["sessionId"] = conversation
+	}
+	pages := map[string]any{}
+	if !gc.pageFrom.IsZero() && gc.pageFrom.After(first) {
+		var older, newest []map[string]any
+		for _, m := range append(messages, answer(gc.pageFrom)) {
+			m["sessionId"] = conversation
+			if at, _ := time.Parse(time.RFC3339Nano, m["timestamp"].(string)); at.Before(gc.pageFrom) {
+				older = append(older, m)
+			} else {
+				newest = append(newest, m)
+			}
+		}
+		if messages = older; r.URL.Query().Get("before") == "" {
+			messages, pages = newest, map[string]any{"has_older_messages": true, "truncated_before_message": "the-newest-page"}
+		}
+	}
+	if gc.provider == "codex" {
+		messages = codexEntries(messages)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": messages, "pagination": pages})
 }
 
 func (gc *pasteGC) counts() (posts, landed int) {
@@ -274,6 +395,7 @@ func newPersonRetryHarness(t *testing.T, url string, gcs ...*pasteGC) *personRet
 	t.Helper()
 	df, bf := baseDirectoryFile(), baseBindingsFile()
 	h := &personRetryHarness{companyHarness: newCompanyHarness(t, url, &df, &bf, 4), clock: time.Now().UTC().Truncate(time.Second)}
+	h.looks, h.gw.assumeRead = true, false
 	h.gw.now = h.now
 	h.gw.cfg.cityPath = t.TempDir()
 	for _, gc := range gcs {

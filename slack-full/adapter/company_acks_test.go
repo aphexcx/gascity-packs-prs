@@ -92,7 +92,7 @@ func TestAckAdmissionEyes(t *testing.T) {
 	wireAckSpy(h, spy)
 	r := admitAckReceipt(t, h, "1700000000.000900", "", ingressStatusReceived, ackStateNone)
 
-	h.gw.applyAdmissionAck(r)
+	h.gw.showArrived(r)
 
 	calls, _ := spy.snapshot()
 	if len(calls) != 1 || calls[0] != (ackCall{"reactions.add", testChannelID, r.Origin.TS, ackEmojiEyes}) {
@@ -112,7 +112,7 @@ func TestAckAdmissionRatelimitedLeavesEmpty(t *testing.T) {
 	wireAckSpy(h, spy)
 	r := admitAckReceipt(t, h, "1700000000.000901", "", ingressStatusReceived, ackStateNone)
 
-	h.gw.applyAdmissionAck(r)
+	h.gw.showArrived(r)
 	if r.AckState != ackStateNone {
 		t.Errorf("AckState = %q, want empty (ratelimited retries next attempt)", r.AckState)
 	}
@@ -204,7 +204,7 @@ func TestAckTooManyEmojiDegradesPermanently(t *testing.T) {
 	wireAckSpy(h, spy)
 	r := admitAckReceipt(t, h, "1700000000.000906", "", ingressStatusReceived, ackStateNone)
 
-	h.gw.applyAdmissionAck(r)
+	h.gw.showArrived(r)
 	if r.AckState != ackStateDegraded {
 		t.Fatalf("AckState = %q, want degraded", r.AckState)
 	}
