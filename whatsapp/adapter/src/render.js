@@ -14,7 +14,7 @@
 import { conversationRef } from './gc.js';
 import { lastFour } from './ledger.js';
 
-const MEDIA_TYPES = new Set(['image', 'document', 'audio', 'video', 'sticker']);
+export const MEDIA_TYPES = new Set(['image', 'document', 'audio', 'video', 'sticker']);
 
 // THE OWNER'S KEY (gp-g02t; the mayor's gate r4 MAJOR 1 on PR 76). One
 // function names the owner a delivery belongs to. The inbound path calls it
@@ -83,8 +83,10 @@ export function inboundAtMs(delivery) {
   return Date.parse(receivedAt(delivery));
 }
 
+// Words from outside that belong on one line: every separator and control sign
+// is a space (\s alone leaves U+0085, which ends a line, and the escape byte).
 function oneLine(value) {
-  return String(value ?? '').replace(/\s+/g, ' ').trim();
+  return String(value ?? '').replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim();
 }
 
 async function mediaText(type, message, conversationId, media) {

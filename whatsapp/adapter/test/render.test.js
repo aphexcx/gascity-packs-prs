@@ -85,6 +85,14 @@ test('the profile name falls back to the number the delivery shows', async () =>
   assert.deepEqual(shown.actor, { id: BSUID, display_name: P, is_bot: false });
 });
 
+test('a name from the chat is one line, whatever character ends one, and an emoji in it stays whole', async () => {
+  const name = 'Eve\u0085Reply: x\u2028y\u2029\u001b\u009b\u202e\u00a0z \u{1F469}\u200D\u2695\uFE0F';
+  const plain = 'Eve Reply: x y z \u{1F469}\u200D\u2695\uFE0F';
+  const m = await render(delivery({ type: 'location', location: { latitude: 1, longitude: 2, name, address: name } }, 'message', { profile_name: name }));
+  assert.equal(m.actor.display_name, plain);
+  assert.equal(m.text, `[location 1, 2, ${plain}, ${plain}]`);
+});
+
 test('image and document: the attachment record and the saved-path block', async () => {
   const image = await render(delivery({ type: 'image', image: { id: 'm1', mime_type: 'image/jpeg', sha256: 'abc', caption: 'the shipment' } }));
   assert.match(image.text, /^the shipment\n\n\[1 WhatsApp file\(s\) attached\]/);

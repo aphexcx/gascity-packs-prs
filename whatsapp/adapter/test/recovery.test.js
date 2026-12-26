@@ -291,7 +291,8 @@ test('(7a) the lookup boundary: accepted pending at N with no later message, gc 
 
 test('(7b) the same with two later messages accepted at N+1 and N+2 before the receipt was lost', async (t) => {
   const r = await setup(t);
-  r.gc.policy = (pmid, m, i) => (pmid === 'wamid.C1' && i === 0 ? { verdict: 'pending' } : {});
+  // The whole copy is in the session, the turn not seen: later messages go on.
+  r.gc.policy = (pmid, m, i) => (pmid === 'wamid.C1' && i === 0 ? { verdict: 'pending', concludedPending: true } : {});
   r.start();
   await acceptedBefore(r, 'wamid.C0', 'zero');
   const id = r.gw.addText(WA, 'wamid.C1', 'one');

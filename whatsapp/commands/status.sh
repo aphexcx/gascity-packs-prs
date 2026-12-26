@@ -41,7 +41,7 @@ printf '%s' "$WA_BODY" | jq -r '
   ((.inbound.link // {}) as $l | "Gateway link:  \($l.mode // "poll") (\($l.state // "unavailable")\(if ($l.reason // "") != "" then "; \($l.reason)" else "" end)); since \($l.since | t); last wake \($l.last_wake_at | t); wakes \($l.wakes // 0); reconnects \($l.reconnects // 0)"),
   "Last poll:     \(.inbound.last_poll_at | t)\(if (.inbound.last_poll_error // "") != "" then " (error: \(.inbound.last_poll_error))" else "" end)",
   "Entries:       \(.inbound.entries | to_entries | map("\(.key) \(.value)") | join(", ") | if . == "" then "none" else . end); acks owed \(.inbound.acks_owed)\(if (.inbound.binds_owed // 0) > 0 then " (\(.inbound.binds_owed) held for a keeper bind)" else "" end)",
-  "Dead letters:  \(.inbound.dead_letters)",
+  "Dead letters:  \(.inbound.dead_letters)\(if .inbound.dead_letters_newest_at then ", the newest given up \(.inbound.dead_letters_newest_at | t) (gc whatsapp inbound show)" else "" end)",
   "Never silent:  \(.never_silent.enabled // false); health \(.never_silent.health.state // "unknown") age \(.never_silent.health.age_seconds // "-")s \(.never_silent.health.reason // ""); owner lines \(.never_silent.owner_lines_seven_days // 0) (7 d)",
   (.never_silent.outages[]? | "  \(.cause) since \(.start), \(.conversations) conversations, \(.messages) messages; owners told \(.owners_told // 0); mail sent \(.mail_sent)"),
   "Terminal holds: \(.inbound.held | length)",

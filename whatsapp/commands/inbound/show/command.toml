@@ -1,0 +1,2 @@
+description = "Show the messages the adapter gave up on: the list, or one message by its ref with the reply command"
+run = "../../show.sh"
