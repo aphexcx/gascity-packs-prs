@@ -141,21 +141,29 @@ func TestAckedLineWithoutAnAnswerIsNotPostedBesideItsCopy(t *testing.T) {
 				city.appendEntry(conv, inConversation(t, conv, toolHookEntry(t, "given-"+conv, now, "PostToolUse", shown)))
 			}
 
-			id, tagged, _, err := m.Admit(externalInboundMessage{
-				ProviderMessageID: ts, Conversation: conversationRef{Provider: "slack", ConversationID: channel, Kind: "dm"},
-				Actor: externalActor{ID: "UEXAMPLE1", DisplayName: "Example Person"}, Text: answeredLine,
-				DedupKey: "slack-" + ts, ReceivedAt: noon, injectionStartedAt: noon,
-			}, nil, "UEXAMPLE1", "priority_user", "", "")
-			if err != nil {
-				t.Fatal(err)
+			// say is the live road: the ledger first, and a post unless its drain made it.
+			say := func(ts, text string) (id string, err error) {
+				id, tagged, _, err := m.Admit(externalInboundMessage{
+					ProviderMessageID: ts, Conversation: conversationRef{Provider: "slack", ConversationID: channel, Kind: "dm"},
+					Actor: externalActor{ID: "UEXAMPLE1", DisplayName: "Example Person"}, Text: text,
+					DedupKey: "slack-" + ts, ReceivedAt: now, injectionStartedAt: now,
+				}, nil, "UEXAMPLE1", "priority_user", "", "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				inc, running, seat, _, drained := m.PrepareLiveDispatch(context.Background(), m.resolveTargetSession(channel, ""), id)
+				if drained {
+					return id, nil
+				}
+				tagged.ackedIncarnationKey = inc
+				receipt, err := postInboundWithReceipt(cfg, tagged)
+				m.RecordDispatchResult(id, seat, inc, running, receipt, err)
+				return id, err
 			}
-			inc, running, seat, _, _ := m.PrepareLiveDispatch(context.Background(), m.resolveTargetSession(channel, ""), id)
-			tagged.ackedIncarnationKey = inc
-			receipt, err := postInboundWithReceipt(cfg, tagged)
+			id, err := say(ts, answeredLine)
 			if err == nil || posts() != 1 {
 				t.Fatalf("posts=%d err=%v, want one without an answer", posts(), err)
 			}
-			m.RecordDispatchResult(id, seat, inc, running, receipt, err)
 			for _, e := range fakeHandoffRequestEntries(before, noon) {
 				city.appendEntry(before, e)
 			}
@@ -175,21 +183,34 @@ func TestAckedLineWithoutAnAnswerIsNotPostedBesideItsCopy(t *testing.T) {
 				city.appendEntry(before, fakeAssistantEntry(before, "end", now, "end_turn"))
 				m.tick(context.Background())
 			}
-			city.setActiveConv(after)
+			// The new incarnation is there before its transcript. The line then waits for
+			// that, and stays before a newer one.
 			fakeGC.setIncarnation("inc-after")
+			m.tick(context.Background())
+			if n := posts(); n != 1 {
+				t.Fatalf("posted %d times before the next conversation could be read, want 1", n)
+			}
+			city.setActiveConv(after)
 			city.appendEntry(after, fakeUserEntry(after, "first-after", now, "an earlier turn"))
+			const newer = "1767348600.000100"
+			if _, err := say(newer, "a newer line"); err != nil {
+				t.Fatal(err)
+			}
+			if n := posts(); n != want+1 || city.extmsgPosts[n-1].ProviderMessageID != newer {
+				t.Fatalf("posted %d times with the newer line, want %d and that one last", n, want+1)
+			}
+			if !finishes {
+				given(after, 1)
+			}
 			for i := 0; i < 10; i++ {
 				now = now.Add(time.Minute)
 				m.tick(context.Background())
-				if i == 1 && posts() == 2 {
-					given(after, 1)
-				}
 			}
 			m.mu.Lock()
 			state := m.state.Entries[id].State
 			m.mu.Unlock()
-			if n := posts(); n != want || state != "acked" {
-				t.Errorf("posted %d times in all, state=%q, want %d and acked", n, state, want)
+			if n := posts(); n != want+1 || state != "acked" {
+				t.Errorf("posted %d times in all, state=%q, want %d and acked", n, state, want+1)
 			}
 		})
 	}

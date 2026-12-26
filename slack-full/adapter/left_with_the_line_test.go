@@ -252,7 +252,7 @@ func TestLineOfTheLeavingConversationOverAStopOfTheAdapter(t *testing.T) {
 					l.gc.leaves, l.gc.entries["mayor-session"] = l.clock.now().Add(-2*time.Second), []pasteEntry{}
 					l.gc.toolHooks = append(l.gc.toolHooks, hookOutput{at: l.clock.now(), shown: gcToolContext(strings.TrimSpace(l.gc.posts[0]))})
 				})
-				o = l.goOn(o, in, 3, 30*time.Second)
+				o = l.goOn(o, in, 1, 2*time.Minute) // the line stood there long before the look
 				step()
 				l.mustBeOpen(t, "on its way out", o)
 
