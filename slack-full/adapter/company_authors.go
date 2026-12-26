@@ -27,11 +27,17 @@ const (
 	// botResolveUnknown: a definitive negative (bot_not_found or deleted).
 	// Terminal for this message — the author is an unknown bot.
 	botResolveUnknown
-	// botResolveTransient: ratelimit (honor Retry-After), timeout, 5xx, or
-	// network error. The caller parks the receipt non-terminally and the
-	// sweep retries. A seat's post never ends for it; a post that names no
-	// seat ends after a few lookups (parkUnresolvedAuthor).
+	// botResolveTransient: Slack said nothing about the bot: ratelimit (honor
+	// Retry-After), timeout, 5xx, network error, or an API error about Slack
+	// itself, our token or our call. The caller parks the receipt
+	// non-terminally and the sweep retries until Slack answers; never a
+	// terminal no_delivery.
 	botResolveTransient
+	// botResolveRefused: Slack answered and will not show us this bot, as can
+	// happen with a bot of another workspace. The caller parks the receipt too,
+	// but a post that names no seat ends after a few of these answers
+	// (parkUnresolvedAuthor).
+	botResolveRefused
 )
 
 // companyBotInfo is the subset of a bots.info result the resolver keeps.
@@ -51,8 +57,8 @@ type companyAuthorResolver interface {
 }
 
 // botInfoTTL bounds how long a definitive resolution (ok or unknown) is
-// cached. Transient outcomes are never cached, so a parked receipt re-drives
-// against Slack until it resolves definitively.
+// cached. Transient and refused outcomes are never cached, so a parked receipt
+// re-drives against Slack.
 const botInfoTTL = 10 * time.Minute
 
 // botInfoResolver is the production HTTP-backed resolver: a TTL cache in
@@ -95,7 +101,8 @@ func newBotInfoResolver(token string) *botInfoResolver {
 }
 
 // Resolve returns the cached or freshly fetched identity for botID. A
-// transient outcome is returned uncached so the caller re-drives later.
+// transient or refused outcome is returned uncached so the caller re-drives
+// later.
 func (r *botInfoResolver) Resolve(botID string) (companyBotInfo, botResolveOutcome) {
 	if botID == "" {
 		return companyBotInfo{}, botResolveUnknown
@@ -127,7 +134,7 @@ func (r *botInfoResolver) Resolve(botID string) (companyBotInfo, botResolveOutco
 	call.info, call.outcome = info, outcome
 	close(call.done)
 	delete(r.inflight, botID)
-	if outcome != botResolveTransient {
+	if outcome == botResolveOK || outcome == botResolveUnknown {
 		r.cache[botID] = botInfoCacheEntry{info: info, outcome: outcome, expires: r.now().Add(r.ttl)}
 	}
 	r.mu.Unlock()
@@ -187,6 +194,10 @@ func (r *botInfoResolver) fetch(botID string) (companyBotInfo, botResolveOutcome
 		switch sr.Error {
 		case "bot_not_found":
 			return companyBotInfo{}, botResolveUnknown
+		case "access_denied", "team_access_not_granted":
+			// The two errors of bots.info that speak of the thing asked for and
+			// not of Slack, our token or our call.
+			return companyBotInfo{}, botResolveRefused
 		case "ratelimited", "rate_limited", "internal_error", "service_unavailable", "fatal_error":
 			return companyBotInfo{}, botResolveTransient
 		default:
@@ -227,7 +238,7 @@ type companyAuthorResolution struct {
 // resolveCompanyAuthor resolves a bot-authored message to its registered
 // directory agent, applying the corroboration checklist. A definitive
 // mismatch collapses to an unknown bot (fail-closed). A transient bots.info
-// failure surfaces so the caller can park the receipt.
+// failure and a refusal surface so the caller can park the receipt.
 func resolveCompanyAuthor(resolver companyAuthorResolver, dir *CompanyDirectory, msg CompanyMessage) companyAuthorResolution {
 	if dir == nil {
 		return companyAuthorResolution{Outcome: botResolveUnknown}
@@ -248,10 +259,8 @@ func resolveCompanyAuthor(resolver companyAuthorResolver, dir *CompanyDirectory,
 
 	info, outcome := resolver.Resolve(msg.BotID)
 	switch outcome {
-	case botResolveTransient:
-		return companyAuthorResolution{Outcome: botResolveTransient}
-	case botResolveUnknown:
-		return companyAuthorResolution{Outcome: botResolveUnknown}
+	case botResolveTransient, botResolveRefused, botResolveUnknown:
+		return companyAuthorResolution{Outcome: outcome}
 	}
 
 	// botResolveOK — corroborate against the directory and the event.
