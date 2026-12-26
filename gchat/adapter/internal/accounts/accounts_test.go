@@ -167,6 +167,133 @@ func TestTheAccountItIsMeantForTellsIt(t *testing.T) {
 	}
 }
 
+// hears is two with both services ready for the next message.
+func hears(t *testing.T) (first, second *Book) {
+	t.Helper()
+	first, second = two(t)
+	for b, a := range map[*Book]Account{first: account("one", "users/1"), second: account("two", "users/2")} {
+		a.Heard, a.Free = time.Now(), time.Now()
+		if err := b.Announce(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return first, second
+}
+
+// Google does not keep the order of two messages, and each service has one in
+// hand at a time.
+func TestTwoLinesAtOnceAreEachToldByTheAccountTheyTag(t *testing.T) {
+	t.Parallel()
+	first, second := hears(t)
+	forFirst := Message{Name: "spaces/room/messages/a", Tagged: []string{"users/1"}}
+	forSecond := Message{Name: "spaces/room/messages/b", Tagged: []string{"users/2"}}
+	var mu sync.Mutex
+	told := map[string][]string{}
+	var both sync.WaitGroup
+	for _, s := range []struct {
+		book  *Book
+		self  string
+		queue []Message
+	}{{first, "users/1", []Message{forSecond, forFirst}}, {second, "users/2", []Message{forFirst, forSecond}}} {
+		both.Go(func() {
+			for deadline := time.Now().Add(20 * time.Second); len(s.queue) > 0 && time.Now().Before(deadline); {
+				m := s.queue[0]
+				s.queue = s.queue[1:]
+				tells, err := s.book.Tell(context.Background(), m, s.self, s.book.Peers())
+				if errors.Is(err, ErrLeft) {
+					s.queue = append(s.queue, m) // Google brings it again
+				} else if tells {
+					mu.Lock()
+					told[m.Name] = append(told[m.Name], s.self)
+					mu.Unlock()
+				}
+			}
+			if len(s.queue) > 0 {
+				t.Errorf("%s never settled %d messages", s.self, len(s.queue))
+			}
+		})
+	}
+	both.Wait()
+	if !slices.Equal(told[forFirst.Name], []string{"users/1"}) || !slices.Equal(told[forSecond.Name], []string{"users/2"}) {
+		t.Fatalf("told by %v", told)
+	}
+}
+
+func TestWhoseLineATaggedOneIsWhileItsAccountDoesNotTakeIt(t *testing.T) {
+	const theirs, both, nobody = "users/2", "users/1 users/2", ""
+	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	for _, tc := range []struct {
+		name   string
+		tagged string
+		heard  time.Time
+		spaces []string
+		left   bool
+	}{
+		{"it hears", theirs, ago(0), []string{"spaces/room"}, true},
+		{"it is busy with a line for a minute and a half", theirs, ago(90 * time.Second), []string{"spaces/room"}, true},
+		{"it hangs, or is signed out, for more than two minutes", theirs, ago(stale + time.Second), []string{"spaces/room"}, false},
+		{"its adapter says nothing of it", theirs, time.Time{}, []string{"spaces/room"}, false},
+		{"it is not in the room", theirs, ago(0), []string{"spaces/other"}, false},
+		{"the line tags both", both, ago(0), []string{"spaces/room"}, true},
+		{"the line tags nobody", nobody, ago(0), []string{"spaces/room"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			asked, other := two(t)
+			self, meant := "users/1", account("two", "users/2")
+			if tc.tagged != theirs { // these are the first account's, so the second one asks
+				asked, other = other, asked
+				self, meant = "users/2", account("one", "users/1")
+			}
+			meant.Heard, meant.Free, meant.Spaces = tc.heard, tc.heard, tc.spaces
+			if err := other.Announce(meant); err != nil {
+				t.Fatal(err)
+			}
+			asked.silent[other.service] = time.Now() // the three seconds have run out
+			m := Message{Name: message, Tagged: strings.Fields(tc.tagged)}
+			if tc.tagged == both {
+				tc.left = false // either name is right
+			}
+			told, err := asked.Tell(t.Context(), m, self, asked.Peers())
+			if left := errors.Is(err, ErrLeft); left != tc.left || told == tc.left {
+				t.Fatalf("told %v, %v; want it left to the other: %v", told, err, tc.left)
+			}
+		})
+	}
+}
+
+// It had nothing in hand for two minutes and did not take the line: Google does
+// not bring it there, as after it was taken out of the room.
+func TestALineTheTaggedAccountDoesNotHearOfIsTold(t *testing.T) {
+	t.Parallel()
+	first, second := hears(t)
+	m := Message{Name: message, Tagged: []string{"users/2"}}
+	start := time.Now()
+	for _, step := range []struct {
+		after, free time.Duration
+		left        bool
+	}{{0, 0, true}, {time.Minute, 50 * time.Second, true}, {4 * time.Minute, stale - time.Second, true}, {5 * time.Minute, stale + time.Second, false}} {
+		first.now = func() time.Time { return start.Add(step.after) }
+		first.silent[second.service] = first.now()
+		a := account("two", "users/2")
+		a.Heard, a.Free = start.Add(step.after), start.Add(step.free)
+		if err := second.Announce(a); err != nil {
+			t.Fatal(err)
+		}
+		peers := first.Peers()
+		for i := range peers {
+			peers[i].seen = first.now()
+		}
+		told, err := first.Tell(t.Context(), m, "users/1", peers)
+		if errors.Is(err, ErrLeft) != step.left || told == step.left {
+			t.Fatalf("after %s, the other free at %s: told %v, %v", step.after, step.free, told, err)
+		}
+	}
+	if len(first.left) != 0 {
+		t.Fatalf("it still keeps %v", first.left)
+	}
+}
+
 // A message for nobody, seen by the second account first.
 func TestTheSecondAccountLeavesAnOpenMessageToTheFirst(t *testing.T) {
 	open := Message{Name: message, Thread: thread}

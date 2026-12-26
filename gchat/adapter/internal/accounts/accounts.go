@@ -71,6 +71,12 @@ type Account struct {
 	// past. It is stopped for a second one that was refused or ended with an
 	// error: that one keeps its file, by which gc gchat auth --account finds it.
 	Idle string `json:"idle,omitempty"`
+	// Heard is when the service was last ready for a message: signed in, its
+	// subscription active, and no longer than since then at work on one line.
+	// Free is when it last had none in hand. An adapter from before these says
+	// neither.
+	Heard time.Time `json:"heard,omitzero"`
+	Free  time.Time `json:"free,omitzero"`
 
 	seen time.Time
 }
@@ -91,7 +97,12 @@ type Book struct {
 	writtenT time.Time
 	pruned   time.Time
 	silent   map[string]time.Time // service: when a wait for it last ran out
+	left     map[string]time.Time // message left to the account it tags: since when
 }
+
+// ErrLeft says that a message is another account's, which has not taken it yet:
+// not told, not settled, to be asked about again.
+var ErrLeft = errors.New("accounts: the message is left to the account it tags")
 
 // Open names the folder; it makes nothing. warn takes a fixed sentence.
 func Open(city, service string, warn func(string)) *Book {
@@ -101,7 +112,7 @@ func Open(city, service string, warn func(string)) *Book {
 	if service == "" {
 		service = DefaultService
 	}
-	return &Book{dir: filepath.Join(city, ".gc", "gchat-accounts"), service: service, now: time.Now, warn: warn, silent: map[string]time.Time{}}
+	return &Book{dir: filepath.Join(city, ".gc", "gchat-accounts"), service: service, now: time.Now, warn: warn, silent: map[string]time.Time{}, left: map[string]time.Time{}}
 }
 
 // First reports whether this is the gchat pack's own service.
@@ -277,7 +288,7 @@ type Message struct {
 // message, and settles it for good: every later edit, deletion or repeated
 // delivery of the message gets the same answer. The account it is meant for
 // tells it (see meantFor). When that one does not ask in time, this one tells
-// it. A folder that cannot be written
+// it, or says ErrLeft (see leaves). A folder that cannot be written
 // never costs a message: then it is told, perhaps twice.
 func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account) (bool, error) {
 	space, id, ok := split(m.Name)
@@ -286,29 +297,58 @@ func (b *Book) Tell(ctx context.Context, m Message, self string, peers []Account
 	}
 	path := "told/" + space + "/" + id
 	if teller := b.read(path); teller != "" {
+		b.settled(m.Name)
 		return b.mine(teller, peers), nil
 	}
-	if meant := b.meantFor(m, self, peers); meant != nil && !b.isSilent(meant.Service) {
-		for deadline := b.now().Add(yieldFor); b.now().Before(deadline); {
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-time.After(step):
+	if meant := b.meantFor(m, self, peers); meant != nil {
+		if !b.isSilent(meant.Service) {
+			for deadline := b.now().Add(yieldFor); b.now().Before(deadline); {
+				select {
+				case <-ctx.Done():
+					return false, ctx.Err()
+				case <-time.After(step):
+				}
+				if teller := b.read(path); teller != "" {
+					return b.mine(teller, peers), nil
+				}
 			}
-			if teller := b.read(path); teller != "" {
-				return b.mine(teller, peers), nil
-			}
+			b.mu.Lock()
+			b.silent[meant.Service] = b.now()
+			b.mu.Unlock()
 		}
-		b.mu.Lock()
-		b.silent[meant.Service] = b.now()
-		b.mu.Unlock()
+		if b.leaves(m, self, *meant) {
+			return false, ErrLeft
+		}
 	}
+	b.settled(m.Name)
 	teller, err := b.claim(path, b.service)
 	if err != nil {
 		b.warn("the shared accounts folder cannot be written; a message two accounts see can be told twice")
 		return true, nil
 	}
 	return b.mine(teller, peers), nil
+}
+
+// leaves reports whether a message that nobody has told yet stays with the
+// account it tags: an answer under the wrong name is worse than a late one. It
+// does while that account hears and is in the room. One that had nothing in hand
+// for as long as stale since this one first saw the message does not hear of it,
+// as after it was taken out of a room that its list still names.
+func (b *Book) leaves(m Message, self string, to Account) bool {
+	space, _, _ := strings.Cut(m.Name, "/messages/")
+	now := b.now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	since, seen := b.left[m.Name]
+	if !seen {
+		since = now
+	}
+	if !slices.Contains(m.Tagged, to.UserID) || slices.Contains(m.Tagged, self) || !slices.Contains(to.Spaces, space) ||
+		now.Sub(to.Heard) > stale || to.Free.Sub(since) > stale {
+		return false
+	}
+	b.left[m.Name] = since
+	return true
 }
 
 // mine also takes over from a service that is no longer in the folder, and not
@@ -383,6 +423,12 @@ func (b *Book) Wrote(message, thread string, at time.Time) {
 	if err != nil {
 		b.warn("the shared accounts folder cannot be written; an answer can go out by the other account")
 	}
+}
+
+func (b *Book) settled(message string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.left, message)
 }
 
 func (b *Book) isSilent(service string) bool {

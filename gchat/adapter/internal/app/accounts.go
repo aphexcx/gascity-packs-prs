@@ -23,6 +23,7 @@ func (a *application) self() accounts.Account {
 	if a.waits {
 		self.Idle = accounts.Waiting
 	}
+	self.Heard, self.Free = a.hears(time.Now())
 	if c := a.chatClient.Load(); c != nil {
 		self.UserID = c.IdentityUserID()
 	}
@@ -42,6 +43,23 @@ func (a *application) self() accounts.Account {
 		}
 	}
 	return self
+}
+
+// hears is when this service was last ready for a message, and when it last had
+// none in hand. The loop that writes both down also lives while the service is
+// signed out or a delivery hangs, so neither time moves then. They go by half
+// minutes, so that the file is not written at every look.
+func (a *application) hears(now time.Time) (heard, free time.Time) {
+	if a.s.Health().State == "ready" {
+		a.heard = now
+		if since := a.inHand.Load(); since != 0 {
+			a.heard = time.Unix(0, since)
+		} else {
+			a.free = now
+		}
+	}
+	step := 6 * a.accountsTick()
+	return a.heard.UTC().Truncate(step), a.free.UTC().Truncate(step)
 }
 
 // alone is how far back the first service writes down what it did before it met

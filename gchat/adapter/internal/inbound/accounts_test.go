@@ -3,6 +3,7 @@ package inbound
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -242,6 +243,29 @@ func TestARoomOnMentionsLeavesTheMessageToTheOther(t *testing.T) {
 	handle(t, second, event("b", "message.created", message()))
 	check(t, first, second, "second: hello")
 	if c := first.l.Changes[messageName]; c.Reason != "wake_policy" {
+		t.Fatalf("recorded as %+v", c)
+	}
+}
+
+func TestALineForABusyAccountIsPutBack(t *testing.T) {
+	first, second := pair(t)
+	if err := second.opts.Accounts.Announce(accounts.Account{Name: "second", UserID: otherIdentity, Subscription: otherIdentity, Spaces: []string{space}, Heard: time.Now(), Free: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	m := message()
+	m.Annotations = tags(otherIdentity)
+	ev := event("a", "message.created", m)
+	if out, err := first.p.Handle(t.Context(), ev); out != puller.Nack || !errors.Is(err, accounts.ErrLeft) {
+		t.Fatalf("not put back: %v %v", out, err)
+	}
+	if c := first.l.Changes[m.Name]; c != nil {
+		t.Fatalf("settled: %+v", c)
+	}
+	check(t, first, second)
+	handle(t, second, event("b", "message.created", m)) // it is done with the other line
+	handle(t, first, ev)                                // and Google brings this one again
+	check(t, first, second, "second: hello")
+	if c := first.l.Changes[m.Name]; c == nil || c.Cause != causeOtherAccount {
 		t.Fatalf("recorded as %+v", c)
 	}
 }

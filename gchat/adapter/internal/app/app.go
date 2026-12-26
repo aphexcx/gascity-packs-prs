@@ -84,6 +84,8 @@ type application struct {
 	neverSilent           *neversilent.Engine
 	loaded                atomic.Bool
 	lastEvent             atomic.Int64
+	inHand                atomic.Int64 // since when the message in hand is, or 0
+	heard, free           time.Time    // guarded by announceMu; see hears
 	gcDown                atomic.Bool
 	registrationMu        sync.Mutex
 	registrationNeeded    atomic.Bool

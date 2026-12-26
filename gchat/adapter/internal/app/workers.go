@@ -236,6 +236,8 @@ func (a *application) pull(ctx context.Context, pc *pubsub.Client, m *events.Man
 	consecutiveCredentials := 0
 	handler := func(ctx context.Context, ev *puller.Event) (puller.Outcome, error) {
 		a.lastEvent.Store(time.Now().UnixNano())
+		a.inHand.Store(time.Now().UnixNano())
+		defer a.inHand.Store(0)
 		if strings.HasPrefix(ev.Type, "google.workspace.events.subscription.") {
 			if err := m.HandleLifecycle(ctx, ev.Type); err != nil {
 				a.log.Warn("lifecycle reconciliation pending", "cause", safeReason("retry scheduled", err))
