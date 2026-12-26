@@ -95,7 +95,7 @@ func TestMinimalInbounds(t *testing.T) {
 			if !strings.Contains(m.Text, m.Actor.ID) {
 				t.Fatal("sender id missing from reminder")
 			}
-			for _, bad := range []string{"Thread context", "buffered context must not appear", "full reply how-to", "--body-file", "read-only"} {
+			for _, bad := range []string{"Thread context", "buffered context must not appear", replyHelpMarker, "--body-file", "read-only"} {
 				if strings.Contains(m.Text, bad) {
 					t.Fatalf("unexpected %q", bad)
 				}

@@ -1,5 +1,128 @@
 # Changelog
 
+## Unreleased (gp-a0re2)
+
+- A voice note that got no words is no longer sent to the transcription service
+  at every try of its message. While a session could not be typed into, that was
+  about once a minute for up to 24 hours. It is now asked for once, and once more
+  after 15 minutes if the message still waits; the answer is kept over a restart.
+  The same with `voice-text` and with ElevenLabs.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The gateway is not touched.
+
+## Unreleased (order and old receipts)
+
+- Two messages of one chat no longer change places. gc answers most posts with
+  `pending` and says a moment later whether the message was typed. The adapter
+  let the next message go on that first answer, so it could land before one that
+  was held or failed and had to be tried again. It now waits until gc has said
+  what became of the first. While a message waits, it reads that every second
+  for the first minute, and less often after that.
+- A waiting message has its own 24 hours. They used to begin with the first
+  message's, so a chat that gc could not type into for a day lost all its
+  messages at once. A message also gets one more try after a time without any,
+  for example when the box was off for a day.
+- After a try with a lost answer, gc's receipt of the try before it is no longer
+  taken for this one's. The adapter used to send a third copy on it, without the
+  mark, or gave the message up as unrouted although it had arrived. It now reads
+  the session's log, and without a find there sends the one marked copy.
+- With `NEVER_SILENT` on, the owner is not told at once that a message failed
+  when an earlier copy of it may have arrived.
+- `gc whatsapp inbound show` reads a line that the first version of the adapter
+  gave up, with its conversation. It also takes out the signs that turn the
+  reading direction of a line.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The gateway is not touched.
+
+## Unreleased (failed messages)
+
+- A message gc says failed, with nothing typed, is tried again until it lands
+  or 24 hours have passed, as a held one is. Until now it was given up after
+  four tries in 21 seconds, so a session that took longer to restart lost it.
+  For both the 24 hours now count from gc's first answer, not from the first
+  post, so a gc that was away for a day still gets its tries once it answers
+  failed or held. While it answers pending they count from the first post, as
+  before: after a day away, such a message can be given up within seconds.
+  A copy that landed in part keeps its bound of three repeats, and tries that
+  typed nothing do not count towards it.
+- The owner sees no blue ticks on such an answer, and one read receipt for a
+  message however often it is tried. A gc that answers each try with pending
+  used to cause one a try while it held a message.
+- With `NEVER_SILENT` on, the owner hears of a failing message after three
+  minutes, no longer after 21 seconds, and not at all when it lands before.
+- A message given up after a day can be past the 24-hour reply window. The
+  mail, `gc whatsapp inbound show` and the skill now say so, and what to do.
+- `gc whatsapp inbound show` prints each line of a message after `> ` and
+  without control characters, finds a saved file in the folder the adapter's
+  env file names, and offers no reply to a notice.
+- A file name, a profile name and a place's name from the chat stay on one line,
+  in the message and in `inbound show`. A line end or a control sign in one
+  could pass for a line of the command. A file name that holds such a sign is
+  now saved without it; for one saved before, `inbound show` says how to open it.
+- The mail lists notices apart from messages, and one line with an unreadable
+  time no longer stops it.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The gateway is not touched.
+
+## Unreleased (held messages)
+
+- gc's answer `held` is understood: the session's input line already held text,
+  gc typed nothing and asks for the message to be kept. Until now the adapter
+  took it for no answer, tried once more and gave the message up, about 80
+  seconds after it came, and nobody was told. It now keeps the same copy and
+  tries again, at most a minute apart, until it lands or 24 hours have passed.
+  Later messages of the conversation wait behind it, in order.
+- The marked copy is tried again the same way when gc could not type it. One
+  failed try used to end it.
+- A message the adapter gives up on is told to the assistant, once: one mail
+  for all given up together, the ones that never arrived first. The new
+  `gc whatsapp inbound show` prints such a message and its reply command.
+- The dead-letter line keeps gc's last word (`last_step`) and whether a copy
+  may have reached the session (`reached`).
+- `gc whatsapp status` says when the newest message was given up.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The dead letters it already holds are not mailed. The gateway is not
+touched.
+
+## Unreleased (gp-5ohlp)
+
+- A message gc still calls pending no longer waits for gc alone, so a handoff
+  no longer brings back what the mayor had read. The adapter looks at the
+  session's log once a minute and settles the message at the first find. The
+  mayor's delivered reply or reaction that names the message settles it too.
+- A message that reached no session still comes again, once, with its mark.
+  What counts as proof in the log is unchanged.
+- Still open: a message taken in the middle of a turn is not in gc's
+  transcript answer. Only a reply with `--reply-to` or a reaction settles it.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The gateway is not touched.
+
+## Unreleased (gp-dlr3)
+
+- The skill and the prompt fragment now give one first answer to an owner:
+  a reaction at once, and words such as "on it" only when the reaction is
+  refused. The older line that asked for words, even if only "on it", is
+  gone.
+
+## Unreleased (dy-senwnr)
+
+- A voice note can arrive with its words from the machine's own command,
+  `~/.local/bin/voice-text`. It is asked only when the command is there and
+  the city's `CLAUDE.md` holds the line that begins
+  `# BEGIN teale voice notes`; both are read at each note. When it gives no
+  words, the message carries its reason and no second service gets the
+  recording; the same when a file that cannot be read leaves it open whether
+  both hold. Any other city works as before, ElevenLabs included.
+- The skill sends a mayor whose note was not transcribed to the city's own
+  rule for voice notes, where there is one.
+
+No migration. No deployment is included in this change.
+
 ## Unreleased (gp-s0eb8)
 
 - The gateway takes an invite code the way people send it: six digits with a

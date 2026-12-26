@@ -97,6 +97,15 @@ func TestARestartInsideTheOutageSendsNothing(t *testing.T) {
 	}
 }
 
+// The sign-in is fine here. The mail must not send anybody to sign in again.
+func TestTheNoticeNamesAnApprovalWiderThanTheList(t *testing.T) {
+	r := &recorder{}
+	newNotifier(t, filepath.Join(t.TempDir(), "state.json"), r).Refused(context.Background(), "scope_exceeds_setting")
+	if r.count() != 1 || !strings.Contains(r.all[0].message, "consent is wider than the box's own list of permissions") {
+		t.Fatalf("%+v", r.all)
+	}
+}
+
 func TestAFailedSendIsRetriedAtTheNextRefusal(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	r := &recorder{fail: errors.New("gc down")}

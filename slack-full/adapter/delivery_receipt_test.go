@@ -18,13 +18,12 @@ import (
 
 // Coverage for the delivery-receipt gate (gp-32q, pc_2e2378b9918e).
 //
-// Live shape being defended: 8/28 04:08Z, C0EXAMPLE14 ts
-// 1700010180.000100 — a bot-mention twin pair where the winning twin
-// posted 867 chars, gc answered 2xx, the session received only the
-// reply boilerplate tail, and the parked twin then logged "channel copy
-// already delivered by same-ts twin — skipping channel post". The
-// claim's verdict must come from gc vouching for the last hop, not from
-// the 2xx.
+// Live shape being defended: 8/28 04:08Z, one message in one channel — a
+// bot-mention twin pair where the winning twin posted 867 chars, gc
+// answered 2xx, the session received only the reply boilerplate tail,
+// and the parked twin then logged "channel copy already delivered by
+// same-ts twin — skipping channel post". The claim's verdict must come
+// from gc vouching for the last hop, not from the 2xx.
 
 // --- parser + verdict --------------------------------------------------------
 
@@ -374,11 +373,10 @@ func TestParseDeliveryReceipt_InvalidCountsAreNotCounts(t *testing.T) {
 }
 
 // THE MAYOR'S 05:39Z REPRODUCTION, 2026-08-28 (bead test vector).
-// C0EXAMPLE21 ts=1700010240.000100: a 223-byte founder message reached
-// the session as 134 bytes — 89 eaten off the HEAD, tail byte-exact,
-// cut mid-word ("representation|s"). It read as a complete sentence
-// starting mid-thought, which is the real severity: not visibly missing
-// text, but plausible-looking corrupted text that gets acted on. A
+// A 223-byte founder message reached the session as 134 bytes — 89 eaten
+// off the HEAD, tail byte-exact, cut mid-word. It read as a complete
+// sentence starting mid-thought, which is the real severity: not visibly
+// missing text, but plausible-looking corrupted text that gets acted on. A
 // receipt that only attested ARRIVAL would have called this delivered.
 func TestDeliveryReceipt_MayorReproduction_CompletenessNotArrival(t *testing.T) {
 	const (

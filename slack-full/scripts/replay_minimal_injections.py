@@ -24,7 +24,7 @@ HELP = re.compile(r"\[channel [^\n]+full reply how-to.*?To react: [^\n]+", re.S)
 CONTEXT = re.compile(r"Thread context(?::| \()[^\n]*\n.*?\n---\n\n", re.S)
 
 
-def sinan(text, compact=False):
+def shorten(text, compact=False):
     text = re.sub(r"\[slack thread_ts=[^\n]+\]\n", "", text)
     text = text.replace("[thread reply — reply with --thread-ts ", "[reply in thread ")
     text = re.sub(r"(Thread context: \d+ earlier messages? already delivered) \(newest ts [^)]+\) — not re-quoted\.", r"\1.", text)
@@ -35,13 +35,13 @@ def sinan(text, compact=False):
 
 def unit(body, channel, sender, ts, thread, is_bot=False):
     body = HELP.sub("", body)
-    preamble = "".join(sinan(m[0]) for m in CONTEXT.finditer(body))
+    preamble = "".join(shorten(m[0]) for m in CONTEXT.finditer(body))
     body = CONTEXT.sub("", body)
     body = re.sub(r"\[slack thread_ts=[^\n]+\]\n", "", body)
     anchor = ""
     match = re.search(r"\[(?:thread reply|reply in thread)[^\n]+\]\n", body)
     if match:
-        anchor = sinan(match[0]).rstrip("\n")
+        anchor = shorten(match[0]).rstrip("\n")
         body = body[:match.start()] + body[match.end():]
     if is_bot:
         # Immediate peer delivery is itself the new payload. Retain its text;
@@ -85,7 +85,7 @@ def peer_row(u):
 
 def prepare(rows, *, peer_parity=True):
     outputs = []
-    counts = dict(blocks=0, members=0, batches=0, baseline_bytes=0, sinan_full_bytes=0, sinan_compact_bytes=0,
+    counts = dict(blocks=0, members=0, batches=0, baseline_bytes=0, short_bytes=0, short_compact_bytes=0,
                   peer_arrivals=0, peer_rider_bytes=0)
     for index, row in enumerate(rows):
         text = row["text"]
@@ -116,8 +116,8 @@ def prepare(rows, *, peer_parity=True):
         counts["blocks"] += 1
         counts["members"] += len(units)
         counts["baseline_bytes"] += len(text.encode())
-        counts["sinan_full_bytes"] += len(sinan(text).encode())
-        counts["sinan_compact_bytes"] += len(sinan(text,True).encode())
+        counts["short_bytes"] += len(shorten(text).encode())
+        counts["short_compact_bytes"] += len(shorten(text,True).encode())
         suffix = g["foot"] + "reply-to " + (g["thread"] or g["ts"]) + "\n</system-reminder>"
         outputs.append(dict(head=g["head"], foot=suffix, units=units, day=row.get("timestamp", "")[:10]))
     return outputs, counts

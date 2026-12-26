@@ -37,6 +37,7 @@ type inboundJournal struct {
 	coverageDays        map[string]string  // latest self-contained source for each message/target pair
 	attemptWriteHook    func(string) error // crash-boundary injection; nil in production
 	onSessionAct        func(ingestionSessionAct)
+	channelDeliveries   map[string]channelDelivery // the last delivery of each channel
 }
 
 type inboundJournalRecord struct {
@@ -50,7 +51,9 @@ type inboundJournalRecord struct {
 	TargetSessions     []string                 `json:"target_sessions,omitempty"`
 	HandoffSessions    []string                 `json:"handoff_sessions"`
 	QueuedSessions     []string                 `json:"queued_sessions,omitempty"` // handoffs gc answered pending with nothing landed (gp-ffcs)
+	AllNamed           bool                     `json:"all_named,omitempty"`       // TargetSessions are all sessions of the room: every row of gc's conclusion has a name (gp-b0mbb)
 	CanonicalSessionID string                   `json:"canonical_session_id,omitempty"`
+	Conversation       string                   `json:"conversation,omitempty"` // the session's, when the line was last looked for (endedProof)
 	IncarnationKey     string                   `json:"incarnation_key,omitempty"`
 	Bytes              int                      `json:"bytes"`
 	Mode               string                   `json:"mode"`
@@ -61,6 +64,7 @@ type inboundJournalRecord struct {
 	UnseenWindows      []injectionWindow        `json:"-"` // recomputed for mail; never replaces durable membership
 	PayloadSHA256      string                   `json:"payload_sha256,omitempty"`
 	ProofKind          string                   `json:"proof_kind,omitempty"`
+	Lane               string                   `json:"lane,omitempty"` // the lane that looks for the line itself (laneWatches)
 	DeliveredAt        time.Time                `json:"delivered_at,omitempty"`
 	StartedAt          time.Time                `json:"started_at,omitempty"`
 	Evidence           *ingestionEvidence       `json:"ingestion_evidence,omitempty"`
@@ -83,7 +87,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 	r := inboundJournalRecord{Channel: msg.Conversation.ConversationID, ThreadTS: msg.ReplyToMessageID, MessageTS: msg.ProviderMessageID, Target: msg.ExplicitTarget, Bytes: len(msg.Text), Mode: cfg.injectionMode, ReceiptID: receipt.id, Status: receipt.status, Windows: msg.injectionWindows, HandoffSessions: []string{}}
 	r.StartedAt = msg.injectionStartedAt
 	r.OriginalReceiptID = msg.originalReceiptID
-	r.IncarnationKey = msg.ackedIncarnationKey
+	r.IncarnationKey, r.Lane = msg.ackedIncarnationKey, msg.injectionLane
 	r.Provider = msg.Conversation.Provider
 	if r.Provider == "" {
 		r.Provider = cfg.provider
@@ -98,7 +102,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 	if msg.injectionDirect {
 		r.ProofKind, payload = "session", msg.Text
 	}
-	r.PayloadSHA256 = ingestionDigest(payload)
+	r.PayloadSHA256 = lineDigest(payload)
 	r.Phase = "accepted"
 	if len(phase) > 0 {
 		r.Phase = phase[0]
@@ -134,6 +138,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 			}
 		}
 	}
+	r.AllNamed = r.Phase == "concluded" && !msg.injectionDirect && len(r.TargetSessions) > 0 && len(r.TargetSessions) == len(receipt.members)
 	if len(r.Windows) == 0 {
 		r.Windows = []injectionWindow{{MessageTS: r.MessageTS, ThreadTS: r.ThreadTS, Known: cfg.minimalInjection()}}
 	}
@@ -232,6 +237,7 @@ func (j *inboundJournal) append(r inboundJournalRecord) error {
 	if r.SessionAct != nil {
 		j.cacheSessionActLocked(*r.SessionAct)
 	}
+	j.noteChannelSessionsLocked(r)
 	if r.AlertBatch != nil {
 		switch r.Phase {
 		case "ingestion_batch":

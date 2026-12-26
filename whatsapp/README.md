@@ -90,7 +90,7 @@ points at all of them.
 | `pack.toml` | one `proxy_process` service, `whatsapp`, private, `./adapter/run.sh`, health `/healthz` |
 | `city-fragment.toml` | `[[extmsg.default_route]] provider "whatsapp" agent "mayor"` (pack.toml cannot carry extmsg config) |
 | `adapter/` | Node 20+, plain `fetch`, no package dependency; the held link needs a built-in WebSocket, and a box without one polls; `run.sh` sources the env file and execs `node src/index.js` |
-| `commands/` | `gc whatsapp publish`, `invite`, `consent`, `hours`, `enroll`, `status`, `inbound resolve`, `inbound clear-gap` |
+| `commands/` | `gc whatsapp publish`, `invite`, `consent`, `hours`, `enroll`, `status`, `inbound show`, `inbound resolve`, `inbound clear-gap` |
 | `doctor/` | nine rows: env, dependencies, runtime, gateway, deadletters, held, restore, probes, keeper |
 | `tests/test_pack.py` | discovery, every doctor row failing closed, the verbs against a fake adapter |
 | `gateway/` | the Cloudflare Worker that holds the Meta keys (bead A's; not part of this pack's box side) |
@@ -124,7 +124,28 @@ at the adapter directory; a missing selected file never falls back to another.
 | `WHATSAPP_UPDATE_LANGUAGE` | the update template's language, default `en_US` |
 | `WHATSAPP_OUTBOUND_ROOTS` | allowed absolute directories for outbound files and caption files, separated by the platform path delimiter (`:` on the city boxes); default the city directory and inbound media store. An explicit empty/invalid list fails closed. Denied secret/key paths always remain denied. |
 | `WHATSAPP_MEDIA_DIR`, `WHATSAPP_MEDIA_MAX_BYTES`, `WHATSAPP_MEDIA_QUOTA_BYTES`, `WHATSAPP_MEDIA_MIN_FREE_BYTES`, `WHATSAPP_MEDIA_DOWNLOAD_TIMEOUT_MS`, `WHATSAPP_TRANSCRIBE_TIMEOUT_MS` | the inbound media store (default `<city>/.gc/whatsapp-media/inbound`) and its limits |
-| `ELEVENLABS_API_KEY` | optional Scribe key for voice notes (falls back to `~/.config/elevenlabs/api-key`; without one a voice note is saved and marked not transcribed) |
+| `ELEVENLABS_API_KEY` | optional Scribe key for voice notes (falls back to `~/.config/elevenlabs/api-key`; without one a voice note is saved and marked not transcribed); not used on a city whose voice notes are switched on, below |
+
+**Voice notes by the machine's own command.** The adapter hands every audio
+file to `~/.local/bin/voice-text` when two things hold: the command is there,
+and the city's `CLAUDE.md` has a line that begins `# BEGIN teale voice notes`.
+Put the line in only after the owner knows that a service writes the notes
+out; taking it out switches back. Both are read at each note, so neither way
+needs a restart. The command gets the file's path and prints one JSON line with
+`text`, exit 0; any other exit prints `NOT TRANSCRIBED: <reason>`, and the
+message carries that reason. No second service is asked then, nor when a file
+that cannot be read leaves it open whether the two things hold. At
+`WHATSAPP_TRANSCRIBE_TIMEOUT_MS` the command gets SIGTERM, five seconds later
+SIGKILL; until it ends, later messages of the same conversation wait. A program
+that it leaves behind holds nothing back.
+
+**A voice note is asked for its words at most twice**, by the command as by
+Scribe. The first answer without words is kept beside the file, also over a
+restart. If the message still waits for its session after 15 minutes, its next
+try asks once more. After that the message goes with the reason it has. A
+message that has landed is never asked for again. An ask that failed on its way
+to the service counts. Not counted: no Scribe key, a switch that cannot be read,
+and an ask that a restart of the adapter cut off.
 
 `WHATSAPP_TEST_CLOCK` and `WHATSAPP_TEST_KILL_AT` are test-only (the crash
 tests' clock file and SIGKILL failpoints) and unset in production.
@@ -164,26 +185,80 @@ is read that way (tolerated, never rewritten).
   for 10 min, every 60 s to the hour, then every 5 min, with no cutoff but the
   **24-hour pending deadline** (dead letter `pending_deadline`, then the ack).
   The gateway holds the body until the ack.
+- **A pending message is settled while its proof can be read.** gc's receipt
+  cannot tell a turn the mayor took from a paste nobody saw, gc forgets a
+  concluded receipt after an hour, and after a handoff it answers with the new
+  session log alone. So two things settle a pending message as delivered:
+  - **the log**: 10 s after gc's answer, and then once a minute, the adapter
+    reads the log of each session with pending messages (one read for all of
+    them) under the evidence rule below. A turn that is not there, a terminal
+    snapshot and a failed read change nothing and write nothing;
+  - **the mayor's answer**: a delivered `gc whatsapp publish --reply-to <id>`
+    or a placed `gc whatsapp react` that names the message, from a session the
+    message was sent to or the mayor's current one. It settles only the message
+    it names. A send that failed, a reaction taken away and a terminal hold are
+    left as they are.
+
+  **What stays open.** A message Claude Code takes in the middle of a turn is
+  not a user turn in its log, and gc leaves it out of the transcript answer:
+  only the mayor's answer settles it. Answered without `--reply-to` and
+  followed by a handoff, it still comes once more, marked.
 - **pending with terminal true** is a TERMINAL HOLD: never posted again, never
   read back; `gc whatsapp inbound resolve <rid> --delivered|--dead` is the only
   way out.
-- **failed / partial** reposts plain under the same rid, at most three times,
-  then the dead letter `repost_bound`. **no_route** dead-letters at once.
+- **held** means the session's input line already held text: gc typed nothing
+  and asks for the message to be kept. **failed** with no byte delivered means
+  that gc could not reach the session, for example while it restarts. In both
+  cases nothing was typed, so the adapter posts the same copy again, with its
+  mark if it had one, after 1, 5 and 15 s and then every minute, until it lands
+  or 24 hours have passed since gc's first answer (dead letter
+  `held_deadline`); a gc that was away before that answer uses none of that time.
+  For a held copy the journal line reads `failed` with `held: true`, so an
+  adapter from before this rule can still act on it.
+- **How long the wait can be.** Later messages of that conversation wait behind
+  it, and each then has 24 hours of its own: if gc can never type, the first is
+  given up after 24 hours, the second after 48, the third after 72. The time a
+  message stands behind an earlier one that came back with its mark does not
+  count either. When no try was made for a while, because the box was off or its
+  clock jumped, there is one more try before a message is given up. A message can
+  also be given up too soon. The pending deadline counts from the first post, so
+  after more than a day without gc a message it first answers `pending` is past
+  that deadline already: it is given up at the first read-back, seconds later, as
+  `may have reached you`, unless its receipt has concluded by then.
+- **Blue ticks.** `held`, and `failed` with nothing typed, bring none. But the
+  owner can see them before the message is in the session: after a `pending`
+  first answer, where the message usually still comes, and after `no_route`, where it
+  reaches nobody.
+- **partial**, and **failed** after some bytes were delivered, reposts plain
+  under the same rid, at most three times, then the dead letter `repost_bound`.
+  Tries that typed nothing do not count. A MARKED copy that landed in part is
+  not posted again (`in_doubt`). **no_route** dead-letters at once; after an
+  earlier post of the same message the session's log is read first, and a turn
+  found there settles it.
 - **No HTTP answer** (the 30 s client deadline, a reset, a refusal) is never
   re-posted on the ladder: the entry stays `posted` and takes THE IN-DOUBT RULE
   after the grace (deadline + 10 s). The ladder (1, 5, 15, 60 s) re-posts only
   on an HTTP answer gc gives before any fan-out (5xx, 404, 408, 429). A
   deterministic 4xx dead-letters (`rejected`).
 - **Ordered admission.** The adapter journals the whole batch in delivery
-  order. If a later message is waiting after a POST has taken two seconds,
-  a separate check looks for a queued or delivered receipt or a matching
+  order, and a message goes only once the one before it is settled or known to be
+  whole in the session. gc answers most posts with `pending` while it still
+  types, and that can end as `held` or `failed`. So the next message waits until
+  the receipt is concluded, and the receipt is then read every second for the
+  first minute. A concluded receipt that still says `pending` holds nobody back:
+  the copy is in the session, and only its turn was not seen. Nor does a
+  terminal hold. If a later message is waiting after a POST has taken two seconds,
+  a separate check looks for a concluded receipt with a whole copy or a matching
   session turn. Either lets the next POST start while the earlier response
   or recovery is outstanding. Each request in this check has a two-second
   deadline and the check can retry two seconds after it finishes. A failed
   check leaves the order intact. Elapsed time alone never releases a message.
 - **The in-doubt rule.** When receipt members are missing, the adapter asks
   `GET /extmsg/inbound/receipts` with the conversation and provider message
-  ID. A usable receipt follows the usual verdict and polling rules. A 404
+  ID. A usable receipt follows the usual verdict and polling rules. One that
+  began before the unanswered post belongs to an earlier try. When it says that
+  the earlier try typed nothing or a fragment, it decides nothing about the later
+  one: the log and the rules below do. A 404
   or 405 means an older gc. For a paste probe the adapter uses the routed
   session IDs when available, otherwise it resolves the configured agent
   with `GET /session/{agent}`. Recovery never lists sessions.
@@ -191,7 +266,9 @@ is read that way (tolerated, never rewritten).
   checks the transcript from the first posted line's boundary and again
   from zero on a miss, then probes the target session (only a user
   turn of the provider's own log holding the paste's header and its last
-  `Message id:` line counts; a terminal snapshot, `format: text`, never does);
+  `Message id:` line counts; a terminal snapshot, `format: text`, never does;
+  gc serves the log of the session's current run alone, and no call names the
+  one before a handoff);
   then one MARKED copy (`[redelivery <wamid>: a first copy may have reached
   you; if you already answered it, do nothing]`) or, in doubt again, the dead
   letter `in_doubt`. A plain repost happens only for an entry the journal
@@ -217,7 +294,22 @@ is read that way (tolerated, never rewritten).
   failed survives every compaction and its ack is re-driven at every start and
   every poll until the gateway confirms it. A kill between the file line and
   the journal line is repeated on restart from the file line, with no second
-  file line.
+  file line. The line also keeps what gc said last (`last_step`: `held`,
+  `failed`, `partial`, `pending`, `no_route`, `rejected`, `no_answer`) and
+  whether a copy may have reached the session (`reached`: `no` or `perhaps`).
+  The reason alone does not tell a lost message from one that arrived.
+- **The assistant is told, once.** A minute after the last dead letter, five
+  minutes after the first at the latest, one mail goes to the routed agent
+  (`gc mail send <agent> --notify --dedup <key>`): a line for each message that
+  never arrived, with sender, time and `gc whatsapp inbound show <ref>`, and
+  one line for those that may have arrived. A failed-delivery notice or a join
+  is listed apart and never counted as a message from an owner. The mail
+  carries no message text, and the owner is told nothing. A message given up
+  after a day is past the reply window unless the owner has written since: the
+  mail and the command both say so. What has been told stands in
+  `given-up-mail.json`. Dead letters from before this rule, which carry no
+  `last_step`, are not mailed.
+  While the input line is taken, the mail waits in the inbox as well.
 
 Each POST carries `provider_message_id`, `dedup_key` = the rid, the actor
 (`is_bot: false`, the profile name), `received_at` = the message time, and
@@ -377,7 +469,7 @@ update or nothing.
 
 Set `NEVER_SILENT=on` to enable notices for newly admitted human messages addressed to the mayor. It is off by default. Edits, deletions, reactions, bots and recovery traffic do not start notices. A busy mayor is never reported just for taking time to reply.
 
-The adapter knows `not_delivered` when it stops trying, or observes three continuous minutes of definite delivery failures or connection/dial errors, city-not-found responses or server errors. A successful HTTP response saying pending resets the failure wait. An uncertain stopped delivery raises operator mail immediately but waits three minutes without a session reply or reaction before telling the owner.
+The adapter knows `not_delivered` when it stops trying, or observes three continuous minutes of definite delivery failures or connection/dial errors, city-not-found responses or server errors. A successful HTTP response saying pending resets the failure wait, except the answer to a repeat of a message that just failed: there the wait runs on until the receipt concludes. An uncertain stopped delivery raises operator mail immediately but waits three minutes without a session reply or reaction before telling the owner.
 
 The other causes are `no_seat`, `seat_at_cap` and `session_down`. They require delivery (including a concluded pending receipt with every member's whole message pasted), three minutes without words or a reaction from the addressed session, and fresh health evidence. A reaction from the session counts even when the adapter's acknowledgement placed the same one first; the acknowledgement alone never does. Set `MAYOR_HEALTH_FILE` to override `<city>/.gc/mayor-health.json`. The JSON contains `state` (ok, no_seat, seat_at_cap or session_down), RFC 3339 `since` and `checked_at`, and optional RFC 3339 `resets_at`. Missing, malformed, unrecognized or more than five-minute-old health reads unknown.
 
@@ -410,7 +502,8 @@ Operator mail contains only city, adapter, cause, times, aggregate counts and ag
 | `gc whatsapp consent <conversation_id> --off\|--on` | the keeper's consent; `--off` on the owner's word, at once |
 | `gc whatsapp hours <conversation_id> --hours "..." --tz <zone>` \| `--clear` | the keeper's business hours; `--clear` removes them |
 | `gc whatsapp enroll --code <code> --name <city>` | enroll once; writes the credential 0600, prints nothing secret |
-| `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters |
+| `gc whatsapp status` | enrollment, polls, entries, windows, keeper, holds, gaps, dead letters and when the newest was given up |
+| `gc whatsapp inbound show [<ref>...]` | the messages the adapter gave up on: the list, or each with its text and the reply command |
 | `gc whatsapp inbound resolve <rid> --delivered\|--dead` | the operator's way out of a terminal hold |
 | `gc whatsapp inbound clear-gap <conversation_id>` | clear a restore gap and rebase the watermark |
 

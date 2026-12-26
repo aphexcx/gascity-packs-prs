@@ -49,6 +49,7 @@ from gc_live_city import (
 # pack's own contents.
 MAINTAINED_PACKS = (
     "follow-through",
+    "goals",
     "oversight-rig",
     "pr-pipeline",
     "slack-channel",
@@ -63,6 +64,7 @@ MAINTAINED_PACKS = (
 # removing its cause is caught too, because the assertion is equality.
 EXPECTED_DOCTOR_DELTA: dict[str, frozenset[str]] = {
     "follow-through": frozenset(),
+    "goals": frozenset(),
     "oversight-rig": frozenset(),
     "pr-pipeline": frozenset(),
     "slack-channel": frozenset(),

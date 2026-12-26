@@ -31,16 +31,15 @@ gc slack company-redrive (--receipt <id> | --origin <team>:<channel>:<ts>) \
 - `--target <session>` — restrict to this target session; repeatable.
   Default is every `failed` target.
 - `--include-failed` — **required** to touch a target whose detail begins
-  `attempts_exhausted`.
+  `attempts_exhausted` or `unknown`.
 
-## `attempts_exhausted` caveat
+## `attempts_exhausted` and `unknown` caveat
 
-An `attempts_exhausted` target's earlier timeouts had **unknown**
-outcomes, and gc's idempotency cache is best-effort (in-memory, bounded
-TTL) — the message may already have been delivered. Check the target
-session transcript before `--include-failed`; the reused idempotency key
-suppresses a *cached* duplicate but is not a durable exactly-once
-guarantee until the Phase 5 ledger lands.
+Nobody could say how the last post of an `unknown` target ended, and the
+earlier posts of an `attempts_exhausted` one may have ended the same way: the
+message may already be in the session. gc does not use the idempotency key of a
+session message, so it does not hold back a second copy. Look for the message in
+the target session's transcript before `--include-failed`.
 
 ## Errors
 

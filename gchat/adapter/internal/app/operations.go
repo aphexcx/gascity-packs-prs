@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"gchat-adapter/internal/chat"
+	"gchat-adapter/internal/config"
 	"gchat-adapter/internal/inbound"
 	"gchat-adapter/internal/ledger"
 	"gchat-adapter/internal/puller"
@@ -179,12 +181,23 @@ func (a *application) notice(kind string, details ...string) {
 	} else if len(details) > 0 {
 		message = details[0] + ". " + message
 	}
+	cfg := a.settings()
+	message = cfg.Hint(message)
 	select {
-	case a.notices <- notification{kind: kind, message: message, agent: a.cfg.Identity().Agent, dedup: "gchat:" + a.cfg.Secrets.CityName + ":" + a.cfg.Identity().Name + ":" + key}:
+	case a.notices <- notification{kind: kind, message: message, agent: cfg.Identity().Agent, dedup: "gchat:" + cfg.Secrets.CityName + ":" + cfg.Identity().Name + ":" + key}:
 		a.notified[key] = true
 	default:
 	}
 }
+
+// settings is the configuration in force, for work that runs beside a reload.
+func (a *application) settings() config.Config {
+	if a.s == nil {
+		return *a.cfg
+	}
+	return a.s.Config()
+}
+
 func (a *application) notifyLoop(ctx context.Context) {
 	for {
 		select {
@@ -226,8 +239,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// raiseDelivery mails the identity's agent about one stuck or unresolved
-// inbound delivery, the way the notifier sends, but synchronously: the
+// raiseDelivery mails the seat a raise names, else the identity's agent, about
+// one stuck or unresolved inbound delivery. It sends the way the notifier
+// does, but synchronously: the
 // processor records the raise only when this returns nil. The dedup key is
 // inbound.Raise.DedupKey under the city and identity: one per life of the
 // change and kind of mail, so a send whose result was lost is one mail at gc,
@@ -246,16 +260,19 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 	mailCtx, cancelMail := context.WithTimeout(ctx, mailLimit)
 	defer cancelMail()
 	const subject = "gchat: delivery"
+	cfg := a.settings()
+	r.Body = cfg.Hint(r.Body)
 	if a.opts.Notify != nil {
 		return a.opts.Notify(mailCtx, subject, r.Body)
 	}
-	identity := a.cfg.Identity()
-	key := fmt.Sprintf("gchat:%s:%s:%s", a.cfg.Secrets.CityName, identity.Name, r.DedupKey())
+	identity := cfg.Identity()
+	agent := cmp.Or(r.To, identity.Agent)
+	key := fmt.Sprintf("gchat:%s:%s:%s", cfg.Secrets.CityName, identity.Name, r.DedupKey())
 	bin := os.Getenv("GC_BIN")
 	if bin == "" {
 		bin = "gc"
 	}
-	cmd := exec.CommandContext(mailCtx, bin, "mail", "send", identity.Agent, "--dedup", key, "--notify", "--json", "-s", subject, "-m", r.Body)
+	cmd := exec.CommandContext(mailCtx, bin, "mail", "send", agent, "--dedup", key, "--notify", "--json", "-s", subject, "-m", r.Body)
 	// A descendant can outlive gc with an inherited output descriptor.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
@@ -284,7 +301,7 @@ func (a *application) raiseDelivery(ctx context.Context, r inbound.Raise) error 
 		}
 		wakeCtx, cancelWake := context.WithTimeout(ctx, wakeLimit)
 		defer cancelWake()
-		if err := exec.CommandContext(wakeCtx, bin, "session", "nudge", identity.Agent, "gchat: a delivery notice is waiting in your mail").Run(); err != nil {
+		if err := exec.CommandContext(wakeCtx, bin, "session", "nudge", agent, "gchat: a delivery notice is waiting in your mail").Run(); err != nil {
 			if wakeCtx.Err() == context.DeadlineExceeded {
 				return inbound.RaiseFailure("wake_timeout")
 			}

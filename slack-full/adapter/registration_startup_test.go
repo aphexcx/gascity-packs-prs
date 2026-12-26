@@ -35,6 +35,12 @@ func TestRegistrationProcessHelper(t *testing.T) {
 	if base := os.Getenv("SLACK_TEST_API_BASE"); base != "" {
 		slackAPIBase = base
 	}
+	if dir := os.Getenv("SLACK_TEST_OLD_STORE_DIR"); dir != "" {
+		oldStoreDir = dir
+	}
+	if wait, err := time.ParseDuration(os.Getenv("SLACK_TEST_HANDOVER_WAIT")); err == nil {
+		handoverPause, handoverWait = wait/10, wait
+	}
 	main()
 }
 

@@ -81,6 +81,14 @@ class SkillTest(unittest.TestCase):
         self.assertIn("definite refusal", text)
         self.assertIn("new key", text)
 
+    def test_a_chat_is_started_only_on_the_owners_word(self):
+        text = " ".join(self.text.split())
+        for phrase in ("only when your owner told you to", "Never add an outsider on your own judgment",
+                       "The first line of your first message says who writes",
+                       "Never start a group again with a new key until",
+                       "Microsoft offers the box no look-up by mail address"):
+            self.assertIn(phrase, text)
+
     def test_every_refusal_code_the_skill_names_is_explained_by_the_adapter(self):
         source = (PACK / "adapter/internal/keyholder/keyholder.go").read_text()
         for code in re.findall(r"^- `([a-z_]+)`:", self.text, re.M):
@@ -126,17 +134,30 @@ class ReadmeTest(unittest.TestCase):
 class HygieneTest(unittest.TestCase):
     def test_no_guid_except_published_graph_examples(self):
         publisher = "0bf30f3b-4a52-48df-9a82-234910c4a086"
-        # Apart from Graph's public notification service, allow exactly one
-        # known value per fixture as documented in gateway/test/fixtures/SOURCES.md.
+        # Apart from Graph's public notification service, allow exactly the
+        # known values of each fixture, documented in the SOURCES.md beside it.
+        # The adapter's Graph examples are listed in fakegraph/examples/SOURCES.md.
+        graph = "adapter/internal/fakes/fakegraph/examples/"
+        jacob = "57508269b9738999c6eb53b86aa175750a228e219807ada8dcdbeff2784e5c81"
+        outsider = {"693078c7b6b80a654979afb22c13de551abf4b53559e04f7693b089c507dcb8f",
+                    "a0fb2faaa6e7000e06555f9b1412c93b6418808e9abc3349de792bc0dbd3391b"}
         examples = {
-            "gateway/test/fixtures/chat-message-created.json": "be41d4b0e8043b46e815ad7ded852fcc73c0d3da84d285560f97ed2ec86d064a",
-            "gateway/test/fixtures/message-basic.json": "459315c94bf6dc280ba1e3d7b035ddc0797f0ec4ccf285f408733ee8b21dad40",
+            "gateway/test/fixtures/chat-message-created.json": {"be41d4b0e8043b46e815ad7ded852fcc73c0d3da84d285560f97ed2ec86d064a"},
+            "gateway/test/fixtures/message-basic.json": {"459315c94bf6dc280ba1e3d7b035ddc0797f0ec4ccf285f408733ee8b21dad40"},
+            graph + "add-member.request.json": {jacob},
+            graph + "add-outsider.request.json": outsider,
+            graph + "start-one-to-one-with-outsider.request.json": {jacob, *outsider},
+            graph + "start-group.request.json": {"362a88fd63fe147c4fa440a09089467bf366c3277b3c5e08a11ba0d19efe7c97",
+                                                 "8178b91225c999f6667d22d0420ac130d196b3862f450c4ee153718ec20dc6d4",
+                                                 "bd05b964c9efa9ee7159d762840331d67acc010f9fcad1d08e18c0d6ec238878"},
+            graph + "members.response.json": {"37e4914d764d99601a40cee437962ab183bf9439636a626af822eae5b73da2c7",
+                                              "604bdbd866cff465ba0fe9a540b0d1838a744b622f31e6d1a7f8c04617fd0567"},
         }
         found = []
         for path in pack_files():
             name = path.relative_to(PACK).as_posix()
             matches = [m for m in GUID.findall(path.read_text(errors="replace")) if m != publisher]
-            if len(matches) == 1 and hashlib.sha256(matches[0].encode()).hexdigest() == examples.get(name):
+            if matches and {hashlib.sha256(m.encode()).hexdigest() for m in matches} == examples.get(name):
                 continue
             if matches:
                 found.append(name)
