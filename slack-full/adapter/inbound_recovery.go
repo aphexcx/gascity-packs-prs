@@ -1281,15 +1281,10 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 				next.observeReceipt(result.receipt, false)
 			}
 		case over:
-			var known []string
-			if !next.Full && r.knownSessions != nil {
-				known = r.knownSessions(e.Inbound.Conversation.ConversationID)
-			}
 			// A delayed lookup repeats the original partial byte count.
 			// Never retry a copy the session has since shown in full.
-			r.holdRoomMembersLocked(e, next.conclude(result.receipt, known, r.now()))
-			e.TargetSessions = slices.Concat(next.Sessions, next.Missed)
-			sort.Strings(e.TargetSessions)
+			missed := r.lastWord(&e, &next, result.receipt)
+			r.holdRoomMembersLocked(e, missed)
 		}
 		next.PendingJournal = pending
 		switch {
@@ -1325,6 +1320,20 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			log.Printf("inbound HOLD: chan=%s ts=%s receipt=%s gc concluded its queued line failed; retrying it as a held line", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(next.ReceiptID))
 		}
 	}
+}
+
+// lastWord makes the line e one for every session of its channel: those that
+// gc's last word names, or without one those known of the channel (conclude).
+// It returns the sessions that need a copy of their own.
+func (r *inboundRecovery) lastWord(e *inboundRecoveryEntry, h *recoveryQueuedHandoff, receipt deliveryReceipt) []string {
+	var known []string
+	if !h.Full && r.knownSessions != nil {
+		known = r.knownSessions(e.Inbound.Conversation.ConversationID)
+	}
+	missed := h.conclude(receipt, known, r.now())
+	e.TargetSessions = slices.Concat(h.Sessions, h.Missed)
+	sort.Strings(e.TargetSessions)
+	return missed
 }
 
 // queuedHeld names the Slack messages behind receiptID that the hold loop
@@ -1502,6 +1511,13 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 			continue
 		}
 		e.ReplayBlockedReason, e.Reason = reason, reason
+		if !h.Full && !e.RoomRetry && h.EndedAt.IsZero() {
+			// Given up before gc's last word. The line is lost for the sessions
+			// that the quick answer left out too, and a late proof of the others
+			// must not close that (gp-b0mbb).
+			r.lastWord(&e, &h, deliveryReceipt{})
+			e.QueuedHandoff = &h
+		}
 		r.retire(key, e)
 	}
 }

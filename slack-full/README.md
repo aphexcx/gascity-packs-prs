@@ -597,6 +597,15 @@ reported for manual verification 40 minutes after gc's last word, or after the
 end of the polls. When the journal has no finished delivery for the channel
 either, the proof of the named sessions ends the line.
 
+A line can be given up before gc's last word. It is then lost for all those
+sessions, and a late proof of one does not close that for the others. A
+session of the quick answer that a conclusion with a name in every row leaves
+out was replaced, and nobody looks for the line there any more. With
+`SLACK_ACKED_DELIVERY=on` the hold loop takes a guaranteed line over after a
+quick answer, for its target too: the ledger reads no receipt again. The ledger
+waits for the target's acknowledgement, and after 30 minutes without one a new
+incarnation of the target gets the line from it, directly.
+
 A response that counts bytes is already gc's conclusion. It names every
 session, so the line ends with their proof alone. For a partial
 paste, the adapter normally reads those same counts at the first five-second

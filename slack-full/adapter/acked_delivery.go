@@ -312,6 +312,18 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 		return false
 	}
 	e.UnresolvedQueue = nil
+	// gc's quick answer can leave sessions out, and this ledger reads no receipt
+	// again. The hold loop takes the line, as it takes any other, for the target
+	// too. The ledger waits for the acknowledgement, and after the window its
+	// replays go to the target alone (gp-b0mbb).
+	if r := m.cfg.inboundRecovery; r != nil && e.ReplayInbound != nil && e.RoomSplit == nil &&
+		receipt.id != "" && receiptStatusPending(receipt.status) && !receipt.counted() {
+		if err := r.hold(pendingChannelInbound{inbound: *e.ReplayInbound}, receipt, true); err != nil {
+			log.Printf("acked-delivery: persist the hold after a quick answer: %v", err)
+		}
+		e.RoomSplit = &receiptMembership{At: now, Sessions: []string{e.TargetSession}}
+		return true
+	}
 	aliases := m.targetAliasesLocked(e.TargetSession)
 	split := false
 	if _, missed, pasting := receipt.queuedMembers(true); len(missed)+len(pasting) != 0 && e.ReplayInbound != nil {

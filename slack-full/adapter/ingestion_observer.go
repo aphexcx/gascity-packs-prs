@@ -245,7 +245,8 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 	started := make(map[string]time.Time)
 	held := make(map[string]bool)
 	concluded := make(map[string]bool)
-	retired := make(map[string]bool) // provisional queued rows a conclusion ended
+	queued := make(map[string][]string) // by line, the sessions that gc's answers to the post queued it for
+	retired := make(map[string]bool)    // provisional queued rows a conclusion ended
 	skipped := 0
 	defer func() {
 		if skipped > 0 {
@@ -357,6 +358,9 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 			if r.Phase == "accepted" && r.ReceiptID != "" && receiptStatusPending(r.Status) {
 				held[identity] = true
 			}
+			if r.Phase == "accepted" {
+				queued[identity] = append(queued[identity], r.QueuedSessions...)
+			}
 			if r.Phase == "concluded" || r.Phase == receiptFollowUpEnded || receiptStatusPositive(r.Status) {
 				concluded[identity] = true
 			}
@@ -366,7 +370,14 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 				// owns it again. Retire that session's provisional queued
 				// observation, so it raises no unseen alarm of its own
 				// (gp-ffcs gate r1 MINOR 4; gp-oq5a). A proof still counts.
-				for _, session := range r.TargetSessions {
+				// The same holds for a queued session that a conclusion with a
+				// name in every row leaves out: gc's quick answer had the id of
+				// a session that was replaced since (gp-b0mbb).
+				sessions := r.TargetSessions
+				if r.AllNamed {
+					sessions = slices.Concat(sessions, queued[identity])
+				}
+				for _, session := range sessions {
 					key := ingestionKey(r, session)
 					if slices.Contains(r.HandoffSessions, session) {
 						delete(retired, key)
