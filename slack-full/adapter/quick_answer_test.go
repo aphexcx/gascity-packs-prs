@@ -652,7 +652,11 @@ func TestTheTargetsNextIncarnationGetsALineThatTheLastOneLost(t *testing.T) {
 		conclusion string
 		at         time.Duration // when the next incarnation gets it
 		copies     int           // for s1 in the end
+		own        string        // gc's answer to a copy for s1 alone, "" = delivered
 	}{
+		// The room's line has ended with s2's proof, and gc still owes s1 the copy.
+		"the hold loop's copy is in gc's queue": {answer: quickAnswer, conclusion: quickConclusion("pending", quickMember("s1", "failed", 0), s2), at: 30 * time.Minute, copies: 2,
+			own: strings.Replace(quickConclusion("pending", quickMember("s1", "pending", 0)), "ir-quick", "ir-direct", 1)},
 		"gc said nothing in 15 seconds": {answer: noRows, conclusion: quickConclusion("delivered", s1, s2), at: 2 * time.Minute, copies: 1},
 		"the quick answer named it":     {answer: quickAnswer, conclusion: quickConclusion("delivered", s1, s2), at: 2 * time.Minute, copies: 1},
 		"s2's copy is in gc's queue":    {answer: quickAnswer, conclusion: quickConclusion("pending", s1, quickMember("s2", "pending", 0)), at: 2 * time.Minute, copies: 1},
@@ -663,6 +667,7 @@ func TestTheTargetsNextIncarnationGetsALineThatTheLastOneLost(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := quickRoom(t, tc.answer, "s1", "s2")
+			rig.directQueue = tc.own
 			rig.landedFor = map[string]time.Time{"s2": rig.start.Add(40 * time.Second)}
 			m, id := rig.ledgerLine()
 			rig.walk(5*time.Second, 25*time.Second, 10*time.Second)
