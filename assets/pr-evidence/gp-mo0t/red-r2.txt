@@ -1,0 +1,20 @@
+# the tests of the review fixes (working tree after b0211f69) against mail-relay/ of b0211f69, the page before the independent read's fixes
+$ python -m pytest tests/test_mail_relay_pack.py -q -p no:cacheprovider --tb=no -rf --deselect tests/test_mail_relay_pack.py::test_service_command_is_the_tracked_executable_start_script
+....................................FFF...FFF...F....................... [ 91%]
+.FFFFFF                                                                  [100%]
+=========================== short test summary info ============================
+FAILED tests/test_mail_relay_pack.py::test_build_step_proves_the_program_was_built_from_the_pin[sh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_proves_the_program_was_built_from_the_pin[bash]
+FAILED tests/test_mail_relay_pack.py::test_build_step_proves_the_program_was_built_from_the_pin[zsh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_refuses_a_program_built_from_changed_files[sh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_refuses_a_program_built_from_changed_files[bash]
+FAILED tests/test_mail_relay_pack.py::test_build_step_refuses_a_program_built_from_changed_files[zsh]
+FAILED tests/test_mail_relay_pack.py::test_build_step_names_the_pin_as_its_proof
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_published_line_after_the_agent_stopped[sh]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_published_line_after_the_agent_stopped[bash]
+FAILED tests/test_mail_relay_pack.py::test_step5_shows_no_published_line_after_the_agent_stopped[zsh]
+FAILED tests/test_mail_relay_pack.py::test_step5_reads_the_event_word_not_text_inside_a_line[sh]
+FAILED tests/test_mail_relay_pack.py::test_step5_reads_the_event_word_not_text_inside_a_line[bash]
+FAILED tests/test_mail_relay_pack.py::test_step5_reads_the_event_word_not_text_inside_a_line[zsh]
+13 failed, 66 passed, 1 deselected in 11.16s
+exit=1
