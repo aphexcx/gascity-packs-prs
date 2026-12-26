@@ -885,6 +885,9 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 	msg := e.Inbound
 	if e.Submission != nil && !e.owesDeletionNotice() {
 		msg = e.Submission.message()
+	} else if msg.Text == deletedBySenderNotice && !e.Rendered && e.AliasSessionID == "" {
+		// A reply in a thread goes out with a line before it that names the thread.
+		msg.Text = e.pending().bareReminderParts(msg.Conversation.ConversationID).assemble(msg.Text)
 	}
 	provider := msg.Conversation.Provider
 	if provider == "" {
@@ -978,10 +981,28 @@ func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time, includePaste
 			continue
 		}
 		if !e.UncertainSince.IsZero() || e.PendingReceipt || !e.DeadLetteredAt.IsZero() {
+			e.TargetSessions = r.sessionsToProve(e)
 			out[key] = e
 		}
 	}
 	return out
+}
+
+// sessionsToProve are those that have to show a held line. Until gc's last word on
+// it they are all sessions known of the channel: when a delivery takes long, gc
+// answers "pending" with the session that the channel is bound to and lists no
+// others.
+func (r *inboundRecovery) sessionsToProve(e inboundRecoveryEntry) []string {
+	if !e.PendingReceipt || !e.UncertainSince.IsZero() || e.AliasSessionID != "" || e.QueuedHandoff != nil || r.knownSessions == nil {
+		return e.TargetSessions
+	}
+	sessions := slices.Clone(e.TargetSessions)
+	for _, known := range r.knownSessions(e.Inbound.Conversation.ConversationID) {
+		if !slices.Contains(sessions, known) {
+			sessions = append(sessions, known)
+		}
+	}
+	return sessions
 }
 
 // settleEntryBySessionProof clears/marks an active or already dead-lettered

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -111,6 +112,7 @@ func TestALineForTwoSessionsEndsWhenBothHaveIt(t *testing.T) {
 // old text, end the line as arrived and never post the notice again (gp-xfnj3).
 func TestADeletionBetweenTwoPostsReachesTheSession(t *testing.T) {
 	const slow, noRoute = "", `{"delivery":{"receipt_id":"r2","status":"no_route"}}`
+	const noRouteToS1 = `{"target_session_id":"s1","delivery":{"receipt_id":"r2","status":"no_route"}}`
 	const landed = `{"delivery":{"receipt_id":"r3","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}}`
 	const never = 1000
 	for _, tc := range []struct {
@@ -119,6 +121,8 @@ func TestADeletionBetweenTwoPostsReachesTheSession(t *testing.T) {
 		landsAt     int    // the post of the notice from which gc delivers it
 		says        bool   // gc says so
 		oldTextGone bool   // the first copy never landed
+		thread      bool   // the line is a reply in a thread
+		during      string // the deletion comes while the second post is out, and this is gc's answer to that post
 		posts       int    // of the notice, at least
 		lost        bool
 	}{
@@ -128,6 +132,11 @@ func TestADeletionBetweenTwoPostsReachesTheSession(t *testing.T) {
 		{name: "no answer, and only the notice landed", answer: slow, landsAt: 1, oldTextGone: true, posts: 1},
 		{name: "no route up to the end", answer: noRoute, landsAt: never, posts: 3, lost: true},
 		{name: "no answer up to the end", answer: slow, landsAt: never, posts: 3, lost: true},
+		{name: "in a thread, no answer, and it landed", answer: slow, landsAt: 1, thread: true, posts: 1},
+		{name: "in a thread, no answer, and only the notice landed", answer: slow, landsAt: 1, thread: true, oldTextGone: true, posts: 1},
+		{name: "in a thread, no route up to the end", answer: noRoute, landsAt: never, thread: true, posts: 3, lost: true},
+		{name: "deleted during a post, no route", answer: noRoute, landsAt: 3, says: true, during: noRoute, posts: 3},
+		{name: "deleted during a post, no route to a named session", answer: noRoute, landsAt: 3, says: true, during: noRouteToS1, posts: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Second)
@@ -137,6 +146,7 @@ func TestADeletionBetweenTwoPostsReachesTheSession(t *testing.T) {
 				shown = append(shown, fakeUserEntry("conversation-1", "u-"+now.String(), now.Add(time.Second), channelReminder(extmsgEnvelopeShort, "C1", msg.Text, msg.ProviderMessageID, msg.ReplyToMessageID)))
 			}
 			posts, notices := 0, 0
+			var cfg config
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				if strings.HasSuffix(req.URL.Path, "/transcript") {
 					json.NewEncoder(w).Encode(map[string]any{"id": "s1", "format": "raw", "messages": shown})
@@ -156,6 +166,11 @@ func TestADeletionBetweenTwoPostsReachesTheSession(t *testing.T) {
 					io.WriteString(w, `{"delivery":{"receipt_id":"r1","status":"failed"}}`)
 					return
 				}
+				if posts == 2 && tc.during != "" {
+					cfg.coalescer.markDeleted("C1", line)
+					io.WriteString(w, tc.during)
+					return
+				}
 				if !strings.Contains(env.Message.Text, deletedBySenderNotice) {
 					t.Errorf("post %d carries %q, want the notice", posts, env.Message.Text)
 				}
@@ -173,20 +188,26 @@ func TestADeletionBetweenTwoPostsReachesTheSession(t *testing.T) {
 				io.WriteString(w, answer)
 			}))
 			defer srv.Close()
-			cfg := recoveryTestConfig(t, srv.URL)
+			cfg = recoveryTestConfig(t, srv.URL)
 			cfg.replyHelp.first("C1") // an earlier line carried the channel's one reply how-to
 			knowSessions(t, cfg, "C1", "s1")
 			r := cfg.inboundRecovery
-			r.now = func() time.Time { return now }
+			r.now, r.bound = func() time.Time { return now }, 6*time.Minute
+			r.path, r.recordNotice = "", nil // no state file and no mail: the walk is long enough
 			p := testPending("C1", line, "a line")
+			if tc.thread {
+				p.inbound.ReplyToMessageID = slackTSFromTime(start.Add(-time.Hour))
+			}
 			err := deliverCoalescedBatch(cfg, "C1", []pendingChannelInbound{p})
 			if err == nil {
 				t.Fatal("the first copy was vouched for")
 			}
 			cfg.coalescer.charge("C1", p, err)
 			now = now.Add(2 * time.Second)
-			cfg.coalescer.markDeleted("C1", line)
-			for now.Sub(start) < 32*time.Minute {
+			if tc.during == "" {
+				cfg.coalescer.markDeleted("C1", line)
+			}
+			for now.Sub(start) < 8*time.Minute {
 				now = now.Add(20 * time.Second)
 				r.tick(false)
 			}
@@ -250,6 +271,7 @@ func TestAnAnswerOfGCEndsTheOutageForTheWholeBatch(t *testing.T) {
 	for name, tc := range map[string]struct {
 		answer error
 		alone  bool // the answered line was the only one, and another comes later
+		plain  bool // it goes out as every batch does, not alone after a refusal
 	}{
 		"gc delivers the line before":                       {answer: nil},
 		"gc takes the line before and does not land it":     {answer: &unvouchedDeliveryError{receipt: recoveryReceipt("r1", "s1", false)}},
@@ -257,6 +279,8 @@ func TestAnAnswerOfGCEndsTheOutageForTheWholeBatch(t *testing.T) {
 		"gc delivers the only line":                         {answer: nil, alone: true},
 		"gc takes the only line and does not land it":       {answer: &unvouchedDeliveryError{receipt: recoveryReceipt("r1", "s1", false)}, alone: true},
 		"gc refuses the only line and nothing is behind it": {answer: permanent422(), alone: true},
+		"gc takes a plain batch and does not land it":       {answer: &unvouchedDeliveryError{receipt: recoveryReceipt("r1", "s1", false)}, alone: true, plain: true},
+		"gc refuses a plain batch":                          {answer: permanent422(), alone: true, plain: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newInboundCoalescer(window, nil)
@@ -282,7 +306,7 @@ func TestAnAnswerOfGCEndsTheOutageForTheWholeBatch(t *testing.T) {
 			}
 			// The first line was in a batch that gc refused, so it goes out alone.
 			first, second := bot("100.000001"), bot("100.000002")
-			first.isolate = true
+			first.isolate = !tc.plain
 			batch := []pendingChannelInbound{first}
 			if !tc.alone {
 				batch = append(batch, second)
@@ -480,6 +504,7 @@ func TestANamedNoRouteDoesNotEndTheLook(t *testing.T) {
 			knowSessions(t, cfg, "C1", tc.known...)
 			r := cfg.inboundRecovery
 			r.now = func() time.Time { return now }
+			r.path, r.recordNotice = "", nil // no state file and no mail: the walk is long enough
 			alerts, mails := pendingHoldAlerts(t, line)
 			r.deadLetterAlerts = alerts
 			if err := r.hold(testPending("C1", line, "a line"), deliveryReceipt{}, true); err != nil {
@@ -496,6 +521,118 @@ func TestANamedNoRouteDoesNotEndTheLook(t *testing.T) {
 			}
 			if arrived := !e.DeliveredAt.IsZero(); arrived != tc.arrived || (mails.Load() == 0) != tc.arrived {
 				t.Errorf("arrived=%t with %d loss mails, want arrived=%t", arrived, mails.Load(), tc.arrived)
+			}
+		})
+	}
+}
+
+// A line that went into gc's queue for two sessions and was given up counts its
+// sessions one by one: each one's reaction stands for that session, and the line
+// ends with the last of them.
+func TestALineGivenUpByItsHandOffCountsEachReaction(t *testing.T) {
+	rig := newQueuedLineRig(t, gcQueuedAndDeliveredAnswer("ir-room", 90))
+	rig.send()
+	rig.now = rig.start.Add(ingestionQueuedWindow + queuedHandoffGrace)
+	rig.cfg.inboundRecovery.tick(false)
+	rig.cfg.inboundRecovery.deadLetterAlerts.wait()
+	entry := func() inboundRecoveryEntry {
+		return rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)]
+	}
+	if e := entry(); e.QueuedHandoff == nil || e.DeadLetteredAt.IsZero() {
+		t.Fatalf("the line was not given up as a hand-off: %+v", e)
+	}
+	for i, session := range []string{"s1", "s2"} {
+		rig.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: rig.ts, SessionID: session, Emoji: "eyes"})
+		if got, want := !entry().DeliveredAt.IsZero(), i == 1; got != want {
+			t.Fatalf("after the reaction of %s the line ended as arrived = %t, want %t", session, got, want)
+		}
+	}
+}
+
+// When a delivery takes longer than 15 seconds, gc answers "pending" with the one
+// session that the channel is bound to, and lists nobody. The line is for the
+// channel's other sessions too: the copy of the named one must not end it before
+// gc has said what became of the others.
+func TestTheSessionThatASlowAnswerNamesDoesNotEndTheLineForTheOthers(t *testing.T) {
+	const slow = `{"receipt_id":"ir-room","status":"pending"},"target_session_id":"s1"`
+	for name, tc := range map[string]struct {
+		known []string
+		open  bool // the line waits for gc's conclusion
+		never bool // which does not come
+	}{
+		"a channel with two sessions":             {[]string{"s1", "s2"}, true, false},
+		"a channel with two, and gc says no more": {[]string{"s1", "s2"}, true, true},
+		"a channel with one":                      {[]string{"s1"}, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := quickRoom(t, slow, tc.known...)
+			rig.landedFor = map[string]time.Time{"s1": rig.start.Add(time.Second)}
+			rig.send()
+			rig.walk(0, 30*time.Second, 5*time.Second)
+			if open := rig.entry().DeliveredAt.IsZero(); open != tc.open {
+				t.Fatalf("half a minute after s1 showed the line it is open = %t, want %t", open, tc.open)
+			}
+			if !tc.open {
+				return
+			}
+			if tc.never {
+				rig.walk(time.Minute, 40*time.Minute, time.Minute)
+				rig.cfg.inboundRecovery.deadLetterAlerts.wait()
+				if e := rig.entry(); !e.DeliveredAt.IsZero() || rig.lossMails.Load() != 1 {
+					t.Errorf("delivered at %s with %d loss mails, want it given up with one: s2 never showed it", e.DeliveredAt, rig.lossMails.Load())
+				}
+				return
+			}
+			rig.conclude("concluded", `{"receipt_id":"ir-room","status":"partial","members":[`+quickMember("s1", "delivered", 90)+`,{"session_id":"s2","status":"failed"}]}`)
+			rig.walk(35*time.Second, 2*time.Minute, 5*time.Second)
+			if copies := len(rig.direct["s2"]); copies != 1 || rig.postCount() != 1 {
+				t.Errorf("s2 got %d copies and the channel %d posts, want one each", copies, rig.postCount())
+			}
+		})
+	}
+}
+
+// At the end of the hold the adapter looks for the line once more. A copy that
+// went to one session by itself has to be in that one alone, also when gc's answer
+// lists the room's others. A line of the channel has to be in every session that
+// gc's conclusion lists, and without a conclusion in every one known of the channel.
+func TestTheLastLookAsksEverySessionTheLineWasFor(t *testing.T) {
+	both := []deliveryReceiptMember{{SessionID: "s1", Status: "failed"}, {SessionID: "s2", Status: "failed"}}
+	for name, tc := range map[string]struct {
+		alias   string
+		state   receiptPollState
+		members []deliveryReceiptMember
+		want    []string
+	}{
+		"a direct copy":                             {"s2", receiptPollConcluded, both, []string{"s2"}},
+		"a conclusion lists two of three":           {"", receiptPollConcluded, both, []string{"s1", "s2"}},
+		"no conclusion, and nobody is listed":       {"", receiptPollPending, nil, []string{"s1", "s2", "s3"}},
+		"no conclusion, and one of three is listed": {"", receiptPollPending, both[:1], []string{"s1", "s2", "s3"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, now := round2Recovery(t)
+			r.gated = true
+			r.knownSessions = func(string) []string { return []string{"s1", "s2", "s3"} }
+			r.poll = func(context.Context, string) (receiptPollState, deliveryReceipt, error) {
+				return tc.state, deliveryReceipt{present: true, id: "r1", status: "failed", postStatus: 200, members: tc.members}, nil
+			}
+			var asked []string
+			r.verifyProof = func(_ context.Context, e inboundRecoveryEntry) *ingestionEvidence {
+				asked = e.TargetSessions
+				return nil
+			}
+			msg := testPending("C1", slackTSFromTime(*now), "a line").inbound
+			e := inboundRecoveryEntry{Inbound: msg, TargetSessions: []string{"s1"}, HeldAt: *now, PendingSince: *now, PendingReceipt: true, PendingReceiptID: "r1", OriginalReceiptID: "r0", Attempts: 1}
+			key := recoveryKey(msg)
+			if tc.alias != "" {
+				key += "|alias:" + tc.alias
+				e.RoomRetry, e.AliasSessionID, e.AliasBody, e.TargetSessions = true, tc.alias, "a line", []string{tc.alias}
+			}
+			r.state.Entries[key] = e
+			*now = now.Add(r.bound)
+			r.tick(false)
+			if !reflect.DeepEqual(asked, tc.want) {
+				t.Errorf("sessions that had to show the line = %q, want %q", asked, tc.want)
 			}
 		})
 	}

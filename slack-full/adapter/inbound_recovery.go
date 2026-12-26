@@ -763,7 +763,7 @@ type inboundRecovery struct {
 	readQueued   func() (queuedProofIndex, error)
 	queuedRead   map[string]bool
 	// The sessions of a channel, whether they all answered a line in Slack, and
-	// the look for a line whose posts named no session; see loss_mail.go.
+	// the look for a line that gc never vouched for; see loss_mail.go.
 	knownSessions func(channel string) []string
 	answered      func(msg externalInboundMessage, sessions []string) bool
 	findPosted    func(inboundRecoveryEntry) *ingestionEvidence
@@ -2277,8 +2277,11 @@ func (r *inboundRecovery) tick(startup bool) {
 			}
 		}
 		if errors.Is(err, errRecoveryUncertain) {
-			if len(e.TargetSessions) == 0 {
+			concluded := polls[e.PendingReceiptID].state == receiptPollConcluded
+			if len(e.TargetSessions) == 0 || concluded && len(receipt.members) > 0 && e.AliasSessionID == "" {
 				e.TargetSessions = receiptSessions(receipt)
+			} else {
+				e.TargetSessions = r.sessionsToProve(e)
 			}
 			if r.verifyProof != nil {
 				if proof := r.verifyProof(context.Background(), e); proof != nil {

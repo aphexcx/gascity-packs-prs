@@ -130,10 +130,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now reads the conclusion first, and the line is for every session it names.
 - **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
   with several sessions the first one that showed the line, or reacted to it,
-  ended it for all, and nobody heard of the one that missed it.
+  ended it for all, and nobody heard of the one that missed it. So it was when a
+  delivery took more than 15 seconds: gc then names one session only.
 - **A deletion reaches the session** (gp-xfnj3). When a message was deleted
-  between two posts, the old text in a session ended the line, and the notice of
-  the deletion was not posted again.
+  between two posts, or while one was out, the old text in a session ended the
+  line, and the notice of the deletion was not posted again.
 - **A `no_route` that names a session no longer ends the look** (gp-xfnj3) for a
   copy that landed. A line that showed up a minute later was called lost.
 - **Each outage has its own mail and starts with the short pause** (gp-xfnj3). A

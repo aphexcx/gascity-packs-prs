@@ -98,6 +98,11 @@ func (r *inboundRecovery) arrivedUnseen(key string, e inboundRecoveryEntry) bool
 	if r.findPosted == nil || e.Retiring || e.Reaction || e.AliasSessionID != "" || e.QueuedHandoff != nil {
 		return false
 	}
+	r.mu.Lock()
+	if r.state.Entries[key].Inbound.Text == deletedBySenderNotice {
+		e.Inbound.Text = deletedBySenderNotice // the deletion came while the last post was out
+	}
+	r.mu.Unlock()
 	proof := r.findPosted(e)
 	return proof != nil && r.settleEntryBySessionProof(key, proof)
 }

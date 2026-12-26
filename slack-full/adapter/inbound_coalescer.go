@@ -243,6 +243,21 @@ func (p pendingChannelInbound) reminderParts(channel string) (channelReminderPar
 	}, true
 }
 
+// bareReminderParts stands in for an entry without parts: its text, and in a
+// thread the anchor with the bare ts.
+func (p pendingChannelInbound) bareReminderParts(channel string) channelReminderParts {
+	msg := p.inbound
+	parts := channelReminderParts{body: msg.Text, ts: msg.ProviderMessageID, channelID: channel}
+	// Reaction notifications carry the thread root in
+	// ReplyToMessageID but are explicitly not asks — a reply
+	// anchor on one would contradict its own "no reply expected"
+	// body (codex round-2 finding 5).
+	if rt := msg.ReplyToMessageID; !p.reaction && rt != "" && rt != msg.ProviderMessageID {
+		parts.anchor = formatThreadReplyAnchor(rt, "", "")
+	}
+	return parts
+}
+
 // inboundCoalescer owns the per-channel buffers and flush timers.
 // Nil-safe throughout: a nil coalescer disables coalescing and every
 // inbound takes the immediate path, byte-for-byte pre-gp-729 behavior.
@@ -3383,14 +3398,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		// thread replies.
 		p, ok := batch[0].reminderParts(channel)
 		if !ok {
-			p = channelReminderParts{body: env.Text, ts: env.ProviderMessageID, channelID: channel}
-			// Reaction notifications carry the thread root in
-			// ReplyToMessageID but are explicitly not asks — a reply
-			// anchor on one would contradict its own "no reply expected"
-			// body (codex round-2 finding 5).
-			if rt := env.ReplyToMessageID; !batch[0].reaction && rt != "" && rt != env.ProviderMessageID {
-				p.anchor = formatThreadReplyAnchor(rt, "", "")
-			}
+			p = batch[0].bareReminderParts(channel)
 		}
 		soleQuoted, soleAnchored = batch[0].parentQuoted, batch[0].parentAnchored
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
