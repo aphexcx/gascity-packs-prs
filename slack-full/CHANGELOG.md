@@ -90,6 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A line whose post got no answer from gc, and that a conversation on its way out
+  was given, is that conversation's line** (gp-ctksr): when that one is over, the
+  receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
+  unread line goes out, and the line is posted to the next conversation unless the
+  one before answered it.
 - **A line that a session gets between two tool calls is known as delivered.** gc
   can hand a message to a session at work through its client's tool hooks. The
   transcript records that in an entry of its own, which the adapter did not read:

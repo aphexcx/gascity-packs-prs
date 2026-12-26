@@ -217,7 +217,10 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 		// give out, or the next conversation gets it
 		limit = companyLateNoticeMaxAge
 	}
-	if td.typed() || talk.leaving {
+	if talk.leaving && !td.typed() {
+		td.typedWhileLeaving(talk)
+	}
+	if td.typed() {
 		td.saw(talk)
 	}
 	td.UpdatedAt = now
@@ -422,7 +425,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 			hidden = errors.New("a text in the session may be the line")
 		}
 	}
-	if next && l.typedInto != "" && l.typedInto != talk.id && answeredInEnded(cfg.claudeProjectsDir, l.typedInto, func(raw json.RawMessage) bool {
+	if (next || talk.mayHave) && l.typedInto != "" && l.typedInto != talk.id && answeredInEnded(cfg.claudeProjectsDir, l.typedInto, func(raw json.RawMessage) bool {
 		in, ok := readTranscriptInput(raw)
 		if !ok || in.At.Before(matchFrom) {
 			return false

@@ -202,6 +202,18 @@ func (td *TargetDelivery) saw(talk conversation) {
 	}
 }
 
+// typedWhileLeaving ends a post with no known end whose line stands in a
+// conversation on its way out. A person's line is that conversation's now, as if
+// gc had said so at once. A company bot's keeps gc's last answer on record, and
+// only the conversation to ask about it is noted.
+func (td *TargetDelivery) typedWhileLeaving(talk conversation) {
+	if isPeerKind(td.Kind) {
+		td.TypedInto = talk.id
+		return
+	}
+	td.TypedAt, td.RefusedAt = td.PostedAt, time.Time{}
+}
+
 func (talk conversation) wasThere(typedAt time.Time) bool {
 	return talk.id != "" && !talk.since.IsZero() && !talk.since.After(typedAt)
 }

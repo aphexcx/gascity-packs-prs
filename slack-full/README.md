@@ -769,7 +769,10 @@ the receipt says `typed_not_read_yet`:
   way out (after `gc handoff` or `gc session restart`) is `delivered` only when that
   conversation finishes a turn after it: until then the receipt says
   `given_to_a_conversation_on_its_way_out`, nobody is mailed about it, and when the
-  next conversation begins first, that one gets the line.
+  next conversation begins first, that one gets the line. A post with no known end
+  whose line a look finds there has an end with that: from then on the line counts as
+  typed into that conversation. A company bot's line keeps gc's last answer on its
+  receipt instead.
 - While the same conversation goes on, the line waits and is not typed a second
   time behind the same turn. Newer lines are typed behind it.
 - When another conversation has begun, the line is posted to that one, once and
@@ -811,7 +814,8 @@ that it may be one.
 Nobody asks the earlier conversation, and the line goes on as if this rule were not
 there, in these cases: a Codex session; a session whose transcripts gc finds by
 `observe_paths`; an earlier conversation that the adapter never saw; a post to which
-gc gave no answer, or whose answer named no session. With `SLACK_ACKED_DELIVERY` on,
+gc gave no answer, or whose answer named no session, unless a look found the line in
+a conversation on its way out. With `SLACK_ACKED_DELIVERY` on,
 its ledger posts what it still owes when the next conversation starts, before anybody
 looks. The last look before a dead letter does not ask either, so an adapter that was
 down for the whole wait can mail a loss first and correct it a moment later.
