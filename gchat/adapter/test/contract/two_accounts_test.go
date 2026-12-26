@@ -205,7 +205,7 @@ func startPacks(t *testing.T, bin string, users []*googleUser) *gcProcess {
 }
 
 func TestRealGCRunsTwoAccounts(t *testing.T) {
-	bin := os.Getenv("GC_BIN")
+	bin := realGC
 	if bin == "" {
 		t.Skip("set GC_BIN to a real gc binary to run two accounts in one city")
 	}
@@ -347,7 +347,7 @@ func TestRealGCRunsTwoAccounts(t *testing.T) {
 
 // One account: the same packs' first service alone, and nothing of the second.
 func TestRealGCOneAccountSeesNothingOfTheSecondPack(t *testing.T) {
-	bin := os.Getenv("GC_BIN")
+	bin := realGC
 	if bin == "" {
 		t.Skip("set GC_BIN to a real gc binary")
 	}

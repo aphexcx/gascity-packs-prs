@@ -217,6 +217,10 @@ type ChangeState struct {
 	// unresolved. It is for status and the raise mail; no retry reads it.
 	// Reason "retry" stays the mark of a clean retry.
 	Cause string `json:"cause,omitempty"`
+	// LeftTo is the note of a message that was passed over for another account
+	// of the city, the service it names, and that nobody has told yet. An older
+	// reader ignores it and leaves the message to that account for good.
+	LeftTo string `json:"left_to,omitempty"`
 	// QueuedAt marks a pending change whose receipt concluded with the text in
 	// gc's own queue for a session, not in a terminal: it is when the adapter
 	// learned so. QueuedFor names the sessions that have not shown it yet; the

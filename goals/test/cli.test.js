@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, verify } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // The program as gc runs it: the real process, with a stand-in for gc on its
@@ -41,6 +41,9 @@ const FRIDAY = '2026-12-25T15:00:00Z';
 const SEED = '11'.repeat(32);
 const PUBLIC = createPublicKey(createPrivateKey({ key: Buffer.from(`302e020100300506032b657004220420${SEED}`, 'hex'), format: 'der', type: 'pkcs8' }));
 const hex = data => createHash('sha256').update(data).digest('hex');
+// What a run finds by name beside its stand-in for gc. It never gets the path
+// of whoever runs the tests: a real gc may be on it, and gc sends mail.
+const TOOLS = ['sh', 'cat', 'dirname', 'sleep'].map(name => [name, process.env.PATH.split(':').map(dir => join(dir, name)).find(existsSync)]);
 
 /** Opens the grant of a call as the site does: the signature first, then each claim against the call itself. */
 function assertGrant(call, at) {
@@ -59,12 +62,13 @@ function box({ key = SEED, bin = 'gc' } = {}) {
   writeFileSync(join(home, 'site.mjs'), SITE);
   writeFileSync(join(home, 'bin', bin), GC);
   chmodSync(join(home, 'bin', bin), 0o755);
+  for (const [name, path] of [['node', process.execPath], ...TOOLS]) symlinkSync(path, join(home, 'bin', name));
   writeFileSync(join(home, 'goals'), JSON.stringify(GOALS));
   if (key) writeFileSync(join(home, 'gc/keys/city.ed25519'), key, { mode: 0o600 });
   const state = join(home, 'city/.gc/runtime/packs/goals');
   const envOf = env => {
     const base = {
-      PATH: `${join(home, 'bin')}:${process.env.PATH}`, HOME: home, GC_HOME: join(home, 'gc'), GC_CITY: join(home, 'city'),
+      PATH: join(home, 'bin'), HOME: home, GC_HOME: join(home, 'gc'), GC_CITY: join(home, 'city'),
       GC_PACK_STATE_DIR: state, STAND_IN: home, BOXBOXBOX_CITY_KID: 'test-box', NODE_OPTIONS: `--import=${join(home, 'site.mjs')}`, ...env,
     };
     for (const name of Object.keys(base)) if (base[name] === undefined) delete base[name];
@@ -78,10 +82,45 @@ function box({ key = SEED, bin = 'gc' } = {}) {
   /** A shell's own lines, in which gc goals is this pack's program. */
   const shell = (lines, env) => start(['-c', `gc() { [ "$1" = goals ] || exit 9; shift; sh '${join(ROOT, 'bin/run.sh')}' "$@"; }\n${lines}`], env);
   const lines = name => (existsSync(join(home, name)) ? readFileSync(join(home, name), 'utf8').trim().split('\n') : []);
-  return { home, state, run, shell, envOf, calls: () => lines('calls').map(line => JSON.parse(line)), mails: () => lines('mails'), spawns: () => lines('spawns').map(line => JSON.parse(line)) };
+  return { home, state, start, run, shell, envOf, calls: () => lines('calls').map(line => JSON.parse(line)), mails: () => lines('mails'), spawns: () => lines('spawns').map(line => JSON.parse(line)) };
 }
 
+/** Each gc and each folder of keys that a run can reach, with the run's own folder as "own". */
+function reached(one) {
+  const found = one.start(['-c', `echo "\${GC_BIN:-gc}"; IFS=:
+    for dir in $PATH "$HOME/.local/bin" "$HOME/go/bin"; do if [ -e "$dir/gc" ]; then echo "$dir/gc"; fi; done
+    for dir in "$HOME/.gc" "$GC_HOME"; do if [ -e "$dir/keys" ]; then echo "$dir/keys"; fi; done`]);
+  return found.out.replaceAll(one.home, 'own').trim().split('\n');
+}
+const OWN = ['gc', 'own/bin/gc', 'own/gc/keys'];
+
+// No test runs while a run of the program could reach a real gc or a real key.
+before(() => assert.deepEqual(reached(box()), OWN));
+
 describe('the program', () => {
+  it('reaches no gc and no key of whoever runs the tests', () => {
+    const theirs = realpathSync(mkdtempSync(join(tmpdir(), 'goals-theirs-')));
+    for (const dir of ['.local/bin', '.gc/keys']) mkdirSync(join(theirs, dir), { recursive: true });
+    const gc = join(theirs, '.local/bin/gc');
+    writeFileSync(gc, `#!/bin/sh\necho "$*" >> '${theirs}/ran'\n`);
+    chmodSync(gc, 0o755);
+    writeFileSync(join(theirs, '.gc/keys/city.ed25519'), SEED, { mode: 0o600 });
+    const kept = { ...process.env };
+    Object.assign(process.env, { PATH: `${join(theirs, '.local/bin')}:${kept.PATH}`, HOME: theirs, GC_BIN: gc, GC_HOME: join(theirs, '.gc') });
+    try {
+      assert.deepEqual(reached(box()), OWN);
+      // A test that forgot its stand-in, and one that forgot its key.
+      assert.match(box({ bin: 'another-gc' }).run(['remind'], { AT: FRIDAY }).err, /^goals: the mail to the mayor failed/);
+      assert.match(box({ key: null }).run(['remind'], { AT: FRIDAY, GC_HOME: undefined }).err, /there is no city key/);
+    } finally {
+      for (const name of ['PATH', 'HOME', 'GC_BIN', 'GC_HOME']) {
+        if (kept[name] === undefined) delete process.env[name];
+        else process.env[name] = kept[name];
+      }
+    }
+    assert.equal(existsSync(join(theirs, 'ran')), false, 'their gc ran');
+  });
+
   it('shows the goals and writes a line, by one address, with a limit, no redirect followed, and only its own headers', () => {
     const one = box();
     // One moment for all: only the fresh word of each call tells two alike apart.

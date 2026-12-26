@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Names, pictures and handles survive a reboot** (gp-s7ava). With
+  `GC_CITY_PATH` set, the identity store and the handle-alias store are now by
+  default `identities.json` and `handle-aliases.json` in the city's `.gc/slack`
+  folder, like the other registries. They were in `/tmp/gc-slack-adapter`,
+  which a reboot empties. The first start copies the old files into the city
+  when it has none; the old ones stay, and an older version still reads them.
+  `IDENTITY_STORE_PATH` and `HANDLE_ALIAS_STORE_PATH` win as before, and then
+  nothing is copied. A script of yours that reads the files in `/tmp` needs the
+  new path.
 - **`scripts/slack_tail.py` knows no user id of its own** (gp-xeupq). With
   `ALLOW` or `WITHHOLD` set it needs `ME_ID`, your bot's Slack user id, to say
   whether a hidden message tags the bot. Without it the script says so in one
@@ -131,6 +140,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pending` one can name only some of them: a line that an unnamed session missed
   ended without a mail. Now only a finished answer makes that list. A quick
   `pending` one adds to it and takes nobody away.
+- **A line waits for the sessions that gc's quick answer left out** (gp-7n73c). A
+  gc that answers after 250 ms names only the sessions it has resolved so far.
+  Once those had the line, it ended, and nobody read gc's conclusion: a session
+  that gc could not reach got no second copy, and no mail said so. The adapter
+  now reads the conclusion first, and the line is for every session it names.
+  So it is when the line is given up before that (gp-b0mbb): a late proof of one
+  session no longer closes the loss for the others. A session that was replaced
+  meanwhile raises no "not seen" mail. The lines of `SLACK_ACKED_DELIVERY` are
+  followed the same way, also when an older gc needed more than 15 seconds.
+- **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
+  with several sessions the first one that showed the line, or reacted to it,
+  ended it for all, and nobody heard of the one that missed it. So it was when a
+  delivery took more than 15 seconds: gc then names one session only.
+- **A deletion reaches the session** (gp-xfnj3). When a message was deleted
+  between two posts, or while one was out, the old text in a session ended the
+  line, and the notice of the deletion was not posted again.
+- **A `no_route` that names a session no longer ends the look** (gp-xfnj3) for a
+  copy that landed. A line that showed up a minute later was called lost.
+- **Each outage has its own mail and starts with the short pause** (gp-xfnj3). A
+  line that waited behind the one gc answered kept the old outage's mail, so a new
+  outage right after it was not mailed. An answer that did not land the line did
+  not reset the pause.
+- **Hold notices and loss mails fit the line** (gp-xfnj3). A hold notice that
+  could not be sent is dropped when the line is lost, as it was when the outcome
+  was known. A line that joins a hold for which only a stall mail went out gets
+  its own notice. The mail about one room member's lost copy says that it may have
+  arrived.
 - **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
   for its port and as long for the lock file beside the spool, and reads no state
   before it has both. A new adapter whose port was still held quit and stayed
