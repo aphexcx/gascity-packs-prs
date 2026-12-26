@@ -69,6 +69,9 @@ type Options struct {
 	// that space's history from the join time: Google's all-spaces subscription
 	// does not deliver a newly joined space's messages at once (seen live).
 	SpaceJoined func(space string)
+	// InHand is told when a line is in hand, one that arrives or one on its way
+	// to gc, and when there is none any more. It must be quick.
+	InHand func(bool)
 	// PendingDeadline bounds receipt polling from the change's latest POST
 	// (ChangeState.Posted; Created for a record without it). The default is
 	// one hour, matching gc's receipt retention period.
@@ -152,6 +155,15 @@ type Processor struct {
 	gate chan struct{}
 	// receiptPost is used only under gate. A new generation starts without proof.
 	receiptPost time.Time
+	// handed is that InHand was told of a line, back the message SettleLeft is
+	// telling now. Both are used only under gate.
+	handed bool
+	back   string
+	// leftNext is when Google is asked again after it did not answer for a
+	// message in SettleLeft, leftDelay the wait before it; only its worker
+	// uses them.
+	leftNext  time.Time
+	leftDelay time.Duration
 	// wait is the in-gate wait of the first POSTs; tests replace it.
 	wait func(context.Context, time.Duration) error
 	// raiseMu serializes the raise phase of concurrent polls. raiseTried
@@ -345,6 +357,7 @@ func (p *Processor) handle(ctx context.Context, ev *puller.Event, catchUp bool, 
 		return puller.Nack, err
 	}
 	defer p.leave()
+	p.hand()
 	if ev == nil {
 		return puller.Quarantine, errors.New("inbound: missing event")
 	}
@@ -740,7 +753,23 @@ func (p *Processor) enter(ctx context.Context) error {
 		return ctx.Err()
 	}
 }
-func (p *Processor) leave() { <-p.gate }
+
+// hand says that a line is in hand: one that arrives, or one on its way to gc.
+// Only under gate, whose end is the end of it.
+func (p *Processor) hand() {
+	p.handed = true
+	if p.opts.InHand != nil {
+		p.opts.InHand(true)
+	}
+}
+
+func (p *Processor) leave() {
+	if p.handed && p.opts.InHand != nil {
+		p.opts.InHand(false)
+	}
+	p.handed = false
+	<-p.gate
+}
 func (p *Processor) identity() string {
 	if p.opts.IdentityUserID != "" {
 		return p.opts.IdentityUserID
@@ -1009,6 +1038,13 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 	if err != nil {
 		return err
 	}
+	if p.back == m.Name {
+		// It reads as a message this account sees for the first time.
+		dropNotes(l, m.Name)
+		if state := l.Messages[m.Name]; state != nil {
+			state.Revision = time.Time{}
+		}
+	}
 	previous := l.Messages[m.Name]
 	base := l.Changes[m.Name]
 	peers := p.opts.Accounts.Peers()
@@ -1187,8 +1223,16 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 			local = "wake_policy"
 		}
 	}
+	leftTo := ""
+	whose := accounts.Message{Name: m.Name, Thread: state.Thread, Tagged: tagged(m)}
+	// What this account told the city before, it also ends.
+	if local == "" && !forwarded && p.back != m.Name {
+		if leftTo = p.opts.Accounts.LeavesTo(whose, p.identity(), peers); leftTo != "" {
+			local, cause = "local", causeOtherAccount
+		}
+	}
 	if local == "" {
-		told, err := p.opts.Accounts.Tell(ctx, accounts.Message{Name: m.Name, Thread: state.Thread, Tagged: tagged(m)}, p.identity(), peers)
+		told, err := p.opts.Accounts.Tell(ctx, whose, p.identity(), peers)
 		if err != nil {
 			return err
 		}
@@ -1227,7 +1271,11 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		}
 		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, func(l *ledger.Ledger) {
 			claimEvent(l)
+			if p.back == m.Name {
+				dropNotes(l, m.Name)
+			}
 			if c := l.Changes[id]; c != nil {
+				c.LeftTo = leftTo
 				c.ThreadLine = c.ThreadLine || threadReply
 				if cause != "" {
 					c.Cause = cause
@@ -1592,6 +1640,7 @@ func (p *Processor) post(ctx context.Context, id string, looked bool) error {
 				return err
 			}
 			started := p.opts.Now()
+			p.hand()
 			r, err := p.opts.GC.Inbound(ctx, w)
 			if err == nil {
 				p.receiptPost = time.Time{}
