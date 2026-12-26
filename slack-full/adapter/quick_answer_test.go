@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -739,5 +740,41 @@ func TestTheProofOfAReplaySpeaksOfItsTargetOnly(t *testing.T) {
 	rig.walk(4*time.Minute, 5*time.Minute, 30*time.Second)
 	if rig.unseenMails != 1 || !reflect.DeepEqual(rig.unseenRows[0].TargetSessions, []string{"s2"}) || rig.lossMails.Load() != 0 {
 		t.Errorf("%d unseen mails and %d loss mails, want one unseen mail that names s2", rig.unseenMails, rig.lossMails.Load())
+	}
+}
+
+// No other copy ends the wait for the one before it. A post to the room can have
+// carried lines of other bots that nobody else follows once gc called it served,
+// and a direct copy that is not the ledger's has a text of its own.
+func TestOnlyTheLedgersDirectReplayEndsTheWaitForTheCopyBeforeIt(t *testing.T) {
+	for name, direct := range map[string]bool{"the ledger's second post to the room": false, "a direct copy that is not the ledger's": true} {
+		t.Run(name, func(t *testing.T) {
+			rig := quickRoom(t, quickAnswer)
+			j, msg := rig.cfg.inboundJournal, examplePending("C1", rig.ts, "a line, and one of another bot").inbound
+			if !direct {
+				msg.ackedIncarnationKey = "first"
+			}
+			j.record(rig.cfg, msg, deliveredReceipt("ir-one", "s1", 90))
+			msg.Text = "the line alone"
+			body := formatRoomReminder(config{}, msg, "room")
+			shown := userTextEntry(t, "second", rig.start.Add(time.Second), body)
+			if direct {
+				j.recordDirect(rig.cfg, msg, deliveredReceipt("ir-two", "s1", 90), "s1", body)
+			} else {
+				msg.ackedIncarnationKey = "next"
+				j.record(rig.cfg, msg, deliveredReceipt("ir-two", "s1", 90))
+				shown = hookEntry(t, "second", rig.start.Add(time.Second), gcDeferredBlock(gcExtmsgReminder("C1", rig.ts, "Example Person", msg.Text)))
+			}
+			rig.o.fetch = func(context.Context, string) ([]json.RawMessage, error) { return []json.RawMessage{shown}, nil }
+			for _, at := range []time.Duration{10 * time.Second, 20 * time.Second, 4 * time.Minute} {
+				rig.now = rig.start.Add(at)
+				if err := rig.o.step(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if rig.unseenMails != 1 || len(rig.unseenRows) != 1 || rig.unseenRows[0].ReceiptID != "ir-one" {
+				t.Errorf("%d unseen mails for %d rows, want one, for the first copy", rig.unseenMails, len(rig.unseenRows))
+			}
+		})
 	}
 }
