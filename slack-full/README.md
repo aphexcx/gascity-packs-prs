@@ -794,10 +794,17 @@ it: `$HOME/.claude/projects/*/<conversation>.jsonl`, by the name that it saw whi
 that conversation went on. The line counts as answered when that conversation was
 given it and then did one of two things:
 
-- It ended a turn before it began to leave (`gc handoff`, `gc session restart`,
-  `gc runtime request-restart` or `drain-ack`, also behind `exec` or `timeout` and by
-  gc's path, or a `gc hook --claim --drain-ack --json` that says `"action":"drain"`).
-  The closing word that most sessions say after such a command answers nothing.
+- It ended a turn before it began to leave: by `gc handoff`, `gc session restart`,
+  `gc runtime request-restart` or `drain-ack`, or by a claim that says
+  `"action":"drain"` (`gc hook --claim --drain-ack --json`, or the wrapper
+  `gc <alias> claim` of the Gas City pack). The adapter reads the command as a shell
+  does, so gc can also be called by a quoted path, behind `exec` or `timeout`, or in
+  an `if`; a command that is only quoted is none. One in a branch that was not taken
+  is none either, when the command ran to its end and its output, which would show
+  gc's words, has none of them. Where a command cannot be followed to its end, may run
+  a text that it holds, or keeps gc's words from its output, each leave that it shows
+  counts as run, so that a line rather comes a second time than is lost. The closing
+  word that most sessions say after they began to leave answers nothing.
 - It ran `gc slack reply-current`, `publish`, `publish-to-channel` or `upload` with
   the line's own reference or timestamp, and Slack took it. On the mention-only road
   and on gc's own inbound road the timestamp of the line's thread counts too. When

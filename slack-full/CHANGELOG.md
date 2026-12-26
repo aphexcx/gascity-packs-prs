@@ -110,6 +110,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after it, or answered it in Slack. A line that was read and not answered still goes
   to the next conversation, also when the session placed a reaction on it.
 
+- **A session that leaves is known however it calls the command** (gp-9721e). A line
+  given to a session in its last turn was settled as answered, and lost, when the
+  session left by the claim wrapper of the Gas City pack (`gc <alias> claim`), by gc
+  at a quoted path, or by a command in an `if`: the closing word after it counted as
+  an answer. The adapter now reads a command as a shell does. So an answer whose
+  title or text has a `&`, a `;` or a bar in it is known as one, and a command that
+  leaves is not taken for run when it is only quoted, or stands in a branch that the
+  command's own output shows was not taken. Such a line came a second time. Where a
+  command cannot be followed to its end, may run a text that it holds, or keeps gc's
+  words from its output, each leave that it shows counts as one, so that a line rather
+  comes a second time than is lost.
+
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
   lines at a handoff, and between two conversations of a seat nobody is there, so
