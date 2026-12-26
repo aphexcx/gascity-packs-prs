@@ -109,6 +109,8 @@ func TestALineWaitsForTheSessionsThatTheQuickAnswerLeftOut(t *testing.T) {
 			conclusion: quickConclusion("delivered", s1, quickMember("s2", "delivered", 90))},
 		"both cut short, only s1 shows the whole": {at: time.Minute, state: "concluded", s1Shown: 2 * time.Minute, shown: never, lost: 1,
 			conclusion: quickConclusion("pending", quickMember("s1", "pending", 20), quickMember("s2", "pending", 20))},
+		"both cut short, and both show the whole": {at: time.Minute, state: "concluded", s1Shown: 2 * time.Minute, shown: 3 * time.Minute,
+			conclusion: quickConclusion("pending", quickMember("s1", "pending", 20), quickMember("s2", "pending", 20))},
 		"gc never concludes, s2 has it":      {known: []string{"s1", "s2"}, shown: 32 * time.Minute},
 		"gc never concludes, s2 has nothing": {known: []string{"s1", "s2"}, shown: never, lost: 1},
 	} {
@@ -154,6 +156,15 @@ func TestALineWaitsForTheSessionsThatTheQuickAnswerLeftOut(t *testing.T) {
 			}
 			if rig.unseenMails != tc.unseen || int(rig.lossMails.Load()) != tc.lost || rig.deadLetterRows() != tc.lost {
 				t.Errorf("%d unseen mails, %d loss mails, %d dead letters, want %d, %d and %d", rig.unseenMails, rig.lossMails.Load(), rig.deadLetterRows(), tc.unseen, tc.lost, tc.lost)
+			}
+			reason := roomUntoldReason
+			if strings.Contains(name, "in the queue") {
+				reason = queuedUnseenReason
+			}
+			for _, body := range rig.lossBodies {
+				if !strings.Contains(body, reason) {
+					t.Errorf("the loss mail does not say %q: %s", reason, body)
+				}
 			}
 			for _, row := range rig.unseenRows {
 				if !reflect.DeepEqual(row.TargetSessions, []string{"s2"}) {
@@ -292,6 +303,15 @@ func TestAConclusionThatCannotBeWrittenStillCounts(t *testing.T) {
 	r.deadLetterAlerts.wait()
 	if rig.entry().DeliveredAt.IsZero() || rig.lossMails.Load() != 0 {
 		t.Errorf("delivered at %s with %d loss mails, want the end by the proof of both", rig.entry().DeliveredAt, rig.lossMails.Load())
+	}
+}
+
+// State of an older version names no session of a paste in progress, only that
+// there is one. The end of the polls does not end the wait for it.
+func TestAnOlderPasteIsStillWaitedForAtTheHoldBound(t *testing.T) {
+	h := recoveryQueuedHandoff{Sessions: []string{"s1", "s2"}, PartialPaste: true}
+	if missed := h.conclude(deliveryReceipt{}, nil, time.Now()); !h.PartialPaste || len(missed) != 0 || len(h.Sessions) != 2 {
+		t.Errorf("paste in progress %t, missed %q, sessions %q, want nothing changed", h.PartialPaste, missed, h.Sessions)
 	}
 }
 
