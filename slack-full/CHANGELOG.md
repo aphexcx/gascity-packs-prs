@@ -103,6 +103,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pending` one can name only some of them: a line that an unnamed session missed
   ended without a mail. Now only a finished answer makes that list. A quick
   `pending` one adds to it and takes nobody away.
+- **A line waits for the sessions that gc's quick answer left out** (gp-7n73c). A
+  gc that answers after 250 ms names only the sessions it has resolved so far.
+  Once those had the line, it ended, and nobody read gc's conclusion: a session
+  that gc could not reach got no second copy, and no mail said so. The adapter
+  now reads the conclusion first, and the line is for every session it names.
 - **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
   for its port and as long for the lock file beside the spool, and reads no state
   before it has both. A new adapter whose port was still held quit and stayed

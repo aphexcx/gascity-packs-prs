@@ -282,6 +282,13 @@ func TestQueuedProofIndexOncePerPass(t *testing.T) {
 	if reads != 1 {
 		t.Fatalf("journal reads=%d for three entries, want one", reads)
 	}
+	// The proof wakes the loop: gc's conclusion is read before the line ends.
+	select {
+	case <-r.wake:
+	default:
+		t.Fatal("a proof that was read back does not wake the loop")
+	}
+	r.tick(false)
 	for _, e := range r.state.Entries {
 		if want := e.QueuedHandoff.ReceiptID == "ir-one"; !e.DeliveredAt.IsZero() != want {
 			t.Fatalf("receipt %s settled with the wrong proof", e.QueuedHandoff.ReceiptID)
