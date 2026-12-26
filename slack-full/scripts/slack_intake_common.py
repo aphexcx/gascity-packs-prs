@@ -25,43 +25,167 @@ CSRF_HEADER = "X-GC-Request"
 DEFAULT_GC_API = "http://127.0.0.1:8372"
 _LEGACY_ADAPTER_PUBLISH = "http://127.0.0.1:8766/publish"  # legacy nohup mode (pre gc-5rz Phase A)
 DEFAULT_ADAPTER_ENV = pathlib.Path.home() / ".config" / "gc-slack-adapter" / "env"
+# The live env file is written shell-style (`export KEY=value`, sourced by the
+# adapter's run.sh), so the prefix is not part of the key.
+_ENV_ASSIGNMENT_RE = re.compile(r"(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)=")
+_UNQUOTED_SHELL_SYNTAX = frozenset(";&|<>(){}$`")
 
 
-def _maybe_load_adapter_env() -> None:
+def _adapter_env_path() -> pathlib.Path | None:
+    """Resolve the adapter env file the same way adapter/run.sh does.
+
+    Non-empty GC_SLACK_ADAPTER_ENV is authoritative (no fallback if missing).
+    Unset or empty GC_SLACK_ADAPTER_ENV falls back to
+    ${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env, or None when
+    neither XDG_CONFIG_HOME nor HOME is set.
+    """
+    explicit = os.environ.get("GC_SLACK_ADAPTER_ENV", "")
+    if explicit.strip():
+        return pathlib.Path(explicit)
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if xdg:
+        return pathlib.Path(xdg) / "gc-slack-adapter" / "env"
+    home = os.environ.get("HOME", "")
+    if home:
+        return pathlib.Path(home) / ".config" / "gc-slack-adapter" / "env"
+    return None
+
+
+def _parse_env_value(raw: str) -> str | None:
+    """Parse one shell assignment RHS, honoring quotes and inline comments.
+
+    Matches how bash ``source`` in ``adapter/run.sh`` reads plain env lines:
+    unquoted ``#`` starts a comment only after whitespace (including directly
+    after ``=`` as ``KEY= # comment``), ``#`` inside quotes or adjacent to
+    unquoted text stays literal, and adjacent quoted segments concatenate.
+    Returns None when the value is not one whole word on this line, or when
+    bash would expand or run any of it.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    quote: str | None = None
+    while i < n:
+        ch = raw[i]
+        if quote is None:
+            if ch in (" ", "\t"):
+                rest = raw[i:].lstrip(" \t")
+                if not rest or rest.startswith("#"):
+                    break
+                return None
+            if ch in ("'", '"'):
+                quote = ch
+                i += 1
+                continue
+            if ch == "\\":
+                if i + 1 == n:  # the next line continues this one
+                    return None
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            if ch in _UNQUOTED_SHELL_SYNTAX:
+                return None
+            if ch == "~" and (i == 0 or raw[i - 1] == ":"):  # a home directory
+                return None
+            out.append(ch)
+            i += 1
+        elif quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                out.append(ch)
+            i += 1
+        else:  # quote == '"'
+            if ch == '"':
+                quote = None
+                i += 1
+            elif ch == "\\" and i + 1 < n and raw[i + 1] in ('"', "\\", "$", "`"):
+                out.append(raw[i + 1])
+                i += 2
+            elif ch in "$`":
+                return None
+            else:
+                out.append(ch)
+                i += 1
+    if quote is not None:
+        return None
+    return "".join(out)
+
+
+def _parse_adapter_env(text: str) -> dict[str, str] | None:
+    """Return the file's settings, or None when any line is not plain.
+
+    run.sh sources the file, so one line that only bash can read (a branch, a
+    function, a command) can decide whether the lines around it count at all.
+    Plain is an empty line, a comment, or one ``[export] NAME=value``. The
+    doctor holds the file to the same rule before it trusts an address.
+    """
+    settings: dict[str, str] = {}
+    # Bash ends a line only at "\n"; splitlines() would also end a comment at
+    # a form feed or a carriage return and read the rest as a setting.
+    for raw in text.split("\n"):
+        line = raw.lstrip(" \t")
+        if not line or line.startswith("#"):
+            continue
+        assignment = _ENV_ASSIGNMENT_RE.match(line)
+        if assignment is None or "\r" in line or "\0" in line:
+            return None
+        value = _parse_env_value(line[assignment.end():])
+        if value is None:
+            return None
+        settings[assignment[1]] = value
+    return settings
+
+
+_refused_env_told = False
+
+
+def _tell_refused_env(path: pathlib.Path) -> None:
+    """Say once per process that the settings file was refused.
+
+    Names the path only: a line, name or value of the file may be a secret.
+    """
+    global _refused_env_told
+    if _refused_env_told or sys.stderr is None:  # print() would use stdout
+        return
+    _refused_env_told = True
+    print(f"slack settings file {str(path)!r} was not used: "
+          "it has a line that is not a comment or a plain NAME=value",
+          file=sys.stderr)
+
+
+def _maybe_load_adapter_env() -> bool:
     """Load SLACK_* keys from the adapter's env file if not in os.environ.
 
-    The adapter's run.sh reads ~/.config/gc-slack-adapter/env. Pack
-    commands are invoked from inside agent sessions that don't inherit
+    The adapter's run.sh reads ${GC_SLACK_ADAPTER_ENV:-${XDG_CONFIG_HOME:-$HOME/.config}/gc-slack-adapter/env}.
+    Pack commands are invoked from inside agent sessions that don't inherit
     that file, so opportunistically read it here.
+
+    Returns False when the file was refused because it is not plain
+    NAME=value lines. None of it is used then, as if it were missing, and
+    one line on stderr says so.
     """
-    env_path = pathlib.Path(os.environ.get("GC_SLACK_ADAPTER_ENV", str(DEFAULT_ADAPTER_ENV)))
-    if not env_path.exists():
-        return
     needed = {"SLACK_WORKSPACE_ID", "SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET",
               "GC_API_BASE_URL"}
     if not needed - os.environ.keys():
-        return
+        return True
+    env_path = _adapter_env_path()
+    if env_path is None:
+        return True
     try:
-        for raw in env_path.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if "=" not in line:
-                continue
-            # The live env file is written shell-style (`export KEY=value`,
-            # sourced by the adapter's run.sh); without stripping the prefix
-            # every key parses as "export KEY" and nothing loads.
-            if line.startswith("export "):
-                line = line[len("export "):]
-            key, _, value = line.partition("=")
-            key = key.strip()
-            value = value.strip()
-            if value and value[0] in ("'", '"') and value[-1] == value[0]:
-                value = value[1:-1]
-            if key and key not in os.environ:
-                os.environ[key] = value
-    except OSError:
-        return
+        if not env_path.is_file():
+            return True
+        text = env_path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return True
+    settings = _parse_adapter_env(text)
+    if settings is None:
+        _tell_refused_env(env_path)
+        return False
+    for key, value in settings.items():
+        if key not in os.environ:
+            os.environ[key] = value
+    return True
 
 
 _maybe_load_adapter_env()
