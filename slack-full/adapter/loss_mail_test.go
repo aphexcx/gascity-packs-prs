@@ -186,7 +186,7 @@ func knowSessions(t *testing.T, cfg config, channel string, sessions ...string) 
 	if len(sessions) == 0 {
 		return
 	}
-	if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Channel: channel, MessageTS: "1798999000.000100", ProofKind: "extmsg", TargetSessions: sessions}); err != nil {
+	if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Status: "delivered", Channel: channel, MessageTS: "1798999000.000100", ProofKind: "extmsg", TargetSessions: sessions}); err != nil {
 		t.Fatal(err)
 	}
 }
