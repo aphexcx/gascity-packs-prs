@@ -81,6 +81,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A company room shared with another workspace** (gp-i0qy0). A message whose
+  envelope carries the other workspace's team id does not reach the room, and
+  until now nothing said so: one log line now names both team ids, the channel
+  and the ts. A post of an outside bot that names no app id was looked up every
+  minute without end when Slack refused the lookup. It is now looked up at most
+  six times in about half an hour and ends as `no_delivery` (`unknown_bot`). A
+  seat's own post is still looked up until Slack answers.
+
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
   lines at a handoff, and between two conversations of a seat nobody is there, so

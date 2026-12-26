@@ -29,7 +29,8 @@ const (
 	botResolveUnknown
 	// botResolveTransient: ratelimit (honor Retry-After), timeout, 5xx, or
 	// network error. The caller parks the receipt non-terminally and the
-	// sweep retries; never a terminal no_delivery.
+	// sweep retries. A seat's post never ends for it; a post that names no
+	// seat ends after a few lookups (parkUnresolvedAuthor).
 	botResolveTransient
 )
 

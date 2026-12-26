@@ -243,6 +243,13 @@ Order of operations for a company-room event POST:
     pending with a recorded reason, retried by the sweep, never terminally
     resolved and never legacy-delivered.
 
+A channel shared with another workspace can deliver an envelope that carries
+that workspace's `team_id`. The room is registered under this workspace's, so
+the pair names no room, the event keeps the legacy path, and no seat of the room
+gets it. One log line per envelope says so (`a message did not reach its room`),
+with both team ids, the channel and the `ts`, and never the text. Rooms across
+workspaces stay deferred (see Deferred).
+
 The HTTP 200 is a transport receipt, not a visible acknowledgment. An
 optional, config-gated visible ack adds a 👀 reaction after admission and
 swaps it for ✅ on terminal completion or a concise ⚠️ reply plus receipt
@@ -322,6 +329,13 @@ corroboration when present — and ambiguity delivers nothing. Workspace
 webhooks and unregistered integrations are bot messages that resolve to no
 agent: ignored. The switchboard's own posts are ignored except for
 delegation-intent echo reconciliation.
+
+A lookup that Slack refuses or does not answer leaves the post parked
+(`author_resolution_pending`). A post that names an app or a bot user of the
+directory is a seat's, and the sweep looks it up again until Slack answers. Any
+other post may be an outside bot's, about which Slack may never say more: it is
+looked up at most six times in about half an hour, and then ends as
+`no_delivery` with the reason `unknown_bot`.
 
 Suppression is deterministic and adapter-side: the switchboard computes the
 wake set from the directory and delivers only to sessions bound in the

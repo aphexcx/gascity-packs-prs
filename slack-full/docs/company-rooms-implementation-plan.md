@@ -677,7 +677,8 @@ failed, record create-once (EEXIST adopts), pointer-file consumption +
   bot (terminal for that message); transient (ratelimited — honor
   `Retry-After` — timeout, 5xx, network) → park the receipt
   non-terminally (`author_resolution_pending`) for sweep retry, never
-  a terminal `no_delivery`. Corroboration: the event's own
+  a terminal `no_delivery` for a post that names a seat (S7 has the
+  exception for every other post). Corroboration: the event's own
   `app_id`/`bot_profile` fields pre-check, `bots.info`'s `app_id` must
   match the directory agent's `app_id`, `event.user` must match when
   present; any mismatch → unknown bot.
@@ -1019,6 +1020,10 @@ AckState string `json:"ack_state,omitempty"`
   ambiguity is the accepted tradeoff (noted in Deferred).
   `author_resolution_pending` and `parked_no_directory_room` keep
   their Phase 1/2 every-sweep cadence (no backoff), as on Discord.
+  **Exception (gp-i0qy0):** an `author_resolution_pending` post that
+  names neither an app nor a bot user of the directory follows the same
+  backoff schedule and ends as `no_delivery` / `unknown_bot` at the
+  sixth lookup.
 - **S8 — One-hop enforcement (rule 9; GW:1174; DOC:195-196;
   discord delegate help.md:10-12; discord_chat_delegate.py:83-84).**
   Strict reference parity: `run_delegate` proceeds only when the

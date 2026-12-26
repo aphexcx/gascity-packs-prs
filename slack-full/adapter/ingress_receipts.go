@@ -366,7 +366,9 @@ type IngressReceipt struct {
 	// correlation_pending or ambiguous_pending_delegations park counts one
 	// attempt only when a redrive re-ran resolveResultWake and found the
 	// posting intent still in flight, and schedules the next eligible pass at
-	// min(60s*2^(n-1), 15min). NOTE omitzero on RecoveryNextAt, not omitempty:
+	// min(60s*2^(n-1), 15min). An author_resolution_pending park of a post that
+	// names no seat counts its lookups here on the same schedule.
+	// NOTE omitzero on RecoveryNextAt, not omitempty:
 	// encoding/json's omitempty never elides a struct, so a zero 0001-01-01
 	// timestamp would otherwise pollute every receipt's cross-language wire
 	// shape (go.mod is go >= 1.24, omitzero available).
