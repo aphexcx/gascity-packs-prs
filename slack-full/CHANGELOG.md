@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Names, pictures and handles survive a reboot** (gp-s7ava). With
+  `GC_CITY_PATH` set, the identity store and the handle-alias store are now by
+  default `identities.json` and `handle-aliases.json` in the city's `.gc/slack`
+  folder, like the other registries. They were in `/tmp/gc-slack-adapter`,
+  which a reboot empties. The first start copies the old files into the city
+  when it has none; the old ones stay, and an older version still reads them.
+  `IDENTITY_STORE_PATH` and `HANDLE_ALIAS_STORE_PATH` win as before, and then
+  nothing is copied. A script of yours that reads the files in `/tmp` needs the
+  new path.
 - **`scripts/slack_tail.py` knows no user id of its own** (gp-xeupq). With
   `ALLOW` or `WITHHOLD` set it needs `ME_ID`, your bot's Slack user id, to say
   whether a hidden message tags the bot. Without it the script says so in one
@@ -141,6 +150,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session no longer closes the loss for the others. A session that was replaced
   meanwhile raises no "not seen" mail. The lines of `SLACK_ACKED_DELIVERY` are
   followed the same way, also when an older gc needed more than 15 seconds.
+- **With `SLACK_ACKED_DELIVERY` on, the hold loop and the ledger know each
+  other's copies** (gp-r8qa5). When the target restarted while its line was on
+  the way, both could send it a copy. And nobody followed the ledger's
+  own replay when gc answered it with `pending`: a line that was read came again
+  at the next restart, with a false "not seen" mail and a false overdue alarm,
+  and a send that failed was not tried again.
 - **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
   with several sessions the first one that showed the line, or reacted to it,
   ended it for all, and nobody heard of the one that missed it. So it was when a

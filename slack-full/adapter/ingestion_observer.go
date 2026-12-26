@@ -152,8 +152,8 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 	})
 	o.replayed = make(map[string]bool)
 	for key, row := range rows {
-		if row.Status == "ingested" && row.ProofKind == "session" && row.IncarnationKey != "" {
-			o.replayed[originKey(row.Channel, row.MessageTS)+"|"+row.TargetSessions[0]] = true
+		if row.Status == "ingested" && row.ledgerReplay() {
+			o.noteReplay(row)
 		}
 		needsCompletion := row.Status == "delivered_unseen" && row.Alerted && row.Phase != "ingestion_alert"
 		if ingestionSettled(row, now) && !needsCompletion {
@@ -161,6 +161,32 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 		}
 	}
 	return rows, err
+}
+
+// ledgerReplay reports the row of a copy that the ledger of acknowledged delivery
+// sent to its target alone. A reaction or a reply that proves it replaces its kind.
+func (r inboundJournalRecord) ledgerReplay() bool {
+	return r.ProofKind == "session" && r.IncarnationKey != ""
+}
+
+// noteReplay remembers a proven replay under each name of its session.
+func (o *ingestionObserver) noteReplay(r inboundJournalRecord) {
+	for _, session := range []string{r.TargetSessions[0], r.CanonicalSessionID} {
+		if session != "" {
+			o.replayed[originKey(r.Channel, r.MessageTS)+"|"+session] = true
+		}
+	}
+}
+
+// replayProof is the proof of the copies before a replay that the session was
+// proven to have.
+func (o *ingestionObserver) replayProof(r inboundJournalRecord) *ingestionEvidence {
+	for _, session := range []string{r.TargetSessions[0], r.CanonicalSessionID} {
+		if session != "" && o.replayed[originKey(r.Channel, r.MessageTS)+"|"+session] {
+			return &ingestionEvidence{SessionID: session, Timestamp: o.now(), Kind: "replay", MessageTS: r.MessageTS}
+		}
+	}
+	return nil
 }
 
 type queuedProofIndex map[string]map[string]bool // receipt ID -> proven sessions
@@ -533,6 +559,8 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+	// Replays first: the proof of one counts in this pass for the copy before it.
+	sort.SliceStable(keys, func(i, j int) bool { return rows[keys[i]].ledgerReplay() && !rows[keys[j]].ledgerReplay() })
 	var failures []error
 	for _, key := range keys {
 		if ctx.Err() != nil {
@@ -588,11 +616,11 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 		}
-		if proof == nil && o.replayed[originKey(r.Channel, r.MessageTS)+"|"+r.TargetSessions[0]] {
+		if proof == nil {
 			// The proof of the ledger's replay is good for the copy before it. The
 			// ledger's acknowledgement is not: a line queued in a conversation that
 			// ends is enough for it, and the next conversation still needs the line.
-			proof = &ingestionEvidence{SessionID: session, Timestamp: o.now(), Kind: "replay", MessageTS: r.MessageTS}
+			proof = o.replayProof(r)
 		}
 		if proof == nil && present != "" && present != r.Conversation {
 			// Another conversation has begun since the last look. The one on
@@ -608,6 +636,14 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 		if proof != nil {
+			if r.ledgerReplay() {
+				o.noteReplay(r)
+			}
+			if proof.Kind == "replay" {
+				// Before the append: the hold loop does not read this proof back
+				// from the journal. It has none of the lines that rode along.
+				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, originKey(r.Channel, r.MessageTS), r.TargetSessions[0], true)
+			}
 			if err := o.markIngested(r, proof); err != nil {
 				return err
 			}
@@ -616,8 +652,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// every message its envelope carried.
 			held, _, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
 			for message := range held {
-				// The ledger's replay has none of the lines that rode along.
-				if proof.Kind != "replay" || message == originKey(r.Channel, r.MessageTS) {
+				if proof.Kind != "replay" {
 					o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
 				}
 			}

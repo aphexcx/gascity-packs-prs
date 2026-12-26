@@ -1218,6 +1218,9 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 			}
 			proof := ingestionTranscriptProof(messages, p)
 			if proof == nil {
+				proof = o.replayProof(p)
+			}
+			if proof == nil {
 				present := ""
 				if fetchErr[session] == nil {
 					present = o.conversation(session, messages)
