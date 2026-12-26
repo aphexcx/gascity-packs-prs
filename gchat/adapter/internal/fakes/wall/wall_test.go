@@ -102,14 +102,20 @@ func TestAWallWithAHoleIsFound(t *testing.T) {
 			t.Fatal("not found")
 		}
 	})
-	t.Run("no stand-in", func(t *testing.T) {
+	t.Run("no stand-in, or a link to a real gc", func(t *testing.T) {
 		gc := filepath.Join(dir, "bin/gc")
 		if err := os.Rename(gc, gc+".away"); err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = os.Rename(gc+".away", gc) }()
 		if err := open(dir); err == nil {
-			t.Fatal("not found")
+			t.Fatal("none: not found")
+		}
+		if err := os.Symlink(filepath.Join(elsewhere, "gc"), gc); err != nil {
+			t.Fatal(err)
+		}
+		if err := open(dir); err == nil {
+			t.Fatal("a link: not found")
 		}
 	})
 }
@@ -149,7 +155,7 @@ func TestEveryPackageRunsBehindTheWall(t *testing.T) {
 		}
 		text, err := os.ReadFile(path)
 		dir := filepath.Dir(path)
-		behind[dir] = behind[dir] || strings.Contains(string(text), "func TestMain(") && strings.Contains(string(text), "wall.Run(m)")
+		behind[dir] = behind[dir] || strings.Contains(string(text), "\nfunc TestMain(") && strings.Contains(string(text), "wall.Run(m)")
 		return err
 	})
 	if err != nil {

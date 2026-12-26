@@ -36,7 +36,18 @@ import (
 
 // The caller's real gc and its path, read before the wall takes them away. They
 // go only to a city that a test makes for itself, by the environment of startCity.
-var realGC, realPath = os.Getenv("GC_BIN"), os.Getenv("PATH")
+var realGC, realPath = callersGC(), os.Getenv("PATH")
+
+// callersGC is GC_BIN as a full path: it may be a name on the caller's path.
+func callersGC() string {
+	bin := os.Getenv("GC_BIN")
+	if found, err := exec.LookPath(bin); err == nil {
+		if full, err := filepath.Abs(found); err == nil {
+			return full
+		}
+	}
+	return bin
+}
 
 // Run with GC_BIN=/absolute/path/to/gc go test ./test/contract -v -count=1.
 // Only Google's API and the agent runtime are faked: gc's HTTP validation,

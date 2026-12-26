@@ -50,8 +50,11 @@ def test_each_wrapper_reaches_the_program(tmp_path, through_a_link):
     # Not the path of whoever runs the tests: a real gc may be on it, and gc sends mail.
     tools = tmp_path / "bin"
     tools.mkdir()
-    for name in ("sh", "dirname", "node"):
-        (tools / name).symlink_to(shutil.which(name))
+    # Node itself: the one on the path may be a script that needs more than these.
+    node = subprocess.run(["node", "-p", "process.execPath"], check=True, capture_output=True, text=True).stdout.strip()
+    for name, path in {"node": node, "sh": shutil.which("sh"), "dirname": shutil.which("dirname")}.items():
+        (tools / name).symlink_to(path)
+    assert shutil.which("gc", path=str(tools)) is None
     env = {"PATH": str(tools), "HOME": str(tmp_path), "GC_PACK_STATE_DIR": str(tmp_path / "state"), "GC_BIN": "/no-real-gc"}
     order = tomllib.loads((pack / "orders/goals-week.toml").read_text())["order"]["exec"]
     runs = {
