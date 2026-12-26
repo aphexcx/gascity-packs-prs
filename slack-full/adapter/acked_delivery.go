@@ -284,6 +284,10 @@ type ackedDeliveryEntry struct {
 	// Preserve receipt evidence across restart when the first probe failed.
 	// No replay is suppressed until the target resolves to a queued member.
 	UnresolvedQueue *receiptMembership `json:"unresolved_queue,omitempty"`
+	// Asked is the incarnation that waits for the hold loop's copy, and since
+	// when. DirectSHA256 are the copies that went to the target alone, as sent.
+	Asked        *ackedDeliveryAttempt `json:"asked,omitempty"`
+	DirectSHA256 []string              `json:"direct_sha256,omitempty"`
 }
 
 type receiptMembership struct {
@@ -377,21 +381,47 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 	return split && covered
 }
 
-// heldByGcQueueLocked reports whether gc still holds this line in its queue, inside
+// waitsLocked reports whether this incarnation of the target still has to wait
+// for a copy that gc or the hold loop owes it. gc holds a line in its queue for
 // the window the ingestion observer gives such a line. A replay inside it
 // would hand the target a second copy and every other room member a
 // duplicate. The transcript check can still acknowledge it.
-func (m *ackedDeliveryManager) heldByGcQueueLocked(e *ackedDeliveryEntry, now time.Time) bool {
+func (m *ackedDeliveryManager) waitsLocked(e *ackedDeliveryEntry, incarnation string, now time.Time) bool {
 	if !e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow)) {
 		return true
 	}
 	// A split member with its own outstanding recovery must not get
-	// another direct send from a simultaneous incarnation drain. Once the
-	// hold loop owes the target nothing more, what a restart took from the
-	// target is the ledger's to send again (gp-b0mbb).
+	// another direct send from a simultaneous incarnation drain.
 	q := e.RoomSplit
-	return q != nil && slices.Contains(q.Sessions, e.TargetSession) && now.Before(q.At.Add(ingestionQueuedWindow)) &&
-		!m.cfg.inboundRecovery.gaveTo(e.Channel, e.MessageTS, m.targetAliasesLocked(e.TargetSession))
+	if q == nil || !slices.Contains(q.Sessions, e.TargetSession) || !now.Before(q.At.Add(ingestionQueuedWindow)) {
+		return false
+	}
+	given, sent, word := m.cfg.inboundRecovery.gaveTo(e.Channel, e.MessageTS, m.targetAliasesLocked(e.TargetSession))
+	asked := e.Asked
+	if asked != nil && asked.IncarnationKey != incarnation {
+		asked = nil
+	}
+	switch {
+	case !given:
+		if asked == nil {
+			e.Asked = &ackedDeliveryAttempt{IncarnationKey: incarnation, DispatchedAt: now}
+		}
+		return true
+	case asked == nil:
+		// It began after the last word on the copy. What the restart took from
+		// the target is the ledger's to send again (gp-b0mbb).
+		return false
+	case !sent.Before(asked.DispatchedAt):
+		// The hold loop sent its copy to this incarnation (gp-r8qa5).
+		if !e.hasAttempt(incarnation) {
+			e.Attempts = append(e.Attempts, ackedDeliveryAttempt{IncarnationKey: incarnation, DispatchedAt: sent})
+		}
+		return true
+	default:
+		// The delivery began before this incarnation and ended after. Either one
+		// can have it, so this one gets the time to show it.
+		return now.Before(word.Add(ingestionWindow))
+	}
 }
 
 func (e *ackedDeliveryEntry) hasAttempt(incarnation string) bool {
@@ -1011,7 +1041,7 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 	cur := m.state.Entries[deliveryID]
 	now := m.now()
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || m.heldByGcQueueLocked(e, now) {
+		if e.State == "acked" || e.ReplayInbound == nil || m.waitsLocked(e, incarnationKey, now) {
 			continue
 		}
 		if e.DeliveryID == deliveryID {
@@ -1478,7 +1508,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 	}
 	var queue []candidate
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || m.heldByGcQueueLocked(e, snapshotAt) {
+		if e.State == "acked" || e.ReplayInbound == nil || m.waitsLocked(e, incarnationKey, snapshotAt) {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
@@ -1523,7 +1553,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		// Re-check under lock that entry was not acked or dispatched concurrently.
 		m.mu.Lock()
 		e, ok := m.state.Entries[item.id]
-		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || m.heldByGcQueueLocked(e, m.now())
+		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || m.waitsLocked(e, incarnationKey, m.now())
 		direct := ok && e.RoomSplit != nil
 		m.mu.Unlock()
 		if skip {
@@ -1542,9 +1572,12 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 
 		var receipt deliveryReceipt
 		var err error
+		var body string
 		if direct {
 			var accepted bool
-			receipt, accepted = sendAliasDispatch(m.cfg, target, "", formatRoomReminder(m.cfg, msg, "room"), msg)
+			body = formatRoomReminder(m.cfg, msg, "room")
+			msg.injectionRoomRetry = true
+			receipt, accepted = sendAliasDispatch(m.cfg, target, "", body, msg)
 			if !accepted {
 				err = errors.New("room member replay not accepted")
 			}
@@ -1557,7 +1590,16 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		e, ok = m.state.Entries[item.id]
 		if ok && e.State != "acked" {
 			now := m.now()
-			if err == nil && m.recordQueueLocked(e, receipt, now) {
+			if direct && err == nil {
+				e.DirectSHA256 = append(e.DirectSHA256, lineDigest(body))
+			}
+			if r := m.cfg.inboundRecovery; direct && err == nil && r != nil && m.cfg.deliveryReceiptGate && receipt.id != "" && receiptStatusPending(receipt.status) {
+				// The hold loop follows this copy to its end, as any other one.
+				if err := r.holdReplay(msg, target, body, receipt); err != nil {
+					log.Printf("acked-delivery: persist the hold of a replay: %v", err)
+				}
+				e.RoomSplit, verdict = &receiptMembership{At: now, Sessions: []string{e.TargetSession}}, receiptHeld
+			} else if err == nil && m.recordQueueLocked(e, receipt, now) {
 				verdict = receiptHeld
 			}
 			if err != nil || verdict == receiptUnconfirmed {
@@ -1629,7 +1671,9 @@ func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnation
 	e.ReplayInbound = nil
 	e.ReplayParts = nil
 	e.UnresolvedQueue = nil
-	e.RoomSplit = nil
+	// RoomSplit stays: the replays went to the target alone, and coversHandoff
+	// must not count them for the room's other sessions.
+	e.Asked, e.DirectSHA256 = nil, nil
 	e.NextRetryAt = time.Time{}
 	_ = m.saveLedgerLocked()
 	latency := int64(max(0, now.Sub(e.CreatedAt).Seconds()))
@@ -1869,7 +1913,7 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	now := m.now()
 	aliases := m.targetAliasesLocked(target)
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || m.heldByGcQueueLocked(e, now) {
+		if e.State == "acked" || e.ReplayInbound == nil || m.waitsLocked(e, incarnationKey, now) {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
@@ -1930,11 +1974,17 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 			StartedAt:      e.CreatedAt,
 			DeliveredAt:    e.lastAttemptTime(),
 		}
-		for _, raw := range rawMsgs {
-			if proof := ingestionProof(raw, r); proof != nil {
-				matchedIDs = append(matchedIDs, e.DeliveryID)
-				break
-			}
+		// A copy that went to the target alone has a text of its own.
+		probes, direct := []inboundJournalRecord{r}, r
+		direct.ProofKind = "session"
+		for _, sha := range append(m.cfg.inboundRecovery.copiesFor(e.Channel, e.MessageTS, aliases), e.DirectSHA256...) {
+			direct.PayloadSHA256 = sha
+			probes = append(probes, direct)
+		}
+		if slices.ContainsFunc(probes, func(probe inboundJournalRecord) bool {
+			return slices.ContainsFunc(rawMsgs, func(raw json.RawMessage) bool { return ingestionProof(raw, probe) != nil })
+		}) {
+			matchedIDs = append(matchedIDs, e.DeliveryID)
 		}
 	}
 	if len(matchedIDs) == 0 {

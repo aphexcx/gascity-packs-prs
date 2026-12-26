@@ -1163,6 +1163,9 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				p.CanonicalSessionID = canonical
 			}
 			proof := ingestionTranscriptProof(messages, p)
+			if proof == nil {
+				proof = o.replayProof(p)
+			}
 			if e.observingQueue() {
 				if proof == nil && !e.QueuedHandoff.EndedAt.IsZero() && o.cfg.inboundJournal != nil {
 					// After gc's last word on a quick answer the session's own

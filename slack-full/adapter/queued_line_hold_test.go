@@ -44,6 +44,7 @@ type queuedLineRig struct {
 	polls       int
 	landedAt    time.Time
 	landedFor   map[string]time.Time // per session, when set; overrides landedAt
+	transcripts bool                 // served over HTTP too, for the ledger's own look
 
 	lossMails   atomic.Int32
 	lossMailAt  []time.Time
@@ -115,6 +116,9 @@ func newQueuedLineRig(t *testing.T, answer string) *queuedLineRig {
 			}
 			rig.polls++
 			fmt.Fprintf(w, `{"receipt_id":%q,"state":%q,"delivery":%s}`, id, state, block)
+		case rig.transcripts && strings.HasSuffix(r.URL.Path, "/transcript"):
+			id := strings.TrimSuffix(r.URL.Path[strings.Index(r.URL.Path, "/session/")+len("/session/"):], "/transcript")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "format": "raw", "messages": rig.shown(id), "pagination": map[string]any{"has_older_messages": false}})
 		case strings.Contains(r.URL.Path, "/extmsg/bindings"):
 			_, _ = w.Write([]byte(`{"items": []}`))
 		default:
@@ -126,6 +130,33 @@ func newQueuedLineRig(t *testing.T, answer string) *queuedLineRig {
 	rig.cfg.inboundJournal.now = func() time.Time { return rig.now }
 	rig.wire(false)
 	return rig
+}
+
+// shown is the transcript of a session as of now. The caller holds rig.mu.
+func (rig *queuedLineRig) shown(session string) []json.RawMessage {
+	landed := rig.landedAt
+	if rig.landedFor != nil {
+		landed = rig.landedFor[session]
+	}
+	if landed.IsZero() || rig.now.Before(landed) || len(rig.posted) == 0 {
+		return nil
+	}
+	if direct := rig.direct[session]; len(direct) > 0 {
+		if rig.directQueue != "" {
+			return []json.RawMessage{hookEntry(rig.t, "queued-"+session, landed, gcDeferredBlock(direct[0]))}
+		}
+		return []json.RawMessage{userTextEntry(rig.t, "direct-"+session, landed, direct[0])}
+	}
+	// gc renders the line it took and drains it in its deferred block.
+	got := rig.posted[0]
+	for _, again := range rig.posted {
+		if again.ProviderMessageID == rig.ts {
+			got = again
+		}
+	}
+	mine := gcExtmsgReminder("C1", got.ProviderMessageID, "Example Person", got.Text)
+	other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
+	return []json.RawMessage{hookEntry(rig.t, "hook-drain-"+session, landed, gcDeferredBlock(other, mine))}
 }
 
 // wire attaches the clock, the mail counters and a fresh observer to the
@@ -151,29 +182,7 @@ func (rig *queuedLineRig) wire(startup bool) {
 		fetch: func(_ context.Context, session string) ([]json.RawMessage, error) {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
-			landed := rig.landedAt
-			if rig.landedFor != nil {
-				landed = rig.landedFor[session]
-			}
-			if landed.IsZero() || rig.now.Before(landed) || len(rig.posted) == 0 {
-				return nil, nil
-			}
-			if direct := rig.direct[session]; len(direct) > 0 {
-				if rig.directQueue != "" {
-					return []json.RawMessage{hookEntry(rig.t, "queued-"+session, landed, gcDeferredBlock(direct[0]))}, nil
-				}
-				return []json.RawMessage{userTextEntry(rig.t, "direct-"+session, landed, direct[0])}, nil
-			}
-			// gc renders the line it took and drains it in its deferred block.
-			got := rig.posted[0]
-			for _, again := range rig.posted {
-				if again.ProviderMessageID == rig.ts {
-					got = again
-				}
-			}
-			mine := gcExtmsgReminder("C1", got.ProviderMessageID, "Example Person", got.Text)
-			other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
-			return []json.RawMessage{hookEntry(rig.t, "hook-drain-"+session, landed, gcDeferredBlock(other, mine))}, nil
+			return rig.shown(session), nil
 		},
 		notify: func(_ context.Context, rows []inboundJournalRecord) error {
 			rig.unseenMails++
