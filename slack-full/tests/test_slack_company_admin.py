@@ -454,6 +454,7 @@ def test_company_status_open_says_where_a_typed_line_is(monkeypatch, capsys) -> 
         "c": {"detail": "waits_in_gcs_queue"},
         "d": {"detail": "typed_and_the_transcript_is_silent", "at_session": True},
         "dd": {"detail": "waits_for_the_next_tool_call", "at_session": True},
+        "de": {"detail": "given_to_a_conversation_on_its_way_out"},
     }.items()):
         _receipt(mod, name, minutes=90 - n, targets={"s ollie": {**typed, **fields}})
     _receipt(mod, "e", minutes=10, status="delivered", mention_only_pending=[
@@ -465,6 +466,7 @@ def test_company_status_open_says_where_a_typed_line_is(monkeypatch, capsys) -> 
         "waits in gc's own queue",
         "typed into a live session that writes no transcript",
         "waits for the session's next tool call",
+        "given to a conversation on its way out",
         "typed, not read yet",
     ]
 

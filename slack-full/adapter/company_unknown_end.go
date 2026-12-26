@@ -211,13 +211,13 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	age, limit := now.Sub(r.ReceivedAt), companyLateLineAge
 	// An operator can post a line again that is older than a day.
 	tried := min(age, now.Sub(td.FirstPostAt))
-	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave || talk.atToolCall || (talk.queued && td.PastQueue != "") {
+	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave || talk.atToolCall || talk.leaving || (talk.queued && td.PastQueue != "") {
 		// gc never said that it pasted the line, or it stands, or may stand, in a
 		// queue that is read when the turn ends, or gc has a copy that it does not
-		// give out
+		// give out, or the next conversation gets it
 		limit = companyLateNoticeMaxAge
 	}
-	if td.typed() {
+	if td.typed() || talk.leaving {
 		td.saw(talk)
 	}
 	td.UpdatedAt = now
@@ -404,14 +404,18 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	if l.talk != nil {
 		defer func() { *l.talk = talk }()
 	}
-	for _, raw := range messages {
+	for idx, raw := range messages {
 		in, ok := readTranscriptInput(raw)
 		if !ok || in.At.Before(matchFrom) {
 			continue
 		}
 		stands, may, cut := l.match.inEntry(in)
-		if stands {
+		if stands && !analyzeTranscript(messages).unfinished(in.Subtype, in.Conv, idx) {
 			return lineLanded, nil
+		}
+		if stands {
+			talk.leaving = true
+			continue
 		}
 		behindCut = behindCut || cut
 		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext), l.maybe))) {
@@ -427,6 +431,10 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return stands
 	}, l.match.names) {
 		return lineLanded, nil
+	}
+	if talk.leaving {
+		talk.missed = false // this conversation gets no other copy
+		return lineUnproven, errors.New("a conversation on its way out was given the line and finished no turn since")
 	}
 	switch {
 	case next && typed && pane == nil && errors.Is(inGC, errQueueUnread):

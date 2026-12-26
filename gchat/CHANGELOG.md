@@ -5,7 +5,10 @@
 - A message that gc hands to a busy agent between two tool calls is found in the
   session's log. Before, the adapter did not read that entry and would have
   posted the message once more. While such a message waits for the agent's tool call
-  to end, its owner is not told that the agent cannot read.
+  to end, its owner is not told that the agent cannot read. A message given during a
+  turn to a conversation on its way out (after `gc handoff`) counts as delivered only
+  when that conversation finishes a turn after it; else it is posted once more, marked
+  as a possible repeat.
 - A message whose POST gc does not answer is no longer given up as `POST
   response unavailable`, `re-post not confirmed` or `interrupted POST`. It
   stays in the ledger as `unanswered`, over a restart too, and the later

@@ -95,7 +95,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transcript records that in an entry of its own, which the adapter did not read:
   it would have posted the line a second time. It now reads that entry. A line that
   still waits for the next tool call says so on its receipt
-  (`waits_for_the_next_tool_call`) and is not posted again. The adapter asks for
+  (`waits_for_the_next_tool_call`) and is not posted again. A line given during a
+  turn to a conversation on its way out (after `gc handoff`) is delivered only when
+  that conversation finishes a turn after it; else the next one gets it, once
+  (`given_to_a_conversation_on_its_way_out` until then). The adapter asks for
   nothing: gc decides by the session's own setting, so either side can be
   installed first. Install this version before you switch the setting on.
 - **A line that was answered just before a handoff stays settled** (gp-xmnxe).

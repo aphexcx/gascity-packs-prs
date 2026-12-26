@@ -765,6 +765,11 @@ the receipt says `typed_not_read_yet`:
   the running tool call ends the receipt says `waits_for_the_next_tool_call`. The
   line gets the eyes, holds no newer one back and is not posted again, however long
   that takes, because the session's next conversation would get it too.
+- A line that a tool hook or Claude Code's own queue gave to a conversation on its
+  way out (after `gc handoff` or `gc session restart`) is `delivered` only when that
+  conversation finishes a turn after it: until then the receipt says
+  `given_to_a_conversation_on_its_way_out`, nobody is mailed about it, and when the
+  next conversation begins first, that one gets the line.
 - While the same conversation goes on, the line waits and is not typed a second
   time behind the same turn. Newer lines are typed behind it.
 - When another conversation has begun, the line is posted to that one, once and
