@@ -137,19 +137,22 @@ intact; attachment bytes and outbound posts are outside this text filter.
 
 `scripts/slack_tail.py` imports `slack_redact.redact_text` from this pack and
 redacts before its 420-character display limit (including errors before their
-limit). It preserves the mayor helper's ALLOW/WITHHOLD/TOKENS behavior. Install
-that script as the implementation behind `.gc/184th-slack-tail.py`, with the
-pack's scripts on `sys.path`; keep `slack_redact.py` and
-`adapter/redact/patterns.json` together in the installed pack. Missing rules
-fail closed at import/startup. Pending company receipts, including mention-only
-replay, also scrub old text and frozen context before delivery; receipt updates
-sanitize that context. Old shutdown spools are scrubbed before reminder clipping.
-Restored held replay text is scrubbed on state load before it can be saved or
-logged on expiry. Historical receipt body sidecars and existing journal records
-are not rewritten. Redacted
-attachment names include a file identity/index so matching suffixes cannot
-overwrite another attachment. Generated local file paths remain usable after
-attachment rejection and spool replay; their provenance stays in adapter state.
+limit). It preserves the mayor helper's ALLOW/WITHHOLD/TOKENS behavior. With
+ALLOW or WITHHOLD set, set `ME_ID` to your bot's Slack user id too: the script
+knows no id of its own and stops without it. `ME_HANDLE`, the bot's name as
+people type it (`@example-bot`), is optional: a hidden message that holds it as
+text then counts as a mention too. Install that script as the implementation
+behind `.gc/184th-slack-tail.py`, with the pack's scripts on `sys.path`; keep
+`slack_redact.py` and `adapter/redact/patterns.json` together in the installed
+pack. Missing rules fail closed at import/startup. Pending company receipts,
+including mention-only replay, also scrub old text and frozen context before
+delivery; receipt updates sanitize that context. Old shutdown spools are
+scrubbed before reminder clipping. Restored held replay text is scrubbed on
+state load before it can be saved or logged on expiry. Historical receipt body
+sidecars and existing journal records are not rewritten. Redacted attachment
+names include a file identity/index so matching suffixes cannot overwrite
+another attachment. Generated local file paths remain usable after attachment
+rejection and spool replay; their provenance stays in adapter state.
 
 ## Never silent (opt-in)
 
@@ -536,8 +539,9 @@ rooms (each line of a digest by itself), held or replayed lines and lines carrie
 to a session's next conversation, in both reminder forms. The age is named in
 steps (3, 10 and 30 minutes, then hours and days), so the text rarely changes
 between two tries: gc finishes its own stuck paste only when the next post has the
-same text. The mark does not count when the adapter looks for a copy in a session.
-Reactions carry no mark.
+same text. The mark does not count when the adapter looks for a copy in a session,
+nor against the reminder budget: a late copy has as much room for context as the
+copy before it, and is longer by its mark. Reactions carry no mark.
 
 **Lines gc does not take.** When a post of buffered lines fails, the channel
 tries again after its window, and the pause doubles up to five minutes. While a
@@ -661,7 +665,7 @@ For each message that gets a dead-letter row, one mail in the local mayor's mail
 
 A line that was answered in Slack raises neither mail: each session it was meant for reacted to the line, or replied to the line itself. A post elsewhere in its thread is no answer, because that session may never have seen the line. The row stays in the status and in the history. When gc never said whether a lost line landed, the mail says that it may have arrived.
 
-gc can deliver a line after the adapter's post ran out of time. It then answers the next post with `no_route`, or not at all, and names no session. The adapter looks for such a line in the transcripts of the sessions that the channel's last delivery was for, also one that it missed: when gc says `no_route`, and before it gives the line up. If all of them have it, it counts as delivered and the lines behind it go out. With more than three sessions it does not look.
+gc can deliver a line after the adapter's post ran out of time. It then answers the next post with `no_route`, or not at all, and names no session. The adapter looks for such a line in the transcripts of the sessions that the channel's last finished delivery was for, also one that it missed, and of those that a `pending` answer named since, or named for a newer line: when gc says `no_route`, and before it gives the line up. If all of them have it, it counts as delivered and the lines behind it go out. With more than three sessions it does not look, nor while the channel has no finished delivery in the journal: a `pending` answer can name only some of the sessions.
 
 The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
@@ -959,6 +963,7 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
 | Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Absent for ordinary holds. |
 | Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
+| Entry and history | `posted_copies` | The message, thread and text digest of each earlier copy that gc answered and that had another text, and of the first post of a line that went out at once and got no answer. Only the look that asks every session of the channel takes them, and not for a message that its sender deleted. Absent when there is no such copy, and in older state |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
 | Entry and history | `reaction_receipt_generation` | Zero is the initial/legacy receipt; increases when a buffered reaction acquires a new receipt so older history writes cannot replace it |

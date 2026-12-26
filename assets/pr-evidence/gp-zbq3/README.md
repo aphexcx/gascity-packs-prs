@@ -1,5 +1,7 @@
 # gp-zbq3: readable shared URLs
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Round 1 made the two reported live posts pass through unchanged. Round 2
 preserves the actual Slack link targets while redacting their repeated URL
 labels, as required by the binding review; see round-2/README.md. The shared Python/Go
@@ -28,9 +30,9 @@ standalone-URL metric remains recorded separately for comparison.
 | Host | URL occurrences | Redacted before | Redacted after |
 | --- | ---: | ---: | ---: |
 | competitor.example | 1 | 0 | 0 |
-| hark.com | 1 | 0 | 0 |
+| product.example | 1 | 0 | 0 |
 | gist.github.com | 2 | 2 | 2 |
-| angelmatch.io | 2 | 0 | 0 |
+| directory.example | 2 | 0 | 0 |
 | x.com | 2 | 2 | 1 |
 
 The two incident posts were replayed separately as well. Post

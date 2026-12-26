@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A message whose POST gc does not answer is no longer given up as `POST
+  response unavailable`, `re-post not confirmed` or `interrupted POST`. It
+  stays in the ledger as `unanswered`, over a restart too, and the later
+  messages its account tells in that space wait behind it. Before each further POST the adapter
+  looks for it in the log of the agent the space is bound to. Shown there, it
+  is delivered. If not, it is posted again under a `[possible repeat]` line,
+  with waits that grow to a minute, until gc answers. gc's `no_route` for a
+  message it has delivered before now counts as delivered. A withdrawn message
+  is not posted again, and a refusal (HTTP 4xx) still ends it. After 24 hours
+  one mail to the identity's agent says where the text lies. Each such end says
+  that the agent may already have the message. `gc gchat status` counts the waiting
+  messages as `unanswered`, apart from the `unresolved`. Messages given up
+  before this change stay as they are.
 - A message that comes while its agent's session restarts, or cannot take a
   paste, is no longer given up as `receipt concluded with pending delivery`.
   gc keeps such a message in its own queue for the session, so the adapter

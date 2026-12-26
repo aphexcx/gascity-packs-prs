@@ -3,6 +3,7 @@ package inbound
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -320,8 +321,9 @@ func TestSpaceOrderHoldsBehindAnUnsettledMessage(t *testing.T) {
 	}
 }
 
-// (d) A retry POST without a response is ambiguous and is never reposted.
-func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
+// (d) A retry POST without a response is ambiguous: each further one says that
+// it may be a repeat.
+func TestAmbiguousRetryPOSTIsPostedAgainAndMarked(t *testing.T) {
 	rf := retrySetup(t)
 	posts := 0
 	ns, err := neversilent.New(neversilent.Options{Enabled: true, Path: filepath.Join(t.TempDir(), "notices.json"), Now: rf.clock.Now, Post: func(context.Context, neversilent.Message, string) error { posts++; return nil }})
@@ -335,10 +337,14 @@ func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
 	target, _ := url.Parse(rf.gc.URL())
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	var lose atomic.Bool
-	var lost atomic.Int64
+	var lost, marks atomic.Int64
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if lose.Load() && r.Method == http.MethodPost {
 			lost.Add(1)
+			var body wire.InboundEnvelope
+			if json.NewDecoder(r.Body).Decode(&body) == nil && marked(body.Message) {
+				marks.Add(1)
+			}
 			conn, _, err := w.(http.Hijacker).Hijack()
 			if err != nil {
 				t.Error(err)
@@ -360,21 +366,21 @@ func TestAmbiguousRetryPOSTIsNeverReposted(t *testing.T) {
 	lose.Store(true)
 	rf.clock.Set(rf.change(t, messageName).NextAttempt)
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "POST response unavailable; delivery unknown" || c.Cause != "unknown" {
+	if c := rf.change(t, messageName); c.Status != "intent" || c.Reason != reasonUnanswered || c.Cause != causeUnanswered || lost.Load() != 1 {
 		t.Fatalf("lost response: %+v", c)
 	}
 	if err = ns.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if posts != 0 {
-		t.Fatal("previous attempt's definite failure bypassed unknown-stop grace")
+		t.Fatal("previous attempt's definite failure bypassed the grace of an unknown one")
 	}
 	for range 3 {
 		rf.clock.Add(time.Hour)
 		rf.poll(t)
 	}
-	if lost.Load() != 1 || len(rf.gc.Inbound()) != 4 {
-		t.Fatalf("ambiguous POST reposted: lost=%d posts=%d", lost.Load(), len(rf.gc.Inbound()))
+	if lost.Load() != 4 || marks.Load() != 3 || len(rf.gc.Inbound()) != 4 {
+		t.Fatalf("lost=%d, marked=%d, posts before=%d", lost.Load(), marks.Load(), len(rf.gc.Inbound()))
 	}
 }
 
@@ -573,7 +579,8 @@ func TestRetryAndRaiseStateSurviveRestart(t *testing.T) {
 	if len(rf.gc.Inbound()) != posts {
 		t.Fatal("POST before next_attempt after restart")
 	}
-	// An attempt in flight when the process stopped is never reposted.
+	// An attempt in flight when the process stopped is asked for again, and
+	// gc's receipt for it settles the message without a second turn.
 	rf.script()
 	rf.opts.Save = func(l *ledger.Ledger) error {
 		if c := l.Changes[messageName]; c != nil && c.Status == "committed" {
@@ -589,9 +596,14 @@ func TestRetryAndRaiseStateSurviveRestart(t *testing.T) {
 	rf.opts.Save = nil
 	rf.restart(t)
 	posts = len(rf.gc.Inbound())
+	turns := rf.gc.Fanouts(messageName)
 	rf.poll(t)
-	if c := rf.change(t, messageName); c.Status != "unresolved" || c.Reason != "interrupted POST; delivery unknown" || len(rf.gc.Inbound()) != posts {
+	if c := rf.change(t, messageName); c.Status != "intent" || c.UnansweredAt.IsZero() || len(rf.gc.Inbound()) != posts {
 		t.Fatalf("interrupted: posts=%d %+v", len(rf.gc.Inbound()), c)
+	}
+	rf.pass(3 * time.Minute)
+	if c := rf.change(t, messageName); c.Status != "committed" || c.Reason != "delivered" || rf.gc.Fanouts(messageName) != turns {
+		t.Fatalf("settled: turns=%d, before=%d, %+v", rf.gc.Fanouts(messageName), turns, c)
 	}
 }
 

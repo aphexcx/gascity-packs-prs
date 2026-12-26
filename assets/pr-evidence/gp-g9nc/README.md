@@ -1,5 +1,8 @@
 # gp-g9nc Linux evidence
 
+Three full Go logs (`slack-adapter-race`, `slack-go-baseline` and
+`slack-go-unprivileged`) are no longer kept on main; the other logs are here.
+
 See the [dated proof](../../../docs/plans/linux-proof-slack-wecom-20261027.md)
 for the scope, measured host, before/after results, and live-credential limits.
 

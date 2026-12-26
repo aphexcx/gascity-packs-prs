@@ -61,14 +61,23 @@ func (v row) about(raw json.RawMessage) []any {
 	var item map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &item)
 	var present []string
+	others := len(item)
 	for _, name := range lifecycleFields {
-		if _, ok := item[name]; ok {
+		there := false
+		for field := range item {
+			// The decoder above takes a name in any capitals.
+			if strings.EqualFold(field, name) {
+				there = true
+				others--
+			}
+		}
+		if there {
 			present = append(present, name)
 		}
 	}
 	list := v.Payload.ValidationTokens
 	return []any{"kind", v.Kind, "event", event, "fields", strings.Join(present, " "),
-		"token_list", len(list) != 0 && string(list) != "null", "other_fields", len(item) - len(present)}
+		"token_list", len(list) != 0 && string(list) != "null", "other_fields", others}
 }
 
 func validID(id string) bool { return idPattern.MatchString(id) && id != "." && id != ".." }
@@ -103,6 +112,7 @@ func (r *Reader) inbox(ctx context.Context) ([]row, error) {
 				return nil, errRemote
 			}
 			after = v.ID
+			r.top = max(r.top, v.ID)
 			rows = append(rows, v)
 		}
 		if after != page.Cursor {
@@ -111,14 +121,14 @@ func (r *Reader) inbox(ctx context.Context) ([]row, error) {
 	}
 }
 
-func (r *Reader) lifecycle(ctx context.Context, n notice, reject func(string)) error {
+func (r *Reader) lifecycle(ctx context.Context, row int64, n notice, reject func(string)) error {
 	if n.SubscriptionID == "" || n.SubscriptionID != r.s.Subscription {
 		reject("obsolete subscription")
 		return nil
 	}
 	switch n.LifecycleEvent {
 	case "reauthorizationRequired":
-		return r.confirm(ctx)
+		return r.confirm(ctx, row)
 	case "subscriptionRemoved":
 		return r.replace(ctx)
 	default:
@@ -220,7 +230,7 @@ func (r *Reader) handle(ctx context.Context, v row, batch map[string][]message) 
 		}
 		switch v.Kind {
 		case "lifecycle":
-			if err := r.lifecycle(ctx, n, reject); err != nil {
+			if err := r.lifecycle(ctx, v.ID, n, reject); err != nil {
 				return err
 			}
 		case "notification":
@@ -248,7 +258,6 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	r.answered = false // a renewal before this read answers none of its rows
 	batch := map[string][]message{}
 	pending := map[int64]bool{}
 	defer func() {
@@ -329,17 +338,25 @@ func (r *Reader) drain(ctx context.Context) (err error) {
 	return nil
 }
 
+// wanted says that a chat can have begun while Microsoft was quiet, and that
+// the one more discovery between two daily ones is still to be made. It waits
+// until Microsoft tells the box of new chats again.
+func (r *Reader) wanted() bool {
+	s := &r.s
+	return s.Began && !s.LastExtra.After(s.LastDaily) && !r.silent(s.Confirmed)
+}
+
 // Reserve the daily scan before any network I/O. A new gap within that
 // window can catch up known chats once. Only a time without notices, in which
-// a chat can have begun, adds one more discovery before the next daily one.
+// a chat can have begun, adds one more discovery before the next daily one. It
+// is spent when the list was read to its end.
 // The chats to read are kept on disk until each is read: gc or Graph can fail
 // in between. It returns the rows of the messages that gc holds.
 func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map[int64]bool, error) {
 	s := &r.s
 	now := r.now()
 	daily := now.Sub(s.LastDaily) >= 24*time.Hour
-	discover := daily || (s.Began && !s.LastExtra.After(s.LastDaily))
-	if s.Gap || discover {
+	if s.Gap || daily {
 		if s.Gap {
 			s.LastGap = now
 			for id := range s.Cursor {
@@ -348,22 +365,28 @@ func (r *Reader) reconcile(ctx context.Context, batch map[string][]message) (map
 		}
 		if daily {
 			s.LastDaily = now
-		} else if discover {
-			s.LastExtra = now
 		}
-		s.Gap, s.Began = false, false
+		s.Gap = false
 		if err := r.save(); err != nil {
 			return nil, err
 		}
 	}
-	if discover {
+	if daily || (r.wanted() && r.up() >= r.relist) {
 		if err := pages(ctx, r, "me/chats", func(c struct{ ID string }) error {
 			if validID(c.ID) {
 				s.Unread[c.ID] = true
 			}
 			return nil
 		}); err != nil {
-			return nil, err
+			// The chats that are known go on. A wake does not bring the next
+			// try forward.
+			r.relist = r.up() + retryAfter
+			r.log.Warn("Teams chats not listed")
+		} else {
+			s.Began = false
+			if !daily {
+				s.LastExtra = now
+			}
 		}
 		if err := r.save(); err != nil {
 			return nil, err

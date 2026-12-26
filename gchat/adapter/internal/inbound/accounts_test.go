@@ -384,6 +384,59 @@ func TestAQueuedMessageStaysWithTheAccountThatToldIt(t *testing.T) {
 	}
 }
 
+// So does a message whose POST gc did not answer: the account that told of it
+// looks for it in the agent's log and posts the marked copy, and the other one
+// does not take it for a message nobody told.
+func TestAMessageInDoubtStaysWithTheAccountThatToldIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, tagged, account string
+		shown                 bool
+	}{
+		{"the first's, and the log shows it", identity, "example", true},
+		{"the second's, and the log shows it", otherIdentity, "second", true},
+		{"the first's, and it is lost", identity, "example", false},
+		{"the second's, and it is lost", otherIdentity, "second", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			teller, other := queuedPair(t)
+			if tc.account == "second" {
+				teller, other = other, teller
+			}
+			teller.gc.Configure(func(s *fakegc.Server) { s.SessionLogs[seatName] = []json.RawMessage{} })
+			postSteps(teller, notTaken)
+			m := message()
+			m.Annotations = tags(tc.tagged)
+			handle(t, teller.fixture, event("a", "message.created", m))
+			handle(t, other.fixture, event("b", "message.created", m))
+			if c := teller.change(t, m.Name); !IsUnanswered(&c) {
+				t.Fatalf("not in doubt: %s %q", c.Status, c.Reason)
+			}
+			if tc.shown {
+				teller.seatIsGiven(t, m.Name)
+			}
+			for range 24 {
+				teller.clock.Add(5 * time.Second)
+				other.poll(t)
+				teller.poll(t)
+			}
+			posts := teller.posts(m.Name)
+			if want := map[bool]int{true: 1, false: 2}[tc.shown]; len(posts) != want {
+				t.Fatalf("%d posts of one message, want %d", len(posts), want)
+			}
+			for i, post := range posts {
+				if post.Conversation.AccountID != tc.account || marked(post) != (i == 1) {
+					t.Errorf("post %d by %s: %q", i, post.Conversation.AccountID, post.Text)
+				}
+			}
+			teller.wantDelivered(t, m.Name, len(posts))
+			if c := other.change(t, m.Name); c.Status != "committed" || c.Cause != causeOtherAccount {
+				t.Errorf("the other account holds %s %q %q", c.Status, c.Reason, c.Cause)
+			}
+		})
+	}
+}
+
 // Google leaves the person out when a reaction is taken away.
 func TestAReactionTheOtherAccountTakesBackIsNotTold(t *testing.T) {
 	first, second := pair(t)

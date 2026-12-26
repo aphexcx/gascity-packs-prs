@@ -6,19 +6,29 @@
   minutes, and whenever the key holder has served a newer token. Before, it
   sent the first renewal 21 hours after the start. Microsoft pauses delivery
   when nobody confirms a subscription, so a box went deaf about an hour after
-  its start. A failed renewal no longer stops the inbox from being read. It is
-  logged, shown and tried again after 30 seconds, or after the time that
-  Microsoft's answer names.
+  its start. A box clock that is set back while the service runs does not hold
+  the renewal up. A failed renewal no longer stops the inbox from being read.
+  It is logged, shown and tried again after 30 seconds, or after the time that
+  Microsoft's answer names, and so is a new subscription that Microsoft
+  refuses. The wait after a failed renewal does not hold up a new
+  subscription.
+- One good confirmation answers a request of Microsoft's to confirm that waits
+  in the inbox while gc or Graph is away. Before, every read of the inbox sent
+  another one, up to twelve a minute. A request that comes in the ten minutes
+  after a confirmation is answered when they are over. A request that waits
+  when the service starts is answered at once, whatever the box's clock says.
 - `gc teams status` says `not-hearing` in place of `ready`, and `gc doctor`
   fails with the reason, when the last good confirmation is more than 45
-  minutes old or there was none. The status also shows when Microsoft last
-  confirmed the subscription and the last failed renewal. Sending does not
-  change.
+  minutes old or there was none, when there is no live subscription, and after
+  the box's clock was set back until the next renewal. The status also shows
+  when Microsoft last confirmed the subscription and the last failed renewal.
+  Sending does not change.
 - After a time without notices the reader looks at the renewal for what was
   written meanwhile, in the chats it knows and in one that began in between.
   Before, a missed line waited for the next message in its chat or the next
   daily look. The chats still to be read are kept on disk, so a failure of gc
-  or Graph in that moment loses no line.
+  or Graph in that moment loses no line. When the list of chats for this look
+  fails, it is tried again, and the messages do not wait for it.
 - A notice that fails a check is logged with the check that failed and the
   kind of notice, in place of `validation token` or `clientState` for all.
   For a lifecycle notice the line says which event it was, which of

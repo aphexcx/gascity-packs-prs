@@ -366,6 +366,30 @@ func (s *recoverySubmission) message() externalInboundMessage {
 	return msg
 }
 
+// postedCopy is what the look needs to know one copy of a line in a session. In
+// a digest the message is the newest of its lines.
+type postedCopy struct {
+	MessageTS string `json:"message_ts"`
+	ThreadTS  string `json:"thread_ts,omitempty"`
+	SHA256    string `json:"sha256"`
+}
+
+// submitted takes in the copy that gc answered last. The one before it can have
+// another text, for want of what stood beside the line there, and it can be the
+// one that landed: the look goes on knowing it.
+func (e *inboundRecoveryEntry) submitted(s *recoverySubmission) {
+	first, before := e.Submission == nil, e.lastCopy()
+	e.Submission = s
+	if !first && before != e.lastCopy() && !slices.Contains(e.Posted, before) {
+		e.Posted = append(slices.Clone(e.Posted), before)
+	}
+}
+
+func (e inboundRecoveryEntry) lastCopy() postedCopy {
+	p := recoveryIngestionProbe(config{}, e)
+	return postedCopy{p.MessageTS, p.ThreadTS, p.PayloadSHA256}
+}
+
 type inboundRecoveryEntry struct {
 	StallTold                 bool                   `json:"stall_told,omitempty"` // a stall mail spoke for this line (stallRun)
 	LastHeldAnswerAt          time.Time              `json:"last_held_answer_at,omitempty,omitzero"`
@@ -388,6 +412,7 @@ type inboundRecoveryEntry struct {
 	Parts                     *recoveryParts         `json:"parts,omitempty"`
 	LegacyUncertain           bool                   `json:"legacy_uncertain,omitempty"`
 	Submission                *recoverySubmission    `json:"submission,omitempty"`
+	Posted                    []postedCopy           `json:"posted_copies,omitempty"` // copies before Submission, for findPostedLine
 	ComposerHold              *deliveryComposerHold  `json:"composer_hold,omitempty"`
 	AliasSessionID            string                 `json:"alias_session_id,omitempty"`
 	AliasHandle               string                 `json:"alias_handle,omitempty"`
@@ -584,7 +609,7 @@ func compactRecoveryEntry(e inboundRecoveryEntry) inboundRecoveryEntry {
 	}
 	// Keep durable message-ID dedup and notice timestamps, release payloads.
 	e.Inbound = externalInboundMessage{ProviderMessageID: e.Inbound.ProviderMessageID, Conversation: e.Inbound.Conversation, ReplyToMessageID: e.Inbound.ReplyToMessageID}
-	e.Submission, e.Parts, e.ComposerHold = nil, nil, nil
+	e.Submission, e.Posted, e.Parts, e.ComposerHold = nil, nil, nil, nil
 	e.TrustedFilePaths = nil
 	e.AliasBody = ""
 	e.PendingReceiptID, e.PendingReceipt = "", false
@@ -920,6 +945,11 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 		e.LastHeldAnswerAt = now
 	}
 	e.Submission, e.ComposerHold = receipt.submission, receipt.composerHold()
+	if e.Unanswered && e.Submission != nil {
+		// gc can still have delivered it, so the look knows it. A receipt
+		// that comes later speaks of another copy.
+		e.Posted, e.Submission = []postedCopy{e.lastCopy()}, nil
+	}
 	e.TrustedFilePaths = append([]string(nil), e.Inbound.trustedFilePaths...)
 	e.Landed = receipt.landedUnconfirmed()
 	if e.HeldAt.IsZero() {
@@ -1550,7 +1580,7 @@ func (r *inboundRecovery) importDeadLetters() error {
 			}
 			r.state.Entries[key] = inboundRecoveryEntry{Inbound: rec.Inbound, HeldAt: rec.DeadLetteredAt, ManualRecovery: manualRecovery, ReplayBlockedReason: rec.ReplayBlockedReason, ReactionReceiptGeneration: rec.ReactionReceiptGeneration,
 				DeadLetteredAt: rec.DeadLetteredAt, OriginalReceiptID: rec.OriginalReceiptID, Attempts: rec.Attempts, RetryStep: rec.Attempts,
-				TargetSessions: rec.TargetSessions, Reason: rec.Reason, PendingReceiptID: rec.PendingReceiptID, PendingReceipt: rec.PendingReceipt, Submission: rec.Submission, Parts: rec.Parts, TrustedFilePaths: rec.TrustedFilePaths,
+				TargetSessions: rec.TargetSessions, Reason: rec.Reason, PendingReceiptID: rec.PendingReceiptID, PendingReceipt: rec.PendingReceipt, Submission: rec.Submission, Posted: rec.Posted, Parts: rec.Parts, TrustedFilePaths: rec.TrustedFilePaths,
 				AliasSessionID: rec.AliasSessionID, AliasOriginalSessionID: rec.AliasOriginalSessionID, AliasHandle: rec.AliasHandle, AliasBody: rec.AliasBody, Rendered: rec.Rendered, Reaction: rec.Reaction, BusyReaction: rec.BusyReaction}
 			if !rec.ReceiptStateKnown && !rec.PendingReceipt && (strings.Contains(rec.Reason, errReceiptFollowUpStuck.Error()) || strings.Contains(rec.Reason, errReceiptFollowUpLost.Error())) {
 				e := r.state.Entries[key]
@@ -2113,7 +2143,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			// is provisional and keeps its polls (gp-idat).
 			if h := r.queuedHandoffFor(e, receipt, now, sent); h != nil {
 				if receipt.submission != nil {
-					e.Submission = receipt.submission
+					e.submitted(receipt.submission)
 				}
 				e.TargetSessions = receiptSessions(receipt)
 				if !sent && r.journal != nil {
@@ -2214,7 +2244,7 @@ func (r *inboundRecovery) tick(startup bool) {
 			}
 		}
 		if receipt.submission != nil {
-			e.Submission = receipt.submission
+			e.submitted(receipt.submission)
 			e.LegacyUncertain = false
 		}
 		if hold := receipt.composerHold(); hold != nil {
@@ -2729,7 +2759,7 @@ func (r *inboundRecovery) writeDead(e inboundRecoveryEntry, replayed time.Time) 
 		ReactionReceiptGeneration: e.ReactionReceiptGeneration,
 		AliasOriginalSessionID:    e.AliasOriginalSessionID,
 		TrustedFilePaths:          e.TrustedFilePaths,
-		PendingReceiptID:          e.PendingReceiptID, PendingReceipt: e.PendingReceipt, Submission: e.Submission, Parts: e.Parts, AliasSessionID: e.AliasSessionID, AliasHandle: e.AliasHandle, AliasBody: e.AliasBody, Rendered: e.Rendered, Reaction: e.Reaction}})
+		PendingReceiptID:          e.PendingReceiptID, PendingReceipt: e.PendingReceipt, Submission: e.Submission, Posted: e.Posted, Parts: e.Parts, AliasSessionID: e.AliasSessionID, AliasHandle: e.AliasHandle, AliasBody: e.AliasBody, Rendered: e.Rendered, Reaction: e.Reaction}})
 	return err
 }
 

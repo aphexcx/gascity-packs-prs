@@ -316,6 +316,7 @@ func TestF5RenewAndLifecycleFirst(t *testing.T) {
 		t.Fatal("renew by PATCH only")
 	}
 	f.events = nil
+	f.now = f.now.Add(answers)
 	f.notice(1, f.message("42"), "created")
 	f.lifecycle(2, "reauthorizationRequired")
 	f.poll()
