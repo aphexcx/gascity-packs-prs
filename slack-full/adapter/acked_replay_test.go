@@ -92,6 +92,21 @@ func TestADeliveryThatTheLastIncarnationTookIsReplaced(t *testing.T) {
 	}
 }
 
+// The wait of one incarnation says nothing of the next one: that one began after
+// gc's last word, so the copy went to another, and it gets the line at once.
+func TestASecondRestartAfterTheLastWordDoesNotWait(t *testing.T) {
+	rig := quickRoom(t, quickAnswer, "s1", "s2")
+	rig.landedFor = map[string]time.Time{"s2": rig.start.Add(20 * time.Second)}
+	m, _ := rig.ledgerLine()
+	rig.drains(m, "next", 10*time.Second, 20*time.Second, 5*time.Second)
+	rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90)))
+	rig.drains(m, "next", 25*time.Second, 35*time.Second, 5*time.Second)
+	rig.now = rig.start.Add(45 * time.Second)
+	if n := m.drainForIncarnation(t.Context(), "s1", "third", "poll"); n != 1 {
+		t.Errorf("the third incarnation got %d copies (%s), want its one at once", n, rig.given())
+	}
+}
+
 // replayed brings the ledger to its direct replay: gc served s1, which restarted
 // two minutes after the post without having read the line.
 func (rig *queuedLineRig) replayed(answer string) (*ackedDeliveryManager, string) {
@@ -122,6 +137,7 @@ func TestAReplayThatGCAnswersWithPendingIsFollowed(t *testing.T) {
 		t.Run(name+", and s1 reads it", func(t *testing.T) {
 			rig := quickRoom(t, quickAnswer, "s1", "s2")
 			m, id := rig.replayed(answer)
+			rig.conclude("pending", "") // gc is still at it when s1 has read it
 			rig.landedFor["s1"] = rig.now.Add(10 * time.Second)
 			rig.drains(m, "next", 125*time.Second, 145*time.Second, 5*time.Second)
 			if state := ackedEntry(m, id).State; state != "acked" {
@@ -180,9 +196,10 @@ func TestTheLedgerKnowsADirectCopyInTheTranscript(t *testing.T) {
 // The new s1 can answer the replay in Slack, or show it in the very pass that
 // ends the wait for the first copy. Neither gives a mail about that one.
 func TestTheProofOfAReplayCountsInTheSamePass(t *testing.T) {
+	const later = `{"receipt_id":"ir-z","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}` // sorts behind ir-quick
 	t.Run("a reaction, while the transcript is not there", func(t *testing.T) {
 		rig := quickRoom(t, quickAnswer, "s1", "s2")
-		rig.replayed("")
+		rig.replayed(later)
 		rig.now = rig.now.Add(10 * time.Second)
 		rig.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: rig.ts, SessionID: "s1", Emoji: "eyes"})
 		rig.walk(135*time.Second, 6*time.Minute, 45*time.Second)
@@ -192,7 +209,7 @@ func TestTheProofOfAReplayCountsInTheSamePass(t *testing.T) {
 	})
 	t.Run("the pass of the deadline", func(t *testing.T) {
 		rig := quickRoom(t, quickAnswer, "s1", "s2")
-		rig.replayed("")
+		rig.replayed(later)
 		rig.landedFor["s1"] = rig.now.Add(time.Second)
 		rig.walk(6*time.Minute, 6*time.Minute, time.Minute)
 		if rig.unseenMails != 0 {
