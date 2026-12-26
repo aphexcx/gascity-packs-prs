@@ -166,6 +166,11 @@ func (rig *queuedLineRig) wire(startup bool) {
 			}
 			// gc renders the line it took and drains it in its deferred block.
 			got := rig.posted[0]
+			for _, again := range rig.posted {
+				if again.ProviderMessageID == rig.ts {
+					got = again
+				}
+			}
 			mine := gcExtmsgReminder("C1", got.ProviderMessageID, "Example Person", got.Text)
 			other := gcExtmsgReminder("C2", "1700000000.000100", "Someone Else", "an earlier line elsewhere")
 			return []json.RawMessage{hookEntry(rig.t, "hook-drain-"+session, landed, gcDeferredBlock(other, mine))}, nil
