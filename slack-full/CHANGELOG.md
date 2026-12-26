@@ -81,6 +81,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A line that was answered just before a handoff stays settled** (gp-xmnxe).
+  A session that read a line, answered it and handed off between two looks of the
+  adapter got the line again in its next conversation, on every road, or the line
+  ended in a dead letter with a loss mail after thirty minutes. gc serves only the
+  present conversation. The adapter now reads the earlier one from the file that
+  Claude Code keeps of it, and settles the line when that conversation answered it.
+  A line that was read and not answered still goes to the next conversation.
+
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
   lines at a handoff, and between two conversations of a seat nobody is there, so

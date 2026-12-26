@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -974,6 +975,29 @@ func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time, includePaste
 	return out
 }
 
+// nextConversation keeps on a held line which conversation a session of it is in.
+// When that is another one than at the look before, it returns the earlier one,
+// once: that one may have answered the line meanwhile (endedProof).
+func (r *inboundRecovery) nextConversation(key, session, present string) (ended string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.state.Entries[key]
+	if ended = e.Conversations[session]; !ok || present == "" || present == ended {
+		return ""
+	}
+	// Copies of the entry share the map.
+	if e.Conversations = maps.Clone(e.Conversations); e.Conversations == nil {
+		e.Conversations = map[string]string{}
+	}
+	e.Conversations[session] = present
+	r.state.Entries[key] = e
+	if err := r.saveLocked(); err != nil {
+		r.dirty = true
+		log.Printf("inbound recovery conversation persist: %v", err)
+	}
+	return ended
+}
+
 // settleEntryBySessionProof clears/marks an active or already dead-lettered
 // recovery entry as arrived once session-side proof (transcript or session_act)
 // confirms the session received it.
@@ -1119,6 +1143,11 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 				p.CanonicalSessionID = canonical
 			}
 			proof := ingestionTranscriptProof(messages, p)
+			if proof == nil && fetchErr[session] == nil {
+				if ended := o.cfg.inboundRecovery.nextConversation(key, session, o.conversation(session, messages)); ended != "" {
+					proof = o.endedProof(p, ended)
+				}
+			}
 			if e.observingQueue() {
 				if proof == nil && !e.QueuedHandoff.EndedAt.IsZero() && o.cfg.inboundJournal != nil {
 					// gc did not speak for this session. Its own answer in

@@ -265,7 +265,7 @@ type lineWhere int
 
 const (
 	lineUnproven lineWhere = iota // neither can be shown
-	lineLanded
+	lineLanded                    // in this conversation, or answered in the one it was typed to
 	lineAbsent
 	// lineHidden: it is nowhere in sight, but Claude Code gave the session only
 	// the beginning of a prompt hook's output, and the line may stand in the
@@ -410,6 +410,16 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook), l.maybe))) {
 			hidden = errors.New("a text in the session may be the line")
 		}
+	}
+	if next && l.typedInto != "" && l.typedInto != talk.id && answeredInEnded(cfg.claudeProjectsDir, l.typedInto, func(raw json.RawMessage) bool {
+		in, ok := readTranscriptInput(raw)
+		if !ok || in.At.Before(matchFrom) {
+			return false
+		}
+		stands, _, _ := l.match.inEntry(in)
+		return stands
+	}, l.match.names...) {
+		return lineLanded, nil
 	}
 	switch {
 	case next && typed && pane == nil && errors.Is(inGC, errQueueUnread):

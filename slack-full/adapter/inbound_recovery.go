@@ -436,6 +436,7 @@ type inboundRecoveryEntry struct {
 	Reason                    string                 `json:"reason,omitempty"`
 	Unanswered                bool                   `json:"unanswered,omitempty"` // gc did not take the last post
 	QueuedHandoff             *recoveryQueuedHandoff `json:"queued_handoff,omitempty"`
+	Conversations             map[string]string      `json:"conversations,omitempty"` // of each target session, when the line was last looked for
 }
 
 // recoveryQueuedHandoff is a live line gc queued for its session (gp-oq5a).
