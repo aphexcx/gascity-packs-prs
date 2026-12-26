@@ -141,6 +141,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session no longer closes the loss for the others. A session that was replaced
   meanwhile raises no "not seen" mail. The lines of `SLACK_ACKED_DELIVERY` are
   followed the same way, also when an older gc needed more than 15 seconds.
+- **With `SLACK_ACKED_DELIVERY` on, the hold loop and the ledger know each
+  other's copies** (gp-r8qa5). When the target restarted while its line was on
+  the way, both could send it a copy. And nobody followed the ledger's
+  own replay when gc answered it with `pending`: a line that was read came again
+  at the next restart, with a false "not seen" mail and a false overdue alarm,
+  and a send that failed was not tried again.
 - **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
   with several sessions the first one that showed the line, or reacted to it,
   ended it for all, and nobody heard of the one that missed it. So it was when a

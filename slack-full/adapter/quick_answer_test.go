@@ -590,7 +590,7 @@ func TestACopyForOneSessionEndsWithItsProof(t *testing.T) {
 }
 
 // The ledger's own replay goes to its target alone. A quick answer to it is no
-// answer for the room, and the hold loop does not take it.
+// answer for the room: the hold loop follows it as a copy for that one session.
 func TestTheLedgersDirectReplayIsNoLineOfTheRoom(t *testing.T) {
 	rig := quickRoom(t, quickAnswer, "s1", "s2")
 	rig.directQueue = strings.Replace(quickAnswer, "ir-quick", "ir-direct", 1)
@@ -605,8 +605,20 @@ func TestTheLedgersDirectReplayIsNoLineOfTheRoom(t *testing.T) {
 	split.members = append(split.members, deliveryReceiptMember{SessionID: "s2", Status: "failed"})
 	m.RecordDispatchResult(id, "s1", "first", true, split, nil)
 	m.drainForIncarnation(t.Context(), "s1", "next", "poll")
-	if _, held := rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)]; held || len(rig.direct["s1"]) != 1 || ackedEntry(m, id).QueuedAt.IsZero() {
-		t.Errorf("the hold loop has the room's line: %t, copies %v, queued at %s, want one copy for s1 that the ledger follows", held, rig.direct, ackedEntry(m, id).QueuedAt)
+	entries := rig.cfg.inboundRecovery.state.Entries
+	_, held := entries[originKey("C1", rig.ts)]
+	if own := entries[originKey("C1", rig.ts)+"|alias:s1"]; held || len(rig.direct["s1"]) != 1 || !own.RoomRetry || !own.observingQueue() {
+		t.Errorf("the hold loop has the room's line: %t, copies to s1 %d, its own copy followed %t, want one copy that is followed as s1's own", held, len(rig.direct["s1"]), own.observingQueue())
+	}
+	// Once that copy has arrived nothing holds back the next incarnation.
+	rig.conclude("concluded", directAnswer(quickConclusion("delivered", quickMember("s1", "delivered", 90))))
+	rig.mu.Lock()
+	rig.directQueue = ""
+	rig.mu.Unlock()
+	rig.walk(5*time.Second, 15*time.Second, 5*time.Second)
+	rig.now = rig.start.Add(time.Minute)
+	if n := m.drainForIncarnation(t.Context(), "s1", "third", "poll"); n != 1 {
+		t.Errorf("%d copies for the next incarnation, want one: the replay went to the last one", n)
 	}
 }
 
