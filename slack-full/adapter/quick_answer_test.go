@@ -636,8 +636,9 @@ func (rig *queuedLineRig) ledgerLine() (*ackedDeliveryManager, string) {
 	if err != nil {
 		rig.t.Fatal(err)
 	}
+	tagged.ackedIncarnationKey = "first"
 	receipt, err := postInboundWithReceipt(rig.cfg, tagged)
-	m.RecordDispatchResult(id, "s1", "first", true, receipt, err)
+	m.RecordDispatchResult(id, "s1", tagged.ackedIncarnationKey, true, receipt, err)
 	return m, id
 }
 
@@ -685,7 +686,7 @@ func TestTheTargetsNextIncarnationGetsALineThatTheLastOneLost(t *testing.T) {
 				}
 			}
 			if got != tc.at || rig.postCount() != 1 || len(rig.direct["s1"]) != tc.copies || ackedEntry(m, id).State != "acked" {
-				t.Errorf("the next incarnation got it after %s (%d posts, copies %v, %s), want after %s, one post and %d copies", got, rig.postCount(), rig.direct, ackedEntry(m, id).State, tc.at, tc.copies)
+				t.Errorf("the next incarnation got it after %s (%d posts, %d copies, %s), want after %s, one post and %d copies", got, rig.postCount(), len(rig.direct["s1"]), ackedEntry(m, id).State, tc.at, tc.copies)
 			}
 			rig.walk(got+time.Minute, got+7*time.Minute, 3*time.Minute)
 			if tc.at < ingestionQueuedWindow && (rig.unseenMails != 0 || rig.lossMails.Load() != 0) {
@@ -695,29 +696,48 @@ func TestTheTargetsNextIncarnationGetsALineThatTheLastOneLost(t *testing.T) {
 	}
 }
 
-// The ledger's copy does not carry the lines of other bots that rode along with
-// the room's post. Its acknowledgement says nothing of them.
-func TestAnAcknowledgementSpeaksOfItsOwnLineOnly(t *testing.T) {
+// The ledger's replay does not carry the lines of other bots that rode along with
+// the room's post. Its proof says nothing of them.
+func TestTheProofOfAReplaySpeaksOfItsOwnLineOnly(t *testing.T) {
 	rig := quickRoom(t, quickAnswer, "s1")
 	rig.landedFor = map[string]time.Time{}
-	m, id := rig.ledgerLine()
+	m, _ := rig.ledgerLine()
 	r := rig.cfg.inboundRecovery
 	rider := examplePending("C1", "1700000099.000100", "a line that rode along")
 	if err := r.hold(rider, queuedForReplacementReceipt("ir-quick", "s1", 90), false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.AckExplicit(t.Context(), id, "s1", "next"); err != nil {
-		t.Fatal(err)
+	rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90)))
+	rig.walk(5*time.Second, 25*time.Second, 10*time.Second)
+	m.drainForIncarnation(t.Context(), "s1", "next", "poll")
+	rig.landedFor["s1"] = rig.now
+	rig.walk(30*time.Second, 50*time.Second, 10*time.Second)
+	own, other := rig.entry(), r.state.Entries[recoveryKey(rider.inbound)]
+	if own.DeliveredAt.IsZero() || len(rig.direct["s1"]) != 1 {
+		t.Errorf("the line ended at %s after %d replays, want its end with the proof of the one", own.DeliveredAt, len(rig.direct["s1"]))
 	}
-	if err := rig.o.step(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	own, other := rig.entry().QueuedHandoff.Proven, r.state.Entries[recoveryKey(rider.inbound)].QueuedHandoff.Proven
-	if !slices.Contains(own, "s1") || len(other) != 0 {
-		t.Errorf("proven for %q, and the line that rode along for %q, want s1 and nobody", own, other)
+	if !other.DeliveredAt.IsZero() || len(other.QueuedHandoff.Proven) != 0 {
+		t.Errorf("the line that rode along ended at %s, proven for %q, want it open", other.DeliveredAt, other.QueuedHandoff.Proven)
 	}
 	// The hold loop reads the journal by the receipt, which is that of both lines.
 	if index, err := rig.cfg.inboundJournal.queuedProven(); err != nil || index["ir-quick"]["s1"] {
 		t.Errorf("the journal proves the whole post for s1 (%v), want the one line", err)
+	}
+}
+
+// Nor does it say anything of another session, which was served and never shows
+// the line.
+func TestTheProofOfAReplaySpeaksOfItsTargetOnly(t *testing.T) {
+	rig := quickRoom(t, quickAnswer, "s1", "s2")
+	rig.landedFor = map[string]time.Time{}
+	m, _ := rig.ledgerLine()
+	rig.conclude("concluded", quickConclusion("delivered", quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90)))
+	rig.walk(5*time.Second, 25*time.Second, 10*time.Second)
+	m.drainForIncarnation(t.Context(), "s1", "next", "poll")
+	rig.landedFor["s1"] = rig.now
+	rig.walk(30*time.Second, 50*time.Second, 10*time.Second)
+	rig.walk(4*time.Minute, 5*time.Minute, 30*time.Second)
+	if rig.unseenMails != 1 || !reflect.DeepEqual(rig.unseenRows[0].TargetSessions, []string{"s2"}) || rig.lossMails.Load() != 0 {
+		t.Errorf("%d unseen mails and %d loss mails, want one unseen mail that names s2", rig.unseenMails, rig.lossMails.Load())
 	}
 }

@@ -71,6 +71,7 @@ type ingestionObserver struct {
 	notify          func(context.Context, []inboundJournalRecord) error
 	resolved        map[string]string
 	preparedBatches []ingestionAlertBatch
+	replayed        map[string]bool // lines that a session was proven to have by the ledger's direct replay
 }
 
 func ingestionDigest(text string) string {
@@ -147,7 +148,11 @@ func (o *ingestionObserver) pending() (map[string]inboundJournalRecord, error) {
 		}
 		return a.Created.Before(b.Created)
 	})
+	o.replayed = make(map[string]bool)
 	for key, row := range rows {
+		if row.Status == "ingested" && row.ProofKind == "session" && row.IncarnationKey != "" {
+			o.replayed[originKey(row.Channel, row.MessageTS)+"|"+row.TargetSessions[0]] = true
+		}
 		needsCompletion := row.Status == "delivered_unseen" && row.Alerted && row.Phase != "ingestion_alert"
 		if ingestionSettled(row, now) && !needsCompletion {
 			delete(rows, key)
@@ -170,7 +175,7 @@ func (j *inboundJournal) queuedProven() (queuedProofIndex, error) {
 	}
 	proven := queuedProofIndex{}
 	for _, r := range rows {
-		if r.Evidence != nil && r.Evidence.Kind == "acknowledged" {
+		if r.Evidence != nil && r.Evidence.Kind == "replay" {
 			continue // of one line, and the receipt can be that of several
 		}
 		if r.ReceiptID != "" && r.Status == "ingested" && len(r.TargetSessions) > 0 {
@@ -574,9 +579,11 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 		}
-		if proof == nil && o.cfg.ackedDelivery.acknowledged(r.Channel, r.MessageTS, session) {
-			// The session got the line in another copy, from the ledger.
-			proof = &ingestionEvidence{SessionID: session, Timestamp: o.now(), Kind: "acknowledged", MessageTS: r.MessageTS}
+		if proof == nil && o.replayed[originKey(r.Channel, r.MessageTS)+"|"+r.TargetSessions[0]] {
+			// The proof of the ledger's replay is good for the copy before it. The
+			// ledger's acknowledgement is not: a line queued in a conversation that
+			// ends is enough for it, and the next conversation still needs the line.
+			proof = &ingestionEvidence{SessionID: session, Timestamp: o.now(), Kind: "replay", MessageTS: r.MessageTS}
 		}
 		if proof != nil {
 			if err := o.markIngested(r, proof); err != nil {
@@ -587,8 +594,8 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// every message its envelope carried.
 			held, _, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
 			for message := range held {
-				// The ledger's copy has none of the lines that rode along.
-				if proof.Kind != "acknowledged" || message == originKey(r.Channel, r.MessageTS) {
+				// The ledger's replay has none of the lines that rode along.
+				if proof.Kind != "replay" || message == originKey(r.Channel, r.MessageTS) {
 					o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
 				}
 			}

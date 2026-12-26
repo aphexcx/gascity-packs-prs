@@ -1650,22 +1650,6 @@ func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnation
 	return true, flipped
 }
 
-// acknowledged reports a line whose target is this session and that the ledger
-// has as acknowledged, by whichever copy.
-func (m *ackedDeliveryManager) acknowledged(channel, ts, session string) bool {
-	if m == nil {
-		return false
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, e := range m.state.Entries {
-		if e.State == "acked" && e.Channel == channel && e.MessageTS == ts && slices.Contains(m.targetAliasesLocked(e.TargetSession), session) {
-			return true
-		}
-	}
-	return false
-}
-
 // AckExplicit records an explicit session ack (POST /internal/inbound/ack).
 func (m *ackedDeliveryManager) AckExplicit(ctx context.Context, deliveryID, sessionID, incarnationKey string) (bool, error) {
 	if m == nil {
