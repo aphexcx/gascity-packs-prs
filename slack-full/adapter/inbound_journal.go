@@ -51,6 +51,7 @@ type inboundJournalRecord struct {
 	TargetSessions     []string                 `json:"target_sessions,omitempty"`
 	HandoffSessions    []string                 `json:"handoff_sessions"`
 	QueuedSessions     []string                 `json:"queued_sessions,omitempty"` // handoffs gc answered pending with nothing landed (gp-ffcs)
+	AllNamed           bool                     `json:"all_named,omitempty"`       // TargetSessions are all sessions of the room: every row of gc's conclusion has a name (gp-b0mbb)
 	CanonicalSessionID string                   `json:"canonical_session_id,omitempty"`
 	Conversation       string                   `json:"conversation,omitempty"` // the session's, when the line was last looked for (endedProof)
 	IncarnationKey     string                   `json:"incarnation_key,omitempty"`
@@ -137,6 +138,7 @@ func (j *inboundJournal) record(cfg config, msg externalInboundMessage, receipt 
 			}
 		}
 	}
+	r.AllNamed = r.Phase == "concluded" && !msg.injectionDirect && len(r.TargetSessions) > 0 && len(r.TargetSessions) == len(receipt.members)
 	if len(r.Windows) == 0 {
 		r.Windows = []injectionWindow{{MessageTS: r.MessageTS, ThreadTS: r.ThreadTS, Known: cfg.minimalInjection()}}
 	}
