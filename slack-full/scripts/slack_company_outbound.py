@@ -1312,6 +1312,12 @@ def post_message(
     raise TransientPostError("chat.postMessage exhausted attempts")
 
 
+def _not_sent(op: str, exc: PostNotTakenError) -> str:
+    """What the agent reads when Slack surely did not take its post."""
+    return (f"the {op} post did not go out ({exc}); "
+            "run the same command again to send it")
+
+
 # --- receipt-based reconciliation (read-only receipt scan) -----------------
 
 def _iter_receipts() -> list[dict[str, Any]]:
@@ -1960,7 +1966,8 @@ def run_delegate(
     Durably persists a posting intent before the POST, enforces one pending
     delegation per tuple under the ``dtuple`` lock, materializes the record on
     success, and reconciles-before-repost on a transient failure (never
-    reposts on ambiguity).
+    reposts on ambiguity). A post Slack surely did not take fails the intent,
+    and the same command posts it.
     """
     if not body.strip():
         raise OutboundError("--body/--body-file must be non-empty")
@@ -2082,6 +2089,9 @@ def run_delegate(
         except DefinitivePostError as exc:
             intent_mark_failed(nonce, str(exc))
             raise OutboundError(f"delegation post failed (definitive): {exc}") from exc
+        except PostNotTakenError as exc:
+            intent_mark_failed(nonce, str(exc))
+            raise OutboundError(_not_sent("delegation", exc)) from exc
         except TransientPostError as exc:
             resolved = reconcile_intent(intent)
             if resolved is not None:
@@ -2186,6 +2196,8 @@ def _durable_company_post(
     The same reconcile-before-repost discipline as delegations: the intent is
     created before the provider POST, a timeout/5xx reconciles against the
     receipt scan (never a blind repost), and a definitive 4xx fails the intent.
+    So does a post Slack surely did not take (:class:`PostNotTakenError`): the
+    next call with the same words posts them.
     """
     body_hex = body_sha256(body)
     tuple8 = (
@@ -2243,10 +2255,12 @@ def _durable_company_post(
     except DefinitivePostError as exc:
         intent_mark_failed(nonce, str(exc))
         raise OutboundError(f"{op} post failed (definitive): {exc}") from exc
-    except TransientPostError as exc:
-        if op == "room" and isinstance(exc, PostNotTakenError):
-            intent_mark_failed(nonce, str(exc))
-            raise  # there is no echo to wait for: a retry sends the reply
+    except PostNotTakenError as exc:
+        # No look-up: there is no echo of this post to find, and a result would
+        # take the echo of an earlier answer to its delegation for its own.
+        intent_mark_failed(nonce, str(exc))
+        raise PostNotTakenError(_not_sent(op, exc)) from exc
+    except TransientPostError:
         resolved = reconcile_intent(intent)
         if resolved is not None:
             return resolved, "reused"

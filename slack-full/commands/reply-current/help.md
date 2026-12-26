@@ -62,4 +62,6 @@ contract: the default is the terse receipt, and --verbose prints the
 full company report (status/kind/nonce, delegation_key, allow_partial).
 A company post parked on a transient failure is delivered=false with
 failure_kind "parked" — recovery is automatic, and a retry is safe (the
-durable intent reconciles instead of reposting).
+durable intent reconciles instead of reposting). When Slack surely did not
+take the post (rate-limited to the last try, or no connection), the command
+fails and says that it did not go out: the same command sends it.

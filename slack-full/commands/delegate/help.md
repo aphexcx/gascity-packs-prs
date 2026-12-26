@@ -27,7 +27,10 @@ Durability and safety:
   not-pending.
 - On success the delegation record is materialized before the command
   reports `posted_ts`. A definitive provider rejection fails the intent; a
-  timeout/5xx parks it for automatic recovery (reported as `parked`).
+  timeout/5xx parks it for automatic recovery (reported as `parked`). When
+  Slack surely did not take the post (rate-limited to the last try, or no
+  connection), the command fails and says that it did not go out: the same
+  command sends it.
 
 Flags
 -----
