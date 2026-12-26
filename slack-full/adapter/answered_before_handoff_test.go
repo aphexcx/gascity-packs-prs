@@ -104,15 +104,7 @@ type answeredRig struct {
 func (rig *answeredRig) handOff(before, after string) {
 	rig.t.Helper()
 	if rig.projects != "" {
-		var entries []map[string]any
-		for _, raw := range rig.city.transcripts[before] {
-			var e map[string]any
-			if err := json.Unmarshal(raw, &e); err != nil {
-				rig.t.Fatal(err)
-			}
-			entries = append(entries, e)
-		}
-		keepConversation(rig.projects, entries)
+		keepRaw(rig.t, rig.projects, rig.city.transcripts[before])
 	}
 	rig.city.setActiveConv(after)
 	rig.city.appendEntry(after, fakeUserEntry(after, "next", rig.now.Add(time.Second), "the next conversation's first prompt"))

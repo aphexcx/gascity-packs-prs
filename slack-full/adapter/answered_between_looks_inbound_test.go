@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -155,28 +154,24 @@ func TestInboundLineIsAskedOfTheConversationThatGotItLast(t *testing.T) {
 	}
 }
 
-// Each session of a held line has a conversation of its own.
+// Each session of a held line has a conversation of its own, copies of the entry do
+// not change with it, and the hold loop keeps it when it writes such a copy back.
 func TestHeldLineKnowsTheConversationOfEachSession(t *testing.T) {
 	r := &inboundRecovery{path: filepath.Join(t.TempDir(), "state.json"), state: inboundRecoveryState{Entries: map[string]inboundRecoveryEntry{"a line": {}}}}
-	for _, look := range []struct{ session, present, ended string }{
-		{"one", "one-1", ""}, {"two", "two-1", ""}, {"one", "one-1", ""}, {"one", "", ""},
-		{"one", "one-2", "one-1"}, {"one", "one-2", ""}, {"two", "two-2", "two-1"},
-	} {
-		before := r.state.Entries["a line"].Conversations
-		held := maps.Clone(before)
-		if got := r.nextConversation("a line", look.session, look.present); got != look.ended {
-			t.Errorf("%s in %q: %q is over, want %q", look.session, look.present, got, look.ended)
-		}
-		if !maps.Equal(before, held) {
-			t.Error("a copy of the entry that somebody holds was changed")
-		}
+	r.setConversation("a line", "one", heldConversation{Name: "one-a"})
+	snapshot := r.state.Entries["a line"]
+	r.setConversation("a line", "two", heldConversation{Name: "two-a"})
+	r.setConversation("a line", "one", heldConversation{Name: "one-b"})
+	if len(snapshot.Conversations) != 1 || snapshot.Conversations["one"].Name != "one-a" {
+		t.Errorf("a copy of the entry that somebody holds was changed: %v", snapshot.Conversations)
 	}
-	r.put("a line", inboundRecoveryEntry{Reason: "a copy from before the first look"})
-	if got := r.nextConversation("a line", "one", "one-3"); got != "one-2" {
-		t.Errorf("after the hold loop wrote its own copy back: %q is over, want one-2", got)
+	r.put("a line", snapshot)
+	if one, two := r.conversation("a line", "one"), r.conversation("a line", "two"); one.Name != "one-b" || two.Name != "two-a" {
+		t.Errorf("sessions one and two are in %q and %q, want one-b and two-a", one.Name, two.Name)
 	}
-	if got := r.nextConversation("no line", "one", "one-3"); got != "" || len(r.state.Entries) != 1 {
-		t.Errorf("a line that is not held: %q, %d entries", got, len(r.state.Entries))
+	r.setConversation("no line", "one", heldConversation{Name: "one-c"})
+	if len(r.state.Entries) != 1 {
+		t.Errorf("%d entries, want no new one for a line that is not held", len(r.state.Entries))
 	}
 }
 
@@ -284,5 +279,79 @@ func TestJournalKeepsTheConversationOfALine(t *testing.T) {
 				t.Errorf("after %q with %q: %q, want %q", look.phase, look.conversation, r.Conversation, look.want)
 			}
 		}
+	}
+}
+
+// A held line that was for two sessions ends when both have it (gp-xfnj3), and the
+// second can take much longer than the first. What an ended conversation answered
+// is therefore kept, whichever session comes first, also over a restart. It holds
+// for the text it answered: when the sender deletes the line, the session still has
+// to hear of that.
+func TestHeldLineForTwoSessionsKeepsWhatAnEndedConversationAnswered(t *testing.T) {
+	const ts = "1767348000.000100"
+	for _, tc := range []struct {
+		name    string
+		order   []string // the sessions that answer and hand off, one between two passes each
+		deleted bool     // the sender deletes the line after the first of them, and the second is told so
+		ends    bool
+	}{
+		{name: "nobody answers"},
+		{name: "only the first answers", order: []string{"one"}},
+		{name: "only the second answers", order: []string{"two"}},
+		{name: "the first, then the second", order: []string{"one", "two"}, ends: true},
+		{name: "the second, then the first", order: []string{"two", "one"}, ends: true},
+		{name: "a deletion between the two", order: []string{"one", "two"}, deleted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 1, 2, 10, 0, 1, 0, time.UTC)
+			clock := func() time.Time { return now }
+			cfg := recoveryTestConfig(t, "http://127.0.0.1:9")
+			cfg.claudeProjectsDir = t.TempDir()
+			cfg.inboundJournal = &inboundJournal{dir: t.TempDir(), now: clock}
+			transcripts := map[string][]json.RawMessage{}
+			for _, session := range []string{"one", "two"} {
+				transcripts[session] = []json.RawMessage{fakeUserEntry(session+"-a", "p", now.Add(-time.Hour), "a prompt")}
+			}
+			line := examplePending("CTEST01", ts, answeredLine).inbound
+			key := recoveryKey(line)
+			pass := func() {
+				t.Helper()
+				if err := installInboundRecovery(&cfg); err != nil { // it has only its records
+					t.Fatal(err)
+				}
+				cfg.inboundRecovery.now = clock
+				o := &ingestionObserver{cfg: cfg, now: clock, notify: func(context.Context, []inboundJournalRecord) error { return nil }}
+				o.fetch = func(_ context.Context, session string) ([]json.RawMessage, error) {
+					o.resolved[session] = session
+					return transcripts[session], nil
+				}
+				now = now.Add(5 * time.Second)
+				if err := o.step(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg.inboundRecovery.put(key, inboundRecoveryEntry{Inbound: line, HeldAt: now, UncertainSince: now, TargetSessions: []string{"one", "two"}, TargetsListed: true, OriginalReceiptID: "a-receipt", NextAttemptAt: now.Add(time.Hour)})
+			pass()
+			for i, session := range tc.order {
+				text := line.Text
+				if i > 0 && tc.deleted {
+					text = deletedBySenderNotice
+				}
+				old := append(transcripts[session], fakeUserEntry(session+"-a", "taken", now.Add(time.Second), fakeExtmsgReminder("CTEST01", "Example Person", text, ts, "")))
+				for _, e := range append([]map[string]any{saidEntry("end_turn")}, handedOff()...) {
+					old = append(old, mustMarshalRaw(e))
+				}
+				keepRaw(t, cfg.claudeProjectsDir, old)
+				transcripts[session] = []json.RawMessage{fakeUserEntry(session+"-b", "p", now.Add(2*time.Second), "the next conversation's prompt")}
+				pass()
+				if i == 0 && tc.deleted {
+					cfg.inboundRecovery.redact("CTEST01", ts)
+				}
+			}
+			pass()
+			if got := !cfg.inboundRecovery.state.Entries[key].DeliveredAt.IsZero(); got != tc.ends {
+				t.Errorf("the line ended as arrived = %t, want %t", got, tc.ends)
+			}
+		})
 	}
 }

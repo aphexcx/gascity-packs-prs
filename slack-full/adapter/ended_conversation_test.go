@@ -32,6 +32,19 @@ func keepConversation(projects string, entries []map[string]any) {
 	}
 }
 
+func keepRaw(t *testing.T, projects string, raws []json.RawMessage) {
+	t.Helper()
+	var entries []map[string]any
+	for _, raw := range raws {
+		var e map[string]any
+		if err := json.Unmarshal(raw, &e); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, e)
+	}
+	keepConversation(projects, entries)
+}
+
 func saidEntry(stop string, content ...map[string]any) map[string]any {
 	return map[string]any{"type": "assistant", "timestamp": "2026-01-02T10:00:00Z", "message": map[string]any{"role": "assistant", "stop_reason": stop, "content": content}}
 }
