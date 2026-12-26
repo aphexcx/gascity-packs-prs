@@ -121,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command cannot be followed to its end, may run a text that it holds, or keeps gc's
   words from its output, each leave that it shows counts as one, so that a line rather
   comes a second time than is lost.
+- **That reading is measured against real commands** (gp-xuqee). The tests of the
+  adapter hold the shell forms of the commands that sessions ran in 30 days, without a
+  word of their own, and fail when the answer for one of them changes unsaid.
 
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
