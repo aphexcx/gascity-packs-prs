@@ -57,6 +57,10 @@ func (m lineMatch) inEntry(in transcriptInput) (stands, may, cut bool) {
 		}
 		stands, may = stands || s, may || maybe
 	}
+	for _, text := range in.ToolContext {
+		s, maybe, short := m.inToolContext(text)
+		stands, may, cut = stands || s, may || maybe, cut || short
+	}
 	return stands, may, cut
 }
 

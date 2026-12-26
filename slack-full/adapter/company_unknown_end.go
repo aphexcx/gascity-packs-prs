@@ -605,11 +605,16 @@ func sessionReadItsInput(messages []json.RawMessage, settled, now time.Time) boo
 	return read || ends > 1 || (idle && now.Sub(ended) >= companyTurnEndGrace)
 }
 
-// lineInGCQueue reports whether gc keeps the line in its own queue, where it
-// puts a message for a session that is starting or being replaced.
+// lineInGCQueue reports whether gc keeps the line: for the next tool call of a
+// session at work, or in its own queue, where it puts a message for a session
+// that is starting or being replaced. A line that no tool hook took moves to the
+// queue, never back, so the look goes in that order.
 func lineInGCQueue(cityPath string, match lineMatch) (bool, error) {
 	if cityPath == "" {
 		return false, errors.New("no city path to read gc's queue from")
+	}
+	if waits, err := lineWaitsForToolCall(cityPath, match); waits || err != nil {
+		return waits, err
 	}
 	data, err := os.ReadFile(filepath.Join(cityPath, ".gc", "nudges", "state.json"))
 	if errors.Is(err, fs.ErrNotExist) {

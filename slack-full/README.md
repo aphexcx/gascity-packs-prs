@@ -718,6 +718,9 @@ and gc names a seat by a record that outlives its conversations. A person's line
 is therefore `delivered` only when the session's transcript shows it. Until then
 the receipt says `typed_not_read_yet`:
 
+- A session with gc's tool hooks (`GC_TOOL_CONTEXT=1` in its environment) gets the
+  line between two tool calls and not typed. The transcript shows it there. Until
+  the next tool call ends, the line waits with gc and counts as in gc's queue.
 - While the same conversation goes on, the line waits and is not typed a second
   time behind the same turn. Newer lines are typed behind it.
 - When another conversation has begun, the line is posted to that one, once and

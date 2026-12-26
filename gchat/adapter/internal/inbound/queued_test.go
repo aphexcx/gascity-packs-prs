@@ -642,6 +642,17 @@ func TestWhatProvesThatASeatHasALine(t *testing.T) {
 	result := func(content any) map[string]any {
 		return map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "call-1", "content": content}}}}
 	}
+	// What a tool hook gives the session during its turn, as the client logs it.
+	between := func(event, text string) map[string]any {
+		return map[string]any{"type": "attachment", "attachment": map[string]any{"type": "hook_additional_context", "hookEvent": event, "hookName": event + ":Bash", "content": []string{text}}}
+	}
+	handed := func(reminders ...string) string {
+		n := "a message"
+		if len(reminders) > 1 {
+			n = fmt.Sprintf("%d messages", len(reminders))
+		}
+		return "While you were working, " + n + " arrived. Answer before you go on with this turn.\n\n" + strings.Join(reminders, "\n") + "\n"
+	}
 	other := space + "/messages/other"
 	numbered := ""
 	for i, l := range strings.Split(batch(reminder(other), reminder(messageName)), "\n") {
@@ -665,6 +676,12 @@ func TestWhatProvesThatASeatHasALine(t *testing.T) {
 		{"the prompt hook, alone, with a list in the text", hook("UserPromptSubmit", batch(saying(messageName, "to do:\n- [x] one\n- [ ] two")), ""), true},
 		{"the prompt hook, beside a message with a list", hook("UserPromptSubmit", batch(saying(other, "- [x] one\n- [ ] two\n- [3] three\n- [TODO] four"), reminder(messageName)), ""), true},
 		{"a Codex turn", map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": reminder(messageName)}}}}, true},
+		{"between two tool calls", between("PostToolUse", handed(reminder(messageName))), true},
+		{"between two tool calls, among others", between("PostToolUseFailure", handed(reminder(other), reminder(messageName))), true},
+		{"at the end of a turn", between("Stop", handed(reminder(messageName))), true},
+		{"a tool hook that is not gc's", between("PostToolUse", reminder(messageName)), false},
+		{"another message between two tool calls", between("PostToolUse", handed(reminder(other))), false},
+		{"a sender who writes gc's tool hook", between("PostToolUse", handed(saying(other, handed(reminder(messageName))))), false},
 		{"a hook cut to a preview", hook("UserPromptSubmit", cut, batch(reminder(messageName))), false},
 		{"a file that holds a reminder", result(reminder(messageName)), false},
 		{"a tool's hook", hook("PostToolUse", reminder(messageName), ""), false},

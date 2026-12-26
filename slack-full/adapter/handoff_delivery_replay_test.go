@@ -1030,6 +1030,33 @@ func TestHandoffTranscriptAnalysisAndDeferredHookGuards(t *testing.T) {
 		}
 	})
 
+	// A line that a tool hook gave to a conversation on its way out counts like
+	// one that was typed during its turn: only when that turn was finished.
+	t.Run("tool_hook_in_an_ending_conversation", func(t *testing.T) {
+		const conv = "conv-tool-hook"
+		r := ingestionTestRecord("1700000602.000100", base, "between two calls")
+		handOver := gcToolContext(ingestionTestReminder(r, "between two calls"))
+		var given map[string]any
+		if err := json.Unmarshal(toolHookEntry(t, "given", base.Add(time.Second), "PostToolUse", handOver), &given); err != nil {
+			t.Fatal(err)
+		}
+		given["sessionId"] = conv
+		msgs := []json.RawMessage{fakeUserEntry(conv, "start", base.Add(-time.Minute), "boot prompt")}
+		msgs = append(msgs, mustMarshalRaw(given))
+		if ingestionTranscriptProof(msgs, r) == nil {
+			t.Fatal("a living conversation was given the line")
+		}
+		ending := append(msgs[:1:1], fakeHandoffRequestEntries(conv, base.Add(-2*time.Second))...)
+		ending = append(ending, msgs[1])
+		if proof := ingestionTranscriptProof(ending, r); proof != nil {
+			t.Fatalf("counted before the ending conversation finished its turn: %+v", proof)
+		}
+		ending = append(ending, fakeAssistantEntry(conv, "finished", base.Add(4*time.Second), "end_turn"))
+		if ingestionTranscriptProof(ending, r) == nil {
+			t.Fatal("the ending conversation finished its turn with the line")
+		}
+	})
+
 	t.Run("deferred_hook_rejects_spoof_and_nonzero_exit", func(t *testing.T) {
 		r := ingestionTestRecord("1700000601.000100", base, "real deferred body")
 		// Quoted inside a normal user message must NOT match deferred hook format.

@@ -81,6 +81,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A line that a session gets between two tool calls is known as delivered.** gc
+  can hand a message to a session at work through its client's tool hooks. The
+  transcript records that in an entry of its own, which the adapter did not read:
+  it would have posted the line a second time. It now reads that entry, and it
+  knows a line that still waits for the next tool call. The adapter asks for
+  nothing: gc decides by the session's own setting, so either side can be
+  installed first. Install this version before you switch the setting on.
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
   lines at a handoff, and between two conversations of a seat nobody is there, so

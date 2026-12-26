@@ -43,8 +43,8 @@ func readLog(raw []json.RawMessage, err error) *sessionLog {
 }
 
 // readEntry keeps an entry's time, and its text when that is input of the
-// session. The agent's own words, queue rows, tool hooks and a subagent's log
-// are not.
+// session. The agent's own words, queue rows, a subagent's log and tool hooks
+// are not, but for the one by which gc hands over the messages of a turn.
 func readEntry(raw json.RawMessage) (logEntry, bool) {
 	var e struct {
 		Type        string    `json:"type"`
@@ -72,6 +72,7 @@ func readEntry(raw json.RawMessage) (logEntry, bool) {
 	}
 	entry := logEntry{at: e.Timestamp}
 	promptHook := e.Attachment.HookEvent == "UserPromptSubmit" || e.Attachment.HookEvent == "SessionStart"
+	toolHook := e.Attachment.HookEvent == "PostToolUse" || e.Attachment.HookEvent == "PostToolUseFailure" || e.Attachment.HookEvent == "Stop"
 	switch {
 	case e.Type == "user" && e.Message.Role == "user":
 		entry.given, entry.answers = textsOf(e.Message.Content)
@@ -88,6 +89,14 @@ func readEntry(raw json.RawMessage) (logEntry, bool) {
 			entry.given = whole
 		} else if saved := savedOutput.FindStringSubmatch(entry.given[0]); saved != nil {
 			entry.cut, entry.saved = whole, saved[1]
+		}
+	case e.Type == "attachment" && toolHook && e.Attachment.Type == "hook_additional_context":
+		// Other tool hooks can quote a message without handing it over.
+		texts, _ := textsOf(e.Attachment.Content)
+		for _, text := range texts {
+			if toolHookHead.MatchString(text) {
+				entry.given = append(entry.given, text)
+			}
 		}
 	}
 	return entry, true
@@ -222,6 +231,9 @@ var (
 	// queueItem opens one item of it: "- [session] ", "- [mail] ". gc names its
 	// items in small letters, so most lists in a text are not taken for one.
 	queueItem = regexp.MustCompile(`(?m)^- \[[a-z][a-z-]{2,}\] `)
+	// toolHookHead opens the messages that gc's tool hook hands a session during
+	// its turn, each in a reminder of its own.
+	toolHookHead = regexp.MustCompile(`^While you were working, (?:a message|[0-9]+ messages) arrived\. `)
 	// savedOutput is the client's word, ahead of the preview, on where it keeps
 	// a long output.
 	savedOutput = regexp.MustCompile(`^<persisted-output>\n.*saved to: (.+)\n`)
