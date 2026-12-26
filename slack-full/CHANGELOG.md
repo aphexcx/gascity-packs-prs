@@ -147,6 +147,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that was, how long ago it is, and that it is not a new message. Before, only a
   replayed dead letter was marked, with the time it was given up. The replay
   limit of 24 hours now counts from the writing of the line.
+- **A reply counts only for a line that the session had before it** (gp-d8i42).
+  Claude Code keeps a second copy of its requests in a conversation's file, and the
+  adapter read such a copy as if the command had run again. When a session answered in
+  a thread, was given a second line there and handed off without a word on it, the copy
+  of the older reply settled the second line: nobody answered it and nobody was told.
+  The next conversation gets it now. The copy of a command that names `gc handoff` and
+  went by it also undid that finding, and a line that was answered came a second time.
 - **A line with a control character is known again** (gp-wdnbu). gc since gascity
   8d729799f2 takes control characters out of the text that a session sees, all
   but tab and line breaks. The adapter counted them when it looked for a line by

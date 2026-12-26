@@ -174,7 +174,11 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 			Content json.RawMessage `json:"content"`
 			IsError bool            `json:"is_error"`
 		}
-		_ = json.Unmarshal(e.Message.Content, &blocks) // a text, or another tool's input
+		// Only these two say when a command ran. Claude Code keeps a second copy of its
+		// requests in entries of another type, and one can stand far behind the command.
+		if e.Type == "assistant" || e.Type == "user" {
+			_ = json.Unmarshal(e.Message.Content, &blocks) // a text, or another tool's input
+		}
 		for _, b := range blocks {
 			switch b.Type {
 			case "tool_use":
