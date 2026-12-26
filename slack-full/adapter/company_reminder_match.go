@@ -26,10 +26,12 @@ var pasteMark = regexp.MustCompile(`^<pasted_content id="([^"\n]+)">\n`)
 // lineMatch recognizes one line. own looks at one reminder, which is whole when
 // its end is there: is it the line's, or may it be? begins goes by a reminder's
 // first lines alone, where nobody can say how far it goes, and anywhere looks at a
-// text in which nobody can tell a reminder from a quote.
+// text in which nobody can tell a reminder from a quote. names are the words by
+// which the session's answer says that it is for this line.
 type lineMatch struct {
 	own              func(reminder string, whole bool) (is, may bool)
 	begins, anywhere func(text string) bool
+	names            []string
 }
 
 // inEntry reports whether the line stands in what a transcript entry gave the
@@ -228,7 +230,7 @@ func companyLineMatch(r *IngressReceipt, td TargetDelivery) lineMatch {
 		}
 		return false, may || !whole || anywhere(reminder)
 	}
-	return lineMatch{own: own, begins: older.MatchString, anywhere: anywhere}
+	return lineMatch{own: own, begins: older.MatchString, anywhere: anywhere, names: []string{ref, r.Origin.TS}}
 }
 
 // mentionOnlyMatch recognizes a line of the mention-only road by its message
@@ -242,5 +244,5 @@ func mentionOnlyMatch(inbound externalInboundMessage) lineMatch {
 		`|\[(?:[^\n;]* \()?` + channel + `\)?; [^\n]*; ts=` + regexp.QuoteMeta(ts) + `\])\n`)
 	return lineMatch{own: func(s string, _ bool) (is, may bool) { return head.MatchString(s), false }, begins: head.MatchString, anywhere: func(s string) bool {
 		return strings.Contains(s, "ts="+ts+"; thread=") || strings.Contains(s, "; ts="+ts+"]")
-	}}
+	}, names: []string{inbound.ProviderMessageID, inbound.ReplyToMessageID}}
 }

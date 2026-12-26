@@ -468,6 +468,8 @@ type inboundRecoveryEntry struct {
 	Reason                    string                 `json:"reason,omitempty"`
 	Unanswered                bool                   `json:"unanswered,omitempty"` // gc did not take the last post
 	QueuedHandoff             *recoveryQueuedHandoff `json:"queued_handoff,omitempty"`
+
+	Conversations map[string]heldConversation `json:"conversations,omitempty"` // by target session
 }
 
 // recoveryQueuedHandoff is a live line gc queued for its session (gp-oq5a).
@@ -2627,6 +2629,7 @@ func (r *inboundRecovery) put(key string, e inboundRecoveryEntry) {
 		if !cur.AcknowledgedAt.IsZero() {
 			e.AcknowledgedAt = cur.AcknowledgedAt
 		}
+		e.Conversations = cur.Conversations // the observer's own (endedHeldProof)
 	}
 	// A deletion racing a POST still applies to the durable retry copy.
 	if cur := r.state.Entries[key]; cur.Inbound.Text == deletedBySenderNotice {

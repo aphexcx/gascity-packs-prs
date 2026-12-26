@@ -696,6 +696,10 @@ type config struct {
 	companyDelegationsDir string
 	companyTurnsDir       string
 	companyLocksDir       string
+	// claudeProjectsDir is where Claude Code keeps the conversations of this
+	// user's sessions, and gc finds them (ended_conversation.go). Empty in bare
+	// test configs, which then ask none.
+	claudeProjectsDir string
 	// companyCityAPIs maps a city-qualified binding's city name to that
 	// city's supervisor API base URL (each city runs its own supervisor on
 	// this host). Parsed from SLACK_COMPANY_CITY_APIS as
@@ -1358,6 +1362,9 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	cfg.companyDelegationsDir = envOrFn("SLACK_COMPANY_DELEGATIONS_DIR", companyStateDirDefault(cfg.cityPath, "company-delegations"))
 	cfg.companyTurnsDir = envOrFn("SLACK_COMPANY_TURNS_DIR", companyStateDirDefault(cfg.cityPath, "company-current-turn"))
 	cfg.companyLocksDir = envOrFn("SLACK_COMPANY_LOCKS_DIR", companyStateDirDefault(cfg.cityPath, "locks"))
+	if home := getenv("HOME"); home != "" {
+		cfg.claudeProjectsDir = filepath.Join(home, ".claude", "projects")
+	}
 
 	// Retention controls. Defaults: keep inbound files for 7 days,
 	// sweep every hour. Setting either to "0" disables the janitor.

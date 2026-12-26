@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -71,6 +72,7 @@ type ingestionObserver struct {
 	fetch           func(context.Context, string) ([]json.RawMessage, error)
 	notify          func(context.Context, []inboundJournalRecord) error
 	resolved        map[string]string
+	conversations   map[string]string // which one each session is in, in this pass
 	preparedBatches []ingestionAlertBatch
 	replayed        map[string]bool // lines that a session was proven to have by the ledger's direct replay
 }
@@ -479,6 +481,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 					// restart a handoff's original observation deadline.
 					handoff := earlierIngestionTime(old.DeliveredAt, copy.DeliveredAt)
 					canonical := old.CanonicalSessionID
+					conversation := cmp.Or(copy.Conversation, old.Conversation)
 					completion := copy.Status == "delivered_unseen" && copy.Alerted && copy.Phase == "ingestion_alert"
 					if old.Status == "ingested" ||
 						(old.Status == "delivered_unseen" && copy.Status != "ingested" && !completion) ||
@@ -486,7 +489,7 @@ func (j *inboundJournal) ingestionStateLocked(pruningAt time.Time) (map[string]i
 						copy = old
 						recordDays.selected = days[key].selected
 					}
-					copy.DeliveredAt = handoff
+					copy.DeliveredAt, copy.Conversation = handoff, conversation
 					if canonical != "" {
 						copy.CanonicalSessionID = canonical
 					}
@@ -564,6 +567,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 	// CanonicalSessionID remains pinned, but a new delivery may use a name
 	// reassigned to a different session since the previous pass.
 	o.resolved = make(map[string]string)
+	o.conversations = make(map[string]string)
 	batches := make(map[string][]inboundJournalRecord)
 	keys := make([]string, 0, len(rows))
 	for key := range rows {
@@ -605,8 +609,13 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			cache[session] = messages
 			fetchErr[session] = err
 		}
+		present := ""
+		if fetchErr[session] == nil {
+			present = o.conversation(session, messages)
+		}
 		if canonical := o.resolved[session]; canonical != "" && r.CanonicalSessionID == "" {
 			r.CanonicalSessionID, r.Phase = canonical, "ingestion_target"
+			r.Conversation = cmp.Or(r.Conversation, present)
 			if err := o.cfg.inboundJournal.append(r); err != nil {
 				return err
 			}
@@ -630,6 +639,19 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// ledger's acknowledgement is not: a line queued in a conversation that
 			// ends is enough for it, and the next conversation still needs the line.
 			proof = o.replayProof(r)
+		}
+		if proof == nil && present != "" && present != r.Conversation {
+			// Another conversation has begun since the last look. The one on
+			// record may have answered the line meanwhile. It is asked once: after
+			// a no the line is for the present one.
+			if proof = o.endedProof(r, r.Conversation); proof == nil {
+				if r.Conversation = present; r.Phase != "ingestion_alert" {
+					r.Phase = "ingestion_target"
+				}
+				if err := o.cfg.inboundJournal.append(r); err != nil {
+					return err
+				}
+			}
 		}
 		if proof != nil {
 			if r.ledgerReplay() {
@@ -814,6 +836,34 @@ func (o *ingestionObserver) reportQueued(r inboundJournalRecord, held map[string
 		}
 	}
 	return covered, all
+}
+
+func (o *ingestionObserver) conversation(session string, messages []json.RawMessage) string {
+	name, ok := o.conversations[session]
+	if !ok {
+		name = conversationOf(messages).id
+		if o.conversations == nil {
+			o.conversations = map[string]string{}
+		}
+		o.conversations[session] = name
+	}
+	return name
+}
+
+// endedProof asks a conversation that is over whether it answered the lines of r.
+func (o *ingestionObserver) endedProof(r inboundJournalRecord, ended string) *ingestionEvidence {
+	var proof *ingestionEvidence
+	var lines [][]string
+	for _, w := range ingestionMessageWindows(r) {
+		lines = append(lines, []string{w.MessageTS, w.ThreadTS})
+	}
+	if !answeredInEnded(o.cfg.claudeProjectsDir, ended, func(entry json.RawMessage) bool {
+		proof = ingestionProof(entry, r)
+		return proof != nil
+	}, lines...) {
+		return nil
+	}
+	return proof
 }
 
 func (o *ingestionObserver) markIngested(r inboundJournalRecord, proof *ingestionEvidence) error {
