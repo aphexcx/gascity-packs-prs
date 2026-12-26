@@ -2125,7 +2125,8 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 				_, copied = kept.copyOf(probes)
 			}
 		}
-		// A new incarnation has a new conversation, also before gc serves that one.
+		// The conversation ends with its incarnation, also before gc serves the next one.
+		// If it is resumed, the next look finds the copy there and takes this back.
 		anew := len(e.Attempts) > 0 && !e.hasAttempt(incarnationKey)
 		if copied != nil && copied.Next.IsZero() && copied.Conversation != present && (present != "" || anew) {
 			over := *copied
@@ -2137,9 +2138,9 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 		if copied != nil {
 			left[e.DeliveryID] = copied
 		}
-		// While gc serves the old transcript to a new incarnation, a reply can be the new
-		// one's. The next conversation's first look knows when that began.
-		unclear := anew && copied != nil && copied.Conversation == present
+		// While gc serves no transcript, or the old one to a new incarnation, a reply can be
+		// the next conversation's. The first look at that one knows when it began.
+		unclear := copied != nil && copied.Next.IsZero() && (present == "" || anew)
 		if (!unclear && m.repliedOnRecord(e, copied, aliases)) || slices.ContainsFunc(ended, func(kept keptTranscript) bool { return kept.answered(e, probes) }) {
 			acks[e.DeliveryID] = ackAnswered
 		}

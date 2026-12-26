@@ -249,6 +249,26 @@ func TestAckedLineIsGivenOnceInEveryOrder(t *testing.T) {
 			r.gc.setIncarnation("inc-after")
 			soon(r)
 		}, 1},
+		"a drain of the old incarnation sees the next conversation": {func(r *seatRig) {
+			r.leavesWith()
+			r.goes(seatBefore, seatAfter, "inc-before")
+			r.now = r.now.Add(5 * time.Second)
+			r.cfg.ackedDelivery.drainForIncarnation(context.Background(), seatBead, "inc-before", "poll")
+			r.gc.setIncarnation("inc-after")
+			soon(r)
+		}, 1},
+		"the transcript cannot be read while the copy still stands there": {func(r *seatRig) {
+			r.leavesWith()
+			r.unread = true
+			soon(r)
+			r.cfg.ackedDelivery.drainForIncarnation(context.Background(), seatBead, "inc-before", "poll")
+			if n := len(r.copies()); n != 0 {
+				r.t.Errorf("%d copies beside the one that stands there, want none", n)
+			}
+			r.unread = false
+			r.goes(seatBefore, seatAfter, "inc-before")
+			soon(r)
+		}, 1},
 		"the copy came and went between two looks": {func(r *seatRig) {
 			r.passes(1, 5*time.Second)
 			r.asksToLeave(seatBefore)
@@ -368,12 +388,12 @@ func TestAckedLineAgainAndTheHoldLoop(t *testing.T) {
 	for name, tc := range map[string]struct {
 		before, after string // gc's last word on the first copy, and when it comes
 	}{
-		"gc was done with the first copy": {before: quickConclusion("delivered", quickMember("s1", "delivered", 90))},
-		"the hold loop sends its own":     {after: quickConclusion("pending", quickMember("s1", "failed", 0))},
+		"gc was done with the first copy": {before: quickConclusion("delivered", quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90))},
+		"the hold loop sends its own":     {after: quickConclusion("pending", quickMember("s1", "failed", 0), quickMember("s2", "delivered", 90))},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rig := quickRoom(t, quickAnswer, "s1")
-			rig.landedFor = map[string]time.Time{}
+			rig := quickRoom(t, quickAnswer, "s1", "s2")
+			rig.landedFor = map[string]time.Time{"s2": rig.start.Add(40 * time.Second)}
 			m, id := rig.ledgerLine()
 			if tc.before != "" {
 				rig.conclude("concluded", tc.before)
@@ -391,8 +411,8 @@ func TestAckedLineAgainAndTheHoldLoop(t *testing.T) {
 				rig.walk(at, at+20*time.Second, 10*time.Second)
 				drain()
 			}
-			if e := ackedEntry(m, id); len(rig.direct["s1"]) != 1 || e.Left != nil {
-				t.Errorf("%d copies, and the row says %+v of the conversation before, want one copy and nothing", len(rig.direct["s1"]), e.Left)
+			if e := ackedEntry(m, id); len(rig.direct["s1"]) != 1 || rig.postCount() != 1 || e.Left != nil {
+				t.Errorf("%d copies and %d posts to the room, and the row says %+v of the conversation before, want one, the first and nothing", len(rig.direct["s1"]), rig.postCount(), e.Left)
 			}
 		})
 	}
@@ -556,22 +576,23 @@ func TestReplyOfTheNextConversationDoesNotEndTheLine(t *testing.T) {
 	}
 
 	// The same while gc serves no transcript.
-	r = newSeatRig(t, keptByGC)
-	r.leavesWith()
-	r.unread = true
-	r.gc.setIncarnation("inc-after")
-	r.passes(1, 5*time.Second)
-	r.now = r.now.Add(30 * time.Second)
-	r.replies(seatBead)
-	r.passes(2, 5*time.Second)
-	if r.state() == "acked" {
-		t.Error("a reply of the new incarnation ended the row, and gc served no transcript")
-	}
-	r.unread = false
-	r.goes(seatBefore, seatAfter, "inc-after")
-	r.passes(8, 5*time.Minute)
-	if n := len(r.copies()); n != 1 {
-		t.Errorf("%d copies once gc serves the next conversation, want one", n)
+	for _, inc := range []string{"inc-after", "inc-before"} {
+		r = newSeatRig(t, keptByGC)
+		r.leavesWith()
+		r.goes(seatBefore, seatAfter, inc)
+		r.unread = true
+		r.passes(1, 5*time.Second)
+		r.now = r.now.Add(30 * time.Second)
+		r.replies(seatBead)
+		r.passes(2, 5*time.Second)
+		if r.state() == "acked" {
+			t.Errorf("%s: a reply of the next conversation ended the row, and gc served no transcript", inc)
+		}
+		r.unread = false
+		r.passes(8, 5*time.Minute)
+		if n := len(r.copies()); n != 1 {
+			t.Errorf("%s: %d copies once gc serves the next conversation, want one", inc, n)
+		}
 	}
 
 	// The same while gc still serves the transcript of the one before.
