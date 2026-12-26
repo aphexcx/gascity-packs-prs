@@ -483,6 +483,7 @@ func TestANamedNoRouteDoesNotEndTheLook(t *testing.T) {
 		arrived bool
 		atOnce  bool // the copy is there before gc's first answer
 		reacts  bool // the first session that has it reacts to it
+		closed  bool // after its mail the loss is closed by the named session, the only one that anybody knows of
 	}{
 		{name: "the session has it a minute later", known: []string{"s1"}, named: "s1", has: []string{"s1"}, arrived: true},
 		{name: "no session has it", known: []string{"s1"}, named: "s1"},
@@ -490,7 +491,7 @@ func TestANamedNoRouteDoesNotEndTheLook(t *testing.T) {
 		{name: "one of two sessions has it and reacts", known: []string{"s1", "s2"}, named: "s1", has: []string{"s1"}, reacts: true},
 		{name: "a session outside the list was named", known: []string{"s1"}, named: "s2", has: []string{"s1"}},
 		{name: "a session outside the list was named, and the other one has it at once", known: []string{"s1"}, named: "s2", has: []string{"s1"}, atOnce: true},
-		{name: "no session is known", named: "s1", has: []string{"s1"}},
+		{name: "no session is known", named: "s1", has: []string{"s1"}, closed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Second)
@@ -531,10 +532,13 @@ func TestANamedNoRouteDoesNotEndTheLook(t *testing.T) {
 				}
 			}
 			alerts.wait()
+			ended := func() bool { return !r.state.Entries["C1|"+line].DeliveredAt.IsZero() }
+			if ended() != tc.arrived || (mails.Load() == 0) != tc.arrived {
+				t.Errorf("arrived=%t with %d loss mails, want arrived=%t", ended(), mails.Load(), tc.arrived)
+			}
 			observeOnce(t, cfg, now)
-			e := r.state.Entries["C1|"+line]
-			if arrived := !e.DeliveredAt.IsZero(); arrived != tc.arrived || (mails.Load() == 0) != tc.arrived {
-				t.Errorf("arrived=%t with %d loss mails, want arrived=%t", arrived, mails.Load(), tc.arrived)
+			if want := tc.arrived || tc.closed; ended() != want {
+				t.Errorf("after a pass of the observer the line ended as arrived = %t, want %t", ended(), want)
 			}
 		})
 	}
