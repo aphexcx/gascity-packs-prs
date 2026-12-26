@@ -62,13 +62,30 @@ func lateMark(written, now time.Time, advice string) (lead, mark string) {
 // lineDigest identifies a line's text in a session. Two copies of a line differ
 // in their marks only, so the marks do not count.
 func lineDigest(text string) string {
-	if at := lateMarkLine.FindStringIndex(text); at != nil {
-		text = lateMarkLine.ReplaceAllString(text, "${1}")
-		if at[0] == 0 {
-			text = strings.TrimPrefix(text, "\n\n") // a file alone: only behind a mark it stands apart
-		}
+	return ingestionDigest(stripLateMarks(text))
+}
+
+// budgetLen is what a text takes of the reminder budget. The marks do not count:
+// else a late copy has room for less context than the copy before it, and that
+// makes it another line. The text can go over the budget by its marks.
+func budgetLen(text string) int {
+	return len(stripLateMarks(text))
+}
+
+func stripLateMarks(text string) string {
+	if !strings.Contains(text, lateLineMark) {
+		return text
 	}
-	return ingestionDigest(text)
+	return lateMarkLine.ReplaceAllString(text, "${1}")
+}
+
+// cutLateMark parts a text from the mark it begins with, "" for none. The adapter
+// ends a mark with a line break: without one the same words are somebody's text.
+func cutLateMark(text string) (mark, rest string) {
+	if at := lateMarkLine.FindStringIndex(text); at != nil && at[0] == 0 && text[at[1]-1] == '\n' {
+		return text[:at[1]], text[at[1]:]
+	}
+	return "", text
 }
 
 // prefixReminder puts a line first in a text, inside its reminder tag.

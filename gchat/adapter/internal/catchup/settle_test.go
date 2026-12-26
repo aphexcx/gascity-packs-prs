@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"gchat-adapter/internal/fakes/fakegc"
 	"gchat-adapter/internal/gcclient"
 	"gchat-adapter/internal/inbound"
 	"gchat-adapter/internal/ledger"
@@ -41,7 +42,8 @@ func (f *fixture) withClock(t *testing.T) *settleClock {
 // TestHandledItemSettlesWhenThePollOwnsItsChange is the table of which handled
 // catch-up items settle (gp-dl26, ruling A). Once HandleChange acknowledged an
 // item, a change that is retrying after a definite "not delivered", or that is
-// held back behind an earlier change of its space, belongs to Poll: the ledger
+// held back behind an earlier change of its space, or whose POST gc did not
+// answer, belongs to Poll: the ledger
 // record is the obligation, Poll ends it committed or unresolved and raised.
 // Such an item settles, the cursor moves and a later pass writes nothing. A
 // pending receipt still holds its item (for at most an hour, as before), and
@@ -53,6 +55,7 @@ func TestHandledItemSettlesWhenThePollOwnsItsChange(t *testing.T) {
 		answer   string
 		messages int
 		down     bool
+		lost     bool
 		// remaining is what the first two passes report; zero means settled.
 		remaining int
 		wantErr   bool
@@ -61,6 +64,7 @@ func TestHandledItemSettlesWhenThePollOwnsItsChange(t *testing.T) {
 	}{
 		{name: "failed: the retrying head and the change behind it settle", answer: "failed", messages: 2, first: "intent/retry/4", second: "intent/behind_earlier/0"},
 		{name: "held: the retrying head and the change behind it settle", answer: "held", messages: 2, first: "intent/retry/4", second: "intent/behind_earlier/0"},
+		{name: "no answer: the unanswered head and the change behind it settle", lost: true, messages: 2, first: "intent/gc did not answer the POST/1", second: "intent/behind_earlier/0"},
 		{name: "pending receipt holds its item", answer: "pending", messages: 1, remaining: 1, first: "pending//1"},
 		{name: "gc down: the item is not handled and holds", messages: 1, down: true, remaining: 1, wantErr: true, first: "intent/retry/0"},
 	} {
@@ -77,6 +81,9 @@ func TestHandledItemSettlesWhenThePollOwnsItsChange(t *testing.T) {
 				f.gc.Script = slices.Repeat([]wire.Delivery{{Status: row.answer}}, 8)
 			}
 			f.gc.CityNotRunning = row.down
+			if row.lost {
+				f.gc.Posts = []fakegc.PostStep{{Drop: true, HTTPStatus: 500}}
+			}
 			f.freeze(t)
 			for pass := 1; pass <= 2; pass++ {
 				writes := 0

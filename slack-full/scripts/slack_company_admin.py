@@ -238,11 +238,26 @@ def _collect_local_state(
 _MENTION_ONLY_MAX_AGE_MINUTES = 24 * 60
 
 
+def _typed_line_state(target: dict[str, Any]) -> str:
+    """Where a line is that gc typed and no turn was seen to be given
+    (company_typed.go)."""
+    detail = target.get("detail")
+    if detail == "waits_in_gcs_queue":
+        return "waits in gc's own queue"
+    if not target.get("at_session"):
+        return "typed, no live session is known to have it"
+    if detail == "typed_and_the_transcript_is_silent":
+        return "typed into a live session that writes no transcript"
+    return "typed into a live session, not read yet"
+
+
 def _open_target_state(target: dict[str, Any]) -> str:
     """What a pending target waits for. The adapter keeps it in these fields
     (``TargetDelivery``)."""
     if target.get("may_be_in_pane"):
         return "may stand in the input line"
+    if target.get("typed_at"):
+        return _typed_line_state(target)
     if target.get("posted_at"):
         if target.get("refused_at"):
             return "refused, looked for first"
@@ -294,8 +309,12 @@ def _open_lines() -> dict[str, Any]:
         if age > _MENTION_ONLY_MAX_AGE_MINUTES:
             continue
         for entry in receipt.get("mention_only_pending") or []:
-            add("mention-only", entry.get("session_id") or "",
-                "refused or waiting, tried again" if entry.get("not_there") else "nobody knows whether it landed")
+            state = "nobody knows whether it landed"
+            if entry.get("not_there"):
+                state = "refused or waiting, tried again"
+            elif entry.get("typed_at"):
+                state = "typed, not read yet"
+            add("mention-only", entry.get("session_id") or "", state)
         if receipt.get("mention_only_lane"):
             add("mention-only", "", "no session chosen yet")
     return {"folder": str(folder), "count": len(found),

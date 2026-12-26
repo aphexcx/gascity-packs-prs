@@ -346,7 +346,7 @@ func (g *companyGateway) mentionOnlyAlreadyReached(origin ReceiptOrigin, targets
 		for _, pt := range r.MentionOnlyPending {
 			if t.binding.matchesSession(pt.SessionID) {
 				t.replayed = !pt.NotThere && pt.Run != adapterRun
-				t.retried, t.cutBefore = pt.NotThere, pt.BehindCut
+				t.retried, t.cutBefore, t.earlier = pt.NotThere, pt.BehindCut, pt
 			}
 		}
 		out = append(out, t)
@@ -434,8 +434,9 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 			if !reachedAs(pt.SessionID) && !queued[pt.SessionID] {
 				queued[pt.SessionID] = true
 				for _, t := range failed {
-					if t.binding.matchesSession(pt.SessionID) {
+					if t.binding.matchesSession(pt.SessionID) && !t.waited() {
 						pt.NotThere, pt.BehindCut = notThere(t), pt.BehindCut || t.behindCut()
+						pt.take(t.open)
 						if waitForReceipt || !t.replayed {
 							pt.Run = adapterRun // until the look, it stays the earlier run's
 						}
@@ -448,6 +449,7 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 			if !done[t.binding.SessionID] && !queued[t.binding.SessionID] {
 				queued[t.binding.SessionID] = true
 				pt := MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, NotThere: notThere(t), BehindCut: t.behindCut()}
+				pt.take(t.open)
 				if waitForReceipt || !t.replayed {
 					pt.Run = adapterRun
 				}
@@ -459,6 +461,37 @@ func (g *companyGateway) recordMentionOnlyOutcome(origin ReceiptOrigin, reached,
 	if err := g.commitReceipt(r, merge); err != nil {
 		log.Printf("company: mention-only lane chan=%s ts=%s could not record its outcome on the receipt (%v) — the in-memory claim stays the only redelivery guard",
 			origin.ChannelID, origin.TS, err)
+	}
+}
+
+// recordMentionOnlyOpen keeps on the receipt, for the next start, what the lane
+// knows about a line that is typed and not read yet, or that was told about.
+func (g *companyGateway) recordMentionOnlyOpen(origin ReceiptOrigin, t mentionOnlyTarget) {
+	store := g.store()
+	if store == nil || t.open == nil {
+		return
+	}
+	r, err := store.Get(origin)
+	if err == nil && r != nil {
+		err = g.commitReceipt(r, func(cur *IngressReceipt) {
+			pending, found := slices.Clone(cur.MentionOnlyPending), false
+			for i := range pending {
+				if t.binding.matchesSession(pending[i].SessionID) {
+					pending[i].take(t.open)
+					found = true
+				}
+			}
+			if !found && !slices.ContainsFunc(cur.MentionOnlyDelivered, t.binding.matchesSession) {
+				// The mention copy took the line before there was a receipt.
+				pt := MentionOnlyPendingTarget{SessionID: t.binding.SessionID, Reason: t.reason, BehindCut: t.behindCut(), Run: adapterRun}
+				pt.take(t.open)
+				pending = append(pending, pt)
+			}
+			cur.MentionOnlyPending = pending
+		})
+	}
+	if err != nil {
+		log.Printf("company: mention-only lane chan=%s ts=%s could not record a typed line (%v) — the next start looks for it", origin.ChannelID, origin.TS, err)
 	}
 }
 
@@ -911,7 +944,8 @@ func (g *companyGateway) runMentionOnlyTargets(origin ReceiptOrigin, ev slackMes
 	// settled = skipped on a committed claim: the app_mention twin (or a
 	// redelivery) delivered it. It is recorded as reached here too, because
 	// a twin that outran the message copy had no receipt to write to.
-	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g, durable: true}
+	lane := mentionOnlyLane{name: "company: mention-only lane", confirm: g.confirmMentionOnlyAsync, person: true, gateway: g, durable: true,
+		onOpen: func(t mentionOnlyTarget) { g.recordMentionOnlyOpen(origin, t) }}
 	// The receipt is already admitted and acked, so nothing upstream retries
 	// for us: the lane goes on with a target until it is done with it. A twin
 	// or duplicate delivery arriving after a rejected attempt takes the

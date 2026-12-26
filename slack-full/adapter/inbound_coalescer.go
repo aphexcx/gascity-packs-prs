@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -242,6 +243,21 @@ func (p pendingChannelInbound) reminderParts(channel string) (channelReminderPar
 	}, true
 }
 
+// bareReminderParts stands in for an entry without parts: its text, and in a
+// thread the anchor with the bare ts.
+func (p pendingChannelInbound) bareReminderParts(channel string) channelReminderParts {
+	msg := p.inbound
+	parts := channelReminderParts{body: msg.Text, ts: msg.ProviderMessageID, channelID: channel}
+	// Reaction notifications carry the thread root in
+	// ReplyToMessageID but are explicitly not asks — a reply
+	// anchor on one would contradict its own "no reply expected"
+	// body (codex round-2 finding 5).
+	if rt := msg.ReplyToMessageID; !p.reaction && rt != "" && rt != msg.ProviderMessageID {
+		parts.anchor = formatThreadReplyAnchor(rt, "", "")
+	}
+	return parts
+}
+
 // inboundCoalescer owns the per-channel buffers and flush timers.
 // Nil-safe throughout: a nil coalescer disables coalescing and every
 // inbound takes the immediate path, byte-for-byte pre-gp-729 behavior.
@@ -333,7 +349,7 @@ type inboundCoalescer struct {
 	// channel (gp-sgu7); retryNotBefore is the deadline before which the
 	// channel POSTs nothing on a timer. Both guarded by mu; WRITTEN only
 	// by noteTransientFailure (a new failure) and cleared only by
-	// deliveredOK (a success) — never by a restore, a reconcile or an
+	// deliveredOK (gc answered) — never by a restore, a reconcile or an
 	// urgent path (codex r8 finding 1). Read by inBackoffLocked,
 	// scheduleLocked and takeSweepsLocked.
 	transientFailures map[string]int
@@ -1245,6 +1261,19 @@ func (c *inboundCoalescer) noteTransientFailure(channel string, cause error, wha
 	return n
 }
 
+// gcAnswered ends the channel's outage: gc took a post or refused it, so it is
+// there again. The next failure is the first of another outage, with the short
+// pause and a stall mail of its own, also for the lines that were not in the
+// answered post but waited in the same batch.
+func (c *inboundCoalescer) gcAnswered(channel string, batch ...pendingChannelInbound) {
+	for _, p := range batch {
+		if p.stall != nil {
+			p.stall.ended.Store(true)
+		}
+	}
+	c.deliveredOK(channel)
+}
+
 // deliveredOK ends the channel's transient-failure run: the deadline
 // is lifted, and whatever real messages still sit in the buffer flush
 // at the plain window instead of waiting out a deadline gc has just
@@ -1258,7 +1287,7 @@ func (c *inboundCoalescer) deliveredOK(channel string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if n := c.transientFailures[channel]; n > 0 {
-		log.Printf("coalesce: chan=%s delivered after %d transient failure(s) — retry cadence back to the window", channel, n)
+		log.Printf("coalesce: chan=%s gc answers again after %d transient failure(s) — retry cadence back to the window", channel, n)
 	}
 	delete(c.transientFailures, channel)
 	delete(c.retryNotBefore, channel)
@@ -2031,12 +2060,13 @@ func (c *inboundCoalescer) post(channel string, batch []pendingChannelInbound) e
 		err := c.deliver(channel, seg)
 		if err == nil {
 			c.landVerdicts(channel, seg)
-			c.deliveredOK(channel)
+			c.gcAnswered(channel, reals...)
 			i = j
 			continue
 		}
 		remaining := append(append([]pendingChannelInbound{}, reals[j:]...), reactions...)
 		if chargeableDeliveryFailure(err) {
+			c.gcAnswered(channel, reals...)
 			// Only the entries gc actually saw enter the ladder; a member
 			// the hook dropped before posting (a same-ts duplicate, a twin
 			// an urgent delivery already carried) was never refused and is
@@ -2063,6 +2093,7 @@ func (c *inboundCoalescer) post(channel string, batch []pendingChannelInbound) e
 	}
 	if err := c.deliver(channel, reactions); err != nil {
 		if chargeableDeliveryFailure(err) {
+			c.gcAnswered(channel, reactions...)
 			reactions = submittedOf(reactions, err)
 		}
 		c.failed(channel, reactions, err)
@@ -2405,7 +2436,7 @@ func (c *inboundCoalescer) isolate(channel string, msgs, rest []pendingChannelIn
 			// here — a later unrelated failure must start at the window,
 			// not inherit a capped count (codex r2 finding 4).
 			c.landVerdicts(channel, []pendingChannelInbound{p})
-			c.deliveredOK(channel)
+			c.gcAnswered(channel, slices.Concat(msgs, rest)...)
 			continue
 		}
 		if !chargeableDeliveryFailure(err) {
@@ -2419,6 +2450,7 @@ func (c *inboundCoalescer) isolate(channel string, msgs, rest []pendingChannelIn
 			c.restore(channel, all)
 			return true, refused
 		}
+		c.gcAnswered(channel, slices.Concat(msgs, rest)...)
 		refused = true
 		// The member came out of a batch gc REFUSED: whatever the ladder
 		// does with it (a stripped retry, an unvouched same-payload
@@ -3366,14 +3398,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		// thread replies.
 		p, ok := batch[0].reminderParts(channel)
 		if !ok {
-			p = channelReminderParts{body: env.Text, ts: env.ProviderMessageID, channelID: channel}
-			// Reaction notifications carry the thread root in
-			// ReplyToMessageID but are explicitly not asks — a reply
-			// anchor on one would contradict its own "no reply expected"
-			// body (codex round-2 finding 5).
-			if rt := env.ReplyToMessageID; !batch[0].reaction && rt != "" && rt != env.ProviderMessageID {
-				p.anchor = formatThreadReplyAnchor(rt, "", "")
-			}
+			p = batch[0].bareReminderParts(channel)
 		}
 		soleQuoted, soleAnchored = batch[0].parentQuoted, batch[0].parentAnchored
 		composed, _, usedHelp, usedPreamble, _ := composeChannelReminderText(p, "", helpBlock, cfg.reminderTextBudget, cfg.reminderContextFloor)
@@ -3425,7 +3450,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		env.trustedFilePaths = trustedPaths
 		env.DedupKey = coalesceBatchDedupKey(batch)
 		if firstHelp {
-			if cfg.reminderTextBudget > 0 && len(text)+2+len(helpBlock) > cfg.reminderTextBudget {
+			if cfg.reminderTextBudget > 0 && budgetLen(text)+2+len(helpBlock) > cfg.reminderTextBudget {
 				cfg.replyHelp.unmark(channel)
 				firstHelp = false
 				log.Printf("coalesce: chan=%s reply how-to withheld — batch over reminder budget %d; re-arms for a smaller delivery (gp-9gc)",

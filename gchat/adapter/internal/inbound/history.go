@@ -139,11 +139,11 @@ func preserveHistoryNotice(l *ledger.Ledger, cfg *config.Config, c *ledger.Chang
 	}
 	switch c.Status {
 	case "unresolved":
-		if c.Cause != causeUnknown || (c.Reason == reasonRetryBound && waitingMailed(c)) {
+		if c.UnansweredAt.IsZero() && (c.Cause != causeUnknown || (c.Reason == reasonRetryBound && waitingMailed(c))) {
 			return false
 		}
 	case "intent":
-		if c.Attempts == 0 || (c.Reason == reasonRetry && c.RepeatOf == "") {
+		if c.Attempts == 0 || (c.Reason == reasonRetry && c.RepeatOf == "" && c.UnansweredAt.IsZero()) {
 			return false
 		}
 		c.Reason = "interrupted POST; delivery unknown"

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -194,6 +196,9 @@ type companyGateway struct {
 	// (SLACK_COMPANY_VISIBLE_ACKS). Off by default; all ack traffic is
 	// best-effort, asynchronous inside the delivery worker, and never changes
 	// receipt status or counts as a delivery failure.
+	// assumeRead takes gc's success for a read line. Only tests set it, whose
+	// fake gc keeps no transcript.
+	assumeRead  bool
 	visibleAcks bool
 
 	// reactHook performs one visible-ack reaction (add/remove) over the
@@ -863,10 +868,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		defer lock.release()
 	}
 
-	// Visible-ack admission hook (config-gated, best-effort): the first
-	// delivery attempt puts 👀 on the origin message. Never blocks or fails
-	// delivery, never changes receipt status.
-	g.applyAdmissionAck(r)
+	g.checkAckActor(r)
 
 	dir := g.dirStore.Snapshot()
 	room, ok := dir.RoomByChannel(origin.TeamID, origin.ChannelID)
@@ -1056,10 +1058,12 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 	removeKeys := make(map[string]bool)
 	awaiting := make([]string, 0, len(r.Targets))
 	awaitingSleeping := make(map[string]bool)
-	for key, td := range r.Targets {
+	for _, key := range slices.Sorted(maps.Keys(r.Targets)) {
+		td := r.Targets[key]
 		if td.Status != companyTargetPending || td.Session == "" {
 			continue
 		}
+		g.recordLeft(r, "company", hydration, results, removeKeys)
 		if g.heldBack(r, key, &td, now) {
 			results[key] = td
 			continue
@@ -1125,6 +1129,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "render view write: " + verr.Error()
+			td.notPosted(r, now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company: render view write receipt=%s session=%s: %v", id, td.Session, verr)
@@ -1141,6 +1146,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			td.UpdatedAt = now
 			td.Status = companyTargetPending
 			td.Detail = "current-turn pointer write: " + perr.Error()
+			td.notPosted(r, now)
 			results[key] = td
 			g.deliveryFailures.Add(1)
 			log.Printf("company: pointer write receipt=%s session=%s: %v", id, td.Session, perr)
@@ -1172,8 +1178,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 		switch result.disposition {
 		case postDelivered:
-			td.Status = companyTargetDelivered
-			td.Detail = ""
+			if g.takeSuccess(r, "company", &td); td.arrived() {
+				g.showArrived(r)
+			}
 			if guard.sleeping && g.sessionAsleepNow(td.City, td.Session) {
 				// The synchronous response or correlated event confirmed delivery, but
 				// the wake did not take and the session is still asleep. Keep the
@@ -1840,7 +1847,7 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		old := td.Session
 		td.Session = session
 		td.City = city
-		td.BehindCut = false // the other session had the copy
+		td.forgetSession() // the other session had the copies
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
@@ -2215,6 +2222,7 @@ func (g *companyGateway) parkWithRecovery(r *IngressReceipt, reason string) {
 		log.Printf("company: correlation park exhausted receipt=%s attempts=%d -> terminal", r.ID, attempts)
 		if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 			cur.Status = ingressStatusFailed
+			g.oweFailureAck(cur)
 			cur.Reason = companyReasonRecoveryExhausted
 			cur.RecoveryReason = reason
 			cur.RecoveryAttempts = attempts

@@ -187,15 +187,25 @@
 //     (hq-xizo). Set-but-empty (BUSY_REACTION=)
 //     disables the lifecycle entirely.
 //
-//   - IDENTITY_STORE_PATH          Default "/tmp/gc-slack-adapter/identities.json".
+//   - IDENTITY_STORE_PATH          Default "<GC_CITY_PATH>/.gc/slack/identities.json"
+//     when GC_CITY_PATH is set, otherwise
+//     "/tmp/gc-slack-adapter/identities.json".
 //     JSON file backing the per-session
 //     chat:write.customize identity registry.
 //     Persisted so adapter restarts don't strip
-//     identity from running sessions.
+//     identity from running sessions. Older
+//     versions used the /tmp file with a city
+//     too: a start on the default path that finds
+//     no file in the city copies the /tmp one
+//     there, once.
 //
-//   - HANDLE_ALIAS_STORE_PATH      Default "/tmp/gc-slack-adapter/handle-aliases.json".
+//   - HANDLE_ALIAS_STORE_PATH      Default "<GC_CITY_PATH>/.gc/slack/handle-aliases.json"
+//     when GC_CITY_PATH is set, otherwise
+//     "/tmp/gc-slack-adapter/handle-aliases.json".
 //     JSON file backing the cross-channel
-//     handle → session-id alias registry.
+//     handle → session-id alias registry. Takes
+//     the old /tmp file over like
+//     IDENTITY_STORE_PATH.
 //
 //   - SLACK_MENTION_ONLY_BINDINGS_FILE Default "<GC_CITY_PATH>/.gc/slack/mention_only_bindings.json"
 //     when GC_CITY_PATH is set, otherwise
@@ -438,6 +448,12 @@ type config struct {
 	// Persisted so adapter restarts don't strip identity from running
 	// sessions.
 	identityStorePath string
+	// oldIdentityStorePath and oldHandleAliasStorePath are where an older
+	// version kept the two stores of this city. A start that finds no store
+	// in the city takes the old one over (takeOverOldStore). Empty when the
+	// path is given or no city is set.
+	oldIdentityStorePath    string
+	oldHandleAliasStorePath string
 	// handlePrefix is the leading address token recognized on inbound
 	// messages (e.g. "@"). When a message starts with
 	// `<prefix><handle>:`, the handle is extracted into ExplicitTarget
@@ -966,6 +982,10 @@ func loadConfig() (config, error) {
 	return loadConfigFromLookup(os.LookupEnv)
 }
 
+// oldStoreDir is where older versions kept the identity and handle-alias
+// stores of a city. A variable for the tests only.
+var oldStoreDir = "/tmp/gc-slack-adapter"
+
 // companyStateDirDefault resolves a Phase 2 shared-state directory default:
 // <GC_CITY_PATH>/.gc/slack/<leaf> when the city path is set, else
 // /tmp/gc-slack-adapter/<leaf>. The env override is applied by the caller.
@@ -1022,9 +1042,9 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 		slackSigningKey:      getenv("SLACK_SIGNING_SECRET"),
 		slackAppID:           getenv("SLACK_APP_ID"),
 		registerOnStart:      envOrFn("REGISTER_ON_START", "true") == "true",
-		identityStorePath:    envOrFn("IDENTITY_STORE_PATH", "/tmp/gc-slack-adapter/identities.json"),
+		identityStorePath:    envOrFn("IDENTITY_STORE_PATH", companyStateDirDefault(getenv("GC_CITY_PATH"), "identities.json")),
 		handlePrefix:         envOrFn("HANDLE_PREFIX", "@"),
-		handleAliasStorePath: envOrFn("HANDLE_ALIAS_STORE_PATH", "/tmp/gc-slack-adapter/handle-aliases.json"),
+		handleAliasStorePath: envOrFn("HANDLE_ALIAS_STORE_PATH", companyStateDirDefault(getenv("GC_CITY_PATH"), "handle-aliases.json")),
 		inboundFileStore:     envOrFn("INBOUND_FILE_STORE", "/tmp/gc-slack-adapter/inbound"),
 		fileUploadRoot:       getenv("FILE_UPLOAD_ROOT"),
 	}
@@ -1059,6 +1079,14 @@ func loadConfigFromLookup(lookup func(string) (string, bool)) (config, error) {
 	defaultMentionOnlyPath := "/tmp/gc-slack-adapter/mention_only_bindings.json"
 	defaultOwnThreadsPath := "/tmp/gc-slack-adapter/own_threads.json"
 	if cityPath := getenv("GC_CITY_PATH"); cityPath != "" {
+		// These two were in /tmp with a city too. A path that is given has
+		// nothing to take over.
+		if getenv("IDENTITY_STORE_PATH") == "" {
+			cfg.oldIdentityStorePath = filepath.Join(oldStoreDir, "identities.json")
+		}
+		if getenv("HANDLE_ALIAS_STORE_PATH") == "" {
+			cfg.oldHandleAliasStorePath = filepath.Join(oldStoreDir, "handle-aliases.json")
+		}
 		defaultMentionOnlyPath = filepath.Join(cityPath, ".gc", "slack", "mention_only_bindings.json")
 		defaultOwnThreadsPath = filepath.Join(cityPath, ".gc", "slack", "own_threads.json")
 		defaultMappingPath = filepath.Join(cityPath, ".gc", "slack", "channel_mappings.json")
@@ -1533,6 +1561,7 @@ type externalInboundMessage struct {
 	ackedIncarnationKey  string
 	injectionPrepared    bool
 	injectionDirect      bool
+	injectionLane        string // see inboundJournalRecord.Lane
 	injectionRoomRetry   bool
 	injectionStartedAt   time.Time
 	injectionWindows     []injectionWindow
@@ -1972,12 +2001,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("identity registry: %v", err)
 	}
+	takeOverOldStore("identity registry", cfg.oldIdentityStorePath, cfg.identityStorePath, identityReg.takeOver)
 	log.Printf("identity registry: store=%s", cfg.identityStorePath)
 
 	aliasReg, err := newHandleAliasRegistry(cfg.handleAliasStorePath)
 	if err != nil {
 		log.Fatalf("handle alias registry: %v", err)
 	}
+	takeOverOldStore("handle alias registry", cfg.oldHandleAliasStorePath, cfg.handleAliasStorePath, aliasReg.takeOver)
 	log.Printf("handle alias registry: store=%s", cfg.handleAliasStorePath)
 	if cfg.ackedDeliveryEnabled {
 		cfg.ackedDelivery, err = newAckedDeliveryManager(cfg)
@@ -5648,7 +5679,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					body:         text,
 					files:        filesBlock,
 				}
-				if holdErr := cfg.inboundRecovery.hold(holdPending, deliveryReceipt{}, true, busyEligible && busyAliasSession == ""); holdErr != nil {
+				// gc can deliver a post that got no answer: the look has to
+				// know its text, which the held copy may not repeat.
+				posted := deliveryReceipt{submission: captureRecoverySubmission(redactInboundMessage(inboundForChannel))}
+				if holdErr := cfg.inboundRecovery.hold(holdPending, posted, true, busyEligible && busyAliasSession == ""); holdErr != nil {
 					log.Printf("inbound HOLD after POST failure retained in memory; persistence retry needed: %v", holdErr)
 				}
 				durablyHeld = true
@@ -6908,7 +6942,7 @@ func logSweepResult(res sweepResult) {
 //
 // gc-ywe.6.
 func tightenStorePermissions(cfg config) {
-	for _, p := range []string{cfg.identityStorePath, cfg.handleAliasStorePath, cfg.channelMappingPath, cfg.rigMappingPath, cfg.threadSessionsStorePath, cfg.roomLaunchPath} {
+	for _, p := range []string{cfg.identityStorePath, cfg.handleAliasStorePath, cfg.oldIdentityStorePath, cfg.oldHandleAliasStorePath, cfg.channelMappingPath, cfg.rigMappingPath, cfg.threadSessionsStorePath, cfg.roomLaunchPath} {
 		if p == "" {
 			continue
 		}
@@ -7060,6 +7094,27 @@ func parseHandlePrefix(text, prefix string) (handle, remainder string) {
 	return candidate, body
 }
 
+// takeOverOldStore gives a city the records an older version kept in /tmp,
+// once: only while the city has no store of its own, not even an empty one.
+// It copies. The old file stays for a way back, and for another city on this
+// host that shared it. A failure is logged and never stops the start.
+func takeOverOldStore(name, oldPath, newPath string, takeOver func(oldPath string) error) {
+	if oldPath == "" {
+		return
+	}
+	if _, err := os.Lstat(newPath); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if _, err := os.Lstat(oldPath); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err := takeOver(oldPath); err != nil {
+		log.Printf("%s: taking over the records of %s failed: %v", name, oldPath, err)
+		return
+	}
+	log.Printf("%s: took over the records of %s, which is not read again", name, oldPath)
+}
+
 // identityRegistry maps gc session ids to per-message Slack identity
 // overrides (chat:write.customize username/avatar). When a publish arrives
 // for a known session id, the adapter injects username/icon into
@@ -7118,6 +7173,19 @@ func (r *identityRegistry) Delete(sessionID string) (bool, error) {
 		return existed, err
 	}
 	return existed, nil
+}
+
+// takeOver replaces the records by those of the store at oldPath and saves
+// them. They stay in memory when only the save fails: the next one has them.
+func (r *identityRegistry) takeOver(oldPath string) error {
+	old, err := newIdentityRegistry(oldPath)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byID = old.byID
+	return r.saveLocked()
 }
 
 func (r *identityRegistry) load() error {
@@ -7257,6 +7325,18 @@ func (r *handleAliasRegistry) Delete(handle string) (bool, error) {
 		return existed, err
 	}
 	return existed, nil
+}
+
+// takeOver is identityRegistry.takeOver for the handles.
+func (r *handleAliasRegistry) takeOver(oldPath string) error {
+	old, err := newHandleAliasRegistry(oldPath)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.byHandle = old.byHandle
+	return r.saveLocked()
 }
 
 func (r *handleAliasRegistry) load() error {

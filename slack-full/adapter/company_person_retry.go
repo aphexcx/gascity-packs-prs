@@ -73,6 +73,15 @@ func (td TargetDelivery) waiting() bool {
 	return td.Status == companyTargetPending && (!td.RetryAt.IsZero() || td.postUnanswered())
 }
 
+// hasPlace reports a target that waits, or had to and has not landed yet.
+func (td TargetDelivery) hasPlace() bool {
+	return td.waiting() || (td.Status == companyTargetPending && td.Waited)
+}
+
+// lookedFor reports a target whose next step is a look for its last post. A post
+// under way has no known end either, but no look planned.
+func (td TargetDelivery) lookedFor() bool { return td.postUnanswered() && !td.RetryAt.IsZero() }
+
 // endOfPaste sorts gc's failure of an accepted message. A company bot's line
 // keeps the one try it had, unless gc ran out of time.
 func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) postDisposition {
@@ -101,9 +110,16 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 	}
 	// A line that is looked for can hold no newer one (holdsNewerLines), so on
 	// record it does not wait yet. The look changes td, not the record.
-	onRecord := td.waiting() && !td.postUnanswered()
-	if td.postUnanswered() {
-		if now.Before(td.RetryAt) || !g.resolveUnknownEnd(r, td) {
+	onRecord, looked := td.waiting() && !td.postUnanswered(), td.postUnanswered()
+	if looked {
+		if now.Before(td.RetryAt) {
+			return true
+		}
+		again := g.resolveUnknownEnd(r, td)
+		if td.arrived() {
+			g.showArrived(r)
+		}
+		if !again {
 			return true
 		}
 		now = g.now()
@@ -119,8 +135,85 @@ func (g *companyGateway) heldBack(r *IngressReceipt, key string, td *TargetDeliv
 	if td.waiting() && td.Detail != companyDetailBehindOlderLine && now.Before(td.RetryAt) {
 		return true
 	}
+	if !looked && g.arrivedMeanwhile(r, td) {
+		g.showArrived(r)
+		return true
+	}
+	// A try without a session counts, and the sweep makes the next one. A pass for
+	// another target of this receipt does not make it come sooner.
+	if td.lacksSession() && now.Before(g.nextSessionTry(*td)) && othersHavePlace(r, key) {
+		return true
+	}
+	if td.waiting() {
+		td.keepPlace()
+	}
 	td.RetryAt, td.RequestID, td.EventCursor = time.Time{}, "", ""
 	return false
+}
+
+// keepPlace notes that a line did not go to the session at once
+// (TargetDelivery.Waited). A company bot's line has no place to keep.
+func (td *TargetDelivery) keepPlace() { td.Waited = td.Waited || !isPeerKind(td.Kind) }
+
+// lacksSession reports a person's line whose last try found no session. It has no
+// time for the next one: that is for the sweep.
+func (td TargetDelivery) lacksSession() bool {
+	return td.Status == companyTargetPending && td.Waited && td.RequestID == "" && !td.waiting()
+}
+
+// nextSessionTry is the time from which the sweep's next pass makes that try. It
+// is a little less than a sweep away, or that sweep would come too early for it.
+func (g *companyGateway) nextSessionTry(td TargetDelivery) time.Time {
+	return td.UpdatedAt.Add(g.sweepInterval * 3 / 4)
+}
+
+// notPosted plans the next try of a person's line whose turn could not be put on
+// record. Nothing was posted: that is as safe as a refusal of gc's.
+func (td *TargetDelivery) notPosted(r *IngressReceipt, now time.Time) {
+	if !isPeerKind(td.Kind) {
+		td.triesBegan(r, now, td.Attempts-1)
+		td.RetryAt = now.Add(td.refusalPace())
+		td.Refusals++
+	}
+}
+
+// recordLeft puts on record, in the middle of a pass, what the newer lines have
+// to know at once: a line holds them from now on, or no longer, or in another
+// session, or gc typed it. The rest of the pass can take minutes. A target that ended is done with
+// here; every other one goes on record again at the end of the pass.
+func (g *companyGateway) recordLeft(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool) {
+	now := g.now()
+	left, ended := map[string]TargetDelivery{}, map[string]TargetDelivery{}
+	for k, td := range results {
+		td = g.leaveTarget(r, td, now)
+		results[k] = td
+		was, ok := r.Targets[k]
+		if holds := td.holdsNewer(r, now); !ok || holds != was.holdsNewer(r, now) || td.typed() != was.typed() || (holds && !g.inIndex(heldLineSession(td), receiptID(r.Origin))) {
+			left[k] = td
+		}
+	}
+	if len(left) == 0 {
+		return
+	}
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		for k := range removeKeys {
+			delete(cur.Targets, k)
+		}
+		for k, td := range left {
+			mergeCompanyTargetResult(cur.Targets, k, td)
+		}
+	}); err != nil {
+		log.Printf("%s: record a target in the middle of a pass receipt=%s: %v", surface, r.ID, err)
+		return
+	}
+	for k, td := range left {
+		if td.Status != companyTargetPending {
+			ended[k] = td
+			delete(results, k)
+		}
+	}
+	g.settleCompanyRenderRecords(r, ended, hydration)
+	g.settleHeldLines(r)
 }
 
 // recordHeld puts a line that has to wait on record at once: the rest of the
@@ -170,47 +263,73 @@ func (g *companyGateway) olderLineHeld(r *IngressReceipt, td TargetDelivery) boo
 		if err != nil {
 			return true // unreadable for now: keep the order
 		}
-		if other != nil && holdsNewerLines(other, session, g.now()) {
+		if other != nil && (holdsNewerLines(other, session, g.now()) || g.typedToAnEndedOne(other, session)) {
 			return true
 		}
-		if other == nil || !waitsFor(other, session) {
+		if other == nil || !hasPlaceIn(other, session) {
 			g.forgetHeldLine(session, receiptID(origin))
 		}
 	}
 	return false
 }
 
-func waitsFor(r *IngressReceipt, session string) bool {
-	for _, td := range r.Targets {
-		if heldLineSession(td) == session && td.waiting() {
-			return true
-		}
-	}
-	return false
-}
-
-// holdsNewerLines reports a person's line that is on its way to the session
-// and not known to be there. One that may stand in the input line is ahead of
-// the newer ones already. One that is still looked for after ten minutes, and a
-// parked receipt, hold nothing. A line whose next post is under way has no end on
-// record either, but no look planned: it holds them, however old it is.
-func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
+// typedToAnEndedOne reports a person's line that was typed to a conversation of
+// the session that is over: it goes to the next one before any newer line.
+func (g *companyGateway) typedToAnEndedOne(r *IngressReceipt, session string) bool {
 	if r.Status != ingressStatusRouting {
 		return false
 	}
 	for _, td := range r.Targets {
-		if heldLineSession(td) == session && td.Status == companyTargetPending && !isPeerKind(td.Kind) && !td.MayBeInPane &&
-			!(td.postUnanswered() && !td.RetryAt.IsZero() && now.Sub(r.ReceivedAt) >= companyLateLineAge) &&
-			(td.waiting() || td.repeated()) {
+		if heldLineSession(td) == session && td.typed() && !isPeerKind(td.Kind) && !g.inItsQueue(r, td) {
 			return true
 		}
 	}
 	return false
 }
 
-// repeated reports a line posted again whose new post has no result yet.
-func (td TargetDelivery) repeated() bool {
-	return td.Status == companyTargetPending && td.Attempts > 1 && td.RequestID != "" && !td.waiting()
+func hasPlaceIn(r *IngressReceipt, session string) bool {
+	for _, td := range r.Targets {
+		if heldLineSession(td) == session && td.hasPlace() {
+			return true
+		}
+	}
+	return false
+}
+
+func othersHavePlace(r *IngressReceipt, key string) bool {
+	for k, td := range r.Targets {
+		if k != key && td.hasPlace() {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsNewer reports a person's line that is on its way to the session and not
+// known to be there. One that may stand in the input line is ahead of the newer
+// ones already, and so is one that gc typed, as long as the conversation it was
+// typed to goes on (typedToAnEndedOne). One that is still looked for after ten
+// minutes, and a parked receipt, hold nothing. A line that never had to wait holds
+// nothing either while gc has its first post (TargetDelivery.Waited).
+func (td TargetDelivery) holdsNewer(r *IngressReceipt, now time.Time) bool {
+	return r.Status == ingressStatusRouting && td.hasPlace() && !isPeerKind(td.Kind) && !td.MayBeInPane && !td.typed() &&
+		!(td.lookedFor() && now.Sub(r.ReceivedAt) >= companyLateLineAge)
+}
+
+func holdsNewerLines(r *IngressReceipt, session string, now time.Time) bool {
+	for _, td := range r.Targets {
+		if heldLineSession(td) == session && td.holdsNewer(r, now) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *companyGateway) inIndex(session, id string) bool {
+	g.heldMu.Lock()
+	defer g.heldMu.Unlock()
+	_, held := g.held[session][id]
+	return held
 }
 
 func (g *companyGateway) forgetHeldLine(session, id string) {
@@ -225,19 +344,19 @@ func (g *companyGateway) forgetHeldLine(session, id string) {
 	}
 }
 
-// noteHeldLines enters a receipt's waiting targets in the index and, with
-// plan, sets the timer of their next try. A restart enters them all before it
-// delivers anything.
+// noteHeldLines enters a receipt's targets that have a place in the index and,
+// with plan, sets the timer of the next try where one is planned. A restart
+// enters them all before it delivers anything. A newer line can look at any
+// moment, so an entry is replaced and never missing in between.
 func (g *companyGateway) noteHeldLines(r *IngressReceipt, plan bool) {
 	now := g.now()
 	for _, td := range r.Targets {
-		if !td.waiting() && (plan || !td.repeated()) {
+		if !td.hasPlace() {
 			continue
 		}
 		session, id, origin := heldLineSession(td), receiptID(r.Origin), r.Origin
-		g.forgetHeldLine(session, id)
 		l := heldLine{origin: origin}
-		if plan {
+		if plan && td.waiting() {
 			l.stop = g.after(max(td.RetryAt.Sub(now), time.Second), func() {
 				if g.cfg.draining == nil || !g.cfg.draining.Load() {
 					g.triggerDelivery(origin)
@@ -250,6 +369,9 @@ func (g *companyGateway) noteHeldLines(r *IngressReceipt, plan bool) {
 		}
 		if g.held[session] == nil {
 			g.held[session] = make(map[string]heldLine)
+		}
+		if old := g.held[session][id]; old.stop != nil {
+			old.stop()
 		}
 		g.held[session][id] = l
 		g.heldMu.Unlock()
@@ -267,10 +389,7 @@ func (g *companyGateway) settleHeldLines(r *IngressReceipt) {
 			continue
 		}
 		session := heldLineSession(td)
-		g.heldMu.Lock()
-		_, held := g.held[session][id]
-		g.heldMu.Unlock()
-		if !held {
+		if !g.inIndex(session, id) {
 			continue
 		}
 		g.forgetHeldLine(session, id)
@@ -302,11 +421,11 @@ func markWrittenAt(td TargetDelivery, ts, body string, now time.Time) string {
 	if isPeerKind(td.Kind) {
 		return body
 	}
-	return markLateCopy(ts, body, td.Attempts > 0 || td.Detail == companyDetailBehindOlderLine, td.BehindCut, now)
+	return markLateCopy(ts, body, td.Attempts > 0 || td.Detail == companyDetailBehindOlderLine, td.BehindCut || td.EarlierSession, now)
 }
 
 // markLateCopy marks a copy that is late or was tried before. twice says that the
-// session may have another one, behind a cut.
+// session may have another one, behind a cut or from before a handoff.
 func markLateCopy(ts, body string, retried, twice bool, now time.Time) string {
 	written, ok := ingestionPublishTime(ts)
 	if !ok {

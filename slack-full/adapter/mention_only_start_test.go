@@ -369,7 +369,7 @@ func TestWaitingMentionLetsASessionGoThatHasIt(t *testing.T) {
 	}
 }
 
-// The ten minutes after which somebody is told about a line run from the time it
+// The five minutes after which somebody is told about a line run from the time it
 // came in. A restart does not begin them again.
 func TestMentionOnlyLateLineKeepsItsAgeOverARestart(t *testing.T) {
 	refused := strings.ReplaceAll(refusedHooksRunning, "ollie-main", "outsider-session")
@@ -377,14 +377,14 @@ func TestMentionOnlyLateLineKeepsItsAgeOverARestart(t *testing.T) {
 	mails := &noticeSpy{}
 	l.gw.sendLateNotice = mails.send
 	came := l.left(t, "line one", pendingEntry(true))
-	l.clock.sleep(l.gw.cfg, 9*time.Minute)
+	l.clock.sleep(l.gw.cfg, 4*time.Minute)
 	l.start(t)
 	for len(mails.all()) == 0 && l.clock.now().Sub(came) < 30*time.Minute {
 		time.Sleep(time.Millisecond)
 	}
-	// Begun again at the start, they would end after nineteen.
-	if told := l.clock.now().Sub(came); told < companyLateLineAge || told > 18*time.Minute {
-		t.Fatalf("told after %s, want ten minutes", told)
+	// Begun again at the start, they would end after nine.
+	if told := l.clock.now().Sub(came); told < companyUnreadAge || told > 8*time.Minute+30*time.Second {
+		t.Fatalf("told after %s, want five minutes", told)
 	}
 }
 

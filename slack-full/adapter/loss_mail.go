@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -36,17 +37,15 @@ func unreadReplyKey(inbound externalInboundMessage, replies unreadReplyRange) st
 // lossUnproven reports a loss where gc never said that the line did not land.
 func lossUnproven(reason string) bool {
 	return strings.HasPrefix(reason, "verify by hand: ") || strings.HasPrefix(reason, "unvouched delivery held for ") ||
-		strings.HasPrefix(reason, errDeliveryUnvouched.Error())
+		strings.HasPrefix(reason, errDeliveryUnvouched.Error()) || reason == roomMemberBoundReason
 }
 
 // wasAnswered reports a line that every session it was meant for reacted to or
 // replied to. One session's answer does not speak for another one's lost copy.
 func (r *inboundRecovery) wasAnswered(e inboundRecoveryEntry) bool {
-	sessions := e.TargetSessions
-	if e.AliasSessionID != "" {
-		sessions = []string{e.AliasSessionID}
-	} else if len(sessions) == 0 && r.knownSessions != nil {
-		sessions = r.knownSessions(e.Inbound.Conversation.ConversationID)
+	sessions := []string{e.AliasSessionID}
+	if e.AliasSessionID == "" {
+		sessions = r.sessionsToProve(e)
 	}
 	return len(sessions) > 0 && r.answered != nil && r.answered(e.Inbound, sessions)
 }
@@ -64,9 +63,9 @@ func (r *inboundRecovery) deadLetterAlarmSet(now time.Time) map[string]alarmMess
 	return lines
 }
 
-// currentNotices leaves out the notices that are no news any more: a hold whose
-// outcome waits behind it, an old line, and a line that was answered.
-func (r *inboundRecovery) currentNotices(channel string, reports []holdNoticeReport, now time.Time) []holdNoticeReport {
+// currentNotices leaves out the notices that are no news any more: a hold that is
+// over, with an outcome or with a loss, an old line, and a line that was answered.
+func (r *inboundRecovery) currentNotices(channel string, n inboundHoldNotice, now time.Time) []holdNoticeReport {
 	answered := map[string]bool{}
 	r.mu.Lock()
 	for _, e := range r.state.Entries {
@@ -77,10 +76,8 @@ func (r *inboundRecovery) currentNotices(channel string, reports []holdNoticeRep
 	}
 	r.mu.Unlock()
 	var kept []holdNoticeReport
-	for i, report := range reports {
-		over := report.Phase == "held" && slices.ContainsFunc(reports[i+1:], func(later holdNoticeReport) bool {
-			return later.Phase == "outcome" && later.Since.Equal(report.Since)
-		})
+	for _, report := range n.Reports {
+		over := report.Phase == "held" && (n.Resolved || !report.Since.Equal(n.Since))
 		written, ok := lineWrittenAt(report.MessageTS)
 		if !ok {
 			written = report.Since
@@ -92,67 +89,134 @@ func (r *inboundRecovery) currentNotices(channel string, reports []holdNoticeRep
 	return kept
 }
 
-// arrivedUnseen settles a line whose posts named no session, when the sessions
-// of its channel have it: gc can deliver a line after the adapter's post ran
-// out of time.
+// arrivedUnseen settles a line that the sessions of its channel have, although
+// gc's answers do not say so: gc can deliver a line after the adapter's post ran
+// out of time. A hand-off to gc's queue has the observer's looks instead.
 func (r *inboundRecovery) arrivedUnseen(key string, e inboundRecoveryEntry) bool {
-	if r.findPosted == nil || e.Retiring || e.Reaction || e.AliasSessionID != "" || len(e.TargetSessions) > 0 {
+	if r.findPosted == nil || e.Retiring || e.Reaction || e.AliasSessionID != "" || e.QueuedHandoff != nil {
 		return false
 	}
+	r.mu.Lock()
+	if r.state.Entries[key].Inbound.Text == deletedBySenderNotice {
+		e.Inbound.Text = deletedBySenderNotice // the deletion came while the last post was out
+	}
+	r.mu.Unlock()
 	proof := r.findPosted(e)
 	return proof != nil && r.settleEntryBySessionProof(key, proof)
 }
 
-// findPostedLine looks for a held line in the transcripts of the sessions. All
-// of them must have it, or one copy would hide another session's loss.
+// findPostedLine looks for a held line in the transcripts of the channel's
+// sessions, and of those that gc's answers named besides. All of them must have
+// it, or one copy would hide another session's loss. That is why this look, and
+// no other, takes the earlier copies too: the others ask the sessions that gc
+// named, and gc can leave one out. A deleted message has no earlier copies,
+// because the session still has to hear of the deletion.
 func findPostedLine(cfg config, now func() time.Time, e inboundRecoveryEntry, sessions []string) (proof *ingestionEvidence) {
+	if len(sessions) == 0 {
+		return nil // a list that is not known must not prove that a line arrived
+	}
+	sessions = withSessions(sessions, e.TargetSessions)
 	if len(sessions) > maxPostedLooks {
 		return nil
 	}
 	observer := &ingestionObserver{cfg: cfg, now: now}
-	probe := recoveryIngestionProbe(cfg, e)
+	probes := []inboundJournalRecord{recoveryIngestionProbe(cfg, e)}
+	if e.Inbound.Text != deletedBySenderNotice {
+		for _, c := range e.Posted {
+			p := probes[0]
+			p.MessageTS, p.ThreadTS, p.PayloadSHA256 = c.MessageTS, c.ThreadTS, c.SHA256
+			probes = append(probes, p)
+		}
+	}
 	for _, session := range sessions {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		messages, _ := observer.fetchTranscript(ctx, session) // the pages read before an error count
 		cancel()
-		probe.TargetSessions, probe.CanonicalSessionID = []string{session}, observer.resolved[session]
-		if proof = ingestionTranscriptProof(messages, probe); proof == nil {
+		proof = nil
+		for _, probe := range probes {
+			probe.TargetSessions, probe.CanonicalSessionID = []string{session}, observer.resolved[session]
+			if proof = ingestionTranscriptProof(messages, probe); proof != nil {
+				break
+			}
+		}
+		if proof == nil {
 			return nil
 		}
 	}
 	return proof
 }
 
-// channelDelivery is what the journal knows of a channel's last delivery.
+// channelDelivery is what the journal knows of a channel's last finished
+// delivery, and of the sessions that unfinished ones named since, or named for a
+// newer line.
 type channelDelivery struct {
-	at        time.Time // when its row was written
+	at        time.Time // when the finished one's row was written, zero without one
 	messageTS string
 	sessions  []string
+	named     map[string]string // session to the newest line whose unfinished delivery named it
 }
 
 // noteChannelSessionsLocked remembers which sessions a channel's last delivery
 // was for, also the ones it missed. Only a row of the delivery itself counts:
 // the ingestion observer appends further ones, each for one session. The
 // conclusion of an older line does not outdo a newer delivery, nor does an old
-// row that is read again from the files. Caller holds j.mu.
+// row that is read again from the files.
+//
+// Only a finished answer of gc lists them all. "pending" to a post can be its
+// quick answer, which names those that gc has resolved so far (gp-badxe): it can
+// add a session, never take one away, and it makes no list by itself. A
+// conclusion is finished whatever it says: gc also calls a room pending when one
+// copy landed or may have, and not all did. Caller holds j.mu.
 func (j *inboundJournal) noteChannelSessionsLocked(r inboundJournalRecord) {
 	if r.ProofKind != "extmsg" || r.Phase != "accepted" && r.Phase != "concluded" || len(r.TargetSessions) == 0 {
 		return
 	}
-	last, known := j.channelDeliveries[r.Channel]
-	if known && (r.TS.Before(last.at) || r.Phase == "concluded" && compareSlackTS(r.MessageTS, last.messageTS) < 0) {
+	last := j.channelDeliveries[r.Channel]
+	if r.TS.Before(last.at) || r.TS.Equal(last.at) && r.MessageTS == last.messageTS {
 		return
 	}
+	finished := r.Phase == "concluded" || receiptStatusPositive(r.Status) || receiptStatusNegative(r.Status)
+	if r.Phase == "concluded" && !last.at.IsZero() && compareSlackTS(r.MessageTS, last.messageTS) < 0 {
+		return
+	}
+	named := map[string]string{}
+	for session, ts := range last.named {
+		if !finished || compareSlackTS(ts, r.MessageTS) > 0 {
+			named[session] = ts
+		}
+	}
+	if finished {
+		last.at, last.messageTS, last.sessions = r.TS, r.MessageTS, r.TargetSessions
+	} else {
+		for _, session := range r.TargetSessions {
+			if ts, ok := named[session]; !ok || compareSlackTS(r.MessageTS, ts) > 0 {
+				named[session] = r.MessageTS
+			}
+		}
+	}
+	last.named = named
 	if j.channelDeliveries == nil {
 		j.channelDeliveries = map[string]channelDelivery{}
 	}
-	j.channelDeliveries[r.Channel] = channelDelivery{at: r.TS, messageTS: r.MessageTS, sessions: r.TargetSessions}
+	j.channelDeliveries[r.Channel] = last
 }
 
+// sessionsOf returns all sessions of a channel, or none when no finished answer
+// has listed them: a list that may lack one must not prove that a line arrived.
 func (j *inboundJournal) sessionsOf(channel string) []string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.channelDeliveries[channel].sessions
+	last := j.channelDeliveries[channel]
+	if last.at.IsZero() {
+		return nil
+	}
+	sessions := slices.Clone(last.sessions)
+	for _, session := range slices.Sorted(maps.Keys(last.named)) {
+		if !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
+	return sessions
 }
 
 // answeredBy reports a line that each of the sessions reacted to or replied to.

@@ -1,5 +1,7 @@
 # gp-zbq3 round 2
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 This round appends to `6d977249977ddbdf4be5ec9c4c4631d13183552c` on the same
 `gp-zbq3` branch for draft PR 66. The two mayor reviews were read in full.
 

@@ -195,6 +195,7 @@ func (f fakeAuthorResolver) Resolve(botID string) (companyBotInfo, botResolveOut
 // ---- harness ---------------------------------------------------------------
 
 type companyHarness struct {
+	looks      bool // the gateway looks for a typed line, as the service does
 	gw         *companyGateway
 	dirStore   *companyDirectoryStore
 	bindStore  *companyBindingsStore
@@ -276,6 +277,7 @@ func (h *companyHarness) reopen(t *testing.T, gcURL string, semCap int) {
 	// A pass tells about a late or ended line beside itself, and records that. The
 	// test's folder is removed only when that is done.
 	t.Cleanup(h.gw.deliverWG.Wait)
+	h.gw.assumeRead = !h.looks // most fakes of gc keep no transcript
 	// Default: hydration returns a deterministic "unavailable" bundle so the
 	// common integration tests never touch Slack. Bot/peer/hydration tests
 	// override h.gw.hydrate / h.gw.authors explicitly.

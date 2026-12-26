@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -876,6 +877,23 @@ func (m deliveryReceiptMember) nothingLanded() bool {
 // cannot disagree about which lines the observer owns.
 func (m deliveryReceiptMember) queued() bool {
 	return receiptStatusPending(m.Status) && m.nothingLanded()
+}
+
+// counted reports an answer that names every session of the room. gc counts the
+// bytes of a copy only in the rows of a finished delivery, and those are all its
+// sessions. The rows of its quick answer have no count (gp-7n73c).
+func (r deliveryReceipt) counted() bool {
+	return slices.ContainsFunc(r.members, func(m deliveryReceiptMember) bool { return m.ExpectedOK && m.Expected > 0 })
+}
+
+// servedSessions names those that gc gave the whole line, not only queued it for.
+func (r deliveryReceipt) servedSessions() (sessions []string) {
+	for _, m := range r.members {
+		if m.SessionID != "" && m.roomState() == memberCovered && !m.queued() {
+			sessions = append(sessions, m.SessionID)
+		}
+	}
+	return sessions
 }
 
 type roomMemberState uint8

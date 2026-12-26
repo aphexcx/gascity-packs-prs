@@ -94,7 +94,7 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 		lookup = principal.DirectoryLookup(lookupHTTP, a.cfg.Endpoints.PeopleAPIBase)
 	}
 	principals := principal.New(principal.Options{Book: a.ownerBook(), OrganizationDomain: a.cfg.Secrets.OrganizationDomain, Lookup: lookup, Logger: a.lookupWarnings})
-	proc, err := inbound.New(inbound.Options{Accounts: a.accounts, Ack: a.arrival, NeverSilent: a.neverSilent, Config: a.cfg, Ledger: a.l, LedgerMu: &a.mu, LedgerPath: a.cfg.Endpoints.StateFile, GC: g, Chat: c, Principals: principals, SenderFill: inbound.NewSenderFill(lookupChat, a.lookupWarnings), Logger: a.log, RetryDelay: a.opts.RetryDelay, Now: a.opts.inboundNow, SpaceJoined: func(string) { signal(a.spaceJoined) }, Raise: a.raiseDelivery})
+	proc, err := inbound.New(inbound.Options{Accounts: a.accounts, Ack: a.arrival, NeverSilent: a.neverSilent, Config: a.cfg, Ledger: a.l, LedgerMu: &a.mu, LedgerPath: a.cfg.Endpoints.StateFile, GC: g, Chat: c, Principals: principals, SenderFill: inbound.NewSenderFill(lookupChat, a.lookupWarnings), Logger: a.log, RetryDelay: a.opts.RetryDelay, Now: a.opts.inboundNow, SpaceJoined: func(string) { signal(a.spaceJoined) }, Raise: a.raiseDelivery, InHand: a.hand})
 	if err != nil {
 		return err
 	}
@@ -162,7 +162,9 @@ func (a *application) generation(ctx context.Context, source *token.Source, relo
 			}
 		}
 	})
-	workers.Go(func() { a.settleQueued(ctx, proc) })
+	workers.Go(func() { a.settle(ctx, proc.SettleQueued) })
+	workers.Go(func() { a.settle(ctx, proc.SettleUnanswered) })
+	workers.Go(func() { a.settle(ctx, proc.SettleLeft) })
 	workers.Go(func() { _ = proc.RunWindows(ctx) })
 	workers.Go(func() { fatal <- a.catchup(ctx, r, m, &caught) })
 	monitor := time.NewTicker(time.Second)
@@ -392,15 +394,19 @@ func (a *application) deliveryTick() time.Duration {
 	return 5 * time.Second
 }
 
-// settleQueued looks for the messages gc queued in their sessions' logs. A
-// slow log holds up nothing else: the retries and the mails have their own
-// workers.
-func (a *application) settleQueued(ctx context.Context, p *inbound.Processor) {
+// settle looks in the sessions' logs for the messages gc queued, or for those
+// whose POST it did not answer. A slow log holds up nothing else: each kind has
+// a worker, and so have the retries and the mails.
+func (a *application) settle(ctx context.Context, look func(context.Context) error) {
 	t := time.NewTicker(a.deliveryTick())
 	defer t.Stop()
 	var lastLog time.Time
 	for {
-		if err := p.SettleQueued(ctx); err != nil && ctx.Err() == nil && time.Since(lastLog) >= time.Minute {
+		err := look(ctx)
+		if errors.Is(err, inbound.ErrUnavailable) {
+			a.gcDown.Store(true)
+		}
+		if err != nil && ctx.Err() == nil && time.Since(lastLog) >= time.Minute {
 			a.log.Warn("inbound recovery deferred", "operation", "settle")
 			lastLog = time.Now()
 		}

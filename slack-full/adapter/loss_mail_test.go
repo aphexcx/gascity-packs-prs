@@ -186,7 +186,7 @@ func knowSessions(t *testing.T, cfg config, channel string, sessions ...string) 
 	if len(sessions) == 0 {
 		return
 	}
-	if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Channel: channel, MessageTS: "1798999000.000100", ProofKind: "extmsg", TargetSessions: sessions}); err != nil {
+	if err := cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Status: "delivered", Channel: channel, MessageTS: "1798999000.000100", ProofKind: "extmsg", TargetSessions: sessions}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -311,6 +311,7 @@ func TestAnUnprovenLossSaysThatTheLineMayHaveArrived(t *testing.T) {
 	for reason, want := range map[string]bool{
 		"verify by hand: delivery proof unavailable": true,
 		queuedUnseenReason:                           true,
+		roomMemberBoundReason:                        true,
 		"422 Unprocessable Entity":                   false,
 	} {
 		var body string

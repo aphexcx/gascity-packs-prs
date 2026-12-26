@@ -684,6 +684,8 @@ type mentionOnlyTarget struct {
 	cutBefore bool
 	cameIn    time.Time
 	detail    string // what gc said last
+	// earlier is what the receipt keeps of the line's last run (openMentionOnly).
+	earlier MentionOnlyPendingTarget
 }
 
 func (t mentionOnlyTarget) claimKey(channel, ts string) string {
@@ -882,6 +884,8 @@ type mentionOnlyPost struct {
 	// asyncConfirmed distinguishes a delivered event from a synchronous
 	// acceptance with an absent or unreadable receipt.
 	asyncConfirmed bool
+	// landed: a look found the line in the session's transcript.
+	landed bool
 	// uncertain: gc accepted the injection (202) and nobody learned whether
 	// it landed. request names it when it can be asked about again; nil
 	// means the acceptance named nothing to wait for.
@@ -1037,6 +1041,32 @@ type mentionOnlyLane struct {
 	gateway *companyGateway
 	// durable: a receipt keeps the lines that a shutdown cuts off.
 	durable bool
+	// onOpen, when set, records what the next start has to know about a line
+	// that is typed, or that was told about.
+	onOpen func(t mentionOnlyTarget)
+}
+
+// looksForReading reports a lane whose line is delivered when the session's
+// transcript shows it, and not when gc typed it. A bot's line keeps gc's word.
+func (l mentionOnlyLane) looksForReading() bool {
+	return l.person && l.gateway != nil && !l.gateway.assumeRead
+}
+
+// watch is the mark of the lane's lines in the inbound journal.
+func (l mentionOnlyLane) watch() string {
+	switch {
+	case !l.looksForReading():
+		return ""
+	case l.durable:
+		return laneOnReceipt
+	}
+	return adapterRun
+}
+
+func (l mentionOnlyLane) keep(t mentionOnlyTarget) {
+	if l.onOpen != nil {
+		l.onOpen(t)
+	}
 }
 
 func (l mentionOnlyLane) lost(t mentionOnlyTarget) {
@@ -1122,12 +1152,22 @@ func retryMentionOnlyFailed(cfg config, lane mentionOnlyLane, o mentionOnlyOutco
 		o.add(deliverMentionOnlyOutcomes(cfg, again, inbound, lane))
 	}
 	stopped := cfg.draining != nil && cfg.draining.Load()
+	// The next start goes on with a line that was typed: the lane by the receipt,
+	// or the observer of ingested lines, which finds it in the journal. It would
+	// not know of a sign that this run set, and not take it off again.
+	// The copy that waited for another one's claim leaves both to that one.
+	carriedOn := func(t mentionOnlyTarget) bool {
+		observed := cfg.inboundJournal != nil && !ingestionObserverDisabled()
+		return stopped && t.open != nil && (t.waited() || (t.open.typed() && (lane.durable || observed)))
+	}
 	for _, t := range o.uncertain {
-		markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
+		if !carriedOn(t) {
+			markMentionOnlyMiss(cfg, channel, ts, t.binding.SessionID)
+		}
 		cfg.channelClaims.forget(t.claimKey(channel, ts)) // a waiting twin ends too
 	}
 	for _, t := range append(slices.Clone(o.failed), o.uncertain...) {
-		if stopped && lane.durable {
+		if carriedOn(t) || (stopped && lane.durable) {
 			lane.lost(t) // the next start goes on with it
 			continue
 		}
@@ -1226,6 +1266,7 @@ func deliverMentionOnlyOutcomes(cfg config, targets []mentionOnlyTarget, inbound
 func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound externalInboundMessage, lane mentionOnlyLane) (out mentionOnlyOutcomes) {
 	channel := inbound.Conversation.ConversationID
 	ts := inbound.ProviderMessageID
+	inbound.injectionLane = lane.watch()
 	for _, t := range targets {
 		key := t.claimKey(channel, ts)
 		body := formatMentionOnlyReminder(cfg, inbound, t.reason, t.binding.Handle)
@@ -1251,7 +1292,7 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				// The copy it waited for was cut off by the shutdown, and may
 				// have posted the line.
 				cfg.channelClaims.forget(key)
-				t.open = &mentionOnlyOpen{since: mentionOnlyNow(), postedAt: mentionOnlyNow()}
+				t.open = &mentionOnlyOpen{since: mentionOnlyNow(), postedAt: mentionOnlyNow(), waited: true}
 				out.uncertain = append(out.uncertain, t)
 				continue
 			}
@@ -1281,6 +1322,12 @@ func deliverMentionOnlyEach(cfg config, targets []mentionOnlyTarget, inbound ext
 				t.binding.SessionID, channel, ts, p.receipt.logField(verdict), attempt+1, deliveryReceiptRepostAttempts)
 			p = postMentionOnlyInjection(cfg, t.binding.SessionID, body, lane.confirm, inbound)
 			verdict = p.receipt.verdict(cfg.deliveryReceiptGate)
+		}
+		if p.accepted && !p.landed && (verdict == receiptVouched || verdict == receiptUnsupported) && lane.looksForReading() {
+			// The session may read the line at any moment, and its reply must
+			// find it: for that, gc's word is enough.
+			cfg.mentionOnlyDeliveries.confirm(t.binding, channel, ts)
+			p = typedMentionOnly(cfg, lane, &t, inbound)
 		}
 		if p.uncertain || p.refused || p.over {
 			if !p.over && keepMentionOnlyOpen(cfg, lane, &t, inbound, &p) {
@@ -1390,6 +1437,7 @@ func giveUpMentionOnly(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, in
 func noteMentionOnlyHold(cfg config, lane mentionOnlyLane, t mentionOnlyTarget, inbound externalInboundMessage, body string, receipt deliveryReceipt) {
 	session := t.binding.SessionID
 	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
+	inbound.injectionLane = "" // the lane is done with it, and the observer is not
 	cfg.receiptFollowUps.note(heldDelivery{
 		unknownIsInconclusive: true,
 		receiptID:             receipt.id,
