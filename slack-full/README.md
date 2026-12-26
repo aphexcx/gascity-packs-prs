@@ -678,7 +678,9 @@ For each message that gets a dead-letter row, one mail in the local mayor's mail
 
 A line that was answered in Slack raises neither mail: each session it was meant for reacted to the line, or replied to the line itself. A post elsewhere in its thread is no answer, because that session may never have seen the line. The row stays in the status and in the history. When gc never said whether a lost line landed, the mail says that it may have arrived.
 
-gc can deliver a line after the adapter's post ran out of time. It then answers the next post with `no_route`, or not at all, and names no session. The adapter looks for such a line in the transcripts of the sessions that the channel's last finished delivery was for, also one that it missed, and of those that a `pending` answer named since, or named for a newer line: when gc says `no_route`, and before it gives the line up. If all of them have it, it counts as delivered and the lines behind it go out. With more than three sessions it does not look, nor while the channel has no finished delivery in the journal: a `pending` answer can name only some of the sessions.
+gc can deliver a line after the adapter's post ran out of time. It then answers the next post with `no_route`, or not at all. The adapter looks for such a line in the transcripts of the sessions that the channel's last finished delivery was for, also one that it missed, of those that a `pending` answer named since, or named for a newer line, and of those that gc named for this line: when gc says `no_route`, and before it gives the line up. If all of them have it, it counts as delivered and the lines behind it go out. With more than three sessions it does not look, nor while the channel has no finished delivery in the journal: a `pending` answer can name only some of the sessions.
+
+A held line that was for several sessions ends as delivered when each of them has it. When its sender deletes it while the adapter still posts it, the next post carries the notice of the deletion, and the old text in a session no longer ends the line.
 
 The alarm works independently of `NEVER_SILENT`, checks for arrival before each send and leaves replay to the hold queue. An unknown local result is retried with the same key. If the first mail was created and archived before that retry, the mayor can receive a second mail for a message still outstanding. An ambiguous operator send is recorded and never retried. Remote mail and dedup behavior (Q3) are UNPROVEN, an operator turn (Q4) is UNPROVEN, and local mail and wake behavior (Q5) are UNPROVEN.
 
@@ -992,6 +994,7 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Notice | `logged_errors` | Empty inherits the last recorded error; otherwise suppresses repeated errors throughout the incident, including after restart |
 | Notice | `ended` | False leaves the incident eligible; true stops notice requests after a permanent Slack error |
 | Notice | `previous_ts` | Empty means no older notices recorded; otherwise excludes prior incident posts from own-thread scans |
+| Notice | `stall_told` | True when the hold report was left out, because a stall mail had spoken for every line held then. A line that joins later gets the report, which clears it. Absent otherwise, and in older state |
 
 Look for `inbound HOLD attempt:`, `inbound HOLD settled:`,
 `inbound HOLD: LOSS` and `inbound replay: trigger=` in the service log.

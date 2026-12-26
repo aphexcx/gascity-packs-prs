@@ -37,7 +37,7 @@ func unreadReplyKey(inbound externalInboundMessage, replies unreadReplyRange) st
 // lossUnproven reports a loss where gc never said that the line did not land.
 func lossUnproven(reason string) bool {
 	return strings.HasPrefix(reason, "verify by hand: ") || strings.HasPrefix(reason, "unvouched delivery held for ") ||
-		strings.HasPrefix(reason, errDeliveryUnvouched.Error())
+		strings.HasPrefix(reason, errDeliveryUnvouched.Error()) || reason == roomMemberBoundReason
 }
 
 // wasAnswered reports a line that every session it was meant for reacted to or
@@ -65,9 +65,9 @@ func (r *inboundRecovery) deadLetterAlarmSet(now time.Time) map[string]alarmMess
 	return lines
 }
 
-// currentNotices leaves out the notices that are no news any more: a hold whose
-// outcome waits behind it, an old line, and a line that was answered.
-func (r *inboundRecovery) currentNotices(channel string, reports []holdNoticeReport, now time.Time) []holdNoticeReport {
+// currentNotices leaves out the notices that are no news any more: a hold that is
+// over, with an outcome or with a loss, an old line, and a line that was answered.
+func (r *inboundRecovery) currentNotices(channel string, n inboundHoldNotice, now time.Time) []holdNoticeReport {
 	answered := map[string]bool{}
 	r.mu.Lock()
 	for _, e := range r.state.Entries {
@@ -78,10 +78,8 @@ func (r *inboundRecovery) currentNotices(channel string, reports []holdNoticeRep
 	}
 	r.mu.Unlock()
 	var kept []holdNoticeReport
-	for i, report := range reports {
-		over := report.Phase == "held" && slices.ContainsFunc(reports[i+1:], func(later holdNoticeReport) bool {
-			return later.Phase == "outcome" && later.Since.Equal(report.Since)
-		})
+	for _, report := range n.Reports {
+		over := report.Phase == "held" && (n.Resolved || !report.Since.Equal(n.Since))
 		written, ok := lineWrittenAt(report.MessageTS)
 		if !ok {
 			written = report.Since
@@ -93,23 +91,32 @@ func (r *inboundRecovery) currentNotices(channel string, reports []holdNoticeRep
 	return kept
 }
 
-// arrivedUnseen settles a line whose posts named no session, when the sessions
-// of its channel have it: gc can deliver a line after the adapter's post ran
-// out of time.
+// arrivedUnseen settles a line that the sessions of its channel have, although
+// gc's answers do not say so: gc can deliver a line after the adapter's post ran
+// out of time. A hand-off to gc's queue has the observer's looks instead.
 func (r *inboundRecovery) arrivedUnseen(key string, e inboundRecoveryEntry) bool {
-	if r.findPosted == nil || e.Retiring || e.Reaction || e.AliasSessionID != "" || len(e.TargetSessions) > 0 {
+	if r.findPosted == nil || e.Retiring || e.Reaction || e.AliasSessionID != "" || e.QueuedHandoff != nil {
 		return false
 	}
 	proof := r.findPosted(e)
 	return proof != nil && r.settleEntryBySessionProof(key, proof)
 }
 
-// findPostedLine looks for a held line in the transcripts of the sessions. All
-// of them must have it, or one copy would hide another session's loss. That is
-// why this look, and no other, takes the earlier copies too: the others end a
-// line at the first session that has it. A deleted message has none, because the
-// session still has to hear of the deletion.
+// findPostedLine looks for a held line in the transcripts of the channel's
+// sessions, and of those that gc's answers named besides. All of them must have
+// it, or one copy would hide another session's loss. That is why this look, and
+// no other, takes the earlier copies too: the others ask the sessions that gc
+// named, and gc can leave one out. A deleted message has no earlier copies,
+// because the session still has to hear of the deletion.
 func findPostedLine(cfg config, now func() time.Time, e inboundRecoveryEntry, sessions []string) (proof *ingestionEvidence) {
+	if len(sessions) == 0 {
+		return nil // a list that is not known must not prove that a line arrived
+	}
+	for _, named := range e.TargetSessions {
+		if !slices.Contains(sessions, named) {
+			sessions = append(sessions, named)
+		}
+	}
 	if len(sessions) > maxPostedLooks {
 		return nil
 	}

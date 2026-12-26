@@ -634,6 +634,7 @@ type inboundHoldNotice struct {
 	Edits         []holdNoticeEdit   `json:"pending_edits,omitempty"`
 	MessageTS     string             `json:"message_ts,omitempty"`
 	HoldQueued    bool               `json:"hold_queued,omitempty"`
+	StallTold     bool               `json:"stall_told,omitempty"` // no hold report went out, because a stall mail spoke for every line held then
 	InternalOnly  bool               `json:"internal_only,omitempty"`
 	NextAttemptAt time.Time          `json:"next_attempt_at,omitempty"`
 	Failures      int                `json:"failures,omitempty"`
@@ -2958,7 +2959,7 @@ func (r *inboundRecovery) flushNoticeReports(channel string, n inboundHoldNotice
 	if r.recordNotice == nil || len(n.Reports) == 0 {
 		return
 	}
-	if current := r.currentNotices(channel, n.Reports, now); len(current) < len(n.Reports) {
+	if current := r.currentNotices(channel, n, now); len(current) < len(n.Reports) {
 		n.Reports = current
 		r.saveNotice(channel, n)
 	}
@@ -3045,6 +3046,30 @@ func (n *inboundHoldNotice) restoreMessageTS(channel string, entries []inboundRe
 	}
 }
 
+// noticeDelay is how long a line is held before its notice goes out.
+func (e inboundRecoveryEntry) noticeDelay() time.Duration {
+	if e.PendingReceipt {
+		return 3 * time.Minute
+	}
+	return time.Minute
+}
+
+// noticeThread is the thread that a notice about this line names.
+func (e inboundRecoveryEntry) noticeThread() string {
+	if e.Inbound.ReplyToMessageID != "" {
+		return e.Inbound.ReplyToMessageID
+	}
+	return e.Inbound.ProviderMessageID
+}
+
+func (r *inboundRecovery) holdText(e inboundRecoveryEntry, since time.Time) string {
+	action := "retrying"
+	if e.PendingReceipt {
+		action = "checking the outstanding delivery receipt"
+	}
+	return fmt.Sprintf("Delivery has been held since %s; %s for up to %s.", since.UTC().Format(time.RFC3339), action, r.bound)
+}
+
 func (r *inboundRecovery) updateNotices() {
 	if r.notice == nil && r.recordNotice == nil {
 		return
@@ -3052,7 +3077,10 @@ func (r *inboundRecovery) updateNotices() {
 	r.mu.Lock()
 	now := r.now()
 	active := map[string]inboundRecoveryEntry{}
-	untold := map[string]bool{} // a channel with a held line that no stall mail spoke for
+	untold := map[string]inboundRecoveryEntry{} // a channel's oldest held line that no stall mail spoke for
+	older := func(e, old inboundRecoveryEntry) bool {
+		return e.HeldAt.Before(old.HeldAt) || (e.HeldAt.Equal(old.HeldAt) && compareSlackTS(e.Inbound.ProviderMessageID, old.Inbound.ProviderMessageID) < 0)
+	}
 	entries := make([]inboundRecoveryEntry, 0, len(r.state.Entries))
 	for _, e := range r.state.Entries {
 		entries = append(entries, e)
@@ -3060,9 +3088,11 @@ func (r *inboundRecovery) updateNotices() {
 			continue
 		}
 		channel := e.Inbound.Conversation.ConversationID
-		untold[channel] = untold[channel] || !e.StallTold
-		if old, ok := active[channel]; !ok || e.HeldAt.Before(old.HeldAt) || (e.HeldAt.Equal(old.HeldAt) && compareSlackTS(e.Inbound.ProviderMessageID, old.Inbound.ProviderMessageID) < 0) {
+		if old, ok := active[channel]; !ok || older(e, old) {
 			active[channel] = e
+		}
+		if old, ok := untold[channel]; !e.StallTold && (!ok || older(e, old)) {
+			untold[channel] = e
 		}
 	}
 	notices := make(map[string]inboundHoldNotice, len(r.state.Notices))
@@ -3148,14 +3178,19 @@ func (r *inboundRecovery) updateNotices() {
 	}
 	for channel, e := range active {
 		n, exists := notices[channel]
+		if joined, ok := untold[channel]; ok && exists && !n.Resolved && n.StallTold && now.Sub(joined.HeldAt) >= joined.noticeDelay() {
+			// The lines held at the first look were in a stall mail. This one
+			// came later, and nobody was told of it.
+			n.StallTold = false
+			n.Reports = append(slices.Clone(n.Reports), holdNoticeReport{Since: n.Since, ThreadTS: joined.noticeThread(), MessageTS: joined.Inbound.ProviderMessageID,
+				Phase: "held", Text: r.holdText(joined, joined.HeldAt)})
+			r.saveNotice(channel, n)
+			notices[channel] = n
+		}
 		if exists && !n.Resolved && (n.TS != "" || n.Ended || n.InternalOnly) {
 			continue
 		}
-		delay := time.Minute
-		if e.PendingReceipt {
-			delay = 3 * time.Minute
-		}
-		if now.Sub(e.HeldAt) < delay {
+		if now.Sub(e.HeldAt) < e.noticeDelay() {
 			continue
 		}
 		if !exists || n.Resolved {
@@ -3164,23 +3199,18 @@ func (r *inboundRecovery) updateNotices() {
 				old = append(old, n.TS)
 			}
 			n = inboundHoldNotice{Since: e.HeldAt, PreviousTS: old, MessageTS: e.Inbound.ProviderMessageID, Reports: n.Reports, Edits: n.Edits}
-			n.ThreadTS = e.Inbound.ReplyToMessageID
-			if n.ThreadTS == "" {
-				n.ThreadTS = e.Inbound.ProviderMessageID
-			}
+			n.ThreadTS = e.noticeThread()
 		}
 		if now.Before(n.NextAttemptAt) || n.Ended {
 			continue
 		}
-		action := "retrying"
-		if e.PendingReceipt {
-			action = "checking the outstanding delivery receipt"
-		}
-		text := fmt.Sprintf("Delivery has been held since %s; %s for up to %s.", n.Since.UTC().Format(time.RFC3339), action, r.bound)
+		text := r.holdText(e, n.Since)
 		if !n.HoldQueued && r.recordNotice != nil {
 			n.restoreMessageTS(channel, entries)
-			if untold[channel] {
+			if _, ok := untold[channel]; ok {
 				n.queueReport("held", text)
+			} else {
+				n.StallTold = true
 			}
 			n.HoldQueued = true
 		}

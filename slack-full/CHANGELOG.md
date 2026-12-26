@@ -128,6 +128,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Once those had the line, it ended, and nobody read gc's conclusion: a session
   that gc could not reach got no second copy, and no mail said so. The adapter
   now reads the conclusion first, and the line is for every session it names.
+- **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
+  with several sessions the first one that showed the line, or reacted to it,
+  ended it for all, and nobody heard of the one that missed it.
+- **A deletion reaches the session** (gp-xfnj3). When a message was deleted
+  between two posts, the old text in a session ended the line, and the notice of
+  the deletion was not posted again.
+- **A `no_route` that names a session no longer ends the look** (gp-xfnj3) for a
+  copy that landed. A line that showed up a minute later was called lost.
+- **Each outage has its own mail and starts with the short pause** (gp-xfnj3). A
+  line that waited behind the one gc answered kept the old outage's mail, so a new
+  outage right after it was not mailed. An answer that did not land the line did
+  not reset the pause.
+- **Hold notices and loss mails fit the line** (gp-xfnj3). A hold notice that
+  could not be sent is dropped when the line is lost, as it was when the outcome
+  was known. A line that joins a hold for which only a stall mail went out gets
+  its own notice. The mail about one room member's lost copy says that it may have
+  arrived.
 - **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
   for its port and as long for the lock file beside the spool, and reads no state
   before it has both. A new adapter whose port was still held quit and stayed
