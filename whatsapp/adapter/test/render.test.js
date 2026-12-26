@@ -117,10 +117,10 @@ test('location, reaction, button reply, list reply, quick-reply button, unsuppor
   assert.equal(contacts.text, '[unsupported WhatsApp message: contacts]');
 });
 
-test('an album says its pictures follow; every other unsupported kind keeps its line', async () => {
+test('an album is called an album and promises no picture; every other unsupported kind keeps its line', async () => {
   const errors = [{ code: 131051, title: 'Message type unknown', message: 'Message type unknown', error_data: { details: 'Message type is currently not supported.' } }];
   const album = await render(delivery({ type: 'unsupported', errors, unsupported: { type: 'album', raw_type: 'album' } }));
-  assert.equal(album.text, '[album: several pictures, they follow one by one]');
+  assert.equal(album.text, '[album: media usually follows; it may not arrive]');
   assert.equal(album.provider_message_id, 'wamid.F1');
   assert.equal(album.attachments, undefined);
   const poll = await render(delivery({ type: 'unsupported', errors, unsupported: { type: 'poll_creation' } }));

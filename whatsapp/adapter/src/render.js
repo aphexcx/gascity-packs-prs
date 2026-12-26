@@ -144,7 +144,7 @@ export async function renderText(delivery, media, conversationId = '') {
       // Several pictures sent at once: WhatsApp announces the album with this
       // message, then sends each picture as a message of its own.
       if (type === 'unsupported' && message.unsupported?.type === 'album') {
-        return { text: '[album: several pictures, they follow one by one]', attachments: [] };
+        return { text: '[album: media usually follows; it may not arrive]', attachments: [] };
       }
       return { text: `[unsupported WhatsApp message: ${oneLine(type) || 'unknown'}]`, attachments: [] };
   }
