@@ -98,8 +98,16 @@ test('(12b) the same across every dead reason', async (t) => {
       assert.equal(answer.status, 200);
       return { id, pmid: 'wamid.DB-ht' };
     },
+    async held_deadline(r) {
+      r.gc.policy = () => ({ verdict: 'failed', paste: false });
+      const id = r.gw.addText(WA, 'wamid.DB-hd', 'x');
+      r.start();
+      await waitFor(() => lines(r, 'wamid.DB-hd', 'accepted').length === 1);
+      await r.pump(25 * 60 * 60000, { stepMs: 60 * 60000, realMs: 20 });
+      return { id, pmid: 'wamid.DB-hd' };
+    },
     async repost_bound(r) {
-      r.gc.policy = () => ({ verdict: 'failed' });
+      r.gc.policy = () => ({ verdict: 'partial' });
       const id = r.gw.addText(WA, 'wamid.DB-rb', 'x');
       r.start();
       await waitFor(() => r.gc.count('wamid.DB-rb') === 1);

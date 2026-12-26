@@ -51,12 +51,15 @@ export function tempDir(prefix = 'wa-') {
 export function createTestClock(dir, startMs = Date.parse('2026-11-04T15:00:00Z')) {
   const file = path.join(dir, 'clock');
   let now = startMs;
-  fs.writeFileSync(file, String(now));
+  // By rename: a child that reads while the file is rewritten in place finds
+  // it empty, and takes the time for 0.
+  const put = () => { fs.writeFileSync(`${file}.new`, String(now)); fs.renameSync(`${file}.new`, file); };
+  put();
   return {
     file,
     now: () => now,
-    set(ms) { now = ms; fs.writeFileSync(file, String(now)); },
-    advance(ms) { now += ms; fs.writeFileSync(file, String(now)); return now; },
+    set(ms) { now = ms; put(); },
+    advance(ms) { now += ms; put(); return now; },
   };
 }
 
@@ -342,7 +345,12 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
     // hour); on, it models the fork head's live fan-out dedup (hq-703om).
     dedupFanout: false,
     nextReceipt: 1,
-    policy: () => ({}), // (pmid, message, postIndex) -> {status, verdict, terminal, withhold, noMembers, paste}
+    // On: every try of a message has the same receipt id, as gc has named them
+    // since it keeps the receipts on disk. A new try has a new begun_at.
+    oneReceiptId: false,
+    // answersFirst: gc's quick answer (after 250 ms) is pending, and the
+    // outcome stands on the receipt.
+    policy: () => ({}), // (pmid, message, postIndex) -> {status, verdict, terminal, withhold, noMembers, paste, answersFirst}
     sessions: [{ id: 's-mayor', template: 'mayor', state: 'active', running: true }],
     sessionListDelayMs: 0,
     sessionErrors: [],
@@ -398,11 +406,15 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
   };
 
   function newReceipt(pmid, delivery, state) {
-    const id = `rcpt-${f.nextReceipt++}`;
+    const id = (f.oneReceiptId && [...f.receipts.values()].find((r) => r.pmid === pmid)?.receipt_id) || `rcpt-${f.nextReceipt++}`;
     const receipt = { receipt_id: id, state, pmid, delivery: { receipt_id: id, ...delivery }, begun_at: new Date(now()).toISOString() };
     f.receipts.set(id, receipt);
     return receipt;
   }
+
+  // While a fan-out runs gc names its sessions and has counted nothing.
+  const running = (sessionId) => ({ status: 'pending', delivered_bytes: 0, expected_bytes: 0,
+    members: [{ session_id: sessionId, status: 'pending', delivered_bytes: 0, expected_bytes: 0 }] });
 
   async function inbound(req, res, body) {
     const message = body.message ?? {};
@@ -460,7 +472,8 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       if (plan.terminal) member.terminal = true;
       const delivery = { status: verdict, delivered_bytes: member.delivered_bytes, expected_bytes: bytes, members: [member] };
       if (plan.terminal) delivery.terminal = true;
-      receipt = newReceipt(pmid, delivery, verdict === 'pending' && !plan.concludedPending ? 'pending' : 'concluded');
+      const runs = verdict === 'pending' && !plan.concludedPending && !plan.terminal;
+      receipt = newReceipt(pmid, runs ? running(sessionId) : delivery, verdict === 'pending' && !plan.concludedPending ? 'pending' : 'concluded');
       if (f.dedupFanout) f.fanout.set(pmid, { receiptId: receipt.receipt_id, status: verdict });
     }
     receipt.conversation = message.conversation;
@@ -469,7 +482,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       TranscriptEntry: record,
       Duplicate: duplicate,
       TargetAgentName: 'mayor',
-      delivery: receipt.delivery,
+      delivery: plan.answersFirst ? { receipt_id: receipt.receipt_id, ...running(plan.sessionId ?? 's-mayor') } : receipt.delivery,
     };
     if (plan.withhold) {
       // gc recorded and pasted, and the answer never reaches the adapter.
@@ -511,7 +524,7 @@ export async function startFakeGc({ clock, city = CITY } = {}) {
       return send(res, 200, {
         receipt_id: r.receipt_id, state: r.state,
         session_ids: r.session_ids ?? r.delivery?.members?.map((m) => m.session_id),
-        delivery: r.state === 'concluded' ? r.delivery : undefined,
+        delivery: r.state === 'concluded' ? r.delivery : undefined, begun_at: r.begun_at,
       });
     }
     const receipt = p.match(/^\/extmsg\/inbound\/receipts\/(.+)$/);
@@ -609,6 +622,8 @@ export function adapterEnv({ dir, clock, gw, gc, extra = {} }) {
     WHATSAPP_KEEPER_WINDOW_STAMP_MS: '86400000',
     WHATSAPP_CITY_TZ: 'America/Chicago',
     GC_SERVICE_SOCKET: path.join(dir, 's.sock'),
+    // Never the host's own gc: the adapter mails with it.
+    GC_BIN: '/usr/bin/true',
     GC_SERVICE_URL_PREFIX: '/v0/city/test-city/svc/whatsapp',
     REGISTER_ON_START: 'true',
     ...extra,

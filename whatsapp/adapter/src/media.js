@@ -90,6 +90,12 @@ function oneLine(s, max = 200) {
 
 // --- names -------------------------------------------------------------------
 
+// A file name from the chat stays on one line wherever it is printed: no
+// separator but the plain space and no control sign, C1 and bidi ones too.
+export function plainName(name) {
+  return name.replace(/(?! )[\s\p{Cc}\p{Bidi_Control}]/gu, '_');
+}
+
 function capUtf8Bytes(s, max) {
   if (utf8.encode(s).length <= max) return s;
   let out = '';
@@ -124,19 +130,16 @@ function extensionOf(name) {
 }
 
 // safeFilename keeps the sender's filename recognizable while defusing
-// what could escape or damage the store: separators, NUL and control
-// characters, angle brackets (so a path quoted in the message text never
-// needs neutralizing), leading dots. Capped at 140 UTF-8 bytes so
+// what could escape or damage the store: slashes, the signs plainName takes
+// out, angle brackets (so a path quoted in the message text never needs
+// neutralizing), leading dots. Capped at 140 UTF-8 bytes so
 // "<wamid>-<name>.transcript.txt" stays under the 255-byte component limit;
 // a short extension survives the cap.
 export function safeFilename(name) {
   const trimmed = String(name ?? '').trim();
   if (trimmed === '') return 'file';
   let cleaned = '';
-  for (const ch of trimmed) {
-    const code = ch.codePointAt(0);
-    cleaned += (ch === '/' || ch === '\\' || ch === '<' || ch === '>' || code < 0x20 || code === 0x7f) ? '_' : ch;
-  }
+  for (const ch of trimmed) cleaned += (ch === '/' || ch === '\\' || ch === '<' || ch === '>') ? '_' : plainName(ch);
   while (cleaned.startsWith('.')) cleaned = `_${cleaned.slice(1)}`;
   const maxBytes = 140;
   if (utf8.encode(cleaned).length > maxBytes) {
