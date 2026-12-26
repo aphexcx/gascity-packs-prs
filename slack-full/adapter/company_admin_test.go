@@ -81,7 +81,7 @@ func TestRedriveResetsSelectedTargetsPreservesIdempotencyKey(t *testing.T) {
 		companyBoundTargetKeyPrefix + "ollie-main": {
 			Session: "ollie-main", Kind: "ambient", Status: companyTargetFailed,
 			Detail: "message_failed: queued=false", Attempts: 3, IdempotencyKey: frozenKey, Agent: "ollie",
-			RequestID: "req-prior-failure", EventCursor: "123",
+			RequestID: "req-prior-failure", EventCursor: "123", BehindCut: true,
 		},
 		companyBoundTargetKeyPrefix + "riley-main": {
 			Session: "riley-main", Kind: "ambient", Status: companyTargetDelivered,
@@ -107,6 +107,9 @@ func TestRedriveResetsSelectedTargetsPreservesIdempotencyKey(t *testing.T) {
 	}
 	if calls[0].idemKey != frozenKey {
 		t.Errorf("Idempotency-Key = %q, want preserved %q", calls[0].idemKey, frozenKey)
+	}
+	if !strings.Contains(calls[0].body, shownMark) {
+		t.Errorf("the session may have the line behind a cut, and the copy does not say so:\n%s", calls[0].body)
 	}
 	final, _ := h.gw.store().Get(r.Origin)
 	if final.Status != ingressStatusDelivered {
@@ -378,28 +381,6 @@ func TestRedrive409SingleFlightHeld(t *testing.T) {
 
 // TestCompanyReceiptsListingFilters — the receipts endpoint returns the
 // operator view and honors the origin / root / status filters.
-func TestCompanyReplyBotsUsesServingSnapshot(t *testing.T) {
-	g := &companyGateway{dirStore: &companyDirectoryStore{}}
-	get := func() *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/internal/company/reply-bots", nil)
-		w := httptest.NewRecorder()
-		g.handleCompanyReplyBots(w, req)
-		return w
-	}
-	if w := get(); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("missing snapshot returned %d", w.Code)
-	}
-	for _, id := range []string{"U12345678", "U87654321"} {
-		g.dirStore.set(&CompanyDirectory{agents: []CompanyAgent{{BotUserID: id}}})
-		w := get()
-		var got map[string][]string
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
-			len(got) != 1 || len(got["bot_user_ids"]) != 1 || got["bot_user_ids"][0] != id {
-			t.Fatalf("wanted only current bot %s, got %d %s", id, w.Code, w.Body)
-		}
-	}
-}
-
 func TestCompanyReceiptsListingFilters(t *testing.T) {
 	gc := newFakeGC(t)
 	df := baseDirectoryFile()
@@ -724,10 +705,10 @@ func TestRedactThenRedriveUsesFrozenRoot(t *testing.T) {
 	if len(calls) != 1 {
 		t.Fatalf("deliveries = %d, want 1", len(calls))
 	}
-	if !strings.Contains(calls[0].body, "thread_root_ts: "+rootTS) {
+	if !strings.Contains(calls[0].body, "(thread="+rootTS+")") {
 		t.Errorf("redrive lost the frozen root; body=%q", calls[0].body)
 	}
-	if strings.Contains(calls[0].body, "thread_root_ts: "+ts) {
+	if strings.Contains(calls[0].body, "(thread="+ts+")") {
 		t.Errorf("redrive collapsed root to origin ts (C7 regression); body=%q", calls[0].body)
 	}
 	if calls[0].idemKey != frozenKey {

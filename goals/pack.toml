@@ -1,0 +1,14 @@
+# goals: an owner's goals, and the line their assistant writes on each every week.
+#
+# The goals stand on the owner's own page at the site. With this pack the
+# city's mayor reads them, writes one line a week on each, and gets one mail
+# from Friday on while a line is missing. It cannot change a goal.
+#
+# The pack holds no service, no key and nothing to install: three commands,
+# one hourly order and one skill, on the box's own Node.js. README.md says what
+# leaves the box, what to ask the owner first, and how the pack goes on and off.
+
+[pack]
+name = "goals"
+version = "0.0.1"
+schema = 2

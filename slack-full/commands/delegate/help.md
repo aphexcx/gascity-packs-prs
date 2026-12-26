@@ -3,9 +3,9 @@ Delegate the current company-room turn to a peer agent.
 Posts `<@peer> <your body>` into the human root's thread as *your own*
 identity app, carrying a content-addressed nonce in Slack message metadata
 so the peer's result can be correlated back to a durable delegation record.
-The body is entity-escaped (`&`, `<`, `>`); the service-constructed
-`<@peer>` is the only live mention — bare `@channel` / `@here` / `#channel`
-text stays inert.
+The body is sent as you wrote it, as `gc slack publish-to-channel` would send
+it: a tag such as `<@U12345678>` or `<!here>` in it is live. Another seat
+tagged in the body wakes as `peer_input`; only `--to` gets the delegation.
 
 Context is resolved from the immutable turn record named by `--turn-ref` in
 the authenticated Slack reminder: the room, team/channel, human root thread,
@@ -49,12 +49,12 @@ Examples
   gc slack delegate --turn-ref gct-0123456789abcdef0123 --cancel --to riley
 
 Formatting guard: tildes that would accidentally pair into Slack
-strikethrough (e.g. "~$58.5k … ~$16.5k" — tilde as "approximately") are
+strikethrough (e.g. "~$40.5k … ~$12.5k" — tilde as "approximately") are
 neutralized by default with a visually identical substitute (U+223C).
 Deliberate tight-wrapped `~word~` strikethrough, code spans, lone
 tildes, and every other formatting character pass through untouched.
 "Lone" counts per line, though: two home-relative paths on one line
 (`rsync ~/a ~/b`) can pair, so both are substituted — put twin paths in
-a code span, or pass --raw to send the body byte-for-byte verbatim.
+a code span, or pass --raw to skip this guard.
 
 Routes to: scripts/slack_company_outbound.py delegate

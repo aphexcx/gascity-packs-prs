@@ -1,0 +1,8 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#chats/$entity",
+  "id": "19:82af01c5-f7cc-4a2e-a728-3a5df21afd9d_8b081ef6-4792-4def-b2c9-c363a1bf41d5@unq.gbl.spaces",
+  "topic": null,
+  "createdDateTime": "2020-12-04T23:10:28.51Z",
+  "lastUpdatedDateTime": "2020-12-04T23:10:28.51Z",
+  "chatType": "oneOnOne"
+}

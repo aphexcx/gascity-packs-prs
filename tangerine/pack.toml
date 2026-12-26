@@ -1,0 +1,5 @@
+[pack]
+name = "tangerine"
+schema = 2
+version = "0.1.0"
+description = "Run Tangerine on this box to manage properties, calls and work orders over MCP."

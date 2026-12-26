@@ -925,6 +925,75 @@ def test_bind_city_qualified(tmp_path: pathlib.Path, capsys):
         capsys.readouterr()
 
 
+def test_bind_posts_only(tmp_path: pathlib.Path, capsys):
+    """A posts-only row names the app a session posts with, in a list of its
+    own: the waking rows keep their bytes, whichever is written first."""
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    wake = ["bind-company-agent", "--room", "orchestrator-team", "--agent", "ollie", "--session", "ollie-main"]
+    desk = ["bind-company-agent", "--posts-only", "--session", "ollie.desk", "--agent"]
+    read = lambda: json.loads(mod.company_bindings_path().read_text())
+    assert mod.main(wake) == 0
+    rows = read()["bindings"]
+    capsys.readouterr()
+
+    for agent, action in (("ollie", "created"), ("ollie", "unchanged"), ("riley", "replaced"), ("ollie", "replaced")):
+        assert mod.main([*desk, agent]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert (out["action"], out["posts_only"], out["agent"]) == (action, True, agent)
+        assert read() == {"schema_version": 1, "bindings": rows,
+                          "posts_only": [{"agent": agent, "session": "ollie.desk"}]}
+
+    # An ordinary bind keeps the list.
+    assert mod.main([*wake[:-1], "ollie-backup"]) == 0
+    assert read()["posts_only"] == [{"agent": "ollie", "session": "ollie.desk"}]
+
+
+def test_bind_posts_only_refusals_write_nothing(tmp_path: pathlib.Path, capsys):
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    assert mod.main(["bind-company-agent", "--room", "orchestrator-team",
+                     "--agent", "ollie", "--session", "ollie.main"]) == 0
+    assert mod.main(["bind-company-dm", "--agent", "riley", "--session", "riley-dm"]) == 0
+    before = mod.company_bindings_path().read_bytes()
+    base = ["bind-company-agent", "--posts-only", "--agent", "ollie", "--session"]
+    capsys.readouterr()
+    for argv, word in (
+        ([*base, "desk", "--room", "orchestrator-team"], "--room"),
+        ([*base, "desk", "--city", "other"], "--city"),
+        ([*base, " "], "--session"),
+        ([*base, "ollie__main"], "orchestrator-team"),  # the same session, as gc runs it
+        ([*base, "riley-dm"], "direct messages"),
+        (["bind-company-agent", "--posts-only", "--agent", "nobody", "--session", "desk"], "nobody"),
+        (["bind-company-agent", "--agent", "ollie", "--session", "desk"], "--room is required"),
+    ):
+        assert mod.main(argv) == 1, argv
+        assert word in capsys.readouterr().err
+        assert mod.company_bindings_path().read_bytes() == before
+
+
+@pytest.mark.parametrize("posts_only", [None, {}, "desk", [1]])
+def test_faulty_posts_only_list_stops_only_its_writers(tmp_path: pathlib.Path, capsys, posts_only):
+    """Company replies read this file too, so a hand edit of the list must not
+    stop them. A command that would write the list back refuses instead."""
+    mod = _mod()
+    _import_valid(mod, tmp_path)
+    row = {"room": "orchestrator-team", "agent": "ollie", "session": "ollie-main"}
+    path = mod.company_bindings_path()
+    path.write_text(json.dumps({"schema_version": 1, "bindings": [row], "posts_only": posts_only}))
+    before = path.read_bytes()
+    assert mod.load_bindings()["bindings"] == [row]
+
+    capsys.readouterr()
+    for argv in (["--room", "orchestrator-team", "--session", "ollie-backup"], ["--posts-only", "--session", "desk"]):
+        rc = mod.main(["bind-company-agent", "--agent", "ollie", *argv])
+        if posts_only is None:
+            assert rc == 0
+        else:
+            assert rc == 1 and "posts_only" in capsys.readouterr().err
+            assert path.read_bytes() == before
+
+
 def test_bind_same_session_name_different_city_allowed(tmp_path: pathlib.Path, capsys):
     """The one-session-one-agent-per-room guard compares (session, city):
     the same session NAME in different cities is a different session."""

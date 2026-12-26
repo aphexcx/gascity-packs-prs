@@ -77,7 +77,7 @@ func TestDeliverCrossCityUsesMappedAPIBase(t *testing.T) {
 
 	g := &companyGateway{
 		cfg: config{
-			cityName:        "gas-city-inc",
+			cityName:        "example-city",
 			gcAPIBase:       own.URL,
 			companyCityAPIs: map[string]string{"platform": other.URL},
 		},
@@ -136,7 +136,7 @@ func TestEnsureTargetsRecordsBindingCity(t *testing.T) {
 	}
 	room, _ := dir.RoomByChannel("T0AAAAAAA", "C0AAAAAAA")
 	agent, _ := dir.AgentByName("ollie")
-	g := &companyGateway{cfg: config{cityName: "gas-city-inc"}}
+	g := &companyGateway{cfg: config{cityName: "example-city"}}
 	r := &IngressReceipt{ID: "in-test"}
 	g.ensureTargets(r, room, []frozenWake{{Agent: *agent, Kind: "ambient"}}, bindings, time.Now())
 	found := false

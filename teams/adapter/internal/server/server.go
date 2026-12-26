@@ -17,6 +17,12 @@ import (
 	"teams-adapter/internal/token"
 )
 
+// NotHearing is what /status says in place of "ready" while Microsoft has not
+// confirmed the subscription. Health, the registration with gc and the sends
+// go by the sign-in alone: such a box can still answer, and a restart would
+// not help it.
+const NotHearing token.State = "not-hearing"
+
 // Health is the /healthz body.
 type Health struct {
 	State  token.State `json:"state"`
@@ -25,13 +31,16 @@ type Health struct {
 
 // New returns the service's handler, reading the state through status.
 func New(status func() token.Status, city string, sender *outbound.Sender) http.Handler {
-	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, city, sender)
+	return WithInbound(status, func() inbound.Status { return inbound.Status{} }, city, sender, nil)
 }
 
-func WithInbound(status func() token.Status, reader func() inbound.Status, city string, sender *outbound.Sender) http.Handler {
+func WithInbound(status func() token.Status, reader func() inbound.Status, city string, sender *outbound.Sender, chats *outbound.Chats) http.Handler {
 	mux := http.NewServeMux()
 	if sender != nil {
 		routes(mux, city, sender)
+	}
+	if chats != nil {
+		chatRoutes(mux, chats)
 	}
 	// /healthz always answers 200, so gc keeps the service up while the
 	// sign-in is missing: a restart would not sign anyone in.
@@ -49,11 +58,18 @@ func WithInbound(status func() token.Status, reader func() inbound.Status, city 
 		if sender != nil {
 			st = sender.Status()
 		}
+		signIn, in := status(), reader()
+		if signIn.State == token.Ready && in.NotHearing != "" {
+			signIn.State, signIn.Reason = NotHearing, in.NotHearing
+			if !in.Since.IsZero() {
+				signIn.Since = in.Since
+			}
+		}
 		respond(w, struct {
 			token.Status
 			Inbound  inbound.Status  `json:"inbound"`
 			Outbound outbound.Status `json:"outbound"`
-		}{status(), reader(), st})
+		}{signIn, in, st})
 	})
 	return mux
 }

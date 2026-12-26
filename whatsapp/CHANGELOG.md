@@ -1,5 +1,46 @@
 # Changelog
 
+## Unreleased (gp-dlr3)
+
+- The skill and the prompt fragment now give one first answer to an owner:
+  a reaction at once, and words such as "on it" only when the reaction is
+  refused. The older line that asked for words, even if only "on it", is
+  gone.
+## Unreleased (dy-senwnr)
+
+- A voice note can arrive with its words from the machine's own command,
+  `~/.local/bin/voice-text`. It is asked only when the command is there and
+  the city's `CLAUDE.md` holds the line that begins
+  `# BEGIN teale voice notes`; both are read at each note. When it gives no
+  words, the message carries its reason and no second service gets the
+  recording; the same when a file that cannot be read leaves it open whether
+  both hold. Any other city works as before, ElevenLabs included.
+- The skill sends a mayor whose note was not transcribed to the city's own
+  rule for voice notes, where there is one.
+
+No migration. No deployment is included in this change.
+
+## Unreleased (gp-s0eb8)
+
+- The gateway takes an invite code the way people send it: six digits with a
+  space, a no-break space or a dash between the third and the fourth, and
+  white space or invisible direction marks around it. A longer number, two
+  codes or a code inside a sentence is still an ordinary text. The box is
+  handed the bare six digits, so the invite's consent, hours and zone are
+  found as before, by the adapter already installed.
+- A code that did not join its sender is answered, once per text. The first
+  four of a day hear that the code did not work and how to get a new one. The
+  fifth hears that codes work again 24 hours after the first try. So does a
+  code sent before then, at most once an hour. The limit of five and the day
+  of 24 hours are unchanged.
+- A code text is decided once. Meta's redelivery of one that did not join is
+  not answered again, costs no try, and no longer joins on a later day.
+- The welcome now reads "You're connected to <name>'s AI super employee. Say
+  hi." The line for anyone else now says to send the six-digit code from
+  their page. Neither names a city or a mayor.
+
+No migration. No deployment is included in this change.
+
 ## Unreleased (gp-a6ba)
 
 - The skill's rule on the update template now says it is the template

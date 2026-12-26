@@ -28,7 +28,7 @@ import {
 } from "./harness.js";
 
 const CLOSE = DAY - 120;
-const CANNED = "This number serves Dynasty cities. Ask your city for an invite code.";
+const CANNED = "This is Dynasty Computer. To connect, send the six-digit code from your page: press Get my code there.";
 
 /**
  * The owner rows naming any of these ids, as D1 holds them: by conversation_id, by current
@@ -68,12 +68,12 @@ async function numberKeyed(cityId: string, p: string, user: string, at: number) 
 describe("BSUID: binding and routing", () => {
   it("an invite text carrying only a user_id binds the owner by it, welcomes it at the BSUID in `recipient`, and its messages reach only that city", async () => {
     const t = setup();
-    const a = await t.enrollCity("Example City");
+    const a = await t.enrollCity("Example Works");
     const b = await t.enrollCity();
     await t.join(b);
     const user = bsuid();
     const code = await t.invite(a);
-    const join = await t.sayAs({ user, username: "taylor.hou" }, code, { name: "Taylor" });
+    const join = await t.sayAs({ user, username: "example.owner" }, code, { name: "Example Owner" });
     expect(join.res.status).toBe(200);
     expect(t.graph.sends().filter((c) => c.body?.recipient === user).map((c) => c.body)).toEqual([
       {
@@ -81,12 +81,12 @@ describe("BSUID: binding and routing", () => {
         recipient_type: "individual",
         recipient: user,
         type: "text",
-        text: { body: "You're connected to Example City's mayor. Say hi.", preview_url: false },
+        text: { body: "You're connected to Example Works's AI super employee. Say hi.", preview_url: false },
       },
     ]);
     const joined = (await t.inbox(a)).body.deliveries;
     expect(joined).toHaveLength(1);
-    expect(joined[0]).toMatchObject({ kind: "joined", wa_id: null, user_id: user, username: "taylor.hou", conversation_id: user, profile_name: "Taylor" });
+    expect(joined[0]).toMatchObject({ kind: "joined", wa_id: null, user_id: user, username: "example.owner", conversation_id: user, profile_name: "Example Owner" });
     expect(joined[0].message.id).toBe(join.wamid);
 
     const next = await t.sayAs({ user }, "a username owner writes");
@@ -95,7 +95,7 @@ describe("BSUID: binding and routing", () => {
     expect(msg).toMatchObject({ kind: "message", wa_id: null, user_id: user, username: null, conversation_id: user });
     expect(msg.message.text.body).toBe("a username owner writes");
     expect((await t.inbox(b)).body.deliveries.some((d: any) => d.message?.id === next.wamid)).toBe(false);
-    expect(await owners(user)).toEqual([{ conversation_id: user, shows: null, user_id: user, username: "taylor.hou", city_id: a.id }]);
+    expect(await owners(user)).toEqual([{ conversation_id: user, shows: null, user_id: user, username: "example.owner", city_id: a.id }]);
     expect((await t.window(a)).body.windows).toEqual([{ conversation_id: user, user_id: user, last_inbound_at: T0, window_closes_at: T0 + CLOSE }]);
   });
 
@@ -181,7 +181,7 @@ describe("BSUID: binding and routing", () => {
     // and welcomed at it.
     await t.joinAs(other, { wa, user: newcomer });
     expect(await owners(newcomer)).toEqual([{ conversation_id: newcomer, shows: wa, user_id: newcomer, username: null, city_id: other.id }]);
-    expect(t.graph.sends().at(-1)!.body).toMatchObject({ recipient: newcomer, text: { body: "You're connected to Other City's mayor. Say hi." } });
+    expect(t.graph.sends().at(-1)!.body).toMatchObject({ recipient: newcomer, text: { body: "You're connected to Other City's AI super employee. Say hi." } });
     expect((await t.inbox(other)).body.deliveries.map((d: any) => [d.kind, d.conversation_id])).toEqual([["joined", newcomer]]);
   });
 
@@ -1566,7 +1566,7 @@ describe("BSUID: the operator's unbind, a notice naming no previous id, and an o
   it("a code text under a user id whose number-change notice already landed binds and is re-keyed along the waiting link: the owner answers to its newest id, and the welcome goes there (point 2: links in any order)", async () => {
     const flaky = flakyDb();
     const t = setup({ db: flaky.db });
-    const city = await t.enrollCity("Example City");
+    const city = await t.enrollCity("Example Works");
     const [p, q] = [phone(), phone()];
     const [a2, a3] = [bsuid(), bsuid()];
     const code = await t.invite(city);
@@ -1584,7 +1584,7 @@ describe("BSUID: the operator's unbind, a notice naming no previous id, and an o
     const calls = t.graph.sends().length;
     expect((await t.webhook(joining)).status).toBe(200);
     expect(await owners(a3)).toEqual([{ conversation_id: a2, shows: q, user_id: a3, username: null, city_id: city.id }]);
-    expect(t.graph.sends().slice(calls).map((c) => [c.body?.recipient, c.body?.text?.body])).toEqual([[a3, "You're connected to Example City's mayor. Say hi."]]);
+    expect(t.graph.sends().slice(calls).map((c) => [c.body?.recipient, c.body?.text?.body])).toEqual([[a3, "You're connected to Example Works's AI super employee. Say hi."]]);
     // The owner writes under its newest id: its own city, no canned line.
     t.clock.now = T0 + 3 * HOUR;
     const next = await t.sayAs({ wa: q, user: a3 }, "my new phone");
@@ -1943,7 +1943,7 @@ describe("BSUID: migrations 0002 and 0003 over schema v1 rows", () => {
     ).rejects.toThrow(/NOT NULL/);
   });
 
-  it("0003 carries each stranger's last counted code text into the retry dedup (gp-w376); a stranger is keyed by its user id now (gp-lv49), so Meta's redelivery of it counts once under that id, however often it comes, and the v1 count under the phone is left alone", async () => {
+  it("0003 carries each stranger's last counted code text into the retry dedup (gp-w376); a stranger is keyed by its user id now (gp-lv49), so Meta's redelivery of it is no attempt under that id either (gp-s0eb8), however often it comes, and the v1 count under the phone is left alone", async () => {
     const db = env.BACKFILL_DB;
     const all = env.TEST_MIGRATIONS;
     await applyD1Migrations(db, all.slice(0, 1));
@@ -1971,19 +1971,20 @@ describe("BSUID: migrations 0002 and 0003 over schema v1 rows", () => {
     const wrongFor = (code: string) => String((Number(code) + 1) % 1_000_000).padStart(6, "0");
     const code = await t.invite(city);
     // Meta redelivers each one's fourth after the deploy, naming the sender's user id (its shape
-    // since April 2026): one attempt under that id, however often it comes; the v1 count, keyed
-    // by the phone, is left as it was.
+    // since April 2026): already counted, so no attempt under that id and no answer, however often
+    // it comes; the v1 count, keyed by the phone, is left as it was.
     for (const [s, w] of [
       [s1, w1],
       [s2, w2],
     ] as const) {
       for (let i = 0; i < 2; i++) expect((await t.say(s, wrongFor(code), { wamid: w, ts: since + HOUR })).res.status).toBe(200);
-      expect(await attempts(userOf(s))).toBe(1);
+      expect(await attempts(userOf(s))).toBeUndefined();
       expect(await attempts(s)).toBe(4);
     }
-    // s1's next text is the right code: two attempts under its user id, and it binds.
+    expect(t.graph.sends()).toEqual([]);
+    // s1's next text is the right code: the first attempt under its user id, and it binds.
     await t.say(s1, code);
-    expect(await attempts(userOf(s1))).toBe(2);
+    expect(await attempts(userOf(s1))).toBe(1);
     expect(await bound(userOf(s1))).toBe(1);
     expect((await t.inbox(city)).body.deliveries.map((d: any) => [d.kind, d.user_id])).toEqual([["joined", userOf(s1)]]);
     // The migration counted each last wamid no later than a day after its day's start (the v1

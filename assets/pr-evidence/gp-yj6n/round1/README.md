@@ -1,5 +1,7 @@
 # gp-6dm7 investigation — blocked before implementation
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Base: `d1348d0f2e3e504e1101515e2c409db6b7991ca3`. No implementation changes or test runs.
 
 The mandatory reproduce-first matrix needs a non-founder Slack test channel

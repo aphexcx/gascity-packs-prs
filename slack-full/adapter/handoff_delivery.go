@@ -367,49 +367,57 @@ func ingestionMatchesDeferred(text string, r inboundJournalRecord) bool {
 		if r.ProofKind != "extmsg" {
 			continue
 		}
-		needle := "New message in shared conversation " + provider + "/" + r.Channel + ":\n\n- "
-		footerPrefix := "\n\nMessage id: " + r.MessageTS
-		if r.ThreadTS != "" {
-			footerPrefix += " (in thread " + r.ThreadTS + ")"
+		for _, env := range extmsgEnvelopes {
+			if ingestionDeferredItemMatches(block, env.header(provider, r.Channel), env.footer(r.MessageTS, r.ThreadTS), close, r) {
+				return true
+			}
 		}
-		for pos := 0; pos < len(block); {
-			rel := strings.Index(block[pos:], needle)
-			if rel < 0 {
+	}
+	return false
+}
+
+// ingestionDeferredItemMatches looks in a deferred-reminder block for the
+// extmsg item that starts with needle, right after a "- [session]" marker,
+// whose footer (footerPrefix) names r's line and whose text before it carries
+// r's payload.
+func ingestionDeferredItemMatches(block, needle, footerPrefix, close string, r inboundJournalRecord) bool {
+	for pos := 0; pos < len(block); {
+		rel := strings.Index(block[pos:], needle)
+		if rel < 0 {
+			break
+		}
+		start := pos + rel
+		pos = start + len(needle)
+		// Require the deferred-nudge `[session]` marker immediately before the reminder header.
+		prefix := block[:start]
+		trimmedPrefix := strings.TrimRight(prefix, " \t\r\n")
+		if !strings.HasSuffix(trimmedPrefix, "- [session]") {
+			continue
+		}
+		body := block[pos:]
+		for fpos := 0; fpos < len(body); {
+			frel := strings.Index(body[fpos:], footerPrefix)
+			if frel < 0 {
 				break
 			}
-			start := pos + rel
-			pos = start + len(needle)
-			// Require the deferred-nudge `[session]` marker immediately before the reminder header.
-			prefix := block[:start]
-			trimmedPrefix := strings.TrimRight(prefix, " \t\r\n")
-			if !strings.HasSuffix(trimmedPrefix, "- [session]") {
+			last := fpos + frel
+			after := body[last+len(footerPrefix):]
+			fpos = last + len(footerPrefix)
+			if !strings.HasPrefix(after, "\n\n") && !strings.HasPrefix(after, "\n"+close) && !strings.HasPrefix(after, close) {
 				continue
 			}
-			body := block[pos:]
-			for fpos := 0; fpos < len(body); {
-				frel := strings.Index(body[fpos:], footerPrefix)
-				if frel < 0 {
-					break
-				}
-				last := fpos + frel
-				after := body[last+len(footerPrefix):]
-				fpos = last + len(footerPrefix)
-				if !strings.HasPrefix(after, "\n\n") && !strings.HasPrefix(after, "\n"+close) && !strings.HasPrefix(after, close) {
-					continue
-				}
-				for _, kind := range []string{"human", "agent"} {
-					separator := " (" + kind + "): "
-					for from := 0; from < last; {
-						n := strings.Index(body[from:last], separator)
-						if n < 0 || strings.Contains(body[:from+n], "\n") {
-							break
-						}
-						actorEnd := from + n + len(separator)
-						if ingestionDigest(body[actorEnd:last]) == r.PayloadSHA256 {
-							return true
-						}
-						from = actorEnd
+			for _, kind := range []string{"human", "agent"} {
+				separator := " (" + kind + "): "
+				for from := 0; from < last; {
+					n := strings.Index(body[from:last], separator)
+					if n < 0 || strings.Contains(body[:from+n], "\n") {
+						break
 					}
+					actorEnd := from + n + len(separator)
+					if lineDigest(body[actorEnd:last]) == r.PayloadSHA256 {
+						return true
+					}
+					from = actorEnd
 				}
 			}
 		}
@@ -442,7 +450,7 @@ func ingestionMatchesDeferredSessionBlock(block, wantSHA string) bool {
 			if c == "" {
 				continue
 			}
-			if ingestionDigest(c) == wantSHA || ingestionDigest("<system-reminder>\n"+c+"\n</system-reminder>") == wantSHA {
+			if lineDigest(c) == wantSHA || lineDigest("<system-reminder>\n"+c+"\n</system-reminder>") == wantSHA {
 				return true
 			}
 		}
@@ -524,7 +532,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			payload = cleanMsg.Text
 		}
 	}
-	sha := ingestionDigest(payload)
+	sha := lineDigest(payload)
 	now := r.now()
 	origReceipt := msg.originalReceiptID
 	if origReceipt == "" {
@@ -681,9 +689,9 @@ func (r *inboundRecovery) pruneHandoffCarry(now time.Time) {
 	}
 }
 
-func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
+func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time) string {
 	if carry.ProofKind == "session" && carry.DirectBody != "" {
-		return carry.DirectBody
+		return markLateLine(carry.MessageTS, carry.DirectBody, now)
 	}
 	provider := carry.Provider
 	if provider == "" {
@@ -704,7 +712,7 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
 		actor = "unknown"
 	}
 	actor = strings.ReplaceAll(strings.ReplaceAll(ingestionSanitize(actor), "\r", " "), "\n", " ")
-	body := ingestionSanitize(redactInboundMessage(carry.Inbound).Text)
+	body := markLateLine(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
 	footer := "\n\nMessage id: " + carry.MessageTS
 	if carry.ThreadTS != "" {
 		footer += " (in thread " + carry.ThreadTS + ")"
@@ -722,7 +730,7 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry) string {
 }
 
 func postHandoffCarry(ctx context.Context, cfg config, sessionID, body string, carry inboundHandoffCarry) (deliveryReceipt, error) {
-	payload, err := json.Marshal(gcSessionMessageRequest{Message: body, ToolBoundary: true})
+	payload, err := json.Marshal(gcSessionMessageRequest{Message: body})
 	if err != nil {
 		return deliveryReceipt{}, err
 	}
@@ -825,7 +833,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 	if (!convChanged && !startedAfterDelivery) || carry.RedeliveredConvID == info.convID || carry.RedeliveredCount >= maxHandoffCarryRedeliveries {
 		return
 	}
-	body := renderHandoffCarryBody(o.cfg, carry)
+	body := renderHandoffCarryBody(o.cfg, carry, o.currentTime())
 	receipt, err := postHandoffCarry(ctx, o.cfg, session, body, carry)
 	if err != nil {
 		log.Printf("ingestion observer: handoff redeliver chan=%s ts=%s session=%s failed: %v",
@@ -908,7 +916,7 @@ func recoveryIngestionProbe(cfg config, e inboundRecoveryEntry) inboundJournalRe
 		MessageTS:      msg.ProviderMessageID,
 		ReceiptID:      e.OriginalReceiptID,
 		ProofKind:      proofKind,
-		PayloadSHA256:  ingestionDigest(payload),
+		PayloadSHA256:  lineDigest(payload),
 		Windows:        windows,
 		StartedAt:      startedAt,
 		DeliveredAt:    deliveredAt,

@@ -627,12 +627,12 @@ metadata presence on a real agent-app post event.
 
 Composition contract (both verbs): top-level `text` only — no `blocks`,
 no `link_names`, `reply_broadcast` never set, default `parse` (bare URLs
-may auto-link; harmless, no notification) — body entity-escaped (`&`,
-`<`, `>`); the service-constructed mention is the only live entity.
-Delegation text: `<@target_bot_user_id> <escaped body>` with
+may auto-link; harmless, no notification) — body as the seat wrote it,
+the same text `/publish` would send. The service adds one mention, built
+from a validated id. Delegation text: `<@target_bot_user_id> <body>` with
 `thread_ts=human_root_ts`. Result text: `<@requester_bot_user_id>
-<escaped body>` with `thread_ts=thread_root_ts`. Synthesis: escaped
-body, no live mentions, `thread_ts=thread_root_ts`. All company posts
+<body>` with `thread_ts=thread_root_ts`. Synthesis: the body alone,
+`thread_ts=thread_root_ts`. All company posts
 are therefore visible in the human root's thread (not the channel
 timeline). Retry policy on `chat.postMessage`: explicit timeout; 429
 honors `Retry-After` within `max_attempts`; definitive 4xx → intent
@@ -648,22 +648,22 @@ resolution session → (room, agent) is unambiguous.
 ### 2b — Python outbound (`scripts/slack_company_outbound.py` + verbs)
 
 New module `slack_company_outbound.py` (intents store with lock/CAS,
-token loader with permission/symlink refusal, sanitizer, escaping/
+token loader with permission/symlink refusal, sanitizer,
 composition, postMessage with metadata, bounded retries, receipt-based
 reconciliation, lazy pruner) + `gc slack delegate` verb (3-file
 wrapper, including `--cancel`) + `reply-current` gaining
 company-context awareness: it reads `company-current-turn/<session>`;
 `kind: peer_delegation` → post the result (acting agent's own token,
 metadata gate attached) and report `posted_ts` only on success; `kind:
-peer_result` → post the synthesis to the human root with no live
-mentions; ambient/targeted → unchanged legacy behavior for non-company
+peer_result` → post the synthesis to the human root;
+ambient/targeted → unchanged legacy behavior for non-company
 context, company rooms answer into the root thread. Tests: hermetic
 (mocked Slack API), covering intent lifecycle incl. receipt-based
 reconciliation (nonce receipt found → adopt + materialize; absent →
 parked, never reposted), retry_seq nonce freshness after terminal
 intents, one-pending-per-tuple under two concurrent delegates (real
-flock race test), `--cancel`, composition/escaping (`@channel @here
-#general <!channel>` inert; only the target mention live), root
+flock race test), `--cancel`, composition (the target mention first,
+then the body as written), root
 derivation from threaded and unthreaded triggers, token
 selection/permission refusal, Retry-After honored, definitive 4xx →
 failed, record create-once (EEXIST adopts), pointer-file consumption +
@@ -1192,9 +1192,12 @@ counts as delivery failure.
 Lifecycle hooks in `deliverReceipt`, keyed off the durable `AckState`
 cursor so redrives are idempotent:
 
-1. First delivery attempt for a receipt with `AckState == ""` →
+1. A live session has the line, in its queue or in a turn (gp-stu6i; it
+   was the first delivery attempt before), with `AckState == ""` →
    `reactions.add eyes` on the origin message; success or
-   `already_reacted` → `AckState: "eyes"`.
+   `already_reacted` → `AckState: "eyes"`. A receipt that fails before
+   that is committed with `AckState: "unseen"` and goes on at 3 without
+   the removal.
 2. Terminal `delivered` → `reactions.remove eyes` (best-effort) +
    `reactions.add white_check_mark`; → `AckState: "done"`.
 3. Terminal `failed` → the concise switchboard reply into the
@@ -1454,7 +1457,7 @@ mirroring DOC:239-257).** The phase is done only when these pass:
 5. Synthesis gate: reply-current's synthesis leg refuses on not-ready
    listing the pending sibling; after `delegate --cancel` of that
    sibling the next claim is ready and synthesis posts to the human
-   root with no live mentions.
+   root.
 6. One-hop: `delegate` is rejected from `peer_delegation`,
    `peer_input`, and `peer_result` turns alike and proceeds from
    `ambient`/`targeted`; every peer reminder carries

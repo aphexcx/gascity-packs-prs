@@ -19,6 +19,9 @@ func ReplayResult(c *ledger.ChangeState) (status, reason string) {
 			return "not_routed", "gc has no route for this message; the adapter will not retry it"
 		}
 	case "pending":
+		if IsQueued(c) {
+			return "waiting", "gc queued the message for the agent's session; the adapter looks for it in that session's log"
+		}
 		return "waiting", "gc has the message; waiting for its receipt"
 	case "unresolved":
 		reason = "waiting for an operator: " + c.Reason

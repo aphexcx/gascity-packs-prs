@@ -71,7 +71,11 @@ func load(path string) (record, error) {
 	return r, nil
 }
 
-func (r record) save(path string) error {
+func (r record) save(path string) error { return writeJSON(path, r) }
+
+// writeJSON replaces path in one step, so a crash leaves the old record or
+// the new one.
+func writeJSON(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -81,7 +85,7 @@ func (r record) save(path string) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	err = json.NewEncoder(tmp).Encode(r)
+	err = json.NewEncoder(tmp).Encode(v)
 	if err == nil {
 		err = tmp.Sync()
 	}

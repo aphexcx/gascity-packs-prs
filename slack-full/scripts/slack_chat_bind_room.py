@@ -35,7 +35,7 @@ PROTOCOL_NUDGE_TEMPLATE = """<system-reminder>
 Slack channel binding established for {conversation_id}.
 You are a slack-bound agent in this conversation.
 
-Reply protocol when you receive a `New message in shared conversation slack/...` reminder:
+Reply protocol when you receive a `Slack <channel>:` (or `New message in shared conversation slack/...`) reminder:
 
   1. **FIRST**: react with writing_hand — BEFORE you compose anything, BEFORE you
      read context, BEFORE you think about the reply.

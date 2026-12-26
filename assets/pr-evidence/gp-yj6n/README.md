@@ -1,5 +1,7 @@
 # gp-yj6n — accepted Slack posts and readback diagnostics
 
+The raw exports and full test logs named in this file are no longer kept on main.
+
 Fork base: `ad841a9a65a108a65769cb5bc5b668937611dead` (gp-obim, PR 47).
 Incident adapter pin: `d1348d0f2e3e504e1101515e2c409db6b7991ca3`.
 Round 1 diagnosis: `b07acec4`, cherry-picked as `e0aadb1d` onto this fresh
