@@ -128,7 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and so does a here-string. One in the substitution of a here-document is read too.
   bash takes an apostrophe in a double-quoted `${ }` for the start of a text and zsh does
   not, so a command with one is read both ways; an answer in Slack with one in its text
-  counts again, and its line no longer comes a second time.
+  counts again, and its line no longer comes a second time. Where the words behind
+  `env`, `timeout` or another program that runs a command cannot all be placed, as in
+  `env -u NAME "$SHELL" -c '...'`, each of them is taken for the command and each text
+  for a script, and a `--` before the text of `eval` and `trap` is skipped.
 - **That reading is measured against real commands** (gp-xuqee). The tests of the
   adapter hold the shell forms of the commands that sessions ran in 30 days, without a
   word of their own, and fail when the answer for one of them changes unsaid.

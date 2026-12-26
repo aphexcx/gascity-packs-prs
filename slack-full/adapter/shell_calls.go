@@ -84,6 +84,10 @@ type shellReader struct {
 	// zsh is a reader that takes a script as zsh does where bash does not. differs says
 	// that the script has such a place.
 	zsh, differs bool
+	// guessing is a reader of words that can be a command, and need not be one. guessed
+	// is how many it read so.
+	guessing bool
+	guessed  int
 }
 
 // scriptPlace is where a reader is in one script.
@@ -111,8 +115,8 @@ type heredoc struct {
 }
 
 // deepestShell is how far one script in another is followed, and deepestText one text
-// in another.
-const deepestShell, deepestText = 50, 3
+// in another. mostGuessed is how many words are read again as commands that they can be.
+const deepestShell, deepestText, mostGuessed = 50, 3, 10_000
 
 var (
 	// shellRuns are the words of the shell before a command, and shellRunners the
@@ -128,7 +132,8 @@ var (
 	// toOutput matches what stands behind a > that goes to another stream of the
 	// script's own output, as in 2>&1, which hides nothing.
 	toOutput = regexp.MustCompile("^&[12](?:[\\s;&|<>()]|$)")
-	number   = regexp.MustCompile(`^\.?\d`)
+	// number matches what is a value and never a command, so also each limit of timeout.
+	number = regexp.MustCompile(`(?i)^(?:\+?\.?\d|inf(?:inity)?$)`)
 
 	inBackticks = regexp.MustCompile("^(?s:[^`\\\\]|\\\\.)*")
 	escaped     = regexp.MustCompile("\\\\([$`\\\\])")
@@ -558,7 +563,10 @@ words:
 		switch name := path.Base(w[0]); {
 		case slices.Contains(shellRunners, name):
 			call.unseen = call.unseen || name == "timeout" // it can end before it says a word
-			w = behindRunner(w[1:], name == "timeout")
+			behind := w[1:]
+			command, others, texts := behindRunner(behind)
+			r.perhaps(behind, others, texts)
+			w = command
 		case isShellEnvAssignment(w[0]):
 			_, value, _ := strings.Cut(w[0], "=")
 			r.texts = append(r.texts, value)
@@ -657,40 +665,77 @@ func (r *shellReader) hideFunctions() {
 
 // behindRunner gives the command in the words behind a program that runs one. Flags
 // and values of that program can stand before it. Where a word can be such a value or
-// the command, a call with which the session leaves is the command, or else a shell.
-// value tells whether the first word can be a value.
-func behindRunner(words []string, value bool) []string {
-	first, shell := -1, -1
+// the command, a call with which the session leaves is the command, or else another
+// such program, or a shell; others are what else can be it, and texts what can be a
+// script by itself.
+func behindRunner(words []string) (command []string, others [][]string, texts []string) {
+	value := false // the next word can be the value of a flag
 	for i, word := range words {
 		if c := (shellCall{words: words[i:]}); leavesConversation(c) || claimsOrLeaves(c) {
-			return c.words
+			return c.words, nil, nil
 		}
-		if name := path.Base(word); shell < 0 && (slices.Contains(shells, name) || slices.Contains(shellRunners, name)) {
-			shell = i
-		}
+		text := strings.ContainsAny(word, " \t\n")
 		switch {
 		case strings.HasPrefix(word, "-"):
+			if _, said, given := strings.Cut(word, "="); text && given && strings.HasPrefix(word, "--") {
+				texts = append(texts, said)
+			} else if text {
+				texts = append(texts, strings.TrimLeft(word, "-iv0S")) // env -S'...'
+			}
 			value = !strings.Contains(word, "=")
 			continue
 		case number.MatchString(word) || isShellEnvAssignment(word):
+			if value && text {
+				texts = append(texts, word)
+			}
 			value = false
 			continue
 		}
-		if first < 0 {
-			first = i
+		if slices.Contains(shellRunners, path.Base(word)) {
+			return words[i:], others, texts // what stands behind it is read from there on
 		}
+		others = append(others, words[i:])
 		if !value && !strings.HasPrefix(word, "$") {
 			break
 		}
 		value = false
 	}
-	if shell >= 0 {
-		return words[shell:]
+	if len(others) == 0 {
+		return nil, nil, texts
 	}
-	if first >= 0 {
-		return words[first:]
+	pick := max(0, slices.IndexFunc(others, func(w []string) bool { return slices.Contains(shells, path.Base(w[0])) }))
+	return others[pick], slices.Concat(others[:pick], others[pick+1:]), texts
+}
+
+// perhaps reads the words behind a program that runs one of them where nothing says
+// which: others for what leaves in them as a command, and each text among them, and
+// texts, as a script.
+func (r *shellReader) perhaps(words []string, others [][]string, texts []string) {
+	if r.guessing || len(others)+len(texts) == 0 {
+		return // while it guesses, the words are among those that are read already
 	}
-	return nil
+	for _, other := range others {
+		r.guessed += len(other)
+	}
+	if r.guessed > mostGuessed {
+		r.lost = true
+		return
+	}
+	from := len(r.calls)
+	r.guessing = true
+	for _, other := range others {
+		r.add(shellCall{words: other, unseen: true}, "")
+	}
+	r.guessing = false
+	for _, word := range words {
+		if len(others) > 0 && strings.ContainsAny(word, " \t\n") {
+			texts = append(texts, word)
+		}
+	}
+	for _, text := range texts {
+		r.script(text, true)
+	}
+	r.onlyLeaves(from)
 }
 
 // givenToShell tells what a call has a shell run: the words that can be a script, as
@@ -700,6 +745,9 @@ func givenToShell(w []string) (scripts []string, reads, file, other bool) {
 	name, args := path.Base(w[0]), w[1:]
 	switch {
 	case w[0] == "eval" || w[0] == "trap":
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
 		return []string{strings.Join(args, " ")}, false, false, false
 	case w[0] == "." || w[0] == "source":
 		args = args[:min(1, len(args))]
