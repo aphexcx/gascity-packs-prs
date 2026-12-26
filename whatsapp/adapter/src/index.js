@@ -310,6 +310,7 @@ export async function main() {
     transcribeTimeoutMs: cfg.transcribeTimeoutMs,
     cityDir: cfg.cityDir,
     voiceText: cfg.voiceText,
+    clock,
   });
   const media = { hydrate: (args) => mediaStore.hydrate(args), describe: (results) => describeAttachments(results) };
   const notices = createNeverSilent({

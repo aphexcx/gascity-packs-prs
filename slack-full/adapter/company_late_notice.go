@@ -16,7 +16,8 @@ import (
 // session's queue, or the next conversation gets it. A line told about while it
 // was still tried is told about once more if it ends without landing. The line
 // carries a warning sign in Slack until it lands, unless it stands in the queue
-// of a live conversation. A company bot's line is told
+// of a live conversation. Nobody is told while a conversation on its way out has
+// the line: that one reads it, or the next one gets it. A company bot's line is told
 // about in one case only, and gets no sign: it ended because it may stand in the
 // part of a prompt hook's output that the session was not given (gp-df84w).
 
@@ -90,6 +91,9 @@ func lateTargets(r *IngressReceipt, now time.Time) (due []TargetDelivery, late b
 		ended := td.Status == companyTargetFailed
 		bot := isPeerKind(td.Kind)
 		if (bot && !(ended && td.BehindCut)) || td.Session == "" || (!ended && (td.Status != companyTargetPending || age < td.tellAge())) {
+			continue
+		}
+		if !ended && td.Detail == companyDetailLeaving {
 			continue
 		}
 		if td.typed() && now.Sub(td.TypedAt) < companyTypedGrace { // the next look tells more
@@ -332,6 +336,8 @@ func (f lateLineFacts) body(now time.Time) string {
 	}
 	fmt.Fprintf(&b, "Last answer: %s\n\n", f.detail)
 	switch {
+	case f.typed && f.detail == companyDetailToolCall:
+		b.WriteString("The session is at work. It gets the line when the tool call that runs now ends.")
 	case f.typed && f.detail == companyDetailQueued:
 		b.WriteString("It stands in gc's own queue for the session. gc gives it to the session when a turn ends. When gc misses that, the adapter posts it, before newer lines.")
 	case f.typed && f.atSession && f.detail == companyDetailSilent:

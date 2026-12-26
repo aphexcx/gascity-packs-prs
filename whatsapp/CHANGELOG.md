@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (gp-a0re2)
+
+- A voice note that got no words is no longer sent to the transcription service
+  at every try of its message. While a session could not be typed into, that was
+  about once a minute for up to 24 hours. It is now asked for once, and once more
+  after 15 minutes if the message still waits; the answer is kept over a restart.
+  The same with `voice-text` and with ElevenLabs.
+
+A box gets this with a new pin of the pack and a restart of its `whatsapp`
+service. The gateway is not touched.
+
 ## Unreleased (order and old receipts)
 
 - Two messages of one chat no longer change places. gc answers most posts with
@@ -18,9 +29,9 @@
   the session's log, and without a find there sends the one marked copy.
 - With `NEVER_SILENT` on, the owner is not told at once that a message failed
   when an earlier copy of it may have arrived.
-- `gc whatsapp inbound show` and the mail read a line that the first version of
-  the adapter gave up, with its conversation. `show` also takes out the signs
-  that turn the reading direction of a line.
+- `gc whatsapp inbound show` reads a line that the first version of the adapter
+  gave up, with its conversation. It also takes out the signs that turn the
+  reading direction of a line.
 
 A box gets this with a new pin of the pack and a restart of its `whatsapp`
 service. The gateway is not touched.
@@ -97,6 +108,7 @@ service. The gateway is not touched.
   a reaction at once, and words such as "on it" only when the reaction is
   refused. The older line that asked for words, even if only "on it", is
   gone.
+
 ## Unreleased (dy-senwnr)
 
 - A voice note can arrive with its words from the machine's own command,

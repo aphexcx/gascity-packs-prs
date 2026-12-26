@@ -73,6 +73,14 @@ func (info transcriptConversationInfo) completedTurnAfter(convID string, idx int
 	return info.lastCompletedTurnIdx > idx
 }
 
+// unfinished reports that the line which entry idx gave a conversation does not
+// count, or not yet. It was taken up during a turn (a queued_command attachment,
+// or a tool hook's hand-over), the conversation is on its way out, and it finished
+// no turn after it (end_turn or stop_sequence).
+func (info transcriptConversationInfo) unfinished(kind, convID string, idx int) bool {
+	return (kind == "queued_command" || kind == toolContextEntry) && info.endingFor(convID) && !info.completedTurnAfter(convID, idx)
+}
+
 func flattenTranscriptPages(pages [][]json.RawMessage) []json.RawMessage {
 	total := 0
 	for _, p := range pages {
@@ -460,9 +468,8 @@ func ingestionMatchesDeferredSessionBlock(block, wantSHA string) bool {
 }
 
 // ingestionTranscriptProof checks chronological transcript entries for proof of
-// r. In an ending/restarting conversation, a queued_command attachment only
-// counts if that same conversation subsequently completes a turn (end_turn or
-// stop_sequence) after it.
+// r. In an ending/restarting conversation, a line taken up during a turn only
+// counts if that same conversation completes a turn after it (unfinished).
 func ingestionTranscriptProof(messages []json.RawMessage, r inboundJournalRecord) *ingestionEvidence {
 	info := analyzeTranscript(messages)
 	for idx, raw := range messages {
@@ -470,7 +477,7 @@ func ingestionTranscriptProof(messages []json.RawMessage, r inboundJournalRecord
 		if proof == nil {
 			continue
 		}
-		if kind == "queued_command" && info.endingFor(convID) && !info.completedTurnAfter(convID, idx) {
+		if info.unfinished(kind, convID, idx) {
 			continue
 		}
 		return proof
