@@ -28,20 +28,57 @@ type shellCall struct {
 // followed it to its end. Where it runs something that does not stand in it, such as a
 // file, a leave in one of its texts is a call too. Where the reader may have lost its
 // place, each leave that the script shows is a call, and no output counts as seen. So it
-// is where bash and zsh read the script in two ways, and then the calls of both are given.
+// is where bash and zsh read the script in two ways. Then what leaves or claims in either
+// reading is given, and its other calls only when it can claim its answers in Slack.
 func shellCalls(script string) []shellCall {
 	bash, zsh := shellReader{}, shellReader{zsh: true, differs: true}
-	calls := bash.read(script)
+	bash.read(script)
 	if bash.differs {
-		for _, c := range zsh.read(script) {
+		zsh.read(script)
+		inBash, inZsh := bash.answers(), zsh.answers()
+		if !canClaim(inBash, inZsh) {
+			bash.onlyLeaves(0)
+		}
+		if !canClaim(inZsh, inBash) {
+			zsh.onlyLeaves(0)
+		}
+		for _, c := range zsh.calls {
 			c.zsh = true
-			calls = append(calls, c)
+			bash.calls = append(bash.calls, c)
 		}
 	}
-	return calls
+	return bash.calls
 }
 
-func (r *shellReader) read(script string) []shellCall {
+func (r *shellReader) answers() []shellCall {
+	return slices.DeleteFunc(slices.Clone(r.calls), func(c shellCall) bool { return !answersInSlack(c) })
+}
+
+// canClaim reports whether Slack's receipts, as many as one reading of a script holds
+// answers, are for these answers, though the other reading holds others. They are when it
+// holds more, for read the other way the script sends fewer. When both hold as many, they
+// can be for the other reading's. So each answer has to be the other's at that place too:
+// each name in it that a line can have stands there, if only in a text.
+func canClaim(answers, others []shellCall) bool {
+	if len(answers) != len(others) {
+		return len(answers) > len(others)
+	}
+	for i, c := range answers {
+		there := strings.Join(others[i].words, " ")
+		for _, w := range c.words {
+			if name := nameAtEnd.FindStringSubmatch(w); name != nil && !strings.Contains(there, name[1]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// nameAtEnd matches a word, or what stands behind a = at its end, that can be the
+// timestamp or the reference of a line.
+var nameAtEnd = regexp.MustCompile(`(?:^|=)([\w.-]+)$`)
+
+func (r *shellReader) read(script string) {
 	r.script(script, false)
 	own, lost := len(r.calls), r.lost || r.differs
 	if r.runsTexts || lost {
@@ -64,7 +101,6 @@ func (r *shellReader) read(script string) []shellCall {
 	for i, c := range r.calls {
 		r.calls[i].unseen = c.unseen || lost || (r.goesOn && leavesConversation(c))
 	}
-	return r.calls
 }
 
 type shellReader struct {

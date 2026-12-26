@@ -804,13 +804,17 @@ given it and then did one of two things:
   gc's words, has none of them. Where a command cannot be followed to its end, may run
   a text that it holds, or keeps gc's words from its output, each leave that it shows
   counts as run, so that a line rather comes a second time than is lost. bash and zsh
-  read an apostrophe in a double-quoted `${ }` in two ways, and there what either of
-  them reads counts. The closing
+  read an apostrophe in a double-quoted `${ }` in two ways, and there a leave that
+  either of them reads counts. The closing
   word that most sessions say after they began to leave answers nothing.
 - It ran `gc slack reply-current`, `publish`, `publish-to-channel` or `upload` with
   the line's own reference or timestamp, and Slack took it. On the mention-only road
   and on gc's own inbound road the timestamp of the line's thread counts too. When
-  gc gave the session several lines as one text, each of them needs an answer.
+  gc gave the session several lines as one text, each of them needs an answer. Slack
+  has to have taken every answer that the command holds. Where bash and zsh read
+  different ones in it, that is every answer of the reading with more of them. Where
+  both have as many, the answers of a reading count only when the other one has each of
+  them too.
 
 A reaction does not count here: the first one says that the session has the message,
 before the work starts. A line that was read and not answered goes to the next
