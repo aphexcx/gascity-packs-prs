@@ -117,6 +117,16 @@ test('location, reaction, button reply, list reply, quick-reply button, unsuppor
   assert.equal(contacts.text, '[unsupported WhatsApp message: contacts]');
 });
 
+test('an album says its pictures follow; every other unsupported kind keeps its line', async () => {
+  const errors = [{ code: 131051, title: 'Message type unknown', message: 'Message type unknown', error_data: { details: 'Message type is currently not supported.' } }];
+  const album = await render(delivery({ type: 'unsupported', errors, unsupported: { type: 'album', raw_type: 'album' } }));
+  assert.equal(album.text, '[album: several pictures, they follow one by one]');
+  assert.equal(album.provider_message_id, 'wamid.F1');
+  assert.equal(album.attachments, undefined);
+  const poll = await render(delivery({ type: 'unsupported', errors, unsupported: { type: 'poll_creation' } }));
+  assert.equal(poll.text, '[unsupported WhatsApp message: unsupported]');
+});
+
 test('a failed status: provider_message_id <wamid>:status:failed and the error line', async () => {
   const d = { id: 8, kind: 'status', wa_id: WA, profile_name: '', message: { id: 'wamid.out.3', status: 'failed', timestamp: TS, recipient_id: WA, errors: [{ code: 131047, title: 'Re-engagement message' }] } };
   assert.equal(providerMessageId(d), 'wamid.out.3:status:failed');
