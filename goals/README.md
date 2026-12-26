@@ -152,5 +152,6 @@ installed, and no service runs.
 
 From `goals/test`, `node --test`. `goals/tests` runs the same from pytest and
 checks what gc and the assistant see. No test calls the site, sends a mail or
-uses a real key. `test/box-cases.json` is the site's own file of signed cases,
+uses a real key: a run finds no gc but its stand-in, and no test starts when
+that does not hold. `test/box-cases.json` is the site's own file of signed cases,
 byte for byte; every key in it is a test key.

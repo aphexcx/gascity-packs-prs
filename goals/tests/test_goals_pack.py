@@ -47,7 +47,15 @@ def test_each_wrapper_reaches_the_program(tmp_path, through_a_link):
     if through_a_link:
         pack = tmp_path / "linked pack"
         pack.symlink_to(PACK, target_is_directory=True)
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GC_PACK_STATE_DIR": str(tmp_path / "state"), "GC_BIN": "/no-real-gc"}
+    # Not the path of whoever runs the tests: a real gc may be on it, and gc sends mail.
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    # Node itself: the one on the path may be a script that needs more than these.
+    node = subprocess.run(["node", "-p", "process.execPath"], check=True, capture_output=True, text=True).stdout.strip()
+    for name, path in {"node": node, "sh": shutil.which("sh"), "dirname": shutil.which("dirname")}.items():
+        (tools / name).symlink_to(path)
+    assert shutil.which("gc", path=str(tools)) is None
+    env = {"PATH": str(tools), "HOME": str(tmp_path), "GC_PACK_STATE_DIR": str(tmp_path / "state"), "GC_BIN": "/no-real-gc"}
     order = tomllib.loads((pack / "orders/goals-week.toml").read_text())["order"]["exec"]
     runs = {
         "list": ([str(pack / "commands/list/run.sh")], 1, "The hourly pass has not left this box's id yet"),
