@@ -14,17 +14,24 @@ import (
 // target. These tests walk with the ledger's own drain in every step, as its
 // poll runs live (gp-r8qa5, the last read of 279).
 
+// landsNext is gc's answer to a direct send after the first one, which has a
+// receipt of its own.
+const landsNext = `{"receipt_id":"ir-z","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}`
+
 const quickNoRows = `{"receipt_id":"ir-quick","status":"pending","delivered_bytes":0,"expected_bytes":0}`
 
 func directAnswer(block string) string {
 	return strings.NewReplacer("ir-quick", "ir-direct", `"s2"`, `"s1"`).Replace(block)
 }
 
-// drains walks as walk does, and the ledger's drain for s1 goes first.
+// drains walks as walk does, and the ledger's drain for s1 goes first. As its poll
+// does live, it then looks for another target, which has no line of its own.
 func (rig *queuedLineRig) drains(m *ackedDeliveryManager, incarnation string, from, to, step time.Duration) {
 	for d := from; d <= to; d += step {
 		rig.now = rig.start.Add(d)
 		m.drainForIncarnation(rig.t.Context(), "s1", incarnation, "poll")
+		m.hasDuePendingForIncarnation("z9", "of-z9")
+		m.drainForIncarnation(rig.t.Context(), "z9", "of-z9", "poll")
 		rig.run(rig.now, nil)
 	}
 }
@@ -74,7 +81,8 @@ func TestARestartDuringTheDeliveryGivesOneCopy(t *testing.T) {
 }
 
 // Nobody can tell which incarnation got a delivery that ended after the restart.
-// When the new one has not shown the line three minutes later, it gets a copy.
+// When the new one has not shown the line three minutes later, it gets a copy, and
+// one mail says that nobody had seen the line until then.
 func TestADeliveryThatTheLastIncarnationTookIsReplaced(t *testing.T) {
 	rig := quickRoom(t, quickAnswer, "s1", "s2")
 	rig.landedFor = map[string]time.Time{"s2": rig.start.Add(40 * time.Second)}
@@ -89,6 +97,36 @@ func TestADeliveryThatTheLastIncarnationTookIsReplaced(t *testing.T) {
 	rig.drains(m, "next", 195*time.Second, 6*time.Minute, 15*time.Second)
 	if got := rig.given(); got != "1 posts to the room, 1 copies to s1, 0 to s2" || ackedEntry(m, id).State != "acked" {
 		t.Errorf("%s, the ledger says %s, want one copy, acknowledged", got, ackedEntry(m, id).State)
+	}
+	if rig.unseenMails != 1 || rig.lossMails.Load() != 0 {
+		t.Errorf("%d unseen and %d loss mails, want the one about the three minutes", rig.unseenMails, rig.lossMails.Load())
+	}
+}
+
+// The three minutes count from gc's last word also for a copy of its own, and not
+// from gc's first answer to it.
+func TestTheThreeMinutesOfACopyCountFromItsLastWord(t *testing.T) {
+	rig := quickRoom(t, quickAnswer, "s1", "s2")
+	rig.landedFor = map[string]time.Time{"s2": rig.start.Add(20 * time.Second)}
+	m, _ := rig.ledgerLine()
+	rig.mu.Lock()
+	rig.directQueue = directAnswer(quickAnswer)
+	rig.mu.Unlock()
+	rig.conclude("concluded", quickConclusion("partial", quickMember("s1", "failed", 0), quickMember("s2", "delivered", 90)))
+	rig.walk(5*time.Second, 5*time.Second, time.Second) // the hold loop's copy goes out
+	rig.conclude("pending", "")
+	rig.drains(m, "next", 10*time.Second, 4*time.Minute, 10*time.Second)
+	rig.mu.Lock()
+	rig.directQueue = directAnswer(quickConclusion("delivered", quickMember("s1", "delivered", 90)))
+	rig.mu.Unlock()
+	rig.conclude("concluded", "")
+	rig.drains(m, "next", 245*time.Second, 7*time.Minute, 15*time.Second)
+	if got := rig.given(); got != "1 posts to the room, 1 copies to s1, 0 to s2" {
+		t.Fatalf("within three minutes of the last word: %s, want no other copy", got)
+	}
+	rig.drains(m, "next", 430*time.Second, 440*time.Second, 10*time.Second)
+	if got := rig.given(); got != "1 posts to the room, 2 copies to s1, 0 to s2" {
+		t.Errorf("after them: %s, want the ledger's copy", got)
 	}
 }
 
@@ -149,19 +187,20 @@ func TestAReplayThatGCAnswersWithPendingIsFollowed(t *testing.T) {
 				t.Errorf("%s, %d unseen and %d loss mails, want the one replay and no mail", got, rig.unseenMails, rig.lossMails.Load())
 			}
 		})
-		t.Run(name+", and gc's send fails", func(t *testing.T) {
-			rig := quickRoom(t, quickAnswer, "s1", "s2")
-			m, id := rig.replayed(answer)
-			rig.conclude("concluded", directAnswer(quickConclusion("failed", quickMember("s1", "failed", 0))))
-			rig.mu.Lock()
-			rig.directQueue = "" // the next send lands
-			rig.mu.Unlock()
-			rig.landedFor["s1"] = rig.now.Add(2 * time.Minute)
-			rig.drains(m, "next", 125*time.Second, 6*time.Minute, 20*time.Second)
-			if got := rig.given(); got != "1 posts to the room, 2 copies to s1, 0 to s2" || ackedEntry(m, id).State != "acked" || rig.lossMails.Load() != 0 {
-				t.Errorf("%s, the ledger says %s, %d loss mails, want another copy after the lost one", got, ackedEntry(m, id).State, rig.lossMails.Load())
-			}
-		})
+		for rows, failed := range map[string]string{"": quickConclusion("failed", quickMember("s1", "failed", 0)), " without a row": `{"receipt_id":"ir-quick","status":"failed"}`} {
+			t.Run(name+", and gc's send fails"+rows, func(t *testing.T) {
+				rig := quickRoom(t, quickAnswer, "s1", "s2")
+				m, id := rig.replayed(answer)
+				rig.mu.Lock()
+				rig.directPoll, rig.directQueue = directAnswer(failed), landsNext
+				rig.mu.Unlock()
+				rig.landedFor["s1"] = rig.now.Add(2 * time.Minute)
+				rig.drains(m, "next", 125*time.Second, 6*time.Minute, 20*time.Second)
+				if got := rig.given(); got != "1 posts to the room, 2 copies to s1, 0 to s2" || ackedEntry(m, id).State != "acked" || rig.lossMails.Load() != 0 {
+					t.Errorf("%s, the ledger says %s, %d loss mails, want another copy after the lost one", got, ackedEntry(m, id).State, rig.lossMails.Load())
+				}
+			})
+		}
 	}
 }
 
@@ -196,10 +235,9 @@ func TestTheLedgerKnowsADirectCopyInTheTranscript(t *testing.T) {
 // The new s1 can answer the replay in Slack, or show it in the very pass that
 // ends the wait for the first copy. Neither gives a mail about that one.
 func TestTheProofOfAReplayCountsInTheSamePass(t *testing.T) {
-	const later = `{"receipt_id":"ir-z","status":"delivered","members":[{"session_id":"s1","status":"delivered"}]}` // sorts behind ir-quick
 	t.Run("a reaction, while the transcript is not there", func(t *testing.T) {
 		rig := quickRoom(t, quickAnswer, "s1", "s2")
-		rig.replayed(later)
+		rig.replayed(landsNext) // its receipt sorts behind ir-quick
 		rig.now = rig.now.Add(10 * time.Second)
 		rig.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: rig.ts, SessionID: "s1", Emoji: "eyes"})
 		rig.walk(135*time.Second, 6*time.Minute, 45*time.Second)
@@ -209,7 +247,7 @@ func TestTheProofOfAReplayCountsInTheSamePass(t *testing.T) {
 	})
 	t.Run("the pass of the deadline", func(t *testing.T) {
 		rig := quickRoom(t, quickAnswer, "s1", "s2")
-		rig.replayed(later)
+		rig.replayed(landsNext) // its receipt sorts behind ir-quick
 		rig.landedFor["s1"] = rig.now.Add(time.Second)
 		rig.walk(6*time.Minute, 6*time.Minute, time.Minute)
 		if rig.unseenMails != 0 {
@@ -344,5 +382,37 @@ func TestTheHoldLoopHearsOfAReplayBeforeTheJournal(t *testing.T) {
 	}
 	if proven := rig.entry().QueuedHandoff.Proven; !slices.Contains(proven, "s1") {
 		t.Errorf("the hold loop has the proof of %q, want s1", proven)
+	}
+}
+
+// The hold loop gave up its own copy for s1, with a mail. The ledger's replay does
+// not take that loss from the list before s1 has read it.
+func TestAReplayLeavesALossOpenUntilItIsRead(t *testing.T) {
+	rig := quickRoom(t, quickAnswer, "s1", "s2")
+	rig.landedFor = map[string]time.Time{"s2": rig.start.Add(20 * time.Second)}
+	m, _ := rig.ledgerLine()
+	rig.mu.Lock()
+	rig.directQueue = gcQueuedAnswer("ir-direct", 90)
+	rig.mu.Unlock()
+	rig.conclude("concluded", quickConclusion("partial", quickMember("s1", "failed", 0), quickMember("s2", "delivered", 90)))
+	rig.walk(5*time.Second, 15*time.Second, 5*time.Second)
+	rig.walk(5*time.Minute, 40*time.Minute, 5*time.Minute)
+	own := func() inboundRecoveryEntry {
+		return rig.cfg.inboundRecovery.state.Entries[originKey("C1", rig.ts)+"|alias:s1"]
+	}
+	if own().DeadLetteredAt.IsZero() || rig.lossMails.Load() != 1 {
+		t.Fatalf("given up at %s with %d loss mails, want the one loss", own().DeadLetteredAt, rig.lossMails.Load())
+	}
+	rig.mu.Lock()
+	rig.directQueue = gcQueuedAnswer("ir-z", 90)
+	rig.mu.Unlock()
+	rig.now = rig.start.Add(41 * time.Minute)
+	if n := m.drainForIncarnation(t.Context(), "s1", "next", "poll"); n != 1 || own().DeadLetteredAt.IsZero() || !own().DeliveredAt.IsZero() {
+		t.Fatalf("%d replays, the loss given up at %s and closed at %s, want one replay and the loss open", n, own().DeadLetteredAt, own().DeliveredAt)
+	}
+	rig.landedFor["s1"] = rig.now
+	rig.walk(42*time.Minute, 43*time.Minute, 30*time.Second)
+	if own().DeliveredAt.IsZero() || rig.lossMails.Load() != 1 {
+		t.Errorf("closed at %s with %d loss mails, want the loss closed by the replay", own().DeliveredAt, rig.lossMails.Load())
 	}
 }

@@ -496,6 +496,8 @@ type recoveryQueuedHandoff struct {
 	Pasting []string `json:"pasting,omitempty"`
 	// The sessions that gc's last word calls served, not only queued.
 	Served []string `json:"served,omitempty"`
+	// When it came.
+	ServedAt time.Time `json:"served_at,omitempty,omitzero"`
 	// When gc's last word came, after a quick answer, or the line was given up
 	// without it. gc can work on a busy session for minutes, so the wait for
 	// the proof starts here, for the hold loop and for the observer.
@@ -944,9 +946,7 @@ func (r *inboundRecovery) gaveTo(channel, ts string, names []string) (given bool
 	h := e.QueuedHandoff
 	served := h != nil && slices.ContainsFunc(names, func(name string) bool { return slices.Contains(h.Served, name) })
 	if served {
-		if word = h.EndedAt; word.IsZero() {
-			word = h.Since
-		}
+		word = h.ServedAt
 	}
 	return ok && (served || !e.DeliveredAt.IsZero()), sent, word
 }
@@ -968,17 +968,18 @@ func (r *inboundRecovery) copiesFor(channel, ts string, names []string) (copies 
 }
 
 // holdReplay takes over the direct replay of the ledger of acknowledged delivery,
-// for the time after gc's first answer to it: as a room retry for that session. A
-// copy that ended before makes room for it.
+// for the time after gc's first answer to it: as a room retry for that session, of
+// which one copy is out. A copy that arrived before makes room for it. A loss does
+// not: it stays on the list until the session has read the replay.
 func (r *inboundRecovery) holdReplay(msg externalInboundMessage, session, body string, receipt deliveryReceipt) error {
 	key := recoveryKey(msg) + "|alias:" + session
 	r.mu.Lock()
-	if cur := r.state.Entries[key]; !cur.CompletionPending && !cur.PendingReceipt && (!cur.DeliveredAt.IsZero() || !cur.DeadLetteredAt.IsZero()) {
+	if cur := r.state.Entries[key]; !cur.CompletionPending && !cur.DeliveredAt.IsZero() {
 		delete(r.state.Entries, key)
 		delete(r.queuedRead, key)
 	}
 	r.mu.Unlock()
-	return r.holdEntry(inboundRecoveryEntry{Inbound: redactInboundMessage(msg), RoomRetry: true, AliasSessionID: session, AliasBody: body, CopySHA256: lineDigest(body)}, receipt)
+	return r.holdEntry(inboundRecoveryEntry{Inbound: redactInboundMessage(msg), RoomRetry: true, AliasSessionID: session, AliasBody: body, CopySHA256: lineDigest(body), Attempts: 1, LastAttemptAt: r.now()}, receipt)
 }
 
 // A queued reaction retains admission dedup while its one side-buffer copy
@@ -1184,7 +1185,7 @@ func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliv
 	if len(observed) == 0 || (!r.followQueued && !e.RoomRetry && len(missed) == 0) {
 		return nil
 	}
-	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Served: e.servedBy(receipt), Full: receipt.counted()}
+	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Served: e.servedBy(receipt), ServedAt: now, Full: receipt.counted()}
 	h.observeReceipt(receipt, open)
 	if open {
 		h.NextPollAt = now.Add(activeReceiptInterval)
@@ -1377,7 +1378,7 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		over := concluded || decided || r.holdBoundReached(e, r.now()) ||
 			result.err == nil && result.state == receiptPollUnknown && next.provenAll()
 		if concluded {
-			next.Served = e.servedBy(result.receipt)
+			next.Served, next.ServedAt = e.servedBy(result.receipt), r.now()
 		}
 		switch {
 		case failed || h.PendingJournal != nil || !r.gated:

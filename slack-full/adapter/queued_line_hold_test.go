@@ -38,6 +38,7 @@ type queuedLineRig struct {
 	posted      []externalInboundMessage
 	direct      map[string][]string
 	directQueue string // receipt for a queued room member retry
+	directPoll  string // what a lookup of ir-direct gives; "" = directQueue
 	answer      string // the delivery block gc gives the POST
 	poll        string // the delivery block a concluded poll gives; "" = the POST's
 	pollState   string // the poll's state; "" = concluded
@@ -110,6 +111,9 @@ func newQueuedLineRig(t *testing.T, answer string) *queuedLineRig {
 			if id == "ir-direct" && rig.directQueue != "" {
 				block = rig.directQueue
 			}
+			if id == "ir-direct" && rig.directPoll != "" {
+				block = rig.directPoll
+			}
 			state := rig.pollState
 			if state == "" {
 				state = "concluded"
@@ -142,10 +146,15 @@ func (rig *queuedLineRig) shown(session string) []json.RawMessage {
 		return nil
 	}
 	if direct := rig.direct[session]; len(direct) > 0 {
-		if rig.directQueue != "" {
-			return []json.RawMessage{hookEntry(rig.t, "queued-"+session, landed, gcDeferredBlock(direct[0]))}
+		var entries []json.RawMessage
+		for i, body := range direct {
+			if rig.directQueue != "" {
+				entries = append(entries, hookEntry(rig.t, fmt.Sprintf("queued-%s-%d", session, i), landed, gcDeferredBlock(body)))
+			} else {
+				entries = append(entries, userTextEntry(rig.t, fmt.Sprintf("direct-%s-%d", session, i), landed, body))
+			}
 		}
-		return []json.RawMessage{userTextEntry(rig.t, "direct-"+session, landed, direct[0])}
+		return entries
 	}
 	// gc renders the line it took and drains it in its deferred block.
 	got := rig.posted[0]

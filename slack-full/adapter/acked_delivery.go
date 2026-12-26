@@ -385,7 +385,8 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 // for a copy that gc or the hold loop owes it. gc holds a line in its queue for
 // the window the ingestion observer gives such a line. A replay inside it
 // would hand the target a second copy and every other room member a
-// duplicate. The transcript check can still acknowledge it.
+// duplicate. The transcript check can still acknowledge it. Ask only for an
+// incarnation of the line's own target: the entry remembers who asked.
 func (m *ackedDeliveryManager) waitsLocked(e *ackedDeliveryEntry, incarnation string, now time.Time) bool {
 	if !e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow)) {
 		return true
@@ -1041,7 +1042,7 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 	cur := m.state.Entries[deliveryID]
 	now := m.now()
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || m.waitsLocked(e, incarnationKey, now) {
+		if e.State == "acked" || e.ReplayInbound == nil {
 			continue
 		}
 		if e.DeliveryID == deliveryID {
@@ -1050,7 +1051,7 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if e.hasAttempt(incarnationKey) {
+		if e.hasAttempt(incarnationKey) || m.waitsLocked(e, incarnationKey, now) {
 			continue
 		}
 		if cur == nil {
@@ -1508,13 +1509,13 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 	}
 	var queue []candidate
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || m.waitsLocked(e, incarnationKey, snapshotAt) {
+		if e.State == "acked" || e.ReplayInbound == nil {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if e.hasAttempt(incarnationKey) {
+		if e.hasAttempt(incarnationKey) || m.waitsLocked(e, incarnationKey, snapshotAt) {
 			continue
 		}
 		queue = append(queue, candidate{
@@ -1913,13 +1914,13 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	now := m.now()
 	aliases := m.targetAliasesLocked(target)
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || m.waitsLocked(e, incarnationKey, now) {
+		if e.State == "acked" || e.ReplayInbound == nil {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if e.hasAttempt(incarnationKey) {
+		if e.hasAttempt(incarnationKey) || m.waitsLocked(e, incarnationKey, now) {
 			continue
 		}
 		if e.NextRetryAt.IsZero() || !now.Before(e.NextRetryAt) {
