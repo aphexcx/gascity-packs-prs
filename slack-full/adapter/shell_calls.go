@@ -442,6 +442,8 @@ func (r *shellReader) expansion(word []byte, quoted bool) []byte {
 		case c == '{', (c == '<' || c == '>') && r.next('('):
 			r.lost = true
 			word = append(word, r.src[from:r.at]...)
+		case c == '$' && r.next('{'):
+			word = r.expansion(word, quoted)
 		case quoted && r.zsh && (c == '\'' || strings.HasPrefix(r.src[from:], "$'")):
 			word = append(word, c)
 		default:

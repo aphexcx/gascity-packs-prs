@@ -268,6 +268,7 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 		"a file with its title in quotes":  {append(append(append(say(given), ranEntries("gc slack upload --file plan.pdf --title 'Q&A; one | two' --thread-ts "+line, slackReceipt)...), ranEntries(claimWork, claimSaysDrain)...), closing), true},
 		"a reply with its text in quotes":  {append(say(given), ranEntries("gc slack reply-current --body \"one\ntwo\" --reply-to="+line, slackReceipt)...), true},
 		"a reply with an it's in ${ }":     {append(say(given), ranEntries("gc slack reply-current --body \"${MSG:-it's ready}\" --reply-to "+line, slackReceipt)...), true},
+		"one in a ${ } of a ${ }":          {append(say(given), ranEntries("gc slack reply-current --body \"${MSG:-${ALT:-it's ready}}\" --reply-to "+line, slackReceipt)...), true},
 		"two with an it's in ${ }":         {append(say(given), ranEntries(twoReplies, slackReceipt+slackReceipt)...), true},
 		"two, of which one was sent":       {append(say(given), ranEntries(twoReplies, slackReceipt)...), false},
 		"a reply to another that names it": {append(say(given), ranEntries("gc slack reply-current --reply-to "+other+" --body 'Q&A; as in "+line+" above'", slackReceipt)...), false},
@@ -447,6 +448,7 @@ var hiddenLeaves = []struct{ command, printed string }{
 	{"leave() { bash <<'EOF'; }\ngc runtime drain-ack\nEOF\nleave >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -c >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -clean >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nbash -c 'gc runtime drain-ack'\nEOF\nenv -u FOO \"$SHELL\" leave.sh >/dev/null; echo done", "done"},
 	{"cat > my.rc <<'EOF'\ngc runtime drain-ack\nEOF\nbash --rcfile my.rc -ic true >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\n\"$SHELL\" leave.sh -c >/dev/null; echo done", "done"},
 }
@@ -622,6 +624,8 @@ var hardToFollow = []struct{ command, printed string }{
 	{"echo \"${1:-it's empty}\"\nbash -lc 'gc gascity claim'", claimSaysDrain},
 	{"echo \"${1:-$'}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
 	{"X=\"${line//[$'\\n\\r']/ }\"\ngc runtime drain-ack", ""},
+	{"echo \"${1:-${2:-it's empty}}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
+	{"X=\"${1:-${2//'/}}\"; bash -lc 'gc runtime drain-ack' >/dev/null; echo done", "done"},
 	{"bash -s -- -check <<'EOF'\ngc runtime drain-ack\nEOF", ""},
 	{"\"$SHELL\" -s -- -c <<'EOF'\ngc runtime drain-ack\nEOF", ""},
 }

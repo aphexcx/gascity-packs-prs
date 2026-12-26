@@ -59,7 +59,13 @@ type formDocument struct {
 func formOf(command string) (form string, lines map[string]string) {
 	f := former{src: command, lines: map[string]string{}, ends: new(int)}
 	f.read(0)
-	return renumbered(tidied(string(f.out)), f.lines)
+	form = strings.Map(func(r rune) rune {
+		if r != '\n' && unicode.IsControl(r) {
+			return ' ' // a tab parts the columns of the list
+		}
+		return r
+	}, string(f.out))
+	return renumbered(tidied(form), f.lines)
 }
 
 func (f *former) within(script string) string {

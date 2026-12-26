@@ -127,7 +127,7 @@ var formWord = func() *regexp.Regexp {
 
 // ownWords are the words of a form that are none of these.
 func ownWords(form string) []string {
-	words := regexp.MustCompile(`[^\x00-\x7f\n]|\w+`).FindAllString(strings.ReplaceAll(form, `\n`, " "), -1)
+	words := regexp.MustCompile(`[^\n -~]|\w+`).FindAllString(strings.ReplaceAll(form, `\n`, " "), -1)
 	return slices.DeleteFunc(words, formWord.MatchString)
 }
 
@@ -179,6 +179,7 @@ func TestFormOf(t *testing.T) {
 		"leave() { bash <<'EOF'; }\ngc runtime drain-ack\nEOF\nleave >/dev/null":                                               "w() { bash <<'E1'; }\ngc runtime drain-ack\nE1\nw",
 		"echo \"${1:-it's empty}\"\ngc handoff \"see: the gc runtime drain-ack of $(date +%s) `id`\"":                          "echo \"${w:-w'w w}\"\ngc handoff \"w w gc runtime drain-ack `w`\"",
 		"git commit -m 'when it is over; gc handoff the rest'":                                                                 "w 'w; gc handoff'",
+		"if ./full\t; then\n\tgc\thandoff 'x\ty'\t# now\nfi; echo \"\x1b[0m\"":                                                 "if w/w; then gc handoff w # w\nfi",
 		"gc bd show gp-1 --json | jq -r '.[0].title'; for i in 1 2; do sleep 1; done; if [ -f x ]; then gc handoff \"$S\"; fi": "w; if cat; then gc handoff; fi",
 	} {
 		if got, _ := formOf(command); got != want {
