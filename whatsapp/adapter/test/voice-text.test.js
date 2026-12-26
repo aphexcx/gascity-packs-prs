@@ -392,14 +392,19 @@ test('the adapter itself: a message held for long asks for its words twice, over
       audio: { id: 'm-voice', mime_type: 'audio/ogg; codecs=opus', sha256: crypto.createHash('sha256').update(OGG).digest('base64'), voice: true },
     },
   });
-  await waitFor(() => r.gc.posts.length === 1 && r.journal().at(-1)?.t === 'accepted', { what: 'the first try' });
+  // gc's answer to the newest try is in. More lines can follow it at once.
+  const answered = () => {
+    const kinds = r.journal().map((line) => line.t);
+    return kinds.lastIndexOf('accepted') > kinds.lastIndexOf('posted');
+  };
+  await waitFor(() => r.gc.posts.length === 1 && answered(), { what: 'the first try' });
   const minutes = async (n) => {
     for (let i = 0; i < n; i++) {
       const before = r.gc.posts.length;
       r.clock.advance(MINUTE);
       await waitFor(() => r.gc.posts.length > before, { what: `a try after minute ${i + 1} of ${n}` });
       // The next try counts from gc's answer, so the clock stands until that is in.
-      await waitFor(() => r.journal().at(-1)?.t === 'accepted', { what: 'gc\'s answer' });
+      await waitFor(answered, { what: 'gc\'s answer' });
     }
   };
   await minutes(5);
