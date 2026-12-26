@@ -54,7 +54,7 @@ func signs(acks *ackSpy) (out []string) {
 	return out
 }
 
-// Ten minutes after it came in, a line that has not landed is told about once:
+// Five minutes after it came in, a line gc refuses is told about once:
 // to its session without a wake, and to a second reader with one. The line
 // carries a warning sign until it lands.
 func TestLateLineIsToldAboutOnce(t *testing.T) {
@@ -72,11 +72,11 @@ func TestLateLineIsToldAboutOnce(t *testing.T) {
 	spy, acks := &noticeSpy{}, &ackSpy{}
 	h.watchNotices(spy, acks)
 	origin := h.say(t, "please stop the rollout")
-	for i := 0; i < 9; i++ {
+	for i := 0; i < 4; i++ {
 		h.sweepAfter(time.Minute)
 	}
 	if n := len(spy.all()); n != 0 {
-		t.Fatalf("%d mail(s) before ten minutes, want none", n)
+		t.Fatalf("%d mail(s) before five minutes, want none", n)
 	}
 	for i := 0; i < 3; i++ {
 		h.sweepAfter(time.Minute)

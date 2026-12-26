@@ -180,7 +180,21 @@ func (j *inboundJournal) queuedProven() (queuedProofIndex, error) {
 	return proven, nil
 }
 
+// laneOnReceipt marks a line that the mention-only lane looks for itself and
+// that a receipt brings back to the lane after a restart. Any other line of such
+// a lane is marked with the run of the adapter the lane belongs to.
+const laneOnReceipt = "receipt"
+
+// laneWatches reports a line whose lane looks for it and tells about it: one
+// unread line gives one mail (gp-stu6i).
+func (r inboundJournalRecord) laneWatches() bool {
+	return r.Lane == laneOnReceipt || r.Lane == adapterRun
+}
+
 func ingestionSettled(r inboundJournalRecord, now time.Time) bool {
+	if r.laneWatches() && !r.DeliveredAt.IsZero() && !now.Before(r.DeliveredAt.Add(ingestionLateWindow)) {
+		return true
+	}
 	// Batch completion proves mail acceptance, but retention must preserve
 	// the source until its individual completion row is durable as well.
 	return r.Status == "ingested" || (r.Status == "delivered_unseen" && r.Alerted && r.Phase == "ingestion_alert" && !now.Before(r.DeliveredAt.Add(ingestionLateWindow)))
@@ -563,7 +577,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		if fetchErr[session] == nil {
 			o.maybeCarryAcrossHandoff(ctx, r, session, messages)
 		}
-		if o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
+		if r.laneWatches() || o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
 			continue
 		}
 		if held, window := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
@@ -765,8 +779,8 @@ func ingestionAlertRows(rows []inboundJournalRecord) []inboundJournalRecord {
 }
 
 func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string) ([]json.RawMessage, error) {
-	pages, canonical, err := readTranscriptPages(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session, nil)
-	if canonical != "" {
+	pages, from, err := readTranscriptPages(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session, nil)
+	if canonical := from.session; canonical != "" {
 		if o.resolved == nil {
 			o.resolved = map[string]string{}
 		}
@@ -775,11 +789,15 @@ func (o *ingestionObserver) fetchTranscript(ctx context.Context, session string)
 	return flattenTranscriptPages(pages), err
 }
 
+// transcriptSource says whose transcript was read: the session's canonical ID, once
+// a page showed it, and its provider.
+type transcriptSource struct{ session, provider string }
+
 // readTranscriptPages reads a session's transcript from its newest page back,
 // to its beginning or until enough says that the page just read suffices. The
 // pages it read come back with an error too. confirmed is the session's
 // canonical ID, once a page showed it.
-func readTranscriptPages(ctx context.Context, apiBase, city, session string, enough func(page []json.RawMessage) bool) (pages [][]json.RawMessage, confirmed string, err error) {
+func readTranscriptPages(ctx context.Context, apiBase, city, session string, enough func(page []json.RawMessage) bool) (pages [][]json.RawMessage, from transcriptSource, err error) {
 	base := fmt.Sprintf("%s/v0/city/%s/session/", apiBase, url.PathEscape(city))
 	canonical := session
 	remaining := int64(ingestionReadLimit)
@@ -792,12 +810,13 @@ func readTranscriptPages(ctx context.Context, apiBase, city, session string, eno
 		}
 		b, err := ingestionRead(ctx, base+url.PathEscape(canonical)+"/transcript?"+q.Encode(), remaining)
 		if err != nil {
-			return pages, confirmed, err
+			return pages, from, err
 		}
 		remaining -= int64(len(b))
 		var result struct {
 			ID         string            `json:"id"`
 			Format     string            `json:"format"`
+			Provider   string            `json:"provider"`
 			Messages   []json.RawMessage `json:"messages"`
 			Pagination struct {
 				HasOlder bool   `json:"has_older_messages"`
@@ -805,14 +824,15 @@ func readTranscriptPages(ctx context.Context, apiBase, city, session string, eno
 			} `json:"pagination"`
 		}
 		if err := json.Unmarshal(b, &result); err != nil {
-			return pages, confirmed, err
+			return pages, from, err
 		}
+		from.provider = result.Provider
 		if result.ID != canonical && page == 0 {
 			// Name bindings are supported by gc; authenticate their resolution
 			// separately, then pin all transcript pages to the canonical ID.
 			body, err := ingestionRead(ctx, base+url.PathEscape(session), remaining)
 			if err != nil {
-				return pages, confirmed, err
+				return pages, from, err
 			}
 			remaining -= int64(len(body))
 			var info struct {
@@ -825,20 +845,20 @@ func readTranscriptPages(ctx context.Context, apiBase, city, session string, eno
 			}
 		}
 		if result.ID == "" || result.ID != canonical || result.Format != "raw" {
-			return pages, confirmed, fmt.Errorf("transcript identity/format mismatch")
+			return pages, from, fmt.Errorf("transcript identity/format mismatch")
 		}
-		confirmed = canonical
+		from.session = canonical
 		pages = append(pages, result.Messages)
 		if !result.Pagination.HasOlder || (enough != nil && enough(result.Messages)) {
-			return pages, confirmed, nil
+			return pages, from, nil
 		}
 		cursor = result.Pagination.Before
 		if cursor == "" || seen[cursor] {
-			return pages, confirmed, fmt.Errorf("transcript older-page cursor missing or repeated")
+			return pages, from, fmt.Errorf("transcript older-page cursor missing or repeated")
 		}
 		seen[cursor] = true
 	}
-	return pages, confirmed, fmt.Errorf("transcript exceeds 64-page observation budget")
+	return pages, from, fmt.Errorf("transcript exceeds 64-page observation budget")
 }
 
 func ingestionRead(ctx context.Context, u string, limit int64) ([]byte, error) {
@@ -906,10 +926,44 @@ func (o *ingestionObserver) mailUnseen(ctx context.Context, rows []inboundJourna
 	if notice := o.cfg.neverSilent.OwnerLine(rows[0].Channel); notice != "" {
 		body += fmt.Sprintf("\nThe owner was told: %q\n", notice)
 	}
+	if there := o.whoIsThere(ctx, rows); len(body)+len(there) <= ingestionAlertBatchBudget {
+		body += there
+	}
 	if len(body) > ingestionAlertBatchBudget {
 		return ingestionNotifyRefusal{fmt.Errorf("ingestion alert exceeds %d-byte mail budget", ingestionAlertBatchBudget)}
 	}
 	return sendOperatorMail(ctx, "gc", o.cfg.operatorMailCity(), key, subject, body, true)
+}
+
+// whoIsThere says for the sessions of an alert whether a live one is at the
+// pane. A line that waits behind a long turn is another matter than one that no
+// session has (gp-stu6i). It leaves out what cannot be read.
+func (o *ingestionObserver) whoIsThere(ctx context.Context, rows []inboundJournalRecord) string {
+	var sessions []string
+	for _, r := range rows {
+		session := r.CanonicalSessionID
+		if session == "" && len(r.TargetSessions) > 0 {
+			session = r.TargetSessions[0]
+		}
+		if session != "" && !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
+	if o.cfg.gcAPIBase == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var b strings.Builder
+	for _, session := range sessions[:min(len(sessions), 5)] {
+		switch paneOf(inputLineClear(ctx, o.cfg.gcAPIBase, o.cfg.cityName, session)) {
+		case paneInputLine:
+			b.WriteString("\n" + session + ": a live session is there. The line can wait in its input queue, behind the turn that runs now.\n")
+		case paneNoInput:
+			b.WriteString("\n" + session + ": no live session was seen there.\n")
+		}
+	}
+	return b.String()
 }
 
 // gc accepts a registered name as well as a path. An adapter started outside

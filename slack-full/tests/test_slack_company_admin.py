@@ -442,6 +442,31 @@ def test_company_status_open_lists_what_is_not_done(monkeypatch, capsys) -> None
     ]
 
 
+def test_company_status_open_says_where_a_typed_line_is(monkeypatch, capsys) -> None:
+    """gc typed it and no turn was seen to be given it: the receipt says more
+    than that nobody knows."""
+    mod = _mod()
+    at = "2026-12-24T08:00:00Z"
+    typed = {"session": "ollie", "status": "pending", "posted_at": at, "typed_at": at, "retry_at": at}
+    for n, (name, fields) in enumerate({
+        "a": {"detail": "typed_not_read_yet", "at_session": True},
+        "b": {"detail": "typed_not_read_yet"},
+        "c": {"detail": "waits_in_gcs_queue"},
+        "d": {"detail": "typed_and_the_transcript_is_silent", "at_session": True},
+    }.items()):
+        _receipt(mod, name, minutes=90 - n, targets={"s ollie": {**typed, **fields}})
+    _receipt(mod, "e", minutes=10, status="delivered", mention_only_pending=[
+        {"session_id": "m1", "typed_at": at, "typed_into": "one"}])
+    assert mod.main(["company-status", "--open"]) == 0
+    assert [o["state"] for o in json.loads(capsys.readouterr().out)["open"]] == [
+        "typed into a live session, not read yet",
+        "typed, no live session is known to have it",
+        "waits in gc's own queue",
+        "typed into a live session that writes no transcript",
+        "typed, not read yet",
+    ]
+
+
 def test_company_status_open_never_says_nothing_when_it_cannot_tell(monkeypatch, capsys) -> None:
     mod = _mod()
     assert mod.main(["company-status", "--open"]) == 1  # no receipts folder at all

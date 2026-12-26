@@ -332,8 +332,8 @@ func TestCompanyAsyncStreamDisconnectRecoversWithoutRepost(t *testing.T) {
 	if pending.Status != ingressStatusRouting {
 		t.Fatalf("status after stream disconnect = %q, want routing", pending.Status)
 	}
-	if pending.AckState != ackStateEyes {
-		t.Fatalf("ack state after 202 + disconnect = %q, want eyes", pending.AckState)
+	if pending.AckState != ackStateNone {
+		t.Fatalf("ack state after 202 + disconnect = %q, want none: nobody knows yet that a session has the line", pending.AckState)
 	}
 	calls, _ := spy.snapshot()
 	for _, call := range calls {

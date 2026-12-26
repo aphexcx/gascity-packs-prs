@@ -196,6 +196,9 @@ type companyGateway struct {
 	// (SLACK_COMPANY_VISIBLE_ACKS). Off by default; all ack traffic is
 	// best-effort, asynchronous inside the delivery worker, and never changes
 	// receipt status or counts as a delivery failure.
+	// assumeRead takes gc's success for a read line. Only tests set it, whose
+	// fake gc keeps no transcript.
+	assumeRead  bool
 	visibleAcks bool
 
 	// reactHook performs one visible-ack reaction (add/remove) over the
@@ -865,10 +868,7 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		defer lock.release()
 	}
 
-	// Visible-ack admission hook (config-gated, best-effort): the first
-	// delivery attempt puts 👀 on the origin message. Never blocks or fails
-	// delivery, never changes receipt status.
-	g.applyAdmissionAck(r)
+	g.checkAckActor(r)
 
 	dir := g.dirStore.Snapshot()
 	room, ok := dir.RoomByChannel(origin.TeamID, origin.ChannelID)
@@ -1178,8 +1178,9 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 		}
 		switch result.disposition {
 		case postDelivered:
-			td.Status = companyTargetDelivered
-			td.Detail = ""
+			if g.takeSuccess(r, "company", &td); td.arrived() {
+				g.showArrived(r)
+			}
 			if guard.sleeping && g.sessionAsleepNow(td.City, td.Session) {
 				// The synchronous response or correlated event confirmed delivery, but
 				// the wake did not take and the session is still asleep. Keep the
@@ -1846,7 +1847,7 @@ func (g *companyGateway) healSessionMissing(r *IngressReceipt, room *CompanyRoom
 		old := td.Session
 		td.Session = session
 		td.City = city
-		td.BehindCut = false // the other session had the copy
+		td.forgetSession() // the other session had the copies
 		td.IdempotencyKey = companyIdempotencyKey(r.ID, session)
 		td.Detail = companyDetailSessionMissing // stays guard-held → swept on the 60s cadence
 		g.targetReresolved.Add(1)
@@ -2221,6 +2222,7 @@ func (g *companyGateway) parkWithRecovery(r *IngressReceipt, reason string) {
 		log.Printf("company: correlation park exhausted receipt=%s attempts=%d -> terminal", r.ID, attempts)
 		if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 			cur.Status = ingressStatusFailed
+			g.oweFailureAck(cur)
 			cur.Reason = companyReasonRecoveryExhausted
 			cur.RecoveryReason = reason
 			cur.RecoveryAttempts = attempts

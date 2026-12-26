@@ -11,8 +11,9 @@ import (
 
 // company_acks.go — the config-gated visible-ack reactions (Slack company-rooms
 // Phase 3b). The switchboard token (which already owns admission and the receipt
-// lifecycle and carries reactions:write) puts a 👀 on the origin message at the
-// first delivery attempt and converts it to ✅ / ⚠️ / removes it at the terminal
+// lifecycle and carries reactions:write) puts a 👀 on the origin message when a
+// live session has it, in its queue or in a turn, and converts it to ✅ / ⚠️ /
+// removes it at the terminal
 // transition, keyed off the durable AckState cursor so redrives are idempotent.
 // All ack traffic is best-effort, runs inside the delivery worker (never the
 // HTTP admission handler), never changes receipt status, and never counts as a
@@ -22,6 +23,10 @@ import (
 const (
 	ackStateNone = ""
 	ackStateEyes = "eyes"
+	// ackStateUnseen is the cursor of a line that failed before any live session
+	// had it: it has no 👀, and still owes the reply and the ⚠️. It is committed
+	// with the failure, so that a crash or a failed reply does not lose them.
+	ackStateUnseen = "unseen"
 	// ackStateWarned is the durable intermediate cursor on the terminal-failed
 	// path: the one threaded failure reply has been posted, and only the ⚠️
 	// reaction remains. Committed in the same Update that records the successful
@@ -82,32 +87,52 @@ func (g *companyGateway) hasReactHook() bool {
 	return g.reactHookTok != nil || g.reactHook != nil
 }
 
-// applyAdmissionAck runs the "" → eyes hook on the first delivery attempt for a
-// receipt whose AckState is still empty. Idempotent across redrives (the
-// AckState guard), gated on SLACK_COMPANY_VISIBLE_ACKS, never blocks delivery.
-// The ack actor's token is chosen per receipt (switchboard for rooms, owner
-// agent for DMs); a DM whose owner token is missing degrades silently.
-func (g *companyGateway) applyAdmissionAck(r *IngressReceipt) {
-	if g == nil || !g.visibleAcks || !g.hasReactHook() || r == nil {
+// checkAckActor counts, at the first delivery attempt, a DM whose owner token is
+// missing: its acks degrade (noteDMAckDegraded).
+func (g *companyGateway) checkAckActor(r *IngressReceipt) {
+	if !g.visibleAcks || !g.hasReactHook() || r.AckState != ackStateNone {
 		return
 	}
-	if r.AckState != ackStateNone {
-		return
+	if _, ok := g.ackActorToken(r); !ok {
+		g.noteDMAckDegraded(r)
+	}
+}
+
+// placeEyes puts the 👀 on the message of a line that a live session has, in its
+// queue or in a turn (gp-stu6i): the person sees that it arrived, also when the
+// session is in a long turn. It returns the receipt's new AckState, or "" when
+// nothing changed, and does not write the receipt. Idempotent (the AckState
+// guard), gated on SLACK_COMPANY_VISIBLE_ACKS, never blocks delivery. The ack
+// actor's token is chosen per receipt (switchboard for rooms, owner agent for
+// DMs). A call Slack did not take is made again with the next look.
+func (g *companyGateway) placeEyes(r *IngressReceipt) string {
+	if !g.visibleAcks || !g.hasReactHook() || r.AckState != ackStateNone {
+		return ""
 	}
 	token, ok := g.ackActorToken(r)
 	if !ok {
-		g.noteDMAckDegraded(r) // DM owner token missing → acks degrade, but COUNTED
-		return
+		return ""
 	}
 	switch g.react(token, "reactions.add", r.Origin.ChannelID, r.Origin.TS, ackEmojiEyes) {
 	case ackSuccess:
-		g.commitAckState(r, ackStateEyes)
+		return ackStateEyes
 	case ackDegrade:
-		log.Printf("company: visible-ack admission degraded receipt=%s (no further ack calls)", r.ID)
-		g.commitAckState(r, ackStateDegraded)
-	case ackUnchanged:
-		// ratelimited / transient: leave AckState "" so the next attempt retries.
+		log.Printf("company: visible-ack eyes degraded receipt=%s (no further ack calls)", r.ID)
+		return ackStateDegraded
 	}
+	return ""
+}
+
+// showArrived places the 👀 and records it.
+func (g *companyGateway) showArrived(r *IngressReceipt) {
+	if state := g.placeEyes(r); state != "" {
+		g.commitAckState(r, state)
+	}
+}
+
+// arrived reports a target that a live session has.
+func (td TargetDelivery) arrived() bool {
+	return td.Status == companyTargetDelivered || (td.typed() && td.AtSession)
 }
 
 // applyTerminalAck runs the eyes → check/warn/remove hook when a receipt reaches
@@ -119,8 +144,10 @@ func (g *companyGateway) applyTerminalAck(r *IngressReceipt) {
 		return
 	}
 	// "eyes" is the pre-terminal cursor; "warned" is the terminal-failed
-	// intermediate (reply posted, ⚠️ reaction still pending). Both are healable.
-	if r.AckState != ackStateEyes && r.AckState != ackStateWarned {
+	// intermediate (reply posted, ⚠️ reaction still pending), and "unseen" that of
+	// a failed line without 👀. All are healable.
+	unseen := r.AckState == ackStateUnseen && r.Status == ingressStatusFailed
+	if r.AckState != ackStateEyes && r.AckState != ackStateWarned && !unseen {
 		return
 	}
 	token, ok := g.ackActorToken(r)
@@ -137,16 +164,18 @@ func (g *companyGateway) applyTerminalAck(r *IngressReceipt) {
 		// 👀 → ⚠️ plus EXACTLY ONE concise switchboard reply into the message's
 		// thread root (entity-escaped, no live mentions). The reply is posted at
 		// most once, guarded by the durable "warned" cursor: it is sent only on
-		// the first terminal transition (AckState=="eyes") and the cursor advances
+		// the first terminal transition (AckState "eyes" or "unseen") and the cursor advances
 		// to "warned" in the same Update that records the successful post, so a
 		// sweep-heal re-run for a rate-limited ⚠️ add (AckState=="warned") retries
 		// only the reaction, never the reply. The sole re-post window is a crash
 		// between the reply POST and the warned commit — the same narrow
 		// at-most-once window the receipt lifecycle already tolerates.
-		g.react(token, "reactions.remove", r.Origin.ChannelID, r.Origin.TS, ackEmojiEyes)
-		if r.AckState == ackStateEyes {
+		if !unseen {
+			g.react(token, "reactions.remove", r.Origin.ChannelID, r.Origin.TS, ackEmojiEyes)
+		}
+		if r.AckState != ackStateWarned {
 			if !g.postFailureReply(r, token) {
-				// Reply POST failed (transient/unknown): leave "eyes" so the next
+				// Reply POST failed (transient/unknown): leave the cursor so the next
 				// sweep retries the reply before any ⚠️. Never advance the cursor
 				// or apply the reaction on a receipt with no posted reply.
 				return
@@ -158,6 +187,14 @@ func (g *companyGateway) applyTerminalAck(r *IngressReceipt) {
 		// A green check on a message that woke nobody would misreport — remove
 		// the 👀 only; the remove outcome drives the cursor.
 		g.settleTerminalAck(r, g.react(token, "reactions.remove", r.Origin.ChannelID, r.Origin.TS, ackEmojiEyes))
+	}
+}
+
+// oweFailureAck marks a failed receipt whose message never got the 👀, in the
+// commit that records the failure.
+func (g *companyGateway) oweFailureAck(cur *IngressReceipt) {
+	if g.visibleAcks && cur.Status == ingressStatusFailed && cur.AckState == ackStateNone {
+		cur.AckState = ackStateUnseen
 	}
 }
 

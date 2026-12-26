@@ -83,7 +83,15 @@ func TestLineWithUnknownEndThatDidNotLandIsTriedAgain(t *testing.T) {
 // nothing. The line is not posted again, and after ten minutes it stands on
 // the record as unknown and holds no newer line back.
 func TestLineWithUnknownEndAndNoProofIsNotPostedAgain(t *testing.T) {
-	for _, transcript := range []string{"unreadable", "starts later"} {
+	// posts and end of line one, and of line two: gc calls it a success, and it
+	// is typed at once, but where no transcript can be read nobody may say that
+	// a turn was given it (gp-stu6i).
+	for transcript, want := range map[string]struct {
+		posts        int
+		older, newer string
+	}{
+		"unreadable": {2, ingressStatusFailed, ingressStatusRouting},
+	} {
 		t.Run(transcript, func(t *testing.T) {
 			gc, srv := newPasteGC(t, func(n int, _, _ string) string {
 				if n == 1 {
@@ -107,19 +115,63 @@ func TestLineWithUnknownEndAndNoProofIsNotPostedAgain(t *testing.T) {
 				h.sweepAfter(time.Minute)
 			}
 			r, _ := h.receipts.Get(older)
-			if r.Status != ingressStatusFailed {
-				t.Fatalf("older = %q, want failed", r.Status)
+			if r.Status != want.older {
+				t.Fatalf("older = %q, want %s", r.Status, want.older)
 			}
 			for _, td := range r.Targets {
 				if !strings.HasPrefix(td.Detail, "unknown: ") {
 					t.Fatalf("detail = %q, want it to say unknown", td.Detail)
 				}
 			}
-			if got := h.status(t, newer); got != ingressStatusDelivered {
-				t.Fatalf("newer = %q, want delivered", got)
+			if got := h.status(t, newer); got != want.newer {
+				t.Fatalf("newer = %q, want %s", got, want.newer)
 			}
-			if posts, landed := gc.counts(); posts != 2 || landed != 1 {
+			if posts, landed := gc.counts(); posts != want.posts || landed != 1 {
 				t.Fatalf("posts=%d landed=%d, want one post for each line and only the newer one landed", posts, landed)
+			}
+		})
+	}
+}
+
+// A transcript that begins after the post belongs to the next conversation of the
+// session. When it began after gc's own limit, a post with no known end went to the
+// one before it, and the line is posted to the new one at once. When it began
+// earlier, the post can stand in its queue: the line waits for the end of a turn, is
+// kept meanwhile, and is posted then. Both copies say that there may be another.
+func TestLineWithUnknownEndGoesToTheNextConversationOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		after  time.Duration
+		atOnce bool
+	}{"after gc's limit": {6 * time.Minute, true}, "within gc's limit": {time.Minute, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			gc, srv := newPasteGC(t, func(n int, _, _ string) string { return map[bool]string{true: "timeout|"}[n == 1] })
+			gc.drop = func(n int) bool { return n == 1 }
+			h := newPersonRetryHarness(t, srv.URL, gc)
+			gc.typedAway(2)
+			gc.gone = true
+			origin := h.say(t, "order twelve more")
+			h.advance(tc.after)
+			gc.handoff(h.now())
+			for i := 0; i < 30; i++ {
+				h.sweepAfter(time.Minute)
+			}
+			if posts, _ := gc.counts(); (posts == 2) != tc.atOnce || posts > 2 {
+				t.Fatalf("posts = %d behind the first turn, want the second one at once: %t", posts, tc.atOnce)
+			}
+			if got := h.status(t, origin); got != ingressStatusRouting {
+				t.Fatalf("receipt = %q, want routing: nobody read it yet, and it is not given up", got)
+			}
+			gc.endTurn(h.now())
+			for i := 0; i < 4; i++ {
+				h.sweepAfter(time.Minute)
+			}
+			posts, _ := gc.counts()
+			if !tc.atOnce && posts != 2 {
+				t.Fatalf("posts = %d after the turn ended, want 2", posts)
+			}
+			if !strings.Contains(gc.posts[1], "You may have this already") {
+				t.Fatalf("the second copy does not say that there may be another: %q", strings.SplitN(gc.posts[1], "\n", 3)[1])
 			}
 		})
 	}

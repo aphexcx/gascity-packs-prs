@@ -317,7 +317,7 @@ func decodeCompanyMessageEvent(data, requestID string) (companyPostResult, bool)
 // finishTargets ends one delivery pass: it waits for the results of the
 // accepted posts, records every target and follows up on what was recorded.
 func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) deliverOutcome {
-	g.awaitResults(r, surface, hydration, results, removeKeys, awaiting, sleeping)
+	eyes := g.awaitResults(r, surface, hydration, results, removeKeys, awaiting, sleeping)
 	now := g.now()
 	for k, td := range results {
 		results[k] = g.leaveTarget(r, td, now)
@@ -333,6 +333,10 @@ func (g *companyGateway) finishTargets(r *IngressReceipt, surface string, hydrat
 			mergeCompanyTargetResult(cur.Targets, k, v)
 		}
 		cur.Status, cur.Reason = computeReceiptStatus(cur.Targets)
+		if eyes != "" && cur.AckState == ackStateNone {
+			cur.AckState = eyes
+		}
+		g.oweFailureAck(cur)
 		cur.NoticeDue = g.owesNotice(cur, now)
 	}); err != nil {
 		log.Printf("%s: finalize %s: %v", surface, r.ID, err)
@@ -370,8 +374,9 @@ func (g *companyGateway) leaveTarget(r *IngressReceipt, td TargetDelivery, now t
 // awaitResults waits for all accepted posts side by side. It ends when a line
 // of this pass is due for its next step, or the sweep for the next look for its
 // session, or that step would wait for the others too. They stay accepted, and the
-// next pass asks again.
-func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) {
+// next pass asks again. It puts the 👀 on the message as soon as one session has the
+// line, and returns the AckState that the end of the pass records.
+func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, hydration companyHydration, results map[string]TargetDelivery, removeKeys map[string]bool, awaiting []string, sleeping map[string]bool) (eyes string) {
 	if len(awaiting) > 0 {
 		g.recordLeft(r, surface, hydration, results, removeKeys)
 	}
@@ -394,9 +399,13 @@ func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, hydrati
 		defer stop()
 	}
 	done := make(chan settled, len(awaiting))
+	line := *r // recordLeft writes r while a look for the line goes on
 	for _, key := range awaiting {
 		go func(td TargetDelivery) {
 			result := g.settleCompanyAsyncTarget(ctx, &td)
+			if result.disposition == postDelivered {
+				g.takeSuccess(&line, surface, &td)
+			}
 			done <- settled{key, td, result}
 		}(results[key])
 	}
@@ -421,8 +430,12 @@ func (g *companyGateway) awaitResults(r *IngressReceipt, surface string, hydrati
 			log.Printf("%s: async delivery failed receipt=%s session=%s request=%q detail=%q", surface, r.ID, td.Session, td.RequestID, s.result.detail)
 		}
 		results[s.key] = td
+		if eyes == "" && td.arrived() {
+			eyes = g.placeEyes(r)
+		}
 		if open > 0 {
 			g.recordLeft(r, surface, hydration, results, removeKeys)
 		}
 	}
+	return eyes
 }

@@ -137,6 +137,7 @@ func newSeatPublishFixture(
 		dispatchSem:           make(chan struct{}, 4),
 	}
 	gw := newCompanyGateway(cfg, dirStore, bindStore, nil)
+	gw.assumeRead = true // these fakes of gc keep no transcript: a lane would look for its line for ever
 	cfg.companyGateway = gw
 	return seatPublishFixture{
 		cfg:     cfg,
@@ -1438,6 +1439,7 @@ func TestPeerBot_DirectorySeatAppTaggingSwitchboardIsDropped(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg.companyGateway = newCompanyGateway(cfg, dirStore, &companyBindingsStore{}, nil)
+			cfg.companyGateway.assumeRead = true
 
 			text := tagOfOurBot("checking in from seat app")
 			env := peerBotEnvelope(t, "message", "Ev-seat-tag", "C_OUTSIDE", "100.9", "100.1", text, tc.botID, tc.declaredApp)

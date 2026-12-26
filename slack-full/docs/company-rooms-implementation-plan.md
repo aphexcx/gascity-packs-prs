@@ -1192,9 +1192,12 @@ counts as delivery failure.
 Lifecycle hooks in `deliverReceipt`, keyed off the durable `AckState`
 cursor so redrives are idempotent:
 
-1. First delivery attempt for a receipt with `AckState == ""` →
+1. A live session has the line, in its queue or in a turn (gp-stu6i; it
+   was the first delivery attempt before), with `AckState == ""` →
    `reactions.add eyes` on the origin message; success or
-   `already_reacted` → `AckState: "eyes"`.
+   `already_reacted` → `AckState: "eyes"`. A receipt that fails before
+   that is committed with `AckState: "unseen"` and goes on at 3 without
+   the removal.
 2. Terminal `delivered` → `reactions.remove eyes` (best-effort) +
    `reactions.add white_check_mark`; → `AckState: "done"`.
 3. Terminal `failed` → the concise switchboard reply into the

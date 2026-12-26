@@ -239,9 +239,19 @@ type TargetDelivery struct {
 	MayBeInPane bool      `json:"may_be_in_pane,omitempty"`
 	Unsure      bool      `json:"unsure,omitempty"`
 	BehindCut   bool      `json:"behind_cut,omitempty"`
+	// TypedAt: gc typed the text of the last post, and the session's transcript
+	// has not shown it yet. TypedInto names the conversation it was typed to.
+	// AtSession: a live conversation was at the pane when the line was last looked
+	// for, so the line stands in its queue. EarlierSession: gc typed a copy
+	// before that this conversation or an earlier one may have (company_typed.go). PastQueue: see lineLook.
+	TypedAt        time.Time `json:"typed_at,omitzero"`
+	TypedInto      string    `json:"typed_into,omitempty"`
+	AtSession      bool      `json:"at_session,omitempty"`
+	EarlierSession bool      `json:"earlier_session,omitempty"`
+	PastQueue      string    `json:"past_queue,omitempty"`
 	// Waited: a person's line could not go to the session when it came. It stood
 	// behind an older one, or a try of it did not get it there. From then on it
-	// holds the newer lines until its end is known, also while gc has a post of
+	// holds the newer lines until it is typed or its end is known, also while gc has a post of
 	// it (holdsNewerLines). A line that went out at once holds nothing in that
 	// time: most land, and each would add gc's whole answer time to the next.
 	Waited bool `json:"waited,omitempty"`
@@ -364,7 +374,7 @@ type IngressReceipt struct {
 	RecoveryNextAt   time.Time `json:"recovery_next_at,omitzero"`
 	RecoveryReason   string    `json:"recovery_reason,omitempty"`
 	// AckState is the visible-ack cursor (Phase 3b, config-gated):
-	// "" | "eyes" | "done" | "degraded". Cosmetic — the durable receipt, not
+	// "" | "eyes" | "unseen" | "warned" | "done" | "degraded". Cosmetic — the durable receipt, not
 	// the emoji, stays authoritative, so an ack failure never changes status.
 	AckState string `json:"ack_state,omitempty"`
 	// MentionOnlyDelivered lists the mention-only sessions OUTSIDE company
@@ -423,9 +433,22 @@ type MentionOnlyPendingTarget struct {
 	NotThere bool `json:"not_there,omitempty"`
 	// BehindCut: see TargetDelivery.BehindCut.
 	BehindCut bool `json:"behind_cut,omitempty"`
+	// TypedAt, TypedInto and PastQueue: see TargetDelivery. Told: the mail about the line
+	// that is not read yet went out.
+	TypedAt   time.Time `json:"typed_at,omitzero"`
+	TypedInto string    `json:"typed_into,omitempty"`
+	PastQueue string    `json:"past_queue,omitempty"`
+	Told      bool      `json:"told,omitempty"`
 	// Run is the run of the adapter that wrote the entry. A line of this run
 	// is still the lane's, so nobody has to look for it.
 	Run string `json:"run,omitempty"`
+}
+
+// take puts on record what the lane knows about its line now.
+func (pt *MentionOnlyPendingTarget) take(o *mentionOnlyOpen) {
+	if o != nil {
+		pt.TypedAt, pt.TypedInto, pt.PastQueue, pt.Told = o.typedAtOrZero().UTC(), o.typedInto, o.pastQueue, o.told
+	}
 }
 
 // NewIngressReceiptStore opens (creating if needed) the receipt directory
@@ -905,7 +928,7 @@ func (s *IngressReceiptStore) SweepAndPending(retention time.Duration) (pending,
 			// visible-ack cursor for in-pass healing (fold of the former
 			// TerminalAcksNeedingHeal second scan).
 			live[r.ID] = true
-			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.NoticeDue {
+			if r.AckState == ackStateEyes || r.AckState == ackStateWarned || r.AckState == ackStateUnseen || r.NoticeDue {
 				healNeeded = append(healNeeded, r)
 			}
 			dmCounts.tally(r)      // survives the sweep → counted on the gauge
