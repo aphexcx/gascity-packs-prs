@@ -16,6 +16,7 @@ type shellCall struct {
 	// reads is a shell that runs what it is given to read, and given one with a
 	// here-document of its own.
 	reads, given bool
+	zsh          bool // it stands in zsh's reading of a script that bash reads in another way
 }
 
 // shellCalls splits a script into its commands as a shell does. A character in
@@ -26,11 +27,23 @@ type shellCall struct {
 // A script is without a leave, or shows what a leave printed, only where the reader
 // followed it to its end. Where it runs something that does not stand in it, such as a
 // file, a leave in one of its texts is a call too. Where the reader may have lost its
-// place, each leave that the script shows is a call, and no output counts as seen.
+// place, each leave that the script shows is a call, and no output counts as seen. So it
+// is where bash and zsh read the script in two ways, and then the calls of both are given.
 func shellCalls(script string) []shellCall {
-	r := shellReader{}
+	bash, zsh := shellReader{}, shellReader{zsh: true, differs: true}
+	calls := bash.read(script)
+	if bash.differs {
+		for _, c := range zsh.read(script) {
+			c.zsh = true
+			calls = append(calls, c)
+		}
+	}
+	return calls
+}
+
+func (r *shellReader) read(script string) []shellCall {
 	r.script(script, false)
-	own, lost := len(r.calls), r.lost
+	own, lost := len(r.calls), r.lost || r.differs
 	if r.runsTexts || lost {
 		for deep, read := 0, 0; deep < deepestText; deep++ {
 			texts := r.texts[read:]
@@ -68,6 +81,13 @@ type shellReader struct {
 	runsTexts, runsOthers bool
 	goesOn                bool // it goes on without commands that && or || joins
 	lost                  bool // the reader may have lost its place
+	// zsh is a reader that takes a script as zsh does where bash does not. differs says
+	// that the script has such a place.
+	zsh, differs bool
+	// guessing is a reader of words that can be a command, and need not be one. guessed
+	// is how many it read so.
+	guessing bool
+	guessed  int
 }
 
 // scriptPlace is where a reader is in one script.
@@ -76,11 +96,12 @@ type scriptPlace struct {
 	at          int
 	first, line int // its first call, and the first one of the present line
 	heredocs    []heredoc
-	hidden      bool // an exec sent all output from here on elsewhere
+	waiting     []shellFunction // those that ended in a line before the texts that it announced
+	hidden      bool            // an exec sent all output from here on elsewhere
 }
 
-// shellFunction is a function and its body: the calls from from up to to, or to the
-// end as long as to is negative.
+// shellFunction is a function and its body, or a part of it: the calls from from up to
+// to, or to the end as long as to is negative.
 type shellFunction struct {
 	name             string
 	from, to, braces int
@@ -94,8 +115,8 @@ type heredoc struct {
 }
 
 // deepestShell is how far one script in another is followed, and deepestText one text
-// in another.
-const deepestShell, deepestText = 50, 3
+// in another. mostGuessed is how many words are read again as commands that they can be.
+const deepestShell, deepestText, mostGuessed = 50, 3, 10_000
 
 var (
 	// shellRuns are the words of the shell before a command, and shellRunners the
@@ -111,7 +132,8 @@ var (
 	// toOutput matches what stands behind a > that goes to another stream of the
 	// script's own output, as in 2>&1, which hides nothing.
 	toOutput = regexp.MustCompile("^&[12](?:[\\s;&|<>()]|$)")
-	number   = regexp.MustCompile(`^\.?\d`)
+	// number matches what is a value and never a command, so also each limit of timeout.
+	number = regexp.MustCompile(`(?i)^(?:\+?\.?\d|inf(?:inity)?$)`)
 
 	inBackticks = regexp.MustCompile("^(?s:[^`\\\\]|\\\\.)*")
 	escaped     = regexp.MustCompile("\\\\([$`\\\\])")
@@ -398,7 +420,8 @@ func (r *shellReader) quoted(end byte, word []byte) []byte {
 }
 
 // expansion reads on behind a ${ up to its end. Shells differ in what a brace is in
-// it, and a single quote when it stands in double quotes.
+// it. When it stands in double quotes, a single quote and a $' begin a text for bash,
+// whatever the operator before them, and for zsh they are characters like others.
 func (r *shellReader) expansion(word []byte, quoted bool) []byte {
 	word = append(word, "${"...)
 	if r.depth >= deepestShell || (r.at < len(r.src) && strings.IndexByte(" \t\n|", r.src[r.at]) >= 0) {
@@ -419,10 +442,14 @@ func (r *shellReader) expansion(word []byte, quoted bool) []byte {
 		case c == '{', (c == '<' || c == '>') && r.next('('):
 			r.lost = true
 			word = append(word, r.src[from:r.at]...)
+		case c == '$' && r.next('{'):
+			word = r.expansion(word, quoted)
+		case quoted && r.zsh && (c == '\'' || strings.HasPrefix(r.src[from:], "$'")):
+			word = append(word, c)
 		default:
 			word = r.part(c, word)
 			if quoted && (c == '\'' || strings.HasPrefix(r.src[from:], "$'")) {
-				r.lost = r.lost || strings.ContainsAny(r.src[from+1:r.at], "}\"`$(")
+				r.differs = r.differs || strings.ContainsAny(r.src[from+1:r.at], "}\"`$(")
 			}
 		}
 	}
@@ -477,9 +504,9 @@ func (r *shellReader) heredoc() heredoc {
 }
 
 // skipHeredocs goes on behind the texts that a line announced. A shell in that line
-// runs them.
+// runs them, and a function that ended in it holds them too.
 func (r *shellReader) skipHeredocs() {
-	run, unseen := false, false
+	run, unseen, first := false, false, len(r.calls)
 	for _, c := range r.calls[r.line:] {
 		run, unseen = run || c.reads, unseen || (c.reads && c.unseen)
 	}
@@ -495,6 +522,7 @@ func (r *shellReader) skipHeredocs() {
 			outer := r.scriptPlace
 			r.scriptPlace = scriptPlace{src: text, first: from, line: from}
 			r.quoted(0, nil)
+			r.skipHeredocs() // what is announced in it
 			r.scriptPlace, text = outer, unescaped(text)
 		}
 		if run {
@@ -504,7 +532,11 @@ func (r *shellReader) skipHeredocs() {
 		}
 		r.texts, r.shown = append(r.texts, text), append(r.shown, shownIn(text)...)
 	}
-	r.heredocs, r.line = nil, len(r.calls)
+	for _, f := range r.waiting {
+		f.from, f.to = first, len(r.calls)
+		r.functions = append(r.functions, f)
+	}
+	r.heredocs, r.waiting, r.line = nil, nil, len(r.calls)
 }
 
 // upTo reads the text of a here-document and its last line.
@@ -533,7 +565,10 @@ words:
 		switch name := path.Base(w[0]); {
 		case slices.Contains(shellRunners, name):
 			call.unseen = call.unseen || name == "timeout" // it can end before it says a word
-			w = behindRunner(w[1:], name == "timeout")
+			behind := w[1:]
+			command, others, texts := behindRunner(behind)
+			r.perhaps(behind, others, texts)
+			w = command
 		case isShellEnvAssignment(w[0]):
 			_, value, _ := strings.Cut(w[0], "=")
 			r.texts = append(r.texts, value)
@@ -597,6 +632,9 @@ func (r *shellReader) brace(word string) {
 		for i, f := range r.functions {
 			if f.to < 0 && f.braces == r.braces {
 				r.functions[i].to = len(r.calls)
+				if len(r.heredocs) > 0 {
+					r.waiting = append(r.waiting, f)
+				}
 			}
 		}
 	}
@@ -629,40 +667,77 @@ func (r *shellReader) hideFunctions() {
 
 // behindRunner gives the command in the words behind a program that runs one. Flags
 // and values of that program can stand before it. Where a word can be such a value or
-// the command, a call with which the session leaves is the command, or else a shell.
-// value tells whether the first word can be a value.
-func behindRunner(words []string, value bool) []string {
-	first, shell := -1, -1
+// the command, a call with which the session leaves is the command, or else another
+// such program, or a shell; others are what else can be it, and texts what can be a
+// script by itself.
+func behindRunner(words []string) (command []string, others [][]string, texts []string) {
+	value := false // the next word can be the value of a flag
 	for i, word := range words {
 		if c := (shellCall{words: words[i:]}); leavesConversation(c) || claimsOrLeaves(c) {
-			return c.words
+			return c.words, nil, nil
 		}
-		if name := path.Base(word); shell < 0 && (slices.Contains(shells, name) || slices.Contains(shellRunners, name)) {
-			shell = i
-		}
+		text := strings.ContainsAny(word, " \t\n")
 		switch {
 		case strings.HasPrefix(word, "-"):
+			if _, said, given := strings.Cut(word, "="); text && given && strings.HasPrefix(word, "--") {
+				texts = append(texts, said)
+			} else if text {
+				texts = append(texts, strings.TrimLeft(word, "-iv0S")) // env -S'...'
+			}
 			value = !strings.Contains(word, "=")
 			continue
 		case number.MatchString(word) || isShellEnvAssignment(word):
+			if value && text {
+				texts = append(texts, word)
+			}
 			value = false
 			continue
 		}
-		if first < 0 {
-			first = i
+		if slices.Contains(shellRunners, path.Base(word)) {
+			return words[i:], others, texts // what stands behind it is read from there on
 		}
+		others = append(others, words[i:])
 		if !value && !strings.HasPrefix(word, "$") {
 			break
 		}
 		value = false
 	}
-	if shell >= 0 {
-		return words[shell:]
+	if len(others) == 0 {
+		return nil, nil, texts
 	}
-	if first >= 0 {
-		return words[first:]
+	pick := max(0, slices.IndexFunc(others, func(w []string) bool { return slices.Contains(shells, path.Base(w[0])) }))
+	return others[pick], slices.Concat(others[:pick], others[pick+1:]), texts
+}
+
+// perhaps reads the words behind a program that runs one of them where nothing says
+// which: others for what leaves in them as a command, and each text among them, and
+// texts, as a script.
+func (r *shellReader) perhaps(words []string, others [][]string, texts []string) {
+	if r.guessing || len(others)+len(texts) == 0 {
+		return // while it guesses, the words are among those that are read already
 	}
-	return nil
+	for _, other := range others {
+		r.guessed += len(other)
+	}
+	if r.guessed > mostGuessed {
+		r.lost = true
+		return
+	}
+	from := len(r.calls)
+	r.guessing = true
+	for _, other := range others {
+		r.add(shellCall{words: other, unseen: true}, "")
+	}
+	r.guessing = false
+	for _, word := range words {
+		if len(others) > 0 && strings.ContainsAny(word, " \t\n") {
+			texts = append(texts, word)
+		}
+	}
+	for _, text := range texts {
+		r.script(text, true)
+	}
+	r.onlyLeaves(from)
 }
 
 // givenToShell tells what a call has a shell run: the words that can be a script, as
@@ -672,6 +747,9 @@ func givenToShell(w []string) (scripts []string, reads, file, other bool) {
 	name, args := path.Base(w[0]), w[1:]
 	switch {
 	case w[0] == "eval" || w[0] == "trap":
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
 		return []string{strings.Join(args, " ")}, false, false, false
 	case w[0] == "." || w[0] == "source":
 		args = args[:min(1, len(args))]
@@ -681,26 +759,34 @@ func givenToShell(w []string) (scripts []string, reads, file, other bool) {
 		other = !slices.Contains(runNothing, name)
 		return nil, other && strings.ContainsAny(w[0], " \n"), other && strings.Contains(w[0], "/"), other
 	}
-	text, value := false, false
+	// The shell's own flags end at a -- and at the first word that is neither one nor
+	// the value of one. What stands behind them is for the script, whatever it looks like.
+	flags, text, value, named := true, false, false, false
 	for _, arg := range args {
 		switch {
-		case strings.HasPrefix(arg, "--"):
-			value = false
-		case strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+"):
+		case flags && (arg == "--" || arg == "-"):
+			flags = false
+		case flags && strings.HasPrefix(arg, "--"):
+			value = arg == "--rcfile" || arg == "--init-file"
+			file = file || value
+		case flags && (strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+")):
 			text, reads, value = text || strings.Contains(arg, "c"), reads || strings.Contains(arg, "s"), strings.ContainsAny(arg, "oO")
 		case text:
-			scripts = append(scripts, arg)
+			if !strings.HasPrefix(arg, "-") {
+				scripts, flags = append(scripts, arg), false
+			}
 		case value:
 			value = false
 		default:
-			file = true
+			flags, named = false, true
 		}
 	}
+	file = file || named
 	if text {
-		return scripts, false, false, false
+		return scripts, reads, file, false
 	}
-	if strings.HasPrefix(w[0], "$") && file {
+	if strings.HasPrefix(w[0], "$") && named {
 		return nil, false, true, true
 	}
-	return nil, reads || !file, file, false
+	return nil, reads || !named, file, false
 }

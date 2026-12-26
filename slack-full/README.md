@@ -803,7 +803,9 @@ given it and then did one of two things:
   is none either, when the command ran to its end and its output, which would show
   gc's words, has none of them. Where a command cannot be followed to its end, may run
   a text that it holds, or keeps gc's words from its output, each leave that it shows
-  counts as run, so that a line rather comes a second time than is lost. The closing
+  counts as run, so that a line rather comes a second time than is lost. bash and zsh
+  read an apostrophe in a double-quoted `${ }` in two ways, and there what either of
+  them reads counts. The closing
   word that most sessions say after they began to leave answers nothing.
 - It ran `gc slack reply-current`, `publish`, `publish-to-channel` or `upload` with
   the line's own reference or timestamp, and Slack took it. On the mention-only road
@@ -822,6 +824,14 @@ gc gave no answer, or whose answer named no session. With `SLACK_ACKED_DELIVERY`
 its ledger posts what it still owes when the next conversation starts, before anybody
 looks. The last look before a dead letter does not ask either, so an adapter that was
 down for the whole wait can mail a loss first and correct it a moment later.
+
+This reading is measured against the commands that sessions really ran in 30 days:
+`adapter/testdata/real_commands.txt` holds their shell forms, how often each was run and
+what the adapter says of it, and
+`REAL_COMMANDS_FROM="$HOME/.claude/projects" go test -count=1 -timeout 1h -run TestMakeRealCommands .`
+in `adapter` makes it again. No command goes into it as it was typed, and no path, name, id,
+word of an output or line of a person, but only the shell's and gc's own words and a
+placeholder for each other one.
 
 A company bot's line keeps gc's word. So does every line for an agent other than
 Claude Code and Codex whose transcript gc serves without a single entry two minutes

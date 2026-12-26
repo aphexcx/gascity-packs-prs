@@ -187,6 +187,8 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 	result(inBlocks)["content"] = []map[string]any{{"type": "text", "text": slackReceipt}}
 	oddTool := saidEntry("tool_use", map[string]any{"type": "tool_use", "id": "x", "input": map[string]any{"command": 5}})
 	given := user("the line")
+	// bash takes these for one reply, to the second line, and zsh for two.
+	const twoReplies = "gc slack reply-current --body \"${A:-it's}\" --reply-to " + line + "; gc slack reply-current --body \"${B:-it's}\" --reply-to " + other
 	// recorded is a command of which Claude Code keeps something else than its end.
 	recorded := func(command, printed string, set map[string]any) []map[string]any {
 		ran := ranEntries(command, printed)
@@ -265,6 +267,10 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 		"a file for it":                    {append(say(given), ranEntries("gc slack upload --thread-ts "+line+" --file plan.pdf", slackReceipt)...), true},
 		"a file with its title in quotes":  {append(append(append(say(given), ranEntries("gc slack upload --file plan.pdf --title 'Q&A; one | two' --thread-ts "+line, slackReceipt)...), ranEntries(claimWork, claimSaysDrain)...), closing), true},
 		"a reply with its text in quotes":  {append(say(given), ranEntries("gc slack reply-current --body \"one\ntwo\" --reply-to="+line, slackReceipt)...), true},
+		"a reply with an it's in ${ }":     {append(say(given), ranEntries("gc slack reply-current --body \"${MSG:-it's ready}\" --reply-to "+line, slackReceipt)...), true},
+		"one in a ${ } of a ${ }":          {append(say(given), ranEntries("gc slack reply-current --body \"${MSG:-${ALT:-it's ready}}\" --reply-to "+line, slackReceipt)...), true},
+		"two with an it's in ${ }":         {append(say(given), ranEntries(twoReplies, slackReceipt+slackReceipt)...), true},
+		"two, of which one was sent":       {append(say(given), ranEntries(twoReplies, slackReceipt)...), false},
 		"a reply to another that names it": {append(say(given), ranEntries("gc slack reply-current --reply-to "+other+" --body 'Q&A; as in "+line+" above'", slackReceipt)...), false},
 		"a reply to another line":          {append(say(given), ranEntries("gc slack reply-current --reply-to "+other, slackReceipt)...), false},
 		"another's, and a note about it":   {append(say(given), ranEntries("gc slack reply-current --reply-to "+other+" --body-file a.md && gc handoff 'open: "+line+"'", slackReceipt)...), false},
@@ -436,6 +442,15 @@ var hiddenLeaves = []struct{ command, printed string }{
 	{"LEAVE='gc runtime drain-ack'; $LEAVE >/dev/null; echo done", "done"},
 	{"coproc gc runtime drain-ack; echo done", "done"},
 	{"cat > note.md <<EOF\n$(gc runtime drain-ack)\nEOF\necho done", "done"},
+	{"leave() { bash <<<'gc runtime drain-ack'; }; leave >/dev/null; echo done", "done"},
+	{"leave() { bash <<<'gc runtime drain-ack'; }\nleave >/dev/null; echo done", "done"},
+	{"cat <<EOF >/dev/null\n$(bash <<<'gc runtime drain-ack')\nEOF\necho done", "done"},
+	{"leave() { bash <<'EOF'; }\ngc runtime drain-ack\nEOF\nleave >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -c >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -clean >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nbash -c 'gc runtime drain-ack'\nEOF\nenv -u FOO \"$SHELL\" leave.sh >/dev/null; echo done", "done"},
+	{"cat > my.rc <<'EOF'\ngc runtime drain-ack\nEOF\nbash --rcfile my.rc -ic true >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\n\"$SHELL\" leave.sh -c >/dev/null; echo done", "done"},
 }
 
 // A leave whose own words could not reach the result was not passed by, so the
@@ -548,6 +563,22 @@ var spelledCalls = []struct {
 	{"gc -C /tmp/town runtime --quiet drain-ack >/dev/null", false},
 	{"sudo -u worker \\\n  " + claimWork, true},
 	{"sudo -u worker \\\n  gc gascity claim", true},
+	{`env -u FOO "$SHELL" -c '` + claimWork + `'`, true},
+	{`timeout -s TERM infinity ` + claimWork, true},
+	{`timeout --signal=TERM infinity gc handoff 'x'`, false},
+	{`timeout -k 5s infinity gc runtime drain-ack`, false},
+	{`timeout -s TERM 60 "$SHELL" -c 'gc handoff'`, false},
+	{`exec -a mysh "$SHELL" -c 'gc gascity claim'`, true},
+	{`env -S 'FOO=1 ` + claimWork + `'`, true},
+	{`env --split-string='` + claimWork + `'`, true},
+	{`env -S'gc handoff'`, false},
+	{`env "$SHELL" -c 'gc gascity claim' nice`, true},
+	{`timeout -s KILL 60 ssh box "bash -lc 'gc gascity claim'"`, true},
+	{`eval -- '` + claimWork + `'`, true},
+	{`trap -- 'gc runtime drain-ack' EXIT; echo done`, false},
+	{"cat <<EOF\n$(bash <<<'" + claimWork + "')\nEOF", true},
+	{"bash -s -- -c <<'EOF'\n" + claimWork + "\nEOF", true},
+	{"bash -s arg -c <<'EOF'\n" + claimWork + "\nEOF", true},
 }
 
 // What runs a call, and how a flag is written, does not hide the call.
@@ -587,6 +618,16 @@ var hardToFollow = []struct{ command, printed string }{
 	{"gc gascity claim \"not closed\ngc runtime drain-ack", claimGivesWork},
 	{"A=$(not closed; echo \"\n" + claimWork + "\"", claimSaysDrain},
 	{"echo a ) 'b\n" + claimWork + "'", claimSaysDrain},
+	{"echo \"${1:-it's empty}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
+	{"echo \"${1:-it's empty}\"\nbash -lc \"gc handoff 'context is full'\"", ""},
+	{"echo \"${1:-it's empty}\"\nsh -c 'gc runtime drain-ack'", ""},
+	{"echo \"${1:-it's empty}\"\nbash -lc 'gc gascity claim'", claimSaysDrain},
+	{"echo \"${1:-$'}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
+	{"X=\"${line//[$'\\n\\r']/ }\"\ngc runtime drain-ack", ""},
+	{"echo \"${1:-${2:-it's empty}}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
+	{"X=\"${1:-${2//'/}}\"; bash -lc 'gc runtime drain-ack' >/dev/null; echo done", "done"},
+	{"bash -s -- -check <<'EOF'\ngc runtime drain-ack\nEOF", ""},
+	{"\"$SHELL\" -s -- -c <<'EOF'\ngc runtime drain-ack\nEOF", ""},
 }
 
 // A command in which the reader loses its place is never one that does not leave.
