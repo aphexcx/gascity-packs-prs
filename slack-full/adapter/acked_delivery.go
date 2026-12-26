@@ -1491,7 +1491,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 	// already shows is acknowledged here, even one whose proof the
 	// observer could not attribute while the target's alias was unresolved
 	// (gp-ffcs gate r2 MAJOR 3; gp-oq5a).
-	m.verifyRenderedTranscripts(ctx, target, incarnationKey)
+	leaving := m.verifyRenderedTranscripts(ctx, target, incarnationKey)
 	release := m.acquireDrainGate(ctx, target)
 	defer release()
 
@@ -1508,6 +1508,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		provenance string
 	}
 	var queue []candidate
+	skippedActive := 0
 	for _, e := range m.state.Entries {
 		if e.State == "acked" || e.ReplayInbound == nil {
 			continue
@@ -1516,6 +1517,10 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 			continue
 		}
 		if e.hasAttempt(incarnationKey) || m.waitsLocked(e, incarnationKey, snapshotAt) {
+			continue
+		}
+		if leaving[e.DeliveryID] { // not beside that copy: a later pass posts it, to the next conversation
+			skippedActive++
 			continue
 		}
 		queue = append(queue, candidate{
@@ -1541,7 +1546,6 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 
 	drained := 0
 	failed := 0
-	skippedActive := 0
 	watchedAttempted := false
 	for _, item := range queue {
 		if ctx.Err() != nil {
@@ -1930,7 +1934,10 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	return false
 }
 
-func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, canonicalSession, incarnationKey string) {
+// verifyRenderedTranscripts acks the lines that the target's transcript shows. It
+// returns the ones that a tool hook gave there to a conversation on its way out,
+// which finished no turn since: they do not count yet (unfinished).
+func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, canonicalSession, incarnationKey string) (leaving map[string]bool) {
 	m.mu.Lock()
 	aliases := m.targetAliasesLocked(canonicalSession)
 	var unacked []*ackedDeliveryEntry
@@ -1947,7 +1954,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	}
 	m.mu.Unlock()
 	if len(unacked) == 0 {
-		return
+		return leaving
 	}
 	o := &ingestionObserver{cfg: m.cfg, now: m.now}
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1956,12 +1963,14 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	rawMsgs, _ := o.fetchTranscript(fetchCtx, canonicalSession)
 	cancel()
 	if len(rawMsgs) == 0 {
-		return
+		return leaving
 	}
 	provider := m.cfg.provider
 	if provider == "" {
 		provider = "slack"
 	}
+	info := analyzeTranscript(rawMsgs)
+	leaving = map[string]bool{}
 	var matchedIDs []string
 	for _, e := range unacked {
 		r := inboundJournalRecord{
@@ -1983,13 +1992,22 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 			probes = append(probes, direct)
 		}
 		if slices.ContainsFunc(probes, func(probe inboundJournalRecord) bool {
-			return slices.ContainsFunc(rawMsgs, func(raw json.RawMessage) bool { return ingestionProof(raw, probe) != nil })
+			for idx, raw := range rawMsgs {
+				proof, kind, conv := ingestionEntryProof(raw, probe)
+				// A queued prompt still counts by itself (README, "One order is left open").
+				if proof != nil && kind == toolContextEntry && info.unfinished(kind, conv, idx) {
+					leaving[e.DeliveryID] = true
+				} else if proof != nil {
+					return true
+				}
+			}
+			return false
 		}) {
 			matchedIDs = append(matchedIDs, e.DeliveryID)
 		}
 	}
 	if len(matchedIDs) == 0 {
-		return
+		return leaving
 	}
 	m.mu.Lock()
 	now := m.now()
@@ -2006,6 +2024,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	if flipped && m.onHealthFlip != nil {
 		m.onHealthFlip(ctx)
 	}
+	return leaving
 }
 
 func (m *ackedDeliveryManager) refreshHealthLocked(now time.Time) (flipped bool) {

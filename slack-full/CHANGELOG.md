@@ -95,6 +95,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
   unread line goes out, and the line is posted to the next conversation unless the
   one before answered it.
+- **Acknowledged delivery no longer counts a line as delivered that a tool hook gave
+  to a conversation on its way out** (gp-ctksr): with `SLACK_ACKED_DELIVERY=on` the
+  ledger keeps its copy until that conversation finishes a turn after the line or
+  reacts or replies to it, and else posts it to the next one.
 - **A line that a session gets between two tool calls is known as delivered.** gc
   can hand a message to a session at work through its client's tool hooks. The
   transcript records that in an entry of its own, which the adapter did not read:
