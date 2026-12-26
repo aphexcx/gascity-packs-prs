@@ -100,7 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ledger keeps its copy until that conversation finishes a turn after the line or
   reacts or replies to it, and else posts it to the next one. The next one gets it
   once, from the ledger and not from the handoff carry, also when the incarnation
-  stays the same over the handoff (gp-qlhhd).
+  stays the same over the handoff (gp-qlhhd). A line that the conversation on its way
+  out answered in Slack, by the session's reply on record in the line's thread or by
+  that conversation's own file, is settled and goes to no other one (gp-qlhhd).
 - **A line that a session gets between two tool calls is known as delivered.** gc
   can hand a message to a session at work through its client's tool hooks. The
   transcript records that in an entry of its own, which the adapter did not read:

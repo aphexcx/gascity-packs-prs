@@ -12,7 +12,8 @@ import (
 )
 
 // With acknowledged delivery on, a line that a tool hook gave to a conversation on
-// its way out belongs to the session's next conversation, once.
+// its way out belongs to the session's next conversation, once. When the one that
+// left answered it in Slack, it belongs to nobody any more.
 
 const (
 	seatBead   = "session-of-the-seat"
@@ -36,6 +37,7 @@ type seatRig struct {
 	cfg  config
 	obs  *ingestionObserver
 	id   string
+	sent int // the replies that Slack took
 
 	unread   bool // gc cannot serve the transcript
 	noAnswer bool // gc takes a post, and its answer is lost
@@ -136,6 +138,45 @@ func (r *seatRig) goes(conv, next, incarnation string) {
 	r.gc.setIncarnation(incarnation)
 	r.city.setActiveConv(next)
 	r.add(next, fakeUserEntry(next, "first-"+next, r.now, "what is open"))
+}
+
+// replies makes a reply in the line's thread as the pack's command does: through the
+// adapter's publish route, and without an incarnation key.
+func (r *seatRig) replies(session string) { r.t.Helper(); r.repliesIn(session, seatLineTS, "") }
+
+func (r *seatRig) repliesIn(session, thread, incarnation string) {
+	r.t.Helper()
+	r.sent++
+	ts := fmt.Sprintf("%d.%06d", r.now.Unix(), r.sent)
+	slack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if req.URL.Path == "/chat.postMessage" {
+			fmt.Fprintf(w, `{"ok":true,"ts":%q,"channel":%q}`, ts, seatDM)
+			return
+		}
+		fmt.Fprintf(w, `{"ok":true,"messages":[{"ts":%q,"thread_ts":%q,"text":"twelve are ordered"}]}`, ts, thread)
+	}))
+	defer slack.Close()
+	old := slackAPIBase
+	slackAPIBase = slack.URL
+	defer func() { slackAPIBase = old }()
+	cfg := r.cfg
+	cfg.slackBotToken = "test-credential"
+	body := fmt.Sprintf(`{"session_id":%q,"conversation":{"provider":"slack","conversation_id":%q,"kind":"dm"},"text":"twelve are ordered","reply_to_message_id":%q,"incarnation_key":%q}`, session, seatDM, thread, incarnation)
+	w := httptest.NewRecorder()
+	handlePublish(cfg, nil, nil, newPublishDedupCache(publishDedupTTL))(w, httptest.NewRequest(http.MethodPost, "/publish", strings.NewReader(body)))
+	var receipt publishReceipt
+	if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || !receipt.Delivered || receipt.MessageID != ts {
+		r.t.Fatalf("publish: %s", w.Body)
+	}
+}
+
+// ranReply is that command and its receipt in the conversation's own entries.
+func (r *seatRig) ranReply(conv string) {
+	for i, e := range ranEntries("gc slack reply-current --conversation-id "+seatDM+" --reply-to "+seatLineTS+" --body-file answer.md", slackReceipt) {
+		e["uuid"], e["timestamp"] = fmt.Sprintf("reply-%s-%d", conv, i), r.now
+		r.add(conv, mustMarshalRaw(e))
+	}
 }
 
 func (r *seatRig) state() string { return ackedEntry(r.cfg.ackedDelivery, r.id).State }
@@ -330,5 +371,193 @@ func TestAckedLineAgainAndTheHoldLoop(t *testing.T) {
 				t.Errorf("%d copies, and the row says %+v of the conversation before, want one copy and nothing", len(rig.direct["s1"]), e.Left)
 			}
 		})
+	}
+}
+
+// T2. The conversation on its way out answered the line with the pack's command. No
+// conversation is given it again, neither at once nor when gc's queue is past.
+func TestAckedLineThatTheLeavingConversationAnswered(t *testing.T) {
+	for _, receipt := range []string{keptByGC, tookThePost} {
+		for _, inc := range []string{"inc-after", "inc-before"} {
+			t.Run(fmt.Sprintf("gc kept it=%t/%s", receipt == keptByGC, inc), func(t *testing.T) {
+				r := newSeatRig(t, receipt)
+				r.leavesWith()
+				r.now = r.now.Add(5 * time.Second)
+				r.replies(seatBead)
+				r.ranReply(seatBefore)
+				r.now = r.now.Add(5 * time.Second)
+				r.goes(seatBefore, seatAfter, inc)
+				if _, err := r.cfg.ackedDelivery.HandleSessionStart(context.Background(), seatBead, inc); err != nil {
+					t.Fatal(err)
+				}
+				r.passes(6, 5*time.Second)
+				if n := len(r.copies()); n != 0 || r.state() != "acked" {
+					t.Errorf("at once: %d copies and the row is %q, want none and acked", n, r.state())
+				}
+				r.passes(12, 5*time.Minute)
+				if n := len(r.copies()); n != 0 || r.state() != "acked" {
+					t.Errorf("an hour later: %d copies and the row is %q, want none and acked", n, r.state())
+				}
+			})
+		}
+	}
+}
+
+// What ends such a line and what does not. Where it does not, the next conversation
+// gets the line once.
+func TestWhatAnswersALineThatAConversationTookAlong(t *testing.T) {
+	const otherThread = "1767340000.000100"
+	leave := func(r *seatRig, inc string) {
+		r.now = r.now.Add(5 * time.Second)
+		r.goes(seatBefore, seatAfter, inc)
+	}
+	// betweenLooks is the whole way of the line after the poll's last look.
+	betweenLooks := func(r *seatRig, answers bool) {
+		r.cfg.ackedDelivery.tick(context.Background()) // the observer never looks at this conversation
+		r.asksToLeave(seatBefore)
+		r.now = r.now.Add(time.Second)
+		r.given(seatBefore)
+		if r.now = r.now.Add(2 * time.Second); answers {
+			r.ranReply(seatBefore)
+		}
+	}
+	for name, tc := range map[string]struct {
+		play func(r *seatRig, inc string)
+		ends bool
+	}{
+		"the reply is on record only": {func(r *seatRig, inc string) {
+			r.leavesWith()
+			r.replies(seatBead)
+			leave(r, inc)
+		}, true},
+		"the reply is on record, and the poll sees it before the end": {func(r *seatRig, inc string) {
+			r.leavesWith()
+			r.now = r.now.Add(5 * time.Second)
+			r.replies(seatBead)
+			r.passes(1, 5*time.Second)
+			if r.state() != "acked" {
+				r.t.Errorf("the row is %q after the reply, want acked", r.state())
+			}
+			leave(r, inc)
+		}, true},
+		"the answer is in the conversation's file only": {func(r *seatRig, inc string) {
+			r.leavesWith()
+			r.ranReply(seatBefore)
+			leave(r, inc)
+		}, true},
+		"given and answered between two looks": {func(r *seatRig, inc string) {
+			betweenLooks(r, true)
+			leave(r, inc)
+		}, true},
+		"given and answered between two looks, and no transcript at first": {func(r *seatRig, inc string) {
+			betweenLooks(r, true)
+			leave(r, inc)
+			r.unread = true
+			r.passes(2, 5*time.Second)
+			r.unread = false
+		}, true},
+		"given between two looks and not answered": {func(r *seatRig, inc string) {
+			betweenLooks(r, false)
+			leave(r, inc)
+		}, false},
+		"a reply from before it was given the line": {func(r *seatRig, inc string) {
+			r.asksToLeave(seatBefore)
+			r.now = r.now.Add(5 * time.Second)
+			r.replies(seatBead) // to a line before it in the thread
+			r.now = r.now.Add(5 * time.Second)
+			r.given(seatBefore)
+			r.passes(2, 5*time.Second)
+			leave(r, inc)
+		}, false},
+		"a reply in another thread": {func(r *seatRig, inc string) {
+			r.leavesWith()
+			r.repliesIn(seatBead, otherThread, "")
+			leave(r, inc)
+		}, false},
+		"a reply that names another incarnation": {func(r *seatRig, inc string) {
+			r.leavesWith()
+			r.repliesIn(seatBead, seatLineTS, "inc-of-a-sweep")
+			leave(r, inc)
+		}, false},
+		"a reaction": {func(r *seatRig, inc string) {
+			r.leavesWith()
+			r.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: seatDM,
+				MessageTS: seatLineTS, SessionID: seatBead, Emoji: "eyes", Timestamp: r.now})
+			leave(r, inc)
+		}, false},
+	} {
+		for _, receipt := range []string{tookThePost, keptByGC} {
+			for _, inc := range []string{"inc-before", "inc-after"} {
+				t.Run(fmt.Sprintf("%s/gc kept it=%t/%s", name, receipt == keptByGC, inc), func(t *testing.T) {
+					r := newSeatRig(t, receipt)
+					tc.play(r, inc)
+					r.passes(4, 5*time.Second)
+					if tc.ends && r.state() != "acked" {
+						t.Errorf("20 seconds into the next conversation the row is %q, want acked", r.state())
+					}
+					r.passes(8, 5*time.Minute)
+					want := 1
+					if tc.ends {
+						want = 0
+					}
+					if n := len(r.copies()); n != want {
+						t.Errorf("the next conversation was given the line %d times (%d by the carry), want %d; the row is %q", n, r.carried(), want, r.state())
+					}
+				})
+			}
+		}
+	}
+}
+
+// The next conversation replies in the thread before it is given the line, which gc's
+// queue holds back for half an hour. That reply answers something else.
+func TestReplyOfTheNextConversationDoesNotEndTheLine(t *testing.T) {
+	r := newSeatRig(t, keptByGC)
+	r.leavesWith()
+	r.now = r.now.Add(5 * time.Second)
+	r.goes(seatBefore, seatAfter, "inc-after")
+	r.passes(2, 5*time.Second)
+	r.replies(seatBead)
+	r.passes(8, 5*time.Minute)
+	if n := len(r.copies()); n != 1 || r.state() == "acked" {
+		t.Errorf("%d copies and the row is %q, want one and an open row", n, r.state())
+	}
+
+	// The same while gc still serves the transcript of the one before.
+	r = newSeatRig(t, tookThePost)
+	r.leavesWith()
+	r.gc.setIncarnation("inc-after")
+	began := r.now.Add(time.Second)
+	r.now = r.now.Add(5 * time.Second)
+	r.replies(seatBead)
+	r.passes(2, 5*time.Second)
+	if r.state() == "acked" {
+		t.Error("a reply of the new incarnation ended the row")
+	}
+	now := r.now
+	r.now = began
+	r.goes(seatBefore, seatAfter, "inc-after")
+	r.now = now
+	r.passes(4, 5*time.Second)
+	if n := len(r.copies()); n != 1 {
+		t.Errorf("%d copies once gc serves the next conversation, want one", n)
+	}
+}
+
+// T2c. The same reply by another session ends nothing: the next conversation gets the
+// line, once.
+func TestAckedLineThatAnotherSessionAnswered(t *testing.T) {
+	r := newSeatRig(t, keptByGC)
+	r.leavesWith()
+	r.now = r.now.Add(5 * time.Second)
+	r.replies("session-of-another-seat")
+	r.passes(1, 5*time.Second)
+	if r.state() == "acked" {
+		t.Fatal("another session's reply ended the row")
+	}
+	r.goes(seatBefore, seatAfter, "inc-after")
+	r.passes(12, 5*time.Minute)
+	if n := len(r.copies()); n != 1 {
+		t.Errorf("the next conversation was given the line %d times, want once", n)
 	}
 }

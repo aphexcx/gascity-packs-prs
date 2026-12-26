@@ -277,7 +277,7 @@ type ackedDeliveryEntry struct {
 	Attempts       []ackedDeliveryAttempt  `json:"attempts,omitempty"`
 	AckedAt        time.Time               `json:"acked_at,omitempty"`
 	AckIncarnation string                  `json:"ack_incarnation,omitempty"`
-	AckKind        string                  `json:"ack_kind,omitempty"` // explicit | rendered_transcript
+	AckKind        string                  `json:"ack_kind,omitempty"` // explicit | rendered_transcript | answered
 	PayloadSHA256  string                  `json:"payload_sha256,omitempty"`
 	ProvenanceTag  string                  `json:"provenance_tag,omitempty"`
 	ReplayInbound  *externalInboundMessage `json:"replay_inbound,omitempty"`
@@ -2003,8 +2003,40 @@ func (t keptTranscript) copyOf(probes []inboundJournalRecord) (counts bool, left
 	return false, left
 }
 
+// ackAnswered is the ack of a line that the conversation on its way out answered.
+const ackAnswered = "answered"
+
+// answered reports whether a conversation that is over answered the line, by the rule
+// of the other roads (ended_conversation.go).
+func (t keptTranscript) answered(e *ackedDeliveryEntry, probes []inboundJournalRecord) bool {
+	return answeredAfter(t.entries, func(entry json.RawMessage) bool {
+		return slices.ContainsFunc(probes, func(probe inboundJournalRecord) bool { return ingestionProof(entry, probe) != nil })
+	}, [][]string{{e.MessageTS, e.ThreadTS}})
+}
+
+// repliedOnRecord reports whether the conversation that took the line along replied to
+// it in Slack, by the session's reply on record in the line's thread. The pack's command
+// names no incarnation. So the time says whose reply it is: that conversation had the
+// line, and the next one had not begun. A reply that names its incarnation has a rule
+// of its own (AckFromSessionAct).
+func (m *ackedDeliveryManager) repliedOnRecord(e *ackedDeliveryEntry, left *ackedLeftCopy, names []string) bool {
+	if left == nil || m.cfg.inboundJournal == nil {
+		return false
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		proof, _, err := m.cfg.inboundJournal.sessionActProof(inboundJournalRecord{Channel: e.Channel, MessageTS: e.MessageTS, ThreadTS: e.ThreadTS,
+			CanonicalSessionID: name, StartedAt: left.GivenAt, DeliveredAt: left.GivenAt},
+			func(act ingestionSessionAct) bool {
+				return act.Kind == "reply" && act.IncarnationKey == "" && !act.Timestamp.Before(left.GivenAt) &&
+					(left.Next.IsZero() || act.Timestamp.Before(left.Next))
+			})
+		return err == nil && proof != nil
+	})
+}
+
 // verifyRenderedTranscripts acks the lines that the target's transcript shows, and
-// notes the copies that a conversation on its way out takes along. It returns the
+// those that a conversation on its way out answered in Slack. It notes the copies
+// that such a conversation takes along without an answer. It returns the
 // lines that this pass does not post: those copies still stand there, or the next
 // conversation began only now, and the incarnation was read before that.
 func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, canonicalSession, incarnationKey string) (leaving map[string]bool) {
@@ -2036,7 +2068,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	// A later failure or page limit cannot invalidate proof on those pages.
 	rawMsgs, _ := o.fetchTranscript(fetchCtx, canonicalSession)
 	cancel()
-	if len(rawMsgs) == 0 {
+	if len(rawMsgs) == 0 && before == "" {
 		return leaving
 	}
 	provider := m.cfg.provider
@@ -2044,7 +2076,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 		provider = "slack"
 	}
 	info := analyzeTranscript(rawMsgs)
-	present := info.convID
+	present := info.convID // "" when gc serves none: the one before may be over or not
 	served := keptTranscript{present, rawMsgs, info}
 	var ended []keptTranscript // of the conversation at the last look, when it is over
 	if before != "" && before != present {
@@ -2053,8 +2085,9 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 		}
 	}
 	leaving = map[string]bool{}
+	begun := map[string]bool{} // the next conversation is seen for the first time
 	left := map[string]*ackedLeftCopy{}
-	var matchedIDs []string
+	acks := map[string]string{} // the kind of each
 	for _, e := range unacked {
 		r := inboundJournalRecord{
 			Provider:       provider,
@@ -2076,7 +2109,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 		}
 		counts, copied := served.copyOf(probes)
 		if counts {
-			matchedIDs = append(matchedIDs, e.DeliveryID)
+			acks[e.DeliveryID] = "rendered_transcript"
 			continue
 		}
 		leaving[e.DeliveryID] = copied != nil
@@ -2088,14 +2121,27 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 				_, copied = kept.copyOf(probes)
 			}
 		}
+		if copied != nil && copied.Next.IsZero() && present != "" && copied.Conversation != present {
+			over := *copied
+			if over.Next = info.earliestTS; over.Next.IsZero() {
+				over.Next = m.now()
+			}
+			copied, begun[e.DeliveryID] = &over, true
+		}
 		if copied != nil {
 			left[e.DeliveryID] = copied
+		}
+		// While gc serves the old transcript to a new incarnation, a reply can be the new
+		// one's. The next conversation's first look knows when that began.
+		unclear := copied != nil && copied.Conversation == present && len(e.Attempts) > 0 && !e.hasAttempt(incarnationKey)
+		if (!unclear && m.repliedOnRecord(e, copied, aliases)) || slices.ContainsFunc(ended, func(kept keptTranscript) bool { return kept.answered(e, probes) }) {
+			acks[e.DeliveryID] = ackAnswered
 		}
 	}
 	m.mu.Lock()
 	now := m.now()
 	flipped, noted := false, false
-	if tr := m.findTrackLocked(canonicalSession); tr != nil && tr.Conversation != present {
+	if tr := m.findTrackLocked(canonicalSession); tr != nil && present != "" && tr.Conversation != present {
 		tr.Conversation, noted = present, true
 	}
 	for id, copied := range left {
@@ -2103,14 +2149,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 		if e == nil || e.State == "acked" || copied.GivenAt.Before(e.ReplayedAt) {
 			continue
 		}
-		if copied.Next.IsZero() && copied.Conversation != present {
-			over := *copied
-			if over.Next = info.earliestTS; over.Next.IsZero() {
-				over.Next = now
-			}
-			copied = &over
-			leaving[id] = e.hasAttempt(incarnationKey)
-		} else if copied.Conversation == present {
+		if copied.Conversation == present || (begun[id] && e.hasAttempt(incarnationKey)) {
 			leaving[id] = true
 		}
 		if e.Left == nil || *e.Left != *copied {
@@ -2120,9 +2159,9 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	if noted {
 		_ = m.saveLedgerLocked()
 	}
-	for _, id := range matchedIDs {
+	for id, kind := range acks {
 		if e, ok := m.state.Entries[id]; ok {
-			_, fl := m.ackEntryLocked(e, incarnationKey, "rendered_transcript", now)
+			_, fl := m.ackEntryLocked(e, incarnationKey, kind, now)
 			if fl {
 				flipped = true
 			}
