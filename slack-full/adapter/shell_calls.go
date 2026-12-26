@@ -76,7 +76,8 @@ type scriptPlace struct {
 	at          int
 	first, line int // its first call, and the first one of the present line
 	heredocs    []heredoc
-	hidden      bool // an exec sent all output from here on elsewhere
+	waiting     []int // the functions that ended in a line before the texts that it announced
+	hidden      bool  // an exec sent all output from here on elsewhere
 }
 
 // shellFunction is a function and its body: the calls from from up to to, or to the
@@ -477,7 +478,7 @@ func (r *shellReader) heredoc() heredoc {
 }
 
 // skipHeredocs goes on behind the texts that a line announced. A shell in that line
-// runs them.
+// runs them, and a function that ended in it holds them too.
 func (r *shellReader) skipHeredocs() {
 	run, unseen := false, false
 	for _, c := range r.calls[r.line:] {
@@ -504,7 +505,10 @@ func (r *shellReader) skipHeredocs() {
 		}
 		r.texts, r.shown = append(r.texts, text), append(r.shown, shownIn(text)...)
 	}
-	r.heredocs, r.line = nil, len(r.calls)
+	for _, i := range r.waiting {
+		r.functions[i].to = len(r.calls)
+	}
+	r.heredocs, r.waiting, r.line = nil, nil, len(r.calls)
 }
 
 // upTo reads the text of a here-document and its last line.
@@ -597,6 +601,9 @@ func (r *shellReader) brace(word string) {
 		for i, f := range r.functions {
 			if f.to < 0 && f.braces == r.braces {
 				r.functions[i].to = len(r.calls)
+				if len(r.heredocs) > 0 {
+					r.waiting = append(r.waiting, i)
+				}
 			}
 		}
 	}

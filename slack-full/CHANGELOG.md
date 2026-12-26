@@ -123,7 +123,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   comes a second time than is lost.
 - **More commands that leave are known** (gp-xuqee). A line was lost behind each of
   these. A flag behind a script is the script's own: `bash leave.sh -c` runs the script,
-  and `bash -s -- -c` reads its input.
+  and `bash -s -- -c` reads its input. A here-document that a shell reads in a function
+  belongs to the function, also when the function ends in the line that announces it.
 - **That reading is measured against real commands** (gp-xuqee). The tests of the
   adapter hold the shell forms of the commands that sessions ran in 30 days, without a
   word of their own, and fail when the answer for one of them changes unsaid.
