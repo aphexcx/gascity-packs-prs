@@ -385,6 +385,36 @@ func (e *inboundRecoveryEntry) submitted(s *recoverySubmission) {
 	}
 }
 
+// heard takes in the sessions that an answer of gc names. Only a finished one that
+// has a row for each session lists them all: "pending" and "no_route" can name the
+// one session that the channel is bound to. A copy for one session stays that one's.
+func (e *inboundRecoveryEntry) heard(receipt deliveryReceipt, finished bool) {
+	named := receiptSessions(receipt)
+	if len(e.TargetSessions) == 0 {
+		e.TargetSessions = named
+	}
+	if e.AliasSessionID != "" {
+		return
+	}
+	if finished && len(receipt.members) > 0 && !slices.ContainsFunc(receipt.members, func(m deliveryReceiptMember) bool { return m.SessionID == "" }) {
+		e.TargetSessions, e.TargetsListed = named, true
+		return
+	}
+	e.TargetSessions = withSessions(e.TargetSessions, named)
+}
+
+// withSessions returns the list with those of more that it lacks, never the list's
+// own array: published entries stay as they are.
+func withSessions(list, more []string) []string {
+	list = slices.Clone(list)
+	for _, session := range more {
+		if !slices.Contains(list, session) {
+			list = append(list, session)
+		}
+	}
+	return list
+}
+
 func (e inboundRecoveryEntry) lastCopy() postedCopy {
 	p := recoveryIngestionProbe(config{}, e)
 	return postedCopy{p.MessageTS, p.ThreadTS, p.PayloadSHA256}
@@ -425,6 +455,7 @@ type inboundRecoveryEntry struct {
 	PendingReceiptID          string                 `json:"pending_receipt_id,omitempty"`
 	PendingReceipt            bool                   `json:"pending_receipt,omitempty"`
 	TargetSessions            []string               `json:"target_sessions,omitempty"`
+	TargetsListed             bool                   `json:"targets_listed,omitempty"` // a finished answer of gc listed them all
 	HeldAt                    time.Time              `json:"held_at"`
 	NextAttemptAt             time.Time              `json:"next_attempt_at"`
 	Attempts                  int                    `json:"attempts"`
@@ -636,6 +667,7 @@ type inboundHoldNotice struct {
 	Edits         []holdNoticeEdit   `json:"pending_edits,omitempty"`
 	MessageTS     string             `json:"message_ts,omitempty"`
 	HoldQueued    bool               `json:"hold_queued,omitempty"`
+	StallTold     bool               `json:"stall_told,omitempty"` // no hold report went out, because a stall mail spoke for every line held then
 	InternalOnly  bool               `json:"internal_only,omitempty"`
 	NextAttemptAt time.Time          `json:"next_attempt_at,omitempty"`
 	Failures      int                `json:"failures,omitempty"`
@@ -764,7 +796,7 @@ type inboundRecovery struct {
 	readQueued   func() (queuedProofIndex, error)
 	queuedRead   map[string]bool
 	// The sessions of a channel, whether they all answered a line in Slack, and
-	// the look for a line whose posts named no session; see loss_mail.go.
+	// the look for a line that gc never vouched for; see loss_mail.go.
 	knownSessions func(channel string) []string
 	answered      func(msg externalInboundMessage, sessions []string) bool
 	findPosted    func(inboundRecoveryEntry) *ingestionEvidence
@@ -1055,7 +1087,7 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	if e.OriginalReceiptID == "" {
 		e.OriginalReceiptID = receipt.id
 	}
-	e.TargetSessions = receiptSessions(receipt)
+	e.heard(receipt, receiptStatusPositive(receipt.status) || receiptStatusNegative(receipt.status))
 	e.Unanswered = !receipt.present && receipt.postStatus == 0
 	if receipt.heldAnswer(r.gated, nil) {
 		e.LastHeldAnswerAt = now
@@ -2215,7 +2247,7 @@ func (r *inboundRecovery) tick(startup bool) {
 				e.PendingReceipt, e.PendingReceiptID, e.NextPollAt = false, "", time.Time{}
 			}
 		}
-		wasPending := e.PendingReceipt
+		wasPending, polled := e.PendingReceipt, e.PendingReceiptID
 		receipt, err, clearPending := r.attempt(key, e, !blockedHere, polls)
 		if errors.Is(err, errOfferState) {
 			log.Printf("inbound HOLD persistence retry: %v", err)
@@ -2287,6 +2319,11 @@ func (r *inboundRecovery) tick(startup bool) {
 			}
 			continue
 		}
+		finished := polls[polled].state == receiptPollConcluded
+		if sent {
+			finished = receiptStatusPositive(receipt.status) || receiptStatusNegative(receipt.status)
+		}
+		e.heard(receipt, finished)
 		verdict := receipt.verdict(r.gated)
 		log.Printf("inbound HOLD attempt: chan=%s ts=%s alias=%s receipt=%s poll=%t outcome=%s error=%v", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, e.AliasSessionID, receiptLogID(receipt.id), wasPending, receipt.logField(verdict), err)
 		if sent && err == nil && verdict == receiptNoRoute && r.arrivedUnseen(key, e) {
@@ -2318,11 +2355,10 @@ func (r *inboundRecovery) tick(startup bool) {
 			}
 		}
 		if errors.Is(err, errRecoveryUncertain) {
-			if len(e.TargetSessions) == 0 {
-				e.TargetSessions = receiptSessions(receipt)
-			}
 			if r.verifyProof != nil {
-				if proof := r.verifyProof(context.Background(), e); proof != nil {
+				look := e
+				look.TargetSessions = r.sessionsToProve(e)
+				if proof := r.verifyProof(context.Background(), look); proof != nil {
 					r.settleEntryBySessionProof(key, proof)
 					continue
 				}
@@ -2421,9 +2457,6 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		if e.OriginalReceiptID == "" {
 			e.OriginalReceiptID = receipt.id
-		}
-		if len(e.TargetSessions) == 0 {
-			e.TargetSessions = receiptSessions(receipt)
 		}
 		if e.PendingReceipt {
 			e.NextPollAt = now.Add(r.pollDelay(e))
@@ -3000,7 +3033,7 @@ func (r *inboundRecovery) flushNoticeReports(channel string, n inboundHoldNotice
 	if r.recordNotice == nil || len(n.Reports) == 0 {
 		return
 	}
-	if current := r.currentNotices(channel, n.Reports, now); len(current) < len(n.Reports) {
+	if current := r.currentNotices(channel, n, now); len(current) < len(n.Reports) {
 		n.Reports = current
 		r.saveNotice(channel, n)
 	}
@@ -3087,6 +3120,30 @@ func (n *inboundHoldNotice) restoreMessageTS(channel string, entries []inboundRe
 	}
 }
 
+// noticeDelay is how long a line is held before its notice goes out.
+func (e inboundRecoveryEntry) noticeDelay() time.Duration {
+	if e.PendingReceipt {
+		return 3 * time.Minute
+	}
+	return time.Minute
+}
+
+// noticeThread is the thread that a notice about this line names.
+func (e inboundRecoveryEntry) noticeThread() string {
+	if e.Inbound.ReplyToMessageID != "" {
+		return e.Inbound.ReplyToMessageID
+	}
+	return e.Inbound.ProviderMessageID
+}
+
+func (r *inboundRecovery) holdText(e inboundRecoveryEntry, since time.Time) string {
+	action := "retrying"
+	if e.PendingReceipt {
+		action = "checking the outstanding delivery receipt"
+	}
+	return fmt.Sprintf("Delivery has been held since %s; %s for up to %s.", since.UTC().Format(time.RFC3339), action, r.bound)
+}
+
 func (r *inboundRecovery) updateNotices() {
 	if r.notice == nil && r.recordNotice == nil {
 		return
@@ -3094,7 +3151,10 @@ func (r *inboundRecovery) updateNotices() {
 	r.mu.Lock()
 	now := r.now()
 	active := map[string]inboundRecoveryEntry{}
-	untold := map[string]bool{} // a channel with a held line that no stall mail spoke for
+	untold := map[string]inboundRecoveryEntry{} // a channel's oldest held line that no stall mail spoke for
+	older := func(e, old inboundRecoveryEntry) bool {
+		return e.HeldAt.Before(old.HeldAt) || (e.HeldAt.Equal(old.HeldAt) && compareSlackTS(e.Inbound.ProviderMessageID, old.Inbound.ProviderMessageID) < 0)
+	}
 	entries := make([]inboundRecoveryEntry, 0, len(r.state.Entries))
 	for _, e := range r.state.Entries {
 		entries = append(entries, e)
@@ -3102,9 +3162,11 @@ func (r *inboundRecovery) updateNotices() {
 			continue
 		}
 		channel := e.Inbound.Conversation.ConversationID
-		untold[channel] = untold[channel] || !e.StallTold
-		if old, ok := active[channel]; !ok || e.HeldAt.Before(old.HeldAt) || (e.HeldAt.Equal(old.HeldAt) && compareSlackTS(e.Inbound.ProviderMessageID, old.Inbound.ProviderMessageID) < 0) {
+		if old, ok := active[channel]; !ok || older(e, old) {
 			active[channel] = e
+		}
+		if old, ok := untold[channel]; !e.StallTold && (!ok || older(e, old)) {
+			untold[channel] = e
 		}
 	}
 	notices := make(map[string]inboundHoldNotice, len(r.state.Notices))
@@ -3190,14 +3252,19 @@ func (r *inboundRecovery) updateNotices() {
 	}
 	for channel, e := range active {
 		n, exists := notices[channel]
+		if joined, ok := untold[channel]; ok && exists && !n.Resolved && n.StallTold && now.Sub(joined.HeldAt) >= joined.noticeDelay() {
+			// The lines held at the first look were in a stall mail. This one
+			// came later, and nobody was told of it.
+			n.StallTold = false
+			n.Reports = append(slices.Clone(n.Reports), holdNoticeReport{Since: n.Since, ThreadTS: joined.noticeThread(), MessageTS: joined.Inbound.ProviderMessageID,
+				Phase: "held", Text: r.holdText(joined, joined.HeldAt)})
+			r.saveNotice(channel, n)
+			notices[channel] = n
+		}
 		if exists && !n.Resolved && (n.TS != "" || n.Ended || n.InternalOnly) {
 			continue
 		}
-		delay := time.Minute
-		if e.PendingReceipt {
-			delay = 3 * time.Minute
-		}
-		if now.Sub(e.HeldAt) < delay {
+		if now.Sub(e.HeldAt) < e.noticeDelay() {
 			continue
 		}
 		if !exists || n.Resolved {
@@ -3206,23 +3273,18 @@ func (r *inboundRecovery) updateNotices() {
 				old = append(old, n.TS)
 			}
 			n = inboundHoldNotice{Since: e.HeldAt, PreviousTS: old, MessageTS: e.Inbound.ProviderMessageID, Reports: n.Reports, Edits: n.Edits}
-			n.ThreadTS = e.Inbound.ReplyToMessageID
-			if n.ThreadTS == "" {
-				n.ThreadTS = e.Inbound.ProviderMessageID
-			}
+			n.ThreadTS = e.noticeThread()
 		}
 		if now.Before(n.NextAttemptAt) || n.Ended {
 			continue
 		}
-		action := "retrying"
-		if e.PendingReceipt {
-			action = "checking the outstanding delivery receipt"
-		}
-		text := fmt.Sprintf("Delivery has been held since %s; %s for up to %s.", n.Since.UTC().Format(time.RFC3339), action, r.bound)
+		text := r.holdText(e, n.Since)
 		if !n.HoldQueued && r.recordNotice != nil {
 			n.restoreMessageTS(channel, entries)
-			if untold[channel] {
+			if _, ok := untold[channel]; ok {
 				n.queueReport("held", text)
+			} else {
+				n.StallTold = true
 			}
 			n.HoldQueued = true
 		}
