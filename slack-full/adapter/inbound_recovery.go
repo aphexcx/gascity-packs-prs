@@ -462,9 +462,11 @@ type recoveryQueuedHandoff struct {
 	// a paste in progress, and those that gc's last word did not speak for.
 	// Older snapshots carry only PartialPaste.
 	Pasting []string `json:"pasting,omitempty"`
-	// When gc's last word came, after a quick answer. gc can work on a busy
-	// session for minutes, so the wait for the proof starts here, for the
-	// hold loop and for the observer.
+	// The sessions that gc's last word calls served, not only queued.
+	Served []string `json:"served,omitempty"`
+	// When gc's last word came, after a quick answer, or the line was given up
+	// without it. gc can work on a busy session for minutes, so the wait for
+	// the proof starts here, for the hold loop and for the observer.
 	EndedAt time.Time `json:"ended_at,omitempty,omitzero"`
 	// The initial POST went straight to observation. This line never
 	// belonged to a hold notice, even if another line in the room did.
@@ -886,6 +888,27 @@ func (r *inboundRecovery) known(channel, ts string) bool {
 	return ok
 }
 
+// gaveTo reports that the hold loop took a room's line over and owes the session
+// with one of these names nothing more: gc's last word is that it was served, by
+// the room's post or by a copy of its own, or the line has ended.
+func (r *inboundRecovery) gaveTo(channel, ts string, names []string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := originKey(channel, ts)
+	e, ok := r.state.Entries[key]
+	for _, name := range names {
+		if own, exists := r.state.Entries[key+"|alias:"+name]; ok && exists {
+			e = own
+		}
+	}
+	return ok && (!e.DeliveredAt.IsZero() || e.QueuedHandoff != nil && slices.ContainsFunc(names, func(name string) bool {
+		return slices.Contains(e.QueuedHandoff.Served, name)
+	}))
+}
+
 // A queued reaction retains admission dedup while its one side-buffer copy
 // is allowed to deliver. A pending or completed recovery entry blocks sends.
 func (r *inboundRecovery) deliveryBlocked(channel, ts string) bool {
@@ -1089,7 +1112,7 @@ func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliv
 	if len(observed) == 0 || (!r.followQueued && !e.RoomRetry && len(missed) == 0) {
 		return nil
 	}
-	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Full: receipt.counted()}
+	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Served: receipt.servedSessions(), Full: receipt.counted()}
 	h.observeReceipt(receipt, open)
 	if open {
 		h.NextPollAt = now.Add(activeReceiptInterval)
@@ -1273,6 +1296,9 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		// line: until then the polls go on, for a gc that is still starting.
 		over := concluded || decided || r.holdBoundReached(e, r.now()) ||
 			result.err == nil && result.state == receiptPollUnknown && next.provenAll()
+		if concluded {
+			next.Served = result.receipt.servedSessions()
+		}
 		switch {
 		case failed || h.PendingJournal != nil || !r.gated:
 		case e.RoomRetry:

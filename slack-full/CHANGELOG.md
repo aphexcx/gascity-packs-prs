@@ -130,8 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now reads the conclusion first, and the line is for every session it names.
   So it is when the line is given up before that (gp-b0mbb): a late proof of one
   session no longer closes the loss for the others. A session that was replaced
-  meanwhile raises no "not seen" mail, and the lines of `SLACK_ACKED_DELIVERY`
-  are followed the same way.
+  meanwhile raises no "not seen" mail. The lines of `SLACK_ACKED_DELIVERY` are
+  followed the same way, also when an older gc needed more than 15 seconds.
 - **A start waits for the adapter it replaces** (gp-57rt3), up to three minutes
   for its port and as long for the lock file beside the spool, and reads no state
   before it has both. A new adapter whose port was still held quit and stayed

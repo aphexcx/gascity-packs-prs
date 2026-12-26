@@ -170,6 +170,9 @@ func (j *inboundJournal) queuedProven() (queuedProofIndex, error) {
 	}
 	proven := queuedProofIndex{}
 	for _, r := range rows {
+		if r.Evidence != nil && r.Evidence.Kind == "acknowledged" {
+			continue // of one line, and the receipt can be that of several
+		}
 		if r.ReceiptID != "" && r.Status == "ingested" && len(r.TargetSessions) > 0 {
 			if proven[r.ReceiptID] == nil {
 				proven[r.ReceiptID] = map[string]bool{}
@@ -571,6 +574,10 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				return err
 			}
 		}
+		if proof == nil && o.cfg.ackedDelivery.acknowledged(r.Channel, r.MessageTS, session) {
+			// The session got the line in another copy, from the ledger.
+			proof = &ingestionEvidence{SessionID: session, Timestamp: o.now(), Kind: "acknowledged", MessageTS: r.MessageTS}
+		}
 		if proof != nil {
 			if err := o.markIngested(r, proof); err != nil {
 				return err
@@ -580,7 +587,10 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// every message its envelope carried.
 			held, _, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
 			for message := range held {
-				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+				// The ledger's copy has none of the lines that rode along.
+				if proof.Kind != "acknowledged" || message == originKey(r.Channel, r.MessageTS) {
+					o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
+				}
 			}
 			o.cfg.inboundRecovery.forgetHandoffCarry(r)
 			continue

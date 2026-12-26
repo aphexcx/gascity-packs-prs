@@ -396,15 +396,19 @@ func TestALateProofOfOneSessionDoesNotCloseTheLossOfAnother(t *testing.T) {
 	}
 }
 
-// A loss is not extended to the known sessions of the channel when gc's last word
-// left them out, or when the line was a copy for one session.
+// A loss is not extended to a session that came to the channel after gc's last
+// word, and that of a copy for one session to nobody.
 func TestALossIsForTheSessionsThatTheLineWasFor(t *testing.T) {
-	t.Run("gc's last word names s1 alone", func(t *testing.T) {
+	t.Run("s2 came after gc's last word", func(t *testing.T) {
 		rig := quickRoom(t, quickAnswer, "s1", "s2")
 		rig.landedFor = map[string]time.Time{"s1": rig.start.Add(42 * time.Minute)}
 		rig.send()
 		rig.conclude("concluded", quickConclusion("pending", quickMember("s1", "pending", 0)))
 		rig.walk(5*time.Second, 5*time.Second, time.Second)
+		if err := rig.cfg.inboundJournal.append(inboundJournalRecord{Phase: "accepted", Status: "delivered", Channel: "C1",
+			MessageTS: "1700000200.000100", ProofKind: "extmsg", TargetSessions: []string{"s1", "s2"}}); err != nil {
+			t.Fatal(err) // s2 comes to the channel with a newer line
+		}
 		rig.walk(time.Minute, 40*time.Minute, 3*time.Minute)
 		if rig.lossMails.Load() != 1 || !rig.entry().DeliveredAt.IsZero() {
 			t.Fatalf("%d loss mails, delivered at %s, want the one mail", rig.lossMails.Load(), rig.entry().DeliveredAt)
@@ -529,21 +533,13 @@ func TestAcknowledgedDeliveryAfterAQuickAnswer(t *testing.T) {
 				tc.state = "concluded"
 			}
 			rig := quickRoom(t, tc.answer, "s1", "s2")
-			m := newTestAckedManager(t, rig.cfg.gcAPIBase, "s1", &rig.now)
-			m.cfg.inboundRecovery, m.cfg.inboundJournal = rig.cfg.inboundRecovery, rig.cfg.inboundJournal
-			rig.o.cfg.ackedDelivery = m
 			rig.landedFor = map[string]time.Time{}
 			for session, at := range map[string]time.Duration{"s1": tc.s1, "s2": tc.s2} {
 				if at != never {
 					rig.landedFor[session] = rig.start.Add(at)
 				}
 			}
-			id, tagged, _, err := m.Admit(examplePending("C1", rig.ts, "a line for the room's session").inbound, nil, "U1", "priority", "", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			receipt, err := postInboundWithReceipt(rig.cfg, tagged)
-			m.RecordDispatchResult(id, "s1", "first", true, receipt, err)
+			m, id := rig.ledgerLine()
 			rig.walk(5*time.Second, 25*time.Second, 5*time.Second)
 			m.drainForIncarnation(t.Context(), "s1", "next", "poll")
 			if rig.postCount() != 1 || len(rig.direct) != 0 {
@@ -626,5 +622,97 @@ func TestAConclusionEndsTheOldIDsOfEveryAnswer(t *testing.T) {
 	rows, err := rig.o.pending()
 	if err != nil || len(rows) != 1 || rows[slices.Collect(maps.Keys(rows))[0]].TargetSessions[0] != "s1" {
 		t.Errorf("the observer follows %v (%v), want s1 alone", rows, err)
+	}
+}
+
+// ledgerLine posts the rig's line as acknowledged delivery does, for the target
+// s1.
+func (rig *queuedLineRig) ledgerLine() (*ackedDeliveryManager, string) {
+	rig.t.Helper()
+	m := newTestAckedManager(rig.t, rig.cfg.gcAPIBase, "s1", &rig.now)
+	m.cfg.inboundRecovery, m.cfg.inboundJournal = rig.cfg.inboundRecovery, rig.cfg.inboundJournal
+	rig.o.cfg.ackedDelivery = m
+	id, tagged, _, err := m.Admit(examplePending("C1", rig.ts, "a line for the room's session").inbound, nil, "U1", "priority", "", "")
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	receipt, err := postInboundWithReceipt(rig.cfg, tagged)
+	m.RecordDispatchResult(id, "s1", "first", true, receipt, err)
+	return m, id
+}
+
+// The target can lose a line in a restart before it read it. Its next
+// incarnation gets the line from the ledger as soon as nobody else owes it one:
+// neither gc, whose last word is that the target was given it, nor the hold loop.
+func TestTheTargetsNextIncarnationGetsALineThatTheLastOneLost(t *testing.T) {
+	const noRows = `{"receipt_id":"ir-quick","status":"pending","delivered_bytes":0,"expected_bytes":0}`
+	s1, s2 := quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90)
+	for name, tc := range map[string]struct {
+		answer     string
+		conclusion string
+		at         time.Duration // when the next incarnation gets it
+		copies     int           // for s1 in the end
+	}{
+		"gc said nothing in 15 seconds": {answer: noRows, conclusion: quickConclusion("delivered", s1, s2), at: 2 * time.Minute, copies: 1},
+		"the quick answer named it":     {answer: quickAnswer, conclusion: quickConclusion("delivered", s1, s2), at: 2 * time.Minute, copies: 1},
+		"s2's copy is in gc's queue":    {answer: quickAnswer, conclusion: quickConclusion("pending", s1, quickMember("s2", "pending", 0)), at: 2 * time.Minute, copies: 1},
+		"no rows, s2 in gc's queue":     {answer: noRows, conclusion: quickConclusion("pending", s1, quickMember("s2", "pending", 0)), at: 2 * time.Minute, copies: 1},
+		"the hold loop's copy was lost": {answer: quickAnswer, conclusion: quickConclusion("pending", quickMember("s1", "failed", 0), s2), at: 2 * time.Minute, copies: 2},
+		"its copy is in gc's queue":     {answer: quickAnswer, conclusion: quickConclusion("pending", quickMember("s1", "pending", 0), s2), at: 30 * time.Minute, copies: 1},
+		"gc is still at it":             {answer: quickAnswer, at: 30 * time.Minute, copies: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := quickRoom(t, tc.answer, "s1", "s2")
+			rig.landedFor = map[string]time.Time{"s2": rig.start.Add(40 * time.Second)}
+			m, id := rig.ledgerLine()
+			rig.walk(5*time.Second, 25*time.Second, 10*time.Second)
+			if tc.conclusion != "" {
+				rig.conclude("concluded", tc.conclusion)
+			}
+			rig.walk(30*time.Second, 110*time.Second, 20*time.Second)
+			var got time.Duration
+			for _, minute := range []time.Duration{2, 3, 10, 29, 30} {
+				rig.now = rig.start.Add(minute * time.Minute)
+				if got == 0 && m.drainForIncarnation(t.Context(), "s1", "next", "poll") > 0 {
+					got = minute * time.Minute
+					rig.landedFor["s1"] = rig.now.Add(10 * time.Second) // it reads what it is given
+					rig.walk(got+20*time.Second, got+20*time.Second, time.Minute)
+				}
+			}
+			if got != tc.at || rig.postCount() != 1 || len(rig.direct["s1"]) != tc.copies || ackedEntry(m, id).State != "acked" {
+				t.Errorf("the next incarnation got it after %s (%d posts, copies %v, %s), want after %s, one post and %d copies", got, rig.postCount(), rig.direct, ackedEntry(m, id).State, tc.at, tc.copies)
+			}
+			rig.walk(got+time.Minute, got+7*time.Minute, 3*time.Minute)
+			if tc.at < ingestionQueuedWindow && (rig.unseenMails != 0 || rig.lossMails.Load() != 0) {
+				t.Errorf("%d unseen mails for %v and %d loss mails, want none", rig.unseenMails, rig.unseenRows, rig.lossMails.Load())
+			}
+		})
+	}
+}
+
+// The ledger's copy does not carry the lines of other bots that rode along with
+// the room's post. Its acknowledgement says nothing of them.
+func TestAnAcknowledgementSpeaksOfItsOwnLineOnly(t *testing.T) {
+	rig := quickRoom(t, quickAnswer, "s1")
+	rig.landedFor = map[string]time.Time{}
+	m, id := rig.ledgerLine()
+	r := rig.cfg.inboundRecovery
+	rider := examplePending("C1", "1700000099.000100", "a line that rode along")
+	if err := r.hold(rider, queuedForReplacementReceipt("ir-quick", "s1", 90), false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AckExplicit(t.Context(), id, "s1", "next"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.o.step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	own, other := rig.entry().QueuedHandoff.Proven, r.state.Entries[recoveryKey(rider.inbound)].QueuedHandoff.Proven
+	if !slices.Contains(own, "s1") || len(other) != 0 {
+		t.Errorf("proven for %q, and the line that rode along for %q, want s1 and nobody", own, other)
+	}
+	// The hold loop reads the journal by the receipt, which is that of both lines.
+	if index, err := rig.cfg.inboundJournal.queuedProven(); err != nil || index["ir-quick"]["s1"] {
+		t.Errorf("the journal proves the whole post for s1 (%v), want the one line", err)
 	}
 }

@@ -597,14 +597,19 @@ reported for manual verification 40 minutes after gc's last word, or after the
 end of the polls. When the journal has no finished delivery for the channel
 either, the proof of the named sessions ends the line.
 
-A line can be given up before gc's last word. It is then lost for all those
-sessions, and a late proof of one does not close that for the others. A
-session of the quick answer that a conclusion with a name in every row leaves
-out was replaced, and nobody looks for the line there any more. With
-`SLACK_ACKED_DELIVERY=on` the hold loop takes a guaranteed line over after a
-quick answer, for its target too: the ledger reads no receipt again. The ledger
-waits for the target's acknowledgement, and after 30 minutes without one a new
-incarnation of the target gets the line from it, directly.
+A line can be given up before gc's last word. It is then lost for every session
+known of the channel, and a late proof of one does not close that for the
+others. A session of the quick answer that a conclusion with a name in every
+row leaves out was replaced or has left, and nobody looks for the line there
+any more.
+
+With `SLACK_ACKED_DELIVERY=on` the ledger reads no receipt again. When gc's
+answer to a guaranteed line is `pending` without a byte count, the hold loop
+takes the line over, for its target too. An older gc answers so when the
+delivery takes more than 15 seconds. The ledger waits for the target's
+acknowledgement. When the target restarts without having read the line, its new
+incarnation gets it from the ledger, directly: as soon as gc's last word is that
+the target was given the line, and after 30 minutes at the latest.
 
 A response that counts bytes is already gc's conclusion. It names every
 session, so the line ends with their proof alone. For a partial
@@ -898,7 +903,7 @@ tell the session yourself what it does not have.
 
 When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
 
-With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger still owes (held and not yet acked): that line's own drain posts it to the new incarnation when the session starts, so the successor receives it once, not twice. It also stands down, acked since or not, for a line the ledger records as posted to an incarnation other than the one the carried post went to: the drain has already given that line to the later incarnation. Any other line acknowledged delivery has acked, which its drain never posts again, stays with the carry. One order is left open: acknowledged delivery's poll acks a line off an ending conversation's queued command by its plain per-line proof. There, if the ledger recorded no attempt for the live post (an unconfirmed receipt), the successor can receive the line twice; if the drained paste is acked off a first conversation of the new incarnation that also ends, the next conversation receives it from neither road, and the observer's ingestion alert fires. It closes when that poll takes the observer's transcript-level proof (pull request 164).
+With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger still owes (held and not yet acked): that line's own drain posts it to the new incarnation when the session starts, or once the hold loop owes it nothing more, so the successor receives it once, not twice. It also stands down, acked since or not, for a line the ledger records as posted to an incarnation other than the one the carried post went to: the drain has already given that line to the later incarnation. Any other line acknowledged delivery has acked, which its drain never posts again, stays with the carry. One order is left open: acknowledged delivery's poll acks a line off an ending conversation's queued command by its plain per-line proof. There, if the ledger recorded no attempt for the live post (an unconfirmed receipt), the successor can receive the line twice; if the drained paste is acked off a first conversation of the new incarnation that also ends, the next conversation receives it from neither road, and the observer's ingestion alert fires. It closes when that poll takes the observer's transcript-level proof (pull request 164).
 
 These posts use `chat.postMessage`/`chat.update` outside the session act
 journal. They cannot count as session acknowledgement or own-thread evidence.
@@ -983,7 +988,7 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Location | Added fields | Meaning and zero default |
 | --- | --- | --- |
 | Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
-| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Its `full` says that gc's answer to the post named every session; absent in older state, which then waits for gc's conclusion. Its `ended_at` is when gc's last word came after a quick answer; the wait for the proof runs from there. Absent for ordinary holds. |
+| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Its `full` says that gc's answer to the post named every session; absent in older state, which then waits for gc's conclusion. Its `ended_at` is when gc's last word came after a quick answer; the wait for the proof runs from there. Its `served` are the sessions that gc's last word calls served, not only queued. Absent for ordinary holds. |
 | Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
 | Entry and history | `posted_copies` | The message, thread and text digest of each earlier copy that gc answered and that had another text, and of the first post of a line that went out at once and got no answer. Only the look that asks every session of the channel takes them, and not for a message that its sender deleted. Absent when there is no such copy, and in older state |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |

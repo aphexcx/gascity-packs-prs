@@ -312,10 +312,10 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 		return false
 	}
 	e.UnresolvedQueue = nil
-	// gc's quick answer can leave sessions out, and this ledger reads no receipt
-	// again. The hold loop takes the line, as it takes any other, for the target
-	// too. The ledger waits for the acknowledgement, and after the window its
-	// replays go to the target alone (gp-b0mbb).
+	// An answer without a count can leave sessions out, and this ledger reads no
+	// receipt again. The hold loop takes the line, as it takes any other, for the
+	// target too. The ledger waits for the acknowledgement, and its replays go to
+	// the target alone (gp-b0mbb).
 	if r := m.cfg.inboundRecovery; r != nil && e.ReplayInbound != nil && e.RoomSplit == nil &&
 		receipt.id != "" && receiptStatusPending(receipt.status) && !receipt.counted() {
 		if err := r.hold(pendingChannelInbound{inbound: *e.ReplayInbound}, receipt, true); err != nil {
@@ -377,18 +377,21 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 	return split && covered
 }
 
-// heldByGcQueue reports whether gc still holds this line in its queue, inside
+// heldByGcQueueLocked reports whether gc still holds this line in its queue, inside
 // the window the ingestion observer gives such a line. A replay inside it
 // would hand the target a second copy and every other room member a
 // duplicate. The transcript check can still acknowledge it.
-func (e *ackedDeliveryEntry) heldByGcQueue(now time.Time) bool {
+func (m *ackedDeliveryManager) heldByGcQueueLocked(e *ackedDeliveryEntry, now time.Time) bool {
 	if !e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow)) {
 		return true
 	}
 	// A split member with its own outstanding recovery must not get
-	// another direct send from a simultaneous incarnation drain.
+	// another direct send from a simultaneous incarnation drain. Once the
+	// hold loop owes the target nothing more, what a restart took from the
+	// target is the ledger's to send again (gp-b0mbb).
 	q := e.RoomSplit
-	return q != nil && slices.Contains(q.Sessions, e.TargetSession) && now.Before(q.At.Add(ingestionQueuedWindow))
+	return q != nil && slices.Contains(q.Sessions, e.TargetSession) && now.Before(q.At.Add(ingestionQueuedWindow)) &&
+		!m.cfg.inboundRecovery.gaveTo(e.Channel, e.MessageTS, m.targetAliasesLocked(e.TargetSession))
 }
 
 func (e *ackedDeliveryEntry) hasAttempt(incarnation string) bool {
@@ -1008,7 +1011,7 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 	cur := m.state.Entries[deliveryID]
 	now := m.now()
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
+		if e.State == "acked" || e.ReplayInbound == nil || m.heldByGcQueueLocked(e, now) {
 			continue
 		}
 		if e.DeliveryID == deliveryID {
@@ -1475,7 +1478,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 	}
 	var queue []candidate
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(snapshotAt) {
+		if e.State == "acked" || e.ReplayInbound == nil || m.heldByGcQueueLocked(e, snapshotAt) {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
@@ -1520,7 +1523,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		// Re-check under lock that entry was not acked or dispatched concurrently.
 		m.mu.Lock()
 		e, ok := m.state.Entries[item.id]
-		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || e.heldByGcQueue(m.now())
+		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || m.heldByGcQueueLocked(e, m.now())
 		direct := ok && e.RoomSplit != nil
 		m.mu.Unlock()
 		if skip {
@@ -1645,6 +1648,22 @@ func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnation
 	})
 	flipped := m.refreshHealthLocked(now)
 	return true, flipped
+}
+
+// acknowledged reports a line whose target is this session and that the ledger
+// has as acknowledged, by whichever copy.
+func (m *ackedDeliveryManager) acknowledged(channel, ts, session string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.state.Entries {
+		if e.State == "acked" && e.Channel == channel && e.MessageTS == ts && slices.Contains(m.targetAliasesLocked(e.TargetSession), session) {
+			return true
+		}
+	}
+	return false
 }
 
 // AckExplicit records an explicit session ack (POST /internal/inbound/ack).
@@ -1866,7 +1885,7 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	now := m.now()
 	aliases := m.targetAliasesLocked(target)
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
+		if e.State == "acked" || e.ReplayInbound == nil || m.heldByGcQueueLocked(e, now) {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
