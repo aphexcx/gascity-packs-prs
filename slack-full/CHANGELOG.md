@@ -153,7 +153,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a thread, was given a second line there and handed off without a word on it, the copy
   of the older reply settled the second line: nobody answered it and nobody was told.
   The next conversation gets it now. The copy of a command that names `gc handoff` and
-  went by it also undid that finding, and a line that was answered came a second time.
+  did not run it counted as a handoff, and a line that was answered came a second time.
 - **A line with a control character is known again** (gp-wdnbu). gc since gascity
   8d729799f2 takes control characters out of the text that a session sees, all
   but tab and line breaks. The adapter counted them when it looked for a line by

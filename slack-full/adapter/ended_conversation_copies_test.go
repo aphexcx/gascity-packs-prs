@@ -48,6 +48,10 @@ func TestCopyOfARequestIsNoCommand(t *testing.T) {
 	reply := named("reply", ranEntries("gc slack reply-current --reply-to "+line+" --body-file answer.md", slackReceipt))
 	leave, went := handedOff(), passedBy()
 	closing := []map[string]any{saidEntry("end_turn")}
+	later := blobsOf(reply...) // copies in entries of a type that nobody knows yet
+	for _, e := range later {
+		e["type"] = "a-type-of-tomorrow"
+	}
 	for _, tc := range []struct {
 		name     string
 		entries  [][]map[string]any
@@ -57,6 +61,7 @@ func TestCopyOfARequestIsNoCommand(t *testing.T) {
 		{"a reply whose result comes behind the line", [][]map[string]any{reply[:1], given, reply[1:], leave}, false},
 		{"the same with a copy of the call before the result", [][]map[string]any{reply[:1], given, blobsOf(reply[0]), reply[1:], leave}, false},
 		{"only the copies of a reply", [][]map[string]any{given, blobsOf(reply...), leave}, false},
+		{"only copies of a type that comes later", [][]map[string]any{given, later, leave}, false},
 		{"a leave that was passed by, with its copies", [][]map[string]any{given, went, blobsOf(went...), closing}, true},
 
 		{"a reply behind the line", [][]map[string]any{given, reply, leave}, true},
@@ -78,6 +83,9 @@ func TestCopyOfARequestIsNoCommand(t *testing.T) {
 // for the next conversation, or its loss is told. One that was answered comes once.
 func TestCopiesOfRequestsSettleNoLineOverAHandoff(t *testing.T) {
 	const seat, before, after, thread = "session-of-the-seat", "conversation-before", "conversation-after", "1767347000.000100"
+	pending := func(id, fields string) string {
+		return fmt.Sprintf(`{"receipt_id":%q,"status":"pending","members":[{"session_id":%q,"status":"pending"%s}]}`, id, seat, fields)
+	}
 	reply := named("reply", ranEntries("gc slack reply-current --conversation-id CTEST01 --reply-to "+thread+" --body-file answer.md", slackReceipt))
 	for _, way := range []struct {
 		name            string
@@ -89,12 +97,22 @@ func TestCopiesOfRequestsSettleNoLineOverAHandoff(t *testing.T) {
 		{"it answered and passed by a leave", nil, slices.Concat(passedBy(), blobsOf(passedBy()...), []map[string]any{saidEntry("end_turn")}), true},
 		{"it answered in the thread", nil, slices.Concat(reply, blobsOf(reply...)), true},
 	} {
-		for _, form := range []string{"a prompt", "a queued prompt", "a hook's output"} {
+		for form, delivery := range map[string]string{ // how the file shows the line, and gc's answer to its post
+			"a queued prompt": "", // the fake's own answer: delivered
+			"a hook's output": pending("ir-queued", `,"delivered_bytes":0,"expected_bytes":120,"error":"queued for the replacement session; do not resend"`),
+			"a prompt":        pending("ir-pending", ""), // the hold loop has the line too
+		} {
 			for _, restart := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/restart=%t", way.name, form, restart), func(t *testing.T) {
 					rig := &answeredRig{t: t, dir: t.TempDir(), projects: t.TempDir(), channel: "CTEST01", ts: "1767348000.000100"}
 					rig.now = time.Date(2026, 1, 2, 10, 0, 1, 0, time.UTC)
 					rig.city = newFakeHandoffCity(seat, before, func() time.Time { return rig.now })
+					if delivery != "" {
+						rig.city.inboundReceipts[rig.ts] = `{"delivery":` + delivery + `}`
+						for _, id := range []string{"ir-queued", "ir-pending"} {
+							rig.city.pollResponses[id] = fmt.Sprintf(`{"receipt_id":%q,"state":"concluded","delivery":%s}`, id, delivery)
+						}
+					}
 					srv := httptest.NewServer(rig.city.handler())
 					t.Cleanup(srv.Close)
 					rig.url = srv.URL
