@@ -19,7 +19,8 @@ import (
 //   - the same conversation, and its turn goes on: it waits, and is not typed a
 //     second time behind the same turn;
 //   - another conversation has begun: it is posted to that one, before newer
-//     lines, and says that the reader may have it already;
+//     lines, and says that the reader may have it already, unless the earlier one
+//     answered it (ended_conversation.go);
 //   - gc's success meant that it put the line into its own queue, and it missed a
 //     turn's end or a new conversation: posted past that queue, once for each
 //     conversation;

@@ -106,6 +106,10 @@ type pasteGC struct {
 	stopped  bool      // the session goes on and writes no transcript any more
 	ended    time.Time // the end of the last turn, once endTurn wrote it
 	provider string    // of every session; "" is Claude Code
+	// projects, when set, is where a conversation is kept after its handoff, as
+	// Claude Code keeps it. ending is what every session wrote last in it.
+	projects string
+	ending   []map[string]any
 	// pageFrom is when the newest page of every transcript begins, with an entry
 	// of its own; what is older stands on the page before. Zero: there is one page.
 	pageFrom time.Time
@@ -141,7 +145,12 @@ func (gc *pasteGC) leave() {
 func (gc *pasteGC) handoff(at time.Time) {
 	gc.mu.Lock()
 	defer gc.mu.Unlock()
-	gc.began, gc.gone, gc.stopped, gc.queued, gc.entries = at, false, false, nil, map[string][]pasteEntry{}
+	if gc.projects != "" {
+		for session := range gc.entries {
+			keepConversation(gc.projects, append(gc.conversation(session), gc.ending...))
+		}
+	}
+	gc.began, gc.gone, gc.stopped, gc.queued, gc.entries, gc.ending = at, false, false, nil, map[string][]pasteEntry{}, nil
 }
 
 // endTurn writes the end of the running turn. What stands in the queue is not
@@ -322,50 +331,12 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": []any{}})
 		return
 	}
-	entry := func(i int, at time.Time, text string) map[string]any {
-		return map[string]any{"type": "user", "uuid": fmt.Sprintf("entry-%d", i), "timestamp": at.UTC().Format(time.RFC3339Nano),
-			"message": map[string]any{"role": "user", "content": text}}
-	}
-	stop := "end_turn"
-	if gc.working {
-		stop = "tool_use"
-	}
-	answer := func(at time.Time) map[string]any {
-		return map[string]any{"type": "assistant", "uuid": "answer", "timestamp": at.UTC().Format(time.RFC3339Nano),
-			"message": map[string]any{"role": "assistant", "stop_reason": stop}}
-	}
-	first := gc.start.Add(-time.Hour)
-	if gc.transcript == "starts later" {
-		first = gc.now()
-	}
-	conversation := "conversation-1"
-	if !gc.began.IsZero() {
-		first, conversation = gc.began, "conversation-of-"+gc.began.UTC().Format(time.RFC3339Nano)
-	}
-	messages := []map[string]any{entry(0, first, "an earlier turn"), answer(first)}
-	for i, e := range gc.entries[session] {
-		if !e.at.Before(first) && !gc.stopped {
-			messages = append(messages, entry(i+1, e.at, e.text), answer(e.at))
-		}
-	}
-	for i, h := range gc.toolHooks {
-		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("tool-hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
-			"attachment": map[string]any{"type": toolContextEntry, "hookEvent": "PostToolUse", "hookName": "PostToolUse:Bash", "content": []string{h.shown}}}, answer(h.at))
-	}
-	for i, h := range gc.hooks {
-		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
-			"attachment": map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "exitCode": 0, "content": h.shown, "stdout": h.whole}}, answer(h.at))
-	}
-	if !gc.ended.IsZero() && !gc.ended.Before(first) {
-		messages = append(messages, answer(gc.ended))
-	}
-	for _, m := range messages {
-		m["sessionId"] = conversation
-	}
+	messages, first := gc.conversation(session), gc.beganAt()
 	pages := map[string]any{}
 	if !gc.pageFrom.IsZero() && gc.pageFrom.After(first) {
 		var older, newest []map[string]any
-		for _, m := range append(messages, answer(gc.pageFrom)) {
+		conversation := messages[0]["sessionId"]
+		for _, m := range append(messages, gc.answer(gc.pageFrom)) {
 			m["sessionId"] = conversation
 			if at, _ := time.Parse(time.RFC3339Nano, m["timestamp"].(string)); at.Before(gc.pageFrom) {
 				older = append(older, m)
@@ -381,6 +352,62 @@ func (gc *pasteGC) serveTranscript(w http.ResponseWriter, r *http.Request) {
 		messages = codexEntries(messages)
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": session, "format": "raw", "provider": gc.agent(), "messages": messages, "pagination": pages})
+}
+
+// beganAt is when the present conversation began. The caller holds gc.mu.
+func (gc *pasteGC) beganAt() time.Time {
+	switch {
+	case !gc.began.IsZero():
+		return gc.began
+	case gc.transcript == "starts later":
+		return gc.now()
+	}
+	return gc.start.Add(-time.Hour)
+}
+
+// answer is an entry of the model: the end of a turn, or a tool call in the middle
+// of one. The caller holds gc.mu.
+func (gc *pasteGC) answer(at time.Time) map[string]any {
+	stop := "end_turn"
+	if gc.working {
+		stop = "tool_use"
+	}
+	return map[string]any{"type": "assistant", "uuid": "answer", "timestamp": at.UTC().Format(time.RFC3339Nano),
+		"message": map[string]any{"role": "assistant", "stop_reason": stop}}
+}
+
+// conversation is what the transcript of a session's present conversation holds.
+// The caller holds gc.mu.
+func (gc *pasteGC) conversation(session string) []map[string]any {
+	entry := func(i int, at time.Time, text string) map[string]any {
+		return map[string]any{"type": "user", "uuid": fmt.Sprintf("entry-%d", i), "timestamp": at.UTC().Format(time.RFC3339Nano),
+			"message": map[string]any{"role": "user", "content": text}}
+	}
+	first, conversation := gc.beganAt(), "conversation-1"
+	if !gc.began.IsZero() {
+		conversation = "conversation-of-" + gc.began.UTC().Format(time.RFC3339Nano)
+	}
+	messages := []map[string]any{entry(0, first, "an earlier turn"), gc.answer(first)}
+	for i, e := range gc.entries[session] {
+		if !e.at.Before(first) && !gc.stopped {
+			messages = append(messages, entry(i+1, e.at, e.text), gc.answer(e.at))
+		}
+	}
+	for i, h := range gc.toolHooks {
+		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("tool-hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
+			"attachment": map[string]any{"type": toolContextEntry, "hookEvent": "PostToolUse", "hookName": "PostToolUse:Bash", "content": []string{h.shown}}}, gc.answer(h.at))
+	}
+	for i, h := range gc.hooks {
+		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
+			"attachment": map[string]any{"type": "hook_success", "hookEvent": "UserPromptSubmit", "exitCode": 0, "content": h.shown, "stdout": h.whole}}, gc.answer(h.at))
+	}
+	if !gc.ended.IsZero() && !gc.ended.Before(first) {
+		messages = append(messages, gc.answer(gc.ended))
+	}
+	for _, m := range messages {
+		m["sessionId"] = conversation
+	}
+	return messages
 }
 
 func (gc *pasteGC) counts() (posts, landed int) {
