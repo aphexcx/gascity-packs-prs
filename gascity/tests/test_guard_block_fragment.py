@@ -47,7 +47,7 @@ CLOSE_CLAUSE = (
     "A shell guard block the ticket cannot finish without closes `blocked` once its "
     "mail to the mayor is sent, with no wait, and the close reason (and any report "
     "the step still writes) cites that mail instead of naming the block again. If "
-    "that send fails, pause 5 seconds and retry once; if the retry fails too, close "
+    "that send fails (not exit 4), pause 5 seconds and retry once; if the retry fails too, close "
     "`blocked` the same way, with the block and both errors in the close reason."
 )
 TEMPLATE_CALL = re.compile(r'\{\{-?\s*(?:template\s+"([^"]+)"|templateFirst\s+\.\s+"([^"]+)")')
