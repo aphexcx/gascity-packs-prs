@@ -93,6 +93,8 @@ type pasteGC struct {
 	sessions   []string        // of the posts
 	postedAt   []time.Time     // of the posts
 	hooks      []hookOutput    // what every session's prompt hooks put out
+	toolHooks  []hookOutput    // what its tool hooks gave it during a turn of this conversation
+	leaves     time.Time       // when every session asked for its own end; zero when none did
 
 	// A seat's record outlives its conversations. unread names the posts gc
 	// calls a success and no turn was given; queued holds their texts until
@@ -150,6 +152,7 @@ func (gc *pasteGC) handoff(at time.Time) {
 		}
 	}
 	gc.began, gc.gone, gc.stopped, gc.queued, gc.entries, gc.ending = at, false, false, nil, map[string][]pasteEntry{}, nil
+	gc.toolHooks, gc.leaves = nil, time.Time{}
 }
 
 // endTurn writes the end of the running turn. What stands in the queue is not
@@ -391,6 +394,19 @@ func (gc *pasteGC) conversation(session string) []map[string]any {
 		if !e.at.Before(first) && !gc.stopped {
 			messages = append(messages, entry(i+1, e.at, e.text), gc.answer(e.at))
 		}
+	}
+	if !gc.leaves.IsZero() {
+		for _, raw := range fakeHandoffRequestEntries(conversation, gc.leaves) {
+			var e map[string]any
+			if err := json.Unmarshal(raw, &e); err != nil {
+				panic(err)
+			}
+			messages = append(messages, e)
+		}
+	}
+	for i, h := range gc.toolHooks {
+		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("tool-hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),
+			"attachment": map[string]any{"type": toolContextEntry, "hookEvent": "PostToolUse", "hookName": "PostToolUse:Bash", "content": []string{h.shown}}}, gc.answer(h.at))
 	}
 	for i, h := range gc.hooks {
 		messages = append(messages, map[string]any{"type": "attachment", "uuid": fmt.Sprintf("hook-%d", i), "timestamp": h.at.UTC().Format(time.RFC3339Nano),

@@ -16,6 +16,8 @@ import (
 // therefore on record as typed until the session's transcript shows it:
 //
 //   - shown: delivered;
+//   - shown, but only during a turn of a conversation on its way out: it waits
+//     until that one finishes a turn, or for the next one;
 //   - the same conversation, and its turn goes on: it waits, and is not typed a
 //     second time behind the same turn;
 //   - another conversation has begun: it is posted to that one, before newer
@@ -44,6 +46,12 @@ const (
 	companyDetailSilent = "typed_and_the_transcript_is_silent"
 	// companyDetailQueued: gc put the line into its own queue and said yes.
 	companyDetailQueued = "waits_in_gcs_queue"
+	// companyDetailToolCall: the session is at work and gets the line when its tool
+	// call ends (tool_context.go).
+	companyDetailToolCall = "waits_for_the_next_tool_call"
+	// companyDetailLeaving: a conversation on its way out was given the line during
+	// a turn, and finished none since. It may be gone before it reads it.
+	companyDetailLeaving = "given_to_a_conversation_on_its_way_out"
 )
 
 // typed reports a line that gc typed and no turn was seen to be given.
@@ -95,13 +103,21 @@ func (td *TargetDelivery) toNextConversation(next conversation) {
 
 // arrivedMeanwhile looks once more for a line that gc refused, or that had to
 // wait, after an earlier post of it: gc can have given the session its own copy
-// since. Only finding it counts. gc took nothing of the last post, so the line
-// does not have to be shown absent.
+// since. Only finding it counts, if only in a conversation on its way out. gc took
+// nothing of the last post, so the line does not have to be shown absent.
 func (g *companyGateway) arrivedMeanwhile(r *IngressReceipt, td *TargetDelivery) bool {
 	if !td.EarlierSession {
 		return false
 	}
-	where, _, _ := g.findLine(r, *td)
+	where, talk, _ := g.findLine(r, *td)
+	if where != lineLanded && talk.leaving {
+		// Another copy would only stand beside that one. The line is this
+		// conversation's now, as if it had been typed there.
+		now := g.now().UTC()
+		td.PostedAt, td.TypedAt, td.UpdatedAt, td.RetryAt = now, now, now, now.Add(companyNextLook)
+		td.saw(talk)
+		return true
+	}
 	if where != lineLanded {
 		return false
 	}
@@ -139,6 +155,12 @@ type conversation struct {
 	// queued: the line stands in gc's own queue. missed: gc had a turn's end or a
 	// new conversation to give it at, and did not.
 	queued, missed bool
+	// atToolCall: gc keeps the line for the session's next tool call. That is no
+	// queue that gc can leave lying, so the line is not posted past it.
+	atToolCall bool
+	// leaving: it is on its way out, was given the line during a turn, and finished
+	// none since (transcriptConversationInfo.unfinished).
+	leaving bool
 	// mayHave: it began after a post with no known end, and before gc was done
 	// with that post.
 	mayHave bool
@@ -147,6 +169,10 @@ type conversation struct {
 // detailTyped is what a look at a typed line leaves on record.
 func (talk conversation) detailTyped() string {
 	switch {
+	case talk.leaving:
+		return companyDetailLeaving
+	case talk.atToolCall:
+		return companyDetailToolCall
 	case talk.queued:
 		return companyDetailQueued
 	case talk.silent:
@@ -164,10 +190,11 @@ const (
 )
 
 // saw keeps what a look says about a typed line. TypedInto names the conversation
-// that was there when gc typed it: one that began later has not got the line.
+// that was there when gc typed it: one that began later has not got the line,
+// unless a tool hook gave it there.
 func (td *TargetDelivery) saw(talk conversation) {
 	td.Detail = talk.detailTyped()
-	if td.TypedInto == "" && talk.wasThere(td.TypedAt) {
+	if talk.leaving || (td.TypedInto == "" && talk.wasThere(td.TypedAt)) {
 		td.TypedInto = talk.id
 	}
 	if talk.pane != paneUnread {
@@ -180,9 +207,9 @@ func (talk conversation) wasThere(typedAt time.Time) bool {
 }
 
 // has reports whether a live conversation has a line that was typed into the one
-// of that name.
+// of that name, or gets it at its next tool call.
 func (talk conversation) has(typedInto string) bool {
-	return talk.pane == paneInputLine && !talk.queued && talk.id == typedInto
+	return talk.pane == paneInputLine && (talk.atToolCall || !talk.queued && talk.id == typedInto)
 }
 
 // conversationOf names the conversation of a transcript. Codex's entries carry no
@@ -234,6 +261,9 @@ func (talk conversation) takesOver(typedAt time.Time, typedInto string, now time
 // newer lines for companyLateLineAge at most, and none when nobody ever saw
 // where the line was typed to.
 func (g *companyGateway) inItsQueue(r *IngressReceipt, td TargetDelivery) bool {
+	if td.Detail == companyDetailToolCall {
+		return true // gc hands its waiting messages over in their order
+	}
 	city, apiBase, err := g.companyTargetAPI(td)
 	if err != nil {
 		return true

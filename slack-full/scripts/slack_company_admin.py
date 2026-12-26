@@ -242,6 +242,10 @@ def _typed_line_state(target: dict[str, Any]) -> str:
     """Where a line is that gc typed and no turn was seen to be given
     (company_typed.go)."""
     detail = target.get("detail")
+    if detail == "waits_for_the_next_tool_call":
+        return "waits for the session's next tool call"
+    if detail == "given_to_a_conversation_on_its_way_out":
+        return "given to a conversation on its way out"
     if detail == "waits_in_gcs_queue":
         return "waits in gc's own queue"
     if not target.get("at_session"):

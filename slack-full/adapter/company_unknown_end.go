@@ -211,13 +211,13 @@ func (g *companyGateway) resolveUnknownEnd(r *IngressReceipt, td *TargetDelivery
 	age, limit := now.Sub(r.ReceivedAt), companyLateLineAge
 	// An operator can post a line again that is older than a day.
 	tried := min(age, now.Sub(td.FirstPostAt))
-	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave || (talk.queued && td.PastQueue != "") {
+	if !td.RefusedAt.IsZero() || td.typed() || talk.mayHave || talk.atToolCall || talk.leaving || (talk.queued && td.PastQueue != "") {
 		// gc never said that it pasted the line, or it stands, or may stand, in a
 		// queue that is read when the turn ends, or gc has a copy that it does not
-		// give out
+		// give out, or the next conversation gets it
 		limit = companyLateNoticeMaxAge
 	}
-	if td.typed() {
+	if td.typed() || talk.leaving {
 		td.saw(talk)
 	}
 	td.UpdatedAt = now
@@ -351,9 +351,12 @@ func (l lineLook) pastItsCopy(inGC error) bool {
 func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), companyLookTimeout)
 	defer cancel()
-	// A line moves from gc's queue into the input line and from there into the
-	// transcript, never back. Read in that order, it cannot slip by.
+	// A line that no tool hook took moves to gc's queue, from there into the input
+	// line and from there into the transcript, never back. Read in that order, it
+	// cannot slip by.
+	beforeCall, unread := l.beforeToolCall(cfg)
 	inGC, pane := l.notWaiting(ctx, cfg)
+	inGC = cmp.Or(inGC, unread)
 	matchFrom, coverFrom := l.matchFrom.Add(-companyLookSlack), l.coverFrom.Add(-companyLookSlack)
 	pages, from, err := readTranscriptPages(ctx, l.apiBase, l.city, l.session, func(page []json.RawMessage) bool {
 		return transcriptReachesBack(page, matchFrom)
@@ -377,6 +380,10 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	if talk.codex && errors.Is(pane, errNoInputLine) {
 		pane = nil // Codex draws another input line, so that this one is not in sight says nothing
 	}
+	// The copy of another session says nothing about this one's.
+	if talk.atToolCall = err == nil && slices.Contains(beforeCall, from.session); talk.atToolCall {
+		inGC = errAtToolCall
+	}
 	hidden := cmp.Or(inGC, pane)
 	if l.pastItsCopy(inGC) {
 		hidden = pane
@@ -397,17 +404,21 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 	if l.talk != nil {
 		defer func() { *l.talk = talk }()
 	}
-	for _, raw := range messages {
+	for idx, raw := range messages {
 		in, ok := readTranscriptInput(raw)
 		if !ok || in.At.Before(matchFrom) {
 			continue
 		}
 		stands, may, cut := l.match.inEntry(in)
-		if stands {
+		if stands && !analyzeTranscript(messages).unfinished(in.Subtype, in.Conv, idx) {
 			return lineLanded, nil
 		}
+		if stands {
+			talk.leaving = true
+			continue
+		}
 		behindCut = behindCut || cut
-		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook), l.maybe))) {
+		if hidden == nil && (may || (l.maybe != nil && slices.ContainsFunc(slices.Concat(in.Texts, in.Rendered, in.Hook, in.ToolContext), l.maybe))) {
 			hidden = errors.New("a text in the session may be the line")
 		}
 	}
@@ -420,6 +431,10 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return stands
 	}, l.match.names) {
 		return lineLanded, nil
+	}
+	if talk.leaving {
+		talk.missed = false // this conversation gets no other copy
+		return lineUnproven, errors.New("a conversation on its way out was given the line and finished no turn since")
 	}
 	switch {
 	case next && typed && pane == nil && errors.Is(inGC, errQueueUnread):
@@ -441,6 +456,18 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		return lineHidden, nil
 	}
 	return lineAbsent, nil
+}
+
+// beforeToolCall names the sessions whose next tool call gets a copy of the line.
+func (l lineLook) beforeToolCall(cfg config) ([]string, error) {
+	if l.city != cfg.cityName {
+		return nil, nil // notWithGC says that nothing of another city can be read
+	}
+	sessions, err := sessionsBeforeToolCall(cfg.cityPath, l.match)
+	if err != nil {
+		return nil, fmt.Errorf("%w: messages for the next tool call: %w", errQueueUnread, err)
+	}
+	return sessions, nil
 }
 
 // notWaiting says where the line may still wait to be read, with gc or in the

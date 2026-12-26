@@ -1,6 +1,7 @@
 package inbound
 
 import (
+	"cmp"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 // sessionLog is one look at a session's own log: what it gave the model, and
 // when anything was written to it.
 type sessionLog struct {
+	raw     []json.RawMessage
 	entries []logEntry
 	err     error
 }
@@ -18,6 +20,10 @@ type sessionLog struct {
 // logEntry is the text an entry put in front of the model, by who wrote it.
 type logEntry struct {
 	at time.Time
+	// conversation is the one it belongs to. midTurn: given was taken in during a
+	// turn. endsTurn: the agent finished one with it.
+	conversation      string
+	midTurn, endsTurn bool
 	// given is input of the session: a turn, a message taken in mid-turn, or a
 	// prompt hook's output, by which gc hands over its queue.
 	given []string
@@ -33,7 +39,7 @@ type logEntry struct {
 type toolText struct{ call, text string }
 
 func readLog(raw []json.RawMessage, err error) *sessionLog {
-	log := &sessionLog{err: err}
+	log := &sessionLog{raw: raw, err: err}
 	for _, r := range raw {
 		if e, ok := readEntry(r); ok {
 			log.entries = append(log.entries, e)
@@ -43,16 +49,19 @@ func readLog(raw []json.RawMessage, err error) *sessionLog {
 }
 
 // readEntry keeps an entry's time, and its text when that is input of the
-// session. The agent's own words, queue rows, tool hooks and a subagent's log
-// are not.
+// session. The agent's own words, queue rows, a subagent's log and tool hooks
+// are not, but for the one by which gc hands over the messages of a turn.
 func readEntry(raw json.RawMessage) (logEntry, bool) {
 	var e struct {
 		Type        string    `json:"type"`
 		Timestamp   time.Time `json:"timestamp"`
+		SessionID   string    `json:"sessionId"`
+		SessionID2  string    `json:"session_id"`
 		IsSidechain bool      `json:"isSidechain"`
 		Message     struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
+			Role       string          `json:"role"`
+			StopReason string          `json:"stop_reason"`
+			Content    json.RawMessage `json:"content"`
 		} `json:"message"`
 		Attachment struct {
 			Type      string          `json:"type"`
@@ -70,17 +79,20 @@ func readEntry(raw json.RawMessage) (logEntry, bool) {
 	if json.Unmarshal(raw, &e) != nil || e.Timestamp.IsZero() || e.IsSidechain {
 		return logEntry{}, false
 	}
-	entry := logEntry{at: e.Timestamp}
+	entry := logEntry{at: e.Timestamp, conversation: cmp.Or(e.SessionID, e.SessionID2)}
 	promptHook := e.Attachment.HookEvent == "UserPromptSubmit" || e.Attachment.HookEvent == "SessionStart"
+	toolHook := e.Attachment.HookEvent == "PostToolUse" || e.Attachment.HookEvent == "PostToolUseFailure" || e.Attachment.HookEvent == "Stop"
 	switch {
 	case e.Type == "user" && e.Message.Role == "user":
 		entry.given, entry.answers = textsOf(e.Message.Content)
 	case e.Type == "assistant":
 		entry.calls = callsOf(e.Message.Content)
+		entry.endsTurn = e.Message.StopReason == "end_turn" || e.Message.StopReason == "stop_sequence"
 	case e.Type == "response_item" && e.Payload.Type == "message" && e.Payload.Role == "user":
 		entry.given, _ = textsOf(e.Payload.Content)
 	case e.Type == "attachment" && e.Attachment.Type == "queued_command":
 		entry.given, _ = textsOf(e.Attachment.Prompt)
+		entry.midTurn = true
 	case e.Type == "attachment" && promptHook && (e.Attachment.Type == "hook_success" || e.Attachment.Type == "hook_additional_context"):
 		entry.given, _ = textsOf(e.Attachment.Content)
 		whole, _ := textsOf(e.Attachment.Stdout)
@@ -88,6 +100,15 @@ func readEntry(raw json.RawMessage) (logEntry, bool) {
 			entry.given = whole
 		} else if saved := savedOutput.FindStringSubmatch(entry.given[0]); saved != nil {
 			entry.cut, entry.saved = whole, saved[1]
+		}
+	case e.Type == "attachment" && toolHook && e.Attachment.Type == "hook_additional_context":
+		entry.midTurn = true
+		// Other tool hooks can quote a message without handing it over.
+		texts, _ := textsOf(e.Attachment.Content)
+		for _, text := range texts {
+			if toolHookHead.MatchString(text) {
+				entry.given = append(entry.given, text)
+			}
 		}
 	}
 	return entry, true
@@ -151,7 +172,8 @@ func callsOf(raw json.RawMessage) []toolText {
 
 // shows reports whether the log gave the model the message since the given
 // time. An operator's replay starts a new life of a change: a copy from before
-// it is not the one the operator asked for.
+// it is not the one the operator asked for. Nor does one count that a
+// conversation on its way out was given and finished no turn with (takenUp).
 //
 // A tool's answer proves nothing alone, because a file or a page can say
 // anything. It counts when the call named the file of a hook's output that the
@@ -159,12 +181,12 @@ func callsOf(raw json.RawMessage) []toolText {
 func (s *sessionLog) shows(space, id string, since time.Time) bool {
 	rest := map[string]string{}   // a saved file: gc's item in it
 	opened := map[string]string{} // a call that named such a file: that item
-	for _, e := range s.entries {
+	for i, e := range s.entries {
 		if e.at.Before(since) {
 			continue
 		}
 		for _, text := range e.given {
-			if reminderIn(text, space, id) != "" {
+			if reminderIn(text, space, id) != "" && s.takenUp(i) {
 				return true
 			}
 		}
@@ -222,6 +244,9 @@ var (
 	// queueItem opens one item of it: "- [session] ", "- [mail] ". gc names its
 	// items in small letters, so most lists in a text are not taken for one.
 	queueItem = regexp.MustCompile(`(?m)^- \[[a-z][a-z-]{2,}\] `)
+	// toolHookHead opens the messages that gc's tool hook hands a session during
+	// its turn, each in a reminder of its own.
+	toolHookHead = regexp.MustCompile(`^While you were working, (?:a message|[0-9]+ messages) arrived\. `)
 	// savedOutput is the client's word, ahead of the preview, on where it keeps
 	// a long output.
 	savedOutput = regexp.MustCompile(`^<persisted-output>\n.*saved to: (.+)\n`)
