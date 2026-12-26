@@ -258,6 +258,16 @@ func TestAckedLineIsGivenOnceInEveryOrder(t *testing.T) {
 			r.goes(seatBefore, seatAfter, "inc-before")
 			soon(r)
 		}, 1},
+		"the same, and the conversation said a closing word": {func(r *seatRig) {
+			r.passes(1, 5*time.Second)
+			r.asksToLeave(seatBefore)
+			r.now = r.now.Add(time.Second)
+			r.given(seatBefore)
+			r.now = r.now.Add(time.Second)
+			r.add(seatBefore, fakeAssistantEntry(seatBefore, "closing-word", r.now, "end_turn"))
+			r.goes(seatBefore, seatAfter, "inc-before")
+			soon(r)
+		}, 1},
 		"the transcript cannot be read as the new incarnation starts": {func(r *seatRig) {
 			r.asksToLeave(seatBefore)
 			r.given(seatBefore)
@@ -316,6 +326,20 @@ func TestAckedLineIsGivenOnceInEveryOrder(t *testing.T) {
 				t.Errorf("in the end %d copies and the row is %q, want %d and acked", n, r.state(), tc.want)
 			}
 		})
+	}
+}
+
+// A conversation on its way out can still finish a turn after the line. The poll acks it
+// then, and the carry stays what it was for such a row.
+func TestCarryOfALineThatTheLeavingConversationFinished(t *testing.T) {
+	r := newSeatRig(t, tookThePost)
+	r.leavesWith()
+	r.add(seatBefore, fakeAssistantEntry(seatBefore, "closing-word", r.now, "end_turn"))
+	r.now = r.now.Add(5 * time.Second)
+	r.cfg.ackedDelivery.tick(context.Background())
+	row := inboundJournalRecord{Channel: seatDM, MessageTS: seatLineTS, IncarnationKey: "inc-before"}
+	if r.state() != "acked" || r.cfg.ackedDelivery.coversHandoff(row, seatBead) {
+		t.Errorf("the row is %q and the ledger speaks for it=%t, want acked and not", r.state(), r.cfg.ackedDelivery.coversHandoff(row, seatBead))
 	}
 }
 
@@ -430,6 +454,14 @@ func TestWhatAnswersALineThatAConversationTookAlong(t *testing.T) {
 			r.replies(seatBead)
 			leave(r, inc)
 		}, true},
+		"the reply is on record only, and no transcript at first": {func(r *seatRig, inc string) {
+			r.leavesWith()
+			r.replies(seatBead)
+			leave(r, inc)
+			r.unread = true
+			r.passes(2, 5*time.Second)
+			r.unread = false
+		}, true},
 		"the reply is on record, and the poll sees it before the end": {func(r *seatRig, inc string) {
 			r.leavesWith()
 			r.now = r.now.Add(5 * time.Second)
@@ -521,6 +553,25 @@ func TestReplyOfTheNextConversationDoesNotEndTheLine(t *testing.T) {
 	r.passes(8, 5*time.Minute)
 	if n := len(r.copies()); n != 1 || r.state() == "acked" {
 		t.Errorf("%d copies and the row is %q, want one and an open row", n, r.state())
+	}
+
+	// The same while gc serves no transcript.
+	r = newSeatRig(t, keptByGC)
+	r.leavesWith()
+	r.unread = true
+	r.gc.setIncarnation("inc-after")
+	r.passes(1, 5*time.Second)
+	r.now = r.now.Add(30 * time.Second)
+	r.replies(seatBead)
+	r.passes(2, 5*time.Second)
+	if r.state() == "acked" {
+		t.Error("a reply of the new incarnation ended the row, and gc served no transcript")
+	}
+	r.unread = false
+	r.goes(seatBefore, seatAfter, "inc-after")
+	r.passes(8, 5*time.Minute)
+	if n := len(r.copies()); n != 1 {
+		t.Errorf("%d copies once gc serves the next conversation, want one", n)
 	}
 
 	// The same while gc still serves the transcript of the one before.

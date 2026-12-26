@@ -75,6 +75,9 @@ func TestReceiptOfALeavingConversationStaysInItsStore(t *testing.T) {
 					t.Fatalf("admit: %v %v", created, err)
 				}
 				path := l.receipts.pathForID(receiptID(origin))
+				if filepath.Dir(path) != l.ingressDir {
+					t.Fatalf("the receipt's path is %s, want it in %s", path, l.ingressDir)
+				}
 				if name == link {
 					data, err := os.ReadFile(path)
 					if err != nil {

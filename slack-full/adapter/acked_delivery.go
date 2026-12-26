@@ -253,8 +253,9 @@ type ackedDeliveryAttempt struct {
 	Again bool `json:"again,omitempty"`
 }
 
-// ackedLeftCopy is a copy that a tool hook gave to a conversation on its way out,
-// which finished no turn since: it counts for nobody. Next is when the target's next
+// ackedLeftCopy is a copy that a conversation took along: a tool hook gave it to one on
+// its way out, which finished no turn since, or it stands in the file of one that ended
+// between two looks. It counts for nobody. Next is when the target's next
 // conversation began. From then on the ledger owes that one a copy, and it does so
 // also when the incarnation is still the same.
 type ackedLeftCopy struct {
@@ -1974,17 +1975,20 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	return false
 }
 
-// keptTranscript is the transcript of one conversation, read.
+// keptTranscript is the transcript of one conversation, read: the one that gc serves,
+// or the file of one that is over.
 type keptTranscript struct {
 	name    string
 	entries []json.RawMessage
 	info    transcriptConversationInfo
+	over    bool
 }
 
 // copyOf looks for a line in a transcript. counts says that a copy there settles it.
 // left is the last one that a tool hook gave to the conversation on its way out, which
 // finished no turn since (unfinished). A queued prompt still counts by itself (README,
-// "One order is left open").
+// "One order is left open"). Once the conversation is over, no copy there counts: only
+// an answer does (answered).
 func (t keptTranscript) copyOf(probes []inboundJournalRecord) (counts bool, left *ackedLeftCopy) {
 	for _, probe := range probes {
 		for idx, raw := range t.entries {
@@ -1992,7 +1996,7 @@ func (t keptTranscript) copyOf(probes []inboundJournalRecord) (counts bool, left
 			if proof == nil {
 				continue
 			}
-			if kind != toolContextEntry || !t.info.unfinished(kind, conv, idx) {
+			if !t.over && (kind != toolContextEntry || !t.info.unfinished(kind, conv, idx)) {
 				return true, nil
 			}
 			if left == nil || left.GivenAt.Before(proof.Timestamp) {
@@ -2077,11 +2081,11 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	}
 	info := analyzeTranscript(rawMsgs)
 	present := info.convID // "" when gc serves none: the one before may be over or not
-	served := keptTranscript{present, rawMsgs, info}
+	served := keptTranscript{name: present, entries: rawMsgs, info: info}
 	var ended []keptTranscript // of the conversation at the last look, when it is over
 	if before != "" && before != present {
 		for _, entries := range endedConversation(m.cfg.claudeProjectsDir, before) {
-			ended = append(ended, keptTranscript{before, entries, analyzeTranscript(entries)})
+			ended = append(ended, keptTranscript{name: before, entries: entries, over: true})
 		}
 	}
 	leaving = map[string]bool{}
@@ -2121,7 +2125,9 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 				_, copied = kept.copyOf(probes)
 			}
 		}
-		if copied != nil && copied.Next.IsZero() && present != "" && copied.Conversation != present {
+		// A new incarnation has a new conversation, also before gc serves that one.
+		anew := len(e.Attempts) > 0 && !e.hasAttempt(incarnationKey)
+		if copied != nil && copied.Next.IsZero() && copied.Conversation != present && (present != "" || anew) {
 			over := *copied
 			if over.Next = info.earliestTS; over.Next.IsZero() {
 				over.Next = m.now()
@@ -2133,7 +2139,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 		}
 		// While gc serves the old transcript to a new incarnation, a reply can be the new
 		// one's. The next conversation's first look knows when that began.
-		unclear := copied != nil && copied.Conversation == present && len(e.Attempts) > 0 && !e.hasAttempt(incarnationKey)
+		unclear := anew && copied != nil && copied.Conversation == present
 		if (!unclear && m.repliedOnRecord(e, copied, aliases)) || slices.ContainsFunc(ended, func(kept keptTranscript) bool { return kept.answered(e, probes) }) {
 			acks[e.DeliveryID] = ackAnswered
 		}

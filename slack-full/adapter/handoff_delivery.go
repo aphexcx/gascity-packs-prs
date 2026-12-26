@@ -830,9 +830,9 @@ func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session s
 		if e.State != "acked" {
 			return true
 		}
-		// A line that a conversation answered, or took along on its way out, is settled
-		// for good: there, or in the next one, which had its copy from the drain.
-		if own && (e.AckKind == ackAnswered || e.Left != nil || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
+		// A line that a conversation answered is settled for good. So is one that a
+		// conversation took along: the next one had its copy from the drain.
+		if own && (e.AckKind == ackAnswered || (e.Left != nil && !e.Left.Next.IsZero()) || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
 			return true
 		}
 		if row.IncarnationKey == "" {
