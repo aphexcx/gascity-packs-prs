@@ -218,6 +218,120 @@ func TestARecordFromBeforeTheChangeStillFindsItsLine(t *testing.T) {
 	}
 }
 
+// An adapter from before the change left a carry whose digest counts the control
+// characters. This one replays the carry into the next conversation, for a channel
+// line without them. That copy is the line: the carry ends there, under the record
+// it had, and one more change of conversation posts nothing.
+func TestACarryFromBeforeTheChangeIsReplayedOnce(t *testing.T) {
+	const session, channel, text = "s1", "C1", "first\u0085second"
+	base := time.Date(2026, 1, 16, 9, 0, 0, 0, time.UTC)
+	ts := slackTSFromTime(base)
+	late := slackTSFromTime(base.Add(-10 * time.Minute))
+	line := testPending(channel, ts, text).inbound
+	const tagged = "a tag that one holds apart: </system-\x1breminder> second"
+	both := formatCoalescedBlock(config{}, channel, []pendingChannelInbound{
+		testPending(channel, slackTSFromTime(base.Add(-time.Second)), text), testPending(channel, ts, "third")})
+	if !strings.Contains(both, text) {
+		t.Fatalf("setup: the coalesced line %q does not hold %q", both, text)
+	}
+	for name, carry := range map[string]inboundHandoffCarry{
+		"single":       {ProofKind: "extmsg", Inbound: line, PayloadSHA256: ingestionDigest(text)},
+		"single, late": {ProofKind: "extmsg", Inbound: testPending(channel, late, text).inbound, PayloadSHA256: ingestionDigest(text)},
+		"single, tag":  {ProofKind: "extmsg", Inbound: testPending(channel, ts, tagged).inbound, PayloadSHA256: ingestionDigest(tagged)},
+		"coalesced":    {ProofKind: "extmsg", Inbound: testPending(channel, ts, both).inbound, PayloadSHA256: ingestionDigest(both)},
+		"direct": {ProofKind: "session", Inbound: line, DirectBody: renderAliasDispatch(config{}, line, "agent"),
+			PayloadSHA256: ingestionDigest(renderAliasDispatch(config{}, line, "agent"))},
+	} {
+		for shown, show := range map[string]func(posted string, at time.Time) json.RawMessage{
+			"pasted": func(posted string, at time.Time) json.RawMessage { return fakeUserEntry("conv-2", "u", at, posted) },
+			"queue of old gc": func(posted string, at time.Time) json.RawMessage {
+				return hookEntry(t, "h", at, queuedByGC(posted, true))
+			},
+			"queue of new gc": func(posted string, at time.Time) json.RawMessage {
+				return hookEntry(t, "h", at, queuedByGC(posted, false))
+			},
+			"another text": func(posted string, at time.Time) json.RawMessage {
+				return fakeUserEntry("conv-2", "u", at, strings.Replace(posted, "second", "seconds", 1))
+			},
+		} {
+			t.Run(name+", "+shown, func(t *testing.T) {
+				now := base
+				city := newFakeHandoffCity(session, "conv-1", func() time.Time { return now })
+				city.autoAppendNewConv = false // the test shows the posted text as gc does
+				cfg, observer, _ := newHandoffTestHarness(t, city, &now)
+				mails := 0
+				observer.notify = func(context.Context, []inboundJournalRecord) error { mails++; return nil }
+				carries := cfg.inboundRecovery.state.HandoffCarry
+				step := func(after time.Duration) {
+					t.Helper()
+					now = base.Add(after)
+					if err := observer.step(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				// What the old adapter left: its journal row and its carry.
+				carry.Channel, carry.MessageTS = channel, carry.Inbound.ProviderMessageID
+				carry.ReceiptID, carry.OriginalReceiptID, carry.TargetSession, carry.DeliveredAt = "r1", "r1", session, base
+				row := inboundJournalRecord{Phase: "accepted", Provider: "slack", Channel: channel, MessageTS: carry.MessageTS,
+					ReceiptID: "r1", Status: "delivered", ProofKind: carry.ProofKind, PayloadSHA256: carry.PayloadSHA256,
+					TargetSessions: []string{session}, HandoffSessions: []string{session},
+					Windows: []injectionWindow{{MessageTS: carry.MessageTS}}, DeliveredAt: base, StartedAt: base}
+				if err := cfg.inboundJournal.append(row); err != nil {
+					t.Fatal(err)
+				}
+				carries[ingestionKey(row, session)] = carry
+				for _, entry := range fakeHandoffRequestEntries("conv-1", base.Add(-2*time.Second)) {
+					city.appendEntry("conv-1", entry)
+				}
+				step(5 * time.Second)
+
+				// The next conversation gets the line from the new adapter.
+				city.setActiveConv("conv-2")
+				city.appendEntry("conv-2", fakeUserEntry("conv-2", "boot-2", base.Add(30*time.Second), "startup prompt"))
+				step(35 * time.Second)
+				if len(city.sessionDirectPosts) != 1 {
+					t.Fatalf("setup: %d posts to the next conversation, want 1", len(city.sessionDirectPosts))
+				}
+				city.appendEntry("conv-2", show(city.sessionDirectPosts[0], base.Add(36*time.Second)))
+				step(40 * time.Second)
+				left := len(carries)
+
+				// And one more change of conversation, well inside the two hours.
+				city.setActiveConv("conv-3")
+				city.appendEntry("conv-3", fakeUserEntry("conv-3", "boot-3", base.Add(time.Minute), "startup prompt"))
+				step(65 * time.Second)
+				step(ingestionWindow + 5*time.Minute)
+				posts := len(city.sessionDirectPosts)
+
+				if shown == "another text" {
+					if left != 1 || posts != 2 || mails != 1 {
+						t.Errorf("another text was taken for the line: %d carries left, %d posts, %d mails, want 1, 2 and 1", left, posts, mails)
+					}
+					return
+				}
+				if left != 0 {
+					t.Errorf("the session has the line and its carry is still open")
+				}
+				if posts != 1 {
+					t.Errorf("the line was posted %d times, want once", posts)
+				}
+				if mails != 0 {
+					t.Errorf("%d mail(s) that the line was not seen, want none", mails)
+				}
+				if _, ok := journalHasStatus(t, cfg.inboundJournal, channel, carry.MessageTS, "ingested"); !ok {
+					t.Error("the journal does not have the line as ingested")
+				}
+				for _, r := range ingestionJournalRows(t, cfg.inboundJournal) {
+					if r.MessageTS != "" && (r.PayloadSHA256 != carry.PayloadSHA256 || r.ReceiptID != "r1" && r.OriginalReceiptID != "r1") {
+						t.Errorf("a second identity for the line: receipt %q of %q, digest %q", r.ReceiptID, r.OriginalReceiptID, r.PayloadSHA256)
+					}
+				}
+			})
+		}
+	}
+}
+
 // The rule is gc's: these characters go and nothing else does, and a tag that
 // only comes together without them goes too.
 func TestTheAdapterCleansATextAsGCDoes(t *testing.T) {

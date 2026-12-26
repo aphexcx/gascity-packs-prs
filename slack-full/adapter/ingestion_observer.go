@@ -612,6 +612,9 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			}
 		}
 		proof := ingestionTranscriptProof(messages, r)
+		if proof == nil {
+			proof = o.cfg.inboundRecovery.carryProof(messages, r)
+		}
 		if proof != nil && o.cfg.ackedDelivery != nil {
 			o.cfg.ackedDelivery.AckFromTranscript(ctx, r.Channel, r.MessageTS, session, proof)
 		}
