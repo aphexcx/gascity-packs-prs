@@ -58,6 +58,90 @@ func TestARequestLongAfterTheLastCallIsAnsweredAtOnce(t *testing.T) {
 	}
 }
 
+// The service is off when Microsoft asks, and the box's clock can be set back
+// meanwhile, so that the last good call looks young. It was made by another
+// process, so it has answered nothing.
+func TestAStartAnswersTheRequestThatWaits(t *testing.T) {
+	for _, tc := range []struct{ off, back time.Duration }{
+		{51 * time.Minute, 45 * time.Minute}, {51 * time.Minute, 0}, {8 * time.Minute, 0}, {3 * time.Hour, 175 * time.Minute},
+	} {
+		t.Run(fmt.Sprintf("off %v, back %v", tc.off, tc.back), func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				var shift atomic.Int64
+				q.moved(&shift)
+				q.pass(time.Minute)
+				q.stop()
+				q.pass(tc.off - 8*time.Minute)
+				q.lifecycle(900, "reauthorizationRequired")
+				q.pass(8 * time.Minute)
+				shift.Store(int64(-tc.back))
+				q.tried = nil
+				q.moved(&shift)
+				if len(q.tried) != 1 || len(q.rows) != 0 {
+					t.Errorf("the first read sent %d PATCH, want 1, and left %d rows", len(q.tried), len(q.rows))
+				}
+				for i := range 45 {
+					q.pass(time.Minute)
+					if !q.hears() {
+						t.Fatalf("Microsoft was quiet %d minutes after the start, the status said %v", i+1, q.words())
+					}
+				}
+				if n := len(q.tried); n > 3 {
+					t.Errorf("%d renewals in 45 minutes", n)
+				}
+			})
+		})
+	}
+}
+
+// A request that comes soon after a good call was sent for a reason of its
+// own. It is answered when the ten minutes are over, also by a new process.
+// One that lay in the inbox when the call was made asks for nothing more.
+func TestARequestSoonAfterAGoodCallWaitsTenMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		late, restart bool
+		want          int
+	}{{"both before the call", false, false, 1}, {"one after it", true, false, 2}, {"one after it, and a restart", true, true, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			inQuiet(t, 24*time.Hour, 24*time.Hour, func(q *quiet) {
+				q.wakes = true
+				q.pass(6 * time.Minute)
+				q.lifecycle(1, "reauthorizationRequired")
+				q.lifecycle(2, "reauthorizationRequired")
+				q.pass(5 * time.Minute)
+				if len(q.confirmed) != 2 || len(q.rows) != 0 {
+					t.Fatalf("%d good calls, %d rows left", len(q.confirmed), len(q.rows))
+				}
+				if tc.late {
+					q.lifecycle(3, "reauthorizationRequired")
+				}
+				q.pass(5 * time.Minute)
+				if len(q.confirmed) != 2 || len(q.rows) != 0 || q.words()["retrying"] != false {
+					t.Fatalf("within the ten minutes: %d good calls, %d rows left, status %v", len(q.confirmed), len(q.rows), q.words())
+				}
+				if tc.restart {
+					q.stop()
+					q.start()
+				}
+				q.pass(6 * time.Minute)
+				if n := len(q.confirmed) - 1; n != tc.want {
+					t.Fatalf("%d good calls after the requests, want %d", n, tc.want)
+				}
+				if tc.late {
+					if wait := q.confirmed[2].at.Sub(q.confirmed[1].at); wait < answers || wait > answers+2*look {
+						t.Errorf("the second one came %v after the first", wait)
+					}
+				}
+				q.pass(12 * time.Minute)
+				if n := len(q.confirmed) - 1; n != tc.want {
+					t.Errorf("%d good calls twelve minutes later, want %d", n, tc.want)
+				}
+			})
+		})
+	}
+}
+
 // moved runs the service on a box clock that the test can move. Microsoft and
 // the key holder keep the true time.
 func (q *quiet) moved(shift *atomic.Int64) {
@@ -207,5 +291,35 @@ func TestARefusedSubscriptionIsNotAskedForAtEveryWake(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// Microsoft refuses a PATCH and names an hour. The subscription ends within
+// that hour. A new one is a call of its own and is asked for at once, also
+// when the ingress is away at that moment.
+func TestTheWaitOfARenewalDoesNotHoldANewSubscription(t *testing.T) {
+	for _, away := range []string{"", "GET /v1/addresses"} {
+		f := setup(t)
+		f.grant, f.now = 20*time.Minute, f.now.Add(30*time.Minute)
+		f.poll()
+		f.now = f.now.Add(6 * time.Minute)
+		f.fail, f.failCode, f.after, f.events = renew, 429, "3600", nil
+		f.poll()
+		f.now = f.now.Add(13 * time.Minute)
+		f.poll()
+		if f.count(renew) != 1 || f.count(create) != 0 {
+			t.Errorf("before the end: %d PATCH, %d POST", f.count(renew), f.count(create))
+		}
+		f.now = f.now.Add(2 * time.Minute)
+		if away != "" {
+			f.fail = away
+			if f.r.cycle(t.Context()) == nil {
+				t.Error("no address, and the cycle went on")
+			}
+		}
+		f.fail = ""
+		if err := f.r.cycle(t.Context()); err != nil || f.count(create) != 1 || f.words()["not_hearing"] != nil {
+			t.Errorf("after the end, away %q: %v, %d POST, status %v", away, err, f.count(create), f.words())
+		}
 	}
 }

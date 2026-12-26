@@ -259,15 +259,18 @@ after the last confirmation (one measurement, 2026-12-25). One `PATCH` with a
 new date confirms and renews, and the reader sends it
 
 - at the latest 30 minutes after the last good `POST` or `PATCH`, also when
-  the box's clock is set back or forward in between. Only a call that fails
-  makes it later;
+  the box's clock is set back or forward while the service runs. A call that
+  fails makes it later, and so does a clock that was set back while the
+  service was off (below);
 - when the key holder has served a newer token than the one of that call. The
   reader looks every 20 seconds while it is not reading, so an idle one
   renews within a minute;
 - on every `reauthorizationRequired` notice that passes the checks below, and
   with two hours or less left. A good call less than ten minutes old has
-  answered the notice already: one that waits in the inbox while gc or Graph
-  is away is met again at every read.
+  answered a notice that lay in the inbox when it was made: one that waits
+  there while gc or Graph is away is met again at every read. A notice that
+  came after that call is answered when the ten minutes are over. A call from
+  before the service's last start answers none.
 
 It never calls `/reauthorize`: Microsoft asks not to mix the two calls. HTTP
 404 means that the subscription is gone, and the reader makes a new one. Any
@@ -275,7 +278,8 @@ other failure is logged and shown by `gc teams status` with its time and the
 HTTP status, or `no answer`, `not sent` or `answer without a subscription`.
 The call is tried again after 30 seconds, or after the time that Microsoft's
 answer names, up to an hour. Such a wait can hold a renewal past the 30
-minutes, and the status then says `not-hearing` (below). Wakes do not make
+minutes, and the status then says `not-hearing` (below). The wait after a
+`PATCH` does not hold the `POST` of a new subscription. Wakes do not make
 the tries more frequent. After a failed `PATCH` the inbox is read all the
 same. After a failed `POST` it is not read until one is good: without a
 subscription Microsoft sends nothing new. The times of the last good and the
@@ -304,6 +308,14 @@ between two daily looks. When that list fails, the messages go on and the
 list is tried again after 30 seconds. The chats to read stay on disk until
 each is read, so a failure of gc or Graph delays a message and does not lose
 it. A message that a late notice also names is handed to gc once.
+
+One case the reader cannot see: the clock was set back while the service was
+off, and the last good call looks less than 45 minutes old although it is
+older. The status then goes on saying `ready`. Unless a request of Microsoft's
+waits in the inbox or comes, the renewal can wait until 30 minutes after the
+start. In either case the reader does not look for what was written while
+Microsoft was quiet: such a line waits for the next one in its chat or for the
+daily look.
 
 The box checks the state, signed validation tokens and content signature,
 decrypts locally and sends plain text to gc with an item of the form

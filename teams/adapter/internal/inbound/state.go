@@ -41,7 +41,8 @@ type state struct {
 	Unconfirmed                                                int
 	Confirmed, TokenEnds                                       time.Time // the last good POST or PATCH, and the end of its token
 	Owed                                                       bool      // a renewal that has to be tried again
-	Retry                                                      time.Time // and not before this
+	Asked                                                      bool      // Microsoft asked soon after the last good call
+	Retry                                                      time.Time // after a failed call none before this
 	RenewalFailed                                              time.Time
 	RenewalFailure                                             string          // fixed words
 	Began                                                      bool            // a chat can have begun in the gap
