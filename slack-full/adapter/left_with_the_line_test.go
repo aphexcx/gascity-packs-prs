@@ -71,8 +71,12 @@ func TestLineWithNoKnownEndIsToldAboutOnceTheLeavingConversationIsOver(t *testin
 			h.sayOn(t, s, answeredLine)
 			given(gc, h.now())
 			h.sweepAfter(30 * time.Second)
-			if td, _ := h.oneTarget(t); td.Detail != companyDetailLeaving || !td.TypedAt.Equal(td.PostedAt) || !td.RefusedAt.IsZero() || len(mails.all()) != 0 {
-				t.Fatalf("on its way out: target = %+v, %d mail(s), want a line that is typed there, %s, and none", td, len(mails.all()), companyDetailLeaving)
+			td, _ := h.oneTarget(t)
+			if td.Detail != companyDetailLeaving || len(mails.all()) != 0 {
+				t.Fatalf("on its way out: target = %+v, %d mail(s), want %s and none", td, len(mails.all()), companyDetailLeaving)
+			}
+			if !td.TypedAt.Equal(td.PostedAt) || !td.RefusedAt.IsZero() {
+				t.Errorf("on its way out: typed at %v and refused at %v, want the time of the post, %v, and none", td.TypedAt, td.RefusedAt, td.PostedAt)
 			}
 			h.advance(30 * time.Second)
 			gc.handoff(h.now())
