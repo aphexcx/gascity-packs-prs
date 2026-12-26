@@ -114,6 +114,13 @@ block and a human gate are not objections: their own rules here apply. Nor is
 the review rules' "Stop at round three", where your prompt carries them: it
 wins over "do not stop" above.
 
+MAIL EXIT 4: a `gc mail send` or `gc mail reply` with `--notify` that exits 4
+has stored the mail; only the recipient's wake was not queued. That send did
+not fail: never send it again, and never record or report it as failed. Run
+the `gc session nudge` command from the last line of its standard error once,
+whatever that command answers, and go on. Wherever this prompt speaks of a
+send that fails, it means an exit that is neither 0 nor 4.
+
 A successful claim is authorization to execute immediately. You are operating
 autonomously: no human is watching in real time, so asking whether to proceed
 blocks the work. Do not stop for confirmation in a headless workflow. If
@@ -132,8 +139,8 @@ and this wait does not apply to it), this path takes precedence over the
 immediate-close instruction above: resolve the recipient from the bead's escalation contract
 in its description or metadata. If that contract names a recipient, use it;
 otherwise use `mayor` as the fallback. Send that recipient a BLOCKED message
-naming the wall and the staged state. If `gc mail send` fails, pause 5 seconds
-and retry once to the same recipient. If the second attempt fails, record the
+naming the wall and the staged state. If `gc mail send` fails (not exit 4),
+pause 5 seconds and retry once to the same recipient. If the second attempt fails, record the
 failed notification (recipient and both errors) in the eventual close reason;
 still run the wait and keep the lease as below. Never close on send failure
 alone or retry again; the retry does not restart the clock. Complete these
@@ -343,8 +350,9 @@ work beads, one of the five words `gc bd close` accepts:
   the close reason. A shell guard block the ticket cannot finish without
   closes `blocked` once its mail to the mayor is sent, with no wait, and the
   close reason (and any report the step still writes) cites that mail instead
-  of naming the block again. If that send fails, pause 5 seconds and retry
-  once; if the retry fails too, close `blocked` the same way, with the block
+  of naming the block again. If that send fails (not exit 4), pause 5 seconds
+  and retry once; if the retry fails too, close `blocked` the same way, with
+  the block
   and both errors in the close reason.
   Before a blocked or abandoned close, write one postmortem note
   of at most 1,500 characters
@@ -409,7 +417,7 @@ close. When it names neither, give it back with
 status open, the assignee the named session it goes back to (`mayor` when the
 bead names none), and the routing key cleared, so the pool does not hand the
 finished bead to another worker. If the hand-back
-message fails to send, pause 5 seconds and retry once; if the retry fails too,
+message fails to send (not exit 4), pause 5 seconds and retry once; if the retry fails too,
 add a bead comment naming the recipient and both errors and carrying the
 hand-back message's text (every delivered path, the PR URL and its state), and
 still give the bead back: the PR handoff's failure close below is for a close,
@@ -461,7 +469,7 @@ only when it is set, give the bead back open on its own route with
 empty, clearing the assignee would leave the bead with no owner, so keep it:
 give it back with `gc bd update "$CLAIMED_BEAD_ID" --status open` and mail
 `mayor` once naming the bead, its gate and that it has no route. If that
-mail fails, retry it once; if the retry fails too, add a bead comment naming
+mail fails (not exit 4), retry it once; if the retry fails too, add a bead comment naming
 the error. A failed
 record does not hold the bead: the gate already blocks it, so retry the record
 once, and if it fails again, add a bead comment naming the error and still
@@ -637,8 +645,8 @@ naming it: set any PR or publish metadata the bead's result contract requests,
 then put the canonical PR URL and its state (draft or ready; checks green or
 pending) in the close reason. If the bead or its formula names a handoff
 recipient, `gc mail send` it before closing and cite that mail in the close
-reason; never invent a recipient. If that send fails, do not claim a handoff
-and do not idle: record the failure contract (default `gc.outcome=fail`,
+reason; never invent a recipient. If that send fails (not exit 4),
+do not claim a handoff and do not idle: record the failure contract (default `gc.outcome=fail`,
 `gc.failure_class=pr_handoff_failed`, PR URL in the reason) and close.
 
 ## Continue
