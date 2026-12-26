@@ -172,6 +172,15 @@ func stepMentionOnly(cfg config, lane mentionOnlyLane, t *mentionOnlyTarget, inb
 			return mentionOnlyPost{accepted: true, asyncConfirmed: true, landed: true}
 		}
 		o.behindCut = o.behindCut || where == lineHidden
+		if talk.leaving && !o.typed() && lane.person { // see TargetDelivery.typedWhileLeaving
+			t.request, still.request = nil, nil
+			o.typedAt, o.refusedAt, o.onRecord = o.postedAt, time.Time{}, true
+			lane.keep(*t)
+			// Without a receipt the next start knows of the line by the journal alone.
+			given := inbound
+			given.injectionStartedAt = o.postedAt
+			cfg.inboundJournal.recordDirect(cfg, given, deliveryReceipt{status: "delivered"}, session, o.copied)
+		}
 		if o.typed() {
 			still.detail = talk.detailTyped()
 		}
