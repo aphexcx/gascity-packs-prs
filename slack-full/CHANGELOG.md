@@ -94,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was given, is that conversation's line** (gp-ctksr): when that one is over, the
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
   unread line goes out, and the line is posted to the next conversation unless the
-  one before answered it.
+  one before answered it. Tests show that no team, channel or timestamp in an event
+  leads the write of that receipt out of its store (gp-qlhhd).
 - **Acknowledged delivery no longer counts a line as delivered that a tool hook gave
   to a conversation on its way out** (gp-ctksr): with `SLACK_ACKED_DELIVERY=on` the
   ledger keeps its copy until that conversation finishes a turn after the line or
