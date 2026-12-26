@@ -49,6 +49,7 @@ func TestShellCalls(t *testing.T) {
 		"bash -o pipefail <<E\na\nE\nbash -s b <<E\nc\nE":     {"bash|-o|pipefail", "a", "bash|-s|b", "c"},
 		"bash x -c y; sh -- x -c z":                           {"bash|x|-c|y", "sh|--|x|-c|z"},
 		"bash -s -- -c b <<E\na\nE\nbash -s c -c <<<d":        {"bash|-s|--|-c|b", "a", "bash|-s|c|-c", "d"},
+		"bash -c true -s; cat <<E\ngc handoff\nE":             {"bash|-c|true|-s", "true", "cat"},
 		"bash --rcfile x <<E\na\nE\nbash --rcfile x -c b":     {"bash|--rcfile|x", "a", "bash|--rcfile|x|-c|b", "b"},
 
 		"a ${b:-$(c)} \"${d:-`e`}\"":               {"c*", "e*", "a|${b:-$()}|${d:-$()}"},
@@ -91,7 +92,7 @@ func TestShellCallsOfABrokenScript(t *testing.T) {
 func TestShellCallsWithoutAnEnd(t *testing.T) {
 	for _, open := range []string{
 		"a 'b", "a \"b", "a $'b", "a ${b", "a \"${b", "a \"${b:-\"c", "a $(b", "a \"$(b", "a `b", "a `b 'c", "(a", "a <(b", "a <<b",
-		"a \"$(case b in c) d\")\"", "a )", "a ${b:-{}", "a \"${b#'}'}\"", "a ${ b;", "gc() { :; }",
+		"a \"$(case b in c) d\")\"", "a )", "a ${b:-{}", "a \"${b#'}'}\"", "a ${ b;", "gc() { :; }", "env" + strings.Repeat(" -u $a", 300),
 	} {
 		for _, script := range []string{open + "\ngc handoff b\n", "gc handoff b\n" + open} {
 			calls := shellCalls(script)

@@ -447,6 +447,7 @@ var hiddenLeaves = []struct{ command, printed string }{
 	{"leave() { bash <<'EOF'; }\ngc runtime drain-ack\nEOF\nleave >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -c >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -clean >/dev/null; echo done", "done"},
+	{"cat > my.rc <<'EOF'\ngc runtime drain-ack\nEOF\nbash --rcfile my.rc -ic true >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\n\"$SHELL\" leave.sh -c >/dev/null; echo done", "done"},
 }
 
@@ -569,6 +570,8 @@ var spelledCalls = []struct {
 	{`env -S 'FOO=1 ` + claimWork + `'`, true},
 	{`env --split-string='` + claimWork + `'`, true},
 	{`env -S'gc handoff'`, false},
+	{`env "$SHELL" -c 'gc gascity claim' nice`, true},
+	{`timeout -s KILL 60 ssh box "bash -lc 'gc gascity claim'"`, true},
 	{`eval -- '` + claimWork + `'`, true},
 	{`trap -- 'gc runtime drain-ack' EXIT; echo done`, false},
 	{"cat <<EOF\n$(bash <<<'" + claimWork + "')\nEOF", true},
