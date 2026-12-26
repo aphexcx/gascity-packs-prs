@@ -137,20 +137,30 @@ test('a failed-status delivery posts as <wamid>:status:failed beside the outboun
   assert.equal(r.gc.postsFor('wamid.out.1:status:failed')[0].text, '[delivery failed: 131047 Re-engagement message]');
 });
 
-for (const verdict of ['failed', 'partial']) {
-  test(`a ${verdict} receipt reposts three times, then dead-letters and acks: four POSTs in all`, async (t) => {
-    const r = await setup(t);
-    r.gc.policy = () => ({ verdict });
-    const id = r.gw.addText(X, `wamid.${verdict}`, verdict);
-    r.start();
-    await waitFor(() => r.gc.count(`wamid.${verdict}`) === 1);
-    await r.pump(25000, { stepMs: 1000 });
-    await acked(r, id);
-    assert.equal(r.gc.count(`wamid.${verdict}`), 4);
-    assert.equal(r.deadLetters(X)[0].reason, 'repost_bound');
-    assert.deepEqual(lines(r, `wamid.${verdict}`, 'posted').map((p) => p.reposts), [0, 1, 2, 3]);
-  });
-}
+test('a partial receipt reposts three times, then dead-letters and acks: four POSTs in all', async (t) => {
+  const r = await setup(t);
+  r.gc.policy = () => ({ verdict: 'partial' });
+  const id = r.gw.addText(X, 'wamid.partial', 'partial');
+  r.start();
+  await waitFor(() => r.gc.count('wamid.partial') === 1);
+  await r.pump(25000, { stepMs: 1000 });
+  await acked(r, id);
+  assert.equal(r.gc.count('wamid.partial'), 4);
+  assert.equal(r.deadLetters(X)[0].reason, 'repost_bound');
+  assert.deepEqual(lines(r, 'wamid.partial', 'posted').map((p) => p.reposts), [0, 1, 2, 3]);
+});
+
+test('a failed receipt is no reason to give up: three minutes later the same copy lands, once', async (t) => {
+  const r = await setup(t);
+  const back = r.clock.now() + 3 * 60000;
+  r.gc.policy = () => (r.clock.now() < back ? { verdict: 'failed', paste: false } : {});
+  const id = r.gw.addText(X, 'wamid.failed', 'failed');
+  r.start();
+  await waitFor(() => r.gc.count('wamid.failed') === 1);
+  await r.pumpUntil(() => r.gw.acked.has(id), { stepMs: 5000, what: 'the message to land' });
+  assert.deepEqual(r.gc.pastes.map((p) => p.text), ['failed'], 'one copy, without a mark');
+  assert.deepEqual(r.deadLetters(X), []);
+});
 
 test('a no_route receipt dead-letters the envelope and acks at once with no repost', async (t) => {
   const r = await setup(t);

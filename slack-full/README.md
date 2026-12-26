@@ -608,8 +608,21 @@ answer to a guaranteed line is `pending` without a byte count, the hold loop
 takes the line over, for its target too. An older gc answers so when the
 delivery takes more than 15 seconds. The ledger waits for the target's
 acknowledgement. When the target restarts without having read the line, its new
-incarnation gets it from the ledger, directly: as soon as gc's last word is that
-the target was given the line, and after 30 minutes at the latest.
+incarnation gets it from the ledger, directly:
+
+- at once, when gc's last word was that the target was given the line, and it
+  restarted after that
+- not at all, when the hold loop sent its own copy after the restart: that one
+  is the new incarnation's
+- three minutes after gc's last word, when the delivery began before the restart
+  and ended after it, and the new incarnation has not shown the line; the
+  operator then also gets the "not seen" mail
+- after 30 minutes, when there is no last word yet
+
+The hold loop follows that replay too when gc answers it with `pending`: a send
+that fails is repeated. The proof that the target has read the replay also ends
+the wait for the copy before it. The ledger knows a copy that went to the target
+alone in the transcript by the digest of what was sent.
 
 A response that counts bytes is already gc's conclusion. It names every
 session, so the line ends with their proof alone. For a partial
@@ -995,9 +1008,10 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Location | Added fields | Meaning and zero default |
 | --- | --- | --- |
 | Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
-| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Its `full` says that gc's answer to the post named every session; absent in older state, which then waits for gc's conclusion. Its `ended_at` is when gc's last word came after a quick answer; the wait for the proof runs from there. Its `served` are the sessions that gc's last word calls served, not only queued. Absent for ordinary holds. |
+| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Its `full` says that gc's answer to the post named every session; absent in older state, which then waits for gc's conclusion. Its `ended_at` is when gc's last word came after a quick answer; the wait for the proof runs from there. Its `served` are the sessions that gc's last word calls served, not only queued, and `served_at` is when that word came. Absent for ordinary holds. |
 | Entry | `targets_listed` | True when a finished answer of gc listed every session that the line is for. Absent before that and in older state: then the sessions known of the channel count besides the named ones. |
-| Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
+| Entry | `room_retry` | A direct retry to one missed room member, or a direct replay of acknowledged delivery's ledger. Absent for the original room delivery. |
+| Entry | `copy_sha256` | The digest of the text of such a direct copy. It stays when the text goes. Absent for the original room delivery and in older state: then acknowledged delivery does not know that copy in a transcript. |
 | Entry and history | `posted_copies` | The message, thread and text digest of each earlier copy that gc answered and that had another text, and of the first post of a line that went out at once and got no answer. Only the look that asks every session of the channel takes them, and not for a message that its sender deleted. Absent when there is no such copy, and in older state |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
