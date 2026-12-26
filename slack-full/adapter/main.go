@@ -5648,7 +5648,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 					body:         text,
 					files:        filesBlock,
 				}
-				if holdErr := cfg.inboundRecovery.hold(holdPending, deliveryReceipt{}, true, busyEligible && busyAliasSession == ""); holdErr != nil {
+				// gc can deliver a post that got no answer: the look has to
+				// know its text, which the held copy may not repeat.
+				posted := deliveryReceipt{submission: captureRecoverySubmission(redactInboundMessage(inboundForChannel))}
+				if holdErr := cfg.inboundRecovery.hold(holdPending, posted, true, busyEligible && busyAliasSession == ""); holdErr != nil {
 					log.Printf("inbound HOLD after POST failure retained in memory; persistence retry needed: %v", holdErr)
 				}
 				durablyHeld = true

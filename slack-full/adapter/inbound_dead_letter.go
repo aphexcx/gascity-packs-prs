@@ -712,6 +712,7 @@ type inboundDeadLetterRecord struct {
 	ReceiptStateKnown         bool                   `json:"receipt_state_known,omitempty"`
 	Parts                     *recoveryParts         `json:"parts,omitempty"`
 	Submission                *recoverySubmission    `json:"submission,omitempty"`
+	Posted                    []postedCopy           `json:"posted_copies,omitempty"`
 	OriginalReceiptID         string                 `json:"original_receipt_id,omitempty"`
 	TargetSessions            []string               `json:"target_sessions,omitempty"`
 	PendingReceiptID          string                 `json:"pending_receipt_id,omitempty"`
