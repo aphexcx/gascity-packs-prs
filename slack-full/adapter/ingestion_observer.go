@@ -567,7 +567,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// After the append: a report a crash loses is read back from
 			// the journal by the hold loop. The row's whole proof covers
 			// every message its envelope carried.
-			held, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
+			held, _, _ := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID)
 			for message := range held {
 				o.cfg.inboundRecovery.queuedVerdict(r.ReceiptID, message, r.TargetSessions[0], true)
 			}
@@ -580,10 +580,10 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 		if r.laneWatches() || o.now().Before(r.DeliveredAt.Add(ingestionWindowFor(r))) {
 			continue
 		}
-		if held, window := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
+		if held, window, ended := o.cfg.inboundRecovery.queuedHeld(r.ReceiptID); len(held) > 0 {
 			// One alarm per line. Wait for a queued sibling only when
 			// the receipt actually includes one.
-			if o.now().Before(r.DeliveredAt.Add(window)) {
+			if o.now().Before(r.DeliveredAt.Add(window)) || o.now().Before(ended.Add(window)) {
 				continue
 			}
 			if r.Alerted && r.Status == "delivered_unseen" {

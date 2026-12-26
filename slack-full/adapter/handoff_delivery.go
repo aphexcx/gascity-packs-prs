@@ -1120,6 +1120,11 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 			}
 			proof := ingestionTranscriptProof(messages, p)
 			if e.observingQueue() {
+				if proof == nil && !e.QueuedHandoff.EndedAt.IsZero() && o.cfg.inboundJournal != nil {
+					// gc did not speak for this session. Its own answer in
+					// Slack does. A paste in progress has none to count yet.
+					proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
+				}
 				if proof != nil {
 					p.HandoffSessions = []string{session}
 					if err := o.markIngested(p, proof); err != nil {

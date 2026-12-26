@@ -585,7 +585,20 @@ minutes without proof of a delivered copy. It keeps looking for late proof
 without recording a dead letter. A queued copy, including a queued direct
 retry, has a 30-minute window.
 
-A response that lists members is already gc's conclusion. For a partial
+A gc that answers after 250 ms names only the sessions it has resolved so
+far, without a byte count. The line therefore does not end with their proof.
+The adapter first reads gc's conclusion, at once when the proof is there and
+then every five seconds, and follows the line for every session that the
+conclusion names. When gc no longer knows the receipt, or has not concluded at
+the hold bound, the sessions known of the channel stand in. The adapter looks
+for the line in the transcript of each one that gc did not speak for, or for
+its answer in Slack, and sends it no second copy. Without proof the line is
+reported for manual verification 40 minutes after gc's last word, or after the
+end of the polls. When the journal has no finished delivery for the channel
+either, the proof of the named sessions ends the line.
+
+A response that counts bytes is already gc's conclusion. It names every
+session, so the line ends with their proof alone. For a partial
 paste, the adapter normally reads those same counts at the first five-second
 poll and retries that member directly. If the session has already shown the
 whole line, the adapter skips the retry. If lookup stays unavailable, the
@@ -961,7 +974,7 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Location | Added fields | Meaning and zero default |
 | --- | --- | --- |
 | Entry and history | `replay_blocked_reason` | Empty leaves replay eligibility unchanged. A nonempty reason prevents replay and FIFO blocking. A live `queued_handoff` with the queue guard needs no hand check. Other blocked entries require verification. |
-| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Absent for ordinary holds. |
+| Entry | `queued_handoff` | Tracks the observed sessions, any missed members, receipt polling and any journal write still due. Its `full` says that gc's answer to the post named every session; absent in older state, which then waits for gc's conclusion. Its `ended_at` is when gc's last word came after a quick answer; the wait for the proof runs from there. Absent for ordinary holds. |
 | Entry | `room_retry` | A direct retry to one missed room member. Absent for the original room delivery. |
 | Entry and history | `posted_copies` | The message, thread and text digest of each earlier copy that gc answered and that had another text, and of the first post of a line that went out at once and got no answer. Only the look that asks every session of the channel takes them, and not for a message that its sender deleted. Absent when there is no such copy, and in older state |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
