@@ -167,130 +167,107 @@ func TestTheAccountItIsMeantForTellsIt(t *testing.T) {
 	}
 }
 
-// hears is two with both services ready for the next message.
-func hears(t *testing.T) (first, second *Book) {
-	t.Helper()
-	first, second = two(t)
-	for b, a := range map[*Book]Account{first: account("one", "users/1"), second: account("two", "users/2")} {
-		a.Heard, a.Free = time.Now(), time.Now()
-		if err := b.Announce(a); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return first, second
-}
-
-// Google does not keep the order of two messages, and each service has one in
-// hand at a time.
-func TestTwoLinesAtOnceAreEachToldByTheAccountTheyTag(t *testing.T) {
-	t.Parallel()
-	first, second := hears(t)
-	forFirst := Message{Name: "spaces/room/messages/a", Tagged: []string{"users/1"}}
-	forSecond := Message{Name: "spaces/room/messages/b", Tagged: []string{"users/2"}}
-	var mu sync.Mutex
-	told := map[string][]string{}
-	var both sync.WaitGroup
-	for _, s := range []struct {
-		book  *Book
-		self  string
-		queue []Message
-	}{{first, "users/1", []Message{forSecond, forFirst}}, {second, "users/2", []Message{forFirst, forSecond}}} {
-		both.Go(func() {
-			for deadline := time.Now().Add(20 * time.Second); len(s.queue) > 0 && time.Now().Before(deadline); {
-				m := s.queue[0]
-				s.queue = s.queue[1:]
-				tells, err := s.book.Tell(context.Background(), m, s.self, s.book.Peers())
-				if errors.Is(err, ErrLeft) {
-					s.queue = append(s.queue, m) // Google brings it again
-				} else if tells {
-					mu.Lock()
-					told[m.Name] = append(told[m.Name], s.self)
-					mu.Unlock()
-				}
-			}
-			if len(s.queue) > 0 {
-				t.Errorf("%s never settled %d messages", s.self, len(s.queue))
-			}
-		})
-	}
-	both.Wait()
-	if !slices.Equal(told[forFirst.Name], []string{"users/1"}) || !slices.Equal(told[forSecond.Name], []string{"users/2"}) {
-		t.Fatalf("told by %v", told)
-	}
-}
-
-func TestWhoseLineATaggedOneIsWhileItsAccountDoesNotTakeIt(t *testing.T) {
-	const theirs, both, nobody = "users/2", "users/1 users/2", ""
+func TestALineIsLeftToTheOneAccountItTagsWhileThatOneHears(t *testing.T) {
 	ago := func(d time.Duration) time.Time { return time.Now().Add(-d) }
+	here := []string{"spaces/room"}
 	for _, tc := range []struct {
 		name   string
-		tagged string
-		heard  time.Time
-		spaces []string
+		tagged []string
+		other  Account
+		told   bool
 		left   bool
 	}{
-		{"it hears", theirs, ago(0), []string{"spaces/room"}, true},
-		{"it is busy with a line for a minute and a half", theirs, ago(90 * time.Second), []string{"spaces/room"}, true},
-		{"it hangs, or is signed out, for more than two minutes", theirs, ago(stale + time.Second), []string{"spaces/room"}, false},
-		{"its adapter says nothing of it", theirs, time.Time{}, []string{"spaces/room"}, false},
-		{"it is not in the room", theirs, ago(0), []string{"spaces/other"}, false},
-		{"the line tags both", both, ago(0), []string{"spaces/room"}, true},
-		{"the line tags nobody", nobody, ago(0), []string{"spaces/room"}, false},
+		{"it hears", []string{"users/2"}, Account{UserID: "users/2", Heard: ago(0), Spaces: here}, false, true},
+		{"it is at work on one line for a minute and a half", []string{"users/2"}, Account{UserID: "users/2", Heard: ago(90 * time.Second), Spaces: here}, false, true},
+		{"it hangs, or is signed out, for more than two minutes", []string{"users/2"}, Account{UserID: "users/2", Heard: ago(stale + time.Second), Spaces: here}, false, false},
+		{"it had nothing in hand for an hour", []string{"users/2"}, Account{UserID: "users/2", Heard: ago(0), Free: ago(time.Hour), Spaces: here}, false, true},
+		{"its adapter says nothing of it", []string{"users/2"}, Account{UserID: "users/2", Spaces: here}, false, false},
+		{"it is not in the room", []string{"users/2"}, Account{UserID: "users/2", Heard: ago(0), Spaces: []string{"spaces/other"}}, false, false},
+		{"it waits for the first one", []string{"users/2"}, Account{UserID: "users/2", Heard: ago(0), Spaces: here, Idle: Waiting}, false, false},
+		{"the line is told already", []string{"users/2"}, Account{UserID: "users/2", Heard: ago(0), Spaces: here}, true, false},
+		{"the line tags both", []string{"users/1", "users/2"}, Account{UserID: "users/2", Heard: ago(0), Spaces: here}, false, false},
+		{"the line tags nobody", nil, Account{UserID: "users/2", Heard: ago(0), Spaces: here}, false, false},
+		{"a tag without a user, and an account that does not know its own", []string{""}, Account{Heard: ago(0), Spaces: here}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			asked, other := two(t)
-			self, meant := "users/1", account("two", "users/2")
-			if tc.tagged != theirs { // these are the first account's, so the second one asks
-				asked, other = other, asked
-				self, meant = "users/2", account("one", "users/1")
-			}
-			meant.Heard, meant.Free, meant.Spaces = tc.heard, tc.heard, tc.spaces
-			if err := other.Announce(meant); err != nil {
+			first, second := two(t)
+			tc.other.Service, tc.other.Name, tc.other.Subscription = "gchat-2", "two", "projects/p/subscriptions/two"
+			if err := second.announce(tc.other); err != nil {
 				t.Fatal(err)
 			}
-			asked.silent[other.service] = time.Now() // the three seconds have run out
-			m := Message{Name: message, Tagged: strings.Fields(tc.tagged)}
-			if tc.tagged == both {
-				tc.left = false // either name is right
+			m := Message{Name: message, Tagged: tc.tagged}
+			if tc.told && !second.Take(message) {
+				t.Fatal("not claimed")
 			}
-			told, err := asked.Tell(t.Context(), m, self, asked.Peers())
-			if left := errors.Is(err, ErrLeft); left != tc.left || told == tc.left {
-				t.Fatalf("told %v, %v; want it left to the other: %v", told, err, tc.left)
+			want := map[bool]string{true: "gchat-2"}[tc.left]
+			if got := first.LeavesTo(m, "users/1", first.Peers()); got != want {
+				t.Fatalf("left to %q, want %q", got, want)
 			}
 		})
 	}
 }
 
-// It had nothing in hand for two minutes and did not take the line: Google does
-// not bring it there, as after it was taken out of the room.
-func TestALineTheTaggedAccountDoesNotHearOfIsTold(t *testing.T) {
-	t.Parallel()
-	first, second := hears(t)
-	m := Message{Name: message, Tagged: []string{"users/2"}}
+func TestWhatBecameOfALineThatWasLeft(t *testing.T) {
 	start := time.Now()
-	for _, step := range []struct {
-		after, free time.Duration
-		left        bool
-	}{{0, 0, true}, {time.Minute, 50 * time.Second, true}, {4 * time.Minute, stale - time.Second, true}, {5 * time.Minute, stale + time.Second, false}} {
-		first.now = func() time.Time { return start.Add(step.after) }
-		first.silent[second.service] = first.now()
-		a := account("two", "users/2")
-		a.Heard, a.Free = start.Add(step.after), start.Add(step.free)
-		if err := second.Announce(a); err != nil {
-			t.Fatal(err)
-		}
-		peers := first.Peers()
-		for i := range peers {
-			peers[i].seen = first.now()
-		}
-		told, err := first.Tell(t.Context(), m, "users/1", peers)
-		if errors.Is(err, ErrLeft) != step.left || told == step.left {
-			t.Fatalf("after %s, the other free at %s: told %v, %v", step.after, step.free, told, err)
-		}
+	at := func(d time.Duration) time.Time { return start.Add(d) }
+	for _, tc := range []struct {
+		name        string
+		now         time.Duration // the line was left at 0
+		heard, free time.Duration // of the account it was left to; 0 is not said
+		taker       string
+		told, waits bool
+	}{
+		{"it is at work", time.Hour, time.Hour - time.Minute, 0, "", false, true},
+		{"it had nothing in hand long before, and the line is new", time.Minute, time.Minute, -time.Hour, "", false, true},
+		{"it had nothing in hand for two minutes since", stale + time.Second, stale + time.Second, -time.Hour, "", false, false},
+		{"it was free for a moment and is at work again", 5 * time.Minute, 5 * time.Minute, 0, "", false, true},
+		{"it is free since a minute, after a long queue", 5 * time.Minute, 5 * time.Minute, 4 * time.Minute, "", false, true},
+		{"it is free for two minutes, after a long queue", 5 * time.Minute, 5 * time.Minute, 3*time.Minute - time.Second, "", false, false},
+		{"it hangs, or is signed out", 5 * time.Minute, 3*time.Minute - time.Second, 0, "", false, false},
+		{"it told the line", time.Second, time.Second, 0, "gchat-2", true, false},
+		{"this one claimed it and was stopped before it told it", time.Second, time.Second, 0, "gchat", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first, second := two(t)
+			a := account("two", "users/2")
+			a.Service, a.Heard = "gchat-2", at(tc.heard)
+			if tc.free != 0 {
+				a.Free = at(tc.free)
+			}
+			if err := second.announce(a); err != nil {
+				t.Fatal(err)
+			}
+			if tc.taker != "" {
+				taker := map[string]*Book{"gchat": first, "gchat-2": second}[tc.taker]
+				if !taker.Take(message) {
+					t.Fatal("not claimed")
+				}
+			}
+			first.now = func() time.Time { return at(tc.now) }
+			if told, waits := first.Left(message, "gchat-2", start); told != tc.told || waits != tc.waits {
+				t.Fatalf("told %v, waits %v; want %v, %v", told, waits, tc.told, tc.waits)
+			}
+		})
 	}
-	if len(first.left) != 0 {
-		t.Fatalf("it still keeps %v", first.left)
+	first, _ := two(t)
+	if told, waits := first.Left(message, "gchat-3", start); told || waits {
+		t.Fatalf("a service that is gone: told %v, waits %v", told, waits)
+	}
+}
+
+// The other one wakes in the second in which its line is taken back.
+func TestALineTakenBackHasOneTeller(t *testing.T) {
+	first, second := two(t)
+	for i := range 40 {
+		m := Message{Name: fmt.Sprintf("spaces/room/messages/m%d", i), Tagged: []string{"users/2"}}
+		var both sync.WaitGroup
+		var took, told bool
+		both.Go(func() { took = first.Take(m.Name) })
+		both.Go(func() { told, _ = second.Tell(context.Background(), m, "users/2", second.Peers()) })
+		both.Wait()
+		if took == told {
+			t.Fatalf("message %d: taken back %v, told %v", i, took, told)
+		}
 	}
 }
 

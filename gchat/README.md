@@ -358,24 +358,23 @@ If the account it is meant for does not take it within three seconds, the other
 tells it. Those seconds are for a gap, not a way to choose: where the second
 account is meant to speak in a room, take the first one out of that room.
 
-A message that tags one of the two accounts stays with that account also when it
-is busy: an answer under the wrong name is worse than a late one, and three
-seconds are often too short (in one city 73 of 1,024 messages stood behind another
-one for longer). It stays while that account was ready within the last two
-minutes: signed in, its subscription active, and not at work on one message for
-longer than that. The other account puts the message back, goes on with the next
-one, and asks again. After those two minutes, or when the tagged account had
-nothing to do for two minutes and still did not take it (it is no longer in the
-room), the other one tells it. What one account writes or reacts is not told by the other. A space set
+A message that tags one of the two accounts stays with that account also while it
+is busy, because an answer under the wrong name is worse than a late one (in one
+city 73 of 1,024 messages stood behind another one for longer than three
+seconds). The other account notes it and goes on, and tells it only when the
+tagged one was not ready for two minutes (stopped, signed out, or a POST hangs),
+or had nothing in hand for two minutes and still did not take it, as after it was
+taken out of the room. When the note cannot be written, the message is not
+acknowledged, and Google brings it again. What one account writes or reacts is not told by the other. A space set
 to `mentions` for one account leaves its other messages to the other account.
 
 An account keeps the order of the messages it tells itself. One that waits, for
 example because gc did not answer its POST, does not hold back what the other
 account tells in the same room. While a POST of one account hangs, the other one
-takes the messages meant for it in the rooms both are in, after those three
-seconds, except in a room that is set to `mentions` for the other one. Such a POST
+takes the messages meant for it in the rooms both are in, those that tag it after
+about two minutes and the others after those three seconds, except in a room that is set to `mentions` for the other one. Such a POST
 can last two minutes and come again about every three (see Delivery
-uncertainty). A message that tags the hanging account waits those two minutes.
+uncertainty).
 
 **What the two share** is the folder `<city>/.gc/gchat-accounts`: the services'
 names, account names, Chat user ids, subscriptions, space ids and when each was last ready, and for

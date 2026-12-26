@@ -84,8 +84,10 @@ type application struct {
 	neverSilent           *neversilent.Engine
 	loaded                atomic.Bool
 	lastEvent             atomic.Int64
-	inHand                atomic.Int64 // since when the message in hand is, or 0
-	heard, free           time.Time    // guarded by announceMu; see hears
+	handMu                sync.Mutex
+	inHand, heard, free   time.Time // guarded by handMu; see hears
+	ran                   bool      // it ran within the last minutes, before this start
+	turnedReady           chan struct{}
 	gcDown                atomic.Bool
 	registrationMu        sync.Mutex
 	registrationNeeded    atomic.Bool
@@ -136,9 +138,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, opts Options) (ende
 	if err := lock.RecordSocket(cfg.Secrets.ServiceSocket); err != nil {
 		return err
 	}
-	a = &application{cfg: cfg, opts: opts, log: opts.Logger, l: ledger.New(), resume: make(chan struct{}, 1), spaceJoined: make(chan struct{}, 1), notices: make(chan notification, 8), notified: map[string]bool{}}
+	a = &application{cfg: cfg, opts: opts, log: opts.Logger, l: ledger.New(), resume: make(chan struct{}, 1), spaceJoined: make(chan struct{}, 1), turnedReady: make(chan struct{}, 1), notices: make(chan notification, 8), notified: map[string]bool{}}
 	a.watch, a.arrival, a.stateDir = watch, service, stateDir
 	a.accounts = accounts.Open(cfg.City, cfg.Service, func(s string) { a.log.Warn(s, "operation", "accounts") })
+	last := a.accounts.Last()
+	a.heard, a.ran = last.Heard, last.Runs()
 	// It ends by itself, and not by a restart. Only the owner of the state lock
 	// says so: a second copy of the adapter ends above.
 	defer func() {
@@ -297,6 +301,9 @@ func (a *application) health(state, reason string) {
 		return
 	}
 	a.s.SetHealth(server.Health{State: state, Reason: reason})
+	if state == "ready" {
+		signal(a.turnedReady)
+	}
 	if a.log != nil {
 		a.log.Debug("adapter health changed", "state", state, "reason", reason)
 	}

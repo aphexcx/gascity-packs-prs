@@ -34,8 +34,8 @@
   accounts see reaches the city once. A city with one account is unchanged.
 - With two accounts, a message that tags one of them is told by that one also
   when it is busy, and no longer by the other after three seconds. The other one
-  tells it when the tagged account was not ready for two minutes, or does not
-  hear of the message.
+  keeps a note of it, and tells it when the tagged account was not ready for two
+  minutes, or had nothing in hand for two minutes and did not take it.
 - A config file with a second `[[identity]]` block is refused at the start. It
   was accepted, and the second account was never served. Before an update, check
   that `config.toml` has one block.

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,15 +94,14 @@ func TestTheFirstAccountAnswersOnceASecondIsThere(t *testing.T) {
 }
 
 // The other account leaves a line to this one by what it says here, so a hanging
-// delivery must end it, although the service itself lives on.
+// POST must end it, although the service itself lives on. Lines are kept back for
+// a moment as in every city, so the POST is not made where the line arrives.
 func TestAnAccountThatHangsNoLongerSaysThatItHears(t *testing.T) {
 	city := t.TempDir()
 	f := inCity(t, city, accounts.DefaultService, "one")
+	f.cfg.Settings.CoalesceWindow = nil
 	f.replaceIdentityToken(t, "users/1")
-	f.google.Configure(func(g *fakegoogle.Server) {
-		g.Spaces["spaces/all"] = &api.Space{Name: "spaces/all", SpaceType: "SPACE"}
-		g.Memberships["spaces/all/members/1"] = &api.Membership{State: "JOINED", CreateTime: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}
-	})
+	inRoom(f)
 	second := accounts.Open(city, "gchat-2", nil)
 	if err := second.Announce(accounts.Account{Name: "two", UserID: "users/2", Subscription: "other"}); err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestAnAccountThatHangsNoLongerSaysThatItHears(t *testing.T) {
 		}
 	}
 	f.startOptions(t, Options{accountsTick: 5 * time.Millisecond})
-	f.health(t, "ready", 10*time.Second)
+	f.health(t, "ready", 30*time.Second)
 	says := func() accounts.Account {
 		t.Helper()
 		peers := second.Peers()
@@ -125,21 +125,12 @@ func TestAnAccountThatHangsNoLongerSaysThatItHears(t *testing.T) {
 		}
 		return peers[0]
 	}
-	moves := func(what string, want bool) {
+	hears := func(what string) {
 		t.Helper()
-		time.Sleep(200 * time.Millisecond) // what was under way is written
 		before := says()
-		moved := func() bool { now := says(); return now.Heard.After(before.Heard) && now.Free.After(before.Free) }
-		if want {
-			waitFor(t, 10*time.Second, moved)
-			return
-		}
-		time.Sleep(time.Second)
-		if now := says(); !now.Heard.Equal(before.Heard) || !now.Free.Equal(before.Free) || now.Heard.IsZero() {
-			t.Fatalf("%s: it still says that it hears: %v, then %v", what, before, now)
-		}
+		waitFor(t, 20*time.Second, func() bool { now := says(); return now.Heard.After(before.Heard) && !now.Free.IsZero() })
 	}
-	moves("ready", true)
+	hears("ready")
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	data := `{"message":{"name":"spaces/all/messages/one","text":"hello","createTime":"` + at + `","space":{"name":"spaces/all","spaceType":"SPACE"},"sender":{"name":"users/9","type":"HUMAN"}}}`
 	if _, err := f.pub.Publish(t.Context(), &pubsub.Message{Data: []byte(data), Attributes: map[string]string{"ce-type": "google.workspace.chat.message.v1.created", "ce-id": "one", "ce-time": at}}).Get(t.Context()); err != nil {
@@ -147,15 +138,52 @@ func TestAnAccountThatHangsNoLongerSaysThatItHears(t *testing.T) {
 	}
 	select {
 	case <-hangs:
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the line did not reach gc")
 	}
-	moves("a delivery hangs", false)
+	waitFor(t, 20*time.Second, func() bool { return says().Free.IsZero() })
+	before := says()
+	time.Sleep(time.Second)
+	if now := says(); !now.Heard.Equal(before.Heard) || !now.Free.IsZero() || now.Heard.IsZero() {
+		t.Fatalf("a POST hangs, and it says that it hears: %+v, then %+v", before, now)
+	}
 	goesOn()
-	moves("it goes on", true)
+	hears("it goes on")
 }
 
-func TestOnlyAReadyAccountSaysThatItHears(t *testing.T) {
+func TestALeftLineIsToldRightAfterTheStart(t *testing.T) {
+	city := t.TempDir()
+	f := inCity(t, city, accounts.DefaultService, "one")
+	f.replaceIdentityToken(t, "users/1")
+	inRoom(f)
+	at := time.Now().Add(-time.Minute).UTC()
+	name := "spaces/all/messages/one"
+	f.google.Configure(func(g *fakegoogle.Server) {
+		g.Messages[name] = &api.Message{Name: name, Text: "hello", CreateTime: at.Format(time.RFC3339Nano), Space: &api.Space{Name: "spaces/all", SpaceType: "SPACE"},
+			Sender: &api.User{Name: "users/9", Type: "HUMAN"}, Thread: &api.Thread{Name: "spaces/all/threads/one"}}
+	})
+	l := ledger.New()
+	l.IdentityUserID = "users/1"
+	l.Messages[name] = &ledger.MessageState{Revision: at, Thread: "spaces/all/threads/one"}
+	l.Changes[name] = &ledger.ChangeState{ID: name, Space: "spaces/all", Message: name, Kind: "message.created", Status: "committed", Created: at, Reason: "local", Cause: "other_account", LeftTo: "gchat-2"}
+	if err := l.Save(f.cfg.Endpoints.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := accounts.Open(city, "gchat-2", nil).Announce(accounts.Account{Name: "two", UserID: "users/2", Subscription: "other", Spaces: []string{"spaces/all"}}); err != nil {
+		t.Fatal(err)
+	}
+	f.startOptions(t, Options{accountsTick: time.Hour, pollInterval: time.Hour})
+	waitFor(t, 30*time.Second, func() bool { return len(f.gc.Inbound()) == 1 })
+}
+
+func inRoom(f *fixture) {
+	f.google.Configure(func(g *fakegoogle.Server) {
+		g.Spaces["spaces/all"] = &api.Space{Name: "spaces/all", SpaceType: "SPACE"}
+		g.Memberships["spaces/all/members/1"] = &api.Membership{State: "JOINED", CreateTime: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)}
+	})
+}
+
+func TestWhatAnAccountSaysOfItself(t *testing.T) {
 	f := newFixture(t, false)
 	s, err := server.New(server.Options{Config: f.cfg, Ledger: ledger.New(), LedgerMu: &sync.Mutex{}, LedgerPath: f.cfg.Endpoints.StateFile})
 	if err != nil {
@@ -163,33 +191,88 @@ func TestOnlyAReadyAccountSaysThatItHears(t *testing.T) {
 	}
 	a := &application{cfg: f.cfg, log: quiet(), s: s}
 	start := time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC)
-	for _, step := range []struct {
+	for i, step := range []struct {
 		state       string
-		at, inHand  time.Duration // since start; 0 has nothing in hand
-		heard, free time.Duration // -1 is never
+		at          time.Duration // since start
+		hand        string        // what happened since the last look
+		heard, free time.Duration // -1 is not said
 	}{
-		{"needs-sign-in", time.Minute, 0, -1, -1},
-		{"ready", 2 * time.Minute, 0, 2 * time.Minute, 2 * time.Minute},
-		{"ready", 4 * time.Minute, 3 * time.Minute, 3 * time.Minute, 2 * time.Minute}, // one line for a minute
-		{"ready", 9 * time.Minute, 3 * time.Minute, 3 * time.Minute, 2 * time.Minute}, // and it hangs
-		{"catching-up", 10 * time.Minute, 0, 3 * time.Minute, 2 * time.Minute},
-		{"needs-sign-in", 11 * time.Minute, 0, 3 * time.Minute, 2 * time.Minute},
-		{"ready", 12 * time.Minute, 0, 12 * time.Minute, 12 * time.Minute},
+		{"needs-sign-in", time.Minute, "", -1, -1},
+		{"ready", 2 * time.Minute, "", 2 * time.Minute, 2 * time.Minute},
+		{"ready", 3 * time.Minute, "", 3 * time.Minute, 2 * time.Minute},
+		{"ready", 4 * time.Minute, "takes one", 4 * time.Minute, -1},
+		{"ready", 9 * time.Minute, "", 4 * time.Minute, -1}, // it hangs
+		{"ready", 10 * time.Minute, "is done", 10 * time.Minute, 10 * time.Minute},
+		{"ready", 11 * time.Minute, "takes one and is done", 11 * time.Minute, 11 * time.Minute},
+		{"catching-up", 12 * time.Minute, "", 11 * time.Minute, -1},
+		{"needs-sign-in", 13 * time.Minute, "", 11 * time.Minute, -1},
+		{"ready", 14 * time.Minute, "", 14 * time.Minute, 14 * time.Minute},
 	} {
 		s.SetHealth(server.Health{State: step.state})
-		a.inHand.Store(0)
-		if step.inHand != 0 {
-			a.inHand.Store(start.Add(step.inHand).UnixNano())
+		if strings.HasPrefix(step.hand, "takes one") {
+			a.hand(true)
+			a.inHand = start.Add(step.at)
 		}
-		heard, free := a.hears(start.Add(step.at + 7*time.Second))
+		if strings.HasSuffix(step.hand, "is done") {
+			a.hand(false)
+		}
+		heard, free := a.hears(start.Add(step.at))
 		for _, one := range []struct {
 			got  time.Time
 			want time.Duration
 		}{{heard, step.heard}, {free, step.free}} {
 			if one.want < 0 && !one.got.IsZero() || one.want >= 0 && !one.got.Equal(start.Add(one.want)) {
-				t.Fatalf("%s at %s: heard %v, free %v; want %s, %s", step.state, step.at, heard, free, step.heard, step.free)
+				t.Fatalf("look %d: heard %v, free %v; want %s, %s", i, heard, free, step.heard, step.free)
 			}
 		}
+	}
+}
+
+// A line for this account is left to it while it starts again, and it says that
+// it is ready as soon as it is.
+func TestARestartKeepsWhatTheOtherAccountGoesBy(t *testing.T) {
+	for _, service := range []string{accounts.DefaultService, "gchat-2"} {
+		t.Run(service, func(t *testing.T) {
+			city := t.TempDir()
+			f := inCity(t, city, service, "one")
+			f.replaceIdentityToken(t, "users/1")
+			inRoom(f)
+			before := time.Now().Add(-40 * time.Second).UTC().Truncate(time.Second)
+			own := accounts.Account{Name: "one", UserID: "users/1", Subscription: f.cfg.Secrets.Subscription, Spaces: []string{"spaces/all"}, Heard: before, Free: before}
+			var other *accounts.Book
+			for _, name := range []string{"gchat-2", accounts.DefaultService} {
+				book, a := accounts.Open(city, name, nil), own
+				if name != service {
+					other, a = book, accounts.Account{Name: "two", UserID: "users/2", Subscription: "other"}
+				}
+				if err := book.Announce(a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var wiped atomic.Value
+			watched, ready := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(watched)
+				for {
+					select {
+					case <-ready:
+						return
+					default:
+					}
+					if peers := other.Peers(); len(peers) == 1 && (peers[0].Idle != "" || peers[0].Heard.Before(before) || !slices.Contains(peers[0].Spaces, "spaces/all")) {
+						wiped.CompareAndSwap(nil, peers[0])
+					}
+				}
+			}()
+			f.startOptions(t, Options{accountsTick: time.Hour})
+			f.health(t, "ready", 30*time.Second)
+			waitFor(t, 10*time.Second, func() bool { peers := other.Peers(); return len(peers) == 1 && peers[0].Heard.After(before) })
+			close(ready)
+			<-watched
+			if a := wiped.Load(); a != nil {
+				t.Fatalf("while it started it said %+v", a)
+			}
+		})
 	}
 }
 
