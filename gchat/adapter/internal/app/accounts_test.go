@@ -237,7 +237,13 @@ func TestARestartKeepsWhatTheOtherAccountGoesBy(t *testing.T) {
 			f := inCity(t, city, service, "one")
 			f.replaceIdentityToken(t, "users/1")
 			inRoom(f)
-			before := time.Now().Add(-40 * time.Second).UTC().Truncate(time.Second)
+			l := ledger.New()
+			l.IdentityUserID = "users/1"
+			l.Spaces["spaces/all"] = &ledger.SpaceState{Kind: "room", JoinedAt: time.Now().Add(-time.Hour), MessageCursor: time.Now().Add(-time.Minute)}
+			if err := l.Save(f.cfg.Endpoints.StateFile); err != nil {
+				t.Fatal(err)
+			}
+			before := time.Now().Add(-40 * time.Second).UTC().Truncate(30 * time.Second) // as a service writes it
 			own := accounts.Account{Name: "one", UserID: "users/1", Subscription: f.cfg.Secrets.Subscription, Spaces: []string{"spaces/all"}, Heard: before, Free: before}
 			var other *accounts.Book
 			for _, name := range []string{"gchat-2", accounts.DefaultService} {
@@ -259,7 +265,7 @@ func TestARestartKeepsWhatTheOtherAccountGoesBy(t *testing.T) {
 						return
 					default:
 					}
-					if peers := other.Peers(); len(peers) == 1 && (peers[0].Idle != "" || peers[0].Heard.Before(before) || !slices.Contains(peers[0].Spaces, "spaces/all")) {
+					if peers := other.Peers(); len(peers) == 1 && (peers[0].Idle != "" || peers[0].UserID != "users/1" || peers[0].Heard.Before(before) || !slices.Contains(peers[0].Spaces, "spaces/all")) {
 						wiped.CompareAndSwap(nil, peers[0])
 					}
 				}

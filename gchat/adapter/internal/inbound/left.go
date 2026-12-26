@@ -89,27 +89,18 @@ func (p *Processor) takeBack(ctx context.Context, note ledger.ChangeState) error
 	return p.forget(note.Message)
 }
 
-// untold takes what was noted of a message out of a copy of the ledger, so that
-// it reads as one this account sees for the first time.
-func untold(l *ledger.Ledger, message string) {
+// dropNotes takes the notes of a message out of the ledger, those of its edits
+// too: an edit that is on record withdraws the message it is of.
+func dropNotes(l *ledger.Ledger, message string) {
 	for id, c := range l.Changes {
 		if c.Message == message && c.LeftTo != "" {
 			delete(l.Changes, id)
 		}
 	}
-	if m := l.Messages[message]; m != nil {
-		m.Revision = time.Time{}
-	}
 }
 
-func forget(l *ledger.Ledger, message string) {
-	for _, c := range l.Changes {
-		if c.Message == message {
-			c.LeftTo = ""
-		}
-	}
-}
-
+// forget ends the notes of messages this account does not tell. The changes
+// stay on record as the other account's.
 func (p *Processor) forget(messages ...string) error {
 	noted := false
 	for _, note := range p.notes() {
@@ -119,8 +110,10 @@ func (p *Processor) forget(messages ...string) error {
 		return nil
 	}
 	return p.update(func(l *ledger.Ledger) {
-		for _, message := range messages {
-			forget(l, message)
+		for _, c := range l.Changes {
+			if slices.Contains(messages, c.Message) {
+				c.LeftTo = ""
+			}
 		}
 	})
 }

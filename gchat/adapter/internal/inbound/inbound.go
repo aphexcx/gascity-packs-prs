@@ -1039,7 +1039,11 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		return err
 	}
 	if p.back == m.Name {
-		untold(l, m.Name)
+		// It reads as a message this account sees for the first time.
+		dropNotes(l, m.Name)
+		if state := l.Messages[m.Name]; state != nil {
+			state.Revision = time.Time{}
+		}
 	}
 	previous := l.Messages[m.Name]
 	base := l.Changes[m.Name]
@@ -1268,7 +1272,7 @@ func (p *Processor) message(ctx context.Context, c puller.Change, catchUp bool, 
 		return p.recordWith(c, id, w, &state, s, local, catchUp, learnedDomain, func(l *ledger.Ledger) {
 			claimEvent(l)
 			if p.back == m.Name {
-				forget(l, m.Name)
+				dropNotes(l, m.Name)
 			}
 			if c := l.Changes[id]; c != nil {
 				c.LeftTo = leftTo
