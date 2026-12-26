@@ -20,51 +20,51 @@ import (
 // conversation, or is reported lost, the file of the one it was given to is asked
 // whether it answered (gp-xmnxe). Codex names no conversation in its entries, so
 // for its sessions nothing is asked and the line goes on as before.
+//
+// A line that is taken for answered and was not is lost without a word. One that
+// is taken for open and was answered comes a second time and says so. So whatever
+// is in doubt is open.
 
-// answersInSlack matches the commands with which a session answers a line, and
-// slackTookIt the receipt that such a command prints. A note that only quotes the
-// command prints none.
 var (
-	answersInSlack = regexp.MustCompile(`\bgc slack (?:reply-current|react|publish|upload)\b`)
-	slackTookIt    = regexp.MustCompile(`(?i)"delivered\\?":\s*true`)
+	// answerInSlack matches a command with which a session answers a line, to its
+	// end. A reaction is none: the first one a session places says that it has the
+	// message, before the work starts.
+	answerInSlack = regexp.MustCompile(`\bgc slack (?:reply-current|publish|upload)\b(?:\\\n|[^\n;&|])*`)
+	// slackTookIt matches the receipt that such a command prints. A note that only
+	// quotes the command prints none.
+	slackTookIt = regexp.MustCompile(`(?i)"delivered\\?":\s*true`)
+	// leavesConversation matches a command with which a session ends its
+	// conversation. In 375 of 433 conversations the model said a closing word after
+	// it and ended the turn, which answers nothing.
+	leavesConversation = regexp.MustCompile(`(?m)(?:^|[;&|(])\s*(?:\w+=\S*\s+)*gc (?:handoff|session restart|runtime (?:request-restart|drain-ack))\b`)
 )
 
-// answeredInEnded reports whether the conversation of that name was given a line
-// and answered it. given recognizes the entry that gave it the line. names are the
-// words by which a command says which line it answers.
-func answeredInEnded(projects, conversation string, given func(entry json.RawMessage) bool, names ...string) bool {
+// answeredInEnded reports whether the conversation of that name was given the
+// lines of one text and answered them. given recognizes the entry that gave it the
+// text. Each line has the words by which a command says that it answers this one.
+func answeredInEnded(projects, conversation string, given func(entry json.RawMessage) bool, lines ...[]string) bool {
 	return slices.ContainsFunc(endedConversation(projects, conversation), func(entries []json.RawMessage) bool {
-		return answeredAfter(entries, given, names)
+		return answeredAfter(entries, given, lines)
 	})
 }
 
 // answeredAfter reports whether a conversation that is over had its say after it
-// was given a line: the model ended a turn, or Slack took an answer that names the
-// line. A session that hands off in the turn in which it answers ends no turn. One
-// that read the line and did neither leaves it to the next conversation. A turn
-// that broke off, as at a usage limit, has an end too, but the model did not write
-// it.
-func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) bool, names []string) bool {
-	had, answers := false, map[string]bool{}
+// was given the lines: the model ended a turn before the session began to leave, or
+// Slack took an answer to every one of them. The end of a turn that broke off, as at
+// a usage limit, is a stop_sequence, and the model did not write it.
+func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) bool, lines [][]string) bool {
+	had, leaving, answers, open := false, false, map[string][]string{}, slices.Clone(lines)
 	for _, raw := range entries {
-		if !had {
-			had = given(raw)
-			continue
-		}
 		var e struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
 			Message     struct {
-				Model      string          `json:"model"`
 				StopReason string          `json:"stop_reason"`
 				Content    json.RawMessage `json:"content"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(raw, &e) != nil || e.IsSidechain {
 			continue
-		}
-		if e.Type == "assistant" && e.Message.StopReason == "end_turn" && e.Message.Model != "<synthetic>" {
-			return true
 		}
 		var blocks []struct {
 			Type      string `json:"type"`
@@ -78,12 +78,32 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 		}
 		_ = json.Unmarshal(e.Message.Content, &blocks) // a text, or another tool's input
 		for _, b := range blocks {
-			switch {
-			case b.Type == "tool_use" && answersInSlack.MatchString(b.Input.Command):
-				answers[b.ID] = slices.ContainsFunc(names, func(name string) bool { return name != "" && strings.Contains(b.Input.Command, name) })
-			case b.Type == "tool_result" && answers[b.ToolUseID] && !b.IsError && slackTookIt.Match(b.Content):
-				return true
+			switch b.Type {
+			case "tool_use":
+				leaving = leaving || leavesConversation.MatchString(b.Input.Command)
+				if had {
+					answers[b.ID] = answerInSlack.FindAllString(b.Input.Command, -1)
+				}
+			case "tool_result":
+				leaving = leaving || (!b.IsError && toolResultRequestsRestart(b.Content))
+				ran := answers[b.ToolUseID]
+				if b.IsError || len(ran) == 0 || len(slackTookIt.FindAll(b.Content, -1)) < len(ran) {
+					continue
+				}
+				open = slices.DeleteFunc(open, func(names []string) bool {
+					return slices.ContainsFunc(names, func(name string) bool {
+						return name != "" && slices.ContainsFunc(ran, func(command string) bool { return strings.Contains(command, name) })
+					})
+				})
+				if len(open) == 0 {
+					return true
+				}
 			}
+		}
+		if !had {
+			had = given(raw)
+		} else if e.Type == "assistant" && e.Message.StopReason == "end_turn" && !leaving {
+			return true
 		}
 	}
 	return false
@@ -93,11 +113,15 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 // in the folder of its working directory. The end of a long one is enough: the
 // line was given to it shortly before it ended.
 func endedConversation(projects, conversation string) (found [][]json.RawMessage) {
-	if projects == "" || conversation == "" || strings.ContainsAny(conversation, `/\*?[`) {
+	if projects == "" || conversation == "" || strings.ContainsAny(conversation, `/\`) {
 		return nil
 	}
-	paths, _ := filepath.Glob(filepath.Join(projects, "*", conversation+".jsonl"))
-	for _, path := range paths {
+	folders, _ := os.ReadDir(projects)
+	for _, folder := range folders {
+		path := filepath.Join(projects, folder.Name(), conversation+".jsonl")
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
 		entries, err := lastEntries(path, ingestionReadLimit)
 		if err != nil {
 			log.Printf("a conversation that is over cannot be read, its lines go to the next one: %v", err)

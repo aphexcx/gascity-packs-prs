@@ -2504,6 +2504,7 @@ func (r *inboundRecovery) put(key string, e inboundRecoveryEntry) {
 		if !cur.AcknowledgedAt.IsZero() {
 			e.AcknowledgedAt = cur.AcknowledgedAt
 		}
+		e.Conversations = cur.Conversations // the observer's own (nextConversation)
 	}
 	// A deletion racing a POST still applies to the durable retry copy.
 	if cur := r.state.Entries[key]; cur.Inbound.Text == deletedBySenderNotice {

@@ -753,13 +753,28 @@ the receipt says `typed_not_read_yet`:
 present conversation, so the adapter reads the earlier one where Claude Code keeps
 it: `$HOME/.claude/projects/*/<conversation>.jsonl`, by the name that it saw while
 that conversation went on. The line counts as answered when that conversation was
-given it and then ended a turn, or ran `gc slack reply-current`, `react`, `publish`,
-`publish-to-channel` or `upload` with the line's own reference or timestamp (or its
-thread's, outside the company rooms), and Slack took it. A line that was read and not
-answered goes to the next conversation. So does every line when the file cannot be
-found: for a Codex session, for one whose transcripts gc finds by `observe_paths`,
-and when the adapter never saw the earlier conversation. This holds for every road
-below.
+given it and then did one of two things:
+
+- It ended a turn before it began to leave (`gc handoff`, `gc session restart`,
+  `gc runtime request-restart` or `drain-ack`). The closing word that most sessions
+  say after such a command answers nothing.
+- It ran `gc slack reply-current`, `publish`, `publish-to-channel` or `upload` with
+  the line's own reference or timestamp, and Slack took it. On the mention-only road
+  and on gc's own inbound road the timestamp of the line's thread counts too. When
+  gc gave the session several lines as one text, each of them needs an answer.
+
+A reaction does not count here: the first one says that the session has the message,
+before the work starts. A line that was read and not answered goes to the next
+conversation, and so does every line that is in doubt, because a second copy says
+that it may be one.
+
+Nobody asks the earlier conversation, and the line goes on as if this rule were not
+there, in these cases: a Codex session; a session whose transcripts gc finds by
+`observe_paths`; an earlier conversation that the adapter never saw; a post to which
+gc gave no answer, or whose answer named no session. With `SLACK_ACKED_DELIVERY` on,
+its ledger posts what it still owes when the next conversation starts, before anybody
+looks. The last look before a dead letter does not ask either, so an adapter that was
+down for the whole wait can mail a loss first and correct it a moment later.
 
 A company bot's line keeps gc's word. So does every line for an agent other than
 Claude Code and Codex whose transcript gc serves without a single entry two minutes

@@ -574,7 +574,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 			// record may have answered the line meanwhile. It is asked once: after
 			// a no the line is for the present one.
 			if proof = o.endedProof(r, r.Conversation); proof == nil {
-				if r.Conversation = present; !r.Alerted {
+				if r.Conversation = present; r.Phase != "ingestion_alert" {
 					r.Phase = "ingestion_target"
 				}
 				if err := o.cfg.inboundJournal.append(r); err != nil {
@@ -769,17 +769,17 @@ func (o *ingestionObserver) conversation(session string, messages []json.RawMess
 	return name
 }
 
-// endedProof asks a conversation that is over whether it answered the line of r.
+// endedProof asks a conversation that is over whether it answered the lines of r.
 func (o *ingestionObserver) endedProof(r inboundJournalRecord, ended string) *ingestionEvidence {
 	var proof *ingestionEvidence
-	var names []string
+	var lines [][]string
 	for _, w := range ingestionMessageWindows(r) {
-		names = append(names, w.MessageTS, w.ThreadTS)
+		lines = append(lines, []string{w.MessageTS, w.ThreadTS})
 	}
 	if !answeredInEnded(o.cfg.claudeProjectsDir, ended, func(entry json.RawMessage) bool {
 		proof = ingestionProof(entry, r)
 		return proof != nil
-	}, names...) {
+	}, lines...) {
 		return nil
 	}
 	return proof

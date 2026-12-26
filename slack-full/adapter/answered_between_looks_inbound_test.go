@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -20,22 +21,22 @@ func TestInboundLineAnsweredBetweenTwoLooksStaysSettledOverAHandoff(t *testing.T
 	member := func(id, fields string) string {
 		return fmt.Sprintf(`{"receipt_id":%q,"status":"pending","members":[{"session_id":%q,"status":"pending"%s}]}`, id, seat, fields)
 	}
+	ran := func(entries []map[string]any) (out []json.RawMessage) {
+		for _, e := range entries {
+			out = append(out, mustMarshalRaw(e))
+		}
+		return out
+	}
 	for _, way := range []struct {
 		name            string
 		reply, answered bool
-		ending          func(at time.Time) []json.RawMessage
+		ending          []json.RawMessage
 	}{
-		{"it replied in the thread", true, true, func(time.Time) []json.RawMessage { return nil }},
-		{"it ended its turn", false, true, func(at time.Time) []json.RawMessage {
-			return []json.RawMessage{fakeAssistantEntry(before, "answer", at, "end_turn")}
-		}},
-		{"it answered in the turn of the handoff", false, true, func(at time.Time) (out []json.RawMessage) {
-			for _, e := range ranEntries("gc slack react --message-id 1767348000.000100 --emoji white_check_mark", slackReceipt) {
-				out = append(out, mustMarshalRaw(e))
-			}
-			return append(out, fakeHandoffRequestEntries(before, at)...)
-		}},
-		{"it only read the line", false, false, func(at time.Time) []json.RawMessage { return fakeHandoffRequestEntries(before, at) }},
+		{"it replied in the thread", true, true, nil},
+		{"it ended its turn", false, true, ran([]map[string]any{saidEntry("end_turn")})},
+		{"it answered in the turn of the handoff", false, true, ran(ranEntries("gc slack reply-current --conversation-id DTEST01 --turn-ts 1767348000.000100 --no-thread --body-file answer.md", slackReceipt))},
+		{"it only read the line", false, false, nil},
+		{"it only placed the eyes", false, false, ran(ranEntries("gc slack react --message-id 1767348000.000100 --emoji eyes", slackReceipt))},
 	} {
 		for name, delivery := range map[string]string{
 			"typed at once":       "", // the fake's own answer: delivered
@@ -69,8 +70,15 @@ func TestInboundLineAnsweredBetweenTwoLooksStaysSettledOverAHandoff(t *testing.T
 
 					// Between two passes: it reads the line, does what way says, and hands off.
 					at, text := rig.now.Add(time.Second), rig.city.extmsgPosts[0].Text
-					rig.city.appendEntry(before, fakeUserEntry(before, "taken", at, fakeExtmsgReminder(rig.channel, "Example Person", text, rig.ts, "")))
-					for _, e := range way.ending(at) {
+					switch name { // the three forms in which a transcript shows it
+					case "queued by gc":
+						rig.city.appendEntry(before, fakeDeferredHookSuccess(before, "taken", at, rig.channel, "Example Person", text, rig.ts, ""))
+					case "typed at once":
+						rig.city.appendEntry(before, fakeQueuedCommandEntry(before, "taken", at, fakeExtmsgReminder(rig.channel, "Example Person", text, rig.ts, "")))
+					default:
+						rig.city.appendEntry(before, fakeUserEntry(before, "taken", at, fakeExtmsgReminder(rig.channel, "Example Person", text, rig.ts, "")))
+					}
+					for _, e := range append(way.ending, ran(handedOff())...) {
 						rig.city.appendEntry(before, e)
 					}
 					if way.reply {
@@ -163,7 +171,91 @@ func TestHeldLineKnowsTheConversationOfEachSession(t *testing.T) {
 			t.Error("a copy of the entry that somebody holds was changed")
 		}
 	}
+	r.put("a line", inboundRecoveryEntry{Reason: "a copy from before the first look"})
+	if got := r.nextConversation("a line", "one", "one-3"); got != "one-2" {
+		t.Errorf("after the hold loop wrote its own copy back: %q is over, want one-2", got)
+	}
 	if got := r.nextConversation("no line", "one", "one-3"); got != "" || len(r.state.Entries) != 1 {
 		t.Errorf("a line that is not held: %q, %d entries", got, len(r.state.Entries))
+	}
+}
+
+// gc can give a session several lines as one text. An answer to one of them says
+// nothing about the others: the next conversation gets them.
+func TestInboundLinesOfOneTextAreEachAnswered(t *testing.T) {
+	const seat, first, second = "session-of-the-seat", "1767348000.000100", "1767348001.000100"
+	reply := func(ts string) []map[string]any {
+		return ranEntries("gc slack reply-current --conversation-id CTEST01 --reply-to "+ts+" --body-file answer.md", slackReceipt)
+	}
+	for name, tc := range map[string]struct {
+		answers []map[string]any
+		settled bool
+	}{
+		"the first is answered":  {reply(first), false},
+		"the second is answered": {reply(second), false},
+		"both are answered":      {append(reply(first), reply(second)...), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := &answeredRig{t: t, dir: t.TempDir(), projects: t.TempDir(), channel: "CTEST01", ts: second}
+			rig.now = time.Date(2026, 1, 2, 10, 0, 2, 0, time.UTC)
+			rig.city = newFakeHandoffCity(seat, "before", func() time.Time { return rig.now })
+			srv := httptest.NewServer(rig.city.handler())
+			t.Cleanup(srv.Close)
+			rig.url = srv.URL
+			rig.city.appendEntry("before", fakeUserEntry("before", "prompt", rig.now.Add(-time.Hour), "the first prompt"))
+			rig.start(false)
+			rig.cfg.coalescer.enqueue(rig.channel, examplePending(rig.channel, first, "is the shop open today"))
+			rig.cfg.coalescer.enqueue(rig.channel, examplePending(rig.channel, second, answeredLine))
+			rig.cfg.coalescer.flushAheadOf(rig.channel, "")
+			if len(rig.city.extmsgPosts) != 1 {
+				t.Fatalf("%d posts, want both lines in one", len(rig.city.extmsgPosts))
+			}
+			rig.pass(20*time.Second, 5*time.Second)
+			rig.city.appendEntry("before", fakeUserEntry("before", "taken", rig.now.Add(time.Second), fakeExtmsgReminder(rig.channel, "Example Person", rig.city.extmsgPosts[0].Text, second, "")))
+			for _, e := range append(tc.answers, handedOff()...) {
+				rig.city.appendEntry("before", mustMarshalRaw(e))
+			}
+			rig.now = rig.now.Add(3 * time.Second)
+			rig.handOff("before", "after")
+			rig.pass(4*time.Minute, 5*time.Second)
+			if again := len(rig.city.sessionDirectPosts); (again == 0) != tc.settled {
+				t.Errorf("%d copies went to the next conversation, want them settled: %t", again, tc.settled)
+			}
+		})
+	}
+}
+
+// The row that names a session's next conversation says nothing about the other
+// sessions of the channel, also when the other one's alert covers the line.
+func TestNextConversationLeavesTheChannelItsSessions(t *testing.T) {
+	now := time.Date(2026, 1, 2, 10, 0, 1, 0, time.UTC)
+	j := &inboundJournal{dir: filepath.Join(t.TempDir(), "journal"), now: func() time.Time { return now }}
+	conversation := map[string]string{"one": "one-a", "two": "two-a"}
+	o := &ingestionObserver{cfg: config{inboundJournal: j}, now: func() time.Time { return now },
+		notify: func(context.Context, []inboundJournalRecord) error { return nil }}
+	o.fetch = func(_ context.Context, session string) ([]json.RawMessage, error) {
+		o.resolved[session] = session
+		return []json.RawMessage{fakeUserEntry(conversation[session], "p", now.Add(-time.Hour), "a prompt")}, nil
+	}
+	step := func(d time.Duration) {
+		now = now.Add(d)
+		if err := o.step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := inboundJournalRecord{Provider: "slack", Channel: "CTEST01", MessageTS: "1767348000.000100", ReceiptID: "a-receipt", Status: "pending",
+		TargetSessions: []string{"one", "two"}, HandoffSessions: []string{"one", "two"}, QueuedSessions: []string{"two"},
+		PayloadSHA256: "digest", ProofKind: "extmsg", StartedAt: now, Windows: []injectionWindow{{MessageTS: "1767348000.000100"}}}
+	for _, row.Phase = range []string{"accepted", "concluded"} {
+		if err := j.append(row); err != nil {
+			t.Fatal(err)
+		}
+		step(5 * time.Second)
+	}
+	step(3 * time.Minute) // session one's copy is reported unseen
+	conversation["two"] = "two-b"
+	step(5 * time.Second)
+	if got := j.sessionsOf("CTEST01"); len(got) != 2 {
+		t.Errorf("the channel's sessions are %v, want both", got)
 	}
 }

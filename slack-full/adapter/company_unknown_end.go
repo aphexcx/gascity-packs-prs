@@ -418,7 +418,7 @@ func findInSession(cfg config, l lineLook) (lineWhere, error) {
 		}
 		stands, _, _ := l.match.inEntry(in)
 		return stands
-	}, l.match.names...) {
+	}, l.match.names) {
 		return lineLanded, nil
 	}
 	switch {

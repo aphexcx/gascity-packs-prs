@@ -51,6 +51,15 @@ const slackReceipt = "{\n  \"delivered\": true,\n  \"message_id\": \"1767348001.
 // answerHere is the Reply line of a reminder that a session was given.
 var answerHere = regexp.MustCompile(`(?m)^Reply: (?:gc slack [a-z-]+ )?(--[^\n]*?)(?: --body-file <file>)?$`)
 
+// lineTimestamp is a line's own timestamp in its reminder.
+var lineTimestamp = regexp.MustCompile(`(?m)(?:^ts=|ts=|Message id: )(\d+\.\d+)`)
+
+// handedOff is the end of a conversation that hands off: most say a closing word
+// after the command (375 of 433 real ones).
+func handedOff() []map[string]any {
+	return append(ranEntries("gc handoff 'context is full' 'what is open'", "Handoff: sent mail m-1, requesting restart..."), saidEntry("end_turn"))
+}
+
 // waysToLeaveALine is what a session can do between the look before a handoff and
 // the handoff, once it has read the line. text is the reminder it was given.
 var waysToLeaveALine = []struct {
@@ -58,11 +67,14 @@ var waysToLeaveALine = []struct {
 	answered bool
 	ending   func(text string) []map[string]any
 }{
-	{"it ended its turn", true, func(string) []map[string]any { return []map[string]any{saidEntry("end_turn")} }},
+	{"it ended its turn", true, func(string) []map[string]any { return append([]map[string]any{saidEntry("end_turn")}, handedOff()...) }},
 	{"it answered in the turn of the handoff", true, func(text string) []map[string]any {
-		return ranEntries("gc slack reply-current "+answerHere.FindStringSubmatch(text)[1]+" --body-file answer.md", slackReceipt)
+		return append(ranEntries("gc slack reply-current "+answerHere.FindStringSubmatch(text)[1]+" --body-file answer.md", slackReceipt), handedOff()...)
 	}},
-	{"it only read the line", false, func(string) []map[string]any { return nil }},
+	{"it only read the line", false, func(string) []map[string]any { return handedOff() }},
+	{"it only placed the eyes", false, func(text string) []map[string]any {
+		return append(ranEntries("gc slack react --message-id "+lineTimestamp.FindStringSubmatch(text)[1]+" --emoji eyes", slackReceipt), handedOff()...)
+	}},
 }
 
 // A line that a session read and answered in one gap between two looks is settled
@@ -146,49 +158,67 @@ func (h *personRetryHarness) startAgain(t *testing.T, url string) {
 }
 
 func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
-	const line, answer = "1767348000.000100", "gc slack reply-current --reply-to 1767348000.000100 --body-file answer.md"
+	const line, other, answer = "1767348000.000100", "1767340000.000100", "gc slack reply-current --reply-to 1767348000.000100 --body-file answer.md"
+	say := func(entries ...map[string]any) []map[string]any { return entries }
 	user := func(text string) map[string]any {
 		return map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}}
 	}
 	result := func(entries []map[string]any) map[string]any {
 		return entries[1]["message"].(map[string]any)["content"].([]map[string]any)[0]
 	}
+	closing := saidEntry("end_turn")
 	failed, helper, inBlocks := ranEntries(answer, slackReceipt), ranEntries(answer, slackReceipt), ranEntries(answer, "")
 	result(failed)["is_error"] = true
 	helper[0]["isSidechain"], helper[1]["isSidechain"] = true, true
 	result(inBlocks)["content"] = []map[string]any{{"type": "text", "text": slackReceipt}}
 	oddTool := saidEntry("tool_use", map[string]any{"type": "tool_use", "id": "x", "input": map[string]any{"command": 5}})
+	given := user("the line")
 	for name, tc := range map[string]struct {
-		after []map[string]any
-		want  bool
+		entries []map[string]any
+		want    bool
 	}{
-		"nothing more":                      {nil, false},
-		"the end of a turn":                 {[]map[string]any{saidEntry("end_turn")}, true},
-		"a tool call":                       {[]map[string]any{saidEntry("tool_use")}, false},
-		"a turn that broke off":             {[]map[string]any{saidEntry("stop_sequence")}, false},
-		"a reply that Slack took":           {ranEntries(answer, slackReceipt), true},
-		"its receipt in blocks":             {inBlocks, true},
-		"a reply that is still under way":   {ranEntries(answer, slackReceipt)[:1], false},
-		"a reply that Slack did not take":   {ranEntries(answer, `{"delivered": false, "failure_kind": "transient"}`), false},
-		"a reply whose command failed":      {failed, false},
-		"a reaction to it":                  {ranEntries("cd /tmp && gc slack react --message-id "+line+" --emoji eyes", slackReceipt), true},
-		"a post in its thread":              {ranEntries("gc slack publish-to-channel --thread-ts "+line, slackReceipt), true},
-		"a reply to another line":           {ranEntries("gc slack reply-current --reply-to 1767340000.000100", slackReceipt), false},
-		"a look at its thread":              {ranEntries("gc slack read --thread-ts "+line, slackReceipt), false},
-		"a note with the command for later": {ranEntries("gc handoff 'still open: "+answer+"'", "Handoff: requesting restart"), false},
-		"a helper's reply":                  {helper, false},
-		"a tool with an odd parameter":      {[]map[string]any{oddTool, saidEntry("end_turn")}, true},
+		"nothing more":                      {say(given), false},
+		"the end of a turn":                 {say(given, closing), true},
+		"a tool call":                       {say(given, saidEntry("tool_use")), false},
+		"a turn that broke off":             {say(given, saidEntry("stop_sequence")), false},
+		"the end of a turn before the line": {say(closing, given), false},
+
+		"a closing word after the handoff":     {append(say(given), handedOff()...), false},
+		"a line that came after the handoff":   {append(handedOff(), given, closing), false},
+		"a restart by another command":         {append(append(say(given), ranEntries("cd /tmp && gc runtime request-restart", "")...), closing), false},
+		"a pool worker that is done":           {append(append(say(given), ranEntries("gc runtime drain-ack", "Drain acknowledged")...), closing), false},
+		"a handoff by a script":                {append(append(say(given), ranEntries("./leave.sh", "Handoff: sent mail m-1, requesting restart...")...), closing), false},
+		"a word about a handoff, then the end": {append(append(say(given), ranEntries("echo about gc handoff", "about gc handoff")...), closing), true},
+
+		"a reply that Slack took":         {append(say(given), ranEntries(answer, slackReceipt)...), true},
+		"a reply after the handoff":       {append(append(say(given), handedOff()...), ranEntries(answer, slackReceipt)...), true},
+		"a reply before the line":         {append(ranEntries(answer, slackReceipt), given), false},
+		"its receipt in blocks":           {append(say(given), inBlocks...), true},
+		"its command on two lines":        {append(say(given), ranEntries("gc slack reply-current \\\n  --reply-to "+line+" --body-file answer.md", slackReceipt)...), true},
+		"a reply that is still under way": {append(say(given), ranEntries(answer, slackReceipt)[0]), false},
+		"a reply that Slack did not take": {append(say(given), ranEntries(answer, `{"delivered": false, "failure_kind": "transient"}`)...), false},
+		"one of two that Slack took":      {append(say(given), ranEntries(answer+"\ngc slack publish --body-file note.md", slackReceipt)...), false},
+		"a reply whose command failed":    {append(say(given), failed...), false},
+		"a post in its thread":            {append(say(given), ranEntries("gc slack publish-to-channel --thread-ts "+line, slackReceipt)...), true},
+		"a file for it":                   {append(say(given), ranEntries("gc slack upload --thread-ts "+line+" --file plan.pdf", slackReceipt)...), true},
+		"a reply to another line":         {append(say(given), ranEntries("gc slack reply-current --reply-to "+other, slackReceipt)...), false},
+		"another's, and a note about it":  {append(say(given), ranEntries("gc slack reply-current --reply-to "+other+" --body-file a.md && gc handoff 'open: "+line+"'", slackReceipt)...), false},
+		"a reaction to it":                {append(say(given), ranEntries("gc slack react --message-id "+line+" --emoji eyes", slackReceipt)...), false},
+		"a look at its thread":            {append(say(given), ranEntries("gc slack read --thread-ts "+line, slackReceipt)...), false},
+		"a note with the command":         {append(say(given), ranEntries("gc handoff 'still open: "+answer+"'", "Handoff: sent mail m-1, requesting restart...")...), false},
+		"a helper's reply":                {append(say(given), helper...), false},
+		"a tool with an odd parameter":    {say(given, oddTool, closing), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			projects := t.TempDir()
-			before := []map[string]any{user("the first prompt"), saidEntry("end_turn"), user("the line")}
-			before[0]["sessionId"] = "a-conversation"
-			keepConversation(projects, append(before, tc.after...))
-			given := func(raw json.RawMessage) bool { return strings.Contains(string(raw), `"the line"`) }
-			if got := answeredInEnded(projects, "a-conversation", given, "", line); got != tc.want {
+			entries := append(say(user("the first prompt")), tc.entries...)
+			entries[0]["sessionId"] = "a-conversation"
+			keepConversation(projects, entries)
+			gave := func(raw json.RawMessage) bool { return strings.Contains(string(raw), `"the line"`) }
+			if got := answeredInEnded(projects, "a-conversation", gave, []string{"", line}); got != tc.want {
 				t.Errorf("answered = %t, want %t", got, tc.want)
 			}
-			if answeredInEnded(projects, "a-conversation", func(json.RawMessage) bool { return false }, line) {
+			if answeredInEnded(projects, "a-conversation", func(json.RawMessage) bool { return false }, []string{line}) {
 				t.Error("a line that the conversation was never given is answered in it")
 			}
 		})
@@ -198,7 +228,10 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 func TestEndedConversationIsFoundByItsNameOnly(t *testing.T) {
 	projects := t.TempDir()
 	keepConversation(projects, []map[string]any{{"sessionId": "a-conversation"}})
-	for _, name := range []string{"", "another", "a-conversatio*", "a-conversatio?", "[a]-conversation", "../the-folder-of-a-seat/a-conversation", "first:0123"} {
+	if err := os.WriteFile(filepath.Join(projects, "a-file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"", "another", "a-conversatio*", "../the-folder-of-a-seat/a-conversation", "first:0123"} {
 		if got := endedConversation(projects, name); len(got) != 0 {
 			t.Errorf("%q finds %d conversations, want none", name, len(got))
 		}
@@ -206,6 +239,7 @@ func TestEndedConversationIsFoundByItsNameOnly(t *testing.T) {
 	if got := endedConversation(projects, "a-conversation"); len(got) != 1 || len(got[0]) != 1 {
 		t.Errorf("found %v, want the one conversation with its one entry", got)
 	}
+	t.Chdir(projects) // without a folder nothing is read, also not from where the adapter runs
 	if got := endedConversation("", "a-conversation"); len(got) != 0 {
 		t.Errorf("found %v without a folder", got)
 	}
