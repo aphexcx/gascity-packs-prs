@@ -243,6 +243,17 @@ Order of operations for a company-room event POST:
     pending with a recorded reason, retried by the sweep, never terminally
     resolved and never legacy-delivered.
 
+A channel shared with another workspace can deliver an envelope that carries
+that workspace's `team_id`. The room is registered under this workspace's, so
+the pair names no room: company routing is passed over, no receipt is written
+and the room's wake rules wake nobody. One log line per envelope says so (`a
+message did not reach its room`), with both team ids, the channel and the `ts`,
+and never the text. The event keeps the legacy path, which treats it as it
+treats any channel that is no room: gc gets it for whatever is bound to the
+channel, and a message that opens with a registered `@handle` still goes to that
+handle's session, also when that session is a seat of the room. Rooms across
+workspaces stay deferred (see Deferred).
+
 The HTTP 200 is a transport receipt, not a visible acknowledgment. An
 optional, config-gated visible ack adds a 👀 reaction after admission and
 swaps it for ✅ on terminal completion or a concise ⚠️ reply plus receipt
@@ -322,6 +333,25 @@ corroboration when present — and ambiguity delivers nothing. Workspace
 webhooks and unregistered integrations are bot messages that resolve to no
 agent: ignored. The switchboard's own posts are ignored except for
 delegation-intent echo reconciliation.
+
+A lookup without a result leaves the post parked (`author_resolution_pending`).
+There are two kinds:
+
+- **Slack says nothing about the bot**: it is down, limits the rate, or answers
+  with an error about itself or the switchboard's token. Nobody can then tell a
+  seat's post from an outside bot's, so every post is kept, and the sweep looks
+  it up again until Slack answers.
+- **Slack refuses to show the bot** (`access_denied`,
+  `team_access_not_granted`). A post that names an app or a bot user of the
+  directory, or whose author an earlier pass has proven, is a seat's and is
+  looked up again until Slack shows the bot. Any other post may be an outside
+  bot's, about which Slack may never say more: with the sixth refusal, after
+  about half an hour, it ends as `no_delivery` with the reason `unknown_bot`.
+  Lookups of the first kind do not count.
+
+`gc slack company-status` shows the refused lookups of such a receipt as
+`recovery_attempts`; one that has ended names no next lookup. While the receipt
+is kept (seven days), `gc slack company-redrive` has the bot looked up afresh.
 
 Suppression is deterministic and adapter-side: the switchboard computes the
 wake set from the directory and delivers only to sessions bound in the

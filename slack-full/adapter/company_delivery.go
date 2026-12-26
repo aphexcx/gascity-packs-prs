@@ -613,6 +613,7 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		// Non-company channels keep today's app_mention behavior byte-for-byte.
 		room, ok := g.dirStore.Snapshot().RoomByChannel(env.TeamID, ev.Channel)
 		if !ok {
+			g.logOtherTeamsEnvelope(env, ev)
 			return false
 		}
 		w.WriteHeader(http.StatusOK)
@@ -648,6 +649,7 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 		// Not an imported company room (including the nil-directory case):
 		// the legacy path handles it. Parking applies only to receipts
 		// already admitted, never to admission itself.
+		g.logOtherTeamsEnvelope(env, ev)
 		return false
 	}
 
@@ -746,6 +748,20 @@ func (g *companyGateway) tryHandleEvent(w http.ResponseWriter, r *http.Request, 
 	// never sees this event, so its mention-only block cannot.
 	g.mentionOnlyForCompanyRoom(env, ev, room)
 	return true
+}
+
+// logOtherTeamsEnvelope says that a company room did not take a message, because
+// its envelope names another team than the room is registered under (a channel
+// shared with another workspace). Letting such an envelope into the room would
+// widen who can write to a seat, so the older road keeps it, with what that road
+// does for any channel. Ids only: the line never carries the message.
+func (g *companyGateway) logOtherTeamsEnvelope(env slackEventEnvelope, ev slackMessageEvent) {
+	team, ok := g.dirStore.Snapshot().RoomTeam(ev.Channel)
+	if !ok || !AdmissibleSubtype(ev.Subtype) {
+		return
+	}
+	log.Printf("company: a message did not reach its room: the envelope names team=%q and the room is registered under team=%q; type=%q chan=%q ts=%q event_id=%q api_app_id=%q",
+		clipTeamIDForLog(env.TeamID), team, ev.Type, ev.Channel, clipTeamIDForLog(ev.TS), clipTeamIDForLog(env.EventID), clipTeamIDForLog(env.APIAppID))
 }
 
 // parseSlackRetryHeaders extracts Slack's redelivery hints. A missing or
@@ -897,6 +913,8 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 			case botResolveTransient:
 				g.parkWithReason(r, peerParkResolutionPending)
 				return deliverParkedPreclaim
+			case botResolveRefused:
+				return g.parkUnresolvedAuthor(r, dir, msg)
 			case botResolveOK:
 				msg.ResolvedBotUserID = res.Agent.BotUserID
 				authorAgent = res.Agent
@@ -1223,9 +1241,18 @@ func (g *companyGateway) deliverReceipt(origin ReceiptOrigin) deliverOutcome {
 // no_delivery with its machine-readable reason, and the terminal ack (which
 // only takes the 👀 off).
 func (g *companyGateway) finalizeNoDelivery(r *IngressReceipt, reason string) deliverOutcome {
+	return g.finalizeNoDeliveryAfter(r, reason, r.RecoveryAttempts)
+}
+
+// finalizeNoDeliveryAfter is finalizeNoDelivery for a receipt whose counted
+// attempts came to their end with this one. A receipt that is done keeps their
+// number and names no next one.
+func (g *companyGateway) finalizeNoDeliveryAfter(r *IngressReceipt, reason string, attempts int) deliverOutcome {
 	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
 		cur.Status = ingressStatusNoDelivery
 		cur.Reason = reason
+		cur.RecoveryAttempts = attempts
+		cur.RecoveryNextAt = time.Time{}
 	}); err != nil {
 		log.Printf("company: finalize no_delivery %s: %v", r.ID, err)
 		return deliverError
@@ -2130,6 +2157,7 @@ func decodeCompanyMessage(origin ReceiptOrigin, event json.RawMessage) CompanyMe
 		ThreadTS:        ev.ThreadTS,
 		AppID:           ev.AppID,
 		BotProfileAppID: parseBotProfileAppID(ev.BotProfile),
+		BotProfileUser:  parseBotProfile(ev.BotProfile).UserID,
 		Metadata:        ev.Metadata,
 		UserID:          ev.User,
 		BotID:           ev.BotID,
@@ -2152,8 +2180,9 @@ func (g *companyGateway) parkReceipt(r *IngressReceipt) {
 // ambiguous_pending_delegations) it drives the S7 attempt schedule via
 // parkWithRecovery; for every other reason it stays idempotent — an already-
 // parked receipt with the same reason is left untouched to avoid generation
-// churn on every sweep (correlation_error, author_resolution_pending, and the
-// directory park all keep their plain every-sweep cadence).
+// churn on every sweep (correlation_error, an author_resolution_pending that
+// parkUnresolvedAuthor does not count, and the directory park all keep their
+// plain every-sweep cadence).
 func (g *companyGateway) parkWithReason(r *IngressReceipt, reason string) {
 	if isRecoveryReason(reason) {
 		g.parkWithRecovery(r, reason)
@@ -2170,6 +2199,43 @@ func (g *companyGateway) parkWithReason(r *IngressReceipt, reason string) {
 	}); err != nil {
 		log.Printf("company: park receipt %s: %v", r.ID, err)
 	}
+}
+
+// parkUnresolvedAuthor parks a bot's post whose bot Slack refuses to show. A post
+// that names an app or a bot user of the directory, or whose author was proven
+// by an earlier pass, is a seat's: it keeps the plain every-sweep cadence until
+// Slack answers. Any other post can be an outside bot's, about which Slack may
+// never say more (a bot of a workspace that shares the channel), so its lookups
+// follow the S7 schedule, and with the companyPeerRecoveryMaxAttempts-th refusal
+// it ends as an unknown bot's. A lookup without an answer never comes here: it
+// says nothing about the bot, and counts for nothing.
+func (g *companyGateway) parkUnresolvedAuthor(r *IngressReceipt, dir *CompanyDirectory, msg CompanyMessage) deliverOutcome {
+	_, seatUser := dir.AgentByBotUserID(msg.UserID)
+	_, seatProfile := dir.AgentByBotUserID(msg.BotProfileUser)
+	if seatUser || seatProfile || dir.hasAppID(msg.AppID) || dir.hasAppID(msg.BotProfileAppID) || r.ThreadParticipantAgent != "" {
+		g.parkWithReason(r, peerParkResolutionPending)
+		return deliverParkedPreclaim
+	}
+	attempts := 1
+	if r.RecoveryReason == peerParkResolutionPending {
+		attempts = r.RecoveryAttempts + 1
+	}
+	if attempts >= companyPeerRecoveryMaxAttempts {
+		log.Printf("company: author unresolved receipt=%s bot_id=%q refused_lookups=%d -> no_delivery reason=%s", r.ID, msg.BotID, attempts, wakeReasonUnknownBot)
+		return g.finalizeNoDeliveryAfter(r, wakeReasonUnknownBot, attempts)
+	}
+	next := g.now().UTC().Add(nextRecoveryDelay(attempts))
+	log.Printf("company: parking receipt %s reason=%s refused_lookups=%d next=%s", r.ID, peerParkResolutionPending, attempts, next.Format(time.RFC3339))
+	if err := g.commitReceipt(r, func(cur *IngressReceipt) {
+		cur.Status = ingressStatusReceived
+		cur.Reason = peerParkResolutionPending
+		cur.RecoveryReason = peerParkResolutionPending
+		cur.RecoveryAttempts = attempts
+		cur.RecoveryNextAt = next
+	}); err != nil {
+		log.Printf("company: park receipt %s: %v", r.ID, err)
+	}
+	return deliverParkedPreclaim
 }
 
 // isRecoveryReason reports whether a park reason is subject to the S7 bounded

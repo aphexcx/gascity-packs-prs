@@ -110,6 +110,9 @@ type CompanyMessage struct {
 	// anchor). Populated from the raw event by the delivery worker.
 	AppID           string
 	BotProfileAppID string
+	// BotProfileUser is the bot user that the event's bot_profile names. It only
+	// says whose post an unresolved one claims to be (parkUnresolvedAuthor).
+	BotProfileUser string
 	// ResolvedBotUserID is the authoritative bots.info -> user_id resolution
 	// for a bot author, populated by the delivery worker so ComputeWakeSet
 	// stays pure. Empty means "not (yet) resolved to a company agent".
