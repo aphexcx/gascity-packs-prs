@@ -1681,8 +1681,8 @@ package docstring at the top of that file. Summary:
 | `ADAPTER_PROVIDER`             | `slack`                                          | Provider name in conversation refs + adapter registration.                      |
 | `REGISTER_ON_START`            | `true`                                           | Set `false` to skip `/extmsg/adapters` registration (tests, diagnostics).       |
 | `HANDLE_PREFIX`                | `@`                                              | Leading address token for keyword routing. Empty disables routing.              |
-| `IDENTITY_STORE_PATH`          | `/tmp/gc-slack-adapter/identities.json`          | JSON file backing the per-session `chat:write.customize` identity registry.    |
-| `HANDLE_ALIAS_STORE_PATH`      | `/tmp/gc-slack-adapter/handle-aliases.json`      | JSON file backing the cross-channel handle → session-id alias registry.        |
+| `IDENTITY_STORE_PATH`          | `<GC_CITY_PATH>/.gc/slack/identities.json` (or `/tmp/gc-slack-adapter/identities.json`) | JSON file backing the per-session `chat:write.customize` identity registry. See "The move from `/tmp`" below. |
+| `HANDLE_ALIAS_STORE_PATH`      | `<GC_CITY_PATH>/.gc/slack/handle-aliases.json` (or `/tmp/gc-slack-adapter/handle-aliases.json`) | JSON file backing the cross-channel handle → session-id alias registry. See "The move from `/tmp`" below. |
 | `SLACK_MENTION_ONLY_BINDINGS_FILE` | `<GC_CITY_PATH>/.gc/slack/mention_only_bindings.json` (or `/tmp/gc-slack-adapter/mention_only_bindings.json`) | JSON registry of mention-only room bindings written by `gc slack bind-room --mentions-only` (`POST`/`DELETE …/mention-only`): channel id → sessions woken only by bot @mentions, handle addresses, and replies in threads they posted in (jg-vobf70). Persisted; survives restarts. |
 | `SLACK_OWN_THREADS_FILE`       | `<GC_CITY_PATH>/.gc/slack/own_threads.json` (or `/tmp/gc-slack-adapter/own_threads.json`) | JSON registry of (channel, thread root) → sessions that posted there via `/publish` / `/publish-file`; read by the mention-only lane for thread follow-ups. Bounded (oldest-updated evicted); a miss falls back to scanning the thread for the bot's own user. |
 | `SLACK_SUBTEAM_ALIAS_FILE`     | `<GC_CITY_PATH>/.gc/slack/subteam-aliases.json` (or `/tmp/gc-slack-adapter/subteam-aliases.json`) | JSON map of Slack User Group ("subteam") IDs → gc handles, hand-edited or written by `gc slack sync-subteam-aliases`. Required to route the unlabeled `<!subteam^Sxxx>` mention shape; the labeled `<!subteam^Sxxx\|@handle>` / `<!subteam^Sxxx\|handle>` shape is gated by `HANDLE_ALIAS_STORE_PATH` instead. Read-only at runtime; SIGHUP or restart to reload. |
@@ -1721,6 +1721,14 @@ with `0o700`. The proxy_process Unix domain socket
 (`GC_SERVICE_SOCKET`) is also chmod'd to `0o600` after bind as
 defense-in-depth on top of its `0o700` controller-managed parent
 directory at `/tmp/gcsvc-<uid>/<hash>/`.
+
+**The move from `/tmp`** (gp-s7ava): older versions kept the identity and
+handle-alias stores in `/tmp/gc-slack-adapter/` in a city too, where a
+reboot deletes them. A start with `GC_CITY_PATH` set and no path given
+copies each old file into the city, once: only while the city has no
+such file yet. The old file stays where it is. The log says `took over
+the records of …`, or why that failed; the adapter starts either way.
+To move from another folder, copy the files by hand before the start.
 
 **Controller-injected** (proxy_process mode only — gc sets these when
 the adapter runs as a `[[service]]`; do not set them by hand):
