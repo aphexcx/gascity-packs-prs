@@ -259,3 +259,30 @@ func TestNextConversationLeavesTheChannelItsSessions(t *testing.T) {
 		t.Errorf("the channel's sessions are %v, want both", got)
 	}
 }
+
+// gc's later word on a delivery names no conversation. The one on record stays.
+func TestJournalKeepsTheConversationOfALine(t *testing.T) {
+	now := time.Date(2026, 1, 2, 10, 0, 1, 0, time.UTC)
+	j := &inboundJournal{dir: filepath.Join(t.TempDir(), "journal"), now: func() time.Time { return now }}
+	o := &ingestionObserver{cfg: config{inboundJournal: j}, now: j.now}
+	row := inboundJournalRecord{Provider: "slack", Channel: "CTEST01", MessageTS: "1767348000.000100", ReceiptID: "a-receipt", Status: "pending",
+		TargetSessions: []string{"one"}, HandoffSessions: []string{"one"}, PayloadSHA256: "digest", ProofKind: "extmsg", StartedAt: now}
+	for _, look := range []struct{ phase, conversation, want string }{
+		{"accepted", "", ""}, {"ingestion_target", "one-a", "one-a"}, {"concluded", "", "one-a"}, {"ingestion_target", "one-b", "one-b"},
+	} {
+		now = now.Add(time.Second)
+		row.Phase, row.Conversation = look.phase, look.conversation
+		if err := j.append(row); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := o.pending()
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%d rows, err=%v, want one", len(rows), err)
+		}
+		for _, r := range rows {
+			if r.Conversation != look.want {
+				t.Errorf("after %q with %q: %q, want %q", look.phase, look.conversation, r.Conversation, look.want)
+			}
+		}
+	}
+}
