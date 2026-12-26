@@ -128,8 +128,9 @@ the review cap, which wins over "do not stop" above and over any review rule
 that would buy one more round: at most three rounds on your own model. A read
 by another model counts against the pull request's own cap of two reviews,
 three where the change touches robot motion, the relay, keys or sign-in, money
-or deletes. At the cap, say in your READY what is still open. Within it, the
-review rules' "Stop at round three" still holds where your prompt carries them.
+or deletes. At the cap, say in your READY or close reason what is still open.
+Within the cap, the review rules' "Stop at round three" still holds where your
+prompt carries them.
 
 MAIL EXIT 4: a `gc mail send` or `gc mail reply` with `--notify` that exits 4
 has stored the mail; only the recipient's wake was not queued. That send did
