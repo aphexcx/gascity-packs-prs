@@ -877,7 +877,7 @@ func (o *ingestionObserver) maybeCarryAcrossHandoff(ctx context.Context, r inbou
 // answer to the old copy is still out or never came, the old text shows that the
 // line had arrived before its sender deleted it, as any delivered line.
 func (e inboundRecoveryEntry) owesDeletionNotice() bool {
-	return e.Inbound.Text == deletedBySenderNotice && !strings.Contains(e.Submission.Inbound.Text, deletedBySenderNotice) &&
+	return e.Inbound.Text == deletedBySenderNotice && e.Submission != nil && !strings.Contains(e.Submission.Inbound.Text, deletedBySenderNotice) &&
 		!e.PendingReceipt && e.UncertainSince.IsZero() && e.ReplayBlockedReason == ""
 }
 
@@ -988,21 +988,16 @@ func (r *inboundRecovery) entriesNeedingSessionProof(now time.Time, includePaste
 	return out
 }
 
-// sessionsToProve are those that have to show a held line. Until gc's last word on
-// it they are all sessions known of the channel: when a delivery takes long, gc
-// answers "pending" with the session that the channel is bound to and lists no
-// others.
+// sessionsToProve are those that have to show a held line, or to answer it. Until
+// a finished answer of gc has listed them, all sessions known of the channel count
+// besides the named ones: when a delivery takes long, gc answers "pending" with the
+// session that the channel is bound to and lists no others.
 func (r *inboundRecovery) sessionsToProve(e inboundRecoveryEntry) []string {
-	if !e.PendingReceipt || !e.UncertainSince.IsZero() || e.AliasSessionID != "" || e.QueuedHandoff != nil || r.knownSessions == nil {
+	settled := e.AliasSessionID != "" || e.QueuedHandoff != nil || e.TargetsListed
+	if settled && len(e.TargetSessions) > 0 || r.knownSessions == nil {
 		return e.TargetSessions
 	}
-	sessions := slices.Clone(e.TargetSessions)
-	for _, known := range r.knownSessions(e.Inbound.Conversation.ConversationID) {
-		if !slices.Contains(sessions, known) {
-			sessions = append(sessions, known)
-		}
-	}
-	return sessions
+	return withSessions(e.TargetSessions, r.knownSessions(e.Inbound.Conversation.ConversationID))
 }
 
 // settleEntryBySessionProof clears/marks an active or already dead-lettered

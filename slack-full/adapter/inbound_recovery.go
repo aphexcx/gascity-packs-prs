@@ -385,6 +385,36 @@ func (e *inboundRecoveryEntry) submitted(s *recoverySubmission) {
 	}
 }
 
+// heard takes in the sessions that an answer of gc names. Only a finished one that
+// has a row for each session lists them all: "pending" and "no_route" can name the
+// one session that the channel is bound to. A copy for one session stays that one's.
+func (e *inboundRecoveryEntry) heard(receipt deliveryReceipt, finished bool) {
+	named := receiptSessions(receipt)
+	if len(e.TargetSessions) == 0 {
+		e.TargetSessions = named
+	}
+	if e.AliasSessionID != "" {
+		return
+	}
+	if finished && len(receipt.members) > 0 && !slices.ContainsFunc(receipt.members, func(m deliveryReceiptMember) bool { return m.SessionID == "" }) {
+		e.TargetSessions, e.TargetsListed = named, true
+		return
+	}
+	e.TargetSessions = withSessions(e.TargetSessions, named)
+}
+
+// withSessions returns the list with those of more that it lacks, never the list's
+// own array: published entries stay as they are.
+func withSessions(list, more []string) []string {
+	list = slices.Clone(list)
+	for _, session := range more {
+		if !slices.Contains(list, session) {
+			list = append(list, session)
+		}
+	}
+	return list
+}
+
 func (e inboundRecoveryEntry) lastCopy() postedCopy {
 	p := recoveryIngestionProbe(config{}, e)
 	return postedCopy{p.MessageTS, p.ThreadTS, p.PayloadSHA256}
@@ -425,6 +455,7 @@ type inboundRecoveryEntry struct {
 	PendingReceiptID          string                 `json:"pending_receipt_id,omitempty"`
 	PendingReceipt            bool                   `json:"pending_receipt,omitempty"`
 	TargetSessions            []string               `json:"target_sessions,omitempty"`
+	TargetsListed             bool                   `json:"targets_listed,omitempty"` // a finished answer of gc listed them all
 	HeldAt                    time.Time              `json:"held_at"`
 	NextAttemptAt             time.Time              `json:"next_attempt_at"`
 	Attempts                  int                    `json:"attempts"`
@@ -1033,7 +1064,7 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 	if e.OriginalReceiptID == "" {
 		e.OriginalReceiptID = receipt.id
 	}
-	e.TargetSessions = receiptSessions(receipt)
+	e.heard(receipt, receiptStatusPositive(receipt.status) || receiptStatusNegative(receipt.status))
 	e.Unanswered = !receipt.present && receipt.postStatus == 0
 	if receipt.heldAnswer(r.gated, nil) {
 		e.LastHeldAnswerAt = now
@@ -2174,7 +2205,7 @@ func (r *inboundRecovery) tick(startup bool) {
 				e.PendingReceipt, e.PendingReceiptID, e.NextPollAt = false, "", time.Time{}
 			}
 		}
-		wasPending := e.PendingReceipt
+		wasPending, polled := e.PendingReceipt, e.PendingReceiptID
 		receipt, err, clearPending := r.attempt(key, e, !blockedHere, polls)
 		if errors.Is(err, errOfferState) {
 			log.Printf("inbound HOLD persistence retry: %v", err)
@@ -2246,6 +2277,11 @@ func (r *inboundRecovery) tick(startup bool) {
 			}
 			continue
 		}
+		finished := polls[polled].state == receiptPollConcluded
+		if sent {
+			finished = receiptStatusPositive(receipt.status) || receiptStatusNegative(receipt.status)
+		}
+		e.heard(receipt, finished)
 		verdict := receipt.verdict(r.gated)
 		log.Printf("inbound HOLD attempt: chan=%s ts=%s alias=%s receipt=%s poll=%t outcome=%s error=%v", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, e.AliasSessionID, receiptLogID(receipt.id), wasPending, receipt.logField(verdict), err)
 		if sent && err == nil && verdict == receiptNoRoute && r.arrivedUnseen(key, e) {
@@ -2277,14 +2313,10 @@ func (r *inboundRecovery) tick(startup bool) {
 			}
 		}
 		if errors.Is(err, errRecoveryUncertain) {
-			concluded := polls[e.PendingReceiptID].state == receiptPollConcluded
-			if len(e.TargetSessions) == 0 || concluded && len(receipt.members) > 0 && e.AliasSessionID == "" {
-				e.TargetSessions = receiptSessions(receipt)
-			} else {
-				e.TargetSessions = r.sessionsToProve(e)
-			}
 			if r.verifyProof != nil {
-				if proof := r.verifyProof(context.Background(), e); proof != nil {
+				look := e
+				look.TargetSessions = r.sessionsToProve(e)
+				if proof := r.verifyProof(context.Background(), look); proof != nil {
 					r.settleEntryBySessionProof(key, proof)
 					continue
 				}
@@ -2383,9 +2415,6 @@ func (r *inboundRecovery) tick(startup bool) {
 		}
 		if e.OriginalReceiptID == "" {
 			e.OriginalReceiptID = receipt.id
-		}
-		if len(e.TargetSessions) == 0 {
-			e.TargetSessions = receiptSessions(receipt)
 		}
 		if e.PendingReceipt {
 			e.NextPollAt = now.Add(r.pollDelay(e))

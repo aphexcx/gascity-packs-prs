@@ -289,16 +289,25 @@ func TestAnAnswerOfGCEndsTheOutageForTheWholeBatch(t *testing.T) {
 			c.deadLetter = func(string, []pendingChannelInbound, error) bool { return true }
 			mails := make(chan string, 20)
 			c.stalled = func(_ string, _ int, oldest string) error { mails <- oldest; return nil }
-			told := func() (oldest []string) {
+			told := func(due int) (oldest []string) {
 				for {
+					wait := 50 * time.Millisecond // for one too many
+					if len(oldest) < due {
+						wait = 10 * time.Second
+					}
 					select {
 					case ts := <-mails:
 						oldest = append(oldest, ts)
-					case <-time.After(50 * time.Millisecond):
+					case <-time.After(wait):
 						return oldest
 					}
 				}
 			}
+			t.Cleanup(func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				c.disarmLocked("C1")
+			})
 			bot := func(ts string) pendingChannelInbound { // a person's line shortens the pause
 				p := testPending("C1", ts, "a line")
 				p.inbound.Actor.IsBot = true
@@ -330,7 +339,7 @@ func TestAnAnswerOfGCEndsTheOutageForTheWholeBatch(t *testing.T) {
 			for range 6 {
 				flush()
 			}
-			if got := told(); len(got) != 1 {
+			if got := told(1); len(got) != 1 {
 				t.Fatalf("mails in the first outage = %q, want one", got)
 			}
 			up = true
@@ -345,16 +354,13 @@ func TestAnAnswerOfGCEndsTheOutageForTheWholeBatch(t *testing.T) {
 			if failures != 1 || pause > window {
 				t.Errorf("after the first failure of the second outage: %d failures, next try in %s, want 1 and %s", failures, pause, window)
 			}
-			if got := told(); len(got) != 0 {
+			if got := told(0); len(got) != 0 {
 				t.Errorf("mails after the first failure of the second outage = %q, want none", got)
 			}
 			flush()
-			if got := told(); !reflect.DeepEqual(got, []string{"100.000002"}) {
+			if got := told(1); !reflect.DeepEqual(got, []string{"100.000002"}) {
 				t.Errorf("mails after the second failure of the second outage = %q, want one, of the line that waits", got)
 			}
-			c.mu.Lock()
-			c.disarmLocked("C1")
-			c.mu.Unlock()
 		})
 	}
 }
@@ -469,23 +475,30 @@ func TestALineThatJoinsAToldHoldGetsItsNotice(t *testing.T) {
 // can still have landed there: the look at the transcripts goes on, as after a
 // "no route" that names nobody (gp-xfnj3).
 func TestANamedNoRouteDoesNotEndTheLook(t *testing.T) {
-	const shownAfter = time.Minute
 	for _, tc := range []struct {
 		name    string
 		known   []string
 		named   string
 		has     []string
 		arrived bool
+		atOnce  bool // the copy is there before gc's first answer
+		reacts  bool // the first session that has it reacts to it
 	}{
 		{name: "the session has it a minute later", known: []string{"s1"}, named: "s1", has: []string{"s1"}, arrived: true},
 		{name: "no session has it", known: []string{"s1"}, named: "s1"},
 		{name: "one of two sessions has it", known: []string{"s1", "s2"}, named: "s1", has: []string{"s1"}},
+		{name: "one of two sessions has it and reacts", known: []string{"s1", "s2"}, named: "s1", has: []string{"s1"}, reacts: true},
 		{name: "a session outside the list was named", known: []string{"s1"}, named: "s2", has: []string{"s1"}},
+		{name: "a session outside the list was named, and the other one has it at once", known: []string{"s1"}, named: "s2", has: []string{"s1"}, atOnce: true},
 		{name: "no session is known", named: "s1", has: []string{"s1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now().UTC().Truncate(time.Second)
 			line, now := slackTSFromTime(start), start.Add(20*time.Second)
+			shownAfter := time.Minute
+			if tc.atOnce {
+				shownAfter = time.Second
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				session, ok := strings.CutSuffix(req.URL.Path, "/transcript")
 				if !ok {
@@ -513,12 +526,13 @@ func TestANamedNoRouteDoesNotEndTheLook(t *testing.T) {
 			for now.Sub(start) < 32*time.Minute {
 				now = now.Add(20 * time.Second)
 				r.tick(false)
+				if tc.reacts && now.Sub(start) == 2*time.Minute {
+					cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: line, SessionID: tc.has[0], Emoji: "eyes", Timestamp: now})
+				}
 			}
 			alerts.wait()
+			observeOnce(t, cfg, now)
 			e := r.state.Entries["C1|"+line]
-			if !reflect.DeepEqual(e.TargetSessions, []string{tc.named}) {
-				t.Fatalf("sessions that gc named = %q, want %q", e.TargetSessions, tc.named)
-			}
 			if arrived := !e.DeliveredAt.IsZero(); arrived != tc.arrived || (mails.Load() == 0) != tc.arrived {
 				t.Errorf("arrived=%t with %d loss mails, want arrived=%t", arrived, mails.Load(), tc.arrived)
 			}
@@ -559,10 +573,12 @@ func TestTheSessionThatASlowAnswerNamesDoesNotEndTheLineForTheOthers(t *testing.
 		known []string
 		open  bool // the line waits for gc's conclusion
 		never bool // which does not come
+		fails bool // and says that nobody got it, as do the answers after it
 	}{
-		"a channel with two sessions":             {[]string{"s1", "s2"}, true, false},
-		"a channel with two, and gc says no more": {[]string{"s1", "s2"}, true, true},
-		"a channel with one":                      {[]string{"s1"}, false, false},
+		"a channel with two sessions":             {[]string{"s1", "s2"}, true, false, false},
+		"a channel with two, and gc says no more": {[]string{"s1", "s2"}, true, true, false},
+		"a channel with two, and gc gives up":     {[]string{"s1", "s2"}, true, false, true},
+		"a channel with one":                      {[]string{"s1"}, false, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := quickRoom(t, slow, tc.known...)
@@ -575,7 +591,15 @@ func TestTheSessionThatASlowAnswerNamesDoesNotEndTheLineForTheOthers(t *testing.
 			if !tc.open {
 				return
 			}
-			if tc.never {
+			if tc.fails {
+				const failed = `{"receipt_id":"ir-room","status":"failed","members":[{"session_id":"s1","status":"failed"},{"session_id":"s2","status":"failed"}]}`
+				rig.conclude("concluded", failed)
+				rig.mu.Lock()
+				rig.answer = failed
+				rig.mu.Unlock()
+				rig.cfg.inboundJournal.recordSessionAct(ingestionSessionAct{Kind: "reaction", Source: "session_react", Channel: "C1", MessageTS: rig.ts, SessionID: "s1", Emoji: "eyes"})
+			}
+			if tc.never || tc.fails {
 				rig.walk(time.Minute, 40*time.Minute, time.Minute)
 				rig.cfg.inboundRecovery.deadLetterAlerts.wait()
 				if e := rig.entry(); !e.DeliveredAt.IsZero() || rig.lossMails.Load() != 1 {

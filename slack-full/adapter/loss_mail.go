@@ -43,11 +43,9 @@ func lossUnproven(reason string) bool {
 // wasAnswered reports a line that every session it was meant for reacted to or
 // replied to. One session's answer does not speak for another one's lost copy.
 func (r *inboundRecovery) wasAnswered(e inboundRecoveryEntry) bool {
-	sessions := e.TargetSessions
-	if e.AliasSessionID != "" {
-		sessions = []string{e.AliasSessionID}
-	} else if len(sessions) == 0 && r.knownSessions != nil {
-		sessions = r.knownSessions(e.Inbound.Conversation.ConversationID)
+	sessions := []string{e.AliasSessionID}
+	if e.AliasSessionID == "" {
+		sessions = r.sessionsToProve(e)
 	}
 	return len(sessions) > 0 && r.answered != nil && r.answered(e.Inbound, sessions)
 }
@@ -117,11 +115,7 @@ func findPostedLine(cfg config, now func() time.Time, e inboundRecoveryEntry, se
 	if len(sessions) == 0 {
 		return nil // a list that is not known must not prove that a line arrived
 	}
-	for _, named := range e.TargetSessions {
-		if !slices.Contains(sessions, named) {
-			sessions = append(sessions, named)
-		}
-	}
+	sessions = withSessions(sessions, e.TargetSessions)
 	if len(sessions) > maxPostedLooks {
 		return nil
 	}
