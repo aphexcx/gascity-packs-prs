@@ -91,6 +91,7 @@ describe('gc goals list', () => {
       '2. Answer the same day', '   week of 2026-12-14: All nine.', "   THIS WEEK'S LINE IS NOT WRITTEN YET", '',
     ].join('\n') });
     assert.deepEqual(sent, [{ method: 'GET', url: 'https://dynasty.computer/api/cities/test-box/goals', body: '' }]);
+    assert.match(show({ ...GOALS, goals: [{ ...GOALS.goals[1], lines: [] }] }), /NOT WRITTEN YET/, 'a new goal, in its first week');
   });
 
   // Without this write no line could ever be written.
@@ -134,7 +135,7 @@ describe('gc goals list', () => {
     }
     assert.match(await why({}, null), /Try again later/);
     assert.match(await why({}, { status: 200, text: '{"week":"x"}' }), /Try again later/);
-    assert.match(await why({ box: '' }, null), /no id/);
+    assert.match(await why({ box: '' }, null), /^The hourly pass has not left this box's id yet\..*after an hour, the pass has not run, or the box has no id.*log of the order goals-week says which/);
     assert.match(await why({ key: () => 'there is no city key' }, null), /there is no city key/);
     assert.deepEqual(await run(['list'], world({}, [{ status: 200, text: '{"week":"2026-12-21","goals":[]}' }]).io), { code: 0, text: 'The owner has no open goal.\n' });
   });
@@ -186,6 +187,8 @@ describe('gc goals line', () => {
       [[], {}, /Usage/],
       [['line', '--goal', '1'], { stdin: () => ' \n' }, /one line/],
       [['line', '--goal', '1'], { stdin: () => 'a\nb' }, /one line/],
+      [['line', '--goal', '1'], { stdin: () => 'a\tb' }, /one line/],
+      [['line', '--goal', '1'], { stdin: () => 'a\u001b[2Jb' }, /one line/],
       [['line', '--goal', '1'], { stdin: () => 'x'.repeat(301) }, /300/],
     ];
     for (const [args, over, why] of bad) {
@@ -195,6 +198,8 @@ describe('gc goals line', () => {
       assert.match(done.text, why, args.join(' '));
       assert.equal(posts(one).length, 0, args.join(' '));
     }
+    const full = world({ stdin: () => `${'x'.repeat(300)}\n` });
+    assert.match((await run(['line', '--goal', '1'], full.io)).text, /^Kept/, 'a line of all 300 characters goes');
   });
 
   it('says that the line is not kept when the site refused it, or when it could not even be sent', async () => {
@@ -235,7 +240,10 @@ describe("the week's mail, sent by the hourly pass", () => {
   it('waits for eight in the morning when it is night where the owner is', () => {
     const first = zone => {
       let at = Date.UTC(2026, 11, 25, 0);
-      while (!isDue(at, zone)) at += HOUR / 4;
+      while (!isDue(at, zone)) {
+        at += HOUR / 4;
+        assert.ok(at < Date.UTC(2026, 11, 28), `${zone || 'without a zone'}: due at no hour of the weekend`);
+      }
       return new Date(at).toISOString().slice(0, 16);
     };
     assert.equal(first(''), '2026-12-25T14:00');
@@ -266,6 +274,8 @@ describe("the week's mail, sent by the hourly pass", () => {
     assert.equal(one.mails.length, 1);
     assert.match(one.mails[0].body, /`goals` skill/);
     assert.match(one.mails[0].body, /gc goals list/);
+    // A session that was open before the pack went on may have the mail and not the skill.
+    assert.match(one.mails[0].body, /then tell the owner, one to one, in one message for all goals/);
     assert.match(one.mails[0].body, /in a later week, write that week's line/);
     assert.doesNotMatch(one.mails[0].subject + one.mails[0].body, /Answer the same day|Get paid/);
     const week = world({ readState: () => one.state(), now: () => FRIDAY + 7 * DAY }, [ok({ ...GOALS, week: '2026-12-28' })]);
@@ -388,11 +398,47 @@ describe('the hourly pass in between', () => {
     assert.match(await remind(one.io), /told the mayor/);
   });
 
+  // A 404 is also what a host gives while a new version of the site goes up, and
+  // every box without a zone asks in the same hour.
+  it('loses an hour to one stray refusal, and waits a day only after two in a row', async () => {
+    for (const status of [401, 404]) {
+      const no = { status, text: '{}' };
+      const sunday = Date.UTC(2026, 11, 27, 20);
+      for (const start of [FRIDAY, sunday]) {
+        const clock = { now: start };
+        const one = world({ now: () => clock.now }, [no, ok(GOALS)]);
+        assert.equal(await hours(one, clock, 2), 1, 'the refusal is said');
+        assert.deepEqual([one.sent.length, one.mails.length], [2, 1], `${status} ${new Date(start).toISOString()}`);
+      }
+      const clock = { now: FRIDAY };
+      const twice = world({ now: () => clock.now }, [no, no, ok(GOALS)]);
+      assert.equal(await hours(twice, clock, 25), 1, 'said once');
+      assert.deepEqual([twice.sent.length, twice.mails.length], [2, 0]);
+      await remind(twice.io);
+      assert.deepEqual([twice.sent.length, twice.mails.length], [3, 1], 'a day after the second');
+      // Two that do not follow each other are two strays.
+      const apart = world({ now: () => clock.now }, [no, null, no, ok(GOALS)]);
+      clock.now = FRIDAY;
+      await hours(apart, clock, 4);
+      assert.deepEqual([apart.sent.length, apart.mails.length], [4, 1]);
+    }
+  });
+
+  it('counts nothing but a 401 or a 404 as a refusal', async () => {
+    for (const status of [400, 403, 429, 500, 503]) {
+      const clock = { now: FRIDAY };
+      const one = world({ now: () => clock.now }, [{ status, text: '{}' }]);
+      await hours(one, clock, 5);
+      assert.equal(one.sent.length, 5, String(status));
+    }
+  });
+
   it('is back to an hour between two tries once a site that refused answers again', async () => {
     const clock = { now: FRIDAY };
     let tries = 0;
-    const one = world({ now: () => clock.now, mail: async () => { tries++; return false; } }, [{ status: 401, text: '{}' }, ok(GOALS)]);
-    await assert.rejects(remind(one.io), /does not take/);
+    const no = { status: 401, text: '{}' };
+    const one = world({ now: () => clock.now, mail: async () => { tries++; return false; } }, [no, no, ok(GOALS)]);
+    assert.equal(await hours(one, clock, 2), 1);
     clock.now += DAY;
     await assert.rejects(remind(one.io), /mail to the mayor failed/);
     clock.now += HOUR;
@@ -411,7 +457,7 @@ describe('the hourly pass in between', () => {
   });
 
   it('asks nothing without an id or a key, and says so once', async () => {
-    for (const [over, why] of [[{ box: '' }, /no id/], [{ key: () => 'there is no city key' }, /there is no city key/]]) {
+    for (const [over, why] of [[{ box: '' }, /^Error: This box has no id/], [{ key: () => 'there is no city key' }, /there is no city key/]]) {
       const clock = { now: FRIDAY };
       const one = world({ now: () => clock.now, ...over });
       await assert.rejects(remind(one.io), why);

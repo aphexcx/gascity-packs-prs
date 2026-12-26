@@ -39,17 +39,22 @@ PACKS_REV=<reviewed-commit-sha>
 gc import add https://github.com/aphexcx/gascity-packs-prs/tree/main/goals \
   --name goals --version "sha:$PACKS_REV"
 gc goals zone Area/City
+```
+
+The import can take two minutes, since gc fetches the repository. The first pass
+runs within a minute or two after it, or within the hour when the pack was on
+before. It leaves the box's id for the commands, so wait for it. Then run:
+
+```sh
 gc goals list
 ```
 
 It worked when `gc import list` shows `goals` at that commit and `gc goals list`
-shows the goals, or says "The owner has no open goal." The first import can take
-two minutes, since gc fetches the repository. The first pass runs within a
-minute or two after it, or within the hour when the pack was on before. Until
-then `gc goals list` says that the box has no id. Nothing restarts. The skill is in the
-assistant's skills folder at the same time; a session that is open already may
-not know it before its next start, so read
-[skills/goals/SKILL.md](skills/goals/SKILL.md) once by hand.
+shows the goals, or says "The owner has no open goal." When it says that the
+hourly pass has not left this box's id yet, it came too early: run it again two
+minutes later. Nothing restarts. The skill is in the assistant's skills folder
+at the same time; a session that is open already may not know it before its next
+start, so read [skills/goals/SKILL.md](skills/goals/SKILL.md) once by hand.
 
 ## What it does
 
@@ -59,18 +64,23 @@ not know it before its next start, so read
 - `gc goals zone Asia/Tokyo` keeps the owner's time zone; without a place it
   shows the one that is kept.
 - `goals-week`, an order that gc runs once an hour, looks whether the site is to
-  be asked: once a day, and from Friday 14:00 UTC until the week is settled. When
-  a goal has no line of that week it sends the mayor one mail. When every goal
-  has its line, or there is none, it sends none.
+  be asked: once a day, and every hour from Friday 14:00 UTC until the week is
+  settled. When a goal has no line of that week it sends the mayor one mail. When
+  every goal has its line, or there is none, it sends none.
 
-With a time zone kept, the reminder waits from 20:00 to 08:00 there. That is
-Saturday 02:00 UTC at the latest. Without one it comes on Friday from 14:00 UTC.
+With a time zone kept, the reminder waits from 20:00 to 08:00 there. Without one
+it comes on Friday from 14:00 UTC. The order runs once an hour at a minute of its
+own, so the mail comes up to an hour after that: about Saturday 03:00 UTC at the
+latest. For an owner in India that minute decides between Friday evening and
+Saturday morning.
 
 A mail that did not go is tried again every hour until Sunday 24:00 UTC. Each
 try carries the same `--dedup` word, so gc drops a second copy while the first
 is in the mailbox, and before each try the pass reads whether a line still
-waits. A second mail in one week is left for one case: gc kept a mail it called
-failed, and the mayor archived it and wrote no line.
+waits. A second mail in one week is left for four cases. In three of them the
+mayor has archived the first and written no line: gc kept a mail it called
+failed, the pack's `pass.json` was lost, or a pass ran without the box's id, as
+one by hand does. The fourth is a box that got another id.
 
 The numbers are for one reader. When two sessions read the list and the owner
 ended a goal in between, a number can mean another goal than the first reader
@@ -94,7 +104,8 @@ environment.
 
 In the city, the pack keeps three small files in its own folder,
 `.gc/runtime/packs/goals`, readable by the box's user alone: `pass.json` (the
-box's id, the last ask, the last week that is settled, the last reason it told),
+box's id, the last ask and how many in a row were refused, the last week that is
+settled, the last reason it told),
 `shown.json` (the ids of the goals in the order of the last list) and `zone`.
 None holds a word of a goal or a line.
 
@@ -105,11 +116,14 @@ and is quiet until the reason changes, and no mail goes. It asks once a day from
 then on, on the weekend too, so it starts by itself on the day the site is ready.
 The same goes for a box without an id or a key, except that it asks nobody.
 
-A site that is only down is asked again within the hour from Friday 14:00 UTC
-on, and else the next day.
+From Friday 14:00 UTC on, a site that is only down is asked again within the
+hour, and so is one that refused the box once (a 401 or a 404), which can happen
+while the site changes. After two refusals in a row the box waits a day, so two on
+a Sunday cost the week's mail.
 
 Do not run the order by hand (`gc order run goals-week`). A session does not
-have the box's id, and the pass would start its week anew.
+have the box's id: the pass would start its week anew, and `gc goals list` and
+`gc goals line` would find no id until the next pass, up to an hour later.
 
 ## Off
 
