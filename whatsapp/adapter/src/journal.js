@@ -14,8 +14,11 @@
 //                  line the PR 74 adapter wrote carries wa_id instead: that adapter posted the
 //                  delivery under gc conversation wa_id, so the fold reads that wa_id as the
 //                  line's conversation (TOLERATED, never rewritten; gp-g02t).
-//   posted        {rid, at, reposts, boundary, marked}       before each POST /extmsg/inbound
-//   accepted      {rid, receipt_id, verdict, terminal, sequence, members, via, at}
+//   posted        {rid, at, reposts, boundary, marked, waited?}  before each POST /extmsg/inbound
+//                  waited: posted before, and since then behind an earlier message that
+//                  came back; its own time to be given up counts from this line
+//   accepted      {rid, receipt_id, verdict, held?, terminal, sequence, members, via, at}
+//                  held: gc typed nothing because the input line was taken; verdict is then failed
 //   redelivered   {rid, at}                                  before the one marked copy
 //   held_terminal {rid, receipt_id, members, at}
 //   dead          {rid, reason, at}                          after the dead-letter file line
@@ -40,6 +43,9 @@ import path from 'node:path';
 export const JOURNAL_FILE = 'inbound_journal.jsonl';
 export const PROBE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
+// gc's word on an accepted line that this copy put nothing into the session.
+export const typedNothing = (line) => Boolean(line?.held || line?.never_silent_definite_failure);
+
 const ridTypes = new Set(['received', 'posted', 'accepted', 'redelivered', 'held_terminal', 'dead', 'acknowledged']);
 
 export function emptyFold() {
@@ -58,8 +64,12 @@ function entryFor(fold, rid) {
       posts: 0,
       firstPosted: null,
       lastPosted: null,
+      since: null, // the post its own time to be given up counts from
       accepted: null,
+      firstAccepted: null,
       everAccepted: false,
+      everTaken: false,
+      mayHaveLanded: false,
       redelivered: false,
       markedPosted: false,
       held: null,
@@ -103,7 +113,10 @@ export function applyLine(fold, line) {
     case 'posted': {
       const e = entryFor(fold, line.rid);
       e.posts += 1;
+      // The copy before this one: only gc's word that nothing landed clears it.
+      if (e.last === 'accepted' && !typedNothing(e.accepted)) e.mayHaveLanded = true;
       if (!e.firstPosted) e.firstPosted = line;
+      if (!e.since || line.waited) { e.since = line; e.firstAccepted = null; }
       e.lastPosted = line;
       if (line.marked) e.markedPosted = true;
       e.last = 'posted';
@@ -112,7 +125,9 @@ export function applyLine(fold, line) {
     case 'accepted': {
       const e = entryFor(fold, line.rid);
       e.accepted = line;
+      if (!e.firstAccepted) e.firstAccepted = line;
       e.everAccepted = true;
+      if (!typedNothing(line)) e.everTaken = true;
       if (Array.isArray(line.members) && line.members.length) e.members = line.members;
       e.last = 'accepted';
       // An accepted-pending line with terminal true IS held_terminal to the
@@ -132,6 +147,7 @@ export function applyLine(fold, line) {
     case 'redelivered': {
       const e = entryFor(fold, line.rid);
       e.redelivered = true;
+      e.mayHaveLanded = true;
       e.last = 'redelivered';
       return;
     }
