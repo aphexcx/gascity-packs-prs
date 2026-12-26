@@ -1158,6 +1158,130 @@ def test_prune_removes_old_room_replies(env) -> None:
         env.intent_lock_name(parked["nonce"])]
 
 
+# A post Slack surely did not take, by the command that sends it. Each of them
+# says so, and the same command sends the words once Slack is back.
+
+COMPANY_POSTS = ["result", "synthesis", "dm", "mpim", "delegation", "room"]
+
+
+@pytest.fixture
+def send(env, monkeypatch, tmp_path, capsys):
+    """Set up the turn of one kind of company post. Returns the agent's
+    command: its exit code and everything it says."""
+    import slack_chat_reply_current as reply_current  # type: ignore
+
+    def prepare(kind: str):
+        session, pointer = "ollie-main", "room"
+        if kind == "result":
+            session = "riley-main"
+            _write_peer_delegation(env, session, ts="1700000000.000500",
+                                   nonce="gcs-build41000000000")
+        elif kind == "synthesis":
+            _write_turn(env, session, kind="peer_result", delegation_key="dg-gone.json")
+        elif kind in ("dm", "mpim"):
+            session, pointer = "ollie-dm", kind
+            _write_dm_bindings(tmp_path)
+            (_write_dm_turn if kind == "dm" else _write_mpim_turn)(env, session)
+        else:
+            _write_turn(env, session)
+        monkeypatch.setenv("GC_SESSION_NAME", session)
+
+        def command() -> tuple[int, str]:
+            try:
+                if kind == "delegation":
+                    code = env.main(["delegate", "--to", "riley", "--body", "done"])
+                else:
+                    code = reply_current.main(["--kind", pointer, "--body", "done"])
+            except SystemExit as exc:
+                return 1, str(exc)
+            out = capsys.readouterr()
+            return code, out.out + out.err
+        return command
+    return prepare
+
+
+def _http_error(status: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://slack.test", status, "", {}, io.BytesIO(b"{}"))
+
+
+def _slack_fails(monkeypatch, failure) -> list:
+    """The connection to Slack ends in ``failure()``. Returns the tries."""
+    tries: list = []
+
+    def urlopen(req, *, timeout):
+        tries.append(json.loads(req.data))
+        raise failure()
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return tries
+
+
+NOT_TAKEN = pytest.mark.parametrize("failure, tried", [
+    (lambda: _http_error(429), 3),
+    (lambda: urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")), 1),
+], ids=["429", "refused"])
+
+
+@NOT_TAKEN
+@pytest.mark.parametrize("kind", COMPANY_POSTS)
+def test_company_post_slack_did_not_take_is_sent_by_the_same_command(
+        env, monkeypatch, send, kind, failure, tried) -> None:
+    command = send(kind)
+    tries = _slack_fails(monkeypatch, failure)
+    command()
+    assert len(tries) == tried
+    posts: list = []
+    monkeypatch.setattr(env, "_slack_web_post", _mock_ok(posts, ["1700000000.000702"]))
+    code, said = command()
+    assert (code, len(posts)) == (0, 1), said
+    assert "1700000000.000702" in said
+    command()
+    assert len(posts) == 1
+
+
+@NOT_TAKEN
+@pytest.mark.parametrize("kind", COMPANY_POSTS)
+def test_company_post_slack_did_not_take_is_reported_as_not_sent(
+        env, monkeypatch, send, kind, failure, tried) -> None:
+    command = send(kind)
+    _slack_fails(monkeypatch, failure)
+    code, said = command()
+    assert code == 1
+    assert "did not go out" in said and "same command" in said
+    assert "recovery is automatic" not in said
+
+
+@pytest.mark.parametrize("failure", [
+    lambda: TimeoutError("timed out"),
+    lambda: _http_error(503),
+    lambda: ConnectionResetError(54, "Connection reset by peer"),
+], ids=["timeout", "503", "hung-up"])
+@pytest.mark.parametrize("kind", COMPANY_POSTS)
+def test_company_post_slack_may_have_taken_is_parked_and_never_repeated(
+        env, monkeypatch, send, kind, failure) -> None:
+    command = send(kind)
+    tries = _slack_fails(monkeypatch, failure)
+    _, first = command()
+    _, second = command()
+    for said in (first, second):
+        assert "parked" in said and "recovery is automatic" in said
+        assert "did not go out" not in said
+    assert len(tries) == 1
+    assert [i["status"] for i in env.list_intents()] == ["posting"]
+
+
+def test_second_answer_slack_did_not_take_is_not_reported_as_the_first(env, monkeypatch) -> None:
+    """Every answer to one delegation carries that delegation's nonce, so a
+    look-up for the second one would find the echo of the first."""
+    _write_peer_delegation(env, "riley-main", ts="1700000000.000500", nonce="gcs-build41000000000")
+    monkeypatch.setattr(env, "_slack_web_post", _mock_ok([], ["1700000000.000701"]))
+    env.post_peer_result(body="passed", origin_ts="", session_name="riley-main")
+    _drop_receipt(env, "gcs-build41000000000", "1700000000.000701", app_id="A0AAAAAA2",
+                  event_type="gc_delegation_result")
+    monkeypatch.setattr(env, "_slack_web_post", lambda *a, **k: (429, {}, {}))
+    with pytest.raises(env.PostNotTakenError):
+        env.post_peer_result(body="no, it failed", origin_ts="", session_name="riley-main")
+
+
 def test_session_name_aliases_dot_dunder():
     """gc sanitizes configured session names dot->dunder; both spellings
     identify one session for pointer lookup and spoof-guard comparison."""
