@@ -128,6 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Once those had the line, it ended, and nobody read gc's conclusion: a session
   that gc could not reach got no second copy, and no mail said so. The adapter
   now reads the conclusion first, and the line is for every session it names.
+  So it is when the line is given up before that (gp-b0mbb): a late proof of one
+  session no longer closes the loss for the others. A session that was replaced
+  meanwhile raises no "not seen" mail. The lines of `SLACK_ACKED_DELIVERY` are
+  followed the same way, also when an older gc needed more than 15 seconds.
 - **A held line ends when each of its sessions has it** (gp-xfnj3). In a channel
   with several sessions the first one that showed the line, or reacted to it,
   ended it for all, and nobody heard of the one that missed it. So it was when a

@@ -493,9 +493,11 @@ type recoveryQueuedHandoff struct {
 	// a paste in progress, and those that gc's last word did not speak for.
 	// Older snapshots carry only PartialPaste.
 	Pasting []string `json:"pasting,omitempty"`
-	// When gc's last word came, after a quick answer. gc can work on a busy
-	// session for minutes, so the wait for the proof starts here, for the
-	// hold loop and for the observer.
+	// The sessions that gc's last word calls served, not only queued.
+	Served []string `json:"served,omitempty"`
+	// When gc's last word came, after a quick answer, or the line was given up
+	// without it. gc can work on a busy session for minutes, so the wait for
+	// the proof starts here, for the hold loop and for the observer.
 	EndedAt time.Time `json:"ended_at,omitempty,omitzero"`
 	// The initial POST went straight to observation. This line never
 	// belonged to a hold notice, even if another line in the room did.
@@ -918,6 +920,27 @@ func (r *inboundRecovery) known(channel, ts string) bool {
 	return ok
 }
 
+// gaveTo reports that the hold loop took a room's line over and owes the session
+// with one of these names nothing more: gc's last word is that it was served, by
+// the room's post or by a copy of its own, or the line has ended.
+func (r *inboundRecovery) gaveTo(channel, ts string, names []string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := originKey(channel, ts)
+	e, ok := r.state.Entries[key]
+	for _, name := range names {
+		if own, exists := r.state.Entries[key+"|alias:"+name]; ok && exists {
+			e = own
+		}
+	}
+	return ok && (!e.DeliveredAt.IsZero() || e.QueuedHandoff != nil && slices.ContainsFunc(names, func(name string) bool {
+		return slices.Contains(e.QueuedHandoff.Served, name)
+	}))
+}
+
 // A queued reaction retains admission dedup while its one side-buffer copy
 // is allowed to deliver. A pending or completed recovery entry blocks sends.
 func (r *inboundRecovery) deliveryBlocked(channel, ts string) bool {
@@ -1121,7 +1144,7 @@ func (r *inboundRecovery) queuedHandoffFor(e inboundRecoveryEntry, receipt deliv
 	if len(observed) == 0 || (!r.followQueued && !e.RoomRetry && len(missed) == 0) {
 		return nil
 	}
-	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Full: receipt.counted()}
+	h := &recoveryQueuedHandoff{ReceiptID: receipt.id, Since: now, Open: open, Sessions: observed, Missed: missed, Served: receipt.servedSessions(), Full: receipt.counted()}
 	h.observeReceipt(receipt, open)
 	if open {
 		h.NextPollAt = now.Add(activeReceiptInterval)
@@ -1305,6 +1328,9 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 		// line: until then the polls go on, for a gc that is still starting.
 		over := concluded || decided || r.holdBoundReached(e, r.now()) ||
 			result.err == nil && result.state == receiptPollUnknown && next.provenAll()
+		if concluded {
+			next.Served = result.receipt.servedSessions()
+		}
 		switch {
 		case failed || h.PendingJournal != nil || !r.gated:
 		case e.RoomRetry:
@@ -1313,15 +1339,10 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 				next.observeReceipt(result.receipt, false)
 			}
 		case over:
-			var known []string
-			if !next.Full && r.knownSessions != nil {
-				known = r.knownSessions(e.Inbound.Conversation.ConversationID)
-			}
 			// A delayed lookup repeats the original partial byte count.
 			// Never retry a copy the session has since shown in full.
-			r.holdRoomMembersLocked(e, next.conclude(result.receipt, known, r.now()))
-			e.TargetSessions = slices.Concat(next.Sessions, next.Missed)
-			sort.Strings(e.TargetSessions)
+			missed := r.lastWord(&e, &next, result.receipt)
+			r.holdRoomMembersLocked(e, missed)
 		}
 		next.PendingJournal = pending
 		switch {
@@ -1357,6 +1378,20 @@ func (r *inboundRecovery) pollOpenHandoffs(polls map[string]recoveryPollResult) 
 			log.Printf("inbound HOLD: chan=%s ts=%s receipt=%s gc concluded its queued line failed; retrying it as a held line", e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID, receiptLogID(next.ReceiptID))
 		}
 	}
+}
+
+// lastWord makes the line e one for every session of its channel: those that
+// gc's last word names, or without one those known of the channel (conclude).
+// It returns the sessions that need a copy of their own.
+func (r *inboundRecovery) lastWord(e *inboundRecoveryEntry, h *recoveryQueuedHandoff, receipt deliveryReceipt) []string {
+	var known []string
+	if !h.Full && r.knownSessions != nil {
+		known = r.knownSessions(e.Inbound.Conversation.ConversationID)
+	}
+	missed := h.conclude(receipt, known, r.now())
+	e.TargetSessions = slices.Concat(h.Sessions, h.Missed)
+	sort.Strings(e.TargetSessions)
+	return missed
 }
 
 // queuedHeld names the Slack messages behind receiptID that the hold loop
@@ -1534,6 +1569,13 @@ func (r *inboundRecovery) settleQueued(now time.Time) {
 			continue
 		}
 		e.ReplayBlockedReason, e.Reason = reason, reason
+		if !h.Full && !e.RoomRetry && h.EndedAt.IsZero() {
+			// Given up before gc's last word. The line is lost for the sessions
+			// that the quick answer left out too, and a late proof of the others
+			// must not close that (gp-b0mbb).
+			r.lastWord(&e, &h, deliveryReceipt{})
+			e.QueuedHandoff = &h
+		}
 		r.retire(key, e)
 	}
 }

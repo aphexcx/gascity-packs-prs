@@ -1165,8 +1165,9 @@ func (o *ingestionObserver) settleRecoveryBySessionProof(ctx context.Context, ca
 			proof := ingestionTranscriptProof(messages, p)
 			if e.observingQueue() {
 				if proof == nil && !e.QueuedHandoff.EndedAt.IsZero() && o.cfg.inboundJournal != nil {
-					// gc did not speak for this session. Its own answer in
-					// Slack does. A paste in progress has none to count yet.
+					// After gc's last word on a quick answer the session's own
+					// answer in Slack counts too: gc did not speak for it, or
+					// called every copy cut short.
 					proof, _, _ = o.cfg.inboundJournal.sessionActProof(p)
 				}
 				if proof != nil {
