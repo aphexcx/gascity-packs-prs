@@ -24,6 +24,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+import urllib.response
 from datetime import datetime, timezone
 
 import pytest
@@ -1187,15 +1188,16 @@ def send(env, monkeypatch, tmp_path, capsys):
         monkeypatch.setenv("GC_SESSION_NAME", session)
 
         def command() -> tuple[int, str]:
+            stopped = ""
             try:
                 if kind == "delegation":
                     code = env.main(["delegate", "--to", "riley", "--body", "done"])
                 else:
                     code = reply_current.main(["--kind", pointer, "--body", "done"])
             except SystemExit as exc:
-                return 1, str(exc)
+                code, stopped = 1, str(exc)
             out = capsys.readouterr()
-            return code, out.out + out.err
+            return code, out.out + out.err + stopped
         return command
     return prepare
 
@@ -1204,21 +1206,30 @@ def _http_error(status: int) -> urllib.error.HTTPError:
     return urllib.error.HTTPError("https://slack.test", status, "", {}, io.BytesIO(b"{}"))
 
 
+def _http_200(error: str) -> urllib.response.addinfourl:
+    body = json.dumps({"ok": False, "error": error}).encode()
+    return urllib.response.addinfourl(io.BytesIO(body), {}, "https://slack.test", 200)
+
+
 def _slack_fails(monkeypatch, failure) -> list:
-    """The connection to Slack ends in ``failure()``. Returns the tries."""
+    """Every request to Slack ends in ``failure()``. Returns the tries."""
     tries: list = []
 
     def urlopen(req, *, timeout):
         tries.append(json.loads(req.data))
-        raise failure()
+        end = failure()
+        if isinstance(end, Exception):
+            raise end
+        return end
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     return tries
 
 
 NOT_TAKEN = pytest.mark.parametrize("failure, tried", [
     (lambda: _http_error(429), 3),
+    (lambda: _http_200("ratelimited"), 3),
     (lambda: urllib.error.URLError(ConnectionRefusedError(61, "Connection refused")), 1),
-], ids=["429", "refused"])
+], ids=["429", "ratelimited", "refused"])
 
 
 @NOT_TAKEN
@@ -1253,8 +1264,9 @@ def test_company_post_slack_did_not_take_is_reported_as_not_sent(
 @pytest.mark.parametrize("failure", [
     lambda: TimeoutError("timed out"),
     lambda: _http_error(503),
+    lambda: _http_200("internal_error"),
     lambda: ConnectionResetError(54, "Connection reset by peer"),
-], ids=["timeout", "503", "hung-up"])
+], ids=["timeout", "503", "internal_error", "hung-up"])
 @pytest.mark.parametrize("kind", COMPANY_POSTS)
 def test_company_post_slack_may_have_taken_is_parked_and_never_repeated(
         env, monkeypatch, send, kind, failure) -> None:
