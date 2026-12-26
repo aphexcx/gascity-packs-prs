@@ -418,6 +418,7 @@ var hiddenLeaves = []struct{ command, printed string }{
 	{"OUT=$(case \"$X\" in drain)\n  gc runtime drain-ack;; esac); echo ok", "ok"},
 	{"leave() { gc runtime drain-ack; }; quiet() { \"$@\" >/dev/null; }; quiet leave; echo done", "done"},
 	{"eval 'exec >/dev/null'; gc runtime drain-ack; echo done >&2", "done"},
+	{"trap 'gc runtime drain-ack' EXIT; echo done; exec >/dev/null", "done"},
 	{"gc runtime drain-ack && sleep 1 & echo done", "done"},
 	{"if true; then gc runtime drain-ack; fi || sleep 1 & echo done", "done"},
 	{"gc runtime drain-ack &&\n  sleep 1 & echo done", "done"},

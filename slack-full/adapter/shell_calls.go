@@ -567,7 +567,8 @@ words:
 	r.runsTexts = r.runsTexts || file || (reads && !call.given)
 	r.runsOthers = r.runsOthers || (other && !slices.ContainsFunc(r.functions, func(f shellFunction) bool { return f.name == w[0] }))
 	for _, script := range scripts {
-		if r.script(script, call.unseen) && w[0] == "eval" {
+		trap := w[0] == "trap" // it runs at the end, wherever the output goes then
+		if r.script(script, call.unseen || trap) && w[0] == "eval" {
 			r.hidden = true // it is no shell of its own
 		}
 	}
@@ -670,7 +671,7 @@ func behindRunner(words []string, value bool) []string {
 func givenToShell(w []string) (scripts []string, reads, file, other bool) {
 	name, args := path.Base(w[0]), w[1:]
 	switch {
-	case w[0] == "eval":
+	case w[0] == "eval" || w[0] == "trap":
 		return []string{strings.Join(args, " ")}, false, false, false
 	case w[0] == "." || w[0] == "source":
 		args = args[:min(1, len(args))]
