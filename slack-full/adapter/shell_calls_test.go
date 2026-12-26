@@ -43,6 +43,9 @@ func TestShellCalls(t *testing.T) {
 		"env -u A gc handoff; exec -a b nice bash -c c":    {"gc|handoff", "bash|-c|c", "c"},
 		"bash -cl a; sh -c -- b; bash -c -e c":             {"bash|-cl|a", "a", "sh|-c|--|b", "b", "bash|-c|-e|c", "c"},
 		"bash -o pipefail <<E\na\nE\nbash -s b <<E\nc\nE":  {"bash|-o|pipefail", "a", "bash|-s|b", "c"},
+		"bash x -c y; sh -- x -c z":                        {"bash|x|-c|y", "sh|--|x|-c|z"},
+		"bash -s -- -c b <<E\na\nE\nbash -s c -c <<<d":     {"bash|-s|--|-c|b", "a", "bash|-s|c|-c", "d"},
+		"bash --rcfile x <<E\na\nE\nbash --rcfile x -c b":  {"bash|--rcfile|x", "a", "bash|--rcfile|x|-c|b", "b"},
 
 		"a ${b:-$(c)} \"${d:-`e`}\"":               {"c*", "e*", "a|${b:-$()}|${d:-$()}"},
 		"a \"${b#\\{}\" \"${c:-\"{\"}\"; d":        {"a|${b#{}|${c:-{}", "d"},

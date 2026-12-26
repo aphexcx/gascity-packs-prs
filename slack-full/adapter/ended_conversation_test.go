@@ -436,6 +436,9 @@ var hiddenLeaves = []struct{ command, printed string }{
 	{"LEAVE='gc runtime drain-ack'; $LEAVE >/dev/null; echo done", "done"},
 	{"coproc gc runtime drain-ack; echo done", "done"},
 	{"cat > note.md <<EOF\n$(gc runtime drain-ack)\nEOF\necho done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -c >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -clean >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\n\"$SHELL\" leave.sh -c >/dev/null; echo done", "done"},
 }
 
 // A leave whose own words could not reach the result was not passed by, so the
@@ -548,6 +551,8 @@ var spelledCalls = []struct {
 	{"gc -C /tmp/town runtime --quiet drain-ack >/dev/null", false},
 	{"sudo -u worker \\\n  " + claimWork, true},
 	{"sudo -u worker \\\n  gc gascity claim", true},
+	{"bash -s -- -c <<'EOF'\n" + claimWork + "\nEOF", true},
+	{"bash -s arg -c <<'EOF'\n" + claimWork + "\nEOF", true},
 }
 
 // What runs a call, and how a flag is written, does not hide the call.
@@ -587,6 +592,8 @@ var hardToFollow = []struct{ command, printed string }{
 	{"gc gascity claim \"not closed\ngc runtime drain-ack", claimGivesWork},
 	{"A=$(not closed; echo \"\n" + claimWork + "\"", claimSaysDrain},
 	{"echo a ) 'b\n" + claimWork + "'", claimSaysDrain},
+	{"bash -s -- -check <<'EOF'\ngc runtime drain-ack\nEOF", ""},
+	{"\"$SHELL\" -s -- -c <<'EOF'\ngc runtime drain-ack\nEOF", ""},
 }
 
 // A command in which the reader loses its place is never one that does not leave.

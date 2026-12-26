@@ -681,26 +681,34 @@ func givenToShell(w []string) (scripts []string, reads, file, other bool) {
 		other = !slices.Contains(runNothing, name)
 		return nil, other && strings.ContainsAny(w[0], " \n"), other && strings.Contains(w[0], "/"), other
 	}
-	text, value := false, false
+	// The shell's own flags end at a -- and at the first word that is neither one nor
+	// the value of one. What stands behind them is for the script, whatever it looks like.
+	flags, text, value, named := true, false, false, false
 	for _, arg := range args {
 		switch {
-		case strings.HasPrefix(arg, "--"):
-			value = false
-		case strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+"):
+		case flags && (arg == "--" || arg == "-"):
+			flags = false
+		case flags && strings.HasPrefix(arg, "--"):
+			value = arg == "--rcfile" || arg == "--init-file"
+			file = file || value
+		case flags && (strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+")):
 			text, reads, value = text || strings.Contains(arg, "c"), reads || strings.Contains(arg, "s"), strings.ContainsAny(arg, "oO")
 		case text:
-			scripts = append(scripts, arg)
+			if !strings.HasPrefix(arg, "-") {
+				scripts, flags = append(scripts, arg), false
+			}
 		case value:
 			value = false
 		default:
-			file = true
+			flags, named = false, true
 		}
 	}
+	file = file || named
 	if text {
-		return scripts, false, false, false
+		return scripts, reads, file, false
 	}
-	if strings.HasPrefix(w[0], "$") && file {
+	if strings.HasPrefix(w[0], "$") && named {
 		return nil, false, true, true
 	}
-	return nil, reads || !file, file, false
+	return nil, reads || !named, file, false
 }
