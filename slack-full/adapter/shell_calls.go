@@ -92,12 +92,12 @@ type scriptPlace struct {
 	at          int
 	first, line int // its first call, and the first one of the present line
 	heredocs    []heredoc
-	waiting     []int // the functions that ended in a line before the texts that it announced
-	hidden      bool  // an exec sent all output from here on elsewhere
+	waiting     []shellFunction // those that ended in a line before the texts that it announced
+	hidden      bool            // an exec sent all output from here on elsewhere
 }
 
-// shellFunction is a function and its body: the calls from from up to to, or to the
-// end as long as to is negative.
+// shellFunction is a function and its body, or a part of it: the calls from from up to
+// to, or to the end as long as to is negative.
 type shellFunction struct {
 	name             string
 	from, to, braces int
@@ -499,7 +499,7 @@ func (r *shellReader) heredoc() heredoc {
 // skipHeredocs goes on behind the texts that a line announced. A shell in that line
 // runs them, and a function that ended in it holds them too.
 func (r *shellReader) skipHeredocs() {
-	run, unseen := false, false
+	run, unseen, first := false, false, len(r.calls)
 	for _, c := range r.calls[r.line:] {
 		run, unseen = run || c.reads, unseen || (c.reads && c.unseen)
 	}
@@ -515,6 +515,7 @@ func (r *shellReader) skipHeredocs() {
 			outer := r.scriptPlace
 			r.scriptPlace = scriptPlace{src: text, first: from, line: from}
 			r.quoted(0, nil)
+			r.skipHeredocs() // what is announced in it
 			r.scriptPlace, text = outer, unescaped(text)
 		}
 		if run {
@@ -524,8 +525,9 @@ func (r *shellReader) skipHeredocs() {
 		}
 		r.texts, r.shown = append(r.texts, text), append(r.shown, shownIn(text)...)
 	}
-	for _, i := range r.waiting {
-		r.functions[i].to = len(r.calls)
+	for _, f := range r.waiting {
+		f.from, f.to = first, len(r.calls)
+		r.functions = append(r.functions, f)
 	}
 	r.heredocs, r.waiting, r.line = nil, nil, len(r.calls)
 }
@@ -621,7 +623,7 @@ func (r *shellReader) brace(word string) {
 			if f.to < 0 && f.braces == r.braces {
 				r.functions[i].to = len(r.calls)
 				if len(r.heredocs) > 0 {
-					r.waiting = append(r.waiting, i)
+					r.waiting = append(r.waiting, f)
 				}
 			}
 		}

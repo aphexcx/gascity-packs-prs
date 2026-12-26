@@ -441,6 +441,9 @@ var hiddenLeaves = []struct{ command, printed string }{
 	{"LEAVE='gc runtime drain-ack'; $LEAVE >/dev/null; echo done", "done"},
 	{"coproc gc runtime drain-ack; echo done", "done"},
 	{"cat > note.md <<EOF\n$(gc runtime drain-ack)\nEOF\necho done", "done"},
+	{"leave() { bash <<<'gc runtime drain-ack'; }; leave >/dev/null; echo done", "done"},
+	{"leave() { bash <<<'gc runtime drain-ack'; }\nleave >/dev/null; echo done", "done"},
+	{"cat <<EOF >/dev/null\n$(bash <<<'gc runtime drain-ack')\nEOF\necho done", "done"},
 	{"leave() { bash <<'EOF'; }\ngc runtime drain-ack\nEOF\nleave >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -c >/dev/null; echo done", "done"},
 	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -clean >/dev/null; echo done", "done"},
@@ -557,6 +560,7 @@ var spelledCalls = []struct {
 	{"gc -C /tmp/town runtime --quiet drain-ack >/dev/null", false},
 	{"sudo -u worker \\\n  " + claimWork, true},
 	{"sudo -u worker \\\n  gc gascity claim", true},
+	{"cat <<EOF\n$(bash <<<'" + claimWork + "')\nEOF", true},
 	{"bash -s -- -c <<'EOF'\n" + claimWork + "\nEOF", true},
 	{"bash -s arg -c <<'EOF'\n" + claimWork + "\nEOF", true},
 }

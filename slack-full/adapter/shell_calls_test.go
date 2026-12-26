@@ -34,6 +34,8 @@ func TestShellCalls(t *testing.T) {
 		"(exec >x; a); exec 2>&1; b":                       {"a*", "b"},
 		"f() { a; }; f >x; b":                              {"a*", "f*", "b"},
 		"f() { a; }; g () { f; }\nb=$(g); c":               {"a*", "f*", "g*", "c"},
+		"f() { bash <<<a; }; f >x; b":                      {"bash*", "a*", "f*", "b"},
+		"a <<E\n$(bash <<<b) `c`\nE\nd":                    {"a", "bash*", "b*", "c*", "d"},
 		"f() { bash <<E; }\na\nE\nf >x; b; bash <<<c":      {"bash*", "a*", "f*", "b", "bash", "c"},
 		"function f { a; }; f | b; f":                      {"a*", "f*", "b", "f"},
 		"a $(case x in y) b;; (z) c;; esac; d) e; f":       {"case|x|in|y*", "b*", "z*", "c*", "d*", "a|$()|e", "f"},
