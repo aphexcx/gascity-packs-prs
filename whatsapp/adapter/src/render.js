@@ -141,6 +141,11 @@ export async function renderText(delivery, media, conversationId = '') {
       return { text: `${oneLine(message.button?.text)} [${oneLine(message.button?.payload)}]`, attachments: [] };
     default:
       if (MEDIA_TYPES.has(type)) return mediaText(type, message, conversationId, media);
+      // Several pictures sent at once: WhatsApp announces the album with this
+      // message, then sends each picture as a message of its own.
+      if (type === 'unsupported' && message.unsupported?.type === 'album') {
+        return { text: '[album: media usually follows; it may not arrive]', attachments: [] };
+      }
       return { text: `[unsupported WhatsApp message: ${oneLine(type) || 'unknown'}]`, attachments: [] };
   }
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (gp-e9hdv)
+
+- When an owner sends several pictures at once, WhatsApp first sends a
+  message of its own for the album, then each picture. That first message now
+  reads "[album: media usually follows; it may not arrive]". Before, it read
+  "[unsupported WhatsApp message: unsupported]", which looks like a lost
+  message. The new line promises no picture, so that an assistant does not wait
+  for one that never arrives. Every other unsupported kind keeps the old line,
+  and how such a message is counted, kept and handed over is unchanged.
+
 ## Unreleased (gp-dlr3)
 
 - The skill and the prompt fragment now give one first answer to an owner:
