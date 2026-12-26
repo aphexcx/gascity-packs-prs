@@ -636,6 +636,7 @@ func TestTheLastLookAsksEverySessionTheLineWasFor(t *testing.T) {
 		"a conclusion lists two of three":           {"", receiptPollConcluded, both, []string{"s1", "s2"}},
 		"no conclusion, and nobody is listed":       {"", receiptPollPending, nil, []string{"s1", "s2", "s3"}},
 		"no conclusion, and one of three is listed": {"", receiptPollPending, both[:1], []string{"s1", "s2", "s3"}},
+		"no conclusion, and a new one is listed":    {"", receiptPollPending, []deliveryReceiptMember{{SessionID: "s4", Status: "pending"}}, []string{"s1", "s4", "s2", "s3"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, now := round2Recovery(t)
