@@ -723,7 +723,7 @@ func (r *inboundRecovery) pruneHandoffCarry(now time.Time) {
 
 func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time) string {
 	if carry.ProofKind == "session" && carry.DirectBody != "" {
-		return markLateLine(carry.MessageTS, carry.DirectBody, now)
+		return markSecondCopy(carry.MessageTS, carry.DirectBody, now)
 	}
 	provider := carry.Provider
 	if provider == "" {
@@ -744,7 +744,7 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time
 		actor = "unknown"
 	}
 	actor = strings.ReplaceAll(strings.ReplaceAll(ingestionSanitize(actor), "\r", " "), "\n", " ")
-	body := markLateLine(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
+	body := markSecondCopy(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
 	footer := "\n\nMessage id: " + carry.MessageTS
 	if carry.ThreadTS != "" {
 		footer += " (in thread " + carry.ThreadTS + ")"
