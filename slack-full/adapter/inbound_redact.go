@@ -57,7 +57,7 @@ func redactEventContent(raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func redactInboundMessage(msg externalInboundMessage) externalInboundMessage {
-	msg.Text = redactAttachmentText(msg.Text, msg)
+	msg.Text, msg.lines = mapPost(msg.Text, msg.lines, func(s string) string { return redactAttachmentText(s, msg) })
 	msg.Actor.DisplayName = redactInboundText(msg.Actor.DisplayName)
 	return msg
 }

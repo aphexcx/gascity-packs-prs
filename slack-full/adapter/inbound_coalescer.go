@@ -3230,6 +3230,12 @@ func coalesceBatchDedupKey(batch []pendingChannelInbound) string {
 // pipeline, whose reminder formatter sanitizes the whole Text field
 // (extmsg.SanitizeForSystemReminder).
 func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbound) string {
+	text, _ := coalescedBlock(cfg, channel, batch)
+	return text
+}
+
+// coalescedBlock also says where each message lies in the block.
+func coalescedBlock(cfg config, channel string, batch []pendingChannelInbound) (string, []postLine) {
 	// The anchor claim names the newest HUMAN message: bot-tagged items
 	// (reaction notifications, gp-by3) are excluded from reply-current /
 	// react / upload anchoring by the intake helpers, so a batch whose
@@ -3243,6 +3249,7 @@ func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbo
 		}
 	}
 	var b strings.Builder
+	var lines []postLine
 	// Reply directly to the root, or start a thread under a top-level
 	// message. Older members use the same rule without a transcript lookup.
 	replyTo := anchor.ReplyToMessageID
@@ -3263,10 +3270,12 @@ func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbo
 			fmt.Fprintf(&b, " (in thread %s)", neutralizeMarkupBoundaries(m.ReplyToMessageID))
 		}
 		b.WriteString(": ")
+		start := b.Len()
 		b.WriteString(m.Text)
+		lines = append(lines, postLine{TS: m.ProviderMessageID, Start: start, End: b.Len()}.withFilesOf(m))
 		b.WriteString("\n")
 	}
-	return strings.TrimSuffix(b.String(), "\n")
+	return strings.TrimSuffix(b.String(), "\n"), lines
 }
 
 // deliverCoalescedBatch posts one buffered batch as a single inbound.
@@ -3372,6 +3381,8 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 			minimalCfg.reminderTextBudget = 0
 		} // Preserve the verbatim digest contract.
 		var units []string
+		var lines []postLine
+		at := 0
 		var attachments []externalAttachment
 		var trustedPaths []string
 		for _, p := range batch {
@@ -3379,7 +3390,9 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 			if !p.hasReminderParts() {
 				body = p.inbound.Text
 			}
-			units = append(units, minimalReminder(minimalCfg, p.inbound, body, files, anchor))
+			unit, line := minimalReminderLine(minimalCfg, p.inbound, body, files, anchor)
+			units, lines = append(units, unit), append(lines, line.withFilesOf(p.inbound).shifted(at))
+			at += len(unit) + len("\n\n")
 			env.injectionWindows = append(env.injectionWindows, injectionWindow{MessageTS: p.inbound.ProviderMessageID, ThreadTS: p.inbound.ReplyToMessageID, Known: true})
 			attachments = append(attachments, p.inbound.Attachments...)
 			trustedPaths = append(trustedPaths, p.inbound.trustedFilePaths...)
@@ -3387,7 +3400,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		text = strings.Join(units, "\n\n")
 		env.Attachments, env.trustedFilePaths = attachments, trustedPaths
 		if len(batch) > 1 {
-			env.DedupKey = coalesceBatchDedupKey(batch)
+			env.DedupKey, env.lines = coalesceBatchDedupKey(batch), lines
 		}
 	} else if len(batch) == 1 {
 		// A single entry uses the same whole-message contract as the
@@ -3434,7 +3447,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		// transport handles atomically (bracketed paste above 4096
 		// bytes). Only the boilerplate is budget-gated here (gp-9gc):
 		// the how-to re-arms and rides a later, smaller delivery.
-		text = formatCoalescedBlock(cfg, channel, batch)
+		text, env.lines = coalescedBlock(cfg, channel, batch)
 		var attachments []externalAttachment
 		var trustedPaths []string
 		for _, p := range batch {

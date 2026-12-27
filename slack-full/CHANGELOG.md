@@ -90,6 +90,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A deleted line takes no other line with it** (gp-z6yl7). Lines that come into a
+  room at about the same time go out as one post, and the adapter keeps a copy of
+  that post for the session's next conversation until the line is known as read. When
+  the sender of the newest line deleted it in Slack, the whole copy became the notice
+  of the deletion, and the other lines were lost with their attachments. When another
+  line was deleted, its words stayed in the copy. Now the notice takes the place of
+  the deleted line, that line's attachments go, and every other line stays as it is.
+  The copy names its lines in a new field, `lines`. A copy that an older adapter
+  stored has no such field and is treated as before, for the two hours that it lives.
+
 - **A line whose post got no answer from gc, and that a conversation on its way out
   was given, is that conversation's line** (gp-ctksr): when that one is over, the
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
