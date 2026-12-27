@@ -93,12 +93,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A line that its sender deleted in Slack is not given to a later conversation**
   (gp-oxmws): with `SLACK_ACKED_DELIVERY=on` the ledger never heard of a deletion, and
   its stored copy went to the session's next conversation, up to half an hour later.
-  The deletion now ends the line there and drops the copy, text and attachments. A copy
-  that is on its way to gc at that moment leaves nothing behind that a later
-  conversation could be given, and a line deleted before its first post is not posted.
+  The deletion now ends the line there and drops the copy, text and attachments, and no
+  mail asks for somebody to read it. A copy that is on its way to gc at that moment
+  leaves nothing behind that a later conversation could be given, and a line deleted
+  before its first post is not posted to its channel.
   A deleted message that had replies counts too: Slack reports it as a change that
-  leaves a placeholder. For such a message the notice of the deletion now also takes the
-  place of a buffered or held copy, with the setting off as well.
+  leaves a placeholder. With the setting off as well, the notice of the deletion now also
+  takes the place of a buffered or held copy of such a message, and of the text in the
+  handoff carry of a line that is deleted while its post is on its way.
 - **A line whose post got no answer from gc, and that a conversation on its way out
   was given, is that conversation's line** (gp-ctksr): when that one is over, the
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an

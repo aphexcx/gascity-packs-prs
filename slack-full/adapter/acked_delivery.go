@@ -1775,6 +1775,21 @@ func (m *ackedDeliveryManager) endDeleted(ctx context.Context, channel, ts strin
 	return ended
 }
 
+// senderDeleted reports a line whose row a deletion ended.
+func (m *ackedDeliveryManager) senderDeleted(channel, ts string) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.state.Entries {
+		if e.Channel == channel && e.MessageTS == ts && e.AckKind == ackDeleted {
+			return true
+		}
+	}
+	return false
+}
+
 // deletedBeforePost reports that a deletion ended the row before a post of it is on record.
 func (m *ackedDeliveryManager) deletedBeforePost(deliveryID string) bool {
 	m.mu.Lock()

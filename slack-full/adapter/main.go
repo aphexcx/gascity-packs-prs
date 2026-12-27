@@ -4819,6 +4819,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		}
 	}
 
+	if skipChannelPost && ackedGuaranteed && cfg.coalescer.isDeleted(msg.Channel, msg.TS) {
+		// The twin of a line that its sender deleted: deletedFirst below spoke for
+		// both, or the line was posted and is gone since. It gets no hourglass.
+		return
+	}
+
 	// threadCtxPrevTS/threadCtxAdvanced remember the watermark this
 	// delivery moved, so a delivery that then fails can put it back
 	// (codex r4 P2 #5). Left advanced, the successor would read this ts

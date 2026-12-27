@@ -93,6 +93,8 @@ func TestAckedLineThatItsSenderDeletedGoesToNoConversation(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/gc kept it=%t/%s", road, receipt == keptByGC, says), func(t *testing.T) {
 					r := newSeatRig(t, receipt)
 					r.withFile()
+					mails := 0
+					r.obs.notify = func(_ context.Context, rows []inboundJournalRecord) error { mails += len(rows); return nil }
 					if tc.given {
 						r.leavesWith()
 					} else {
@@ -114,10 +116,16 @@ func TestAckedLineThatItsSenderDeletedGoesToNoConversation(t *testing.T) {
 						if len(copies) != 1 || !strings.Contains(copies[0], answeredLine) {
 							t.Errorf("an hour later the next conversation was given the line %d times (%d by the carry), want once; the row is %q", len(copies), r.carried(), r.state())
 						}
+						if mails == 0 { // no transcript here ever shows it
+							t.Error("nobody was told that nobody has read the line")
+						}
 						return
 					}
 					if len(copies) != 0 {
 						t.Errorf("the next conversation was given %q, want nothing of a deleted line", copies)
+					}
+					if mails != 0 {
+						t.Errorf("%d mails ask for somebody to read the deleted line, want none", mails)
 					}
 					if e := ackedEntry(r.cfg.ackedDelivery, r.id); e.State != "acked" || e.AckKind != "deleted" {
 						t.Errorf("the row is %q by %q, want acked by deleted", e.State, e.AckKind)
@@ -196,7 +204,18 @@ func TestAckedLineThatItsSenderDeletedDuringADrain(t *testing.T) {
 			slackSays(r.cfg, deletionEvents["deleted"](seatDM, second))
 		}
 	})
+	mailed := map[string]bool{}
+	r.obs.notify = func(_ context.Context, rows []inboundJournalRecord) error {
+		for _, row := range rows {
+			mailed[row.MessageTS] = true
+		}
+		return nil
+	}
 	r.passes(6, 5*time.Second)
+	r.passes(4, time.Minute)
+	if !mailed[seatLineTS] || mailed[second] {
+		t.Errorf("mails about unread lines name %v, want the first line and not the deleted one", mailed)
+	}
 	if posts := r.city.extmsgPosts[2:]; len(posts) != 1 || posts[0].ProviderMessageID != seatLineTS {
 		t.Errorf("the new incarnation was given %+v, want the first line alone", posts)
 	}
@@ -218,8 +237,14 @@ func TestAckedLineThatItsSenderDeletedAndTheHoldLoop(t *testing.T) {
 				slackSays(cfg, deletionEvents["deleted"]("C1", rig.ts))
 			}
 			rig.conclude("concluded", quickConclusion("partial", quickMember("s1", "failed", 0), quickMember("s2", "failed", 0)))
+			rig.mu.Lock() // gc delivers the second post
+			rig.answer = strings.Replace(quickConclusion("delivered", quickMember("s1", "delivered", 90), quickMember("s2", "delivered", 90)), "ir-quick", "ir-again", 1)
+			rig.mu.Unlock()
 			rig.drains(m, "next", 15*time.Second, 65*time.Second, 10*time.Second)
 			rig.drains(m, "later", 2*time.Minute, 50*time.Minute, 4*time.Minute)
+			if got, want := rig.given(), "2 posts to the room, 0 copies to s1, 0 to s2"; deleted && got != want {
+				t.Errorf("after the deletion: %s, want %s: the first post and the notice", got, want)
+			}
 			var texts []string
 			for _, post := range rig.posted[1:] {
 				texts = append(texts, post.Text)
@@ -284,7 +309,8 @@ func liveSeat(t *testing.T, bot string) (*seatRig, func(ts, thread, text string)
 	slack := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(req.URL.Path, "/conversations.replies") {
-			fmt.Fprint(w, `{"ok":true,"messages":[{"ts":"1767340000.000100","thread_ts":"1767340000.000100","user":"UEXAMPLE2","text":"the parts list is ready"}]}`)
+			fmt.Fprint(w, `{"ok":true,"messages":[{"ts":"1767340000.000100","thread_ts":"1767340000.000100","user":"UEXAMPLE2","text":"the parts list is ready"},
+				{"ts":"1767340100.000100","thread_ts":"1767340000.000100","user":"UEXAMPLE2","text":"the bolts are short"}]}`)
 			return
 		}
 		fmt.Fprint(w, `{"ok":true}`)
@@ -348,6 +374,7 @@ func TestAckedLineThatItsSenderDeletedBeforeItsFirstPost(t *testing.T) {
 				})}
 			}
 			says(gone, thread, answeredLine+" at once")
+			says(gone, thread, answeredLine+" at once") // Slack tells of a mention twice
 			if copies := r.copies(); len(copies) != 0 {
 				t.Fatalf("the session was given %q, want nothing of a deleted line", copies)
 			}
@@ -369,8 +396,8 @@ func TestAckedLineThatItsSenderDeletedBeforeItsFirstPost(t *testing.T) {
 			if len(copies) != 1 || !strings.Contains(copies[0], "only ten more") || strings.Contains(copies[0], answeredLine) {
 				t.Fatalf("the next line of the thread came as %q, want it once and without the deleted one", copies)
 			}
-			if tc.bot == "" && (!strings.Contains(copies[0], "the parts list is ready") || !strings.Contains(copies[0], replyHelpMarker)) {
-				t.Errorf("the next line came without the thread's first line, or without the channel's help: %q", copies[0])
+			if tc.bot == "" && (!strings.Contains(copies[0], "the bolts are short") || !strings.Contains(copies[0], replyHelpMarker)) {
+				t.Errorf("the next line came without the thread's earlier lines, or without the channel's help: %q", copies[0])
 			}
 		})
 	}
