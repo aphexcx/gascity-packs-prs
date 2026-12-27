@@ -55,7 +55,7 @@ func (f *fakeSlackPosts) all() []slackPost {
 	return append([]slackPost(nil), f.posts...)
 }
 
-var shownReplyCommand = regexp.MustCompile(`gc slack reply-current (--turn-ref gct-[0-9a-f]{20}) --body-file`)
+var shownReplyCommand = regexp.MustCompile(`(?m)^Reply: (?:gc slack reply-current )?(--turn-ref gct-[0-9a-f]{20})`)
 
 // lastReplyCommand returns the turn-ref arguments of the reply command in the
 // last reminder gc was given.
@@ -238,7 +238,7 @@ func TestSeatTargetHealedByTheRoomsBindingLosesTheMark(t *testing.T) {
 	}
 	room, _ := h.dirStore.Snapshot().RoomByChannel(testTeamID, testChannelID)
 	healed := h.gw.healSessionMissing(&IngressReceipt{ID: "in-made-up"}, room, "bound:sage",
-		TargetDelivery{Session: "sage", Agent: "sage", Kind: wakeKindTargeted, BoundBy: boundByDMBindings}).td
+		TargetDelivery{Session: "sage", Agent: "sage", Kind: wakeKindTargeted, BoundBy: boundByDMBindings}, false).td
 	if healed.Session != "sage-room" || healed.BoundBy != "" {
 		t.Fatalf("healed target = %+v, want sage-room by the room's binding", healed)
 	}

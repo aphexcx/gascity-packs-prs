@@ -60,17 +60,23 @@ func readResource(ctx context.Context, read func() error) (string, error) {
 
 // Do not pass transport errors, URLs, or response text on to the log.
 func request(ctx context.Context, method, endpoint, bearer string, body, out any) error {
+	_, err := exchange(ctx, method, endpoint, bearer, body, out)
+	return err
+}
+
+// exchange also returns the header of the answer, or nil when none came.
+func exchange(ctx context.Context, method, endpoint, bearer string, body, out any) (http.Header, error) {
 	var b io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return errRemote
+			return nil, errRemote
 		}
 		b = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, b)
 	if err != nil {
-		return errRemote
+		return nil, errRemote
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
@@ -83,21 +89,21 @@ func request(ctx context.Context, method, endpoint, bearer string, body, out any
 	}
 	res, err := httpClient.Do(req)
 	if err != nil {
-		return errRemote
+		return nil, errRemote
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return responseCode(res.StatusCode)
+		return res.Header, responseCode(res.StatusCode)
 	}
 	if out == nil {
-		return nil
+		return res.Header, nil
 	}
 	const limit = 16 << 20
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || len(raw) > limit || json.Unmarshal(raw, out) != nil {
-		return errRemote
+		return res.Header, errRemote
 	}
-	return nil
+	return res.Header, nil
 }
 
 func validBase(s string) bool {

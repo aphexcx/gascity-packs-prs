@@ -1,0 +1,2 @@
+description = "Drop what the Slack adapter recorded as delivered to this session after its context was compacted or cleared (fail-open)"
+run = "../context-reset.sh"

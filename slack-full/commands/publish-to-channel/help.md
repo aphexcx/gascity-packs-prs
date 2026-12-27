@@ -83,7 +83,8 @@ example `not_in_channel` or `channel_not_found`), the adapter posts once on
 the switchboard (mayor) app with the session's stored override, while
 non-seats post on the switchboard as before. The receipt metadata reports
 `posted_as` (the agent name or `switchboard`) and `posted_app_id`, plus
-`own_app` with Slack's error word on fallback, alongside one plain sentence
+`own_app` with Slack's error word on fallback (`session_lookup_failed` when gc
+did not say in time which session this is), alongside one plain sentence
 on stderr explaining the fallback without changing the exit code. Untagged
 human replies in a thread the seat started reach that seat, subject to two
 limits: in a company room, enrolment from an own-app root or reply lasts only

@@ -46,15 +46,17 @@ type channelReminderParts struct {
 // assemble joins the message unit around the given body, reproducing
 // the legacy joins exactly: preamble is already newline-terminated,
 // the files block attaches with a blank line (or stands alone when
-// everything else is blank), and the anchor leads on its own line.
+// everything else is blank), and the anchor leads on its own line. The
+// mark of a late copy is no text of the line: behind it the files stand
+// alone as well, or the late copy would be another line (lineDigest).
 func (p channelReminderParts) assemble(body string) string {
 	unit := p.preamble + body
 	if p.anchor != "" {
 		unit = p.anchor + "\n" + unit
 	}
 	if p.files != "" {
-		if strings.TrimSpace(unit) == "" {
-			unit = p.files
+		if mark, rest := cutLateMark(unit); strings.TrimSpace(rest) == "" {
+			unit = mark + p.files
 		} else {
 			unit += "\n\n" + p.files
 		}
@@ -91,6 +93,9 @@ func contextOmissionNotice(count int) string {
 // including already-delivered and incomplete-window notices. Only an oversized
 // newest line is clipped. Even a tiny budget retains its truncation marker and
 // the count; these mandatory diagnostics may exceed that pathological budget.
+// contextTruncationMarker ends a context line the fit clipped.
+const contextTruncationMarker = "… [truncated]"
+
 func fitThreadContext(preamble string, budget int) string {
 	if len(preamble) <= budget {
 		return preamble
@@ -110,7 +115,7 @@ func fitThreadContext(preamble string, budget int) string {
 		candidate := lines[i] + "\n" + selected
 		if len(candidate)+len(contextOmissionNotice(i))+1 > budget {
 			if selected == "" {
-				const marker = "… [truncated]"
+				const marker = contextTruncationMarker
 				available := budget - len(contextOmissionNotice(i)) - len(marker) - 2
 				selected = clipRuneSafe(lines[i], available) + marker + "\n"
 				return selected + contextOmissionNotice(i) + "\n"
@@ -134,6 +139,9 @@ func composeChannelReminderText(p channelReminderParts, peerBlock, helpBlock str
 	full := withPeer
 	if helpBlock != "" {
 		full += "\n\n" + helpBlock
+	}
+	if budget > 0 {
+		budget += len(p.body) - budgetLen(p.body)
 	}
 	if budget <= 0 || len(full) <= budget {
 		return full, peerBlock != "", helpBlock != "", true, false

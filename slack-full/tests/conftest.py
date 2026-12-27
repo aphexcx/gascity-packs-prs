@@ -5,9 +5,9 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
-import urllib.parse
 import urllib.request
 import weakref
 
@@ -72,37 +72,23 @@ def only_test_servers(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture
-def reply_users(monkeypatch, tmp_path, empty_gc_reads):
-    """Fake the switchboard's users.info separately from the seat's post."""
-    monkeypatch.setenv("GC_SLACK_ADAPTER_ENV", str(tmp_path / "no-adapter-env"))
-    monkeypatch.setenv("LISTEN_INTERNAL", "127.0.0.1:9")
-    monkeypatch.setenv("SLACK_WORKSPACE_ID", "T0AAAAAAA")
-    monkeypatch.setenv("SLACK_BOT_TOKEN", "test-switchboard")
-    monkeypatch.setenv("SLACK_API_BASE_URL", "https://slack.invalid/api")
-    gc_read = urllib.request.urlopen
+def adapter_handles(monkeypatch):
+    """Stand in for the adapter's own @handle rewrite: (its map, the URLs asked)."""
+    handles, asked = {}, []
+    other = urllib.request.urlopen
 
-    calls = []
-    replies = {
-        uid: {"ok": True, "user": {"id": uid, "is_bot": False, "is_app_user": False}}
-        for uid in ("U12345678", "W12345678")
-    }
+    def urlopen(req, *args, **kwargs):
+        url = getattr(req, "full_url", req)
+        if not url.endswith("/internal/mentions"):
+            return other(req, *args, **kwargs)
+        assert req.get_method() == "POST" and req.get_header("X-gc-request")
+        asked.append(url)
+        text = re.sub(r"(^|[^A-Za-z0-9._-])@([A-Za-z0-9._-]+)",
+                      lambda m: m[1] + handles.get(m[2], "@" + m[2]), json.loads(req.data)["text"])
+        return io.BytesIO(json.dumps({"text": text}).encode())
 
-    def lookup(req, *, timeout):
-        url, _, query = req.full_url.partition("?")
-        if url != "https://slack.invalid/api/users.info":
-            return gc_read(req, timeout=timeout)
-        assert req.get_method() == "GET"
-        assert req.get_header("Authorization") == "Bearer test-switchboard"
-        assert 0 < timeout <= 3
-        [uid] = urllib.parse.parse_qs(query)["user"]
-        calls.append(uid)
-        reply = replies.get(uid, {"ok": False, "error": "user_not_found"})
-        if isinstance(reply, Exception):
-            raise reply
-        return io.BytesIO(json.dumps(reply).encode())
-
-    monkeypatch.setattr(urllib.request, "urlopen", lookup)
-    return replies, calls
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return handles, asked
 
 
 @pytest.fixture

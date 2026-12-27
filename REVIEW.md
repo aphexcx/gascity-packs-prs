@@ -115,10 +115,10 @@ what breaks it, with examples from main.
   founder's name with a one-line quote that explains why the pack changed.
   A quote whose document does not say which change it explains is a MINOR
   that asks for that sentence, when its words are about how the pack
-  works. Private, on main: the home-directory path at
-  whatsapp/gateway/README.md:46, and the message timestamp that cites a
-  founder's approval at docs/ops/citadel-codex-gates.md:4. Not private, on
-  main: the ids and addresses at
+  works. Private: a home-directory path that names a person or a machine,
+  and the timestamp of a message that is cited as a founder's approval; an
+  example such as /Users/example-user or 1700000000.000100 is neither. Not
+  private, on main: the ids and addresses at
   gchat/adapter/internal/principal/principal_test.go:16, the token at
   slack-channel/adapter/config_test.go:11, and the secrets file every city
   keeps under $GC_CITY_PATH at whatsapp/README.md:108. A line the diff

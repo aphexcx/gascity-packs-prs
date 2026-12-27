@@ -249,6 +249,19 @@ type ackedDeliveryAttempt struct {
 	IncarnationKey string    `json:"incarnation_key"`
 	ReceiptID      string    `json:"receipt_id,omitempty"`
 	DispatchedAt   time.Time `json:"dispatched_at"`
+	// Again marks a copy for the next conversation of an incarnation that had one.
+	Again bool `json:"again,omitempty"`
+}
+
+// ackedLeftCopy is a copy that a conversation took along: a tool hook gave it to one on
+// its way out, which finished no turn since, or it stands in the file of one that ended
+// between two looks. It counts for nobody. Next is when the target's next
+// conversation began. From then on the ledger owes that one a copy, and it does so
+// also when the incarnation is still the same.
+type ackedLeftCopy struct {
+	Conversation string    `json:"conversation"`
+	GivenAt      time.Time `json:"given_at"`
+	Next         time.Time `json:"next"`
 }
 
 type ackedDeliveryEntry struct {
@@ -265,7 +278,7 @@ type ackedDeliveryEntry struct {
 	Attempts       []ackedDeliveryAttempt  `json:"attempts,omitempty"`
 	AckedAt        time.Time               `json:"acked_at,omitempty"`
 	AckIncarnation string                  `json:"ack_incarnation,omitempty"`
-	AckKind        string                  `json:"ack_kind,omitempty"` // explicit | rendered_transcript
+	AckKind        string                  `json:"ack_kind,omitempty"` // explicit | rendered_transcript | answered
 	PayloadSHA256  string                  `json:"payload_sha256,omitempty"`
 	ProvenanceTag  string                  `json:"provenance_tag,omitempty"`
 	ReplayInbound  *externalInboundMessage `json:"replay_inbound,omitempty"`
@@ -284,6 +297,15 @@ type ackedDeliveryEntry struct {
 	// Preserve receipt evidence across restart when the first probe failed.
 	// No replay is suppressed until the target resolves to a queued member.
 	UnresolvedQueue *receiptMembership `json:"unresolved_queue,omitempty"`
+	// Asked is the incarnation that waits for the hold loop's copy, and since
+	// when. DirectSHA256 are the copies that went to the target alone, as sent.
+	Asked        *ackedDeliveryAttempt `json:"asked,omitempty"`
+	DirectSHA256 []string              `json:"direct_sha256,omitempty"`
+	// Left is the copy that went with a conversation on its way out. ReplayedAt is
+	// when the last post of the ledger's own began: a copy that a session was given
+	// before is not that one.
+	Left       *ackedLeftCopy `json:"left,omitempty"`
+	ReplayedAt time.Time      `json:"replayed_at,omitempty"`
 }
 
 type receiptMembership struct {
@@ -312,6 +334,18 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 		return false
 	}
 	e.UnresolvedQueue = nil
+	// An answer without a count can leave sessions out, and this ledger reads no
+	// receipt again. The hold loop takes the line, as it takes any other, for the
+	// target too. The ledger waits for the acknowledgement, and its replays go to
+	// the target alone (gp-b0mbb).
+	if r := m.cfg.inboundRecovery; r != nil && e.ReplayInbound != nil && e.RoomSplit == nil &&
+		receipt.id != "" && receiptStatusPending(receipt.status) && !receipt.counted() {
+		if err := r.hold(pendingChannelInbound{inbound: *e.ReplayInbound}, receipt, true); err != nil {
+			log.Printf("acked-delivery: persist the hold after a quick answer: %v", err)
+		}
+		e.RoomSplit = &receiptMembership{At: now, Sessions: []string{e.TargetSession}}
+		return true
+	}
 	aliases := m.targetAliasesLocked(e.TargetSession)
 	split := false
 	if _, missed, pasting := receipt.queuedMembers(true); len(missed)+len(pasting) != 0 && e.ReplayInbound != nil {
@@ -365,18 +399,48 @@ func (m *ackedDeliveryManager) recordQueueLocked(e *ackedDeliveryEntry, receipt 
 	return split && covered
 }
 
-// heldByGcQueue reports whether gc still holds this line in its queue, inside
+// waitsLocked reports whether this incarnation of the target still has to wait
+// for a copy that gc or the hold loop owes it. gc holds a line in its queue for
 // the window the ingestion observer gives such a line. A replay inside it
 // would hand the target a second copy and every other room member a
-// duplicate. The transcript check can still acknowledge it.
-func (e *ackedDeliveryEntry) heldByGcQueue(now time.Time) bool {
+// duplicate. The transcript check can still acknowledge it. Ask only for an
+// incarnation of the line's own target: the entry remembers who asked.
+func (m *ackedDeliveryManager) waitsLocked(e *ackedDeliveryEntry, incarnation string, now time.Time) bool {
 	if !e.QueuedAt.IsZero() && now.Before(e.QueuedAt.Add(ingestionQueuedWindow)) {
 		return true
 	}
 	// A split member with its own outstanding recovery must not get
 	// another direct send from a simultaneous incarnation drain.
 	q := e.RoomSplit
-	return q != nil && slices.Contains(q.Sessions, e.TargetSession) && now.Before(q.At.Add(ingestionQueuedWindow))
+	if q == nil || !slices.Contains(q.Sessions, e.TargetSession) || !now.Before(q.At.Add(ingestionQueuedWindow)) {
+		return false
+	}
+	given, sent, word := m.cfg.inboundRecovery.gaveTo(e.Channel, e.MessageTS, m.targetAliasesLocked(e.TargetSession))
+	asked := e.Asked
+	if asked != nil && asked.IncarnationKey != incarnation {
+		asked = nil
+	}
+	switch {
+	case !given:
+		if asked == nil {
+			e.Asked = &ackedDeliveryAttempt{IncarnationKey: incarnation, DispatchedAt: now}
+		}
+		return true
+	case asked == nil:
+		// It began after the last word on the copy. What the restart took from
+		// the target is the ledger's to send again (gp-b0mbb).
+		return false
+	case !sent.Before(asked.DispatchedAt):
+		// The hold loop sent its copy to this incarnation (gp-r8qa5).
+		if !e.given(incarnation) {
+			e.attempted(ackedDeliveryAttempt{IncarnationKey: incarnation, DispatchedAt: sent}, sent)
+		}
+		return true
+	default:
+		// The delivery began before this incarnation and ended after. Either one
+		// can have it, so this one gets the time to show it.
+		return now.Before(word.Add(ingestionWindow))
+	}
 }
 
 func (e *ackedDeliveryEntry) hasAttempt(incarnation string) bool {
@@ -389,6 +453,20 @@ func (e *ackedDeliveryEntry) hasAttempt(incarnation string) bool {
 		}
 	}
 	return false
+}
+
+// given reports whether the ledger owes this incarnation no copy: it had one, and
+// that one did not go with a conversation that is over.
+func (e *ackedDeliveryEntry) given(incarnation string) bool {
+	return e.hasAttempt(incarnation) && (e.Left == nil || e.Left.Next.IsZero())
+}
+
+// attempted records a copy for an incarnation, whose post began then. It is the copy
+// that a conversation before took along, given again.
+func (e *ackedDeliveryEntry) attempted(a ackedDeliveryAttempt, began time.Time) {
+	a.Again = e.hasAttempt(a.IncarnationKey)
+	e.Attempts = append(e.Attempts, a)
+	e.Left, e.ReplayedAt, e.Asked = nil, began, nil
 }
 
 func (e *ackedDeliveryEntry) lastAttemptTime() time.Time {
@@ -409,6 +487,7 @@ type incarnationTrack struct {
 	Running            bool      `json:"running"`
 	SessionState       string    `json:"session_state,omitempty"` // in_turn | idle | stopped | no_session
 	LastCheckedAt      time.Time `json:"last_checked_at,omitempty"`
+	Conversation       string    `json:"conversation,omitempty"` // at the last look for an unacked line
 }
 
 type ackedDeliveryState struct {
@@ -789,7 +868,7 @@ func (m *ackedDeliveryManager) Admit(
 	tagged := inbound
 	tagged.Text = appendAckedDeliveryTag(inbound.Text, id)
 	redacted := redactInboundMessage(tagged)
-	payloadSHA := ingestionDigest(ingestionSanitize(redacted.Text))
+	payloadSHA := lineDigest(ingestionSanitize(redacted.Text))
 	target := m.resolveTargetSession(inbound.Conversation.ConversationID, explicitAliasSession)
 
 	m.mu.Lock()
@@ -996,7 +1075,7 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 	cur := m.state.Entries[deliveryID]
 	now := m.now()
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
+		if e.State == "acked" || e.ReplayInbound == nil {
 			continue
 		}
 		if e.DeliveryID == deliveryID {
@@ -1005,7 +1084,7 @@ func (m *ackedDeliveryManager) hasEarlierUnackedForIncarnationLocked(target, inc
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if e.hasAttempt(incarnationKey) {
+		if e.given(incarnationKey) || m.waitsLocked(e, incarnationKey, now) {
 			continue
 		}
 		if cur == nil {
@@ -1445,7 +1524,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 	// already shows is acknowledged here, even one whose proof the
 	// observer could not attribute while the target's alias was unresolved
 	// (gp-ffcs gate r2 MAJOR 3; gp-oq5a).
-	m.verifyRenderedTranscripts(ctx, target, incarnationKey)
+	leaving := m.verifyRenderedTranscripts(ctx, target, incarnationKey)
 	release := m.acquireDrainGate(ctx, target)
 	defer release()
 
@@ -1462,14 +1541,19 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		provenance string
 	}
 	var queue []candidate
+	skippedActive := 0
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(snapshotAt) {
+		if e.State == "acked" || e.ReplayInbound == nil {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if e.hasAttempt(incarnationKey) {
+		if e.given(incarnationKey) || m.waitsLocked(e, incarnationKey, snapshotAt) {
+			continue
+		}
+		if leaving[e.DeliveryID] { // not beside that copy: a later pass posts it, to the next conversation
+			skippedActive++
 			continue
 		}
 		queue = append(queue, candidate{
@@ -1495,7 +1579,6 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 
 	drained := 0
 	failed := 0
-	skippedActive := 0
 	watchedAttempted := false
 	for _, item := range queue {
 		if ctx.Err() != nil {
@@ -1508,8 +1591,15 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		// Re-check under lock that entry was not acked or dispatched concurrently.
 		m.mu.Lock()
 		e, ok := m.state.Entries[item.id]
-		skip := !ok || e.State == "acked" || e.hasAttempt(incarnationKey) || e.heldByGcQueue(m.now())
-		direct := ok && e.RoomSplit != nil
+		skip := !ok || e.State == "acked" || e.given(incarnationKey) || m.waitsLocked(e, incarnationKey, m.now())
+		// The next conversation of the same incarnation. The room's other sessions keep
+		// what they have. If the incarnation did change meanwhile, its own drain posts.
+		again := ok && e.hasAttempt(incarnationKey)
+		if tr := m.findTrackLocked(target); again && tr != nil && tr.EffectiveKey != incarnationKey {
+			skip = true
+		}
+		direct := ok && (e.RoomSplit != nil || again)
+		began := m.now()
 		m.mu.Unlock()
 		if skip {
 			m.ReleaseDispatchClaim(item.id)
@@ -1520,16 +1610,19 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 			watchedAttempted = true
 		}
 		msg := item.replay
-		msg.Text = appendAckedDeliveryTag(msg.Text, item.id)
+		msg.Text = appendAckedDeliveryTag(markLateLine(msg.ProviderMessageID, msg.Text, m.now()), item.id)
 		msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnationKey
 		msg.ReceivedAt = m.now()
 		msg.ackedIncarnationKey = incarnationKey
 
 		var receipt deliveryReceipt
 		var err error
+		var body string
 		if direct {
 			var accepted bool
-			receipt, accepted = sendAliasDispatch(m.cfg, target, "", formatRoomReminder(m.cfg, msg, "room"), msg)
+			body = formatRoomReminder(m.cfg, msg, "room")
+			msg.injectionRoomRetry = true
+			receipt, accepted = sendAliasDispatch(m.cfg, target, "", body, msg)
 			if !accepted {
 				err = errors.New("room member replay not accepted")
 			}
@@ -1542,7 +1635,17 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		e, ok = m.state.Entries[item.id]
 		if ok && e.State != "acked" {
 			now := m.now()
-			if err == nil && m.recordQueueLocked(e, receipt, now) {
+			// Also without an answer: gc can have the copy all the same.
+			if sha := lineDigest(body); direct && !slices.Contains(e.DirectSHA256, sha) {
+				e.DirectSHA256 = append(e.DirectSHA256, sha)
+			}
+			if r := m.cfg.inboundRecovery; direct && err == nil && r != nil && m.cfg.deliveryReceiptGate && receipt.id != "" && receiptStatusPending(receipt.status) {
+				// The hold loop follows this copy to its end, as any other one.
+				if err := r.holdReplay(msg, target, body, receipt); err != nil {
+					log.Printf("acked-delivery: persist the hold of a replay: %v", err)
+				}
+				e.RoomSplit, verdict = &receiptMembership{At: now, Sessions: []string{e.TargetSession}}, receiptHeld
+			} else if err == nil && m.recordQueueLocked(e, receipt, now) {
 				verdict = receiptHeld
 			}
 			if err != nil || verdict == receiptUnconfirmed {
@@ -1561,12 +1664,12 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 					Trigger:        trigger,
 				})
 			} else {
-				if !e.hasAttempt(incarnationKey) {
-					e.Attempts = append(e.Attempts, ackedDeliveryAttempt{
+				if again || !e.hasAttempt(incarnationKey) {
+					e.attempted(ackedDeliveryAttempt{
 						IncarnationKey: incarnationKey,
 						ReceiptID:      receipt.id,
 						DispatchedAt:   now,
-					})
+					}, began)
 				}
 				if e.State == "pending" {
 					e.State = "in_flight"
@@ -1614,7 +1717,9 @@ func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnation
 	e.ReplayInbound = nil
 	e.ReplayParts = nil
 	e.UnresolvedQueue = nil
-	e.RoomSplit = nil
+	// RoomSplit stays: the replays went to the target alone, and coversHandoff
+	// must not count them for the room's other sessions. Left stays for it too.
+	e.Asked, e.DirectSHA256 = nil, nil
 	e.NextRetryAt = time.Time{}
 	_ = m.saveLedgerLocked()
 	latency := int64(max(0, now.Sub(e.CreatedAt).Seconds()))
@@ -1854,13 +1959,13 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	now := m.now()
 	aliases := m.targetAliasesLocked(target)
 	for _, e := range m.state.Entries {
-		if e.State == "acked" || e.ReplayInbound == nil || e.heldByGcQueue(now) {
+		if e.State == "acked" || e.ReplayInbound == nil {
 			continue
 		}
 		if !m.entryMatchesTargetLocked(e.TargetSession, aliases) {
 			continue
 		}
-		if e.hasAttempt(incarnationKey) {
+		if e.given(incarnationKey) || m.waitsLocked(e, incarnationKey, now) {
 			continue
 		}
 		if e.NextRetryAt.IsZero() || !now.Before(e.NextRetryAt) {
@@ -1870,9 +1975,81 @@ func (m *ackedDeliveryManager) hasDuePendingForIncarnation(target, incarnationKe
 	return false
 }
 
-func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, canonicalSession, incarnationKey string) {
+// keptTranscript is the transcript of one conversation, read: the one that gc serves,
+// or the file of one that is over.
+type keptTranscript struct {
+	name    string
+	entries []json.RawMessage
+	info    transcriptConversationInfo
+	over    bool
+}
+
+// copyOf looks for a line in a transcript. counts says that a copy there settles it.
+// left is the last one that a tool hook gave to the conversation on its way out, which
+// finished no turn since (unfinished). A queued prompt still counts by itself (README,
+// "One order is left open"). Once the conversation is over, no copy there counts: only
+// an answer does (answered).
+func (t keptTranscript) copyOf(probes []inboundJournalRecord) (counts bool, left *ackedLeftCopy) {
+	for _, probe := range probes {
+		for idx, raw := range t.entries {
+			proof, kind, conv := ingestionEntryProof(raw, probe)
+			if proof == nil {
+				continue
+			}
+			if !t.over && (kind != toolContextEntry || !t.info.unfinished(kind, conv, idx)) {
+				return true, nil
+			}
+			if left == nil || left.GivenAt.Before(proof.Timestamp) {
+				left = &ackedLeftCopy{Conversation: t.name, GivenAt: proof.Timestamp}
+			}
+		}
+	}
+	return false, left
+}
+
+// ackAnswered is the ack of a line that the conversation on its way out answered.
+const ackAnswered = "answered"
+
+// answered reports whether a conversation that is over answered the line, by the rule
+// of the other roads (ended_conversation.go).
+func (t keptTranscript) answered(e *ackedDeliveryEntry, probes []inboundJournalRecord) bool {
+	return answeredAfter(t.entries, func(entry json.RawMessage) bool {
+		return slices.ContainsFunc(probes, func(probe inboundJournalRecord) bool { return ingestionProof(entry, probe) != nil })
+	}, [][]string{{e.MessageTS, e.ThreadTS}})
+}
+
+// repliedOnRecord reports whether the conversation that took the line along replied to
+// it in Slack, by the session's reply on record in the line's thread. The pack's command
+// names no incarnation. So the time says whose reply it is: that conversation had the
+// line, and the next one had not begun. A reply that names its incarnation has a rule
+// of its own (AckFromSessionAct).
+func (m *ackedDeliveryManager) repliedOnRecord(e *ackedDeliveryEntry, left *ackedLeftCopy, names []string) bool {
+	if left == nil || m.cfg.inboundJournal == nil {
+		return false
+	}
+	return slices.ContainsFunc(names, func(name string) bool {
+		proof, _, err := m.cfg.inboundJournal.sessionActProof(inboundJournalRecord{Channel: e.Channel, MessageTS: e.MessageTS, ThreadTS: e.ThreadTS,
+			CanonicalSessionID: name, StartedAt: left.GivenAt, DeliveredAt: left.GivenAt},
+			func(act ingestionSessionAct) bool {
+				return act.Kind == "reply" && act.IncarnationKey == "" && !act.Timestamp.Before(left.GivenAt) &&
+					(left.Next.IsZero() || act.Timestamp.Before(left.Next))
+			})
+		return err == nil && proof != nil
+	})
+}
+
+// verifyRenderedTranscripts acks the lines that the target's transcript shows, and
+// those that a conversation on its way out answered in Slack. It notes the copies
+// that such a conversation takes along without an answer. It returns the
+// lines that this pass does not post: those copies still stand there, or the next
+// conversation began only now, and the incarnation was read before that.
+func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, canonicalSession, incarnationKey string) (leaving map[string]bool) {
 	m.mu.Lock()
 	aliases := m.targetAliasesLocked(canonicalSession)
+	before := "" // the target's conversation at the last look
+	if tr := m.findTrackLocked(canonicalSession); tr != nil {
+		before = tr.Conversation
+	}
 	var unacked []*ackedDeliveryEntry
 	for _, e := range m.state.Entries {
 		if e.State == "acked" || e.PayloadSHA256 == "" {
@@ -1887,7 +2064,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	}
 	m.mu.Unlock()
 	if len(unacked) == 0 {
-		return
+		return leaving
 	}
 	o := &ingestionObserver{cfg: m.cfg, now: m.now}
 	fetchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1895,14 +2072,26 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	// A later failure or page limit cannot invalidate proof on those pages.
 	rawMsgs, _ := o.fetchTranscript(fetchCtx, canonicalSession)
 	cancel()
-	if len(rawMsgs) == 0 {
-		return
+	if len(rawMsgs) == 0 && before == "" {
+		return leaving
 	}
 	provider := m.cfg.provider
 	if provider == "" {
 		provider = "slack"
 	}
-	var matchedIDs []string
+	info := analyzeTranscript(rawMsgs)
+	present := info.convID // "" when gc serves none: the one before may be over or not
+	served := keptTranscript{name: present, entries: rawMsgs, info: info}
+	var ended []keptTranscript // of the conversation at the last look, when it is over
+	if before != "" && before != present {
+		for _, entries := range endedConversation(m.cfg.claudeProjectsDir, before) {
+			ended = append(ended, keptTranscript{name: before, entries: entries, over: true})
+		}
+	}
+	leaving = map[string]bool{}
+	begun := map[string]bool{} // the next conversation is seen for the first time
+	left := map[string]*ackedLeftCopy{}
+	acks := map[string]string{} // the kind of each
 	for _, e := range unacked {
 		r := inboundJournalRecord{
 			Provider:       provider,
@@ -1915,22 +2104,71 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 			StartedAt:      e.CreatedAt,
 			DeliveredAt:    e.lastAttemptTime(),
 		}
-		for _, raw := range rawMsgs {
-			if proof := ingestionProof(raw, r); proof != nil {
-				matchedIDs = append(matchedIDs, e.DeliveryID)
-				break
+		// A copy that went to the target alone has a text of its own.
+		probes, direct := []inboundJournalRecord{r}, r
+		direct.ProofKind = "session"
+		for _, sha := range append(m.cfg.inboundRecovery.copiesFor(e.Channel, e.MessageTS, aliases), e.DirectSHA256...) {
+			direct.PayloadSHA256 = sha
+			probes = append(probes, direct)
+		}
+		counts, copied := served.copyOf(probes)
+		if counts {
+			acks[e.DeliveryID] = "rendered_transcript"
+			continue
+		}
+		leaving[e.DeliveryID] = copied != nil
+		if copied == nil {
+			copied = e.Left
+		}
+		for _, kept := range ended { // the copy came and went between two looks
+			if copied == nil {
+				_, copied = kept.copyOf(probes)
 			}
 		}
-	}
-	if len(matchedIDs) == 0 {
-		return
+		// The conversation ends with its incarnation, also before gc serves the next one.
+		// If it is resumed, the next look finds the copy there and takes this back.
+		anew := len(e.Attempts) > 0 && !e.hasAttempt(incarnationKey)
+		if copied != nil && copied.Next.IsZero() && copied.Conversation != present && (present != "" || anew) {
+			over := *copied
+			if over.Next = info.earliestTS; over.Next.IsZero() {
+				over.Next = m.now()
+			}
+			copied, begun[e.DeliveryID] = &over, true
+		}
+		if copied != nil {
+			left[e.DeliveryID] = copied
+		}
+		// While gc serves no transcript, or the old one to a new incarnation, a reply can be
+		// the next conversation's. The first look at that one knows when it began.
+		unclear := copied != nil && copied.Next.IsZero() && (present == "" || anew)
+		if (!unclear && m.repliedOnRecord(e, copied, aliases)) || slices.ContainsFunc(ended, func(kept keptTranscript) bool { return kept.answered(e, probes) }) {
+			acks[e.DeliveryID] = ackAnswered
+		}
 	}
 	m.mu.Lock()
 	now := m.now()
-	flipped := false
-	for _, id := range matchedIDs {
+	flipped, noted := false, false
+	if tr := m.findTrackLocked(canonicalSession); tr != nil && present != "" && tr.Conversation != present {
+		tr.Conversation, noted = present, true
+	}
+	for id, copied := range left {
+		e := m.state.Entries[id]
+		if e == nil || e.State == "acked" || copied.GivenAt.Before(e.ReplayedAt) {
+			continue
+		}
+		if copied.Conversation == present || (begun[id] && e.hasAttempt(incarnationKey)) {
+			leaving[id] = true
+		}
+		if e.Left == nil || *e.Left != *copied {
+			e.Left, noted = copied, true
+		}
+	}
+	if noted {
+		_ = m.saveLedgerLocked()
+	}
+	for id, kind := range acks {
 		if e, ok := m.state.Entries[id]; ok {
-			_, fl := m.ackEntryLocked(e, incarnationKey, "rendered_transcript", now)
+			_, fl := m.ackEntryLocked(e, incarnationKey, kind, now)
 			if fl {
 				flipped = true
 			}
@@ -1940,6 +2178,7 @@ func (m *ackedDeliveryManager) verifyRenderedTranscripts(ctx context.Context, ca
 	if flipped && m.onHealthFlip != nil {
 		m.onHealthFlip(ctx)
 	}
+	return leaving
 }
 
 func (m *ackedDeliveryManager) refreshHealthLocked(now time.Time) (flipped bool) {

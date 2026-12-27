@@ -8,7 +8,8 @@ Shows the WhatsApp door's state without secrets, message text or full phone
 numbers: whether the city is enrolled (a 401 from the gateway stops polling),
 the gateway link (held or poll, state, reason, last wake and reconnect count),
 the last poll, the inbound entries in flight by state and the acks owed, the
-dead letters, every terminal hold by rid (resolve with `gc whatsapp inbound
+dead letters and when the newest was given up (`gc whatsapp inbound show` lists
+them), every terminal hold by rid (resolve with `gc whatsapp inbound
 resolve`), every restore gap by conversation (clear with `gc whatsapp inbound
 clear-gap`), and per bound conversation (last four digits) the window's close time and
 the window-keeper's state: consent, the day's update raised or not, the marks

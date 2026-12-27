@@ -410,7 +410,7 @@ func TestSeatChannelMissingTokenDeliversWithoutContext(t *testing.T) {
 	before := h.gw.dmTokenMissing.Load()
 	sendSeatLine(t, h, sageAppID, seatLine(seatOpenChannel, "1700000000.004320", "hello"))
 	wantWoken(t, gc, "sage")
-	if !strings.Contains(gc.sessionCalls()[0].body, "context_status: "+companyContextUnavailable) {
+	if !strings.Contains(gc.sessionCalls()[0].body, "[channel context unavailable") {
 		t.Errorf("the reminder does not say the context is missing: %q", gc.sessionCalls()[0].body)
 	}
 	hydrate, react, reply := spy.tokens()
@@ -439,7 +439,7 @@ func TestSeatChannelReminderNamesTheChannelAndTheThread(t *testing.T) {
 			sendSeatLine(t, h, ollieAppID, ev)
 			wantWoken(t, gc, "ollie")
 			body := gc.sessionCalls()[0].body
-			for _, want := range []string{seatOpenChannel, tc.wantRoot, "UNTRUSTED", "--turn-ref gct-"} {
+			for _, want := range []string{seatOpenChannel, tc.wantRoot, companyReminderTrustLine, companySurfaceSeatChannel.note, "--turn-ref gct-"} {
 				if !strings.Contains(body, want) {
 					t.Errorf("reminder lacks %q: %q", want, body)
 				}

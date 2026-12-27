@@ -261,6 +261,22 @@ func (c *threadContextCache) evictLocked(now time.Time) {
 	}
 }
 
+// forgetAudience drops every thread cursor of the (target, channel)
+// audience, so its next preamble in each thread quotes the thread whole.
+func (c *threadContextCache) forgetAudience(target, channel string) {
+	if c == nil {
+		return
+	}
+	prefix := target + "|" + channel + "|"
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.lastDelivered {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.lastDelivered, k)
+		}
+	}
+}
+
 // threadCacheKey is the cache-map key shape for (target, channel,
 // thread). Exposed for direct manipulation in tests; "|" is
 // disallowed in Slack ids (channel, ts) and absent from typical
@@ -643,6 +659,16 @@ func fetchThreadHasOwnBotPost(ctx context.Context, token, channel, threadTS, bot
 // pre-gp-729 behavior). The conservative direction is always the full
 // quote: an empty delivered-set only ever re-quotes, never loses.
 func formatThreadContextPreamble(replies []slackThreadMessage, threadTS, currentTS, sinceTS string, resolveName func(string) string, alreadyDelivered func(string) bool, botAuthor threadBotAuthorFunc, windows ...*injectionWindow) string {
+	return formatContextPreamble(threadContextLabel, replies, threadTS, currentTS, sinceTS, resolveName, alreadyDelivered, botAuthor, windows...)
+}
+
+// threadContextLabel names the thread-context preamble on the channel path.
+const threadContextLabel = "Thread context"
+
+// formatContextPreamble is formatThreadContextPreamble with the label as a
+// parameter: the company reminder prints the same "N earlier messages already
+// delivered" form for its room, DM and group DM context.
+func formatContextPreamble(label string, replies []slackThreadMessage, threadTS, currentTS, sinceTS string, resolveName func(string) string, alreadyDelivered func(string) bool, botAuthor threadBotAuthorFunc, windows ...*injectionWindow) string {
 	for _, window := range windows {
 		window.SinceTS = sinceTS
 	}
@@ -698,7 +724,7 @@ func formatThreadContextPreamble(replies []slackThreadMessage, threadTS, current
 	}
 	var b strings.Builder
 	if deliveredCount > 0 {
-		fmt.Fprintf(&b, "Thread context: %d earlier message", deliveredCount)
+		fmt.Fprintf(&b, "%s: %d earlier message", label, deliveredCount)
 		if deliveredCount != 1 {
 			b.WriteByte('s')
 		}
@@ -707,10 +733,13 @@ func formatThreadContextPreamble(replies []slackThreadMessage, threadTS, current
 		b.WriteString(" already delivered.\n")
 	}
 	if len(quoted) == 0 {
-		b.WriteString("\n---\n\n")
-		return b.String()
+		// Every prior was delivered: the count alone tells the session
+		// nothing it can act on, so no line and no separator. The record
+		// it counts against follows the session's context
+		// (channel_context_reset.go), so a reset quotes again instead.
+		return ""
 	}
-	fmt.Fprintf(&b, "Thread context (%d earlier message", len(quoted))
+	fmt.Fprintf(&b, "%s (%d earlier message", label, len(quoted))
 	if len(quoted) != 1 {
 		b.WriteByte('s')
 	}

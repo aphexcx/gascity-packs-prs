@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -eu
 
+# A second account's service has its files where gc says. These name the first
+# account's, when the supervisor's own environment holds them.
+if [ "${GC_SERVICE_NAME:-gchat}" != gchat ]; then
+    unset GC_GCHAT_ADAPTER_ENV GCHAT_STATE_FILE GCHAT_MEDIA_DIR
+fi
+
 if [ -n "${GC_GCHAT_ADAPTER_ENV:-}" ]; then
     env_file=$GC_GCHAT_ADAPTER_ENV
 elif [ -n "${GC_SERVICE_SECRETS_DIR:-}" ]; then

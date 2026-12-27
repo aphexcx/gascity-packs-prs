@@ -53,6 +53,18 @@ were posted on both beads.
 - City side, all under Authorization: Bearer <credential> (401 on unknown or revoked; the credential is compared by sha256): POST /v1/enroll {code, name} with NO bearer mints a city and ONE credential for a live enrollment code and returns {city_id, credential} once (the code is then used); POST /v1/invites returns {code, expires_at} (6 digits, 24 hours, one live code per city at a time); GET /v1/inbox?after=<id>&limit=<1..200> returns the city's unacknowledged deliveries with id greater than after, oldest first, as {deliveries:[{id, received_at, kind: message|status|joined, wa_id, profile_name, message}], cursor} with cursor the last id in the page (after omitted returns the oldest unacknowledged, so a restarted box re-reads everything it never acknowledged; within one process the box skips ids it already holds in flight); POST /v1/inbox/ack {ids:[...]} deletes exactly the listed deliveries' bodies and no other, never a cumulative position, because the box delivers on independent per-sender chains and one sender's later delivery can be confirmed before another sender's earlier one (the city acks an id only on terminal success, gc's delivered receipt on the first response or read back later, or on the box's dead-letter transition, a repost bound reached, no_route (the marked copy's included), a second doubt or bead B's 24-hour pending deadline, the envelope then on the box's disk, or on the operator's resolution of a terminal hold (gc's pending with terminal true, which bead B never replays and never acks on its own: that delivery stays held here, returned by every poll, until the resolution's ack or this retention); never on a pending receipt before that deadline, bead B's rule; until then the gateway holds the delivery and every poll returns it again; bead B's deadline runs from its first post and this retention from receipt, so on an ordinary day the body is still here when that ack arrives, and an ack for an id the cron already deleted is a no-op, never an error); POST /v1/send {to, idempotency_key, type: text|reaction|template, text?, reaction?{message_id, emoji}, template?{name, language, params[]}} sends through Meta's Graph API only when `to` is bound to THIS city (403 otherwise), answers {message_id} and the SAME answer again for a repeated idempotency_key without a second Meta call, refuses a text or reaction outside the phone's window with 422 {error: window_closed}, and never refuses a template on the window (a template is the only send allowed outside it and does not open or extend it); POST /v1/read {message_id} marks read with the typing indicator; GET /v1/window returns {windows:[{conversation_id, last_inbound_at, window_closes_at}]} for every phone bound to THIS city (conversation_id the wa_id; a group id when Groups land), window_closes_at = last_inbound_at + 24 hours - the 120-second margin, the same arithmetic window.ts applies to a send so the box and the gateway never disagree on whether a send will be refused, both null for a phone that has never written, no profile name and no body (the window-keeper of the design's section of that name reads it once a minute; only an inbound customer message moves it, never a send of any type); GET /v1/media/<media_id> streams the bytes with Meta's mime type for a media id that was delivered to THIS city (404 otherwise), minting the URL from Meta and fetching with the token; GET /healthz {ok, pending_total, last_webhook_at} with no body text and no numbers of phones.
 - Operator side under Authorization: Bearer <ADMIN_TOKEN>: POST /v1/admin/enroll-codes {city_name} returns {code, expires_at} (the mayor's hand mints one per city); GET /v1/admin/cities lists cities with counts, never phone numbers in clear (last four digits only).
 
+### Changed since: what the gateway says to a person (gp-s0eb8)
+
+The contract above keeps the words it was agreed with. Three things in its first item read
+differently now. No route and no field changed, and a box is handed a joined person's code as bare
+digits, as before.
+
+- **The welcome** is "You're connected to <city name>'s AI super employee. Say hi."
+- **The canned line** is "This is Dynasty Computer. To connect, send the six-digit code from your
+  page: press Get my code there." `DISPLAY_NAME` gives the first word of the name.
+- **A code that did not join has an answer of its own**, in place of the canned line, and a code may
+  be written with a space or a dash between its halves ("Beyond the contract", below).
+
 ### Readings of what the contract leaves unstated
 
 These readings were posted as bead comments on gp-nn90 and gp-9hf1 on 2026-11-04 (the first
@@ -69,7 +81,8 @@ changes a route or a field.
    - `message`: Meta's `messages[]` object exactly as received (its `id` is the wamid).
    - `status`: Meta's `statuses[]` object exactly as received (its `id` is the outbound wamid, and
      a failed status carries `errors[]`).
-   - `joined`: the invite text's Meta `messages[]` object.
+   - `joined`: the invite text's Meta `messages[]` object, its `text.body` the bare six digits
+     however the person wrote them (gp-s0eb8): the box finds the invite's own settings by them.
 
    `profile_name` is null on a status.
 3. **Ack.** `POST /v1/inbox/ack {ids: [1..500 positive integers]}` answers `200 {ok: true}`. It
@@ -422,8 +435,9 @@ What the gateway does:
      still be in flight. Such a message hears nothing, because the gateway sends only to user ids,
      and it is counted as `unrouted_messages`.
    - **No adoption.** A user id no binding answers to is a stranger's. Its live invite code binds;
-     any other text, a six-digit typo included, hears the canned line and reaches no city. A row
-     never gains or swaps a user id, except by a notice's link.
+     any other text reaches no city: a code that does not bind, a six-digit typo included, is
+     answered as such (rule 6), and an ordinary text hears the canned line. A row never gains or
+     swaps a user id, except by a notice's link.
    - **A known user id's message that no span holds** reaches no city, hears nothing and is counted
      as `unrouted_messages`, once for each delivery Meta makes of it. That is a message stamped
      before its binding's invite text, after the notice that replaced its id, or at or before the
@@ -491,13 +505,15 @@ What the gateway does:
    retry. That message is a stranger's: it hears the canned line and is not delivered. Once the
    notice lands, the owner's next message reaches their city. An invite code texted in that window
    binds a second owner row, and the notice then links nothing.
-6. **Strangers** are keyed by their user_id. This covers the canned line once per 7 days and the 5
-   code attempts a day. A message naming no user id hears nothing and counts no attempt.
+6. **Strangers** are keyed by their user_id. This covers the canned line once per 7 days, the 5
+   code attempts a day and the answer to a code that did not join. One text gets one answer at most.
+   A message naming no user id hears nothing and counts no attempt.
 7. **Sends go to a user id** (gp-lv49; the design note's point 3). `POST /v1/send`'s `to` names one
    of the city's owners by its `conversation_id`, its current `user_id`, or a number it shows (rule
    3). Whatever `to` named, the gateway sends to the owner's current user_id, byte for byte in
    Meta's `recipient`: a number can change hands without the gateway seeing it, and a user id
-   cannot. The gateway's own welcome and canned line go to the user id too. An owner with no
+   cannot. The gateway's own lines (the welcome, the canned line, a code's answer) go to the user
+   id too. An owner with no
    user_id (PR 73's binding by number alone) has no address, and a send to it answers
    `403 not_bound`.
 
@@ -588,18 +604,36 @@ These rules add to the contract without changing a route or a field. Each has it
   (`stale_messages`). That is longer than any dedup row lives, so it could otherwise be a second
   delivery of something already acknowledged. Meta's own retries stop at 7 days (Meta's webhooks
   page, cited at "Business-scoped user ids", rule 5, "The horizon").
-- **Invite-code attempts.** A stranger may text 6-digit codes 5 times a day. The sixth is not
-  bound even by a live code, and a Meta redelivery of any attempt is not a second attempt, however
-  the redeliveries interleave: A, B, A, B, A is two attempts (gp-0g2s). The gateway keeps each
-  counted text's wamid for 8 days, as long as Meta may redeliver it. Codes
-  are checked against the time Meta stamped the text, so a code texted while live still binds on
-  a redelivery after its expiry. The residual risk is many WhatsApp accounts guessing in parallel:
-  each live code is one in a million per guess, and a code lives 24 hours.
+- **What counts as an invite code** (gp-s0eb8). A stranger's text that is six digits and nothing
+  else. One space, no-break space or dash may stand between the third and the fourth, because a
+  page shows a code in two halves and people copy it as it stands. White space and invisible
+  direction marks may stand around it. A longer number, two codes or a code inside a sentence is an
+  ordinary text.
+- **Invite-code attempts.** A stranger may text such codes 5 times a day, the 24 hours from the
+  first. A fifth that does not bind locks codes for the rest of that day: none binds, a live one
+  included. A text is decided once, by its wamid. A Meta redelivery of any attempt is not a second
+  attempt, however the redeliveries interleave (A, B, A, B, A is two attempts, gp-0g2s), and it
+  does not bind what its first delivery did not. The gateway keeps each code text's wamid for 8
+  days, as long as Meta may redeliver it. Codes are checked against the time Meta stamped the text,
+  so a code texted while live still binds after its expiry when no earlier delivery of it was
+  stored. The residual risk is many WhatsApp accounts guessing in parallel: each live code is one
+  in a million per guess, and a code lives 24 hours.
+- **A code that did not join is answered** (gp-s0eb8), once per wamid, so Meta's redelivery is not
+  a second answer. Attempts 1 to 4 hear "That code didn't work. Press Get my code on your page once
+  more and send the six digits it shows. A new code replaces the old one, and each lasts a day."
+  The fifth hears "That was too many tries from this phone. Codes work again 24 hours after your
+  first try. Until then, please ask the person who set this up for you." A code sent while codes are
+  locked hears that same line, at most once an hour from the last time it was told
+  (`unknown_senders.last_code_wamid` names the text that was). Any other text hears nothing until
+  the day is over, the canned line included: it would ask for a code that cannot bind. A code text
+  never hears the canned line and never uses up its once in 7 days. A redelivery of a code that did
+  join is not answered. The answer is best effort, like the welcome: a send Meta refuses is counted
+  (`code_answer_failed`) and not repeated, and one lost between the write and the send is neither.
 - **Sends Meta never confirmed.** See `outcome_unknown` above. Only Meta's explicit refusal frees
   a key for a retry.
 - **Batches.** A payload is written in D1 batches of at most 400 statements, cut only between
   messages. One message's bind, code, joined row and delivery always commit together. On a later
-  batch's failure the earlier batches stand (their welcomes and canned lines still go), and Meta's
+  batch's failure the earlier batches stand (their texts are still answered), and Meta's
   redelivery writes only the rest.
 - **Body limits.** Request bodies are read as a stream and abandoned at the cap: 1.9 MB for
   Meta's webhook, 256 KB for a city's call. That holds whether or not the request declared a
@@ -860,7 +894,8 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   Each city carries its owner count (`phones`), the last four digits of the number each owner
   shows ("Business-scoped user ids", rule 3; `id` for an owner that shows none), its held
   deliveries and its live credentials. The gateway's counters follow: dropped_wrong_number,
-  orphaned_statuses, stale_messages, welcome_failed, canned_failed, unrouted_messages (a message
+  orphaned_statuses, stale_messages, welcome_failed, canned_failed, code_answer_failed (the
+  gateway's own lines that Meta did not take), unrouted_messages (a message
   that reached no city and is no stranger's: one naming no user id, a known id's message no span
   held, a notice no binding answers to) and notices_without_previous_id (a number change Meta sent
   without the old id: that owner needs a new invite). The webhook log line counts unrouted
@@ -948,7 +983,7 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   other mark (a stranger's number, an unbound owner's, one a notice cleared) is deleted 8 days
   after its stamp. A stranger's number beside its user id is kept nowhere else.
 - **Orphan statuses** (a status no send has recorded) are pruned after one day. The gateway's own
-  welcome and canned lines leave theirs there.
+  lines leave theirs there.
 - **Codes and keys.** Spent and expired invite codes are pruned 7 days after expiry, enrollment
   codes 30 days after, and send idempotency keys after 30 days.
 - **Owners** (the phones table: the `conversation_id`, which is the owner's user id at the bind or,
@@ -959,7 +994,8 @@ Admin calls carry `Authorization: Bearer $ADMIN_TOKEN`.
   number, a user_id, a username, a profile name, a code, a token, a secret or an error's message.
   Three tests check every line against those values:
   - "no log line carries a phone number, a message body, a token or a secret" drives the
-    gateway's logging paths: a bind, a message, a stranger, sends refused by Meta (with a phone in
+    gateway's logging paths: a bind, a message, a stranger, a wrong code (its answer refused by
+    Meta, with the phone and the code in Meta's error text), sends refused by Meta (with a phone in
     Meta's error text), by `not_bound` and by `window_closed`, an `outcome_unknown` send, a bad
     signature and a failed D1 write.
   - "the Worker entry's own console lines" drives `src/index.ts` itself: a webhook, a refused

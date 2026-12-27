@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"slices"
 	"sync"
 	"time"
@@ -123,6 +124,22 @@ func (h *seatLineHold) leave(woke bool) {
 		h.line.roads = slices.DeleteFunc(h.line.roads, func(o *seatLineHold) bool { return o == h })
 	}
 	close(h.done)
+}
+
+// letGo reports a road that was left without reaching the session. One that goes
+// on with the line asks for it again.
+func (h *seatLineHold) letGo() bool {
+	if h == nil {
+		return false
+	}
+	h.ledger.mu.Lock()
+	defer h.ledger.mu.Unlock()
+	select {
+	case <-h.done:
+		return !h.woke
+	default:
+		return false
+	}
 }
 
 // seatHoldPoll is how often a followed hold asks whether it has ended.
@@ -251,4 +268,31 @@ func (g *companyGateway) holdOverlaySeats(origin ReceiptOrigin, overlay []WakeTa
 		kept, holds = append(kept, w), append(holds, h)
 	}
 	return kept, holds
+}
+
+// takeSeatLine holds the line for the mention-only lane against the seat's own
+// copy. false: that copy has the line, and the lane is done with it.
+func (t *mentionOnlyTarget) takeSeatLine(cfg config, inbound externalInboundMessage) (mine bool) {
+	channel, ts := inbound.Conversation.ConversationID, inbound.ProviderMessageID
+	t.seatHold, mine = cfg.companyGateway.holdSeatLine(inbound.Conversation.AccountID, channel, ts, t.binding.identifiers())
+	if !mine {
+		log.Printf("mention-only: session=%s chan=%s ts=%s heard this line on its own app — skipped",
+			t.binding.SessionID, channel, ts)
+	}
+	return mine
+}
+
+// shareSeatLine tells the seat's own copy how it stands with a line that the
+// mention-only lane keeps open, for a day at most. gc typed it: the seat has it,
+// and the lane sees to it that a turn is given it. gc took nothing of it, or
+// nobody could say for seatRoadLimit: the own copy may go first, and the lane
+// asks for the line again before its next step.
+func (t *mentionOnlyTarget) shareSeatLine(p mentionOnlyPost) {
+	switch {
+	case t.seatHold == nil:
+	case t.open.typed():
+		t.seatHold.leave(true)
+	case (p.refused && p.detail != companyDetailBehindOlderLine) || time.Since(t.seatHold.since) > seatRoadLimit:
+		t.seatHold.leave(false)
+	}
 }
