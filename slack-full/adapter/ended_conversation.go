@@ -193,19 +193,21 @@ func answeredAfter(entries []json.RawMessage, given func(entry json.RawMessage) 
 				} else if len(blocks) == 1 && didNotLeave(calls, e.ToolUseResult) {
 					delete(leaving, b.ToolUseID)
 				}
-				calls = slices.DeleteFunc(calls, func(c shellCall) bool { return !answersInSlack(c) })
-				if b.IsError || len(calls) == 0 || len(slackTookIt.FindAll(b.Content, -1)) < len(calls) {
-					continue
-				}
-				open = slices.DeleteFunc(open, func(names []string) bool {
-					return slices.ContainsFunc(names, func(name string) bool {
-						return name != "" && slices.ContainsFunc(calls, func(c shellCall) bool {
-							return slices.ContainsFunc(c.words, func(word string) bool { return word == name || strings.HasSuffix(word, "="+name) })
+				for _, zsh := range []bool{false, true} { // each reading of the command by itself
+					answers := slices.DeleteFunc(slices.Clone(calls), func(c shellCall) bool { return c.zsh != zsh || !answersInSlack(c) })
+					if b.IsError || len(answers) == 0 || len(slackTookIt.FindAll(b.Content, -1)) < len(answers) {
+						continue
+					}
+					open = slices.DeleteFunc(open, func(names []string) bool {
+						return slices.ContainsFunc(names, func(name string) bool {
+							return name != "" && slices.ContainsFunc(answers, func(c shellCall) bool {
+								return slices.ContainsFunc(c.words, func(word string) bool { return word == name || strings.HasSuffix(word, "="+name) })
+							})
 						})
 					})
-				})
-				if len(open) == 0 {
-					return true
+					if len(open) == 0 {
+						return true
+					}
 				}
 			}
 		}

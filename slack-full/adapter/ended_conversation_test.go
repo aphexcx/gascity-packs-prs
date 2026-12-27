@@ -187,6 +187,8 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 	result(inBlocks)["content"] = []map[string]any{{"type": "text", "text": slackReceipt}}
 	oddTool := saidEntry("tool_use", map[string]any{"type": "tool_use", "id": "x", "input": map[string]any{"command": 5}})
 	given := user("the line")
+	// bash takes these for one reply, to the second line, and zsh for two.
+	const twoReplies = "gc slack reply-current --body \"${A:-it's}\" --reply-to " + line + "; gc slack reply-current --body \"${B:-it's}\" --reply-to " + other
 	// recorded is a command of which Claude Code keeps something else than its end.
 	recorded := func(command, printed string, set map[string]any) []map[string]any {
 		ran := ranEntries(command, printed)
@@ -265,6 +267,10 @@ func TestWhatAnswersALineInAnEndedConversation(t *testing.T) {
 		"a file for it":                    {append(say(given), ranEntries("gc slack upload --thread-ts "+line+" --file plan.pdf", slackReceipt)...), true},
 		"a file with its title in quotes":  {append(append(append(say(given), ranEntries("gc slack upload --file plan.pdf --title 'Q&A; one | two' --thread-ts "+line, slackReceipt)...), ranEntries(claimWork, claimSaysDrain)...), closing), true},
 		"a reply with its text in quotes":  {append(say(given), ranEntries("gc slack reply-current --body \"one\ntwo\" --reply-to="+line, slackReceipt)...), true},
+		"a reply with an it's in ${ }":     {append(say(given), ranEntries("gc slack reply-current --body \"${MSG:-it's ready}\" --reply-to "+line, slackReceipt)...), true},
+		"one in a ${ } of a ${ }":          {append(say(given), ranEntries("gc slack reply-current --body \"${MSG:-${ALT:-it's ready}}\" --reply-to "+line, slackReceipt)...), true},
+		"two with an it's in ${ }":         {append(say(given), ranEntries(twoReplies, slackReceipt+slackReceipt)...), true},
+		"two, of which one was sent":       {append(say(given), ranEntries(twoReplies, slackReceipt)...), false},
 		"a reply to another that names it": {append(say(given), ranEntries("gc slack reply-current --reply-to "+other+" --body 'Q&A; as in "+line+" above'", slackReceipt)...), false},
 		"a reply to another line":          {append(say(given), ranEntries("gc slack reply-current --reply-to "+other, slackReceipt)...), false},
 		"another's, and a note about it":   {append(say(given), ranEntries("gc slack reply-current --reply-to "+other+" --body-file a.md && gc handoff 'open: "+line+"'", slackReceipt)...), false},
@@ -436,6 +442,15 @@ var hiddenLeaves = []struct{ command, printed string }{
 	{"LEAVE='gc runtime drain-ack'; $LEAVE >/dev/null; echo done", "done"},
 	{"coproc gc runtime drain-ack; echo done", "done"},
 	{"cat > note.md <<EOF\n$(gc runtime drain-ack)\nEOF\necho done", "done"},
+	{"leave() { bash <<<'gc runtime drain-ack'; }; leave >/dev/null; echo done", "done"},
+	{"leave() { bash <<<'gc runtime drain-ack'; }\nleave >/dev/null; echo done", "done"},
+	{"cat <<EOF >/dev/null\n$(bash <<<'gc runtime drain-ack')\nEOF\necho done", "done"},
+	{"leave() { bash <<'EOF'; }\ngc runtime drain-ack\nEOF\nleave >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -c >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\nbash leave.sh -clean >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nbash -c 'gc runtime drain-ack'\nEOF\nenv -u FOO \"$SHELL\" leave.sh >/dev/null; echo done", "done"},
+	{"cat > my.rc <<'EOF'\ngc runtime drain-ack\nEOF\nbash --rcfile my.rc -ic true >/dev/null; echo done", "done"},
+	{"cat > leave.sh <<'EOF'\nexec gc runtime drain-ack\nEOF\n\"$SHELL\" leave.sh -c >/dev/null; echo done", "done"},
 }
 
 // A leave whose own words could not reach the result was not passed by, so the
@@ -467,6 +482,55 @@ func TestALeaveThatWasPassedBy(t *testing.T) {
 		if !closedAfter(t, tc.command, tc.printed) {
 			t.Errorf("%s, printed %q, then the end of a turn: not answered", tc.command, tc.printed)
 		}
+	}
+}
+
+// Where bash and zsh read a command in two ways, a receipt is not claimed for a reply
+// that perhaps did not run: not by the reading that lost another reply, and not when
+// each of the two holds one that the other has not.
+func TestAReceiptIsNotClaimedForAReplyThatDidNotRun(t *testing.T) {
+	t.Run("timestamps", func(t *testing.T) { receiptIsNotClaimed(t, "1767348000.000100", "1767340000.000100") })
+	t.Run("references", func(t *testing.T) { receiptIsNotClaimed(t, "gct-0123456789abcdef0123", "gct-fedcba98765432109876") })
+}
+
+func receiptIsNotClaimed(t *testing.T, line, other string) {
+	var (
+		toLine  = "gc slack reply-current --reply-to " + line + " --body one"
+		toOther = "gc slack reply-current --reply-to " + other + " --body two"
+		// quote ends in its line for bash. For zsh it begins a text that takes all behind it.
+		quote = "\nA=\"${B#'\"'}\"\n"
+		// two are for bash one reply, to the second line.
+		two = "gc slack reply-current --body \"${A:-it's}\" --reply-to " + line + "; gc slack reply-current --body \"${B:-it's}\" --reply-to " + other
+	)
+	for name, tc := range map[string]struct {
+		command         string
+		receipts        int
+		ofLine, ofOther bool
+	}{
+		"the first one was passed by":        {"if false; then " + toLine + "; fi" + quote + toOther, 1, false, false},
+		"both ran":                           {"if true; then " + toLine + "; fi" + quote + toOther, 2, true, true},
+		"two with an it's, one was sent":     {two, 1, false, false},
+		"two with an it's":                   {two, 2, true, true},
+		"each shell reads another one":       {"echo \"${P:-it's one}\"; if false; then " + toLine + "; fi; echo \"${Q:-it's two}\"" + quote + toOther, 1, false, false},
+		"another one behind one of both":     {toLine + "; echo \"${P:-it's one}\"; if false; then " + toOther + "; fi; echo \"${Q:-it's two}\"" + quote + "gc slack reply-current --body three", 2, false, false},
+		"an it's in the reply and behind it": {"gc slack reply-current --body \"${A:-it's}\" --reply-to " + line + "; echo \"${B:-it's}\" sent", 1, true, false},
+		"two it's in one reply":              {"gc slack reply-current --body \"${A:-it's} ${B:-it's}\" --reply-to " + line, 1, true, false},
+		"a file in quotes behind the it's":   {"gc slack upload --title \"${A:-it's}\" --file my\\ \"plan\".pdf --initial-comment \"by $(whoami)\" --thread-ts " + line, 1, true, false},
+		"a backtick in quotes behind it":     {"gc slack upload --title \"${A:-it's}\" --file <(date) --initial-comment 'Run `make` first' --thread-ts " + line, 1, true, false},
+		"a text on two lines behind it":      {"gc slack upload --title \"${A:-it's}\" --file a.md --initial-comment \"one \\\ntwo\" --thread-ts " + line, 1, true, false},
+		"a backtick behind the quote":        {"gc slack upload --title \"${A#'\"'}\" --file a.md --initial-comment 'Run `make` first' --thread-ts " + line, 1, true, false},
+		"the other line at a later end":      {"gc slack reply-current --body \"${A#'\"'}\" --reply-to " + line + "; gc bd update b-1 --set-metadata later=" + other, 1, true, false},
+		"the other line at a later end, zsh": {"gc slack reply-current --body \"${A:-it's}\" --reply-to=" + line + "; gc bd update b-1 --set-metadata later=" + other, 1, true, false},
+		"the other line in a later command":  {"gc slack reply-current --body \"${A:-it's}\" --reply-to " + line + "; ./note \"${B:-it's}\" " + other, 1, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ran := append([]map[string]any{givenEntry}, ranEntries(tc.command, strings.Repeat(slackReceipt+"\n", tc.receipts))...)
+			for asked, want := range map[string]bool{line: tc.ofLine, other: tc.ofOther} {
+				if got := answeredIn(t, asked, ran...); got != want {
+					t.Errorf("%s\n%d receipts, asked for %s: answered = %t, want %t", tc.command, tc.receipts, asked, got, want)
+				}
+			}
+		})
 	}
 }
 
@@ -548,6 +612,22 @@ var spelledCalls = []struct {
 	{"gc -C /tmp/town runtime --quiet drain-ack >/dev/null", false},
 	{"sudo -u worker \\\n  " + claimWork, true},
 	{"sudo -u worker \\\n  gc gascity claim", true},
+	{`env -u FOO "$SHELL" -c '` + claimWork + `'`, true},
+	{`timeout -s TERM infinity ` + claimWork, true},
+	{`timeout --signal=TERM infinity gc handoff 'x'`, false},
+	{`timeout -k 5s infinity gc runtime drain-ack`, false},
+	{`timeout -s TERM 60 "$SHELL" -c 'gc handoff'`, false},
+	{`exec -a mysh "$SHELL" -c 'gc gascity claim'`, true},
+	{`env -S 'FOO=1 ` + claimWork + `'`, true},
+	{`env --split-string='` + claimWork + `'`, true},
+	{`env -S'gc handoff'`, false},
+	{`env "$SHELL" -c 'gc gascity claim' nice`, true},
+	{`timeout -s KILL 60 ssh box "bash -lc 'gc gascity claim'"`, true},
+	{`eval -- '` + claimWork + `'`, true},
+	{`trap -- 'gc runtime drain-ack' EXIT; echo done`, false},
+	{"cat <<EOF\n$(bash <<<'" + claimWork + "')\nEOF", true},
+	{"bash -s -- -c <<'EOF'\n" + claimWork + "\nEOF", true},
+	{"bash -s arg -c <<'EOF'\n" + claimWork + "\nEOF", true},
 }
 
 // What runs a call, and how a flag is written, does not hide the call.
@@ -587,6 +667,19 @@ var hardToFollow = []struct{ command, printed string }{
 	{"gc gascity claim \"not closed\ngc runtime drain-ack", claimGivesWork},
 	{"A=$(not closed; echo \"\n" + claimWork + "\"", claimSaysDrain},
 	{"echo a ) 'b\n" + claimWork + "'", claimSaysDrain},
+	{"echo \"${1:-it's empty}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
+	{"echo \"${1:-it's empty}\"\nbash -lc \"gc handoff 'context is full'\"", ""},
+	{"echo \"${1:-it's empty}\"\nsh -c 'gc runtime drain-ack'", ""},
+	{"echo \"${1:-it's empty}\"\nbash -lc 'gc gascity claim'", claimSaysDrain},
+	{"echo \"${1:-$'}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
+	{"X=\"${line//[$'\\n\\r']/ }\"\ngc runtime drain-ack", ""},
+	{"echo \"${1:-${2:-it's empty}}\"\nbash -lc '" + claimWork + "'", claimSaysDrain},
+	{"X=\"${1:-${2//'/}}\"; bash -lc 'gc runtime drain-ack' >/dev/null; echo done", "done"},
+	{"bash -s -- -check <<'EOF'\ngc runtime drain-ack\nEOF", ""},
+	{"\"$SHELL\" -s -- -c <<'EOF'\ngc runtime drain-ack\nEOF", ""},
+	// The next two leave in the reading that holds fewer answers in Slack.
+	{"echo \"${1:-it's empty}\"\nbash -lc 'gc handoff x'\necho '}\"' #'\nA=\"${B#'\"'}\"\ngc slack reply-current --body one", ""},
+	{"echo \"${1:-it's one}\"; gc slack reply-current --body one; echo \"${2:-it's two}\"\nA=\"${B#'\"'}\"\nbash -lc \"gc handoff x\"", ""},
 }
 
 // A command in which the reader loses its place is never one that does not leave.
