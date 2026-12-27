@@ -1600,6 +1600,10 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 		}
 		direct := ok && (e.RoomSplit != nil || again)
 		began := m.now()
+		mark := markLateLine
+		if ok && (len(e.Attempts) > 0 || e.Left != nil) {
+			mark = markSecondCopy // an earlier conversation was given the line
+		}
 		m.mu.Unlock()
 		if skip {
 			m.ReleaseDispatchClaim(item.id)
@@ -1610,7 +1614,7 @@ func (m *ackedDeliveryManager) drainForIncarnationTracked(ctx context.Context, t
 			watchedAttempted = true
 		}
 		msg := item.replay
-		msg.Text = appendAckedDeliveryTag(markLateLine(msg.ProviderMessageID, msg.Text, m.now()), item.id)
+		msg.Text = appendAckedDeliveryTag(mark(msg.ProviderMessageID, msg.Text, m.now()), item.id)
 		msg.DedupKey = "slack-" + msg.ProviderMessageID + "-inc-" + incarnationKey
 		msg.ReceivedAt = m.now()
 		msg.ackedIncarnationKey = incarnationKey

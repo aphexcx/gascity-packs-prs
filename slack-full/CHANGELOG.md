@@ -183,8 +183,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapter read such a copy as if the command had run again. When a session answered in
   a thread, was given a second line there and handed off without a word on it, the copy
   of the older reply settled the second line: nobody answered it and nobody was told.
-  The next conversation gets it now. The copy of a command that names `gc handoff` and
+  Now the next conversation gets it, or, when gc never said that the line had arrived,
+  a mail tells of its loss. The copy of a command that names `gc handoff` and
   did not run it counted as a handoff, and a line that was answered came a second time.
+- **A line that a handoff carries on says that it may be there already** (gp-5r3iz).
+  The next conversation of a session gets a line again when the one before was given it
+  and the adapter found no answer. That one can have answered all the same. The copy was
+  marked only from three minutes on, and only as late. Now it says
+  `You may have this already: look before you act on it.` at any age, from the handoff
+  carry and, with `SLACK_ACKED_DELIVERY=on`, from the ledger.
 - **A line with a control character is known again** (gp-wdnbu). gc since gascity
   8d729799f2 takes control characters out of the text that a session sees, all
   but tab and line breaks. The adapter counted them when it looked for a line by

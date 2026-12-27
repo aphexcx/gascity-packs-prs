@@ -536,7 +536,10 @@ line was written says so before the line's text: `LATE COPY, not a new message.
 It was written at <time>, more than 10 minutes ago. Check whether it still holds
 before you act on it.` This holds for direct messages, alias copies, buffered
 rooms (each line of a digest by itself), held or replayed lines and lines carried
-to a session's next conversation, in both reminder forms. The age is named in
+to a session's next conversation, in both reminder forms. A copy for the
+conversation behind one that was given the line already ends with `You may have
+this already: look before you act on it.` instead. It says so before three minutes
+too, and then begins with `This message was written at <time>.` The age is named in
 steps (3, 10 and 30 minutes, then hours and days), so the text rarely changes
 between two tries: gc finishes its own stuck paste only when the next post has the
 same text. The mark does not count when the adapter looks for a copy in a session,

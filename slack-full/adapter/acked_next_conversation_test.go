@@ -633,3 +633,33 @@ func TestAckedLineThatAnotherSessionAnswered(t *testing.T) {
 		t.Errorf("the next conversation was given the line %d times, want once", n)
 	}
 }
+
+// The ledger says of a copy that it may be the second one when an earlier conversation
+// was given the line, by a post on record or as a look saw it. The first copy of a line
+// that waited for its session is only late.
+func TestTheLedgerSaysWhichCopyMayBeTheSecond(t *testing.T) {
+	for name, tc := range map[string]struct {
+		given  func(e *ackedDeliveryEntry)
+		second bool
+	}{
+		"nobody was given the line":           {func(e *ackedDeliveryEntry) { e.Attempts = nil }, false},
+		"an earlier incarnation was given it": {func(*ackedDeliveryEntry) {}, true},
+		"a look saw it, and gc's answer is lost": {func(e *ackedDeliveryEntry) {
+			e.Attempts, e.Left = nil, &ackedLeftCopy{Conversation: seatBefore, GivenAt: e.CreatedAt, Next: e.CreatedAt}
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSeatRig(t, tookThePost)
+			m := r.cfg.ackedDelivery
+			m.mu.Lock()
+			tc.given(m.state.Entries[r.id])
+			m.mu.Unlock()
+			r.goes(seatBefore, seatAfter, "inc-after")
+			m.drainForIncarnation(context.Background(), seatBead, "inc-after", "poll")
+			copies := r.copies()
+			if len(copies) != 1 || strings.Contains(copies[0], lateLineTwice) != tc.second || strings.Contains(copies[0], lateLineAdvice) == tc.second {
+				t.Errorf("the ledger's copies are %q, want one that may be the second: %t", copies, tc.second)
+			}
+		})
+	}
+}

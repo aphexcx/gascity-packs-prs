@@ -1172,8 +1172,12 @@ func TestHandoffCarriesConcludedSplitMemberBeforeTargetAck(t *testing.T) {
 	}
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
-	if copies := rig.direct["s2"]; len(copies) != 2 || copies[0] != copies[1] || ackedEntry(m, id).State == "acked" {
+	copies := rig.direct["s2"]
+	if len(copies) != 2 || ackedEntry(m, id).State == "acked" {
 		t.Fatalf("want one initial retry and one carry before ack, got %d copies", len(copies))
+	}
+	if lineDigest(copies[0]) != lineDigest(copies[1]) || strings.Contains(copies[0], lateLineTwice) || !strings.Contains(copies[1], lateLineTwice) {
+		t.Fatalf("want the same line twice, and that the carry alone says it may be there already, got %q", copies)
 	}
 }
 
