@@ -508,6 +508,17 @@ func receiptHandoffSessions(receipt deliveryReceipt) []string {
 	return out
 }
 
+// withoutText is the carry of a line that its sender deleted: it brings the notice. Its
+// digest stays, because the journal knows the post by it.
+func (c inboundHandoffCarry) withoutText() inboundHandoffCarry {
+	c.Inbound.Text, c.Inbound.Attachments = deletedBySenderNotice, nil
+	c.TrustedFilePaths, c.Inbound.trustedFilePaths = nil, nil
+	if c.DirectBody != "" {
+		c.DirectBody = deletedBySenderNotice
+	}
+	return c
+}
+
 func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMessage, receipt deliveryReceipt, directSession, directBody string) {
 	if r == nil || cfg.inboundJournal == nil || ingestionObserverDisabled() {
 		return
@@ -547,6 +558,13 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		origReceipt = receipt.id
 	}
 
+	// The deletion can come while the post is on its way: redact found no carry then.
+	gone := false
+	if c := r.coalescer; c != nil { // held over the write, as in holdEntry
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		gone = c.isDeletedLocked(cleanMsg.Conversation.ConversationID, cleanMsg.ProviderMessageID, time.Now())
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.HandoffCarry == nil {
@@ -564,7 +582,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		if _, exists := r.state.HandoffCarry[key]; exists {
 			continue
 		}
-		r.state.HandoffCarry[key] = inboundHandoffCarry{
+		carry := inboundHandoffCarry{
 			Provider:          provider,
 			Channel:           cleanMsg.Conversation.ConversationID,
 			MessageTS:         cleanMsg.ProviderMessageID,
@@ -579,6 +597,10 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
 			DeliveredAt:       now,
 		}
+		if gone {
+			carry = carry.withoutText()
+		}
+		r.state.HandoffCarry[key] = carry
 		changed = true
 	}
 	if changed {
@@ -830,9 +852,10 @@ func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session s
 		if e.State != "acked" {
 			return true
 		}
-		// A line that a conversation answered is settled for good. So is one that a
-		// conversation took along: the next one had its copy from the drain.
-		if own && (e.AckKind == ackAnswered || (e.Left != nil && !e.Left.Next.IsZero()) || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
+		// A line that a conversation answered, or that its sender deleted, is settled for
+		// good. So is one that a conversation took along: the next one had its copy from
+		// the drain.
+		if own && (e.AckKind == ackAnswered || e.AckKind == ackDeleted || (e.Left != nil && !e.Left.Next.IsZero()) || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
 			return true
 		}
 		if row.IncarnationKey == "" {

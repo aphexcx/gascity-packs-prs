@@ -1677,12 +1677,7 @@ func (r *inboundRecovery) redact(channel, ts string) {
 		if carry.Channel != channel || carry.MessageTS != ts {
 			continue
 		}
-		carry.Inbound.Text, carry.Inbound.Attachments = deletedBySenderNotice, nil
-		carry.TrustedFilePaths, carry.Inbound.trustedFilePaths = nil, nil
-		if carry.DirectBody != "" {
-			carry.DirectBody = deletedBySenderNotice
-		}
-		r.state.HandoffCarry[key] = carry
+		r.state.HandoffCarry[key] = carry.withoutText()
 	}
 	if err := r.saveLocked(); err != nil {
 		log.Printf("inbound HOLD deletion persistence: %v", err)

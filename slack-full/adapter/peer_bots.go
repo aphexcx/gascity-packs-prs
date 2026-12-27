@@ -920,7 +920,7 @@ func deliverPriorityUserBotPost(cfg config, env slackEventEnvelope, msg slackMes
 		cfg.ackedDelivery.RecordDispatchResult(id, canonical, "", false, deliveryReceipt{}, nil)
 		return
 	}
-	if drainedSelf || (inc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(id, inc)) {
+	if drainedSelf || (inc != "" && cfg.ackedDelivery.AlreadyDispatchedTo(id, inc)) || cfg.ackedDelivery.deletedBeforePost(id) {
 		return
 	}
 	if !cfg.ackedDelivery.AcquireDispatchClaim(id) {

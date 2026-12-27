@@ -278,7 +278,7 @@ type ackedDeliveryEntry struct {
 	Attempts       []ackedDeliveryAttempt  `json:"attempts,omitempty"`
 	AckedAt        time.Time               `json:"acked_at,omitempty"`
 	AckIncarnation string                  `json:"ack_incarnation,omitempty"`
-	AckKind        string                  `json:"ack_kind,omitempty"` // explicit | rendered_transcript | answered
+	AckKind        string                  `json:"ack_kind,omitempty"` // explicit | rendered_transcript | answered | deleted
 	PayloadSHA256  string                  `json:"payload_sha256,omitempty"`
 	ProvenanceTag  string                  `json:"provenance_tag,omitempty"`
 	ReplayInbound  *externalInboundMessage `json:"replay_inbound,omitempty"`
@@ -859,6 +859,8 @@ func (m *ackedDeliveryManager) resolveTargetSession(channel, explicitAliasSessio
 // Admit persists a guaranteed message write-ahead BEFORE calling postInbound.
 // Returns the delivery ID, updated inbound with [acked-delivery:<id>] appended,
 // whether the row was already terminally acked (caller should skip), and error.
+// The caller also skips a line that its sender deleted before it came here, and the
+// ledger keeps no copy of it.
 func (m *ackedDeliveryManager) Admit(
 	inbound externalInboundMessage,
 	parts *recoveryParts,
@@ -873,6 +875,9 @@ func (m *ackedDeliveryManager) Admit(
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.cfg.coalescer.isDeleted(inbound.Conversation.ConversationID, inbound.ProviderMessageID) {
+		return id, tagged, true, nil
+	}
 	if existing, ok := m.state.Entries[id]; ok {
 		if existing.State == "acked" {
 			return id, tagged, true, nil
@@ -1738,6 +1743,44 @@ func (m *ackedDeliveryManager) ackEntryLocked(e *ackedDeliveryEntry, incarnation
 	})
 	flipped := m.refreshHealthLocked(now)
 	return true, flipped
+}
+
+// ackDeleted is the end of a line that its sender deleted in Slack.
+const ackDeleted = "deleted"
+
+// endDeleted ends the open rows of a line that its sender deleted, and with them the
+// stored copies: the ledger owes the line to nobody any more. The coalescer has to know
+// of the deletion first, so that Admit takes in no copy that this pass does not see. A
+// drain with the line in hand asks for its row once more right before the post.
+func (m *ackedDeliveryManager) endDeleted(ctx context.Context, channel, ts string) (ended int) {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	now, flipped := m.now(), false
+	for _, e := range m.state.Entries {
+		if e.Channel != channel || e.MessageTS != ts {
+			continue
+		}
+		acked, fl := m.ackEntryLocked(e, "", ackDeleted, now)
+		if acked {
+			ended++
+		}
+		flipped = flipped || fl
+	}
+	m.mu.Unlock()
+	if flipped && m.onHealthFlip != nil {
+		go m.onHealthFlip(ctx)
+	}
+	return ended
+}
+
+// deletedBeforePost reports that a deletion ended the row before a post of it is on record.
+func (m *ackedDeliveryManager) deletedBeforePost(deliveryID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.state.Entries[deliveryID]
+	return e != nil && e.AckKind == ackDeleted && len(e.Attempts) == 0
 }
 
 // AckExplicit records an explicit session ack (POST /internal/inbound/ack).
