@@ -93,8 +93,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A line that its sender deleted in Slack is not given to a later conversation**
   (gp-oxmws): with `SLACK_ACKED_DELIVERY=on` the ledger never heard of a deletion, and
   its stored copy went to the session's next conversation, up to half an hour later.
-  The deletion now ends the line there and drops the copy, text and attachments, and the
-  observer of ingested lines sends no mail that nobody has read it. A copy that is on
+  The deletion now ends a line that the ledger still owes, drops the copy, text and
+  attachments, and the observer of ingested lines sends no mail that nobody has read it. A copy that is on
   its way to gc at that moment leaves nothing behind that a later conversation could be
   given, and a line deleted before its first post is not posted to its channel.
   A deleted message that had replies counts too: Slack reports it as a change that
