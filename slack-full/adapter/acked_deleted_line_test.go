@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -414,6 +415,361 @@ func TestBufferedLineWithRepliesThatItsSenderDeleted(t *testing.T) {
 	cfg.coalescer.flushAheadOf("C1", "")
 	if got := stub.snapshotInbounds(); len(got) != 1 || !strings.Contains(got[0].Text, deletedBySenderNotice) || strings.Contains(got[0].Text, answeredLine) {
 		t.Errorf("the channel was given %+v, want the notice alone", got)
+	}
+}
+
+// A burst of lines in a room goes out as one post, under the number of its newest line,
+// and the handoff carry keeps that one post. A deletion takes its own line out of the
+// carry and no other one: the notice stands where the line stood, and its file goes.
+
+var burstLines = []struct{ user, words, file string }{
+	{"UEXAMPLE1", "the parts list is ready", "parts.pdf"},
+	{"UEXAMPLE2", "the paint is still wet", "paint.pdf"},
+	{"UEXAMPLE3", "the glue has arrived", "glue.pdf"},
+}
+
+const (
+	beforeThePost  = "before the post"
+	whileOnItsWay  = "while the post is on its way"
+	whileGCHoldsIt = "while gc holds the post"
+	afterGCTookIt  = "after gc took the post"
+)
+
+type burst struct {
+	mode  string
+	lines int   // so many of burstLines
+	gone  []int // these are deleted
+	when  string
+	event string       // of deletionEvents
+	dress func(config) // changes what waits for the post
+
+	refused int           // so many posts gc does not take before that one
+	restart bool          // the adapter starts anew while gc holds the post
+	age     time.Duration // of the first line
+}
+
+// carried plays the burst and the handoff after it. It returns the post that gc took, the
+// carry of it, and what the session's next conversation is given. That one shows it and
+// ends its turn: then the post is settled, or open says what is still owed.
+func (b burst) carried(t *testing.T) (posted externalInboundMessage, carry inboundHandoffCarry, given, open string) {
+	t.Helper()
+	testAllowAnyURL(t)
+	t.Setenv("SLACK_INGESTION_OBSERVER_DISABLED", "")
+	files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "a file") }))
+	t.Cleanup(files.Close)
+	now := time.Now().UTC()
+	first := now.Add(-max(b.age, 20*time.Second))
+	number := func(i int) string { return slackTSFromTime(first.Add(time.Duration(i) * time.Second)) }
+	city := newFakeHandoffCity(seatBead, seatBefore, func() time.Time { return now })
+	city.autoAppendNewConv = false
+	city.appendEntry(seatBefore, fakeUserEntry(seatBefore, "first", now.Add(-time.Hour), "a long job"))
+	if b.when == whileGCHoldsIt {
+		city.inboundReceipts[number(b.lines-1)] = `{"delivery":{"receipt_id":"ir-burst","status":"pending"}}`
+	}
+	var cfg config
+	deletes := func(when string) {
+		for _, i := range b.gone {
+			if when == b.when {
+				slackSays(cfg, deletionEvents[b.event]("C1", number(i)))
+			}
+		}
+	}
+	inner := city.handler()
+	gc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.HasSuffix(req.URL.Path, "/extmsg/inbound") {
+			deletes(whileOnItsWay)
+			if b.refused > 0 {
+				b.refused--
+				http.Error(w, "a file too many", http.StatusUnprocessableEntity)
+				return
+			}
+		}
+		inner.ServeHTTP(w, req)
+	}))
+	t.Cleanup(gc.Close)
+	cfg = recoveryTestConfig(t, gc.URL)
+	cfg.injectionMode, cfg.inboundFileStore = b.mode, t.TempDir()
+	delivers := cfg
+	cfg.coalescer.deliver = func(channel string, batch []pendingChannelInbound) error {
+		return deliverCoalescedBatch(delivers, channel, batch)
+	}
+	for i, line := range burstLines[:b.lines] {
+		event := mustMarshalRaw(slackMessageEvent{Type: "message", Channel: "C1", User: line.user, TS: number(i), Text: line.words,
+			Files: []slackFile{{ID: fmt.Sprintf("FEXAMPLE%d", i), Name: line.file, URLPrivate: files.URL + "/" + line.file, MIMEType: "application/pdf"}}})
+		processSlackEvent(cfg, newTestHandleAliasRegistry(t), nil, nil, nil, nil, slackEventEnvelope{Type: "event_callback", EventID: fmt.Sprintf("Ev%d", i), Event: event}, func() {})
+	}
+	if b.dress != nil {
+		b.dress(cfg)
+	}
+	deletes(beforeThePost)
+	cfg.coalescer.flushAheadOf("C1", "")
+	if b.restart {
+		if err := installInboundRecovery(&cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := cfg.inboundRecovery
+	r.now = func() time.Time { return now }
+	if b.when == whileGCHoldsIt {
+		if len(r.state.HandoffCarry) != 0 {
+			t.Fatal("a post that gc holds already has a carry")
+		}
+		deletes(whileGCHoldsIt)
+		r.poll = func(_ context.Context, id string) (receiptPollState, deliveryReceipt, error) {
+			return receiptPollConcluded, recoveryReceipt(id, seatBead, true).withDirectMember(seatBead), nil
+		}
+		now = now.Add(time.Minute)
+		r.tick(false)
+	}
+	if len(city.extmsgPosts) != 1 || len(r.state.HandoffCarry) != 1 {
+		t.Fatalf("%d posts and %d carries, want one of each", len(city.extmsgPosts), len(r.state.HandoffCarry))
+	}
+	deletes(afterGCTookIt)
+	for _, carry = range r.state.HandoffCarry {
+	}
+
+	// The session hands off before it has shown the post.
+	mails := 0
+	obs := &ingestionObserver{cfg: cfg, now: func() time.Time { return now }, notify: func(_ context.Context, rows []inboundJournalRecord) error { mails += len(rows); return nil }}
+	obs.fetch = obs.fetchTranscript
+	looks := func(pause time.Duration) {
+		now = now.Add(pause)
+		if err := obs.step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	looks(5 * time.Second)
+	city.setActiveConv(seatAfter)
+	city.appendEntry(seatAfter, fakeUserEntry(seatAfter, "next", now, "what is open"))
+	looks(5 * time.Second)
+	if len(city.sessionDirectPosts) != 1 {
+		t.Fatalf("the next conversation was given %q, want the post once", city.sessionDirectPosts)
+	}
+	given = city.sessionDirectPosts[0]
+	city.appendEntry(seatAfter, fakeUserEntry(seatAfter, "shown", now, given))
+	city.appendEntry(seatAfter, fakeAssistantEntry(seatAfter, "done", now, "end_turn"))
+	for range 8 {
+		looks(time.Minute)
+	}
+	if n := len(r.state.HandoffCarry); n+mails > 0 {
+		open = fmt.Sprintf("%d carries and %d mails that nobody has read it", n, mails)
+	}
+	return city.extmsgPosts[0], carry, given, open
+}
+
+// check holds the carry against the post: all of it stands there as it was posted, but
+// for the notice in the place of each deleted line.
+func (b burst) check(t *testing.T) {
+	t.Helper()
+	posted, carry, given, open := b.carried(t)
+	if open != "" {
+		t.Errorf("after the next conversation showed what it was given there are %s", open)
+	}
+	stored := string(mustMarshalRaw(carry))
+	for i, line := range burstLines[:b.lines] {
+		for _, of := range []string{line.words, line.file} {
+			if want := !slices.Contains(b.gone, i); strings.Contains(stored, of) != want || strings.Contains(given, of) != want {
+				t.Errorf("%q is in the carry: %t, and in what the next conversation is given: %t, want %t", of, strings.Contains(stored, of), strings.Contains(given, of), want)
+			}
+		}
+	}
+	var want []externalAttachment
+	for _, a := range posted.Attachments {
+		if !slices.ContainsFunc(b.gone, func(i int) bool { return strings.Contains(a.URL, burstLines[i].file) }) {
+			want = append(want, a)
+		}
+	}
+	if !slices.Equal(carry.Inbound.Attachments, want) {
+		t.Errorf("the carry has the attachments %+v, want %+v", carry.Inbound.Attachments, want)
+	}
+	pieces, rest := strings.Split(carry.Inbound.Text, deletedBySenderNotice), posted.Text
+	if len(pieces) != len(b.gone)+1 {
+		t.Fatalf("the carry has %d notices for the deletion of %v: %q", len(pieces)-1, b.gone, carry.Inbound.Text)
+	}
+	for i, piece := range pieces {
+		at := strings.Index(rest, piece)
+		if i == len(pieces)-1 && strings.HasSuffix(rest, piece) {
+			at = len(rest) - len(piece)
+		}
+		if at < 0 || (i == 0 && at != 0) {
+			t.Fatalf("%q of the carry is not as it was posted: %q", piece, posted.Text)
+		}
+		if i > 0 { // what the notice stands for
+			if stood, words := rest[:at], burstLines[b.gone[i-1]].words; stood != deletedBySenderNotice && (!strings.Contains(stood, words) || strings.Contains(stood, "UEXAMPLE")) {
+				t.Errorf("the notice stands for %q, want the words %q and no name", stood, words)
+			}
+		}
+		rest = rest[at+len(piece):]
+	}
+	if rest != "" {
+		t.Errorf("the end of the post is not in the carry: %q", rest)
+	}
+}
+
+func TestDeletionTakesItsOwnLineOutOfACarriedPost(t *testing.T) {
+	for _, mode := range []string{"full", "minimal"} {
+		for _, when := range []string{beforeThePost, whileOnItsWay, whileGCHoldsIt} {
+			for event := range deletionEvents {
+				for name, gone := range map[string][]int{"the newest line": {1}, "an older line": {0}, "both lines": {0, 1}} {
+					t.Run(fmt.Sprintf("%s/%s/%s/%s", mode, when, name, event), func(t *testing.T) {
+						burst{mode: mode, lines: 2, gone: gone, when: when, event: event}.check(t)
+					})
+				}
+			}
+			t.Run(mode+"/"+when+"/nobody deletes anything", func(t *testing.T) {
+				burst{mode: mode, lines: 2, when: when}.check(t)
+			})
+		}
+	}
+}
+
+// One line alone is the whole post: the notice alone is left of it.
+func TestDeletionOfALineThatWasPostedAlone(t *testing.T) {
+	for _, mode := range []string{"full", "minimal"} {
+		for event := range deletionEvents {
+			t.Run(mode+"/"+event, func(t *testing.T) {
+				_, carry, given, _ := burst{mode: mode, lines: 1, gone: []int{0}, when: whileOnItsWay, event: event}.carried(t)
+				if carry.Inbound.Text != deletedBySenderNotice || carry.Inbound.Attachments != nil || !strings.Contains(given, deletedBySenderNotice) {
+					t.Errorf("the carry is %+v and gives %q, want the notice alone", carry.Inbound, given)
+				}
+			})
+		}
+	}
+}
+
+// What rides in the post beside its buffered lines stays too: a bot's line that waited for
+// a post, and the paths of files that gc refused.
+func TestDeletionLeavesWhatRidesBesideTheLines(t *testing.T) {
+	const bot, file, path = "the van is late", "file:///example/route.pdf", "file:///example/refused.pdf"
+	for _, mode := range []string{"full", "minimal"} {
+		for i, name := range []string{"an older line", "the newest line"} {
+			b := burst{mode: mode, lines: 2, gone: []int{i}, when: whileOnItsWay, event: "deleted"}
+			rider := b
+			rider.dress = func(cfg config) {
+				cfg.peerContext.add(peerContextItem{Label: "Example Bot", ActorID: "BEXAMPLE1", Channel: "C1", TS: "1767340000.000100", Text: bot,
+					inbound: externalInboundMessage{Attachments: []externalAttachment{{URL: file, MIMEType: "application/pdf"}}, trustedFilePaths: []string{path}}})
+			}
+			t.Run(mode+"/a bot's line/"+name, func(t *testing.T) {
+				rider.check(t)
+				posted, carry, given, _ := rider.carried(t)
+				if n := len(carry.Inbound.Attachments); n != 2 || carry.Inbound.Attachments[1].URL != file || !slices.Equal(carry.TrustedFilePaths, []string{path}) || !strings.Contains(given, bot) || !strings.Contains(posted.Text, bot) {
+					t.Errorf("the carry has %+v and %v and gives %q, want the bot's line and its files", carry.Inbound.Attachments, carry.TrustedFilePaths, given)
+				}
+			})
+			t.Run(mode+"/a bot's line that gc refuses/"+name, func(t *testing.T) {
+				b := rider
+				b.refused = 1
+				b.check(t)
+				if posted, _, given, _ := b.carried(t); strings.Contains(posted.Text, bot) || !strings.Contains(given, "[1 omitted") {
+					t.Errorf("gc took %q and the next conversation is given %q, want the word of the line that waits", posted.Text, given)
+				}
+			})
+			t.Run(mode+"/a word that goes out redacted/"+name, func(t *testing.T) {
+				b := b
+				b.dress = func(cfg config) {
+					for i := range cfg.coalescer.pending["C1"] {
+						p := &cfg.coalescer.pending["C1"][i]
+						p.inbound.Text, p.body = p.inbound.Text+"\nBearer test-credential", p.body+"\nBearer test-credential"
+					}
+				}
+				b.check(t)
+				if _, carry, _, _ := b.carried(t); strings.Count(carry.Inbound.Text, "[REDACTED:") != 1 {
+					t.Errorf("the carry is %q, want the other line's word redacted as in the post", carry.Inbound.Text)
+				}
+			})
+			t.Run(mode+"/refused files/"+name, func(t *testing.T) {
+				b := b
+				b.dress = func(cfg config) {
+					for i, p := range cfg.coalescer.pending["C1"] {
+						cfg.coalescer.pending["C1"][i] = withholdAttachments(p, permanent422())
+					}
+				}
+				b.check(t)
+				_, carry, given, _ := b.carried(t)
+				if left := burstLines[1-i].file; len(carry.TrustedFilePaths) != 1 || !strings.Contains(carry.TrustedFilePaths[0], left) || !strings.Contains(given, left) {
+					t.Errorf("the carry has the paths %v and gives %q, want %s alone", carry.TrustedFilePaths, given, left)
+				}
+			})
+		}
+	}
+}
+
+// The lines need not be alike: three of them, old ones that carry a mark, replies of a
+// thread, and a reaction that waited for the post and gives it its number.
+func TestDeletionOfALineBetweenOthers(t *testing.T) {
+	for _, mode := range []string{"full", "minimal"} {
+		for i := range burstLines {
+			for _, when := range []string{whileOnItsWay, whileGCHoldsIt} {
+				t.Run(fmt.Sprintf("%s/%s/line %d", mode, when, i), func(t *testing.T) {
+					burst{mode: mode, lines: 3, gone: []int{i}, when: when, event: "deleted", age: 20 * time.Minute, dress: func(cfg config) {
+						for i := range cfg.coalescer.pending["C1"] {
+							p := &cfg.coalescer.pending["C1"][i]
+							p.inbound.ReplyToMessageID, p.threadAnchor = "1767340000.000100", formatThreadReplyAnchor("1767340000.000100", "Example Person", "the order")
+						}
+						if when == whileOnItsWay {
+							cfg.coalescer.admitReaction("C1", pendingChannelInbound{inbound: externalInboundMessage{ProviderMessageID: slackTSFromTime(time.Now()), Conversation: conversationRef{Provider: "slack", ConversationID: "C1"},
+								Actor: externalActor{ID: "UEXAMPLE4", DisplayName: reactionActorPrefix + "UEXAMPLE4", IsBot: true}, Text: "thumbsup on the order"}}, false)
+						}
+					}}.check(t)
+				})
+			}
+		}
+	}
+}
+
+// The minimal form of a burst, to the letter.
+func TestTheMinimalFormOfABurst(t *testing.T) {
+	stub := &gcRouterStub{}
+	srv := httptest.NewServer(stub.handler())
+	t.Cleanup(srv.Close)
+	cfg := coalescingTestConfig(srv.URL, time.Hour)
+	cfg.injectionMode = "minimal"
+	first, second := slackTSFromTime(time.Now().Add(-2*time.Second)), slackTSFromTime(time.Now())
+	if err := deliverCoalescedBatch(cfg, "C1", []pendingChannelInbound{testPending("C1", first, "one"), testPending("C1", second, "two")}); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("[C1; Example (U1); ts=%[1]s]\none\nContext: gc slack read --conversation-id C1 --thread-ts %[1]s\n\n"+
+		"[C1; Example (U1); ts=%[2]s]\ntwo\nContext: gc slack read --conversation-id C1 --thread-ts %[2]s", first, second)
+	if got := stub.snapshotInbounds(); len(got) != 1 || got[0].Text != want {
+		t.Errorf("gc was given %+v, want one post %q", got, want)
+	}
+}
+
+// After a restart the adapter does not know the lines of a post that gc still holds. A
+// deletion takes nothing out of its carry then: the other lines are nobody's to delete.
+func TestDeletionAfterARestartLeavesAHeldPostWhole(t *testing.T) {
+	for _, mode := range []string{"full", "minimal"} {
+		for i, name := range []string{"an older line", "the newest line"} {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				posted, carry, given, _ := burst{mode: mode, lines: 2, gone: []int{i}, when: whileGCHoldsIt, event: "deleted", restart: true}.carried(t)
+				if carry.Inbound.Text != posted.Text || !slices.Equal(carry.Inbound.Attachments, posted.Attachments) || !strings.Contains(given, burstLines[1-i].words) {
+					t.Errorf("the carry is %+v and gives %q, want the post as it was: %q", carry.Inbound, given, posted.Text)
+				}
+			})
+		}
+	}
+}
+
+// A deletion that comes after the carry is stored still puts the notice in the place of the
+// whole post when it was the newest line. The other line is lost to the next conversation
+// then, so the mail that nobody has read it has to come.
+func TestDeletionAfterTheCarryIsStoredKeepsTheMail(t *testing.T) {
+	_, carry, _, open := burst{mode: "full", lines: 2, gone: []int{1}, when: afterGCTookIt, event: "deleted"}.carried(t)
+	if carry.Inbound.Text != deletedBySenderNotice || !strings.HasSuffix(open, " 1 mails that nobody has read it") {
+		t.Errorf("the carry is %q and what is open is %q, want the notice alone and one mail", carry.Inbound.Text, open)
+	}
+}
+
+// The look for a carried copy needs a carry. Without one there is no text to look for, and
+// a reminder with another text does not prove the line, however it ends.
+func TestALineWithoutACarryIsNotProvenByAnotherText(t *testing.T) {
+	now := time.Now().UTC()
+	ts := slackTSFromTime(now)
+	row := inboundJournalRecord{ProofKind: "extmsg", Channel: "C1", MessageTS: ts, TargetSessions: []string{seatBead}, PayloadSHA256: lineDigest("a line"), DeliveredAt: now}
+	other := fakeUserEntry(seatBefore, "other", now, channelReminder(extmsgEnvelopeLong, "C1", "another text (human): ", ts, ""))
+	r := recoveryTestConfig(t, "http://unused.invalid").inboundRecovery
+	if proof := r.carryProof([]json.RawMessage{other}, row); proof != nil {
+		t.Errorf("the line is proven by %+v, want no proof", proof)
 	}
 }
 
