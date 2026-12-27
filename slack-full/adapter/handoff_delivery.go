@@ -809,8 +809,10 @@ func (o *ingestionObserver) currentTime() time.Time {
 }
 
 // The ledger owns a carry only if its drain still owes this session a
-// copy or already posted one to another incarnation. After a split, the
-// drain sends directly to the guaranteed target, never to its siblings.
+// copy or already posted one to another incarnation, or to the next
+// conversation of the same one. After a split, and for such a next
+// conversation, the drain sends directly to the guaranteed target, never to
+// its siblings.
 func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session string) bool {
 	if m == nil || row.Channel == "" || row.MessageTS == "" {
 		return false
@@ -821,10 +823,16 @@ func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session s
 		if e.Channel != row.Channel || e.MessageTS != row.MessageTS {
 			continue
 		}
-		if e.RoomSplit != nil && !slices.Contains(m.targetAliasesLocked(e.TargetSession), session) {
+		own := slices.Contains(m.targetAliasesLocked(e.TargetSession), session)
+		if e.RoomSplit != nil && !own {
 			continue
 		}
 		if e.State != "acked" {
+			return true
+		}
+		// A line that a conversation answered is settled for good. So is one that a
+		// conversation took along: the next one had its copy from the drain.
+		if own && (e.AckKind == ackAnswered || (e.Left != nil && !e.Left.Next.IsZero()) || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
 			return true
 		}
 		if row.IncarnationKey == "" {

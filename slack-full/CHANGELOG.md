@@ -90,6 +90,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A line whose post got no answer from gc, and that a conversation on its way out
+  was given, is that conversation's line** (gp-ctksr): when that one is over, the
+  receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
+  unread line goes out, and the line is posted to the next conversation unless the
+  one before answered it. Tests show that no team, channel or timestamp in an event
+  leads the write of that receipt out of its store (gp-qlhhd).
+- **Acknowledged delivery no longer counts a line as delivered that a tool hook gave
+  to a conversation on its way out** (gp-ctksr): with `SLACK_ACKED_DELIVERY=on` the
+  ledger keeps its copy until that conversation finishes a turn after the line or
+  reacts or replies to it, and else posts it to the next one. The next one gets it
+  once, from the ledger and not from the handoff carry, also when the incarnation
+  stays the same over the handoff (gp-qlhhd). A line that the conversation on its way
+  out answered in Slack, by the session's reply on record in the line's thread or by
+  that conversation's own file, is settled and goes to no other one (gp-qlhhd).
 - **A line that a session gets between two tool calls is known as delivered.** gc
   can hand a message to a session at work through its client's tool hooks. The
   transcript records that in an entry of its own, which the adapter did not read:
