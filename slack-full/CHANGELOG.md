@@ -99,8 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   given, and a line deleted before its first post is not posted to its channel.
   A deleted message that had replies counts too: Slack reports it as a change that
   leaves a placeholder. With the setting off as well, the notice of the deletion now also
-  takes the place of a buffered or held copy of such a message, and of the text in the
-  handoff carry of a line that is deleted while its post is on its way.
+  takes the place of a buffered or held copy of such a message, and of a line in the
+  handoff carry that is deleted before gc has delivered its post. The other lines of
+  the same post stay in the carry, with their attachments (gp-6u3j7).
 - **A line whose post got no answer from gc, and that a conversation on its way out
   was given, is that conversation's line** (gp-ctksr): when that one is over, the
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an

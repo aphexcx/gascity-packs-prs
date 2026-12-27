@@ -389,6 +389,7 @@ func postWithPeerRecovery(cfg config, base externalInboundMessage, items []peerC
 	env := base
 	env.Text, items = peerRecovery(cfg, channel, base.Text, items)
 	attachRecoveredPeers(&env, items)
+	env.frameLines()
 	receipt, err := post(env)
 	if !permanentDeliveryFailure(err) || len(items) == 0 {
 		return env, items, receipt, err
@@ -399,6 +400,7 @@ func postWithPeerRecovery(cfg config, base externalInboundMessage, items []peerC
 	cfg.peerContext.restore(channel, items, 0)
 	env = base
 	env.Text += fmt.Sprintf("\n[%d omitted — awaiting delivery]", cfg.peerContext.count(channel))
+	env.frameLines()
 	receipt, err = post(env)
 	return env, nil, receipt, err
 }
