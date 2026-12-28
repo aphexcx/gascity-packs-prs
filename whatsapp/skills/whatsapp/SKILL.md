@@ -229,7 +229,7 @@ come in two shapes.
 [window-keeper] <conversation_id>: daily update due. Send today's short business update with one acknowledgement ask. Window open, closes <time>.
 ```
 
-Send ONE short, true update from the business's own day, with ONE ask:
+Send one short, true update from the business's own day, with one ask:
 "reply ok so I can keep this line open". No marketing, no filler. If the day
 holds nothing true to say, send nothing. The window may then lapse, and that
 is by design.

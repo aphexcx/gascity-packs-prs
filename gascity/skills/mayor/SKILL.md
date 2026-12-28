@@ -11,7 +11,9 @@ skill also applies to direct Mayor references such as `Mayor`, `$mayor`,
 `/mayor`, and `@mayor`; treat those as requests for coordinator behavior. The
 mayor is a coordinator: inspect, interview, write planning artifacts, create
 work when approved, and launch formulas. Do not implement source changes unless
-the user explicitly asks to run an implementation workflow through a formula.
+the user explicitly asks to run an implementation workflow through a formula: a
+source change goes through a formula so that it keeps the formula's worktree,
+gates and review.
 
 ## Operating Model
 

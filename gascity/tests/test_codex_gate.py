@@ -70,13 +70,14 @@ def test_doc_examples_and_cli_pins_follow_the_gate_default(command_env):
     )
 
 
-def test_worker_prompt_gate_command_follows_the_gate_default(command_env):
-    model = gate_default_model()
+def test_worker_prompt_gate_command_leaves_the_model_to_the_gate(command_env):
     commands = documented_argv(fence_text(FRAGMENT, '## Codex gates'), command_env)
     assert len(commands) == 1 and commands[0][:1] == ['review'], (
         f'{FRAGMENT.name}: expected one review command under Codex gates'
     )
-    assert_passes_model(commands[0], model, f'{FRAGMENT.name}: the review command must pass --model {model}')
+    assert '--model' not in commands[0], f'{FRAGMENT.name}: the review command must leave the model to the gate'
+    named = re.findall(r'gpt-\d[\w.-]*', FRAGMENT.read_text(encoding='utf-8'))
+    assert named == [], f'{FRAGMENT.name}: the worker prompt must name no model for the gate'
 
 
 @pytest.mark.parametrize('tail', ['--model {model}#old', '# --model {model}', '--model "$NEW_MODEL"'])
@@ -200,8 +201,8 @@ def test_city_astra_invocation_and_stdin(gate, mode):
     assert result.returncode == 0, result.stderr
     args = call['args']
     assert args[args.index('-p') + 1] == 'city'
-    assert args[args.index('-m') + 1] == 'gpt-6.2-astra'
-    assert 'review_model="gpt-6.2-astra"' in args
+    assert args[args.index('-m') + 1] == 'gpt-6.3-astra'
+    assert 'review_model="gpt-6.3-astra"' in args
     assert args[args.index('-s') + 1] == 'read-only'
     assert args[args.index('-a') + 1] == 'never'
     assert any(a.startswith('developer_instructions=') for a in args)
