@@ -11,8 +11,11 @@ const lowerDate = q => q.floorNanos && BigInt(q.floorNanos) > nanos(q.since)
 const kinds = { 45: 'dm', 43: 'group' };
 
 // The program holds the floors in every query. It refuses a request without them.
+// It shows only what is above its row floor. The watch names the first message as its floor, and
+// a later change of that message must come back too, so its floor lies one row lower.
 function floorOf(q) {
-  return { row: q.floor ?? q.after, chat: q.chatFloor, date: String(lowerDate(q)), refused: q.refused ?? [] };
+  const row = q.floor == null ? q.after : q.floor - 1;
+  return { row, chat: q.chatFloor, date: String(lowerDate(q)), refused: q.refused ?? [] };
 }
 
 // The program names a received file. Its type, size and place are this pack's
