@@ -200,8 +200,9 @@ func TestSeatClaimAStopEndsTheLanesHold(t *testing.T) {
 	}
 }
 
-// Both apps' copies through the whole road of a directory room: gc refuses the
-// lane's post, the seat's own copy wakes her, and the lane posts nothing more.
+// Both apps' copies through the whole road of a directory room that omits the seat:
+// gc refuses the lane's post, the seat's own copy wakes nobody, and the lane's own
+// second try wakes her once.
 func TestSeatClaimRoomLaneRefusedThenSeatCopyWakesOnce(t *testing.T) {
 	prev := companyMentionOnlyRetryBackoff
 	companyMentionOnlyRetryBackoff = []time.Duration{time.Second}
@@ -214,7 +215,7 @@ func TestSeatClaimRoomLaneRefusedThenSeatCopyWakesOnce(t *testing.T) {
 	sendSeatLine(t, h, sageAppID, ev)
 	h.wait()
 	if n := postsTo(stub, "sage"); n != 2 {
-		t.Fatalf("posts = %d, want 2: the refused one and the seat's own", n)
+		t.Fatalf("posts = %d, want 2: the refused one and the lane's second", n)
 	}
 	r, err := h.gw.store().Get(ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: claimLineTS})
 	if err != nil || r == nil || len(r.MentionOnlyPending) != 0 {

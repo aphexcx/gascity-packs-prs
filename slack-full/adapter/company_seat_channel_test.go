@@ -240,27 +240,39 @@ func TestSeatChannelTwoSeatsEachWakeOnce(t *testing.T) {
 	wantWoken(t, gc, "ollie", "riley")
 }
 
-// sage sits in a directory room whose row does not list her. Her copy and the
-// switchboard's carry one team, channel and ts; neither may use up the other.
-func TestSeatChannelCopyAndSwitchboardCopyAreIndependent(t *testing.T) {
-	for _, seatFirst := range []bool{true, false} {
-		name := "switchboard first"
-		if seatFirst {
-			name = "seat first"
+// sage's app sits in a directory room whose row does not list her. The row alone
+// says who is woken there, whichever app brought the line and however often: she
+// hears no line of the room, one that tags only riley least of all.
+func TestSeatChannelUnlistedSeatsCopyFollowsTheRow(t *testing.T) {
+	copies := map[string][]string{
+		"her copy alone":               {sageAppID},
+		"her copy first":               {sageAppID, switchAppID},
+		"the switchboard's copy first": {switchAppID, sageAppID},
+		"riley's copy first":           {rileyAppID, sageAppID, switchAppID},
+		"every copy twice":             {sageAppID, switchAppID, rileyAppID, sageAppID, switchAppID, rileyAppID},
+	}
+	for _, line := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"a tag of a listed seat", "<@U0AAAAAA2> please look", []string{"riley-main"}},
+		{"no tag", "hello team", []string{"ollie-main"}},
+		{"a tag of a person", "<@U0HUMAN02> please look", []string{"ollie-main"}},
+		// Nobody says here that her bot is a live member of the room.
+		{"a tag of herself", driftMention(sageBotUserID), nil},
+	} {
+		for name, apps := range copies {
+			t.Run(line.name+", "+name, func(t *testing.T) {
+				h, gc, _ := setupSeatChannel(t)
+				for _, app := range apps {
+					sendSeatLine(t, h, app, seatLine(testChannelID, "1700000000.004215", line.text))
+				}
+				wantWoken(t, gc, line.want...)
+				if n := len(allReceipts(t, h)); n != 1 {
+					t.Errorf("receipts = %d, want the room's one", n)
+				}
+			})
 		}
-		t.Run(name, func(t *testing.T) {
-			h, gc, _ := setupSeatChannel(t)
-			ev := seatLine(testChannelID, "1700000000.004210", "hello team")
-			apps := []string{switchAppID, sageAppID}
-			if seatFirst {
-				apps = []string{sageAppID, switchAppID}
-			}
-			for _, app := range apps {
-				sendSeatLine(t, h, app, ev)
-			}
-			// The room's row wakes ollie (ambient) on her room session.
-			wantWoken(t, gc, "ollie-main", "sage")
-		})
 	}
 }
 
@@ -321,6 +333,8 @@ func TestSeatChannelAppMentionIsAcknowledgedAndDropped(t *testing.T) {
 func TestSeatChannelMessageDoesNotRunTheMentionOnlyLane(t *testing.T) {
 	h, gc, _ := setupSeatChannel(t)
 	withMentionOnlyLane(t, h, outsiderBinding())
+	var probes int32 // the row omits sage: her tag wakes her by the live member list
+	h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{sageBotUserID: true}, true, &probes)
 	h.gw.cfg.slackAppID = ""
 	h.gw.cfg.companySelfBotUserID = ""
 	raw, err := json.Marshal(slackMessageEvent{Type: "message", User: seatHumanUser, Channel: testChannelID,

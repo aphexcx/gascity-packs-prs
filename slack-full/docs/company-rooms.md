@@ -303,8 +303,8 @@ for that message; they do not add to it.
 | Registered company bot with native company-agent mentions | Only the mentioned, eligible members |
 | Unknown bot, webhook/integration, or the switchboard itself | Nobody |
 
-The table is about the agents the room's row lists. A seat whose own app sits in
-the room without being listed hears it beside this table (see
+The table holds whichever of our apps brought the line. A seat whose own app sits
+in the room without being listed in its row does not hear the room (see
 [A Seat's Own App in Channels](#a-seats-own-app-in-channels)).
 
 The native mention set of a message is the union of `<@U…>` user elements
@@ -650,10 +650,11 @@ regular app, not the minimal `agent-app.json`) hears every public or private
 channel it is invited into. No directory row, room list or room key is
 needed. Each line a person writes there, tagged or not and from whatever
 workspace, wakes that seat's one `dm_bindings` session. A bot's line and the
-seat's own post wake nobody.
+seat's own post wake nobody. A channel that has a directory row is the exception:
+there the row decides (below).
 
-- **Its own road.** Outside the directory rooms that list it, the seat's copy of
-  a line gets its own receipt
+- **Its own road.** Outside the directory rooms, the seat's copy of a line gets
+  its own receipt
   (`kind: seat_channel`, keyed by team, channel, ts and app), so it never uses
   up the switchboard's copy or another seat's. It is retried, redriven and
   replayed after a restart as a direct message is. `app_mention` and reaction
@@ -662,7 +663,7 @@ seat's own post wake nobody.
   seat's app is in, a person's reaction reaches nobody.
 - **One line, one wake.** Where both apps sit, the switchboard's copy can also
   reach the seat's session: by a thread the seat posted in, a mention-only
-  binding, a handle address, or a tag in a room whose row does not list it.
+  binding or a handle address.
   Whichever copy comes first wakes the seat and the other stands down. Where
   the switchboard's came first, the seat's own waits for gc's word on it. It
   stands down when gc typed the line, and wakes the seat when gc took nothing
@@ -672,18 +673,19 @@ seat's own post wake nobody.
   road gives up after ten minutes, the seat's own stands down, and a mail and a
   warning sign say so. The one road this cannot see is gc's own. Where gc
   itself gives the channel to the seat, by `bind-room` or by a binding of its
-  agent, and no directory row lists the seat there, the seat gets each line twice.
+  agent, and the channel has no directory row, the seat gets each line twice.
   End that binding before the app gets the channel events.
-- **A room whose row lists the seat: the row decides.** The row alone says who
-  wakes, on the room's own binding. Where a seat's app sits in a room whose row
-  does not list the seat, the row decides nothing for it: the seat hears each
-  person's line as in a channel outside the directory, one that tags only
-  another agent too. Before such an app gets the channel events, take it out of
-  that room, or list the seat in the row. (An envelope that
+- **A directory room: the row decides.** The row alone says who wakes, on the
+  room's own binding, whichever of our apps brought the line. A seat whose app
+  sits in a room whose row does not list it does not hear that room: a line that
+  tags only another agent wakes only that agent, also when no other app of ours
+  brought it. To let the seat hear the room, list it in the row. (A tag of an
+  agent the row omits still wakes it when Slack's member list shows its bot in the
+  room, as it did before seats had apps of their own. An envelope that
   names another workspace's team names no room: the seat hears it as in any other
   channel, on its `dm_bindings` session.) The seat's copy and the switchboard's
   share the room's one receipt, so the line is delivered once when both apps sit
-  there, and is delivered too when only the seat's app does. The switchboard's
+  there, and is delivered too when only a seat's app does. The switchboard's
   copy keeps what only it does beside the delivery (the mention-only sessions,
   `ACK_REACTION`), in either order. In a room the switchboard does not sit in, a
   mention-only session hears nothing. Context is read with the switchboard's token as before, and with the seat's where the
@@ -705,10 +707,10 @@ seat's own post wake nobody.
   line's thread, and only from the session the seat is bound to, in the city
   its binding names: a session of the same name elsewhere is refused. The direct
   messages of the same app stay as described above, allowlist included.
-- **By origin.** A line both apps heard has two receipts, except in a directory
-  room that lists the seat, where it has one. `company-status
-  --origin` lists both; `company-redrive` and `company-redact` ask for
-  `--receipt` then.
+- **By origin.** Outside the directory rooms a line that two seats' apps heard has
+  a receipt for each. `company-status --origin` lists both; `company-redrive` and
+  `company-redact` ask for `--receipt` then. In a directory room a line has one
+  receipt, however many of our apps heard it.
 - **Has it gone deaf?** The adapter's log says so. It has one line for each
   seat's app that has heard a channel, or should have, at most a minute after its
   state or the rooms change, after the first line it ever brings, and once a day:

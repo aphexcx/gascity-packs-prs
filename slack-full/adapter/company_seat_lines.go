@@ -9,9 +9,11 @@ import (
 
 // company_seat_lines.go: one line wakes a seat once (gp-rhakg). Where the
 // switchboard's app sits in a channel beside a seat's own, its copy of a line
-// can reach the seat's session too: through a directory room's roster-drift
-// overlay, a thread the seat posted in, a mention-only binding, or a handle
-// address. Whichever copy comes first wakes the seat; the other stands down.
+// can reach the seat's session too: through a thread the seat posted in, a
+// mention-only binding, or a handle address. Whichever copy comes first wakes the
+// seat; the other stands down. In a directory room every copy is the room's one
+// line (company_seat_channel.go): there the two meet only where the row was written
+// between them.
 //
 // Only the seat's own copy and the switchboard's roads exclude each other. The
 // roads among themselves behave as before, and never wait here. The ledger is

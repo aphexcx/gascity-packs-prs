@@ -178,7 +178,8 @@ from [`app.json`](./app.json), unchanged, and give it the seat's name. Then
 follow "Per agent" below: the directory's `[[agents]]` row,
 `register-agent-app` before the Request URL, `secrets/bot-token-<agent>.txt`,
 Delayed Events and `bind-company-dm`. Invite it into any channel; each line a
-person writes there wakes the seat's one session. No room entry is needed.
+person writes there wakes the seat's one session. No room entry is needed. In a
+channel that has one, the entry alone says who wakes: list the seat there.
 Set `SLACK_APP_ID` to the switchboard's app so the two are never confused.
 See `docs/company-rooms.md`, "A Seat's Own App in Channels".
 
@@ -194,7 +195,8 @@ running, on the app's pages:
 3. **Reinstall to Workspace**. If Slack shows a new bot token, replace
    `bot-token-<agent>.txt`.
 
-From then on the app hears every channel it sits in. The adapter's log says so with
+From then on the app hears every channel it sits in; in a directory room the seat
+wakes only if the room's row lists it. The adapter's log says so with
 a `seat_app_ears=ok` line whose `last_room_line` is that time, within a minute of
 the first message there.
 

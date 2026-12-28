@@ -380,9 +380,9 @@ func (s *seatRoom) setRow(edit func(*CompanyRoom)) {
 	}
 }
 
-// The tagged seat is not in the room's row, and its own app has brought it the
-// line already. The switchboard's copy wakes nobody then, and still asks for its
-// quick reaction, once the answer who sits in the channel is there.
+// The tagged seat is not in the room's row. Its own app's copy came first and woke
+// it by the live member list, on the room's binding. The switchboard's copy wakes
+// nobody then, and still asks for its quick reaction.
 func TestSeatRoomQuickReactionWhenTheSeatHeardItself(t *testing.T) {
 	s := newSeatRoom(t, map[string][]string{testChannelID: {plantedSwitchboard, plantedOllie}})
 	s.gw.dmBindStore = loadDMBindingsStore(t, s.companyHarness, dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{{Agent: "riley", Session: "riley"}}})
@@ -396,7 +396,7 @@ func TestSeatRoomQuickReactionWhenTheSeatHeardItself(t *testing.T) {
 	s.seat(rileyAppID, "riley-secret", "U0AAAAAA2", line)
 	s.wait()
 	s.switchboard(line)
-	s.wantOnly("riley", 1)
+	s.wantOnly("riley-main", 1)
 	requireArrivalInput(t, inputs, true)
 }
 

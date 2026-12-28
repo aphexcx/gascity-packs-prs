@@ -22,10 +22,10 @@ import (
 // quick-reaction service, whose durable markers are kept per line and not per
 // app: whichever copy came first would use up the other's.
 //
-// One kind of channel has a road of its own: a directory room whose row lists the
-// seat. There the row says who wakes, and the seat's copy shares the room's one
-// receipt with the switchboard's (admitSeatCopyOfRoomLine, takeOverSeatCopy;
-// gp-0c48l).
+// One kind of channel has a road of its own: a directory room. There the row alone
+// says who wakes, whether or not it lists the seat, and the seat's copy shares the
+// room's one receipt with the switchboard's (admitSeatCopyOfRoomLine,
+// takeOverSeatCopy; gp-0c48l).
 
 // seatChannelSlackbot is Slackbot's fixed user id. Its lines can arrive with no
 // bot_id, and nobody wrote them.
@@ -63,15 +63,14 @@ func (g *companyGateway) tryHandleSeatEvent(w http.ResponseWriter, r *http.Reque
 
 // admitSeatChannelMessage applies the direct-message road's admission gates to
 // a channel line and records it: under the seat's own receipt key, or as the
-// room's line where a directory room lists the seat.
+// room's line in a directory room.
 func (g *companyGateway) admitSeatChannelMessage(w http.ResponseWriter, r *http.Request, env slackEventEnvelope, ev slackMessageEvent) {
 	if !AdmissibleSubtype(ev.Subtype) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
 	dir := g.dirStore.Snapshot()
-	owner, ok := dir.AgentByAppID(env.APIAppID)
-	if !ok {
+	if _, ok := dir.AgentByAppID(env.APIAppID); !ok {
 		log.Printf("company seat channel: api_app_id=%q joins no directory agent; admitting nothing", env.APIAppID)
 		w.WriteHeader(http.StatusOK)
 		return
@@ -86,11 +85,11 @@ func (g *companyGateway) admitSeatChannelMessage(w http.ResponseWriter, r *http.
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	// A directory room whose row lists this agent decides alone who wakes there.
-	// The line is the room's, whichever of our apps brought it: the two copies
-	// share the room's one receipt, so it is delivered once, and it is delivered
-	// too where the switchboard's app does not sit.
-	if room, ok := dir.RoomByChannel(env.TeamID, ev.Channel); ok && slices.Contains(room.Members, owner.Name) {
+	// In a directory room the row alone decides who wakes, also where it does not
+	// list this agent. The line is the room's, whichever of our apps brought it: all
+	// copies share the room's one receipt, so it is delivered once, and it is
+	// delivered too where the switchboard's app does not sit.
+	if _, ok := dir.RoomByChannel(env.TeamID, ev.Channel); ok {
 		g.admitSeatCopyOfRoomLine(w, r, env, ev, store)
 		return
 	}

@@ -190,6 +190,33 @@ func TestSeatClaimRosterDriftOverlayAndSeatCopyWakeOnce(t *testing.T) {
 	}
 }
 
+// sage has a binding for the room and none for direct messages, and the row omits
+// her. A tag wakes her through the live member list on the room's own session,
+// once, whichever copy comes first: her own app's copy must not use the line up.
+func TestSeatClaimOverlayOfASeatBoundToTheRoomOnly(t *testing.T) {
+	for _, apps := range [][]string{{sageAppID, switchAppID}, {switchAppID, sageAppID}} {
+		t.Run(apps[0]+" first", func(t *testing.T) {
+			h, gc, _ := setupSeatChannel(t)
+			h.gw.dmBindStore = loadDMBindingsStore(t, h, dmBindingsFile{SchemaVersion: 1, DMBindings: []DMBinding{
+				{Agent: "ollie", Session: "ollie"}, {Agent: "riley", Session: "riley"}}})
+			bf := baseBindingsFile()
+			bf.Bindings = append(bf.Bindings, CompanyBinding{Room: "orchestrator-team", Agent: "sage", Session: "sage-room"})
+			if err := os.WriteFile(h.bindPath, marshalBindings(t, bf), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.bindStore.Load(h.bindPath, h.dirStore.Snapshot()); err != nil {
+				t.Fatal(err)
+			}
+			var probes int32
+			h.gw.channelMembersProbe = countingMembersProbe(map[string]bool{sageBotUserID: true}, true, &probes)
+			for _, app := range apps {
+				sendSeatLine(t, h, app, seatLine(testChannelID, claimLineTS, driftMention(sageBotUserID)))
+			}
+			wantWoken(t, gc, "sage-room")
+		})
+	}
+}
+
 // Both copies at the same moment: still once, and nothing is left hanging.
 func TestSeatClaimHoldsUnderARace(t *testing.T) {
 	for i := 0; i < 6; i++ {
@@ -274,19 +301,19 @@ func TestSeatClaimWaitsForARoadAtWork(t *testing.T) {
 
 func TestSeatChannelReceiptsAreReachableByOrigin(t *testing.T) {
 	h, _, _ := setupSeatChannel(t)
-	ev := seatLine(testChannelID, claimLineTS, "hello team")
-	sendSeatLine(t, h, sageAppID, ev)
-	query := "/internal/company/receipts?origin=" + testTeamID + ":" + testChannelID + ":" + claimLineTS
+	ev := seatLine(seatOpenChannel, claimLineTS, "hello team")
+	sendSeatLine(t, h, ollieAppID, ev)
+	query := "/internal/company/receipts?origin=" + testTeamID + ":" + seatOpenChannel + ":" + claimLineTS
 	if n := len(listReceiptIDs(t, h, query)); n != 1 {
 		t.Fatalf("status by origin lists %d receipts of a line only the seat heard, want 1", n)
 	}
-	sendSeatLine(t, h, switchAppID, ev)
+	sendSeatLine(t, h, rileyAppID, ev)
 	ids := listReceiptIDs(t, h, query)
 	if len(ids) != 2 {
-		t.Fatalf("status by origin lists %d receipts of a line both apps heard, want 2", len(ids))
+		t.Fatalf("status by origin lists %d receipts of a line two seats' apps heard, want 2", len(ids))
 	}
 	// An origin that names two receipts must not act on one of them in silence.
-	origin := map[string]any{"origin": map[string]string{"team_id": testTeamID, "channel_id": testChannelID, "ts": claimLineTS}}
+	origin := map[string]any{"origin": map[string]string{"team_id": testTeamID, "channel_id": seatOpenChannel, "ts": claimLineTS}}
 	for name, handler := range map[string]http.HandlerFunc{"redact": h.gw.handleCompanyRedact, "redrive": h.gw.handleCompanyRedrive} {
 		code, answer := postAdmin(t, handler, origin)
 		if code != http.StatusBadRequest || !containsAll(answer, ids...) {
@@ -417,8 +444,9 @@ func postsTo(stub *laneGCStub, session string) int {
 }
 
 // In a directory room the lane is done with a session gc had no route to, and
-// the receipt says so. That session was not woken: the seat's own copy is.
-func TestSeatClaimALaneThatWokeNobodyLeavesTheLineToTheSeat(t *testing.T) {
+// the receipt says so. The row omits that seat: her own app's copy is the room's
+// line again and wakes nobody.
+func TestSeatClaimALaneThatWokeNobodyIsNotRepeatedByTheSeatsCopy(t *testing.T) {
 	h, _, _ := setupSeatChannel(t)
 	df := baseDirectoryFile()
 	df.Agents = append(df.Agents, CompanyAgent{Name: "sage", AppID: sageAppID, BotUserID: sageBotUserID})
@@ -443,8 +471,8 @@ func TestSeatClaimALaneThatWokeNobodyLeavesTheLineToTheSeat(t *testing.T) {
 		t.Fatalf("the lane posted %d times, want the one gc had no route for", n)
 	}
 	sendSeatLine(t, h, sageAppID, ev)
-	if n := postsTo(stub, "sage"); n != 2 {
-		t.Fatalf("posts = %d, want 2: the seat's own copy must wake it", n)
+	if n := postsTo(stub, "sage"); n != 1 {
+		t.Fatalf("posts = %d, want 1: the row does not list the seat", n)
 	}
 }
 
