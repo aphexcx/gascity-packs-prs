@@ -536,7 +536,10 @@ line was written says so before the line's text: `LATE COPY, not a new message.
 It was written at <time>, more than 10 minutes ago. Check whether it still holds
 before you act on it.` This holds for direct messages, alias copies, buffered
 rooms (each line of a digest by itself), held or replayed lines and lines carried
-to a session's next conversation, in both reminder forms. The age is named in
+to a session's next conversation, in both reminder forms. A copy for the
+conversation behind one that was given the line already ends with `You may have
+this already: look before you act on it.` instead. It says so before three minutes
+too, and then begins with `This message was written at <time>.` The age is named in
 steps (3, 10 and 30 minutes, then hours and days), so the text rarely changes
 between two tries: gc finishes its own stuck paste only when the next post has the
 same text. The mark does not count when the adapter looks for a copy in a session,
@@ -760,6 +763,19 @@ and gc names a seat by a record that outlives its conversations. A person's line
 is therefore `delivered` only when the session's transcript shows it. Until then
 the receipt says `typed_not_read_yet`:
 
+- A session with gc's tool hooks (`GC_TOOL_CONTEXT=1` in its environment) gets the
+  line between two tool calls and not typed. The transcript shows it there. Until
+  the running tool call ends the receipt says `waits_for_the_next_tool_call`. The
+  line gets the eyes, holds no newer one back and is not posted again, however long
+  that takes, because the session's next conversation would get it too.
+- A line that a tool hook or Claude Code's own queue gave to a conversation on its
+  way out (after `gc handoff` or `gc session restart`) is `delivered` only when that
+  conversation finishes a turn after it: until then the receipt says
+  `given_to_a_conversation_on_its_way_out`, nobody is mailed about it, and when the
+  next conversation begins first, that one gets the line. A post with no known end
+  whose line a look finds there has an end with that: from then on the line counts as
+  typed into that conversation. A company bot's line keeps gc's last answer on its
+  receipt instead.
 - While the same conversation goes on, the line waits and is not typed a second
   time behind the same turn. Newer lines are typed behind it.
 - When another conversation has begun, the line is posted to that one, once and
@@ -784,14 +800,27 @@ it: `$HOME/.claude/projects/*/<conversation>.jsonl`, by the name that it saw whi
 that conversation went on. The line counts as answered when that conversation was
 given it and then did one of two things:
 
-- It ended a turn before it began to leave (`gc handoff`, `gc session restart`,
-  `gc runtime request-restart` or `drain-ack`, also behind `exec` or `timeout` and by
-  gc's path, or a `gc hook --claim --drain-ack --json` that says `"action":"drain"`).
-  The closing word that most sessions say after such a command answers nothing.
+- It ended a turn before it began to leave: by `gc handoff`, `gc session restart`,
+  `gc runtime request-restart` or `drain-ack`, or by a claim that says
+  `"action":"drain"` (`gc hook --claim --drain-ack --json`, or the wrapper
+  `gc <alias> claim` of the Gas City pack). The adapter reads the command as a shell
+  does, so gc can also be called by a quoted path, behind `exec` or `timeout`, or in
+  an `if`; a command that is only quoted is none. One in a branch that was not taken
+  is none either, when the command ran to its end and its output, which would show
+  gc's words, has none of them. Where a command cannot be followed to its end, may run
+  a text that it holds, or keeps gc's words from its output, each leave that it shows
+  counts as run, so that a line rather comes a second time than is lost. bash and zsh
+  read an apostrophe in a double-quoted `${ }` in two ways, and there a leave that
+  either of them reads counts. The closing
+  word that most sessions say after they began to leave answers nothing.
 - It ran `gc slack reply-current`, `publish`, `publish-to-channel` or `upload` with
   the line's own reference or timestamp, and Slack took it. On the mention-only road
   and on gc's own inbound road the timestamp of the line's thread counts too. When
-  gc gave the session several lines as one text, each of them needs an answer.
+  gc gave the session several lines as one text, each of them needs an answer. Slack
+  has to have taken every answer that the command holds. Where bash and zsh read
+  different ones in it, that is every answer of the reading with more of them. Where
+  both have as many, the answers of a reading count only when the other one has each of
+  them too.
 
 A reaction does not count here: the first one says that the session has the message,
 before the work starts. A line that was read and not answered goes to the next
@@ -801,10 +830,19 @@ that it may be one.
 Nobody asks the earlier conversation, and the line goes on as if this rule were not
 there, in these cases: a Codex session; a session whose transcripts gc finds by
 `observe_paths`; an earlier conversation that the adapter never saw; a post to which
-gc gave no answer, or whose answer named no session. With `SLACK_ACKED_DELIVERY` on,
-its ledger posts what it still owes when the next conversation starts, before anybody
-looks. The last look before a dead letter does not ask either, so an adapter that was
-down for the whole wait can mail a loss first and correct it a moment later.
+gc gave no answer, or whose answer named no session, unless a look found the line in
+a conversation on its way out. With `SLACK_ACKED_DELIVERY` on, its ledger asks before
+it posts to the next conversation, when one of its own looks saw the earlier one. The
+last look before a dead letter does not ask, so an adapter that was down for the
+whole wait can mail a loss first and correct it a moment later.
+
+This reading is measured against the commands that sessions really ran in 30 days:
+`adapter/testdata/real_commands.txt` holds their shell forms, how often each was run and
+what the adapter says of it, and
+`REAL_COMMANDS_FROM="$HOME/.claude/projects" go test -count=1 -timeout 1h -run TestMakeRealCommands .`
+in `adapter` makes it again. No command goes into it as it was typed, and no path, name, id,
+word of an output or line of a person, but only the shell's and gc's own words and a
+placeholder for each other one.
 
 A company bot's line keeps gc's word. So does every line for an agent other than
 Claude Code and Codex whose transcript gc serves without a single entry two minutes
@@ -947,7 +985,7 @@ tell the session yourself what it does not have.
 
 When a bound session hands off to a new conversation under the same session bead ID, a `queued_command` attachment in the ending or restarting conversation only counts as ingestion proof if that conversation completes a turn after it (or records a session reaction/reply). The adapter retains a private handoff-carry copy of each delivered message until ingestion is proven (pruned at ingestion or after the 2-hour late-proof horizon); if the session switches to a new conversation and reaches its first prompt without ingesting the line, the adapter delivers it once to the new conversation. When the ended conversation answered the line after the adapter last looked, its own file proves that and the line is settled: no second copy, no dead letter and no mail (see "A session can answer a line and hand off between two looks"). Messages that are delivered and ingested in a living conversation are settled immediately and never re-delivered. When a pending receipt concludes without transport byte proof during a handoff, HOLD waits through the 3-minute ingestion window checking both session transcripts (including deferred-reminder `hook_success` injections) and session acts before dead-lettering; if proof arrives after a dead-letter row was already written, recovery clears the hand-check block, marks the entry arrived, and appends completion history.
 
-With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger still owes (held and not yet acked): that line's own drain posts it to the new incarnation when the session starts, or once the hold loop owes it nothing more, so the successor receives it once, not twice. It also stands down, acked since or not, for a line the ledger records as posted to an incarnation other than the one the carried post went to: the drain has already given that line to the later incarnation. Any other line acknowledged delivery has acked, which its drain never posts again, stays with the carry. One order is left open: acknowledged delivery's poll acks a line off an ending conversation's queued command by its plain per-line proof. There, if the ledger recorded no attempt for the live post (an unconfirmed receipt), the successor can receive the line twice; if the drained paste is acked off a first conversation of the new incarnation that also ends, the next conversation receives it from neither road, and the observer's ingestion alert fires. It closes when that poll takes the observer's transcript-level proof (pull request 164).
+With `SLACK_ACKED_DELIVERY=on`, the carry stands down for a line that acknowledged delivery's ledger still owes (held and not yet acked): that line's own drain posts it to the new incarnation when the session starts, or once the hold loop owes it nothing more, so the successor receives it once, not twice. It also stands down, acked since or not, for a line the ledger records as posted to an incarnation other than the one the carried post went to: the drain has already given that line to the later incarnation. Any other line acknowledged delivery has acked, which its drain never posts again, stays with the carry. A line that a tool hook gave to a conversation on its way out is acked off the transcript only when that conversation finishes a turn after it. Until then the ledger keeps its copy and does not post it beside that one, and the next conversation gets it, half an hour after the first post when gc had kept that one for the session's next tool call. That one copy is the ledger's, whether the incarnation changes over the handoff or not, and the carry stands down for it. When the ledger has a copy for the same incarnation on record, it posts this one to the target session alone, so a room's other sessions get no second copy. The ledger looks for its open lines every few seconds. A line that came and went between two looks it finds in that conversation's own file, and without an answer there the next one gets it. When none of its looks saw that conversation at all, it does not know who took the line along, and only a new incarnation gets it again. The session's own reaction or reply acks it as before when it names its incarnation. A reply of the pack's commands names none. The line is then acked when the session's reply in the line's thread is on record from after the conversation on its way out was given the line and before the next one began, or when that conversation's own file shows an answer (above, "A session can answer a line and hand off between two looks"). A reaction without an incarnation answers nothing. One order is left open, for Claude Code's own queue: acknowledged delivery's poll acks a line off an ending conversation's queued command by its plain per-line proof. There, if the ledger recorded no attempt for the live post (an unconfirmed receipt), the successor can receive the line twice; if the drained paste is acked off a first conversation of the new incarnation that also ends, the next conversation receives it from neither road, and the observer's ingestion alert fires. It closes when that poll takes the observer's transcript-level proof (pull request 164).
 
 These posts use `chat.postMessage`/`chat.update` outside the session act
 journal. They cannot count as session acknowledgement or own-thread evidence.
@@ -1864,6 +1902,13 @@ SLACK_BOT_TOKEN=xoxb-...
 SLACK_SIGNING_SECRET=...
 GC_CITY_NAME=<your-city-name>
 ```
+
+Keep the file to comments and plain `NAME=value` lines, with or without
+`export`, and put single quotes around a value that holds spaces or shell
+characters. The adapter sources the file, but the `gc slack` commands only
+read it. If any line needs a shell (an `if`, a function, a second command,
+`$NAME`, `$(...)`, `~`), the commands use nothing from the file, as if it
+were missing, and say so in one line on stderr that names the file.
 
 ### Cutover sequence
 

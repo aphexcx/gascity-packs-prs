@@ -245,6 +245,7 @@ func TestEveryMarkTheAdapterWritesIsKnown(t *testing.T) {
 	for _, age := range []time.Duration{3 * time.Minute, 10 * time.Minute, time.Hour, 5 * time.Hour, 72 * time.Hour} {
 		for name, copy := range map[string]string{
 			"late": markLateLine(ts, body, written.Add(age)), "a second copy": markLateCopy(ts, body, true, true, written.Add(age)),
+			"a carried copy": markSecondCopy(ts, body, written.Add(age)), "a young carried copy": markSecondCopy(ts, body, written.Add(age/100)),
 		} {
 			if copy == body || lineDigest(copy) != lineDigest(body) {
 				t.Errorf("%s after %s: the mark counts in %q", name, age, copy)
@@ -405,7 +406,7 @@ func TestTheMarksOfADigestDoNotPushOutTheReplyHowTo(t *testing.T) {
 func TestWordsOfTheMarkInANameOrALineAreNoMark(t *testing.T) {
 	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	lead, whole := lateMark(written, written.Add(time.Hour), lateLineAdvice)
-	for _, words := range []string{lateLineMark + "x", lead, whole} {
+	for _, words := range []string{lateLineMark + "x", lead, whole, youngMark(written) + lateLineTwice} {
 		for _, mode := range []string{"full", "minimal"} {
 			digest := func(age time.Duration) string {
 				msg := testPending("C1", slackTSFromTime(written.Add(age)), "yes").inbound
@@ -539,20 +540,33 @@ func TestAMarkedCopyInADeferredBlockIsTheSameLine(t *testing.T) {
 }
 
 // A session that hands off gets its unread lines again in its next
-// conversation, for up to two hours. That is a late road as well.
+// conversation, for up to two hours. That one can have answered the line and left no
+// sign of it, so the copy says that it may be the second one, also while it is young.
 func TestALineCarriedToTheNextConversationIsMarked(t *testing.T) {
 	written := time.Now().Add(-40 * time.Minute).UTC().Truncate(time.Second)
 	msg := testPending("C1", slackTSFromTime(written), lateLineText).inbound
+	marked := msg // it was late already when it was posted first
+	marked.Text = markLateLine(msg.ProviderMessageID, msg.Text, written.Add(5*time.Minute))
 	for name, carry := range map[string]inboundHandoffCarry{
 		"channel": {Channel: "C1", MessageTS: msg.ProviderMessageID, Inbound: msg, ProofKind: "extmsg"},
 		"alias":   {Channel: "C1", MessageTS: msg.ProviderMessageID, Inbound: msg, ProofKind: "session", DirectBody: renderAliasDispatch(config{}, msg, "mayor")},
+		"late":    {Channel: "C1", MessageTS: msg.ProviderMessageID, Inbound: marked, ProofKind: "extmsg"},
 	} {
-		got := renderHandoffCarryBody(config{}, carry, time.Now())
-		if mark := strings.Index(got, lateLineLead); mark < 0 || mark > strings.Index(got, lateLineText) {
-			t.Errorf("%s: carried copy = %q, want the mark before the line", name, got)
+		texts := map[string]bool{}
+		for _, age := range []time.Duration{time.Second, 20 * time.Second, 2 * time.Minute, 4 * time.Minute, 40 * time.Minute} {
+			got := renderHandoffCarryBody(config{}, carry, written.Add(age))
+			texts[got] = true
+			before, _, _ := strings.Cut(got, lateLineText)
+			if strings.Count(before, written.Format(time.RFC3339)) != 1 || !strings.Contains(before, " "+lateLineTwice+"\n") || strings.Contains(got, lateLineAdvice) {
+				t.Errorf("%s: the copy after %s = %q, want one mark before the line that says it may be the second one", name, age, got)
+			}
+			if late := strings.Contains(got, lateLineLead); late != (age >= lateLineAge) {
+				t.Errorf("%s: the copy after %s calls itself late: %t", name, age, late)
+			}
 		}
-		if got := renderHandoffCarryBody(config{}, carry, written.Add(time.Minute)); strings.Contains(got, lateLineLead) {
-			t.Errorf("%s: a copy a minute old = %q, want it unmarked", name, got)
+		// gc finishes its own stuck paste only when the next one has the same text.
+		if len(texts) != 3 {
+			t.Errorf("%s: %d texts in forty minutes, want 3: young, then 3 and 30 minutes", name, len(texts))
 		}
 	}
 }
@@ -588,5 +602,34 @@ func TestTheReplayLimitCountsFromWhenTheLineWasWritten(t *testing.T) {
 	r.tick(true)
 	if len(posted) != 1 || posted[0] != recent {
 		t.Errorf("replayed at the start: %q, want only %q", posted, recent)
+	}
+}
+
+// A mark that says "you may have this already" stays true at each later try, and in a
+// post of several lines it holds for each of them.
+func TestASecondCopyStaysOneAtEachLaterTry(t *testing.T) {
+	written := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	ts, older := slackTSFromTime(written), slackTSFromTime(written.Add(-10*time.Minute))
+	at := written.Add
+	for _, age := range []time.Duration{time.Minute, 5 * time.Minute} {
+		if got, want := markLateLine(ts, markSecondCopy(ts, lateLineText, at(age)), at(2*time.Hour)), markSecondCopy(ts, lateLineText, at(2*time.Hour)); got != want {
+			t.Errorf("a second copy of %s that the hold loop tries again = %q, want %q", age, got, want)
+		}
+	}
+	for name, post := range map[string]func(now time.Time) string{
+		"full": func(now time.Time) string {
+			return "[2 messages]\n\n[" + older + "] Example: " + markLateLine(older, "another line", now) + "\n[" + ts + "] Example: " + markLateLine(ts, lateLineText, now)
+		},
+		"minimal": func(now time.Time) string {
+			return "[C1; Example (U1); ts=" + older + "]\n" + markLateLine(older, "another line", now) + "\n\n[C1; Example (U1); ts=" + ts + "]\n" + markLateLine(ts, lateLineText, now)
+		},
+	} {
+		for _, posted := range []time.Duration{0, time.Minute, 5 * time.Minute} {
+			first := post(at(posted))
+			got := markSecondCopy(ts, first, at(time.Hour))
+			if strings.Count(got, lateLineTwice) != 2 || strings.Contains(got, lateLineAdvice) || lineDigest(got) != lineDigest(first) {
+				t.Errorf("%s: the second copy of a post first sent after %s = %q, want each mark in it to say that the line may be there already", name, posted, got)
+			}
+		}
 	}
 }

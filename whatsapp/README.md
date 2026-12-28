@@ -139,6 +139,14 @@ that cannot be read leaves it open whether the two things hold. At
 SIGKILL; until it ends, later messages of the same conversation wait. A program
 that it leaves behind holds nothing back.
 
+**A voice note is asked for its words at most twice**, by the command as by
+Scribe. The first answer without words is kept beside the file, also over a
+restart. If the message still waits for its session after 15 minutes, its next
+try asks once more. After that the message goes with the reason it has. A
+message that has landed is never asked for again. An ask that failed on its way
+to the service counts. Not counted: no Scribe key, a switch that cannot be read,
+and an ask that a restart of the adapter cut off.
+
 `WHATSAPP_TEST_CLOCK` and `WHATSAPP_TEST_KILL_AT` are test-only (the crash
 tests' clock file and SIGKILL failpoints) and unset in production.
 

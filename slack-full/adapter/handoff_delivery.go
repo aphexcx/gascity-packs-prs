@@ -73,6 +73,14 @@ func (info transcriptConversationInfo) completedTurnAfter(convID string, idx int
 	return info.lastCompletedTurnIdx > idx
 }
 
+// unfinished reports that the line which entry idx gave a conversation does not
+// count, or not yet. It was taken up during a turn (a queued_command attachment,
+// or a tool hook's hand-over), the conversation is on its way out, and it finished
+// no turn after it (end_turn or stop_sequence).
+func (info transcriptConversationInfo) unfinished(kind, convID string, idx int) bool {
+	return (kind == "queued_command" || kind == toolContextEntry) && info.endingFor(convID) && !info.completedTurnAfter(convID, idx)
+}
+
 func flattenTranscriptPages(pages [][]json.RawMessage) []json.RawMessage {
 	total := 0
 	for _, p := range pages {
@@ -460,9 +468,8 @@ func ingestionMatchesDeferredSessionBlock(block, wantSHA string) bool {
 }
 
 // ingestionTranscriptProof checks chronological transcript entries for proof of
-// r. In an ending/restarting conversation, a queued_command attachment only
-// counts if that same conversation subsequently completes a turn (end_turn or
-// stop_sequence) after it.
+// r. In an ending/restarting conversation, a line taken up during a turn only
+// counts if that same conversation completes a turn after it (unfinished).
 func ingestionTranscriptProof(messages []json.RawMessage, r inboundJournalRecord) *ingestionEvidence {
 	info := analyzeTranscript(messages)
 	for idx, raw := range messages {
@@ -470,7 +477,7 @@ func ingestionTranscriptProof(messages []json.RawMessage, r inboundJournalRecord
 		if proof == nil {
 			continue
 		}
-		if kind == "queued_command" && info.endingFor(convID) && !info.completedTurnAfter(convID, idx) {
+		if info.unfinished(kind, convID, idx) {
 			continue
 		}
 		return proof
@@ -716,7 +723,7 @@ func (r *inboundRecovery) pruneHandoffCarry(now time.Time) {
 
 func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time) string {
 	if carry.ProofKind == "session" && carry.DirectBody != "" {
-		return markLateLine(carry.MessageTS, carry.DirectBody, now)
+		return markSecondCopy(carry.MessageTS, carry.DirectBody, now)
 	}
 	provider := carry.Provider
 	if provider == "" {
@@ -737,7 +744,7 @@ func renderHandoffCarryBody(cfg config, carry inboundHandoffCarry, now time.Time
 		actor = "unknown"
 	}
 	actor = strings.ReplaceAll(strings.ReplaceAll(ingestionSanitize(actor), "\r", " "), "\n", " ")
-	body := markLateLine(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
+	body := markSecondCopy(carry.MessageTS, ingestionSanitize(redactInboundMessage(carry.Inbound).Text), now)
 	footer := "\n\nMessage id: " + carry.MessageTS
 	if carry.ThreadTS != "" {
 		footer += " (in thread " + carry.ThreadTS + ")"
@@ -802,8 +809,10 @@ func (o *ingestionObserver) currentTime() time.Time {
 }
 
 // The ledger owns a carry only if its drain still owes this session a
-// copy or already posted one to another incarnation. After a split, the
-// drain sends directly to the guaranteed target, never to its siblings.
+// copy or already posted one to another incarnation, or to the next
+// conversation of the same one. After a split, and for such a next
+// conversation, the drain sends directly to the guaranteed target, never to
+// its siblings.
 func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session string) bool {
 	if m == nil || row.Channel == "" || row.MessageTS == "" {
 		return false
@@ -814,10 +823,16 @@ func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session s
 		if e.Channel != row.Channel || e.MessageTS != row.MessageTS {
 			continue
 		}
-		if e.RoomSplit != nil && !slices.Contains(m.targetAliasesLocked(e.TargetSession), session) {
+		own := slices.Contains(m.targetAliasesLocked(e.TargetSession), session)
+		if e.RoomSplit != nil && !own {
 			continue
 		}
 		if e.State != "acked" {
+			return true
+		}
+		// A line that a conversation answered is settled for good. So is one that a
+		// conversation took along: the next one had its copy from the drain.
+		if own && (e.AckKind == ackAnswered || (e.Left != nil && !e.Left.Next.IsZero()) || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
 			return true
 		}
 		if row.IncarnationKey == "" {

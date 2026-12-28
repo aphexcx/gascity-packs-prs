@@ -1337,6 +1337,9 @@ func ingestionEntryProof(raw json.RawMessage, r inboundJournalRecord) (*ingestio
 	for _, text := range in.Hook {
 		proven = proven || ingestionMatchesHook(text, r)
 	}
+	for _, text := range in.ToolContext {
+		proven = proven || ingestionMatchesToolContext(text, r)
+	}
 	if !proven {
 		return nil, "", in.Conv
 	}
@@ -1357,6 +1360,8 @@ type transcriptInput struct {
 	// HookWhole is all of that output, where the entry keeps it. The session
 	// was given Hook, which can be only its beginning.
 	HookWhole string
+	// ToolContext holds what gc's tool hook handed over during the turn.
+	ToolContext []string
 }
 
 // readTranscriptInput reads one entry. ok is false for an entry that cannot be
@@ -1456,6 +1461,10 @@ func readTranscriptInput(raw json.RawMessage) (in transcriptInput, ok bool) {
 		} else if in.HookWhole != "" {
 			in.Hook = append(in.Hook, in.HookWhole)
 		}
+	} else if entry.Type == "attachment" && entry.Attachment.Type == toolContextEntry &&
+		isToolContextHook(entry.Attachment.HookEvent, entry.Attachment.HookName) {
+		in.Subtype = toolContextEntry
+		in.ToolContext = toolContextTexts(entry.Attachment.Content)
 	} else if entry.Type == "user" && entry.Message.Role == "user" {
 		var text string
 		if json.Unmarshal(entry.Message.Content, &text) == nil {
@@ -1484,7 +1493,8 @@ func readTranscriptInput(raw json.RawMessage) (in transcriptInput, ok bool) {
 // by its event or, when the entry records no event, by its name (or a name's
 // "Event:" prefix), that exited 0 where the entry records an exit code. A
 // tool hook's output (PreToolUse, PostToolUse) is not put in front of the
-// model, so it proves nothing.
+// model, so it proves nothing. What such a hook gives the model has an entry
+// of its own (toolContextEntry).
 func ingestionQueueHook(event, name string, exitCode json.RawMessage) bool {
 	if event == "" {
 		event, _, _ = strings.Cut(name, ":")
