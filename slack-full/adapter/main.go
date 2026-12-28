@@ -1576,6 +1576,7 @@ type externalInboundMessage struct {
 	// Adapter-only provenance for paths retained after gc rejects attachments.
 	// Never accepted from or serialized to the gc wire message.
 	trustedFilePaths  []string
+	lines             []postedLine // of a post that holds several
 	ProviderMessageID string               `json:"provider_message_id"`
 	Conversation      conversationRef      `json:"conversation"`
 	Actor             externalActor        `json:"actor"`
@@ -4497,6 +4498,25 @@ func resolveAddressTarget(cfg config, aliasReg *handleAliasRegistry, subteamMap 
 	return "", ""
 }
 
+// deletedMessageTS names the message that an event says its sender deleted, or "". One
+// that had replies leaves a placeholder in Slack, and the event is then a
+// message_changed whose message has the subtype "tombstone".
+func deletedMessageTS(msg slackMessageEvent, raw json.RawMessage) string {
+	if msg.Subtype == "message_deleted" {
+		return msg.DeletedTS
+	}
+	var changed struct {
+		Message struct {
+			TS      string `json:"ts"`
+			Subtype string `json:"subtype"`
+		} `json:"message"`
+	}
+	if msg.Subtype != "message_changed" || json.Unmarshal(raw, &changed) != nil || changed.Message.Subtype != "tombstone" {
+		return ""
+	}
+	return changed.Message.TS
+}
+
 // processSlackEvent runs the per-inbound-event work (signature parse,
 // postInbound to gc, optional alias dispatch). It owns the dispatch
 // slot supplied by handleSlackEvents: the slot is released either on
@@ -4561,16 +4581,18 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// dangling ts whose text then resolves to nothing (gp-0qw item 3,
 	// pc_b334cff7f9c6). Handled before the generic subtype drop below;
 	// the branch terminates either way — a deletion event is never
-	// routable traffic. Deletions of already-delivered (or never-seen)
-	// timestamps are a no-op: the buffered window is the only span this
-	// adapter holds a message where the notice can still replace it.
-	if msg.Subtype == "message_deleted" {
-		if msg.DeletedTS != "" {
-			cfg.noticeError(cfg.neverSilent.Forget(neverSilentID(msg.Channel, msg.DeletedTS)))
-			if n := cfg.coalescer.markDeleted(msg.Channel, msg.DeletedTS); n > 0 {
-				log.Printf("inbound: chan=%s ts=%s deleted by sender before delivery — %d buffered cop(y/ies) replaced with a deletion notice",
-					msg.Channel, msg.DeletedTS, n)
-			}
+	// routable traffic. Acknowledged delivery's ledger keeps a line for
+	// longer than the buffer does: the deletion ends it there, and no
+	// later conversation is given its text (gp-oxmws). Any other
+	// already-delivered (or never-seen) timestamp is a no-op.
+	if deletedTS := deletedMessageTS(msg, env.Event); deletedTS != "" {
+		cfg.noticeError(cfg.neverSilent.Forget(neverSilentID(msg.Channel, deletedTS)))
+		if n := cfg.coalescer.markDeleted(msg.Channel, deletedTS); n > 0 {
+			log.Printf("inbound: chan=%s ts=%s deleted by sender before delivery — %d buffered cop(y/ies) replaced with a deletion notice",
+				msg.Channel, deletedTS, n)
+		}
+		if n := cfg.ackedDelivery.endDeleted(context.Background(), msg.Channel, deletedTS); n > 0 {
+			log.Printf("acked-delivery: chan=%s ts=%s deleted by its sender — %d open row(s) ended", msg.Channel, deletedTS, n)
 		}
 		return
 	}
@@ -4796,6 +4818,12 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			// as much as outside one.
 			claimProceed, claimWait = cfg.channelClaims.begin(claimKey)
 		}
+	}
+
+	if skipChannelPost && ackedGuaranteed && cfg.coalescer.isDeleted(msg.Channel, msg.TS) {
+		// The twin of a line that its sender deleted: deletedFirst below spoke for
+		// both, or the line was posted and is gone since. It gets no hourglass.
+		return
 	}
 
 	// threadCtxPrevTS/threadCtxAdvanced remember the watermark this
@@ -5505,6 +5533,26 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 		ackedRunning := true
 		ackedCanonical := ""
 		ackedClaimed := false
+		// deletedFirst concludes a line that its sender deleted before its first
+		// post. It goes to nobody, and what was counted on for it is taken back as
+		// after a failed post: the thread's next line still needs the context.
+		deletedFirst := func() {
+			log.Printf("inbound: chan=%s ts=%s deleted by its sender before its first post — not posted", msg.Channel, msg.TS)
+			cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
+			if firstHelp {
+				cfg.replyHelp.unmark(msg.Channel)
+			}
+			if threadCtxAdvanced {
+				cfg.threadContextCache.rollbackDelivered(target, msg.Channel, msg.ThreadTS, msg.TS, threadCtxPrevTS)
+			}
+			if busyEligible {
+				for _, tk := range cfg.busyMarks.cancelBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAddDone, busyDisplacedMarks) {
+					go removeBusyReaction(cfg, msg.Channel, tk)
+				}
+			}
+			releaseChannel()
+			cfg.channelClaims.commit(claimKey)
+		}
 		if ackedGuaranteed && cfg.ackedDelivery != nil {
 			parts := captureRecoveryParts(pendingChannelInbound{
 				inbound: inboundForChannel, threadAnchor: anchor, preamble: preamble, body: text, files: filesBlock,
@@ -5514,6 +5562,9 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 			)
 			if admitErr != nil {
 				log.Printf("acked-delivery: write-ahead failed chan=%s ts=%s: %v", msg.Channel, msg.TS, admitErr)
+			} else if alreadyAcked && cfg.coalescer.isDeleted(msg.Channel, msg.TS) {
+				deletedFirst()
+				return
 			} else if alreadyAcked {
 				cfg.peerContext.restore(msg.Channel, peerItems, peerDropped)
 				releaseChannel()
@@ -5527,7 +5578,10 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 				var probeOK bool
 				var drainedSelf bool
 				ackedInc, ackedRunning, ackedCanonical, probeOK, drainedSelf = cfg.ackedDelivery.PrepareLiveDispatch(context.Background(), targetSess, ackedDeliveryID)
-				if probeOK && !ackedRunning {
+				if cfg.ackedDelivery.deletedBeforePost(ackedDeliveryID) { // while the probe or the drain gate held it back
+					deletedFirst()
+					return
+				} else if probeOK && !ackedRunning {
 					// Session is stopped or in a handoff gap: keep the row
 					// pending in ledger.json rather than pasting into a dead pane.
 					cfg.ackedDelivery.RecordDispatchResult(ackedDeliveryID, ackedCanonical, "", false, deliveryReceipt{}, nil)

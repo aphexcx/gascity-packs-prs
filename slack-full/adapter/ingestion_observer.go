@@ -743,6 +743,7 @@ func (o *ingestionObserver) step(ctx context.Context) error {
 				}
 				continue
 			}
+			r.AlertCoverage = mergeIngestionCoverage(r.AlertCoverage, o.deletedCoverage(r, missing))
 			r.UnseenWindows = make([]injectionWindow, 0, len(missing))
 			for _, w := range missing {
 				if !ingestionMessageAlerted(r, w) {
@@ -836,6 +837,17 @@ func (o *ingestionObserver) reportQueued(r inboundJournalRecord, held map[string
 		}
 	}
 	return covered, all
+}
+
+// deletedCoverage counts the lines of r whose sender deleted them as named in a mail:
+// nobody has to read them any more. The other lines of the same post still count.
+func (o *ingestionObserver) deletedCoverage(r inboundJournalRecord, missing []injectionWindow) (covered []ingestionAlertCoverage) {
+	for _, w := range missing {
+		if o.cfg.ackedDelivery.senderDeleted(r.Channel, w.MessageTS) {
+			covered = append(covered, ingestionAlertCoverage{Receipt: ingestionKey(r, ""), MessageTS: w.MessageTS, ThreadTS: w.ThreadTS, Session: r.TargetSessions[0]})
+		}
+	}
+	return covered
 }
 
 func (o *ingestionObserver) conversation(session string, messages []json.RawMessage) string {

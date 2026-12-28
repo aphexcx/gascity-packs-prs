@@ -508,6 +508,72 @@ func receiptHandoffSessions(receipt deliveryReceipt) []string {
 	return out
 }
 
+// withoutText is the carry of a line that its sender deleted: it brings the notice. Its
+// digest stays, because the journal knows the post by it.
+func (c inboundHandoffCarry) withoutText() inboundHandoffCarry {
+	c.Inbound.Text, c.Inbound.Attachments = deletedBySenderNotice, nil
+	c.TrustedFilePaths, c.Inbound.trustedFilePaths = nil, nil
+	if c.DirectBody != "" {
+		c.DirectBody = deletedBySenderNotice
+	}
+	return c
+}
+
+// postedLine is a piece of a post that holds several buffered lines: one of them, or what
+// stands before or after them, which has no number. The pieces in their order are the
+// post, and its files. They are in memory only, from the flush to the handoff carry.
+type postedLine struct {
+	ts, text    string
+	deleted     string // what the buffer posts in its place when it is deleted in time
+	attachments []externalAttachment
+	filePaths   []string
+}
+
+// postedLines tells the lines of a batch apart. Both forms of a post set them apart by an
+// empty line.
+func postedLines(batch []pendingChannelInbound, render func(pendingChannelInbound) string) []postedLine {
+	lines, apart := make([]postedLine, 0, len(batch)), ""
+	for _, p := range batch {
+		deleted := p
+		applyDeletion(&deleted)
+		lines = append(lines, postedLine{ts: p.inbound.ProviderMessageID, text: apart + render(p), deleted: apart + render(deleted),
+			attachments: p.inbound.Attachments, filePaths: p.inbound.trustedFilePaths})
+		apart = "\n\n"
+	}
+	return lines
+}
+
+// frameLines adds what the finished post has before and after its lines, with the files
+// that came along there.
+func (msg *externalInboundMessage) frameLines() {
+	if len(msg.lines) == 0 {
+		return
+	}
+	text, files, paths := "", 0, 0
+	for _, line := range msg.lines {
+		text, files, paths = text+line.text, files+len(line.attachments), paths+len(line.filePaths)
+	}
+	before, after, _ := strings.Cut(msg.Text, text)
+	msg.lines = slices.Concat([]postedLine{{text: before}}, msg.lines,
+		[]postedLine{{text: after, attachments: msg.Attachments[files:], filePaths: msg.trustedFilePaths[paths:]}})
+}
+
+// withoutLines is the post with the notice in the place of each line that gone names, and
+// without the files of those lines. All the rest is as it was posted.
+func (msg externalInboundMessage) withoutLines(gone func(ts string) bool) externalInboundMessage {
+	msg.Text, msg.Attachments, msg.trustedFilePaths = "", nil, nil
+	for _, line := range msg.lines {
+		if gone(line.ts) {
+			msg.Text += line.deleted
+			continue
+		}
+		msg.Text += line.text
+		msg.Attachments = append(msg.Attachments, line.attachments...)
+		msg.trustedFilePaths = append(msg.trustedFilePaths, line.filePaths...)
+	}
+	return msg
+}
+
 func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMessage, receipt deliveryReceipt, directSession, directBody string) {
 	if r == nil || cfg.inboundJournal == nil || ingestionObserverDisabled() {
 		return
@@ -547,6 +613,24 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		origReceipt = receipt.id
 	}
 
+	// The deletion can come while the post is on its way: redact found no carry then.
+	// A post of several lines has the number of the newest one, and the deletion of a line
+	// takes that line alone out of it. Its lines are not known any more when gc held it
+	// over a restart: then it stays as it was posted.
+	alone := false
+	if c := r.coalescer; c != nil { // held over the write, as in holdEntry
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		at := time.Now()
+		gone := func(ts string) bool {
+			return c.isDeletedLocked(cleanMsg.Conversation.ConversationID, ts, at)
+		}
+		if slices.ContainsFunc(msg.lines, func(line postedLine) bool { return gone(line.ts) }) {
+			msg = msg.withoutLines(gone)
+			cleanMsg = redactInboundMessage(msg)
+		}
+		alone = !strings.HasPrefix(msg.DedupKey, batchDedupPrefix) && gone(msg.ProviderMessageID)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.state.HandoffCarry == nil {
@@ -564,7 +648,7 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 		if _, exists := r.state.HandoffCarry[key]; exists {
 			continue
 		}
-		r.state.HandoffCarry[key] = inboundHandoffCarry{
+		carry := inboundHandoffCarry{
 			Provider:          provider,
 			Channel:           cleanMsg.Conversation.ConversationID,
 			MessageTS:         cleanMsg.ProviderMessageID,
@@ -579,6 +663,10 @@ func (r *inboundRecovery) rememberHandoffCarry(cfg config, msg externalInboundMe
 			TrustedFilePaths:  append([]string(nil), msg.trustedFilePaths...),
 			DeliveredAt:       now,
 		}
+		if alone {
+			carry = carry.withoutText()
+		}
+		r.state.HandoffCarry[key] = carry
 		changed = true
 	}
 	if changed {
@@ -626,7 +714,8 @@ func (r *inboundRecovery) forgetHandoffCarry(rec inboundJournalRecord) {
 
 // carryProof looks for a carried line that its record does not find. An adapter
 // before gp-wdnbu counted the control characters in the record's digest, and this
-// one replays the line without them. The carry has the line's text, so its digest
+// one replays the line without them. And a post whose carry lost a deleted line is
+// replayed without that line. The carry has the text that is replayed, so its digest
 // by today's rule is known. The record stays as it is: its digest is part of the
 // key by which the journal and the carry know the line.
 func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJournalRecord) *ingestionEvidence {
@@ -634,17 +723,21 @@ func (r *inboundRecovery) carryProof(messages []json.RawMessage, rec inboundJour
 		return nil
 	}
 	r.mu.Lock()
-	carry := r.state.HandoffCarry[ingestionKey(rec, rec.TargetSessions[0])]
+	carry, ok := r.state.HandoffCarry[ingestionKey(rec, rec.TargetSessions[0])]
 	r.mu.Unlock()
+	if !ok {
+		return nil
+	}
 	text, payload := carry.DirectBody, carry.DirectBody
 	if carry.ProofKind != "session" {
 		text = redactInboundMessage(carry.Inbound).Text
 		payload = ingestionSanitize(text)
 	}
-	if withoutControls(text) == text {
-		return nil // both rules agree on it, or its sender deleted it since
+	sha := lineDigest(payload)
+	if sha == rec.PayloadSHA256 || text == deletedBySenderNotice {
+		return nil // the record says the same, or nothing but the notice is left
 	}
-	rec.PayloadSHA256 = lineDigest(payload)
+	rec.PayloadSHA256 = sha
 	return ingestionTranscriptProof(messages, rec)
 }
 
@@ -830,9 +923,10 @@ func (m *ackedDeliveryManager) coversHandoff(row inboundJournalRecord, session s
 		if e.State != "acked" {
 			return true
 		}
-		// A line that a conversation answered is settled for good. So is one that a
-		// conversation took along: the next one had its copy from the drain.
-		if own && (e.AckKind == ackAnswered || (e.Left != nil && !e.Left.Next.IsZero()) || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
+		// A line that a conversation answered, or that its sender deleted, is settled for
+		// good. So is one that a conversation took along: the next one had its copy from
+		// the drain.
+		if own && (e.AckKind == ackAnswered || e.AckKind == ackDeleted || (e.Left != nil && !e.Left.Next.IsZero()) || slices.ContainsFunc(e.Attempts, func(a ackedDeliveryAttempt) bool { return a.Again })) {
 			return true
 		}
 		if row.IncarnationKey == "" {

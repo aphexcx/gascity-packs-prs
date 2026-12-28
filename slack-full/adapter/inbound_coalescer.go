@@ -1095,6 +1095,16 @@ func (c *inboundCoalescer) isDeletedLocked(channel, ts string, now time.Time) bo
 	return ok && now.Sub(at) <= deletionTombstoneTTL
 }
 
+// isDeleted is isDeletedLocked for a caller that does not hold c.mu. Nil-safe.
+func (c *inboundCoalescer) isDeleted(channel, ts string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.isDeletedLocked(channel, ts, time.Now())
+}
+
 // applyDeletionTombstones rewrites every non-reaction entry in batch
 // whose ts carries a live tombstone. Used by the paths that re-handle
 // entries OUTSIDE the pending buffer — permanent-failure isolation and
@@ -3218,8 +3228,10 @@ func (c *inboundCoalescer) drainPending() {
 func coalesceBatchDedupKey(batch []pendingChannelInbound) string {
 	first := batch[0].inbound.ProviderMessageID
 	last := batch[len(batch)-1].inbound.ProviderMessageID
-	return fmt.Sprintf("slack-batch-%s-%s-%d", first, last, len(batch))
+	return fmt.Sprintf(batchDedupPrefix+"%s-%s-%d", first, last, len(batch))
 }
+
+const batchDedupPrefix = "slack-batch-"
 
 // formatCoalescedBlock renders a multi-message batch as one text block:
 // a header naming the channel (name+id when resolvable) and the batch
@@ -3252,21 +3264,23 @@ func formatCoalescedBlock(cfg config, channel string, batch []pendingChannelInbo
 	fmt.Fprintf(&b, "[%d messages in %s, coalesced. Reply with --reply-to %s to answer the newest; to answer an older one use --reply-to <its thread ts, else its own ts>]\n",
 		len(batch), neutralizeMarkupBoundaries(channelDisplay(cfg, channel)), neutralizeMarkupBoundaries(replyTo))
 	for _, p := range batch {
-		m := p.inbound
-		sender := m.Actor.DisplayName
-		if sender == "" {
-			sender = m.Actor.ID
-		}
-		b.WriteString("\n")
-		fmt.Fprintf(&b, "[%s] %s", neutralizeMarkupBoundaries(m.ProviderMessageID), neutralizeMarkupBoundaries(sender))
-		if m.ReplyToMessageID != "" && m.ReplyToMessageID != m.ProviderMessageID {
-			fmt.Fprintf(&b, " (in thread %s)", neutralizeMarkupBoundaries(m.ReplyToMessageID))
-		}
-		b.WriteString(": ")
-		b.WriteString(m.Text)
-		b.WriteString("\n")
+		b.WriteString("\n" + coalescedLine(p) + "\n")
 	}
 	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// coalescedLine is one message of that block.
+func coalescedLine(p pendingChannelInbound) string {
+	m := p.inbound
+	sender := m.Actor.DisplayName
+	if sender == "" {
+		sender = m.Actor.ID
+	}
+	thread := ""
+	if m.ReplyToMessageID != "" && m.ReplyToMessageID != m.ProviderMessageID {
+		thread = fmt.Sprintf(" (in thread %s)", neutralizeMarkupBoundaries(m.ReplyToMessageID))
+	}
+	return fmt.Sprintf("[%s] %s%s: %s", neutralizeMarkupBoundaries(m.ProviderMessageID), neutralizeMarkupBoundaries(sender), thread, m.Text)
 }
 
 // deliverCoalescedBatch posts one buffered batch as a single inbound.
@@ -3371,23 +3385,25 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		if len(batch) > 1 {
 			minimalCfg.reminderTextBudget = 0
 		} // Preserve the verbatim digest contract.
-		var units []string
-		var attachments []externalAttachment
-		var trustedPaths []string
-		for _, p := range batch {
+		unit := func(p pendingChannelInbound) string {
 			body, files, anchor := p.body, p.files, p.threadAnchor
 			if !p.hasReminderParts() {
 				body = p.inbound.Text
 			}
-			units = append(units, minimalReminder(minimalCfg, p.inbound, body, files, anchor))
+			return minimalReminder(minimalCfg, p.inbound, body, files, anchor)
+		}
+		lines := postedLines(batch, unit)
+		var attachments []externalAttachment
+		var trustedPaths []string
+		for i, p := range batch {
+			text += lines[i].text
 			env.injectionWindows = append(env.injectionWindows, injectionWindow{MessageTS: p.inbound.ProviderMessageID, ThreadTS: p.inbound.ReplyToMessageID, Known: true})
 			attachments = append(attachments, p.inbound.Attachments...)
 			trustedPaths = append(trustedPaths, p.inbound.trustedFilePaths...)
 		}
-		text = strings.Join(units, "\n\n")
 		env.Attachments, env.trustedFilePaths = attachments, trustedPaths
 		if len(batch) > 1 {
-			env.DedupKey = coalesceBatchDedupKey(batch)
+			env.DedupKey, env.lines = coalesceBatchDedupKey(batch), lines
 		}
 	} else if len(batch) == 1 {
 		// A single entry uses the same whole-message contract as the
@@ -3448,7 +3464,7 @@ func deliverCoalescedBatch(cfg config, channel string, batch []pendingChannelInb
 		}
 		env.Attachments = attachments
 		env.trustedFilePaths = trustedPaths
-		env.DedupKey = coalesceBatchDedupKey(batch)
+		env.DedupKey, env.lines = coalesceBatchDedupKey(batch), postedLines(batch, coalescedLine)
 		if firstHelp {
 			if cfg.reminderTextBudget > 0 && budgetLen(text)+2+len(helpBlock) > cfg.reminderTextBudget {
 				cfg.replyHelp.unmark(channel)
