@@ -90,6 +90,9 @@ func (td *TargetDelivery) endOfPaste(result companyPostResult, now time.Time) po
 		td.endUnknown(result.detail, now)
 		return postUnknown
 	case isPeerKind(td.Kind) || gcCannotTakeIt.MatchString(result.detail):
+		if !td.Unsure && companyRefusedBeforePaste.MatchString(result.detail) {
+			td.PostedAt = time.Time{} // nothing of it is in the session (settleTurns)
+		}
 		return postDefinitive
 	case gcPasted(result.detail):
 		td.MayBeInPane = true

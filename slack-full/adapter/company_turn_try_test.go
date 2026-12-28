@@ -186,22 +186,36 @@ func TestTurnOfALineThatMayBeInTheSessionStays(t *testing.T) {
 	}
 }
 
-// A company bot's line fails at once on words that leave its end open.
-func TestTurnOfABotsLineThatMayBeInTheSessionStays(t *testing.T) {
-	h := newTurnTryHarness(t)
-	h.gw.authors = fakeAuthorResolver{byBot: map[string]companyBotInfo{"B0RILEY": {UserID: botRiley, AppID: rileyAppID}}}
-	h.hears(turnTrySession, testChannelID)
-	h.advance(time.Minute)
-	h.gc.refuse = func(int, string, string) string { return enteredNeverBusy }
-	ts := slackTSFromTime(h.now())
-	if _, handled := h.admitViaHandler(t, botEvent("B0RILEY", botRiley, rileyAppID, ts, "", "<@"+botOllie+"> quick question", nil), 0); !handled {
-		t.Fatal("the bot's line was not taken")
+// A company bot's line has one try. It fails at once, whether gc's words prove
+// that nothing was pasted or leave its end open.
+func TestTurnOfABotsLineGoesByGCsWords(t *testing.T) {
+	for name, tc := range map[string]struct {
+		words string
+		stays bool
+	}{
+		"refused before the paste": {refusedHooksRunning, false},
+		"entered, never seen busy": {enteredNeverBusy, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newTurnTryHarness(t)
+			h.gw.authors = fakeAuthorResolver{byBot: map[string]companyBotInfo{"B0RILEY": {UserID: botRiley, AppID: rileyAppID}}}
+			want, at := h.hears(turnTrySession, testChannelID), h.now()
+			h.advance(time.Minute)
+			h.gc.refuse = func(int, string, string) string { return tc.words }
+			ts := slackTSFromTime(h.now())
+			if _, handled := h.admitViaHandler(t, botEvent("B0RILEY", botRiley, rileyAppID, ts, "", "<@"+botOllie+"> quick question", nil), 0); !handled {
+				t.Fatal("the bot's line was not taken")
+			}
+			h.wait()
+			if got := h.status(t, ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: ts}); got != ingressStatusFailed {
+				t.Fatalf("receipt = %q, want failed", got)
+			}
+			if tc.stays {
+				want, at = ts, h.now()
+			}
+			h.wantPointer("the bot's line failed", turnTrySession, want, at)
+		})
 	}
-	h.wait()
-	if got := h.status(t, ReceiptOrigin{TeamID: testTeamID, ChannelID: testChannelID, TS: ts}); got != ingressStatusFailed {
-		t.Fatalf("receipt = %q, want failed", got)
-	}
-	h.wantPointer("the bot's line failed", turnTrySession, ts, h.now())
 }
 
 // gc typed the line to a conversation that ended and refuses it to the next one.

@@ -1047,9 +1047,9 @@ def mention_only_deliveries_via_adapter(session_id: str) -> list[dict[str, Any]]
 
 
 def _mention_only_heard_at(d: dict[str, Any]) -> str:
-    """Since when the session has the delivery: its last post. gc can refuse the
-    first posts of a line, long after it came from Slack (received_at, the only
-    time a record of the alias road or of an older adapter has)."""
+    """Since when the session has the delivery: the post that gc took. It can
+    refuse the first ones, long after the line came from Slack (received_at, the
+    only time a record of the alias road or of an older adapter has)."""
     return d.get("posted_at") or d.get("received_at") or ""
 
 
