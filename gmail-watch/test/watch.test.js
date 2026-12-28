@@ -318,7 +318,6 @@ describe('who wakes the mayor', () => {
     "Google Calendar's notice": { from: 'Google Calendar <calendar-notification@google.com>' },
     'an invitation of a person through Google Calendar': { headers: { Sender: 'Google Calendar <calendar-notification@google.com>' } },
     'an invitation of a person from another calendar': { payload: { mimeType: 'multipart/mixed', parts: [{ mimeType: 'multipart/alternative', parts: [{ mimeType: 'text/plain' }, { mimeType: 'TEXT/Calendar' }] }] } },
-    'an invitation with its event deeper': { payload: { mimeType: 'multipart/alternative', parts: [{ mimeType: 'text/plain' }, { mimeType: 'multipart/mixed', parts: [{ mimeType: 'text/calendar' }] }] } },
     'a mail that is an event alone': { payload: { mimeType: 'text/calendar' } },
   };
   for (const [name, mail] of Object.entries(quiet)) {
@@ -340,6 +339,8 @@ describe('who wakes the mayor', () => {
     'a mail that was read already': { labels: ['INBOX'] },
     'a name that only looks like no-reply': { from: 'Nino Replyson <nino.replyson@example.org>' },
     'a mail with an event attached': { payload: { mimeType: 'multipart/mixed', parts: [{ mimeType: 'multipart/alternative', parts: [{ mimeType: 'text/plain' }] }, { mimeType: 'text/calendar' }] } },
+    'a mail with an event attached inside its rich text': { payload: { mimeType: 'multipart/alternative', parts: [{ mimeType: 'text/plain' }, { mimeType: 'multipart/mixed', parts: [{ mimeType: 'text/html' }, { mimeType: 'text/calendar' }] }] } },
+    'a mail that hands on an invitation': { payload: { mimeType: 'multipart/mixed', parts: [{ mimeType: 'text/plain' }, { mimeType: 'message/rfc822', parts: [{ mimeType: 'multipart/alternative', parts: [{ mimeType: 'text/plain' }, { mimeType: 'text/calendar' }] }] }] } },
     'a mail without a sender line': { from: '' },
     'a colleague at the same company': { from: 'Bea <bea@example.com>' },
   };
@@ -471,6 +472,7 @@ describe('when it cannot look', () => {
     await one.pass();
     assert.equal(one.mails.length, 2);
     assert.match(one.mails[1].body, /^The Gmail watch works again\./);
+    assert.equal(one.mails[1].subject, 'The Gmail watch works again; New mail in your Gmail inbox: 1');
     assert.deepEqual(ids(one.mails[1]), [id]);
     one.gws = REFUSED;
     await one.pass();
@@ -494,7 +496,7 @@ describe('when it cannot look', () => {
   it('keeps the mails it could not sort yet', async () => {
     const one = city();
     await one.on();
-    const all = [one.arrive(), one.arrive(), one.arrive()];
+    const all = [1, 2, 3].map(minute => one.arrive({ came: START + minute * MINUTE }));
     let gets = 0;
     one.gws = words => (words.includes('get') && ++gets > 2 ? AWAY : null);
     await one.pass();
@@ -502,21 +504,35 @@ describe('when it cannot look', () => {
     await one.pass();
     assert.deepEqual(one.mails.map(ids), [[all[0]], all.slice(1)]);
   });
+
+  it('is not held up by one mail that Gmail cannot show', async () => {
+    const one = city();
+    await one.on();
+    const [broken, ...others] = [one.arrive(), one.arrive(), one.arrive()];
+    one.gws = words => (words.at(-1).includes(broken) ? AWAY : null);
+    await one.pass();
+    await one.pass();
+    assert.deepEqual(one.mails.map(ids), [others]);
+    one.gws = null;
+    await one.pass();
+    assert.deepEqual(one.mails.map(ids), [others, [broken]]);
+  });
 });
 
 describe('its two files', () => {
-  it('begins again from now when its own file is gone or broken, and tells nothing twice', async () => {
+  it('begins again from now when its own file is gone or broken, says so once, and tells nothing twice', async () => {
     for (const text of [null, '', '{', '{"v":1}', JSON.stringify({ v: 1, on: START, history: 'x' })]) {
       const one = city();
       await one.on();
       one.arrive();
       await one.pass();
       one.files.state = text;
-      assert.equal(await one.pass(), 'gmail-watch: its own file was gone or broken, so the watch begins again from now', String(text));
+      assert.equal(await one.pass(), 'gmail-watch: told the mayor: Look through your Gmail inbox once', String(text));
       const id = one.arrive();
       await one.pass();
-      assert.deepEqual(one.mails.map(mail => ids(mail).length), [1, 1], String(text));
-      assert.deepEqual(ids(one.mails[1]), [id]);
+      assert.deepEqual(one.mails.map(mail => ids(mail).length), [1, 0, 1], String(text));
+      assert.equal(one.mails[1].body, 'The Gmail watch lost its own notes and begins again from now. Look through the inbox once yourself.');
+      assert.deepEqual(ids(one.mails[2]), [id]);
     }
   });
 
@@ -560,6 +576,27 @@ describe('its two files', () => {
       assert.equal(await one.pass(), '');
       assert.deepEqual([one.mails, one.files.state], [[], before]);
     }
+  });
+
+  it('sends nothing after it was switched off while it looked for a mail that was cut off', async () => {
+    for (const there of ['none', 'unread']) {
+      const one = city({ sends: false, found: 'none' });
+      await one.on();
+      one.arrive();
+      await one.pass();
+      one.found = () => { one.files.turned = JSON.stringify({ v: 1, on: false, since: one.now }); return there; };
+      one.sends = true;
+      assert.equal(await one.pass(), '');
+      assert.deepEqual([one.mails.length, one.nudges], [1, []], there);
+    }
+  });
+
+  it('says nothing of a send during which it was switched off', async () => {
+    const one = city();
+    await one.on();
+    one.arrive();
+    one.sends = () => { one.files.turned = JSON.stringify({ v: 1, on: false, since: one.now }); return false; };
+    assert.equal(await one.pass(), '');
   });
 
   it('says what it is and what it did', async () => {

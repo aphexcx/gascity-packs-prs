@@ -72,7 +72,8 @@ export function readSwitch(text) {
  * relist: list the inbox from this time first. looked: when the last whole look
  * began. unsorted: mails not looked at yet. waiting: mails of people the mayor
  * was not told of, with the time each came. gap: a list from this time was too
- * long to read whole. mail: the wake that is on its way. wakes: when the last
+ * long to read whole; 0 when the watch lost this file. mail: the wake that is on
+ * its way. wakes: when the last
  * ones were made up. fail: failed passes in a row, refusals in a row, the last
  * reason, and whether the mayor was told.
  */
@@ -194,12 +195,10 @@ export function byPerson(labels, headers, own) {
 }
 
 const kind = part => String(part?.mimeType).toLowerCase();
-const holdsEvent = (part, asText) => (part?.parts ?? []).some(one => {
-  const inside = asText || kind(part) === 'multipart/alternative';
-  return kind(one) === 'text/calendar' ? inside : holdsEvent(one, inside);
-});
-/** An invitation is an event, or carries it as one more form of its text. An event that is only attached to a mail is no invitation. */
-export const invites = part => kind(part) === 'text/calendar' || holdsEvent(part, false);
+const holdsEvent = part => !kind(part).startsWith('message/')
+  && (part?.parts ?? []).some(one => (kind(part) === 'multipart/alternative' && kind(one) === 'text/calendar') || holdsEvent(one));
+/** An invitation is an event, or carries it as one more form of its text. A mail with an event attached, or with an invitation that it hands on, is none. */
+export const invites = part => kind(part) === 'text/calendar' || holdsEvent(part);
 // Kinds of parts only, four deep: no name, no header and no text of one.
 const KINDS = `payload(${'mimeType,parts('.repeat(3)}mimeType${')'.repeat(3)})`;
 
@@ -228,8 +227,14 @@ async function look(io, turned, state, began) {
   if (state.relist !== null) await list(io, state, left);
   if (whole) state.looked = began;
   while (state.unsorted.length > 0 && left()) {
-    const came = await sorted(io, state.unsorted[0], turned.address, turned.from);
-    const [id] = state.unsorted.splice(0, 1);
+    const id = state.unsorted.shift();
+    let came;
+    try {
+      came = await sorted(io, id, turned.address, turned.from);
+    } catch (error) {
+      state.unsorted.push(id); // to the end: one mail that Gmail cannot show holds up no other
+      throw error;
+    }
     if (came !== null) state.waiting.push([id, came]);
   }
   state.seen.splice(0, state.seen.length - REMEMBERED);
@@ -241,26 +246,27 @@ async function look(io, turned, state, began) {
 function compose(state, now) {
   state.wakes = state.wakes.filter(at => at > now - HOUR && at <= now);
   if (state.mail !== null || state.wakes.length >= WAKES) return;
-  const { fail } = state, words = [];
-  let subject = '';
+  const { fail } = state, subjects = [], words = [];
   if (fail.told && fail.n === 0) {
-    subject = 'The Gmail watch works again';
+    subjects.push('The Gmail watch works again');
     words.push('The Gmail watch works again. Mail that came meanwhile is told as always.');
     fail.told = false;
   } else if (!fail.told && (fail.hard >= REFUSED || fail.n >= AWAY)) {
-    subject = 'The Gmail watch cannot look for new mail';
+    subjects.push('The Gmail watch cannot look for new mail');
     words.push(`The Gmail watch cannot look: ${FAILURES[fail.why][0]}. You hear of no new mail until it says that it works again.`);
     fail.told = true;
   }
   if (state.gap !== null) {
-    subject = 'New mail in your Gmail inbox';
-    words.push(`More mail came than the watch could list. Look through the inbox yourself from ${time(state.gap)} on.`);
+    subjects.push('Look through your Gmail inbox once');
+    words.push(state.gap === 0
+      ? 'The Gmail watch lost its own notes and begins again from now. Look through the inbox once yourself.'
+      : `More mail came than the watch could list. Look through the inbox yourself from ${time(state.gap)} on.`);
     state.gap = null;
   }
   const all = state.waiting.length, named = state.waiting.sort((a, b) => a[1] - b[1]).splice(0, NAMED);
   if (named.length > 0) {
     const first = time(named[0][1]), last = time(named.at(-1)[1]);
-    subject = `New mail in your Gmail inbox: ${named.length < all ? `${named.length} of ${all}` : all}`;
+    subjects.push(`New mail in your Gmail inbox: ${named.length < all ? `${named.length} of ${all}` : all}`);
     words.push([
       `${named.length === 1 ? '1 mail from a person' : `${named.length} mails from people`} came ${first === last ? `at ${first}` : `from ${first} to ${last}`}.`,
       ...named.map(([id]) => id),
@@ -270,7 +276,7 @@ function compose(state, now) {
     ].join('\n'));
   }
   if (words.length === 0) return;
-  state.mail = { key: `gmail-watch-${state.on}-${now}`, subject, body: words.join('\n\n'), count: named.length, tried: false };
+  state.mail = { key: `gmail-watch-${state.on}-${now}`, subject: subjects.join('; '), body: words.join('\n\n'), count: named.length, tried: false };
   state.wakes.push(now);
 }
 
@@ -280,9 +286,10 @@ function compose(state, now) {
  * stop between gc's store and this pass's file. One that nobody read yet only
  * needs its turn, and one that was read needs nothing.
  */
-async function deliver(io, mail, save) {
+async function deliver(io, mail, save, same) {
   if (mail.tried) {
     const there = await io.find(mail.key);
+    if (!same()) return false;
     if (there === 'read') return true;
     if (there === 'unread') return io.nudge(`[mail] ${mail.subject}`);
   }
@@ -301,9 +308,8 @@ export async function pass(io) {
   const same = () => { const now = readSwitch(io.readSwitch()); return now?.on === true && now.since === turned.since; };
   let state = parse(io.readState());
   if (state?.on !== turned.since) {
-    // Without its file the watch does not know what it told, so it tells nothing twice and begins now.
-    state = fresh(turned.since, null, null);
-    said.push('its own file was gone or broken, so the watch begins again from now');
+    // Without its file the watch does not know what it told: it tells nothing twice, begins now, and says so.
+    state = { ...fresh(turned.since, null, null), gap: 0 };
   }
   const save = () => io.writeState(JSON.stringify(state));
   let failure = null;
@@ -323,7 +329,9 @@ export async function pass(io) {
   let wrong = failure === null ? '' : FAILURES[failure][0];
   if (state.mail !== null) {
     const { subject, count } = state.mail;
-    if (await deliver(io, state.mail, save)) {
+    const went = await deliver(io, state.mail, save, same);
+    if (!same()) return '';
+    if (went) {
       state.told += count;
       state.mail = null;
       said.push(`told the mayor: ${subject}`);
@@ -333,7 +341,7 @@ export async function pass(io) {
   }
   const news = wrong !== '' && wrong !== state.said;
   state.said = wrong;
-  if (same()) save();
+  save();
   if (news) throw new Error([...said, wrong].join('; '));
   return said.length > 0 ? `gmail-watch: ${said.join('; ')}` : '';
 }

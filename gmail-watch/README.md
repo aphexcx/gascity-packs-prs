@@ -64,17 +64,19 @@ The assistant's own mail, mailing lists and whatever can be unsubscribed from,
 no-reply senders, automatic answers and bounces, calendar notices and
 invitations, one sent by hand too, and what Gmail puts under promotions, social
 or spam. In doubt a mail wakes: one turn too many is better than a person who
-waits. A person who writes with a mailing tool looks like a list.
+waits. So does a person's mail with an event attached, or one that hands on an
+invitation. A person who writes with a mailing tool looks like a list.
 
 ### Never twice
 
 The wake is written down before it is sent. When the box stops in the middle, the
 next look asks gc whether the mail was stored: if so, it only asks for the turn
 when nobody has read it yet; if not, it sends the same mail with the same
-`--dedup` key. When the pack's `pass.json` is lost, the watch begins again from
-now, so mail of the last minutes may go untold and none is told twice. A second
-wake for one mail is left for two looks at once, which only an order run by hand
-can make: do not run `gc order run gmail-watch-look`.
+`--dedup` key. When the pack's `pass.json` is lost, the watch does not know what it
+still had to tell. It begins again from now, tells nothing twice, and asks the
+mayor to look through the inbox once. A second wake for one mail is left for two
+looks at once, which only an order run by hand can make: do not run
+`gc order run gmail-watch-look`.
 
 ### When it cannot look
 
@@ -107,7 +109,8 @@ could not look). No sender and no word of a mail is in them.
 
 ## Off
 
-`gc gmail-watch off` ends it at once. To take the pack away:
+`gc gmail-watch off` ends it at once; only a mail that gc has already still comes.
+To take the pack away:
 
 ```sh
 gc import remove gmail-watch

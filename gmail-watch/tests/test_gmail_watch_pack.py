@@ -101,7 +101,7 @@ def test_the_words_the_skill_goes_by_are_those_the_watch_sends():
     program = (PACK / "src/watch.js").read_text()
     for subject in ("New mail in your Gmail inbox", "The Gmail watch cannot look for new mail"):
         assert subject in SKILL.split("---")[1] and subject in program
-    for words in ("More mail came than the watch could list", "works again", "gws gmail +read --headers --id ID", "more, in the next mail"):
+    for words in ("Look through your Gmail inbox once", "works again", "gws gmail +read --headers --id ID", "more, in the next mail"):
         assert words in FLAT["skill"] and words in program
 
 
