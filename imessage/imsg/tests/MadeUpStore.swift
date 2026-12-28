@@ -11,7 +11,8 @@ struct MadeUpStore {
   let path: String
   let db: Connection
 
-  init() throws {
+  /// Without a seed it is the store of an account that has never held a chat or a message.
+  init(seeded: Bool = true) throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     path = folder.appendingPathComponent("made-up.sqlite").path
@@ -38,6 +39,7 @@ struct MadeUpStore {
       CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER);
       """)
     try db.run("INSERT INTO handle (id) VALUES (?)", Self.person)
+    guard seeded else { return }
     try chat("old-direct", account: Self.old, login: "old-login")  // 1
     try chat("old-group", account: Self.pinned, style: 43)  // 2
     try chat("fresh", account: Self.pinned)  // 3
