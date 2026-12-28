@@ -519,7 +519,7 @@ index 0000000..1b191ef
 +}
 diff --git a/Sources/IMsgCore/LineRows.swift b/Sources/IMsgCore/LineRows.swift
 new file mode 100644
-index 0000000..fd38e70
+index 0000000..6db58d4
 --- /dev/null
 +++ b/Sources/IMsgCore/LineRows.swift
 @@ -0,0 +1,181 @@
@@ -555,7 +555,7 @@ index 0000000..fd38e70
 +extension MessageStore {
 +  func sequence(_ table: String) throws -> Int64 {
 +    try withConnection { db in
-+      let value = try db.scalar("SELECT seq FROM sqlite_sequence WHERE name = ?", table) as? Int64
++      let value = try db.scalar("SELECT seq FROM newest WHERE name = ?", table) as? Int64
 +      guard let value, value >= 0 else { throw LineRefusal(reason: "store sequence") }
 +      return value
 +    }
@@ -1026,10 +1026,10 @@ index e22ee06..c789bd2 100644
    func withConnection<T>(_ block: (Connection) throws -> T) throws -> T {
 diff --git a/Sources/IMsgCore/StoreFloor.swift b/Sources/IMsgCore/StoreFloor.swift
 new file mode 100644
-index 0000000..a733549
+index 0000000..b36e6eb
 --- /dev/null
 +++ b/Sources/IMsgCore/StoreFloor.swift
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,64 @@
 +import SQLite
 +
 +/// What this program may see of a store. A message is visible only above all three floors.
@@ -1081,6 +1081,13 @@ index 0000000..a733549
 +          (m.date IS NULL OR m.date < \(date)) AS early, EXISTS (\(joins)) AS joined
 +        FROM main.message m
 +        WHERE \(above) AND NOT EXISTS (SELECT 1 FROM temp.message v WHERE v.ROWID = m.ROWID);
++      -- SQLite notes a table's newest number at its first insert. Before that the number is 0, but
++      -- only for a table that is empty. Rows without a number are a broken store and get none.
++      CREATE TEMP VIEW newest AS SELECT name, seq FROM main.sqlite_sequence
++        UNION ALL SELECT name, 0 FROM (
++          SELECT 'message' AS name WHERE NOT EXISTS (SELECT 1 FROM main.message)
++          UNION ALL SELECT 'chat' WHERE NOT EXISTS (SELECT 1 FROM main.chat))
++        WHERE name NOT IN (SELECT name FROM main.sqlite_sequence);
 +      PRAGMA query_only=ON;
 +      PRAGMA trusted_schema=OFF;
 +      BEGIN;
