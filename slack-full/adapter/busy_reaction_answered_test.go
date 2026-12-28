@@ -238,6 +238,16 @@ func TestBusyAnswered_AnswerForOneBotAppLeavesTheOthers(t *testing.T) {
 	room.expect("remove C1/100.1", "remove C1/100.3")
 }
 
+// Whoever else a mention of the bot names, it is a message for that bot.
+func TestBusyAnswered_MentionThatNamesAPersonToo(t *testing.T) {
+	room := newBusyRoom(t)
+	room.say(alice, "100.1", "", toBot+" with <@U0CAROL>")
+	room.say(alice, "100.2", "", toBot+", <@"+testBotUserID+">")
+	room.say(alice, "100.3", "", toBot)
+	room.answer("100.3")
+	room.expect("remove C1/100.1", "remove C1/100.2", "remove C1/100.3")
+}
+
 // A handle is one assistant, whichever app's copy of a message comes first.
 func TestBusyAnswered_HandleThroughTwoBotApps(t *testing.T) {
 	room := newBusyRoom(t)
@@ -266,7 +276,7 @@ func TestBusyAnswered_MessageForBothBotApps(t *testing.T) {
 				room.expect("remove C1/" + ts)
 			}
 			for _, bot := range []string{secondBot, testBotUserID} {
-				room.copyFor(bot, alice, "C1", "100.4", "", toBothBots)
+				room.copyFor(bot, alice, "C1", "100.4", "", "<@"+secondBot+"> <@"+testBotUserID+"> please look")
 			}
 			room.expect("add C1/100.4", "add C1/100.4")
 			room.answer("100.4")
@@ -411,6 +421,56 @@ func TestBusyAnswered_HeldLineAnsweredThroughALaterMessage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// toBoth sends both bot apps' copies of a message that mentions both.
+func (b *busyRoom) toBoth(ts, threadTS string) {
+	b.t.Helper()
+	for _, bot := range []string{testBotUserID, secondBot} {
+		b.copyFor(bot, alice, "C1", ts, threadTS, toBothBots)
+	}
+}
+
+// The second app's copy of a held message comes when the line is on disk
+// already. The line is for both bot apps all the same.
+func TestBusyAnswered_HeldLineForBothBotApps(t *testing.T) {
+	t.Run("answered for one of them", func(t *testing.T) {
+		room := heldRoom(t, "100.1")
+		room.copyFor(secondBot, bob, "C1", "99.1", "", "good morning")
+		room.toBoth("100.1", "")
+		room.expect("add C1/100.1", "remove C1/100.1")
+		room.say(alice, "100.2", "", toBot)
+		room.answer("100.2")
+		room.expect("remove C1/100.2")
+		room.recover()
+		room.expect("add C1/100.1")
+	})
+	t.Run("answered for both", func(t *testing.T) {
+		room := heldRoom(t, "100.1")
+		room.copyFor(secondBot, bob, "C1", "99.1", "", "good morning")
+		room.toBoth("100.1", "")
+		room.expect("add C1/100.1", "remove C1/100.1")
+		room.toBoth("100.2", "")
+		room.expect("add C1/100.2", "add C1/100.2")
+		room.answer("100.2")
+		room.expect("remove C1/100.2")
+		room.recover()
+		room.expect()
+	})
+}
+
+// An addition for both bot apps speaks for the thread's first message when
+// that one was for both too.
+func TestBusyAnswered_AdditionForBothBotApps(t *testing.T) {
+	room := newBusyRoom(t)
+	for _, ts := range []string{"100.1", "100.2"} {
+		room.toBoth(ts, "")
+		room.expect("add C1/"+ts, "add C1/"+ts)
+	}
+	room.toBoth("100.3", "100.2")
+	room.expect("add C1/100.3", "add C1/100.3", "remove C1/100.2")
+	room.answer("100.2")
+	room.expect("remove C1/100.1", "remove C1/100.3")
 }
 
 // The disk keeps for whom a held line was meant, and so does the mark it gets

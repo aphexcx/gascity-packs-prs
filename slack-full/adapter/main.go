@@ -4770,6 +4770,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	// preamble, because the channel-claim gate below needs it.
 	botMentioned := msg.Type == "app_mention" ||
 		slackTextMentionsUser(msg.Text, env.botUserID())
+	busyBots := cfg.busyMarks.botsIn(msg.Text, env.botUserID())
 	convKind := slackKindFromChannelType(msg.ChannelType, msg.Channel)
 	// Opt-in acknowledged delivery admission check (gp-kp9y). Guaranteed lines
 	// bypass the burst coalescer so every guaranteed message writes ahead to
@@ -5483,7 +5484,7 @@ func processSlackEvent(cfg config, aliasReg *handleAliasRegistry, threadReg *thr
 	busyHeld := false
 	finishBusyRemoval := func() {}
 	if busyEligible {
-		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound, env.botUserID()))
+		busyAddDone, busyDisplacedMarks = cfg.busyMarks.markBoth(msg.Channel, msg.ThreadTS, msg.TS, busyAskedOf(inbound, busyBots))
 	}
 	clearOverdueBusyReactions(cfg)
 	// Mention-only injections, now that the busy mark exists (codex r2

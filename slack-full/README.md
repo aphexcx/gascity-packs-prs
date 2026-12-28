@@ -88,7 +88,7 @@ off again. Set `BUSY_REACTION=` (empty) to have no such reaction.
   takes none off after a restart.
 - A handle and a mention of the bot count as two assistants, also when the same
   session answers both. Two bot apps in one room count as two as well: it goes by
-  which of them the message mentions.
+  which of them the message mentions, and one that mentions both is for both.
 
 ## Tiering
 
@@ -1103,6 +1103,7 @@ decoders accept them; absent/zero values preserve the previous stored facts.
 | Entry and history | `posted_copies` | The message, thread and text digest of each earlier copy that gc answered and that had another text, and of the first post of a line that went out at once and got no answer. Only the look that asks every session of the channel takes them, and not for a message that its sender deleted. Absent when there is no such copy, and in older state |
 | Entry and history | `acknowledged_at` | Zero means unacknowledged; nonzero removes outstanding counts and replay eligibility |
 | Entry and history | `busy_reaction` | False adds no recovery hourglass; true restores the cancelled eligible affordance; reply completion clears the state intent durably |
+| Entry and history | `busy_bots` | The bot apps that the message mentions, for the hourglass. Empty for a message to a handle, which needs none. Empty in older state too: then an answer to a later mention of the bot does not count for this line |
 | Entry and history | `reaction_receipt_generation` | Zero is the initial/legacy receipt; increases when a buffered reaction acquires a new receipt so older history writes cannot replace it |
 | Entry and history | `alias_original_session_id` | Empty uses the existing alias ID as identity; otherwise preserves dedup identity after retargeting |
 | Entry | `last_attempt_at` | Zero means no recorded recovery send; otherwise its latest time |

@@ -138,8 +138,7 @@ type busyAsked struct {
 }
 
 // busyAskedOf reads busyAsked from an inbound, live or held on disk, and the
-// bot apps it mentioned. A handle names the assistant by itself, whichever
-// app's copy of the message came first.
+// bot apps it mentioned (botsIn). A handle names the assistant by itself.
 func busyAskedOf(msg externalInboundMessage, bots string) busyAsked {
 	if msg.ExplicitTarget != "" {
 		bots = ""
@@ -147,13 +146,27 @@ func busyAskedOf(msg externalInboundMessage, bots string) busyAsked {
 	return busyAsked{author: msg.Actor.ID, target: msg.ExplicitTarget, bots: bots}
 }
 
-// alsoFor adds bot apps to asked. One message can mention two of them, and
-// each app sends its own copy.
-func (a busyAsked) alsoFor(bots string) busyAsked {
-	all := append(strings.Fields(a.bots), strings.Fields(bots)...)
-	slices.Sort(all)
-	a.bots = strings.Join(slices.Compact(all), " ")
-	return a
+// botsIn lists the bot apps that text mentions, as busyAsked.bots has them.
+// from is the bot whose copy of the message this is: every app in a room sends
+// one, so the adapter soon knows them all, and the first copy says for whom
+// the message is without waiting for the others.
+func (r *busyReactionRegistry) botsIn(text, from string) string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if from != "" {
+		r.bots[from] = true
+	}
+	var ids []string
+	for _, m := range slackUserMentionRE.FindAllStringSubmatch(text, -1) {
+		if r.bots[m[1]] {
+			ids = append(ids, m[1])
+		}
+	}
+	slices.Sort(ids)
+	return strings.Join(slices.Compact(ids), " ")
 }
 
 // busyThreadKey derives the registry thread key for an inbound
@@ -190,6 +203,8 @@ type busyReactionRegistry struct {
 	// overdue holds the reactions of swept marks until nextOverdue
 	// hands them out for removal.
 	overdue []busyOverdue
+	// bots holds the bot user id of every app that sent an event (botsIn).
+	bots map[string]bool
 	// now is the clock; nil means time.Now. Injectable so tests can
 	// drive TTL expiry without sleeping.
 	now func() time.Time
@@ -248,6 +263,7 @@ func newBusyReactionRegistry() *busyReactionRegistry {
 	return &busyReactionRegistry{
 		entries:    make(map[busyReactionKey]busyReactionMark),
 		tombstones: make(map[busyReactionKey]busyTombstone),
+		bots:       make(map[string]bool),
 	}
 }
 
@@ -384,9 +400,6 @@ func (r *busyReactionRegistry) markThread(channel, threadTS, messageTS string, a
 		}
 	}
 	addDone = make(chan struct{})
-	if own := r.entries[busyReactionKey{channel: channel, threadKey: messageTS}]; own.messageTS == messageTS {
-		asked = asked.alsoFor(own.asked.bots)
-	}
 	mark := busyTaken{messageTS: messageTS, addDone: addDone, asked: asked}
 	if root := r.entries[busyReactionKey{channel: channel, threadKey: rootKey}]; asked.author != "" &&
 		(rootKey == messageTS || (root.asked == asked && root.topTS == rootKey)) {
