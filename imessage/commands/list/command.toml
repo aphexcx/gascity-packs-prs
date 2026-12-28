@@ -1,0 +1,2 @@
+description = "List locally opened chats"
+run = "../list.sh"
