@@ -544,7 +544,7 @@ func maybeDeliverPeerBotMessage(cfg config, env slackEventEnvelope, msg slackMes
 			deliverPriorityUserBotPost(cfg, env, msg, botID, authorAppID)
 			return
 		}
-		if outcome == botResolveTransient {
+		if outcome == botResolveTransient || outcome == botResolveRefused {
 			log.Printf("peer-bot: bots.info transient failure for bot_id=%s chan=%s ts=%s — bot post dropped (context is best-effort)",
 				botID, msg.Channel, msg.TS)
 		}

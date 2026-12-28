@@ -90,6 +90,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The hourglass goes from every message that was answered** (gp-i9lia). An answer
+  in a thread took it off that thread only: four messages at the top of a channel
+  and one answer to the last of them left three hourglasses. It now also goes from
+  the older messages at the top of the channel by the same person for the same
+  assistant; two bot apps in one room are two assistants. A held line that was
+  answered this way gets none when it is recovered.
+  After 30 minutes without an answer the adapter only forgot the hourglass and
+  nothing took it off any more. Now the next message or answer that passes takes
+  it off, and an answer after 30 minutes clears it like any other. After a restart
+  of the adapter an answer in a thread takes it off the message that it answers.
 - **A line whose post got no answer from gc, and that a conversation on its way out
   was given, is that conversation's line** (gp-ctksr): when that one is over, the
   receipt no longer says `given_to_a_conversation_on_its_way_out`, the mail about an
@@ -152,6 +162,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **That reading is measured against real commands** (gp-xuqee). The tests of the
   adapter hold the shell forms of the commands that sessions ran in 30 days, without a
   word of their own, and fail when the answer for one of them changes unsaid.
+
+- **A company room shared with another workspace** (gp-i0qy0, gp-wdx1p). A
+  message whose envelope carries the other workspace's team id is not taken by
+  the room, and until now nothing said so: one log line now names both team ids,
+  the channel and the ts. The message keeps the legacy path, as before. A post of
+  an outside bot that names no app id was looked up every minute without end when
+  Slack refused to show the bot. It now ends as `no_delivery` (`unknown_bot`)
+  with the sixth refusal, after about half an hour, and `gc slack company-status`
+  shows the six and no next lookup. A post that names a seat is still looked up
+  until Slack answers, and so is every post while Slack is down: a lookup without
+  an answer counts for nothing.
 
 - **Delivered means that a turn was given the line** (gp-stu6i). gc's success
   only says that it typed the text at the session's pane. Claude Code loses typed
@@ -348,6 +369,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asked by session, so the adapter now also asks by room. If gc cannot
   answer, or is too old to list bindings by room, the direct copy still goes
   out.
+
+- **Adapter env files that hold shell code** (gp-lwp7m). The `gc slack`
+  commands no longer pick single lines out of an adapter env file that only
+  a shell can read, so a message cannot go to an address from a branch that
+  never runs. If any line is not a comment or a plain `NAME=value`, the
+  commands use nothing from the file and name it in one line on stderr.
+  Before upgrading, replace `$NAME`, `$(...)`, `~` and other shell code in
+  that file with the values themselves.
 
 - **Bot-tag alarm retries and mention-only delivery** (gp-tmjh1). A later
   tag now gets a fresh alarm key when the previous send timed out. Retries

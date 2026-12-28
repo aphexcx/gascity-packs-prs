@@ -428,6 +428,7 @@ type inboundRecoveryEntry struct {
 	ReplayRequestGeneration   uint64                 `json:"replay_request_generation,omitempty"`
 	AliasOriginalSessionID    string                 `json:"alias_original_session_id,omitempty"`
 	BusyReaction              bool                   `json:"busy_reaction,omitempty"`
+	BusyBots                  string                 `json:"busy_bots,omitempty"` // busyAsked.bots
 	LastVouchAt               time.Time              `json:"last_vouch_at,omitempty"`
 	ReplayBlockedReason       string                 `json:"replay_blocked_reason,omitempty"`
 	AcknowledgedAt            time.Time              `json:"acknowledged_at,omitempty"`
@@ -1125,6 +1126,8 @@ func (r *inboundRecovery) holdEntry(e inboundRecoveryEntry, receipt deliveryRece
 		// was in flight. Serialize this check with reply cleanup below.
 		ts, pending := r.busyMarks.pending(e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID)
 		e.BusyReaction = pending && ts == e.Inbound.ProviderMessageID
+		asked, _, _ := r.busyMarks.answeredBy(e.Inbound.Conversation.ConversationID, e.Inbound.ProviderMessageID)
+		e.BusyBots = asked.bots
 	}
 	now := r.now()
 	if e.OriginalReceiptID == "" {
@@ -1823,7 +1826,7 @@ func (r *inboundRecovery) importDeadLetters() error {
 			r.state.Entries[key] = inboundRecoveryEntry{Inbound: rec.Inbound, HeldAt: rec.DeadLetteredAt, ManualRecovery: manualRecovery, ReplayBlockedReason: rec.ReplayBlockedReason, ReactionReceiptGeneration: rec.ReactionReceiptGeneration,
 				DeadLetteredAt: rec.DeadLetteredAt, OriginalReceiptID: rec.OriginalReceiptID, Attempts: rec.Attempts, RetryStep: rec.Attempts,
 				TargetSessions: rec.TargetSessions, Reason: rec.Reason, PendingReceiptID: rec.PendingReceiptID, PendingReceipt: rec.PendingReceipt, Submission: rec.Submission, Posted: rec.Posted, Parts: rec.Parts, TrustedFilePaths: rec.TrustedFilePaths,
-				AliasSessionID: rec.AliasSessionID, AliasOriginalSessionID: rec.AliasOriginalSessionID, AliasHandle: rec.AliasHandle, AliasBody: rec.AliasBody, Rendered: rec.Rendered, Reaction: rec.Reaction, BusyReaction: rec.BusyReaction}
+				AliasSessionID: rec.AliasSessionID, AliasOriginalSessionID: rec.AliasOriginalSessionID, AliasHandle: rec.AliasHandle, AliasBody: rec.AliasBody, Rendered: rec.Rendered, Reaction: rec.Reaction, BusyReaction: rec.BusyReaction, BusyBots: rec.BusyBots}
 			if !rec.ReceiptStateKnown && !rec.PendingReceipt && (strings.Contains(rec.Reason, errReceiptFollowUpStuck.Error()) || strings.Contains(rec.Reason, errReceiptFollowUpLost.Error())) {
 				e := r.state.Entries[key]
 				e.PendingReceipt, e.LegacyUncertain = true, true
@@ -2704,18 +2707,39 @@ func (r *inboundRecovery) restoreBusy(e inboundRecoveryEntry) (chan struct{}, []
 	if r.busyMarks == nil || !r.state.Entries[key].BusyReaction {
 		return nil, nil
 	}
-	return r.busyMarks.markThread(e.Inbound.Conversation.ConversationID, e.Inbound.ReplyToMessageID, e.Inbound.ProviderMessageID, true)
+	return r.busyMarks.markThread(e.Inbound.Conversation.ConversationID, e.Inbound.ReplyToMessageID, e.Inbound.ProviderMessageID, busyAskedOf(e.Inbound, e.BusyBots), true)
 }
 
+// takeBusyBefore takes the marks that an answer in thread ("" is the top of
+// the channel) clears. In a thread these are the thread's own and those of the
+// older messages at the top of the channel by the same person for the same
+// assistant (takeOlder). The held lines go by the same rule, or a recovery
+// would put the hourglass back on a message that has its answer (gp-i9lia).
 func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, thread, cutoff string) []busyTaken {
 	if r != nil {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+	}
+	asked, topTS, marked := marks.answeredBy(channel, thread)
+	if r != nil && !marked && thread != "" {
+		// The answered message can itself be a held line.
+		for _, e := range r.state.Entries {
+			msg := e.Inbound
+			if e.BusyReaction && msg.Conversation.ConversationID == channel && msg.ProviderMessageID == thread && heldAtTop(msg) {
+				asked, topTS = busyAskedOf(msg, e.BusyBots), thread
+			}
+		}
+	}
+	if asked.author == "" || (cutoff != "" && compareSlackTS(topTS, cutoff) >= 0) {
+		topTS = ""
+	}
+	if r != nil {
 		changed := false
 		for key, e := range r.state.Entries {
 			msg := e.Inbound
-			if !e.BusyReaction || msg.Conversation.ConversationID != channel ||
-				(thread != "" && thread != msg.ReplyToMessageID && thread != msg.ProviderMessageID) ||
+			inThread := thread == "" || thread == msg.ReplyToMessageID || thread == msg.ProviderMessageID
+			older := topTS != "" && busyAskedOf(msg, e.BusyBots) == asked && heldAtTop(msg) && compareSlackTS(msg.ProviderMessageID, topTS) < 0
+			if !e.BusyReaction || msg.Conversation.ConversationID != channel || (!inThread && !older) ||
 				(cutoff != "" && compareSlackTS(msg.ProviderMessageID, cutoff) >= 0) {
 				continue
 			}
@@ -2733,7 +2757,12 @@ func (r *inboundRecovery) takeBusyBefore(marks *busyReactionRegistry, channel, t
 	if thread == "" {
 		return marks.takeConversationBefore(channel, cutoff)
 	}
-	return marks.takeBefore(channel, thread, cutoff)
+	return append(marks.takeBefore(channel, thread, cutoff), marks.takeOlder(channel, asked, topTS)...)
+}
+
+// heldAtTop reports whether msg is at the top of its channel, not in a thread.
+func heldAtTop(msg externalInboundMessage) bool {
+	return msg.ReplyToMessageID == "" || msg.ReplyToMessageID == msg.ProviderMessageID
 }
 
 // A delayed history write only clears its own intent; it cannot overwrite a
@@ -3000,6 +3029,7 @@ func (r *inboundRecovery) writeDead(e inboundRecoveryEntry, replayed time.Time) 
 		ReplayBlockedReason: e.ReplayBlockedReason, AcknowledgedAt: e.AcknowledgedAt,
 		ManualRecovery:            e.ManualRecovery,
 		BusyReaction:              e.BusyReaction,
+		BusyBots:                  e.BusyBots,
 		ReactionReceiptGeneration: e.ReactionReceiptGeneration,
 		AliasOriginalSessionID:    e.AliasOriginalSessionID,
 		TrustedFilePaths:          e.TrustedFilePaths,
