@@ -239,12 +239,11 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
         "Send that recipient a BLOCKED message naming the wall and the staged state",
         "If `gc mail send` fails (not exit 4), pause 5 seconds and retry once to the same recipient",
         "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason",
-        "still run the wait and keep the lease as below",
+        "still run the wait as below",
         "Never close on send failure alone or retry again",
         "the retry does not restart the clock",
         "keep the claimed bead open and the session active",
         "at most 20 minutes from the first send attempt",
-        'gc bd heartbeat "$CLAIMED_BEAD_ID"',
         "every 2 minutes",
         "gc mail inbox --json",
         'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments',
@@ -339,7 +338,7 @@ def assert_clean_worker_render(prompt: str, persona_heading: str) -> None:
     assert '--outcome shipped --artifact "$ARTIFACT_PATH" --sha256 "$ARTIFACT_SHA256"' in close
     assert "(for example `prepared` or `investigated`)" in close
     held = " ".join(prompt.split("## Claim", 1)[1].split("BOUNDED WAIT", 1)[0].split())
-    assert 'keep its 5-minute claim lease alive with `gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes' in held
+    assert "gc bd heartbeat" not in prompt
     assert 'gc bd show "$CLAIMED_BEAD_ID" --json --include-comments' in held
     assert 'add your own with `gc bd comment "$CLAIMED_BEAD_ID" --file /abs/path`' in held
     assert "if it does not exist there, name it in your READY or close reason and never guess another" in held

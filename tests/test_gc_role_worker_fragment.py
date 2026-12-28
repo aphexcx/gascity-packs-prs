@@ -69,7 +69,7 @@ def test_blocked_wait_notification_failure_is_recorded_without_skipping_the_wait
     wait = blocked_wait_paragraph()
     assert "If `gc mail send` fails (not exit 4), pause 5 seconds and retry once to the same recipient" in wait
     assert "If the second attempt fails, record the failed notification (recipient and both errors) in the eventual close reason" in wait
-    assert "still run the wait and keep the lease as below" in wait
+    assert "still run the wait as below" in wait
     assert "Never close on send failure alone or retry again" in wait
     assert "the retry does not restart the clock" in wait
     assert wait.index("If the second attempt fails") < wait.index("then keep the claimed bead open")
@@ -219,7 +219,7 @@ STAGED_HAND_BACK = (
     "add a bead comment naming the recipient and both errors",
     "and still give the bead back: the PR handoff's failure close below is for a close, not "
     "for a hand-back.",
-    "From then on the bead is not yours: no heartbeat, update, or close.",
+    "From then on the bead is not yours: no update or close.",
     # (d) the turn ends by Continue
     "Then end the turn by the Continue section, as after a close.",
 )
@@ -476,17 +476,14 @@ def test_close_never_closes_on_metadata_alone() -> None:
 
 def holding_paragraph() -> str:
     claim = flat(fragment().split("## Claim", 1)[1].split("## Codex gates", 1)[0])
-    start = claim.index("While you hold the bead")
+    start = claim.index("The bead's comments are part of its spec")
     return claim[start:claim.index("A successful claim is authorization", start)]
 
 
-def test_lease_verb_is_named_where_the_lease_is_first_mentioned() -> None:
-    text = flat(fragment())
-    first = re.search(r"\blease\b", text).start()
-    sentence = text[text.rindex(". ", 0, first) + 2:text.index(". ", first) + 1]
-    assert sentence == ("While you hold the bead, keep its 5-minute claim lease alive with "
-                        '`gc bd heartbeat "$CLAIMED_BEAD_ID"` every few minutes.')
-    assert first < text.index("BOUNDED WAIT")
+def test_the_worker_is_never_told_to_keep_its_own_lease() -> None:
+    """gc renews a claim's lease while the holder's session lives (gf-lqydd). A loop
+    a worker starts outlives its session and makes a dead one look alive."""
+    assert re.findall(r"(?i)heartbeat|\blease", fragment()) == []
 
 
 def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> None:
@@ -500,15 +497,15 @@ def test_bead_comments_are_part_of_its_spec_and_the_comment_verb_is_named() -> N
     assert ('add your own with `gc bd comment "$CLAIMED_BEAD_ID" --file /abs/path` '
             "(or the text as one quoted argument)") in held
     # A city can serve workflow beads from a store that refuses the comment verbs;
-    # a refused heartbeat is never a reason to go on (the claim may have moved).
+    # a write refused because the claim moved is never a reason to go on.
     # Only a verb the store does not serve is skipped; a failed read or write
     # the bead requires follows the bead's failure contract (codex QUICK r4).
     assert ("When gc refuses the comment read or `gc bd comment` because the bead's store does "
             "not serve it (a city may serve workflow beads from such a store), go on without it, "
             "say so in your close reason, and put a comment the bead requires there instead; any "
             "other failure of a read or write the bead requires follows its failure contract. "
-            "A refused heartbeat is not that case: re-read the bead's status and assignee, "
-            "and stop by the reassignment rule of the bounded wait below when it is no longer yours.") in held
+            "A write refused because the bead is no longer yours is not that case: re-read its "
+            "status and assignee, and stop by the reassignment rule of the bounded wait below.") in held
     assert "refuses one of these verbs" not in held
 
 
@@ -534,7 +531,6 @@ def test_blocked_wait_expiry_is_bounded_and_records_the_wait() -> None:
     wait = blocked_wait_paragraph()
     assert "keep the claimed bead open and the session active" in wait
     assert "at most 20 minutes from the first send attempt" in wait
-    assert 'gc bd heartbeat "$CLAIMED_BEAD_ID"' in wait
     assert "unrelated messages do not restart the clock" in wait
     assert "Only at expiry, after the final reads find no ruling" in wait
     assert "gc.work_outcome=blocked" in wait
@@ -543,13 +539,13 @@ def test_blocked_wait_expiry_is_bounded_and_records_the_wait() -> None:
 
 def test_blocked_wait_reassignment_stops_without_closing_transferred_work() -> None:
     wait = blocked_wait_paragraph()
-    assert "Before any heartbeat or close" in wait
+    assert "At each read and before any close, confirm" in wait
     assert "status is still `in_progress`" in wait
     assert "assignee and `gc.session_id` still match this claim/session" in wait
     assert "If reassigned or already closed" in wait
-    assert "no further heartbeat, update, or close" in wait
+    assert "no further update or close" in wait
     assert "mail the mayor, run `gc runtime drain-ack`, and exit" in wait
-    assert wait.index("If reassigned or already closed") < wait.index("gc bd heartbeat")
+    assert wait.index("If reassigned or already closed") < wait.index("a ruling for this bead is the next step")
 
 
 def test_workspace_section_sits_between_claim_and_close() -> None:
@@ -996,7 +992,7 @@ WAIT_HAND_BACK = (
     "Unlike a staged bead, a waiting bead goes back open on its own route: nobody is asked to "
     "read it, and it is blocked before it is given back, so no session starts for it until the "
     "event.",
-    "From then on the bead is not yours: no heartbeat, update, or close.",
+    "From then on the bead is not yours: no update or close.",
     "Then end the turn by the Continue section, as after a close.",
 )
 
@@ -1110,9 +1106,9 @@ def test_close_says_the_recorder_also_records_waits() -> None:
 # Pin the staged artifact instructions and preserve the other hand-back and wait text.
 UNCHANGED = {
     "`staged` is not one of the five and closes nothing.":
-        ("79e40128b48c6e680b5864d1a5e5fbfba2cd7c5a3fe0236615edb8d7d5deb052", "\n\n"),
+        ("7cdf39c34ac1c72fdba532d7db4905fcb8a7aabf017fb1776b648c3e6855a548", "\n\n"),
     "BOUNDED WAIT:":
-        ("78ad8a5fe91ba184af7ed8bdd8b50463c053c7ba0970d69bd8a4d85b351a69d6", "\n\n"),
+        ("948d27136edebfc03c6282133716cc381fbe561cc25a6aec3ea51878a94982ca", "\n\n"),
     "The staged hand-back is the second exception":
         ("788f2df771d75cb2a0e9a8b7102308ccc72ba2aedc664de28275208c7be66ae8", "after a close."),
 }
