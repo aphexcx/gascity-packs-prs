@@ -104,16 +104,17 @@ func lateMark(written, now time.Time, advice string) (lead, mark string) {
 // lineDigest identifies a line's text in a session. Two copies of a line differ
 // in their marks only, so the marks do not count. Nor do the control characters:
 // gc since gascity 8d729799f2 does not show them to a session, and before that it
-// did.
+// did. What is left is read as a paste keeps it, see ingestionText.
 func lineDigest(text string) string {
-	return ingestionDigest(stripLateMarks(withoutControls(text)))
+	return ingestionDigest(ingestionText(stripLateMarks(withoutControls(text))))
 }
 
-// isLine reports whether a text in a session is the line with this digest. An
-// adapter before this rule counted the control characters, and its records
-// outlive the update.
+// isLine reports whether a text in a session is the line with this digest. The
+// records of an older adapter outlive the update: one counted every byte but the
+// control characters, and one before it counted those too.
 func isLine(text, digest string) bool {
-	return lineDigest(text) == digest || ingestionDigest(stripLateMarks(text)) == digest
+	return lineDigest(text) == digest || ingestionDigest(stripLateMarks(withoutControls(text))) == digest ||
+		ingestionDigest(stripLateMarks(text)) == digest
 }
 
 // budgetLen is what a text takes of the reminder budget. The marks do not count:

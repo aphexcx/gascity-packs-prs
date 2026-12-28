@@ -203,6 +203,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marked only from three minutes on, and only as late. Now it says
   `You may have this already: look before you act on it.` at any age, from the handoff
   carry and, with `SLACK_ACKED_DELIVERY=on`, from the ledger.
+- **A line the session has is no longer called unseen for its bytes.** The
+  ingestion observer compares the text the adapter sent with the text the
+  session recorded. A terminal paste does not keep every byte, so some thread
+  replies with a link in the thread's first line, and texts with a tab, were
+  reported as `delivered_unseen` although the session had them. Both sides are
+  now compared by the characters a paste keeps, a tab as four spaces. What is
+  sent does not change. Records of an older adapter still count; a line in
+  flight across the upgrade can be reported once.
 - **A line with a control character is known again** (gp-wdnbu). gc since gascity
   8d729799f2 takes control characters out of the text that a session sees, all
   but tab and line breaks. The adapter counted them when it looked for a line by
