@@ -29,10 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seat's app reads the context where the switchboard cannot, and places the
   visible marks where the switchboard's copy has not come. For an app that takes direct messages only, add the
   channel events and scopes first (`manifest/README.md`).
-- **`/healthz` says when a seat's app has gone deaf** (gp-0c48l):
+- **The adapter says when a seat's app has gone deaf** (gp-0c48l). Its log has
   `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, and the
-  rooms, from the lines the switchboard heard where the seat's app should have
-  heard them too. It asks nothing of Slack.
+  rooms, at each change and once a day, from the lines the switchboard heard where
+  the seat's app should have heard them too. It asks nothing of Slack. `/healthz` has how many
+  apps are in each state and no name, because anybody can ask that page. For the
+  same reason `company_store_error` there no longer gives the error's text, which
+  names a folder: it says to see the log.
 - **A command that names no room no longer guesses one** (gp-0c48l). `upload`,
   a bare `react` and an implicit `reply-current` went to the room of the latest
   line, which can be the wrong one when gc refuses a line and takes it later.

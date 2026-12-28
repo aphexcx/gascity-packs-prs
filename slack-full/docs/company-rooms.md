@@ -226,8 +226,8 @@ Order of operations for a company-room event POST:
    path (app config → Event Subscriptions) is part of the operator
    runbook. If the receipt store cannot be initialized at startup, the
    switchboard runs degraded: company-room admissible events receive 503
-   (never legacy delivery) and `/healthz` reports the store error until
-   the store recovers.
+   (never legacy delivery) and `/healthz` says that there is a store error,
+   whose text is in the log, until the store recovers.
 9. Routing and delivery proceed asynchronously after the acknowledgment.
    The wake set is computed once, at first delivery, and frozen into the
    receipt's per-target records under keys
@@ -670,9 +670,10 @@ seat's own post wake nobody.
   for a handle address that gc still holds. Then it goes too, and the seat can
   get the line twice. When gc never says how its post ended, the switchboard's
   road gives up after ten minutes, the seat's own stands down, and a mail and a
-  warning sign say so. The one road this cannot see is gc's own: do not also
-  bind the seat's session to the channel with `bind-room`, or it gets each line
-  twice.
+  warning sign say so. The one road this cannot see is gc's own. Where gc
+  itself gives the channel to the seat, by `bind-room` or by a binding of its
+  agent, and no directory row lists the seat there, the seat gets each line twice.
+  End that binding before the app gets the channel events.
 - **A room whose row lists the seat: the row decides.** The row alone says who
   wakes, on the room's own binding. Where a seat's app sits in a room whose row
   does not list the seat, the row decides nothing for it: the seat hears each
@@ -708,8 +709,9 @@ seat's own post wake nobody.
   room that lists the seat, where it has one. `company-status
   --origin` lists both; `company-redrive` and `company-redact` ask for
   `--receipt` then.
-- **Has it gone deaf?** `/healthz` has one line for each seat's app that has
-  heard a channel, or should have:
+- **Has it gone deaf?** The adapter's log says so. It has one line for each
+  seat's app that has heard a channel, or should have, at most a minute after its
+  state or the rooms change, after the first line it ever brings, and once a day:
   `seat_app_ears=ok|deaf|never_heard agent=… last_room_line=… missed=N`, with
   `missed_since=…` when lines are missing and `rooms=…` where it is deaf. A line
   is missed when the switchboard heard a person in a directory room that lists
@@ -721,8 +723,12 @@ seat's own post wake nobody.
   so it should be. `never_heard` is the same with no channel line of the app
   known at all, as with one that subscribes to direct messages only. A room the
   switchboard does not sit in has nothing to compare with: there the rooms of the
-  same kind with both apps speak for it, or the age of `last_room_line`. Nothing
-  is asked of Slack for all this. A restart starts the count again. It finds
+  same kind with both apps speak for it, or the age of `last_room_line` in the
+  day's line. Nothing
+  is asked of Slack for all this. `/healthz` stands on the public listener, so it
+  only counts the apps in each state (`seat_app_ears_ok=N`, `seat_app_ears_deaf=N`,
+  `seat_app_ears_never_heard=N`) and names no agent, room or channel. A restart
+  starts the count again. It finds
   `last_room_line` on the receipts, a minute after the start, for lines that the
   switchboard did not hear too; otherwise a deaf app reads `never_heard` until it
   is cured.

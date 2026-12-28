@@ -12,6 +12,16 @@ import (
 
 // ---- a seat's app that hears nothing any more ---------------------------------------
 
+// earLine is what the log would say of ollie's app now.
+func (s *seatRoom) earLine() string {
+	for _, state := range s.gw.seatEarStates() {
+		if state.agent == "ollie" {
+			return state.String()
+		}
+	}
+	return ""
+}
+
 // The rooms with both apps show it: the switchboard goes on hearing people there
 // and the seat's own copies stop. Nothing is asked of Slack for this.
 func TestSeatAppEarsLine(t *testing.T) {
@@ -33,18 +43,9 @@ func TestSeatAppEarsLine(t *testing.T) {
 		}
 		s.wait()
 	}
-	ears := func() string {
-		var out []string
-		for _, l := range strings.Split(s.gw.healthzDetail(), "\n") {
-			if strings.HasPrefix(l, "seat_app_ears=") && strings.Contains(l, "agent=ollie ") {
-				out = append(out, l)
-			}
-		}
-		return strings.Join(out, "\n")
-	}
 	want := func(when, line string) {
 		t.Helper()
-		if got := ears(); got != line {
+		if got := s.earLine(); got != line {
 			t.Errorf("%s: %q, want %q", when, got, line)
 		}
 	}
@@ -104,7 +105,7 @@ func TestSeatAppEarsNeverHeard(t *testing.T) {
 			t.Errorf("the status changed the directory: %v", a)
 		}
 	}()
-	if d := s.gw.healthzDetail(); !strings.Contains(d, "\nseat_app_ears=never_heard agent=ollie last_room_line=none missed=3 missed_since=2026-01-02T03:00:00Z rooms=orchestrator-team\n") {
+	if d := s.earLine(); d != "seat_app_ears=never_heard agent=ollie last_room_line=none missed=3 missed_since=2026-01-02T03:00:00Z rooms=orchestrator-team" {
 		t.Errorf("status: %q", d)
 	}
 }
@@ -120,8 +121,8 @@ func TestSeatAppEarsAfterARestart(t *testing.T) {
 	}
 	s.restart()
 	s.gw.sweepOnce()
-	want := "seat_app_ears=ok agent=ollie last_room_line=" + r.ReceivedAt.UTC().Format(time.RFC3339) + " missed=0\n"
-	if d := s.gw.healthzDetail(); !strings.Contains(d, want) {
-		t.Errorf("status lacks %q: %q", want, d)
+	want := "seat_app_ears=ok agent=ollie last_room_line=" + r.ReceivedAt.UTC().Format(time.RFC3339) + " missed=0"
+	if d := s.earLine(); d != want {
+		t.Errorf("status: %q, want %q", d, want)
 	}
 }

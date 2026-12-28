@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -152,49 +153,95 @@ func (ear *seatEar) missed(dir *CompanyDirectory, agent string, now time.Time) (
 	return n, since, deafIn
 }
 
-// seatEarsHealthz is one /healthz line for each registered seat app that has
-// heard a channel or should have. onDisk is the newest line of each app by the
-// receipts, for what a restart forgot.
-func (g *companyGateway) seatEarsHealthz(apps *AgentApps, onDisk map[string]time.Time) string {
-	dir := g.dirStore.Snapshot()
+// seatEarState is what is known of one seat's app. It names the agent and the
+// rooms, so it is for the log only.
+type seatEarState struct {
+	word, agent string
+	last, since time.Time
+	missed      int
+	deafIn      []string
+}
+
+func (s seatEarState) String() string {
+	last := "none"
+	if !s.last.IsZero() {
+		last = s.last.UTC().Format(time.RFC3339)
+	}
+	out := fmt.Sprintf("seat_app_ears=%s agent=%s last_room_line=%s missed=%d", s.word, s.agent, last, s.missed)
+	if s.missed > 0 {
+		out += " missed_since=" + s.since.UTC().Format(time.RFC3339)
+	}
+	if len(s.deafIn) > 0 {
+		out += " rooms=" + strings.Join(s.deafIn, ",")
+	}
+	return out
+}
+
+// seatEarStates is the state of each registered seat app that has heard a channel
+// or should have, by the agent's name. What a restart forgot comes from the last
+// sweep of the receipts.
+func (g *companyGateway) seatEarStates() []seatEarState {
+	var onDisk map[string]time.Time
+	if c := g.dmStatusCounts.Load(); c != nil {
+		onDisk = c.HeardBy
+	}
+	dir, apps := g.dirStore.Snapshot(), g.agentApps.Snapshot()
 	agents := slices.Clone(dir.Agents()) // the directory's own
 	slices.SortFunc(agents, func(a, b CompanyAgent) int { return cmp.Compare(a.Name, b.Name) })
 	e := &g.ears
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.clock()
-	var out strings.Builder
+	var states []seatEarState
 	for _, agent := range agents {
 		if !g.isSeatApp(slackEventEnvelope{APIAppID: agent.AppID}, apps) {
 			continue
 		}
-		last, missed, since, deafIn := onDisk[agent.AppID], 0, time.Time{}, []string(nil)
+		s := seatEarState{word: "ok", agent: agent.Name, last: onDisk[agent.AppID]}
 		if ear := e.byApp[agent.AppID]; ear != nil {
-			if ear.heardAt.After(last) {
-				last = ear.heardAt
+			if ear.heardAt.After(s.last) {
+				s.last = ear.heardAt
 			}
-			missed, since, deafIn = ear.missed(dir, agent.Name, now)
+			s.missed, s.since, s.deafIn = ear.missed(dir, agent.Name, now)
 		}
-		if last.IsZero() && missed == 0 {
+		if s.last.IsZero() && s.missed == 0 {
 			continue
 		}
-		state, lastText := "ok", "none"
-		if len(deafIn) > 0 {
-			state = "deaf"
+		if len(s.deafIn) > 0 {
+			s.word = "deaf"
+			if s.last.IsZero() {
+				s.word = "never_heard"
+			}
 		}
-		if !last.IsZero() {
-			lastText = last.UTC().Format(time.RFC3339)
-		} else if state == "deaf" {
-			state = "never_heard"
-		}
-		fmt.Fprintf(&out, "seat_app_ears=%s agent=%s last_room_line=%s missed=%d", state, agent.Name, lastText, missed)
-		if missed > 0 {
-			fmt.Fprintf(&out, " missed_since=%s", since.UTC().Format(time.RFC3339))
-		}
-		if len(deafIn) > 0 {
-			fmt.Fprintf(&out, " rooms=%s", strings.Join(deafIn, ","))
-		}
-		out.WriteString("\n")
+		states = append(states, s)
 	}
-	return out.String()
+	return states
+}
+
+// seatEarsHealthz is the /healthz part: how many apps are in each state, and no
+// name. Anybody can ask that page, and a room's name can be a customer's.
+func (g *companyGateway) seatEarsHealthz() string {
+	states := g.seatEarStates()
+	if len(states) == 0 {
+		return ""
+	}
+	n := map[string]int{}
+	for _, s := range states {
+		n[s.word]++
+	}
+	return fmt.Sprintf("seat_app_ears_ok=%d\nseat_app_ears_deaf=%d\nseat_app_ears_never_heard=%d\n", n["ok"], n["deaf"], n["never_heard"])
+}
+
+// logSeatEars writes the state of a seat's app to the log when it, or the rooms
+// it is deaf in, are not what the last sweep found, when the app hears its first
+// line, and once a day: the age of the last line is told by no change.
+func (g *companyGateway) logSeatEars() {
+	said, day := map[string]string{}, g.ears.clock().UTC().Format(time.DateOnly)
+	for _, s := range g.seatEarStates() {
+		said[s.agent] = fmt.Sprint(day, s.word, s.last.IsZero(), s.deafIn)
+		if g.earsSaid[s.agent] != said[s.agent] {
+			log.Printf("company: %s", s)
+		}
+	}
+	g.earsSaid = said
 }

@@ -1162,7 +1162,11 @@ connection/ack counters, and `inbound_liveness=ok|stalled|watchdog_off`
 with probe/missed/backfill counters. A further line reports the install
 check (see "Install check" below): `install_check=observe|enforce|not-armed
 install_check_refused_total=N install_check_would_refuse_total=N
-install_check_own_by_envelope_total=N`.
+install_check_own_by_envelope_total=N`. Anybody who reaches the public listener
+can ask this page, so it never has the name of an agent or a room, or a channel
+id. Which seat's app has gone deaf, and in which
+rooms, stands in the adapter's log (`seat_app_ears=…`,
+[docs/company-rooms.md](docs/company-rooms.md#a-seats-own-app-in-channels)).
 
 **Threads a session took part in** (gp-y1sa): the probe's thread
 listing finds a thread by its parent's `latest_reply` on the history it
@@ -1612,7 +1616,9 @@ adapter, because the session holds no gc binding for the room. **A command that
 names no room acts only when one room alone can be meant** (`reply-current`,
 `react`, `upload`): when lines of more than one room or direct message reached
 the session, or were tried, in the last 4 hours, it sends nothing and names
-the rooms, with the flags for each. A delivery
+the rooms, with the flags for each. (gc gives at most 500 inbound events of the
+whole city for one question. In a city with more than that in 4 hours the command
+warns, may not know one of the rooms that gc itself binds, and sends.) A delivery
 stays *provisional* in that log until gc establishes it: a confirmed
 delivered result, or a `pending` receipt the adapter follows to gc's
 conclusion. A provisional delivery never outranks a confirmed one, a gc

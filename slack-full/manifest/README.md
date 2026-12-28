@@ -194,8 +194,9 @@ running, on the app's pages:
 3. **Reinstall to Workspace**. If Slack shows a new bot token, replace
    `bot-token-<agent>.txt`.
 
-From then on the app hears every channel it sits in. The `seat_app_ears` line of
-`/healthz` says so after the first message there.
+From then on the app hears every channel it sits in. The adapter's log says so with
+a `seat_app_ears=ok` line whose `last_room_line` is that time, within a minute of
+the first message there.
 
 The **per-agent DM phase (Phase 4)** turns each agent app into the
 admission owner of its own DMs. The template now declares:

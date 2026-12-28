@@ -271,8 +271,9 @@ type companyGateway struct {
 	dmSigRejects   atomic.Uint64
 	dmTokenMissing atomic.Uint64
 	// ears remembers when each seat's own app last heard a channel
-	// (company_seat_ears.go).
-	ears seatEars
+	// (company_seat_ears.go), earsSaid what the last sweep logged of it.
+	ears     seatEars
+	earsSaid map[string]string
 	// seatLines makes one line wake a seat once (company_seat_lines.go).
 	seatLines *seatLineLedger
 	// dmStatusCounts is the sweep-computed gauge of dm-family receipts by kind
@@ -2647,6 +2648,7 @@ func (g *companyGateway) sweepOnce() {
 	// single SweepAndPending scan above (no second full-store pass under the
 	// store mutex — m8).
 	g.dmStatusCounts.Store(&dmCounts)
+	g.logSeatEars()
 	// Phase 5 body-integrity gauge (missing / redacted) for /healthz, computed
 	// inside the same SweepAndPending scan — no second directory pass (m8).
 	g.bodyIntegrity.Store(&bodyCounts)
@@ -2777,8 +2779,8 @@ func (g *companyGateway) reloadOnSIGHUP() {
 }
 
 // healthzDetail returns the company status lines appended to /healthz: the
-// barrier state, receipt-store readiness plus its last construction error
-// (the degraded-mode paging hook), the write-failure counter, the
+// barrier state, receipt-store readiness plus whether its last construction
+// failed (the degraded-mode paging hook), the write-failure counter, the
 // delivery-failure counter, and directory/bindings snapshot state. This is
 // the sole status surface for the company path — there is no separate
 // gateway status payload endpoint in this pack.
@@ -2795,8 +2797,8 @@ func (g *companyGateway) healthzDetail() string {
 		bodyDigestMismatch = store.BodyDigestMismatches()
 	}
 	storeErr := ""
-	if p := g.storeErr.Load(); p != nil {
-		storeErr = *p
+	if g.storeErr.Load() != nil {
+		storeErr = "see the adapter's log" // the error names a folder of this machine, and anybody can ask this page
 	}
 	var dm dmFamilyReceiptCounts
 	if p := g.dmStatusCounts.Load(); p != nil {
@@ -2845,5 +2847,5 @@ func (g *companyGateway) healthzDetail() string {
 		body.Missing,
 		body.Redacted,
 		bodyDigestMismatch,
-	) + seatChannelHealthz(dm.SeatChannel) + g.seatEarsHealthz(apps, dm.HeardBy)
+	) + seatChannelHealthz(dm.SeatChannel) + g.seatEarsHealthz()
 }
