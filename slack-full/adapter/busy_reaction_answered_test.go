@@ -215,12 +215,15 @@ func TestBusyAnswered_AfterAnAdditionInTheThread(t *testing.T) {
 		name, user, text string
 		want             []string
 	}{
-		{"by the same person", alice, toBot, []string{"remove C1/100.1", "remove C1/100.3"}},
+		{"by the same person", alice, toBot, []string{"remove C1/99.9", "remove C1/100.1", "remove C1/100.3"}},
 		{"by another person", bob, toBot, []string{"remove C1/100.3"}},
 		{"for another assistant", alice, "@deploy please look", []string{"remove C1/100.3"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			room := newBusyRoom(t)
+			// An addition in another's thread does not speak for what its own
+			// author wrote at the top of the channel.
+			room.say(tc.user, "99.9", "", tc.text)
 			room.say(alice, "100.1", "", toBot)
 			room.say(alice, "100.2", "", toBot)
 			room.send(tc.user, "C1", "100.3", "100.2", tc.text)
@@ -470,6 +473,33 @@ func TestBusyUnmarked_HeldAdditionAfterARestart(t *testing.T) {
 	}
 	room.answer("100.1")
 	room.expect("remove C1/100.1")
+}
+
+// The answer can itself prove that a held addition arrived. The addition is
+// answered by then and must not get its hourglass back, nor hide that the
+// message it was added to has no mark.
+func TestBusyUnmarked_AnswerThatSettlesAHeldAddition(t *testing.T) {
+	now := time.Now()
+	top, addition := slackTimestamp(now.Add(-2*time.Minute)), slackTimestamp(now.Add(-time.Minute))
+	room := heldRoom(t)
+	msg := testPending("C1", addition, "work").inbound
+	msg.ReplyToMessageID, msg.Actor.ID, msg.ExplicitTarget = top, alice, "mayor"
+	room.cfg.busyMarks.markBoth("C1", top, addition, busyAskedOf(msg))
+	held := deliveryReceipt{present: true, id: "r", status: "pending", targetSessionID: "gc-1"}
+	if err := room.cfg.inboundRecovery.holdAlias(msg, "gc-1", "mayor", "work", held, true); err != nil {
+		t.Fatal(err)
+	}
+	room.restart()
+	if err := installInboundRecovery(&room.cfg); err != nil {
+		t.Fatal(err)
+	}
+	recordDeliveredPublish(room.cfg, "C1", top, slackTimestamp(now), "gc-1")
+	room.expect("remove C1/" + top)
+	for key, e := range room.cfg.inboundRecovery.state.Entries {
+		if e.DeliveredAt.IsZero() {
+			t.Errorf("the answer did not settle %s: this test shows nothing", key)
+		}
+	}
 }
 
 func TestBusyUnmarked_NoCall(t *testing.T) {

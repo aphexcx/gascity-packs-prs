@@ -3796,6 +3796,13 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	if len(incarnationKey) > 0 {
 		inc = strings.TrimSpace(incarnationKey[0])
 	}
+	// The published message's ts is the cutoff: a mark on an inbound that
+	// arrived after this reply was posted is not one this reply answers,
+	// which matters most on the replay path, where the proof can come long
+	// after the post (the lane's codex round 3). It comes before the session
+	// act: that can settle a held line of this thread, which would then get
+	// its hourglass back on the way out (gp-i9lia).
+	clearBusyReactionBefore(cfg, conversationID, replyTo, messageTS)
 	if at, ok := ingestionPublishTime(messageTS); ok && sessionID != "" {
 		cfg.noticeError(cfg.neverSilent.Act(conversationID, replyTo, sessionID, at))
 	}
@@ -3808,11 +3815,6 @@ func recordDeliveredPublish(cfg config, conversationID, replyTo, messageTS, sess
 	if cfg.ackedDelivery != nil && inc != "" {
 		cfg.ackedDelivery.AckFromSessionAct(context.Background(), conversationID, messageTS, replyTo, sessionID, inc, "reply")
 	}
-	// The published message's ts is the cutoff: a mark on an inbound that
-	// arrived after this reply was posted is not one this reply answers,
-	// which matters most on the replay path, where the proof can come long
-	// after the post (the lane's codex round 3).
-	clearBusyReactionBefore(cfg, conversationID, replyTo, messageTS)
 	root := replyTo
 	if root == "" {
 		root = messageTS

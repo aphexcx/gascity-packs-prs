@@ -337,7 +337,8 @@ func (r *busyReactionRegistry) mark(channel, threadKey, messageTS string) chan s
 // re-targeting the same thread before the first reply lands, codex
 // r3): those messages already carry a busy reaction that no registry
 // entry points at anymore. Once the displacing inbound's forward
-// SUCCEEDS the caller must remove those reactions; if the forward fails, the caller restores them via cancelBoth instead (codex r5).
+// SUCCEEDS the caller must remove those reactions; if the forward
+// fails, the caller restores them via cancelBoth instead (codex r5).
 // Deduplicated by message ts and never includes messageTS itself.
 //
 // asked is who wrote the message and whom it was meant for. Without it the
