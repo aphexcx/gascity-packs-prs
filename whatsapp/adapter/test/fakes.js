@@ -679,7 +679,7 @@ export function adapterRequest(socketPath, method, pathname, body) {
         const text = Buffer.concat(chunks).toString('utf8');
         let json;
         try { json = JSON.parse(text); } catch { json = text; }
-        resolve({ status: res.statusCode, json });
+        resolve({ status: res.statusCode, json, headers: res.headers });
       });
     });
     req.on('error', reject);

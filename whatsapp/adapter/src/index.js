@@ -34,6 +34,7 @@ import { createInbound } from './inbound.js';
 import { openJournal } from './journal.js';
 import { createKeeper } from './keeper.js';
 import { createLedger, lastFour } from './ledger.js';
+import { waitForLock } from './lock.js';
 import { createMedia, describeAttachments } from './media.js';
 import { createPublisher, outboundChunkChars } from './outbound.js';
 import { createChoice, createArrival } from './arrival.js';
@@ -242,6 +243,26 @@ export function createListener({ inbound, publisher, keeper, ledger, gateway, he
   };
 }
 
+const WAITING = 'waiting for the adapter before me';
+
+// What answers while another adapter holds the lock (lock.js). The health
+// check gets a 2xx with gc's advisory header, so gc sees no failed start and
+// sends its calls here. Such a call is held until this adapter runs, for as
+// long as a send to the gateway may take; then it gets the 503 that gc itself
+// gives for a service that is not ready.
+function createWaitingListener({ running, holdMs, city }) {
+  return async (req, res) => {
+    if (req.method === 'GET' && req.url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-GC-Health': 'degraded', 'X-GC-Health-Reason': WAITING })
+        .end(JSON.stringify({ ok: true, city, waiting: WAITING }));
+      return;
+    }
+    const listener = await Promise.race([running, sleep(holdMs, undefined, { ref: false })]);
+    if (listener) await listener(req, res);
+    else res.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `service unavailable: ${WAITING}` }));
+  };
+}
+
 async function registerUntilDone(gc, cfg, isStopping) {
   let delay = 5000;
   while (!isStopping()) {
@@ -272,6 +293,30 @@ async function registerUntilDone(gc, cfg, isStopping) {
 
 export async function main() {
   const cfg = loadConfig();
+  let listener;
+  const server = http.createServer((req, res) => listener(req, res));
+  server.headersTimeout = 10000;
+  server.requestTimeout = 60000;
+  const listen = () => {
+    if (cfg.serviceSocket) {
+      try { fs.unlinkSync(cfg.serviceSocket); } catch { /* ENOENT is fine */ }
+      server.listen(cfg.serviceSocket, () => log(`internal listener on UDS ${cfg.serviceSocket}`));
+    } else {
+      const [host, port] = cfg.listenInternal.split(':');
+      server.listen(Number(port), host, () => log(`internal listener on ${cfg.listenInternal}`));
+    }
+  };
+  // Before anything reads or writes the state folder.
+  let run;
+  const running = new Promise((resolve) => { run = resolve; });
+  await waitForLock({
+    stateDir: cfg.stateDir,
+    log,
+    onWait: () => {
+      listener = createWaitingListener({ running, holdMs: cfg.gatewayTimeoutMs, city: cfg.cityName });
+      listen();
+    },
+  });
   const clock = createClock(process.env);
   const choice = createChoice({ log, now: clock });
   const timingDir = process.env.GC_SERVICE_STATE_ROOT || cfg.stateDir;
@@ -368,16 +413,9 @@ export async function main() {
     city: cfg.cityName,
   });
 
-  const server = http.createServer(createListener({ inbound, publisher, keeper, ledger, gateway, health, notices }));
-  server.headersTimeout = 10000;
-  server.requestTimeout = 60000;
-  if (cfg.serviceSocket) {
-    try { fs.unlinkSync(cfg.serviceSocket); } catch { /* ENOENT is fine */ }
-    server.listen(cfg.serviceSocket, () => log(`internal listener on UDS ${cfg.serviceSocket}`));
-  } else {
-    const [host, port] = cfg.listenInternal.split(':');
-    server.listen(Number(port), host, () => log(`internal listener on ${cfg.listenInternal}`));
-  }
+  listener = createListener({ inbound, publisher, keeper, ledger, gateway, health, notices });
+  run(listener);
+  if (!server.listening) listen();
 
   let stopping = false;
   const stop = (signal) => {
